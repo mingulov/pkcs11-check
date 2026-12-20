@@ -202,11 +202,20 @@ def valid_prerequisite(value: object) -> bool:
         return False
     item = value["prerequisite"]
     if reason == "parameter_abi_unconfirmed":
-        return bool(
-            operation == "C_GenerateKey"
-            and name == "CKM_PKCS5_PBKD2"
-            and shape == "sequence"
-            and item == "CK_PKCS5_PBKD2_PARAMS2"
+        return shape == "sequence" and (
+            (
+                operation == "C_GenerateKey"
+                and name == "CKM_PKCS5_PBKD2"
+                and item == "CK_PKCS5_PBKD2_PARAMS2"
+            )
+            or (
+                operation in {"C_WrapKeyAuthenticated", "C_UnwrapKeyAuthenticated"}
+                and (name, item)
+                in (
+                    ("CKM_AES_GCM", "CK_GCM_MESSAGE_PARAMS"),
+                    ("CKM_AES_CCM", "CK_CCM_MESSAGE_PARAMS"),
+                )
+            )
         )
     if reason in ("vector_unavailable", "host_oracle_unavailable"):
         return item is None

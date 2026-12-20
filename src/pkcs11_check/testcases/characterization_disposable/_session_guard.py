@@ -84,6 +84,8 @@ _KEYS = {
     "C_VerifyInit": (2,),
     "C_WrapKey": (2, 3),
     "C_UnwrapKey": (2,),
+    "C_WrapKeyAuthenticated": (2, 3),
+    "C_UnwrapKeyAuthenticated": (2,),
     "C_DeriveKey": (2,),
     "C_EncapsulateKey": (2,),
     "C_DecapsulateKey": (2,),
@@ -101,6 +103,7 @@ _TEMPLATES = {
     "C_GenerateKey": ((2, 3),),
     "C_GenerateKeyPair": ((2, 3), (4, 5)),
     "C_UnwrapKey": ((5, 6),),
+    "C_UnwrapKeyAuthenticated": ((5, 6),),
     "C_DeriveKey": ((3, 4),),
     "C_EncapsulateKey": ((3, 4),),
     "C_DecapsulateKey": ((3, 4),),
@@ -209,6 +212,158 @@ def _session_template(ptr: Any, count: int) -> None:
             or ctypes.cast(entry.pValue, ctypes.POINTER(CK_BBOOL)).contents.value != 0
         ):
             raise AdmissionError(f"Disposable object template requires explicit {label}=false.")
+
+
+_AUTH_WRAP = "C_WrapKeyAuthenticated"
+_AUTH_UNWRAP = "C_UnwrapKeyAuthenticated"
+_AUTH_TRANSFERS = {_AUTH_WRAP, _AUTH_UNWRAP}
+_AUTH_KEY_OCTETS = 16
+_AUTH_IV_OCTETS = 12
+_AUTH_TAG_OCTETS = 16
+_AUTH_AAD_OCTETS = 17
+_AUTH_AES_SESSION: dict[int, int] = {
+    CKA_CLASS: CKO_SECRET_KEY,
+    CKA_KEY_TYPE: ck.CKK_AES,
+    CKA_TOKEN: False,
+    CKA_PRIVATE: False,
+    CKA_SENSITIVE: True,
+}
+
+
+def authenticated_transport_abi(raw: RawPKCS11) -> bool:
+    """The versioned 3.2 selected table only, never inferred function exports."""
+    return raw.function_table_source == "C_GetInterface" and raw.interface_version == "3.2"
+
+
+def authenticated_transport_selected(raw: RawPKCS11, name: str) -> bool:
+    return (
+        name in _AUTH_TRANSFERS
+        and name in raw.selected_function_list_names()
+        and name not in raw.missing_function_list_names()
+        and name in raw.available_function_names()
+    )
+
+
+def _auth_template_matches(
+    fields: dict[int, CK_ATTRIBUTE], values: dict[int, int], *, import_value: bool = False
+) -> bool:
+    allowed = {*values, *([CKA_VALUE] if import_value else [])}
+    if fields.keys() != allowed:
+        return False
+    if import_value and (
+        not fields[CKA_VALUE].pValue or fields[CKA_VALUE].ulValueLen != _AUTH_KEY_OCTETS
+    ):
+        return False
+    for kind, value in values.items():
+        ctype = CK_BBOOL if type(value) is bool else CK_ULONG
+        entry = fields[kind]
+        if (
+            not entry.pValue
+            or entry.ulValueLen != ctypes.sizeof(ctype)
+            or ctypes.cast(entry.pValue, ctypes.POINTER(ctype)).contents.value != value
+        ):
+            return False
+    return True
+
+
+def _authenticated_fixture_role(entries: list[Any]) -> str | None:
+    if len(entries) not in (7, 8):
+        return None
+    fields = {a.type: a for a in entries}
+    if len(fields) != len(entries):
+        return None
+    roles: tuple[tuple[str, dict[int, int]], ...] = (
+        ("wrap", {CKA_EXTRACTABLE: False, ck.CKA_WRAP: True}),
+        ("unwrap", {CKA_EXTRACTABLE: False, ck.CKA_UNWRAP: True}),
+        ("target", {CKA_EXTRACTABLE: True}),
+    )
+    for role, attrs in roles:
+        if _auth_template_matches(fields, {**_AUTH_AES_SESSION, **attrs}, import_value=True):
+            return role
+    return None
+
+
+def _bounded_byte_array(value: Any, width: int) -> bool:
+    return isinstance(value, ctypes.Array) and value._type_ is CK_BYTE and len(value) == width
+
+
+def _authenticated_transport_shape(
+    name: str, args: tuple[Any, ...], raw: RawPKCS11, roles: dict[int, str]
+) -> None:
+    if not authenticated_transport_abi(raw) or not authenticated_transport_selected(raw, name):
+        raise AdmissionError(
+            "Authenticated transport requires a confirmed PKCS #11 3.2 entry point."
+        )
+    mechanism = getattr(args[1], "_obj", None)
+    if not isinstance(mechanism, CK_MECHANISM):
+        raise AdmissionError("Authenticated transport requires a typed parameter block.")
+    p_type: type[ck.CK_GCM_MESSAGE_PARAMS] | type[ck.CK_CCM_MESSAGE_PARAMS]
+    if mechanism.mechanism == ck.CKM_AES_GCM:
+        p_type = ck.CK_GCM_MESSAGE_PARAMS
+    elif mechanism.mechanism == ck.CKM_AES_CCM:
+        p_type = ck.CK_CCM_MESSAGE_PARAMS
+    else:
+        raise AdmissionError("Only reviewed GCM and CCM authenticated transport is allowed.")
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(p_type):
+        raise AdmissionError("Unexpected authenticated transport parameter ABI.")
+    if mechanism.mechanism == ck.CKM_AES_GCM:
+        gcm = ck.CK_GCM_MESSAGE_PARAMS.from_address(mechanism.pParameter)
+        valid = (
+            gcm.pIv
+            and gcm.pTag
+            and gcm.pIv != gcm.pTag
+            and gcm.ulIvLen == _AUTH_IV_OCTETS
+            and not gcm.ulIvFixedBits
+            and gcm.ivGenerator == ck.CKG_NO_GENERATE
+            and gcm.ulTagBits == 8 * _AUTH_TAG_OCTETS
+        )
+    else:
+        ccm = ck.CK_CCM_MESSAGE_PARAMS.from_address(mechanism.pParameter)
+        valid = (
+            ccm.pNonce
+            and ccm.pMAC
+            and ccm.pNonce != ccm.pMAC
+            and not ccm.ulDataLen
+            and ccm.ulNonceLen == _AUTH_IV_OCTETS
+            and not ccm.ulNonceFixedBits
+            and ccm.nonceGenerator == ck.CKG_NO_GENERATE
+            and ccm.ulMACLen == _AUTH_TAG_OCTETS
+        )
+    if not valid:
+        raise AdmissionError("Authenticated transport requires caller-owned IV and separate tag.")
+    if name == _AUTH_WRAP:
+        if roles.get(_int(args[2])) != "wrap" or roles.get(_int(args[3])) != "target":
+            raise AdmissionError("Authenticated wrap requires distinct owned fixture key roles.")
+        count = getattr(args[7], "_obj", None)
+        if (
+            not _bounded_byte_array(args[4], _AUTH_AAD_OCTETS)
+            or _int(args[5]) != _AUTH_AAD_OCTETS
+            or not _bounded_byte_array(args[6], _AUTH_KEY_OCTETS)
+            or not isinstance(count, CK_ULONG)
+            or int(count.value) != _AUTH_KEY_OCTETS
+        ):
+            raise AdmissionError("Authenticated wrap requires fixed AAD and one bounded output.")
+    else:
+        if roles.get(_int(args[2])) != "unwrap":
+            raise AdmissionError("Authenticated unwrap requires its owned fixture KEK.")
+        entries = _attrs(args[5], _int(args[6]))
+        fields = {a.type: a for a in entries}
+        handle = getattr(args[9], "_obj", None)
+        if (
+            not _bounded_byte_array(args[3], _AUTH_KEY_OCTETS)
+            or _int(args[4]) != _AUTH_KEY_OCTETS
+            or not _bounded_byte_array(args[7], _AUTH_AAD_OCTETS)
+            or _int(args[8]) != _AUTH_AAD_OCTETS
+            or not isinstance(handle, CK_OBJECT_HANDLE)
+            or handle.value != 0
+            or len(fields) != len(entries)
+            or not _auth_template_matches(
+                fields, {**_AUTH_AES_SESSION, CKA_EXTRACTABLE: False, ck.CKA_ENCRYPT: True}
+            )
+        ):
+            raise AdmissionError(
+                "Authenticated unwrap requires one opaque owned AES session object."
+            )
 
 
 def pbkdf2_params2_available(raw: RawPKCS11) -> bool:
@@ -483,6 +638,7 @@ class SessionObjectGuard:
         self._labelled: set[int] = set()
         self._generated_pq_public: dict[int, int] = {}
         self._confirmed_pq_public: set[int] = set()
+        self._authenticated_roles: dict[int, str] = {}
 
     def defer_destroy_until_session_close(self, handle: int) -> None:
         """Leave this already-owned key to the enclosing session teardown."""
@@ -593,6 +749,13 @@ class SessionObjectGuard:
             _no_additional_derived_keys(args[1], self._owned, _int(args[2]))
         if name in _KEM_CREATE_CALLS:
             _kem_call_shape(name, args)
+        if name in _AUTH_TRANSFERS:
+            _authenticated_transport_shape(name, args, self._raw, self._authenticated_roles)
+        role = (
+            _authenticated_fixture_role(_attrs(args[1], _int(args[2])))
+            if name == "C_CreateObject"
+            else None
+        )
         rv = getattr(self._raw, name)(*args)
         if rv == CKR_OK and templates:
             handles = [
@@ -604,6 +767,8 @@ class SessionObjectGuard:
             ):
                 raise AdmissionError("Provider did not return new distinct session-object handles.")
             self._owned.update(handles)
+            if role is not None:
+                self._authenticated_roles[handles[0]] = role
             if name == "C_CreateObject" and any(
                 _bounded_label(attribute) for attribute in _attrs(args[1], _int(args[2]))
             ):
@@ -643,6 +808,7 @@ class SessionObjectGuard:
             self._labelled.discard(_int(args[1]))
             self._generated_pq_public.pop(_int(args[1]), None)
             self._confirmed_pq_public.discard(_int(args[1]))
+            self._authenticated_roles.pop(_int(args[1]), None)
         return rv
 
     def __getattr__(self, name: str) -> Any:
