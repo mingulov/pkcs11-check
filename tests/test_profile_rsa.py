@@ -708,3 +708,236 @@ def test_rsa_legacy_verify_uses_fixed_external_signature(form, key_mechanism, di
         assert receipt["parameters"]["check_method"] == "known_answer"
         assert receipt["oracle"]["comparison"] == ("match" if mode == "ok" else "not_applicable")
         assert receipt["ckr"] == (ck.CKR_OK if mode == "ok" else ck.CKR_SIGNATURE_INVALID)
+
+
+_PSS_HOST_CASES = (
+    (
+        "rsa2048-sha224-mgf-sha224-salt0",
+        2048,
+        hashes.SHA224,
+        ck.CKM_SHA224,
+        ck.CKM_SHA224_RSA_PKCS_PSS,
+        hashes.SHA224,
+        ck.CKG_MGF1_SHA224,
+        0,
+    ),
+    (
+        "rsa2048-sha224-mgf-sha224-salt20",
+        2048,
+        hashes.SHA224,
+        ck.CKM_SHA224,
+        ck.CKM_SHA224_RSA_PKCS_PSS,
+        hashes.SHA224,
+        ck.CKG_MGF1_SHA224,
+        20,
+    ),
+    (
+        "rsa2048-sha256-mgf-sha384-salt32",
+        2048,
+        hashes.SHA256,
+        ck.CKM_SHA256,
+        ck.CKM_SHA256_RSA_PKCS_PSS,
+        hashes.SHA384,
+        ck.CKG_MGF1_SHA384,
+        32,
+    ),
+    (
+        "rsa3072-sha256-mgf-sha256-salt32",
+        3072,
+        hashes.SHA256,
+        ck.CKM_SHA256,
+        ck.CKM_SHA256_RSA_PKCS_PSS,
+        hashes.SHA256,
+        ck.CKG_MGF1_SHA256,
+        32,
+    ),
+    (
+        "rsa4096-sha384-mgf-sha384-salt48",
+        4096,
+        hashes.SHA384,
+        ck.CKM_SHA384,
+        ck.CKM_SHA384_RSA_PKCS_PSS,
+        hashes.SHA384,
+        ck.CKG_MGF1_SHA384,
+        48,
+    ),
+    (
+        "rsa4096-sha512-mgf-sha512-salt32",
+        4096,
+        hashes.SHA512,
+        ck.CKM_SHA512,
+        ck.CKM_SHA512_RSA_PKCS_PSS,
+        hashes.SHA512,
+        ck.CKG_MGF1_SHA512,
+        32,
+    ),
+    (
+        "rsa4096-sha512-mgf-sha512-salt64",
+        4096,
+        hashes.SHA512,
+        ck.CKM_SHA512,
+        ck.CKM_SHA512_RSA_PKCS_PSS,
+        hashes.SHA512,
+        ck.CKG_MGF1_SHA512,
+        64,
+    ),
+)
+_PSS_MESSAGE = b"pkcs11-check positive public signing workflow v1"
+
+
+@pytest.fixture(scope="module")
+def pss_host_keys():
+    return {
+        size: rsa.generate_private_key(public_exponent=65537, key_size=size)
+        for size in (2048, 3072, 4096)
+    }
+
+
+@pytest.mark.parametrize(
+    "recipe_id,key_bits,hash_type,hash_id,combined_id,mgf_type,mgf_id,salt",
+    _PSS_HOST_CASES,
+    ids=[row[0] for row in _PSS_HOST_CASES],
+)
+@pytest.mark.parametrize("form", ("provider_message", "host_digest"))
+def test_pss_host_sign_controls_check_emitted_signature_in_exact_positive_form(
+    monkeypatch,
+    pss_host_keys,
+    recipe_id,
+    key_bits,
+    hash_type,
+    hash_id,
+    combined_id,
+    mgf_type,
+    mgf_id,
+    salt,
+    form,
+):
+    from pkcs11_check.testcases.characterization_disposable import probe_sign as p
+
+    check = p.test_rsa_pss_sign_parameter_control
+    key = pss_host_keys[key_bits]
+    digest = hash_type()
+    mgf_digest = mgf_type()
+    pad = padding.PSS(mgf=padding.MGF1(mgf_digest), salt_length=salt)
+    width = key_bits // 8
+    raw_form = form == "host_digest"
+    mechanism = ck.CKM_RSA_PKCS_PSS if raw_form else combined_id
+    hasher = hashes.Hash(digest)
+    hasher.update(_PSS_MESSAGE)
+    expected_data = hasher.finalize() if raw_form else _PSS_MESSAGE
+    monkeypatch.setattr(p, "_new_pss_host_key", lambda bits: pss_host_keys[bits])
+
+    class PssDouble(Module):
+        def available_function_names(self):
+            return {"C_CreateObject", "C_DestroyObject", "C_SignInit", "C_Sign"}
+
+        def C_CreateObject(self, sh, ptr, n, out):  # noqa: N802
+            fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
+            assert len(fields[ck.CKA_MODULUS]) == width
+            assert fields[ck.CKA_SIGN] == b"\1"
+            assert fields[ck.CKA_TOKEN] == fields[ck.CKA_PRIVATE] == b"\0"
+            assert ck.CKA_VERIFY not in fields
+            return super().C_CreateObject(sh, ptr, n, out)
+
+        def C_SignInit(self, sh, packed, key_handle):  # noqa: N802
+            assert packed._obj.mechanism == mechanism
+            assert packed._obj.ulParameterLen == ctypes.sizeof(ck.CK_RSA_PKCS_PSS_PARAMS)
+            params = ck.CK_RSA_PKCS_PSS_PARAMS.from_address(packed._obj.pParameter)
+            assert (params.hashAlg, params.mgf, params.sLen) == (hash_id, mgf_id, salt)
+            return super().C_SignInit(sh, packed, key_handle)
+
+        def C_Sign(self, sh, src, n, dst, length):  # noqa: N802
+            self.calls.append("sign")
+            assert sh == 3 and length._obj.value == width == len(dst)
+            assert bytes(src[:n]) == expected_data
+            if self.mode == "buffer":
+                length._obj.value = width + 1
+                return ck.CKR_BUFFER_TOO_SMALL
+            data = _PSS_MESSAGE if self.mode == "ok" else b"another ordinary public message"
+            dst[:] = self.key.sign(data, pad, digest)
+            return ck.CKR_OK
+
+    parameters = []
+    for mode, ckr, stage, comparison, calls in (
+        ("ok", ck.CKR_OK, "C_Sign", "match", ["create", "init", "sign", "destroy"]),
+        ("mismatch", ck.CKR_OK, "C_Sign", "mismatch", ["create", "init", "sign", "destroy"]),
+        (
+            "init",
+            ck.CKR_MECHANISM_PARAM_INVALID,
+            "C_SignInit",
+            "not_applicable",
+            ["create", "init", "destroy"],
+        ),
+        ("buffer", ck.CKR_BUFFER_TOO_SMALL, "C_Sign", "not_applicable", ["create", "init", "sign"]),
+    ):
+        raw = PssDouble(key, mode)
+        guard = SessionObjectGuard(raw, session=3, slot=1)
+        objects = OwnedObjects(
+            SimpleNamespace(raw=guard, sh=3, slot_id=1, has_mechanism=lambda _: True)
+        )
+        receipts = []
+        try:
+            check(objects, lambda _, receipt: receipts.append(receipt), recipe_id, form)
+        finally:
+            objects.close()
+        [receipt] = receipts
+        assert valid_observation(receipt)
+        assert raw.calls == calls and receipt["operation"] == "C_Sign"
+        assert receipt["context"]["mechanism_id"] == mechanism
+        assert receipt["context"]["returned_stage"] == stage
+        assert receipt["ckr"] == ckr and receipt["oracle"]["comparison"] == comparison
+        if mode == "buffer":
+            assert receipt["context"]["cleanup_deferred_to_session_close"] is True
+            assert receipt["context"]["returned_length"] == width + 1
+            assert guard.is_destroy_deferred(19)
+        params = receipt["parameters"]
+        assert params["check_method"] == "independent_implementation"
+        assert params["input_form"] == form and params["input_length"] == len(expected_data)
+        assert params["key_bits"] == key_bits and params["signature_length"] == width
+        assert params["digest_name"] == digest.name and params["mgf_hash"] == mgf_digest.name
+        assert params["salt_length"] == salt
+        parameters.append(params)
+    assert all(params == parameters[0] for params in parameters)
+
+
+def test_pss_host_control_cannot_start_if_local_oracle_is_unavailable(monkeypatch, pss_host_keys):
+    from pkcs11_check.testcases.characterization_disposable import probe_sign as p
+
+    def missing_algorithm(*_):
+        raise UnsupportedAlgorithm("fixture oracle absent")
+
+    host = SimpleNamespace(
+        public_key=lambda: pss_host_keys[2048].public_key(),
+        sign=missing_algorithm,
+    )
+    monkeypatch.setattr(p, "_new_pss_host_key", lambda bits: host)
+
+    def unexpected_native(*_):
+        raise AssertionError("A PSS operation started without an available independent host oracle")
+
+    names = {"C_CreateObject", "C_DestroyObject", "C_SignInit", "C_Sign"}
+    raw = SimpleNamespace(
+        available_function_names=lambda: names, **dict.fromkeys(names, unexpected_native)
+    )
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=1),
+            sh=3,
+            slot_id=1,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        with pytest.raises(pytest.skip.Exception):
+            p.test_rsa_pss_sign_parameter_control(
+                objects,
+                lambda tag, r: receipts.append((tag, r)),
+                "rsa2048-sha224-mgf-sha224-salt0",
+                "provider_message",
+            )
+    finally:
+        objects.close()
+    [(tag, receipt)] = receipts
+    assert tag == "pkcs11_admission_v2" and receipt["reason"] == "host_oracle_unavailable"
+    assert receipt["operation_attempted"] is False

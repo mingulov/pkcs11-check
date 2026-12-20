@@ -4,6 +4,8 @@ import ctypes
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from cryptography.exceptions import InvalidSignature
+
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import PackedMechanism, mech_ulong
@@ -55,22 +57,28 @@ _X25519 = _RoundTrip(
 _SIG_REFUSALS = (int(ck.CKR_SIGNATURE_INVALID), int(ck.CKR_SIGNATURE_LEN_RANGE))
 
 
-def _capture_signature(
-    objects: OwnedObjects, obs: CryptoObservation, private: int, recipe: _RoundTrip
+def capture_fixed_signature(
+    objects: OwnedObjects,
+    obs: CryptoObservation,
+    private: int,
+    packed: PackedMechanism,
+    data: bytes,
+    width: int,
+    *,
+    verify_externally: Callable[[bytes], None] | None = None,
 ) -> bytes | None:
+    """Sign once at a known width; preserve terminal CKR and cleanup separately."""
     raw, sh = objects.session.raw, objects.session.sh
-    packed = recipe.pack()
     rv = int(raw.C_SignInit(sh, packed.byref(), private))
     if rv != ck.CKR_OK:
         if not obs.refusal_if_measured(rv, "C_SignInit"):
             raise unexpected_return("C_SignInit", rv)
         return None
 
-    width = recipe.signature_length
     signature = (ck.CK_BYTE * width)()
     length = ck.CK_ULONG(width)
-    data = to_ubyte_buf(recipe.message)
-    rv = int(raw.C_Sign(sh, data, len(data), signature, ctypes.byref(length)))
+    input_buffer = to_ubyte_buf(data)
+    rv = int(raw.C_Sign(sh, input_buffer, len(data), signature, ctypes.byref(length)))
     if rv != ck.CKR_OK:
         facts: PublicFields = {}
         if rv in (ck.CKR_BUFFER_TOO_SMALL, ck.CKR_PENDING):
@@ -83,13 +91,23 @@ def _capture_signature(
             raise unexpected_return("C_Sign", rv)
         return None
 
-    obs.complete(
-        comparison="not_applicable" if length.value == width else "mismatch",
-        facts={"returned_length": length.value},
-    )
-    if length.value > width:
-        raise OutputLengthOverrunError(call="C_Sign", capacity=width, reported=length.value)
-    return bytes(signature) if length.value == width else None
+    facts = {"returned_length": length.value}
+    if length.value != width:
+        obs.complete(comparison="mismatch", facts=facts)
+        if length.value > width:
+            raise OutputLengthOverrunError(call="C_Sign", capacity=width, reported=length.value)
+        return None
+    actual = bytes(signature)
+    if verify_externally is None:
+        obs.complete(comparison="not_applicable", facts=facts)
+    else:
+        try:
+            verify_externally(actual)
+        except InvalidSignature:
+            obs.complete(comparison="mismatch", facts=facts)
+        else:
+            obs.complete(comparison="match", facts=facts)
+    return actual
 
 
 def _measure_round_trip(
@@ -167,7 +185,9 @@ def _measure_round_trip(
         return
     generation.complete(comparison="not_applicable")
 
-    signature = _capture_signature(objects, sign, private, recipe)
+    signature = capture_fixed_signature(
+        objects, sign, private, recipe.pack(), recipe.message, recipe.signature_length
+    )
     if signature is None:
         return
     packed = recipe.pack()  # The fresh Verify parameter cannot borrow mutated Sign storage.
