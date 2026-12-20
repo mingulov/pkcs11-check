@@ -369,6 +369,9 @@ def test_native_crypto_receipt_carries_literal_return_and_precise_stage(
         assert value["context"][key] == expected
     oracle_comparison = None if value["oracle"] is None else value["oracle"]["comparison"]
     assert oracle_comparison == comparison
+    if value["oracle"] is not None:
+        expected_method = "independent_implementation" if case.startswith("mac") else "known_answer"
+        assert value["parameters"]["check_method"] == expected_method
     if case == "aes-import-reject":
         assert value["mechanism"] is None and value["ckr"] == 0xD1
         assert value["parameters"] == {

@@ -100,6 +100,7 @@ def test_hmac_shapes(
         "C_Sign" if case.sign else "C_Verify",
         mechanism,
         {
+            "check_method": "independent_implementation",
             "key_bits": len(key) * 8,
             "key_usage": "sign" if case.sign else "verify",
             "key_type": "CKK_GENERIC_SECRET",

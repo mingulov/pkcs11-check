@@ -136,6 +136,7 @@ def test_gcm_buffer_and_iv(
         operation,
         CKM_AES_GCM,
         {
+            "check_method": "independent_implementation" if shape.encrypt else "known_answer",
             "key_bits": len(key) * 8,
             "key_usage": "encrypt" if shape.encrypt else "decrypt",
             "message_length": len(plain),

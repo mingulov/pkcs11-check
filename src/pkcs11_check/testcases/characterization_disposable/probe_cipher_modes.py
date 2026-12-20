@@ -109,6 +109,7 @@ def test_additional_cipher_public_known_answer(
         operation=operation,
         mechanism=mechanism,
         parameters={
+            "check_method": "known_answer",
             "key_bits": len(key_data) * 8,
             "key_usage": direction,
             "mode": mode,

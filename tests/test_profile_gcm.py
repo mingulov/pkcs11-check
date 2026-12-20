@@ -203,6 +203,8 @@ def test_query_and_data_have_distinct_lengths_and_returns(plan, mode, calls, rv,
         assert facts["output_pointer_present"] is True and facts["returned_length"] == returned
         assert item["parameters"]["output_capacity"] == calls[-1]
     assert item["oracle"]["comparison"] == ("not_applicable" if rv else "match")
+    expected_method = "independent_implementation" if plan.startswith("encrypt") else "known_answer"
+    assert item["parameters"]["check_method"] == expected_method
 
 
 @pytest.mark.parametrize(

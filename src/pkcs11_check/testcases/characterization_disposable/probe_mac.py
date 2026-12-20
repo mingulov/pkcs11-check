@@ -58,6 +58,7 @@ def test_public_mac_known_answer(
         operation="C_Sign",
         mechanism=mech,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": len(_KEY) * 8,
             "key_usage": "sign",
             "message_length": len(_MESSAGE),

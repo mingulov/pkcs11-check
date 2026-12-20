@@ -126,6 +126,7 @@ def test_digest_width_and_long_rfc_inputs_are_distinct(hash_name, width, directi
         assert obs["parameters"]["key_bits"] == len(raw.key) * 8
         assert obs["parameters"]["message_length"] == len(raw.message)
         assert obs["parameters"]["tag_bits"] == width * 8
+        assert obs["parameters"]["check_method"] == "independent_implementation"
         assert obs["oracle"]["comparison"] == "match"
         assert raw.key.hex() not in repr(obs)
 
@@ -137,6 +138,8 @@ def test_general_mac_truncates_external_reference_and_preserves_ckr(name, direct
     assert raw.width < len(raw.key) and item["oracle"]["comparison"] == "match"
     assert item["parameters"]["tag_bits"] == raw.width * 8
     raw, obs = measure(f"{name}-general-{direction}", "bad")
+    assert item["parameters"]["check_method"] == "independent_implementation"
+    assert obs["parameters"] == item["parameters"]
     if direction == "sign":
         assert obs["ckr"] == 0 and obs["oracle"]["comparison"] == "mismatch"
     else:
