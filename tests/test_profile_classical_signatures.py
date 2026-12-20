@@ -357,3 +357,194 @@ def test_dsa_retires_unsupported_host_oracle_before_provider(
     [(tag, receipt)] = records
     assert tag == "pkcs11_admission_v2" and receipt["reason"] == "host_oracle_unavailable"
     assert receipt["operation_attempted"] is False
+
+
+_RFC8032_VERIFY = [
+    (
+        "ed25519ctx-foo",
+        "Ed25519ctx",
+        b"foo",
+        bytes.fromhex("f726936d19c800494e3fdaff20b276a8"),
+        "96df09e1fe6dc0818a4e2fec756d0c3a0c2a8ae0acbb2594b25a892819230f50",
+    ),
+    (
+        "ed25519ctx-bar",
+        "Ed25519ctx",
+        b"bar",
+        bytes.fromhex("f726936d19c800494e3fdaff20b276a8"),
+        "5c3294427ef4094089259cea93a5989988222596854be3dead5f90bdac041790",
+    ),
+    (
+        "ed25519ph-abc",
+        "Ed25519ph",
+        b"",
+        b"abc",
+        "499ad6884352539a47e9a82eedf0a4ba42a10baf9435ed256b8ae93c0b76dcab",
+    ),
+    (
+        "ed448-rfc8032-one-byte",
+        "Ed448",
+        b"",
+        b"\x03",
+        "a609a83ed0140279f82a14068099fc329bd382ef615d3482f86633fed2d5bd47",
+    ),
+    (
+        "ed448-rfc8032-context",
+        "Ed448",
+        b"foo",
+        b"\x03",
+        "1e78a1a628d998253c66c094a51d108a0c0f3430b11328887bee5606be67efec",
+    ),
+    (
+        "ed448ph-abc",
+        "Ed448ph",
+        b"",
+        b"abc",
+        "3f02d63ce7effc729ed94a9003bb3f04291ec7d99ba62325311f3e351aea2237",
+    ),
+    (
+        "ed448ph-abc-context",
+        "Ed448ph",
+        b"foo",
+        b"abc",
+        "9a400e67b329ec335b70476a64b741cbc878d67796ac9af604303d3a1349e0d5",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "vector_id,instance,context,message,public_and_sig_sha256",
+    _RFC8032_VERIFY,
+    ids=[row[0] for row in _RFC8032_VERIFY],
+)
+def test_rfc8032_verify_keeps_public_fixture_context_and_provider_message(
+    vector_id, instance, context, message, public_and_sig_sha256
+):
+    from pkcs11_check.testcases.characterization_disposable import probe_verify as p
+
+    check = p.test_eddsa_verify_rfc8032_public_signature
+    ed25519_case = instance.startswith("Ed25519")
+    width = 32 if ed25519_case else 57
+    curve_name = b"\x13\x0cedwards25519" if ed25519_case else b"\x13\x0aedwards448"
+    prehash = instance.endswith("ph")
+
+    class EdwardsVerifyDouble:
+        def __init__(self, mode):
+            self.mode = mode
+            self.calls = []
+            self.public = b""
+
+        def available_function_names(self):
+            functions = {"C_CreateObject", "C_DestroyObject", "C_VerifyInit", "C_Verify"}
+            if self.mode == "missing":
+                functions.remove("C_Verify")
+            if self.mode == "missing-destroy":
+                functions.remove("C_DestroyObject")
+            return functions
+
+        def C_CreateObject(self, sh, ptr, n, out):  # noqa: N802
+            self.calls.append("create")
+            fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
+            assert sh == 3
+            assert fields[ck.CKA_TOKEN] == fields[ck.CKA_PRIVATE] == b"\0"
+            assert fields[ck.CKA_VERIFY] == b"\1"
+            assert int.from_bytes(fields[ck.CKA_CLASS], sys.byteorder) == ck.CKO_PUBLIC_KEY
+            assert int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_EC_EDWARDS
+            assert ck.CKA_VALUE not in fields
+            assert fields[ck.CKA_EC_PARAMS] == curve_name
+            self.public = fields[ck.CKA_EC_POINT]
+            assert len(self.public) == width
+            out._obj.value = 19
+            return ck.CKR_OK
+
+        def C_VerifyInit(self, sh, packed, key):  # noqa: N802
+            self.calls.append("init")
+            assert (sh, key) == (3, 19)
+            mech = packed._obj
+            assert mech.mechanism == ck.CKM_EDDSA
+            assert mech.ulParameterLen == ctypes.sizeof(ck.CK_EDDSA_PARAMS)
+            params = ck.CK_EDDSA_PARAMS.from_address(mech.pParameter)
+            assert params.phFlag == prehash and params.ulContextDataLen == len(context)
+            if context:
+                assert ctypes.string_at(params.pContextData, len(context)) == context
+            else:
+                assert not params.pContextData
+            return ck.CKR_MECHANISM_PARAM_INVALID if self.mode == "init-refused" else ck.CKR_OK
+
+        def C_Verify(self, sh, data, size, signature, signature_size):  # noqa: N802
+            self.calls.append("verify")
+            assert sh == 3
+            assert size == len(message) and bytes(data[:size]) == message
+            assert signature_size == 2 * width
+            assert hashlib.sha256(self.public + bytes(signature[:signature_size])).hexdigest() == (
+                public_and_sig_sha256
+            )
+            return ck.CKR_SIGNATURE_INVALID if self.mode == "verify-refused" else ck.CKR_OK
+
+        def C_DestroyObject(self, sh, key):  # noqa: N802
+            self.calls.append("destroy")
+            assert (sh, key) == (3, 19)
+            return ck.CKR_OK
+
+    planned = []
+    for mode, expected_calls, expected_ckr, expected_stage in (
+        ("ok", ["create", "init", "verify", "destroy"], ck.CKR_OK, "C_Verify"),
+        (
+            "init-refused",
+            ["create", "init", "destroy"],
+            ck.CKR_MECHANISM_PARAM_INVALID,
+            "C_VerifyInit",
+        ),
+        (
+            "verify-refused",
+            ["create", "init", "verify", "destroy"],
+            ck.CKR_SIGNATURE_INVALID,
+            "C_Verify",
+        ),
+        ("missing", [], None, "C_Verify"),
+        ("missing-destroy", [], None, "C_DestroyObject"),
+    ):
+        raw = EdwardsVerifyDouble(mode)
+        objects = OwnedObjects(
+            SimpleNamespace(
+                raw=SessionObjectGuard(raw, session=3, slot=1),
+                sh=3,
+                slot_id=1,
+                has_mechanism=lambda _: True,
+            )
+        )
+        records = []
+        record = lambda key, value: records.append((key, value))  # noqa: E731
+        try:
+            if mode.startswith("missing"):
+                with pytest.raises(pytest.skip.Exception):
+                    check(objects, record, vector_id)
+            else:
+                check(objects, record, vector_id)
+        finally:
+            objects.close()
+        [(tag, receipt)] = records
+        assert raw.calls == expected_calls
+        if mode.startswith("missing"):
+            assert tag == "pkcs11_admission_v2" and receipt["prerequisite"] == expected_stage
+            continue
+        assert tag == "pkcs11_characterization_v2" and valid_observation(receipt)
+        assert receipt["operation"] == "C_Verify"
+        assert receipt["context"]["returned_stage"] == expected_stage
+        assert receipt["ckr"] == expected_ckr
+        params = receipt["parameters"]
+        assert params["mechanism_parameters"] == "explicit"
+        assert params["fixture"] == f"rfc8032-{vector_id}"
+        assert params["parameter_set"] == instance and params["context_length"] == len(context)
+        assert params["signature_length"] == 2 * width and params["message_length"] == len(message)
+        assert params["input_form"] == "provider_message"
+        assert params["point_encoding"] == "raw"
+        assert params["key_encoding"] == "edwards-public-point-curve-name"
+        assert params["check_method"] == "known_answer"
+        if prehash:
+            assert params["digest_name"] == ("sha512" if ed25519_case else "shake256")
+        else:
+            assert "digest_name" not in params
+        assert receipt["oracle"]["comparison"] == ("match" if mode == "ok" else "not_applicable")
+        planned.append(params)
+    assert planned[0] == planned[1] == planned[2]
