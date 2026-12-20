@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import ctypes
-from typing import Any
+from typing import Any, Literal, cast
 
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.recipes import import_secret_key
 from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -45,6 +46,11 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._x942_positive_fixture import X942_APPENDIX_A3_BOB
+from pkcs11_check.testcases.characterization_disposable._ike1_prf_fixture import (
+    IKE1_PRF_COOKIES,
+    IKE1_PRF_GXY,
+    IKE1_PRF_SKEYID,
+)
 
 # The clauses below are a case safety invariant, not an untrusted provider
 # sandbox. The operator still supplies an authorized disposable environment.
@@ -161,6 +167,7 @@ _IKEV2_DATA_ONLY_DERIVATIONS = {ck.CKM_IKE_PRF_DERIVE, ck.CKM_IKE2_PRF_PLUS_DERI
 _DERIVATIONS = {
     *_IKEV2_DATA_ONLY_DERIVATIONS,
     ck.CKM_IKE1_EXTENDED_DERIVE,
+    ck.CKM_IKE1_PRF_DERIVE,
     *_TLS_EXPORTER_DERIVATIONS,
     *_TLS_DH_MASTER_DERIVATIONS,
     *_ENCRYPT_DATA_ECB_ABIS,
@@ -620,6 +627,38 @@ def _validate_ike1_quick_mode(mechanism: CK_MECHANISM, ptr: Any, count: int) -> 
     _validate_ike_target(ptr, count, (32,))
 
 
+def _validate_ike1_first_prf(
+    mechanism: CK_MECHANISM,
+    ptr: Any,
+    count: int,
+    base: int,
+    roles: dict[int, str],
+) -> None:
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
+        ck.CK_IKE1_PRF_DERIVE_PARAMS
+    ):
+        raise AdmissionError("Disposable IKEv1 PRF requires its exact standard ABI.")
+    params = ck.CK_IKE1_PRF_DERIVE_PARAMS.from_address(mechanism.pParameter)
+    if (
+        params.prfMechanism != ck.CKM_SHA_1_HMAC
+        or params.bHasPrevKey
+        or params.hPrevKey
+        or params.keyNumber != 0
+        or roles.get(base) != "skeyid"
+        or roles.get(params.hKeygxy) != "gxy"
+        or not params.pCKYi
+        or params.ulCKYiLen != 8
+        or ctypes.string_at(params.pCKYi, params.ulCKYiLen) != IKE1_PRF_COOKIES[0]
+        or not params.pCKYr
+        or params.ulCKYrLen != 8
+        or ctypes.string_at(params.pCKYr, params.ulCKYrLen) != IKE1_PRF_COOKIES[1]
+    ):
+        raise AdmissionError(
+            "Disposable IKEv1 PRF needs the two exact owned inputs and no prior key."
+        )
+    _validate_ike_target(ptr, count, (16,))
+
+
 def _validate_ike_target(ptr: Any, count: int, widths: tuple[int, ...]) -> None:
     entries = _attrs(ptr, count)
     expected = {
@@ -823,6 +862,31 @@ class SessionObjectGuard:
         self._generated_pq_public: dict[int, int] = {}
         self._confirmed_pq_public: set[int] = set()
         self._authenticated_roles: dict[int, str] = {}
+        self._ike1_prf_roles: dict[int, str] = {}
+
+    def import_ike1_prf_fixture(self, role: Literal["skeyid", "gxy"]) -> int:
+        """Create only the named fixed fixture and tag its actual fresh handle."""
+        if role == "skeyid":
+            key_type, data = ck.CKK_SHA_1_HMAC, IKE1_PRF_SKEYID
+        elif role == "gxy":
+            key_type, data = ck.CKK_GENERIC_SECRET, IKE1_PRF_GXY
+        else:
+            raise AdmissionError("Unknown disposable IKEv1 PRF input role.")
+        handle = import_secret_key(
+            cast(RawPKCS11, self),
+            self._session,
+            key_type,
+            data,
+            {
+                ck.CKA_TOKEN: False,
+                ck.CKA_PRIVATE: False,
+                ck.CKA_SENSITIVE: True,
+                ck.CKA_EXTRACTABLE: False,
+                ck.CKA_DERIVE: True,
+            },
+        )
+        self._ike1_prf_roles[handle] = role
+        return handle
 
     def defer_destroy_until_session_close(self, handle: int) -> None:
         """Leave this already-owned key to the enclosing session teardown."""
@@ -896,6 +960,10 @@ class SessionObjectGuard:
             handle in self._tls_dh_masters for handle in handles_in
         ):
             raise AdmissionError("Disposable TLS DH masters have no generic object permissions.")
+        if name not in ("C_DeriveKey", "C_DestroyObject") and any(
+            handle in self._ike1_prf_roles for handle in handles_in
+        ):
+            raise AdmissionError("Disposable IKEv1 PRF inputs have no generic object permissions.")
         if name == "C_DestroyObject" and self.is_destroy_deferred(_int(args[1])):
             raise AdmissionError("Disposable profile object is deferred to session teardown.")
         if name == "C_GetAttributeValue":
@@ -937,8 +1005,22 @@ class SessionObjectGuard:
         tls_master_output = False
         if name == "C_DeriveKey":
             base = _int(args[2])
-            _no_additional_derived_keys(args[1], self._owned - self._tls_dh_masters, base)
+            _no_additional_derived_keys(
+                args[1],
+                self._owned - self._tls_dh_masters - self._ike1_prf_roles.keys(),
+                base,
+            )
             mechanism = args[1]._obj
+            if base in self._ike1_prf_roles and mechanism.mechanism != ck.CKM_IKE1_PRF_DERIVE:
+                raise AdmissionError("Disposable IKEv1 PRF inputs are not generic derive bases.")
+            if mechanism.mechanism == ck.CKM_IKE1_PRF_DERIVE:
+                _validate_ike1_first_prf(
+                    mechanism,
+                    args[3],
+                    _int(args[4]),
+                    base,
+                    self._ike1_prf_roles,
+                )
             if base in self._tls_dh_masters:
                 _validate_tls_dh_exporter(mechanism, args[3], _int(args[4]))
             tls_master_output = mechanism.mechanism in _TLS_DH_MASTER_DERIVATIONS
@@ -1021,6 +1103,7 @@ class SessionObjectGuard:
             self._generated_pq_public.pop(_int(args[1]), None)
             self._confirmed_pq_public.discard(_int(args[1]))
             self._authenticated_roles.pop(_int(args[1]), None)
+            self._ike1_prf_roles.pop(_int(args[1]), None)
         return rv
 
     def __getattr__(self, name: str) -> Any:
