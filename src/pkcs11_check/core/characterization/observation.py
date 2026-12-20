@@ -265,18 +265,18 @@ def _consistent_signature_progress(
             return False
         if context["final_stage"] != _FINAL_BY_MESSAGE.get(operation):
             return False
-        if stage == context["final_stage"]:
-            if context["final_ckr"] != primary_ckr:
+        final_ckr = context["final_ckr"]
+        if final_ckr != 0 or context["data_ckr"] == 0:
+            if stage != context["final_stage"] or primary_ckr != final_ckr:
                 return False
-        elif not (
-            context["final_ckr"] == 0
-            and stage == context["data_stage"]
-            and primary_ckr == context["data_ckr"] != 0
-        ):
+        # A successful Final still leaves a rejected signature as the primary result.
+        elif stage != context["data_stage"] or primary_ckr != context["data_ckr"]:
             return False
     status = context.get("cleanup_cancel_status")
     if status is None:
         return True
+    if operation not in _SIGNATURE_OPERATIONS:
+        return False
     stage, rv = context.get("cleanup_stage"), context.get("cleanup_cancel_ckr")
     deferred = context.get("cleanup_deferred_to_session_close", False)
     if status == "succeeded":
@@ -303,13 +303,13 @@ def valid_error_progress(value: object, operation: str, stage: str | None, ckr: 
 
 def signature_cancel_status(value: Mapping[str, Any]) -> str | None:
     """Interpret both the explicit status and the equivalent older driver facts."""
+    if value["operation"] not in _SIGNATURE_OPERATIONS:
+        return None
     context = value["context"]
     if status := context.get("cleanup_cancel_status"):
         return str(status)
-    if (
-        value["operation"] in _SIGNATURE_OPERATIONS
-        and {"init_ckr", "completed_steps"} <= context.keys()
-        and context.get("cleanup_deferred_to_session_close")
+    if {"init_ckr", "completed_steps"} <= context.keys() and context.get(
+        "cleanup_deferred_to_session_close"
     ):
         stage = context.get("cleanup_stage")
         if stage == "C_SessionCancel":
@@ -378,17 +378,28 @@ def valid_observation(value: object) -> bool:
         return False
     if behavior != "returned" and ckr == 0:
         return False
+    context = value["context"]
     if oracle is None:
-        return True
+        return "data_ckr" not in context
     if not isinstance(oracle, dict) or set(oracle) != {"id", "comparison"}:
         return False
     comparison = oracle["comparison"]
-    return (
+    if not (
         _token(oracle["id"], _SYMBOL)
         and isinstance(comparison, str)
         and comparison in _COMPARISONS
         and (ckr == 0 or comparison == "not_applicable")
-    )
+    ):
+        return False
+    if "data_ckr" not in context:
+        return True
+    if "final_ckr" not in context:
+        return False
+    if ckr == 0:
+        data_comparison: str = context["data_comparison"]
+        return comparison == data_comparison
+    final_ckr: int = context["final_ckr"]
+    return behavior == "rejected" or (behavior == "refused" and final_ckr != 0)
 
 
 def observed_label(value: Mapping[str, Any]) -> str:

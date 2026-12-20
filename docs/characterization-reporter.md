@@ -124,13 +124,17 @@ Missing shards and unstarted cases are not provider refusals.
   completed collection contributes to measured and matched operation counts.
   A Final refusal can therefore retain a data match and still count as a
   refusal for the operation.
+  For this format, a completed comparison requires successful data and Final
+  returns and agreement with the data comparison. When Final succeeds after a
+  signature rejection, the primary result remains that rejection.
 - If signature cancellation is unavailable, the attempt can enter definitive
   coverage only with a single case-bound `C_CloseSession` receipt carrying
   `CKR_OK` and outcome `ok`. A returned cancellation failure or interruption
   leaves the operation partial, even when session close releases its key.
   The rule also applies to older signature driver receipts that record the
   equivalent cancellation and deferral facts. The primary operation result
-  and cancellation facts remain visible.
+  and cancellation facts remain visible. Explicit signature cancellation
+  statuses are reserved for signature operations.
 - `coverage[LABEL]` juxtaposes the IDs and flags in each snapshot with the
   completed operation measurements in the same supplied report. This is
   report-wide overlap, a navigation aid across isolated sessions, not proof
