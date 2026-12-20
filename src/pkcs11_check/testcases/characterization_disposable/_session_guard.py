@@ -9,7 +9,7 @@ from pkcs11_check.core.characterization.disposable_admission import AdmissionErr
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.recipes import import_secret_key
-from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ATTRIBUTE_PTR,
@@ -51,6 +51,11 @@ from pkcs11_check.testcases.characterization_disposable._ike1_prf_fixture import
     IKE1_PRF_GXY,
     IKE1_PRF_SKEYID,
 )
+
+
+class PqPublicIdentityReadError(CkrAssertionError):
+    """The guard's public class/type lookup returned a CKR, before any value read."""
+
 
 # The clauses below are a case safety invariant, not an untrusted provider
 # sandbox. The operator still supplies an authorized disposable environment.
@@ -917,7 +922,10 @@ class SessionObjectGuard:
     def _confirm_pq_public(self, handle: int) -> None:
         if handle in self._confirmed_pq_public:
             return
-        self._confirm_public(handle, self._generated_pq_public[handle])
+        try:
+            self._confirm_public(handle, self._generated_pq_public[handle])
+        except CkrAssertionError as exc:
+            raise PqPublicIdentityReadError(str(exc), exc.rv, exc.operation) from exc
         self._confirmed_pq_public.add(handle)
 
     def _confirm_public(self, handle: int, kind: int) -> None:

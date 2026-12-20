@@ -17,6 +17,7 @@ from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.core.characterization.observation import valid_observation
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import mech_simple, template_from_dict
+from pkcs11_check.raw.recipes import AttrReadResult
 from pkcs11_check.testcases.characterization_disposable import probe_pq
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
@@ -447,6 +448,8 @@ class PqInteropDouble(PqDouble):
         if count == 2:
             assert (s, key, attrs[0].type, attrs[1].type) == (3, 11, ck.CKA_CLASS, ck.CKA_KEY_TYPE)
             self.calls.append("public-kind")
+            if self.mode == "public-identity-refused":
+                return ck.CKR_ATTRIBUTE_TYPE_INVALID
             object_class = ck.CKO_PRIVATE_KEY if self.mode == "wrong-class" else ck.CKO_PUBLIC_KEY
             key_kind = ck.CKK_ML_DSA if self.mldsa is not None else ck.CKK_ML_KEM
             if self.mode == "wrong-key-type":
@@ -574,6 +577,32 @@ def test_mldsa_generated_signature_uses_independent_public_key(
         )
 
 
+def test_missing_public_attribute_does_not_fall_through_to_conformance(monkeypatch) -> None:
+    raw = PqInteropDouble()
+    objects = _objects(raw)
+    receipts = []
+
+    def read_empty(_raw, _sh, key, kinds, *, verify_delivery):
+        assert key == 11 and kinds == [ck.CKA_VALUE] and verify_delivery
+        return AttrReadResult()
+
+    def forbid_conformance(*_args, **_kwargs):
+        pytest.fail("A plain public-attribute absence must remain a collection error")
+
+    monkeypatch.setattr(probe_pq, "read_attributes", read_empty)
+    monkeypatch.setattr(probe_pq, "attr_or_record", forbid_conformance)
+    try:
+        with pytest.raises(RuntimeError, match="Raw public key attribute delivery was unproved"):
+            probe_pq.test_mldsa_generated_signature_checked_by_host(
+                objects, lambda name, row: receipts.append((name, row)), "ML-DSA-44"
+            )
+    finally:
+        objects.close()
+    assert raw.calls == ["generate"] and raw.destroyed == [12, 11]
+    [(_, primary)] = receipts
+    assert primary["operation"] == "C_GenerateKeyPair" and primary["ckr"] == ck.CKR_OK
+
+
 def test_pq_guard_never_reads_generated_private_value() -> None:
     raw = PqInteropDouble()
     objects = _objects(raw)
@@ -612,6 +641,52 @@ def test_guard_proves_public_class_and_key_type_before_value_read(mode: str) -> 
     assert raw.destroyed == [12, 11] and not raw.owned
     [(_, primary)] = receipts
     assert primary["operation"] == "C_GenerateKeyPair" and primary["ckr"] == ck.CKR_OK
+
+
+def test_native_pq_public_read_distinguishes_identity_refusal_from_value_outcome(tmp_path):
+    from pkcs11_check.core.characterization.native_profile import compare_profiles
+
+    profiles = {}
+    node = "testcases/characterization_disposable/probe_pq.py::generated_public"
+    for mode in ("match", "bad-delivery", "public-identity-refused"):
+        raw = PqInteropDouble(mode)
+        objects = _objects(raw)
+        receipts = []
+        try:
+            probe_pq.test_mldsa_generated_signature_checked_by_host(
+                objects, lambda _name, row: receipts.append(row), "ML-DSA-44"
+            )
+        finally:
+            objects.close()
+        if mode == "public-identity-refused":
+            assert raw.calls == ["generate", "public-kind"]
+        elif mode == "bad-delivery":
+            assert "public-attribute" in raw.calls and "sign" not in raw.calls
+        assert receipts[0]["operation"] == "C_GenerateKeyPair"
+        assert raw.destroyed == [12, 11]
+        profiles[mode] = profile_report(
+            capture(
+                tmp_path / mode,
+                session(
+                    phase("setup", node=node),
+                    phase("call", node=node, facts=receipts),
+                    phase("teardown", node=node),
+                ),
+            )
+        )
+    attr = {
+        row["scope"]["oracle"]: row
+        for row in compare_profiles(profiles)
+        if row["scope"]["operation"] == "C_GetAttributeValue"
+    }
+    assert set(attr) == {"standard-pq-public-class-type", "standard-pq-public-key-width"}
+    read = attr["standard-pq-public-key-width"]["profiles"]
+    assert read["match"]["recorded"] == {"match": 1}
+    assert read["bad-delivery"]["recorded"] == {"rejected": 1}
+    assert read["public-identity-refused"] is None
+    prove = attr["standard-pq-public-class-type"]["profiles"]
+    assert prove["public-identity-refused"]["recorded"] == {"rejected": 1}
+    assert prove["bad-delivery"] is None and prove["match"] is None
 
 
 def test_kem_comparison_identity_is_independent_of_sign_refusal():
