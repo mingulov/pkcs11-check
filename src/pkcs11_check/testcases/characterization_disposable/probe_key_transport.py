@@ -155,11 +155,18 @@ def test_aes_transport_direction(
         obs.parameters["target_key_bits"] = 128
     if direction != "unwrap":
         obs.parameters["output_capacity"] = capacity
+        obs.parameters["check_method"] = "independent_implementation"
     else:
         obs.parameters["effect"] = "aes-ecb-known-answer"
     obs.no_operation_if_unadvertised(session)
     obs.require_functions(
-        session, "C_CreateObject", "C_DestroyObject", *init, operation, check_flag=True
+        session,
+        "C_GetMechanismInfo",
+        "C_CreateObject",
+        "C_DestroyObject",
+        *init,
+        operation,
+        check_flag=True,
     )
     try:
         wrapped = _host_wrapped(variant, data)

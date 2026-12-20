@@ -36,7 +36,14 @@ class Module:
         self.secret = b""
 
     def available_function_names(self):
-        names = {"C_CreateObject", "C_DestroyObject", "C_DeriveKey", "C_EncryptInit", "C_Encrypt"}
+        names = {
+            "C_GetMechanismInfo",
+            "C_CreateObject",
+            "C_DestroyObject",
+            "C_DeriveKey",
+            "C_EncryptInit",
+            "C_Encrypt",
+        }
         if self.mode == "missing":
             names.remove("C_DeriveKey")
         if self.mode == "missing-effect":

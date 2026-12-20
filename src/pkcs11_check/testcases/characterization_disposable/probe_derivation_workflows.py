@@ -48,7 +48,12 @@ def _measure_derivation(
     raw, sh = session.raw, session.sh
     obs.no_operation_if_unadvertised(session)
     obs.require_functions(
-        session, "C_CreateObject", "C_DestroyObject", "C_DeriveKey", check_flag=True
+        session,
+        "C_GetMechanismInfo",
+        "C_CreateObject",
+        "C_DestroyObject",
+        "C_DeriveKey",
+        check_flag=True,
     )
     base = obs.import_handle(
         objects,
