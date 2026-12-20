@@ -38,6 +38,7 @@ _PORTABLE = (
     "tests/test_profile_rsa_transport.py",
     "tests/test_profile_authenticated_transport.py",
     "tests/test_profile_key_generation.py",
+    "tests/test_profile_domain_parameter_generation.py",
     "tests/test_profile_key_agreement.py",
     "tests/test_profile_x942_agreement.py",
     "tests/test_profile_montgomery_generation.py",

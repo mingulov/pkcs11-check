@@ -120,6 +120,13 @@ _TEMPLATES = {
     "C_EncapsulateKey": ((3, 4),),
     "C_DecapsulateKey": ((3, 4),),
 }
+# OASIS PKCS #11 v3.2 §§6.2.7, 6.4.9 and 6.4.13.
+# Third field is an explicitly requested subprime width, or 0 if irrelevant.
+PUBLIC_DOMAIN_GENERATORS = {
+    ck.CKM_DSA_PARAMETER_GEN: (ck.CKK_DSA, 1024, 0),
+    ck.CKM_DH_PKCS_PARAMETER_GEN: (ck.CKK_DH, 2048, 0),
+    ck.CKM_X9_42_DH_PARAMETER_GEN: (ck.CKK_X9_42_DH, 2048, 256),
+}
 _PUBLIC_METADATA = {CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTRACTABLE}
 FIXED_HASH_DERIVATIONS = {
     "sha1": ck.CKM_SHA1_KEY_DERIVATION,
@@ -399,6 +406,36 @@ def pbkdf2_params2_available(raw: RawPKCS11) -> bool:
     return getattr(raw, "function_table_source", None) == "C_GetInterface" and getattr(
         raw, "interface_version", None
     ) in {"3.0", "3.1", "3.2"}
+
+
+def _validate_domain_generation(
+    mechanism_arg: Any, ptr: Any, count: int
+) -> tuple[ck.CKK, int, int] | None:
+    mechanism = getattr(mechanism_arg, "_obj", None)
+    if not isinstance(mechanism, CK_MECHANISM):
+        return None
+    recipe = PUBLIC_DOMAIN_GENERATORS.get(mechanism.mechanism)
+    if recipe is None:
+        return None
+    if mechanism.pParameter or mechanism.ulParameterLen:
+        raise AdmissionError("Disposable domain generation requires NULL mechanism parameters.")
+    _, prime_bits, subprime_bits = recipe
+    entries = _attrs(ptr, count)
+    expected = {ck.CKA_TOKEN: False, ck.CKA_PRIVATE: False, ck.CKA_PRIME_BITS: prime_bits}
+    if subprime_bits:
+        expected[ck.CKA_SUBPRIME_BITS] = subprime_bits
+    if count != len(expected) or {a.type for a in entries} != expected.keys():
+        raise AdmissionError("Disposable domain generation requires the exact session template.")
+    for entry in entries:
+        value = expected[entry.type]
+        kind = CK_BBOOL if type(value) is bool else CK_ULONG
+        if (
+            not entry.pValue
+            or entry.ulValueLen != ctypes.sizeof(kind)
+            or kind.from_address(entry.pValue).value != value
+        ):
+            raise AdmissionError("Disposable domain generation requires fixed public bit widths.")
+    return recipe
 
 
 def _validate_tls_mac(mechanism_arg: Any) -> None:
@@ -885,6 +922,7 @@ class SessionObjectGuard:
         self._confirmed_pq_public: set[int] = set()
         self._authenticated_roles: dict[int, str] = {}
         self._ike1_prf_roles: dict[int, str] = {}
+        self._generated_domain_parameters: dict[int, tuple[ck.CKK, int, int]] = {}
 
     def import_ike1_prf_fixture(self, role: Literal["skeyid", "gxy"]) -> int:
         """Create only the named fixed fixture and tag its actual fresh handle."""
@@ -909,6 +947,46 @@ class SessionObjectGuard:
         )
         self._ike1_prf_roles[handle] = role
         return handle
+
+    def read_generated_domain_metadata(self, handle: int) -> tuple[int, tuple[int, ...] | None]:
+        """Only read stable public scalars from a fresh tagged domain handle."""
+        recipe = self._generated_domain_parameters.get(handle)
+        if recipe is None:
+            raise AdmissionError("Disposable domain metadata requires a generated domain handle.")
+        key_type, _, subprime_bits = recipe
+
+        def read_scalars(attributes: tuple[ck.CKA, ...]) -> tuple[int, tuple[int, ...] | None]:
+            reads = []
+            for sentinel in (0, int(CK_UNAVAILABLE_INFORMATION)):
+                values = [CK_ULONG(sentinel) for _ in attributes]
+                addrs = [ctypes.addressof(value) for value in values]
+                public = (CK_ATTRIBUTE * len(attributes))(
+                    *(
+                        CK_ATTRIBUTE(kind, address, ctypes.sizeof(CK_ULONG))
+                        for kind, address in zip(attributes, addrs, strict=True)
+                    )
+                )
+                rv = int(self._raw.C_GetAttributeValue(self._session, handle, public, len(public)))
+                if rv != CKR_OK:
+                    return rv, None
+                if any(
+                    entry.type != kind
+                    or entry.ulValueLen != ctypes.sizeof(CK_ULONG)
+                    or entry.pValue != address
+                    for entry, kind, address in zip(public, attributes, addrs, strict=True)
+                ):
+                    return rv, None
+                reads.append(tuple(value.value for value in values))
+            return int(CKR_OK), reads[0] if reads[0] == reads[1] else None
+
+        rv, identity = read_scalars((CKA_CLASS, CKA_KEY_TYPE))
+        if rv != CKR_OK or identity != (ck.CKO_DOMAIN_PARAMETERS, key_type):
+            return rv, identity
+        fields = (
+            (ck.CKA_PRIME_BITS, ck.CKA_SUBPRIME_BITS) if subprime_bits else (ck.CKA_PRIME_BITS,)
+        )
+        rv, sizes = read_scalars(fields)
+        return rv, identity + sizes if sizes is not None else None
 
     def defer_destroy_until_session_close(self, handle: int) -> None:
         """Leave this already-owned key to the enclosing session teardown."""
@@ -989,6 +1067,10 @@ class SessionObjectGuard:
             handle in self._ike1_prf_roles for handle in handles_in
         ):
             raise AdmissionError("Disposable IKEv1 PRF inputs have no generic object permissions.")
+        if name != "C_DestroyObject" and any(
+            handle in self._generated_domain_parameters for handle in handles_in
+        ):
+            raise AdmissionError("Disposable domain handles have no generic object permissions.")
         if name == "C_DestroyObject" and self.is_destroy_deferred(_int(args[1])):
             raise AdmissionError("Disposable profile object is deferred to session teardown.")
         if name == "C_GetAttributeValue":
@@ -1025,14 +1107,19 @@ class SessionObjectGuard:
             _session_template(args[index], _int(args[count]))
         if name in ("C_SignInit", "C_VerifyInit"):
             _validate_tls_mac(args[1])
+        domain_recipe = None
         if name == "C_GenerateKey":
             _validate_pbkdf2(args[1], self._raw)
+            domain_recipe = _validate_domain_generation(args[1], args[2], _int(args[3]))
         tls_master_output = False
         if name == "C_DeriveKey":
             base = _int(args[2])
             _no_additional_derived_keys(
                 args[1],
-                self._owned - self._tls_masters - self._ike1_prf_roles.keys(),
+                self._owned
+                - self._tls_masters
+                - self._ike1_prf_roles.keys()
+                - self._generated_domain_parameters.keys(),
                 base,
             )
             mechanism = args[1]._obj
@@ -1083,6 +1170,8 @@ class SessionObjectGuard:
             ):
                 raise AdmissionError("Provider did not return new distinct session-object handles.")
             self._owned.update(handles)
+            if domain_recipe is not None:
+                self._generated_domain_parameters[handles[0]] = domain_recipe
             if tls_master_output:
                 self._tls_masters.add(handles[0])
             if role is not None:
@@ -1129,6 +1218,7 @@ class SessionObjectGuard:
             self._confirmed_pq_public.discard(_int(args[1]))
             self._authenticated_roles.pop(_int(args[1]), None)
             self._ike1_prf_roles.pop(_int(args[1]), None)
+            self._generated_domain_parameters.pop(_int(args[1]), None)
         return rv
 
     def __getattr__(self, name: str) -> Any:
