@@ -169,6 +169,8 @@ def test_refused_generation_does_not_claim_metadata_or_use():
         ("rsa-3072", ck.CKM_RSA_PKCS_KEY_PAIR_GEN, 3072, ck.CKM_SHA256_RSA_PKCS, 384),
         ("rsa-x931", ck.CKM_RSA_X9_31_KEY_PAIR_GEN, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
         ("dsa-2048", ck.CKM_DSA_KEY_PAIR_GEN, 2048, ck.CKM_DSA_SHA256, 64),
+        ("ec-extra-p256", ck.CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS, 256, ck.CKM_ECDSA_SHA256, 64),
+        ("ec-extra-p384", ck.CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS, 384, ck.CKM_ECDSA_SHA384, 96),
         ("ed25519", ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, 255, ck.CKM_EDDSA, 64),
         ("ed448", ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, 448, ck.CKM_EDDSA, 114),
     ),
@@ -214,6 +216,11 @@ def test_new_signing_pair_has_independent_producer_and_native_role_evidence(
                 assert public[ck.CKA_EC_PARAMS] == bytes.fromhex(
                     "06032b6570" if case == "ed25519" else "06032b6571"
                 )
+            elif kind == ck.CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS:
+                assert public[ck.CKA_EC_PARAMS] == bytes.fromhex(
+                    "06082a8648ce3d030107" if bits == 256 else "06052b81040022"
+                )
+                assert ck.CKA_EC_PARAMS not in private and ck.CKA_MODULUS_BITS not in public
             elif kind == ck.CKM_DSA_KEY_PAIR_GEN:
                 from pkcs11_check.testcases import _dsa_fixture as fixture
 
@@ -491,3 +498,98 @@ def test_generation_admission_requires_a_typed_mechanism():
     # Internal recipe contract only. This never dispatches anything to a module.
     with pytest.raises(AdmissionError, match="typed mechanism"):
         _validate_pbkdf2(object(), Module("ordinary"))
+
+
+@pytest.mark.parametrize("mode", ("metadata-match", "metadata-other-size", "missing-readback"))
+def test_hotp_key_generation_checks_public_type_length_only(mode):
+    from pkcs11_check.testcases.characterization_disposable import probe_key_generation as p
+
+    assert hasattr(p, "test_generated_hotp_key_public_metadata"), "Missing HOTP generation Profile"
+
+    class HotpModule(Module):
+        def available_function_names(self):
+            names = super().available_function_names()
+            if mode == "missing-readback":
+                names.remove("C_GetAttributeValue")
+            return names
+
+        def C_GetMechanismInfo(self, slot, kind, ptr):  # noqa: N802
+            assert (slot, kind) == (7, ck.CKM_HOTP_KEY_GEN)
+            ptr._obj.ulMinKeySize, ptr._obj.ulMaxKeySize = 16, 20
+            ptr._obj.flags = ck.CKF_GENERATE
+            return ck.CKR_OK
+
+        def C_GenerateKey(self, sh, ref, attrs, count, out):  # noqa: N802
+            m = ref._obj
+            assert (sh, m.mechanism, m.pParameter, m.ulParameterLen) == (
+                3,
+                ck.CKM_HOTP_KEY_GEN,
+                None,
+                0,
+            )
+            fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in attrs[:count]}
+            for attribute, expected in {
+                ck.CKA_CLASS: ck.CKO_OTP_KEY,
+                ck.CKA_KEY_TYPE: ck.CKK_HOTP,
+                ck.CKA_VALUE_LEN: 20,
+                ck.CKA_OTP_FORMAT: ck.CK_OTP_FORMAT_DECIMAL,
+                ck.CKA_OTP_LENGTH: 6,
+            }.items():
+                assert int.from_bytes(fields[attribute], sys.byteorder) == expected
+            assert (
+                fields[ck.CKA_TOKEN]
+                == fields[ck.CKA_PRIVATE]
+                == fields[ck.CKA_EXTRACTABLE]
+                == b"\0"
+            )
+            assert fields[ck.CKA_SENSITIVE] == b"\1"
+            assert ck.CKA_OTP_COUNTER not in fields and ck.CKA_VALUE not in fields
+            self.calls.append("generate")
+            out._obj.value = 19
+            return ck.CKR_OK
+
+        def C_GetAttributeValue(self, sh, key, attrs, count):  # noqa: N802
+            assert (sh, key, count) == (3, 19, 2)
+            self.calls.append("public-metadata")
+            for attr in attrs[:count]:
+                assert attr.type in (ck.CKA_KEY_TYPE, ck.CKA_VALUE_LEN)
+                value = (
+                    ck.CKK_HOTP
+                    if attr.type == ck.CKA_KEY_TYPE
+                    else 19
+                    if mode == "metadata-other-size"
+                    else 20
+                )
+                if attr.pValue:
+                    ctypes.cast(attr.pValue, ctypes.POINTER(ck.CK_ULONG)).contents.value = int(
+                        value
+                    )
+                attr.ulValueLen = ctypes.sizeof(ck.CK_ULONG)
+            return ck.CKR_OK
+
+    raw = HotpModule(mode)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        p.test_generated_hotp_key_public_metadata(objects, lambda name, row: receipts.append(row))
+    finally:
+        objects.close()
+    assert all(map(valid_observation, receipts))
+    assert receipts[0]["operation"] == "C_GenerateKey" and receipts[0]["ckr"] == ck.CKR_OK
+    assert raw.calls[0] == "generate" and raw.calls[-1] == "destroy"
+    if mode == "missing-readback":
+        assert raw.calls == ["generate", "destroy"] and len(receipts) == 1
+    else:
+        assert set(raw.calls) == {"generate", "public-metadata", "destroy"}
+        assert receipts[1]["operation"] == "C_GetAttributeValue"
+        assert receipts[1]["parameters"]["check_method"] == "public_invariant"
+        assert receipts[1]["oracle"]["comparison"] == (
+            "match" if mode == "metadata-match" else "mismatch"
+        )
