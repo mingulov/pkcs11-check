@@ -64,7 +64,7 @@ def test_classical_input_form_and_external_check(
     parameter_bits = numbers.parameter_numbers.q.bit_length() if family == "dsa" else host.key_size
     width = (parameter_bits + 7) // 8
     algorithms = {
-        "sha1": hashes.SHA1(),
+        "sha1": hashes.SHA1(),  # nosec B303
         "sha224": hashes.SHA224(),
         "sha256": hashes.SHA256(),
         "sha384": hashes.SHA384(),
@@ -612,7 +612,7 @@ def test_dsa1024_rfc6979_verify_exact_public_input(form):
                     int.from_bytes(signature[:20], "big"), int.from_bytes(signature[20:], "big")
                 ),
                 message,
-                hashes.SHA1(),
+                hashes.SHA1(),  # nosec B303
             )
             return ck.CKR_SIGNATURE_INVALID if self.mode == "refused" else ck.CKR_OK
 

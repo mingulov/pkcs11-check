@@ -130,7 +130,7 @@ class Module:
         return padding.OAEP(
             padding.MGF1(
                 {
-                    ck.CKG_MGF1_SHA1: hashes.SHA1(),
+                    ck.CKG_MGF1_SHA1: hashes.SHA1(),  # nosec B303
                     ck.CKG_MGF1_SHA224: hashes.SHA224(),
                     ck.CKG_MGF1_SHA256: hashes.SHA256(),
                     ck.CKG_MGF1_SHA384: hashes.SHA384(),
@@ -138,7 +138,7 @@ class Module:
                 }[mgf]
             ),
             {
-                ck.CKM_SHA_1: hashes.SHA1(),
+                ck.CKM_SHA_1: hashes.SHA1(),  # nosec B303
                 ck.CKM_SHA224: hashes.SHA224(),
                 ck.CKM_SHA256: hashes.SHA256(),
                 ck.CKM_SHA384: hashes.SHA384(),

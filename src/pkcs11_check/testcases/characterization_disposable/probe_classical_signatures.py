@@ -29,7 +29,7 @@ from pkcs11_check.testcases.characterization_disposable.probe_verify import veri
 MESSAGE = b"pkcs11-check positive public signing workflow v1"
 _DIRECTIONS = ("sign", "verify")
 _DIGESTS: dict[str, hashes.HashAlgorithm] = {
-    "sha1": hashes.SHA1(),
+    "sha1": hashes.SHA1(),  # nosec B303
     "sha224": hashes.SHA224(),
     "sha256": hashes.SHA256(),
     "sha384": hashes.SHA384(),

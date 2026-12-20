@@ -63,7 +63,7 @@ def _transport(form: str, mech: ck.CKM) -> _Transport:
         )
     name = "sha1" if form == "oaep-sha1" else "sha256"
     digest, h_mech, mgf = (
-        (hashes.SHA1(), ck.CKM_SHA_1, ck.CKG_MGF1_SHA1)
+        (hashes.SHA1(), ck.CKM_SHA_1, ck.CKG_MGF1_SHA1)  # nosec B303
         if name == "sha1"
         else (hashes.SHA256(), ck.CKM_SHA256, ck.CKG_MGF1_SHA256)
     )
