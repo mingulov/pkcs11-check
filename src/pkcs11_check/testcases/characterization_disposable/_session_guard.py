@@ -156,7 +156,9 @@ _TLS_DH_MASTER_DERIVATIONS = {
     ck.CKM_TLS12_MASTER_KEY_DERIVE_DH,
     ck.CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH,
 }
+_IKEV2_DATA_ONLY_DERIVATIONS = {ck.CKM_IKE_PRF_DERIVE, ck.CKM_IKE2_PRF_PLUS_DERIVE}
 _DERIVATIONS = {
+    *_IKEV2_DATA_ONLY_DERIVATIONS,
     *_TLS_EXPORTER_DERIVATIONS,
     *_TLS_DH_MASTER_DERIVATIONS,
     *_ENCRYPT_DATA_ECB_ABIS,
@@ -544,6 +546,56 @@ def _validate_tls_dh_exporter(mechanism: CK_MECHANISM, ptr: Any, count: int) -> 
     _validate_tls_dh_template(ptr, count, exporter=True)
 
 
+def _validate_ikev2_data_only(mechanism: CK_MECHANISM, ptr: Any, count: int) -> None:
+    initial = mechanism.mechanism == ck.CKM_IKE_PRF_DERIVE
+    abi = ck.CK_IKE_PRF_DERIVE_PARAMS if initial else ck.CK_IKE2_PRF_PLUS_DERIVE_PARAMS
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(abi):
+        raise AdmissionError("Disposable IKEv2 derivation requires its exact standard ABI.")
+    if initial:
+        prf = ck.CK_IKE_PRF_DERIVE_PARAMS.from_address(mechanism.pParameter)
+        valid = (
+            prf.prfMechanism == ck.CKM_SHA256_HMAC
+            and prf.bDataAsKey == 1
+            and not (prf.bRekey or prf.hNewKey)
+            and prf.pNi
+            and prf.ulNiLen == 16
+            and prf.pNr
+            and prf.ulNrLen == 16
+        )
+    else:
+        plus = ck.CK_IKE2_PRF_PLUS_DERIVE_PARAMS.from_address(mechanism.pParameter)
+        valid = (
+            plus.prfMechanism == ck.CKM_SHA256_HMAC
+            and not (plus.bHasSeedKey or plus.hSeedKey)
+            and plus.pSeedData
+            and plus.ulSeedDataLen == 48
+        )
+    if not valid:
+        raise AdmissionError("Disposable IKEv2 requires bounded SHA-256 data-only inputs.")
+
+    entries = _attrs(ptr, count)
+    expected = {
+        ck.CKA_TOKEN: False,
+        ck.CKA_PRIVATE: False,
+        ck.CKA_SENSITIVE: True,
+        ck.CKA_EXTRACTABLE: False,
+        ck.CKA_CLASS: ck.CKO_SECRET_KEY,
+        ck.CKA_KEY_TYPE: ck.CKK_AES,
+        ck.CKA_ENCRYPT: True,
+        ck.CKA_VALUE_LEN: (32,) if initial else (16, 32),
+    }
+    if count != len(expected) or {a.type for a in entries} != expected.keys():
+        raise AdmissionError("Disposable IKEv2 requires an exact session AES template.")
+    for entry in entries:
+        allowed = expected[entry.type]
+        kind = CK_BBOOL if type(allowed) is bool else ck.CK_ULONG
+        if not entry.pValue or entry.ulValueLen != ctypes.sizeof(kind):
+            raise AdmissionError("Unexpected disposable IKEv2 template field.")
+        desired = allowed if isinstance(allowed, tuple) else (allowed,)
+        if kind.from_address(entry.pValue).value not in desired:
+            raise AdmissionError("Unexpected disposable IKEv2 template input.")
+
+
 def _no_additional_derived_keys(mechanism_arg: Any, owned: set[int], base: int) -> None:
     mechanism = getattr(mechanism_arg, "_obj", None)
     if not isinstance(mechanism, CK_MECHANISM) or mechanism.mechanism not in _DERIVATIONS:
@@ -844,6 +896,8 @@ class SessionObjectGuard:
             tls_master_output = mechanism.mechanism in _TLS_DH_MASTER_DERIVATIONS
             if tls_master_output:
                 _validate_tls_dh_template(args[3], _int(args[4]))
+            if mechanism.mechanism in _IKEV2_DATA_ONLY_DERIVATIONS:
+                _validate_ikev2_data_only(mechanism, args[3], _int(args[4]))
         if name in _KEM_CREATE_CALLS:
             _kem_call_shape(name, args)
         if name in _AUTH_TRANSFERS:
