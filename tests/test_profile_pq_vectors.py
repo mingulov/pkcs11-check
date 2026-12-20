@@ -118,3 +118,148 @@ def test_slh_positive_fixed_vector_exercises_exact_call_form(
 def test_nist_public_fixture_bytes_are_pinned(vector_id: int, expected: str) -> None:
     v = vectors.load_positive_vector(vector_id)
     assert hashlib.sha256(v.public + v.message + v.context + v.signature).hexdigest() == expected
+
+
+@pytest.mark.parametrize(
+    ("family", "case", "named", "mechanism", "key_type", "parameter_set", "digest"),
+    [
+        ("ml", 16, True, ck.CKM_HASH_ML_DSA_SHAKE256, ck.CKK_ML_DSA, ck.CKP_ML_DSA_44, None),
+        ("ml", 19, False, ck.CKM_HASH_ML_DSA, ck.CKK_ML_DSA, ck.CKP_ML_DSA_44, "sha3_224"),
+        ("ml", 23, True, ck.CKM_HASH_ML_DSA_SHA512, ck.CKK_ML_DSA, ck.CKP_ML_DSA_44, None),
+        ("ml", 55, False, ck.CKM_HASH_ML_DSA, ck.CKK_ML_DSA, ck.CKP_ML_DSA_65, "sha224"),
+        ("ml", 82, True, ck.CKM_HASH_ML_DSA_SHA256, ck.CKK_ML_DSA, ck.CKP_ML_DSA_87, None),
+        ("ml", 90, False, ck.CKM_HASH_ML_DSA, ck.CKK_ML_DSA, ck.CKP_ML_DSA_87, "sha3_256"),
+        (
+            "slh",
+            15,
+            True,
+            ck.CKM_HASH_SLH_DSA_SHAKE128,
+            ck.CKK_SLH_DSA,
+            ck.CKP_SLH_DSA_SHA2_128F,
+            None,
+        ),
+        (
+            "slh",
+            380,
+            False,
+            ck.CKM_HASH_SLH_DSA,
+            ck.CKK_SLH_DSA,
+            ck.CKP_SLH_DSA_SHAKE_192S,
+            "sha384",
+        ),
+    ],
+)
+def test_fixed_signature_uses_a_public_key_and_the_nist_message_or_digest(
+    family,
+    case,
+    named,
+    mechanism,
+    key_type,
+    parameter_set,
+    digest,
+):
+    assert hasattr(vectors, "test_mldsa_verify_acvp_public_signature"), (
+        "No fixed ML-DSA prehash cases"
+    )
+    vector = vectors.load_positive_vector(case, family)
+
+    class PublicVerifyDouble(SlhVectorDouble):
+        def C_CreateObject(self, s, attrs, count, out) -> int:  # noqa: N802
+            fields = self.attributes(attrs, count)
+            assert s == 3
+            assert fields[ck.CKA_PRIVATE] == fields[ck.CKA_TOKEN] == b"\x00"
+            assert fields[ck.CKA_VERIFY] == b"\x01" and ck.CKA_SEED not in fields
+            assert int.from_bytes(fields[ck.CKA_CLASS], sys.byteorder) == ck.CKO_PUBLIC_KEY
+            assert int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder) == key_type
+            assert int.from_bytes(fields[ck.CKA_PARAMETER_SET], sys.byteorder) == parameter_set
+            assert fields[ck.CKA_VALUE] == vector.public
+            self.calls.append("create-public")
+            out._obj.value = 11
+            self.owned.add(11)
+            return ck.CKR_OK
+
+        def C_VerifyInit(self, s, packed, key) -> int:  # noqa: N802
+            assert (s, key, packed._obj.mechanism) == (3, 11, mechanism)
+            params_type = (
+                ck.CK_SIGN_ADDITIONAL_CONTEXT if named else ck.CK_HASH_SIGN_ADDITIONAL_CONTEXT
+            )
+            assert packed._obj.ulParameterLen == ctypes.sizeof(params_type)
+            ctx = params_type.from_address(packed._obj.pParameter)
+            assert bool(ctx.pContext) == bool(vector.context)
+            if ctx.pContext:
+                assert ctypes.string_at(ctx.pContext, ctx.ulContextLen) == vector.context
+            else:
+                assert ctx.ulContextLen == 0
+            if not named:
+                assert (
+                    ctx.hash
+                    == {
+                        "sha224": ck.CKM_SHA224,
+                        "sha384": ck.CKM_SHA384,
+                        "sha3_224": ck.CKM_SHA3_224,
+                        "sha3_256": ck.CKM_SHA3_256,
+                    }[digest]
+                )
+            self.calls.append("verify-init")
+            return ck.CKR_OK
+
+        def C_Verify(self, s, data, n, sig, sn) -> int:  # noqa: N802
+            expected = vector.message if named else hashlib.new(digest, vector.message).digest()
+            assert s == 3 and bytes(data[:n]) == expected and bytes(sig[:sn]) == vector.signature
+            self.calls.append("verify")
+            return ck.CKR_OK
+
+    raw = PublicVerifyDouble(vector, "unused", ck.CKR_OK)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=1),
+            sh=3,
+            slot_id=1,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    probe = (
+        vectors.test_mldsa_verify_acvp_public_signature
+        if family == "ml"
+        else vectors.test_slhdsa_verify_acvp_public_signature
+    )
+    form = ("named-" if named else "external-") + {
+        16: "shake256",
+        19: "sha3_224",
+        23: "sha512",
+        55: "sha224",
+        82: "sha256",
+        90: "sha3_256",
+        15: "shake128",
+        380: "sha384",
+    }[case]
+    try:
+        probe(objects, lambda name, row: receipts.append(row), case, form)
+    finally:
+        objects.close()
+    [row] = receipts
+    assert raw.destroyed == [11]
+    assert raw.calls == ["create-public", "verify-init", "verify"]
+    assert valid_observation(row)
+    assert row["parameters"]["check_method"] == "known_answer"
+    assert row["oracle"]["comparison"] == "match"
+    assert row["oracle"]["id"].startswith(f"nist-acvp-{family}-dsa-sigver")
+
+
+@pytest.mark.parametrize(
+    ("family", "case", "expected"),
+    (
+        ("ml", 16, "f773f68da2f2766f43924aa0ca2b2f2eff26e29c912ae4d10b227677d2f1e3fb"),
+        ("ml", 19, "b668aaba8a0d54b7111263aabbe50bac968f99475029302962cf871d9d891105"),
+        ("ml", 23, "fdfe2fd2fd7ba9cb564042c28c76ed6ed6113c327a9a12665849d6fc6896ef18"),
+        ("ml", 55, "f2bf0df84daca58262ed9c6fa1f42eefe6e0fb2da596fa2a7471c315ef16a86a"),
+        ("ml", 82, "1cafb41c6ad3f80c97da9a877ab53caeb393eb9a332672ff1da7664cfb6138e4"),
+        ("ml", 90, "03fa67a40c366fa2cb772e184ab436dd220686da2ab5a43489e855f2956c3c5b"),
+        ("slh", 15, "5451c6e3f03870b1263dec82ded047ad759cfd00bb8111cb09a376182df62d74"),
+        ("slh", 380, "26db397184fb49e81fb07fec8dfd06e90db22c3e36aa2dcecd97651f1a21e03e"),
+    ),
+)
+def test_extended_nist_public_fixture_bytes_are_pinned(family, case, expected):
+    v = vectors.load_positive_vector(case, family)
+    assert hashlib.sha256(v.public + v.message + v.context + v.signature).hexdigest() == expected
