@@ -18,6 +18,13 @@ _PROBE = "pkcs11_check.testcases.characterization_disposable.probe_encrypt_data_
 
 _FAMILIES = {
     "aes": (ck.CKK_AES, algorithms.AES, bytes(range(16)), 16, ck.CK_AES_CBC_ENCRYPT_DATA_PARAMS),
+    "aria": (
+        ck.CKK_ARIA,
+        None,
+        bytes(range(16)),
+        16,
+        ck.CK_ARIA_CBC_ENCRYPT_DATA_PARAMS,
+    ),
     "camellia": (
         ck.CKK_CAMELLIA,
         Camellia,
@@ -54,6 +61,9 @@ def test_encrypt_data_dispatch_uses_exact_abi_and_independent_effect(family, mod
     mechanism = getattr(ck, f"CKM_{family.upper()}_{mode.upper()}_ENCRYPT_DATA")
     public = bytes(range(32, 48))
     iv = bytes(range(80, 80 + block)) if mode == "cbc" else b""
+    if family == "aria":
+        rfc_input = bytes.fromhex("00112233445566778899aabbccddeeff")
+        public = bytes(a ^ b for a, b in zip(rfc_input, iv, strict=True)) if iv else rfc_input
 
     class Module:
         def __init__(self):
@@ -96,9 +106,14 @@ def test_encrypt_data_dispatch_uses_exact_abi_and_independent_effect(family, mod
                 params = ck.CK_KEY_DERIVATION_STRING_DATA.from_address(m.pParameter)
                 actual = ctypes.string_at(params.pData, params.ulLen)
             assert actual == public
-            oracle_key = key * 3 if family == "des" else key
-            worker = Cipher(algorithm(oracle_key), modes.CBC(iv) if iv else modes.ECB()).encryptor()
-            self.output = worker.update(actual) + worker.finalize()
+            if algorithm is None:
+                self.output = bytes.fromhex("d718fbd6ab644c739da95f3be6451778")
+            else:
+                oracle_key = key * 3 if family == "des" else key
+                worker = Cipher(
+                    algorithm(oracle_key), modes.CBC(iv) if iv else modes.ECB()
+                ).encryptor()
+                self.output = worker.update(actual) + worker.finalize()
             out._obj.value = 31
             self.calls.append("derive")
             return ck.CKR_OK
@@ -141,5 +156,7 @@ def test_encrypt_data_dispatch_uses_exact_abi_and_independent_effect(family, mod
     assert (
         receipts[1]["operation"] == "C_Encrypt" and receipts[1]["oracle"]["comparison"] == "match"
     )
-    assert receipts[1]["parameters"]["check_method"] == "independent_implementation"
+    assert receipts[1]["parameters"]["check_method"] == (
+        "known_answer" if family == "aria" else "independent_implementation"
+    )
     assert raw.calls == ["create", "derive", "init", "effect", ("destroy", 31), ("destroy", 19)]
