@@ -8,7 +8,7 @@ from typing import Any, Literal, cast
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.recipes import import_secret_key
+from pkcs11_check.raw.recipes import create_object, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -50,6 +50,13 @@ from pkcs11_check.testcases.characterization_disposable._ike1_prf_fixture import
     IKE1_PRF_COOKIES,
     IKE1_PRF_GXY,
     IKE1_PRF_SKEYID,
+)
+from pkcs11_check.testcases.characterization_disposable._public_derived_fixtures import (
+    HKDF_PUBLIC_ANSWER,
+    HKDF_PUBLIC_INFO,
+    HKDF_PUBLIC_INPUT,
+    HKDF_PUBLIC_OUTPUT,
+    HKDF_PUBLIC_SALT,
 )
 
 
@@ -195,6 +202,7 @@ _DERIVATIONS = {
     ck.CKM_EXTRACT_KEY_FROM_KEY,
     *_FIXED_HASH_DERIVATIONS,
     ck.CKM_HKDF_DERIVE,
+    ck.CKM_HKDF_DATA,
     CKM_ECDH1_DERIVE,
     ck.CKM_ECDH1_COFACTOR_DERIVE,
     ck.CKM_DH_PKCS_DERIVE,
@@ -742,6 +750,44 @@ def _validate_ike_target(ptr: Any, count: int, widths: tuple[int, ...]) -> None:
             raise AdmissionError("Unexpected disposable IKE derive template input.")
 
 
+def _validate_public_output_template(
+    ptr: Any, count: int, expected: dict[ck.CKA, int | bool]
+) -> None:
+    entries = _attrs(ptr, count)
+    if count != len(expected) or {a.type for a in entries} != expected.keys():
+        raise AdmissionError("Disposable public derive requires the exact session template.")
+    for entry in entries:
+        value = expected[entry.type]
+        kind = CK_BBOOL if type(value) is bool else CK_ULONG
+        if (
+            not entry.pValue
+            or entry.ulValueLen != ctypes.sizeof(kind)
+            or kind.from_address(entry.pValue).value != value
+        ):
+            raise AdmissionError("Disposable public derive requires fixed typed attributes.")
+
+
+def _validate_hkdf_public_output(mechanism: CK_MECHANISM, ptr: Any, count: int) -> None:
+    _validate_public_output_template(ptr, count, HKDF_PUBLIC_OUTPUT)
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(ck.CK_HKDF_PARAMS):
+        raise AdmissionError("Disposable HKDF data requires CK_HKDF_PARAMS.")
+    hkdf = ck.CK_HKDF_PARAMS.from_address(mechanism.pParameter)
+    if (
+        hkdf.bExtract != 1
+        or hkdf.bExpand != 1
+        or hkdf.prfHashMechanism != ck.CKM_SHA256
+        or hkdf.ulSaltType != ck.CKF_HKDF_SALT_DATA
+        or hkdf.hSaltKey
+        or not hkdf.pSalt
+        or not hkdf.pInfo
+        or hkdf.ulSaltLen != len(HKDF_PUBLIC_SALT)
+        or hkdf.ulInfoLen != len(HKDF_PUBLIC_INFO)
+        or ctypes.string_at(hkdf.pSalt, hkdf.ulSaltLen) != HKDF_PUBLIC_SALT
+        or ctypes.string_at(hkdf.pInfo, hkdf.ulInfoLen) != HKDF_PUBLIC_INFO
+    ):
+        raise AdmissionError("Disposable HKDF data admits only the fixed public controls.")
+
+
 def _no_additional_derived_keys(mechanism_arg: Any, owned: set[int], base: int) -> None:
     mechanism = getattr(mechanism_arg, "_obj", None)
     if not isinstance(mechanism, CK_MECHANISM) or mechanism.mechanism not in _DERIVATIONS:
@@ -923,6 +969,9 @@ class SessionObjectGuard:
         self._authenticated_roles: dict[int, str] = {}
         self._ike1_prf_roles: dict[int, str] = {}
         self._generated_domain_parameters: dict[int, tuple[ck.CKK, int, int]] = {}
+        self._hkdf_public_inputs: set[int] = set()
+        self._hkdf_public_outputs: set[int] = set()
+        self._proved_public_outputs: set[int] = set()
 
     def import_ike1_prf_fixture(self, role: Literal["skeyid", "gxy"]) -> int:
         """Create only the named fixed fixture and tag its actual fresh handle."""
@@ -947,6 +996,95 @@ class SessionObjectGuard:
         )
         self._ike1_prf_roles[handle] = role
         return handle
+
+    def create_hkdf_public_input(self) -> int:
+        """Create and tag only this one explicitly public CKO_DATA input."""
+        handle = create_object(
+            cast(RawPKCS11, self),
+            self._session,
+            {
+                ck.CKA_CLASS: ck.CKO_DATA,
+                ck.CKA_TOKEN: False,
+                ck.CKA_PRIVATE: False,
+                ck.CKA_VALUE: HKDF_PUBLIC_INPUT,
+            },
+        )
+        self._hkdf_public_inputs.add(handle)
+        return handle
+
+    def _prove_public_output(
+        self, handle: int, identity: tuple[tuple[ck.CKA, int | bool], ...]
+    ) -> tuple[int, bool | None]:
+        self._proved_public_outputs.discard(handle)
+        reads: list[tuple[int, ...]] = []
+        for sentinel in (0, -1):
+            values = [
+                CK_BBOOL(sentinel) if type(value) is bool else CK_ULONG(sentinel)
+                for _, value in identity
+            ]
+            addresses = [ctypes.addressof(value) for value in values]
+            public = (CK_ATTRIBUTE * len(identity))(
+                *(
+                    CK_ATTRIBUTE(kind, address, ctypes.sizeof(value))
+                    for (kind, _), address, value in zip(identity, addresses, values, strict=True)
+                )
+            )
+            rv = int(self._raw.C_GetAttributeValue(self._session, handle, public, len(public)))
+            if rv != CKR_OK:
+                return rv, None
+            if any(
+                entry.type != kind
+                or entry.ulValueLen != ctypes.sizeof(value)
+                or entry.pValue != address
+                for entry, (kind, _), value, address in zip(
+                    public, identity, values, addresses, strict=True
+                )
+            ):
+                return rv, None
+            reads.append(tuple(value.value for value in values))
+        if reads[0] != reads[1]:
+            return int(CKR_OK), None
+        match = reads[0] == tuple(value for _, value in identity)
+        if match:
+            self._proved_public_outputs.add(handle)
+        return int(CKR_OK), match
+
+    def _compare_fixed_public_output(
+        self, handle: int, attribute: ck.CKA, answer: bytes
+    ) -> tuple[int, bool | None]:
+        if handle not in self._proved_public_outputs:
+            raise AdmissionError("Disposable output data requires freshly proven public identity.")
+        self._proved_public_outputs.discard(handle)
+        # One bounded read. No prefilled byte can satisfy the answer. If any
+        # byte retains its prefill the requested complete delivery is unknown.
+        prefill = bytes(byte ^ 0xFF for byte in answer)
+        buf = (CK_BYTE * len(answer)).from_buffer_copy(prefill)
+        address = ctypes.addressof(buf)
+        attrs = (CK_ATTRIBUTE * 1)(CK_ATTRIBUTE(attribute, address, len(answer)))
+        rv = int(self._raw.C_GetAttributeValue(self._session, handle, attrs, 1))
+        if (
+            rv != CKR_OK
+            or attrs[0].type != attribute
+            or attrs[0].pValue != address
+            or attrs[0].ulValueLen != len(answer)
+            or any(byte == fill for byte, fill in zip(buf, prefill, strict=True))
+        ):
+            return rv, None
+        return rv, bytes(buf) == answer
+
+    def prove_hkdf_public_output(self, handle: int) -> tuple[int, bool | None]:
+        """No data field can be read unless this fresh output proves its class."""
+        if handle not in self._hkdf_public_outputs:
+            raise AdmissionError("Disposable HKDF data requires a new scoped output handle.")
+        return self._prove_public_output(
+            handle, ((ck.CKA_CLASS, ck.CKO_DATA), (ck.CKA_TOKEN, False), (ck.CKA_PRIVATE, False))
+        )
+
+    def compare_hkdf_public_output(self, handle: int) -> tuple[int, bool | None]:
+        """Compare only this proven public CKO_DATA value, never return it."""
+        if handle not in self._hkdf_public_outputs:
+            raise AdmissionError("Disposable HKDF data requires a new scoped output handle.")
+        return self._compare_fixed_public_output(handle, ck.CKA_VALUE, HKDF_PUBLIC_ANSWER)
 
     def read_generated_domain_metadata(self, handle: int) -> tuple[int, tuple[int, ...] | None]:
         """Only read stable public scalars from a fresh tagged domain handle."""
@@ -1071,6 +1209,14 @@ class SessionObjectGuard:
             handle in self._generated_domain_parameters for handle in handles_in
         ):
             raise AdmissionError("Disposable domain handles have no generic object permissions.")
+        if any(handle in self._hkdf_public_outputs for handle in handles_in) and (
+            name != "C_DestroyObject"
+        ):
+            raise AdmissionError("Disposable HKDF data outputs have no generic object access.")
+        if any(handle in self._hkdf_public_inputs for handle in handles_in) and (
+            name not in ("C_DeriveKey", "C_DestroyObject")
+        ):
+            raise AdmissionError("Disposable HKDF data inputs have no generic object access.")
         if name == "C_DestroyObject" and self.is_destroy_deferred(_int(args[1])):
             raise AdmissionError("Disposable profile object is deferred to session teardown.")
         if name == "C_GetAttributeValue":
@@ -1112,6 +1258,7 @@ class SessionObjectGuard:
             _validate_pbkdf2(args[1], self._raw)
             domain_recipe = _validate_domain_generation(args[1], args[2], _int(args[3]))
         tls_master_output = False
+        hkdf_public_output = False
         if name == "C_DeriveKey":
             base = _int(args[2])
             _no_additional_derived_keys(
@@ -1119,10 +1266,17 @@ class SessionObjectGuard:
                 self._owned
                 - self._tls_masters
                 - self._ike1_prf_roles.keys()
-                - self._generated_domain_parameters.keys(),
+                - self._generated_domain_parameters.keys()
+                - self._hkdf_public_inputs
+                - self._hkdf_public_outputs,
                 base,
             )
             mechanism = args[1]._obj
+            hkdf_public_output = mechanism.mechanism == ck.CKM_HKDF_DATA
+            if hkdf_public_output != (base in self._hkdf_public_inputs):
+                raise AdmissionError("Disposable HKDF data requires only its own public input.")
+            if hkdf_public_output:
+                _validate_hkdf_public_output(mechanism, args[3], _int(args[4]))
             if base in self._ike1_prf_roles and mechanism.mechanism != ck.CKM_IKE1_PRF_DERIVE:
                 raise AdmissionError("Disposable IKEv1 PRF inputs are not generic derive bases.")
             if mechanism.mechanism == ck.CKM_IKE1_PRF_DERIVE:
@@ -1174,6 +1328,8 @@ class SessionObjectGuard:
                 self._generated_domain_parameters[handles[0]] = domain_recipe
             if tls_master_output:
                 self._tls_masters.add(handles[0])
+            if hkdf_public_output:
+                self._hkdf_public_outputs.add(handles[0])
             if role is not None:
                 self._authenticated_roles[handles[0]] = role
             if name == "C_CreateObject" and any(
@@ -1219,6 +1375,9 @@ class SessionObjectGuard:
             self._authenticated_roles.pop(_int(args[1]), None)
             self._ike1_prf_roles.pop(_int(args[1]), None)
             self._generated_domain_parameters.pop(_int(args[1]), None)
+            self._hkdf_public_inputs.discard(_int(args[1]))
+            self._hkdf_public_outputs.discard(_int(args[1]))
+            self._proved_public_outputs.discard(_int(args[1]))
         return rv
 
     def __getattr__(self, name: str) -> Any:
