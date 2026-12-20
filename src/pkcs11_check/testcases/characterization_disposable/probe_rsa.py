@@ -56,15 +56,21 @@ SIGNATURES = (
     "pkcs-md5",
     *(f"{scheme}-{name}" for scheme in ("pkcs", "pss") for name in _HASHES),
 )
-ENCRYPTION = (
-    "pkcs",
-    "oaep-sha1",
-    "oaep-sha256",
-    "oaep-sha256-label",
-    "oaep-sha256-mgf1-sha1",
-    "oaep-sha384",
-    "oaep-sha512",
-)
+_OAEP_FORMS = {
+    # Default label is NULL/0 (PKCS #11 OAEP parameter contract).
+    "oaep-sha1": ("sha1", "sha1", None),
+    "oaep-sha1-label-one-byte": ("sha1", "sha1", _LABEL[:1]),
+    "oaep-sha1-label": ("sha1", "sha1", _LABEL),
+    "oaep-sha1-mgf1-sha256": ("sha1", "sha256", None),
+    "oaep-sha224": ("sha224", "sha224", None),
+    "oaep-sha256": ("sha256", "sha256", None),
+    "oaep-sha256-label-one-byte": ("sha256", "sha256", _LABEL[:1]),
+    "oaep-sha256-label": ("sha256", "sha256", _LABEL),
+    "oaep-sha256-mgf1-sha1": ("sha256", "sha1", None),
+    "oaep-sha384": ("sha384", "sha384", None),
+    "oaep-sha512": ("sha512", "sha512", None),
+}
+ENCRYPTION = ("pkcs", *_OAEP_FORMS)
 
 
 def new_key() -> rsa.RSAPrivateKey:
@@ -200,7 +206,7 @@ def test_rsa_encryption(
     """Host-decrypt the actual ciphertext or submit an independent ciphertext."""
     s = disposable_objects.session
     encrypt = direction == "encrypt"
-    oaep = form.startswith("oaep-")
+    oaep = form in _OAEP_FORMS
     mech = ck.CKM_RSA_PKCS_OAEP if oaep else ck.CKM_RSA_PKCS
     parameters: PublicFields = {
         "check_method": "independent_implementation",
@@ -215,9 +221,7 @@ def test_rsa_encryption(
     }
     pad: padding.AsymmetricPadding
     if oaep:
-        name = form.split("-")[1]
-        mgf = "sha1" if form.endswith("-mgf1-sha1") else name
-        label = _LABEL if form.endswith("-label") else None
+        name, mgf, label = _OAEP_FORMS[form]
         pad = padding.OAEP(mgf=padding.MGF1(_HASHES[mgf]), algorithm=_HASHES[name], label=label)
         packed = mech_oaep(mech, hash_mech=_hash(name), mgf=_mgf(mgf), source_data=label)
         parameters.update(

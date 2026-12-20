@@ -64,6 +64,8 @@ class Module:
                 else None
             )
             self.params = (params.hashAlg, params.mgf, params.ulSourceDataLen)
+            if self.mode == "oaep-refusal":
+                return ck.CKR_ARGUMENTS_BAD
         elif m.ulParameterLen:
             params = ctypes.cast(m.pParameter, ctypes.POINTER(ck.CK_RSA_PKCS_PSS_PARAMS)).contents
             self.params = (params.hashAlg, params.mgf, params.sLen)
@@ -124,11 +126,24 @@ class Module:
             return padding.PKCS1v15()
         assert self.mechanism == ck.CKM_RSA_PKCS_OAEP
         digest, mgf, n = self.params
-        assert digest == ck.CKM_SHA256 and n == len(self.label or b"")
-        assert mgf in {ck.CKG_MGF1_SHA1, ck.CKG_MGF1_SHA256}
+        assert n == len(self.label or b"")
         return padding.OAEP(
-            padding.MGF1(hashes.SHA1() if mgf == ck.CKG_MGF1_SHA1 else hashes.SHA256()),
-            hashes.SHA256(),
+            padding.MGF1(
+                {
+                    ck.CKG_MGF1_SHA1: hashes.SHA1(),
+                    ck.CKG_MGF1_SHA224: hashes.SHA224(),
+                    ck.CKG_MGF1_SHA256: hashes.SHA256(),
+                    ck.CKG_MGF1_SHA384: hashes.SHA384(),
+                    ck.CKG_MGF1_SHA512: hashes.SHA512(),
+                }[mgf]
+            ),
+            {
+                ck.CKM_SHA_1: hashes.SHA1(),
+                ck.CKM_SHA224: hashes.SHA224(),
+                ck.CKM_SHA256: hashes.SHA256(),
+                ck.CKM_SHA384: hashes.SHA384(),
+                ck.CKM_SHA512: hashes.SHA512(),
+            }[digest],
             self.label,
         )
 
@@ -198,18 +213,39 @@ def test_signature_form_and_host_direction(monkeypatch, host_key, form, directio
 
 @pytest.mark.parametrize("direction", ("encrypt", "decrypt"))
 @pytest.mark.parametrize(
-    "form", ("pkcs", "oaep-sha256", "oaep-sha256-label", "oaep-sha256-mgf1-sha1")
+    "form,digest,mgf,label_form",
+    [
+        ("pkcs", None, None, None),
+        ("oaep-sha1", "sha1", "sha1", "null"),
+        ("oaep-sha1-label-one-byte", "sha1", "sha1", "one-byte"),
+        ("oaep-sha1-label", "sha1", "sha1", "value"),
+        ("oaep-sha1-mgf1-sha256", "sha1", "sha256", "null"),
+        ("oaep-sha224", "sha224", "sha224", "null"),
+        ("oaep-sha256", "sha256", "sha256", "null"),
+        ("oaep-sha256-label-one-byte", "sha256", "sha256", "one-byte"),
+        ("oaep-sha256-label", "sha256", "sha256", "value"),
+        ("oaep-sha256-mgf1-sha1", "sha256", "sha1", "null"),
+        ("oaep-sha384", "sha384", "sha384", "null"),
+        ("oaep-sha512", "sha512", "sha512", "null"),
+    ],
 )
-def test_external_rsa_encryption_and_decryption(monkeypatch, host_key, form, direction):
+def test_external_rsa_encryption_and_decryption(
+    monkeypatch, host_key, form, direction, digest, mgf, label_form
+):
     raw, item = measure(monkeypatch, host_key, form, direction)
     assert raw.calls == ["create", "init", direction, "destroy"]
     assert item["oracle"]["comparison"] == "match"
     params = item["parameters"]
-    if form != "pkcs":
-        assert params["label_pointer_present"] == (raw.label is not None) == form.endswith("label")
+    if label_form is not None:
+        assert params["label_pointer_present"] == (raw.label is not None) == (label_form != "null")
         assert params["label_length"] == len(raw.label or b"")
-        assert params["mgf_hash"] == ("sha1" if form.endswith("sha1") else "sha256")
+        assert params["label_length"] == {"null": 0, "one-byte": 1, "value": 17}[label_form]
+        assert (params["digest_name"], params["mgf_hash"]) == (digest, mgf)
         assert not raw.label or raw.label.hex() not in repr(item)
+        refused, rejected = measure(monkeypatch, host_key, form, direction, "oaep-refusal")
+        assert refused.calls == ["create", "init", "destroy"]
+        assert rejected["parameters"] == params and rejected["ckr"] == ck.CKR_ARGUMENTS_BAD
+        assert rejected["context"]["returned_stage"] == rejected["operation"] + "Init"
     _, wrong = measure(monkeypatch, host_key, form, direction, "wrong")
     assert wrong["oracle"]["comparison"] == "mismatch"
 
