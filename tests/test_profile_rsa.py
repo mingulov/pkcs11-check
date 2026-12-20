@@ -1,0 +1,418 @@
+"""RSA interoperability receipts for separately measured directions and input forms."""
+
+import ctypes
+from types import SimpleNamespace
+
+import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from pkcs11_check.core.characterization.observation import valid_observation
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
+from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
+
+
+@pytest.fixture(scope="module")
+def host_key():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+class Module:
+    def __init__(self, host_key, mode):
+        self.key = host_key
+        self.mode = mode
+        self.calls = []
+        self.params = None
+        self.label = None
+
+    def C_CreateObject(self, sh, ptr, n, out):  # noqa: N802
+        self.calls.append("create")
+        fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
+        numbers = self.key.private_numbers()
+        assert int.from_bytes(fields[ck.CKA_MODULUS], "big") == numbers.public_numbers.n
+        assert int.from_bytes(fields[ck.CKA_PUBLIC_EXPONENT], "big") == 65537
+        if ck.CKA_PRIVATE_EXPONENT in fields:
+            assert int.from_bytes(fields[ck.CKA_PRIVATE_EXPONENT], "big") == numbers.d
+            assert fields[ck.CKA_SENSITIVE] == b"\1" and fields[ck.CKA_EXTRACTABLE] == b"\0"
+        self.fields = set(fields)
+        if self.mode == "import":
+            return ck.CKR_TEMPLATE_INCONSISTENT
+        out._obj.value = 19
+        return ck.CKR_OK
+
+    def C_DestroyObject(self, sh, key):  # noqa: N802
+        assert (sh, key) == (3, 19)
+        self.calls.append("destroy")
+        return 0
+
+    def _init(self, sh, packed, key):
+        self.calls.append("init")
+        assert sh == 3 and key == 19
+        m = packed._obj
+        self.mechanism = m.mechanism
+        if self.mode == "init":
+            return ck.CKR_MECHANISM_PARAM_INVALID
+        if m.mechanism == ck.CKM_RSA_PKCS_OAEP:
+            params = ctypes.cast(m.pParameter, ctypes.POINTER(ck.CK_RSA_PKCS_OAEP_PARAMS)).contents
+            assert params.source == ck.CKZ_DATA_SPECIFIED
+            self.label = (
+                ctypes.string_at(params.pSourceData, params.ulSourceDataLen)
+                if params.pSourceData
+                else None
+            )
+            self.params = (params.hashAlg, params.mgf, params.ulSourceDataLen)
+        elif m.ulParameterLen:
+            params = ctypes.cast(m.pParameter, ctypes.POINTER(ck.CK_RSA_PKCS_PSS_PARAMS)).contents
+            self.params = (params.hashAlg, params.mgf, params.sLen)
+        return 0
+
+    C_EncryptInit = C_DecryptInit = C_SignInit = C_VerifyInit = _init
+
+    def _signature(self, data):
+        if self.mechanism == ck.CKM_SHA3_256_RSA_PKCS_PSS:
+            assert self.params == (ck.CKM_SHA3_256, ck.CKG_MGF1_SHA3_256, 32)
+            digest = hashes.SHA3_256()
+            pad = padding.PSS(mgf=padding.MGF1(digest), salt_length=32)
+        else:
+            assert self.params is None
+            assert self.mechanism in (ck.CKM_RSA_PKCS, ck.CKM_SHA256_RSA_PKCS, ck.CKM_RSA_X_509)
+            if self.mechanism != ck.CKM_SHA256_RSA_PKCS:
+                from pkcs11_check.testcases.characterization_disposable.probe_rsa import MESSAGE
+
+                if self.mechanism == ck.CKM_RSA_X_509:
+                    assert len(data) == 256 and data.startswith(b"\0\1\xff") and data[-52] == 0
+                    data = data[-51:]
+                assert len(data) == 51 and data.startswith(
+                    bytes.fromhex("3031300d060960864801650304020105000420")
+                )
+                ctx = hashes.Hash(hashes.SHA256())
+                ctx.update(MESSAGE)
+                assert data[-32:] == ctx.finalize()
+                data = MESSAGE
+            digest = hashes.SHA256()
+            pad = padding.PKCS1v15()
+        return data, pad, digest
+
+    def _write(self, output, size, result):
+        assert size._obj.value == 256
+        if self.mode == "device":
+            return ck.CKR_DEVICE_ERROR
+        if self.mode == "terminal":
+            return ck.CKR_DATA_LEN_RANGE
+        if self.mode == "wrong":
+            result = bytes(len(result))
+        output[: len(result)] = result
+        size._obj.value = len(result)
+        return 0
+
+    def C_Sign(self, sh, data, n, output, size):  # noqa: N802
+        self.calls.append("sign")
+        assert ck.CKA_SIGN in self.fields and ck.CKA_PRIVATE_EXPONENT in self.fields
+        return self._write(output, size, self.key.sign(*self._signature(bytes(data[:n]))))
+
+    def C_Verify(self, sh, data, n, signature, length):  # noqa: N802
+        self.calls.append("verify")
+        assert ck.CKA_VERIFY in self.fields and ck.CKA_PRIVATE_EXPONENT not in self.fields
+        self.key.public_key().verify(bytes(signature[:length]), *self._signature(bytes(data[:n])))
+        return ck.CKR_SIGNATURE_INVALID if self.mode == "wrong" else 0
+
+    def _encryption(self):
+        if self.mechanism == ck.CKM_RSA_PKCS:
+            return padding.PKCS1v15()
+        assert self.mechanism == ck.CKM_RSA_PKCS_OAEP
+        digest, mgf, n = self.params
+        assert digest == ck.CKM_SHA256 and n == len(self.label or b"")
+        assert mgf in {ck.CKG_MGF1_SHA1, ck.CKG_MGF1_SHA256}
+        return padding.OAEP(
+            padding.MGF1(hashes.SHA1() if mgf == ck.CKG_MGF1_SHA1 else hashes.SHA256()),
+            hashes.SHA256(),
+            self.label,
+        )
+
+    def C_Encrypt(self, sh, data, n, output, size):  # noqa: N802
+        self.calls.append("encrypt")
+        assert ck.CKA_ENCRYPT in self.fields and ck.CKA_PRIVATE_EXPONENT not in self.fields
+        return self._write(
+            output, size, self.key.public_key().encrypt(bytes(data[:n]), self._encryption())
+        )
+
+    def C_Decrypt(self, sh, data, n, output, size):  # noqa: N802
+        self.calls.append("decrypt")
+        assert ck.CKA_DECRYPT in self.fields and ck.CKA_PRIVATE_EXPONENT in self.fields
+        return self._write(output, size, self.key.decrypt(bytes(data[:n]), self._encryption()))
+
+
+def measure(monkeypatch, host_key, form, direction, mode="ok"):
+    from pkcs11_check.testcases.characterization_disposable import probe_rsa as p
+
+    def generate():
+        if mode == "host":
+            raise UnsupportedAlgorithm("not available")
+        return host_key
+
+    monkeypatch.setattr(p, "new_key", generate)
+    raw = Module(host_key, mode)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=1), sh=3, has_mechanism=lambda _: True
+        )
+    )
+    values = []
+    case = p.test_rsa_encryption if direction in ("encrypt", "decrypt") else p.test_rsa_signature
+    try:
+        try:
+            case(objects, lambda k, v: values.append((k, v)), form, direction)
+        except pytest.skip.Exception:
+            assert mode in ("host", "import")
+    finally:
+        objects.close()
+    [(tag, item)] = values
+    if mode == "host":
+        assert tag == "pkcs11_admission_v2" and item["reason"] == "host_oracle_unavailable"
+    else:
+        assert tag == "pkcs11_characterization_v2" and valid_observation(item), item
+        assert str(host_key.private_numbers().d) not in repr(item)
+    return raw, item
+
+
+@pytest.mark.parametrize("direction", ("sign", "verify"))
+@pytest.mark.parametrize("form", ("pkcs-sha256", "pss-sha3_256", "digest-info", "encoded"))
+def test_signature_form_and_host_direction(monkeypatch, host_key, form, direction):
+    raw, item = measure(monkeypatch, host_key, form, direction)
+    assert raw.calls == ["create", "init", direction, "destroy"]
+    assert item["oracle"]["comparison"] == "match"
+    assert item["context"]["mechanism_id"] == raw.mechanism
+    assert item["operation"] == "C_" + direction.title()
+    if form == "pss-sha3_256":
+        assert item["parameters"]["mgf_hash"] == "sha3_256"
+        assert item["parameters"]["salt_length"] == 32
+    _, wrong = measure(monkeypatch, host_key, form, direction, "wrong")
+    if direction == "sign":
+        assert wrong["oracle"]["comparison"] == "mismatch"
+    else:
+        assert wrong["ckr"] == ck.CKR_SIGNATURE_INVALID
+
+
+@pytest.mark.parametrize("direction", ("encrypt", "decrypt"))
+@pytest.mark.parametrize(
+    "form", ("pkcs", "oaep-sha256", "oaep-sha256-label", "oaep-sha256-mgf1-sha1")
+)
+def test_external_rsa_encryption_and_decryption(monkeypatch, host_key, form, direction):
+    raw, item = measure(monkeypatch, host_key, form, direction)
+    assert raw.calls == ["create", "init", direction, "destroy"]
+    assert item["oracle"]["comparison"] == "match"
+    params = item["parameters"]
+    if form != "pkcs":
+        assert params["label_pointer_present"] == (raw.label is not None) == form.endswith("label")
+        assert params["label_length"] == len(raw.label or b"")
+        assert params["mgf_hash"] == ("sha1" if form.endswith("sha1") else "sha256")
+        assert not raw.label or raw.label.hex() not in repr(item)
+    _, wrong = measure(monkeypatch, host_key, form, direction, "wrong")
+    assert wrong["oracle"]["comparison"] == "mismatch"
+
+
+def test_rsa_keeps_prerequisites_and_exact_returns(monkeypatch, host_key):
+    from pkcs11_check.testcases.characterization_disposable import probe_rsa as p
+
+    assert {
+        "pkcs-md5",
+        "pkcs-sha1",
+        "pkcs-sha3_512",
+        "pss-sha1",
+        "pss-sha3_384",
+        "digest-info",
+        "encoded",
+    } <= set(p.SIGNATURES)
+    for form in (*p.SIGNATURES, *p.ENCRYPTION):
+        direction = "encrypt" if form in p.ENCRYPTION else "sign"
+        raw, item = measure(monkeypatch, host_key, form, direction, "init")
+        assert raw.calls == ["create", "init", "destroy"]
+        assert item["context"]["returned_stage"] == "C_" + direction.title() + "Init"
+        assert item["ckr"] == ck.CKR_MECHANISM_PARAM_INVALID
+    raw, item = measure(monkeypatch, host_key, "pkcs-sha256", "sign", "import")
+    assert raw.calls == ["create"] and item["operation"] == "C_CreateObject"
+    raw, item = measure(monkeypatch, host_key, "pkcs", "decrypt", "host")
+    assert not raw.calls
+    _, item = measure(monkeypatch, host_key, "oaep-sha256", "decrypt", "terminal")
+    assert item["ckr"] == ck.CKR_DATA_LEN_RANGE and item["context"]["returned_stage"] == "C_Decrypt"
+    with pytest.raises(CkrAssertionError):
+        measure(monkeypatch, host_key, "pkcs-sha256", "sign", "device")
+
+
+@pytest.mark.parametrize("form", ("x931-sha256", "x931-sha1-combined", "pkcs-ripemd160"))
+def test_legacy_external_checks_use_provider_signature(monkeypatch, host_key, form):
+    from pkcs11_check.testcases.characterization_disposable import probe_rsa as p
+
+    def send(self, sh, data, n, out, size):
+        self.calls.append("sign")
+        assert (
+            self.mechanism
+            == {
+                "x931-sha256": ck.CKM_RSA_X9_31,
+                "x931-sha1-combined": ck.CKM_SHA1_RSA_X9_31,
+                "pkcs-ripemd160": ck.CKM_RIPEMD160_RSA_PKCS,
+            }[form]
+        )
+        if form == "x931-sha256":
+            assert n == 33 and data[32] == 0x34
+        else:
+            assert bytes(data[:n]) == p.MESSAGE
+        return self._write(out, size, bytes(256))
+
+    monkeypatch.setattr(p, "new_key", lambda: host_key)
+    monkeypatch.setattr(Module, "C_Sign", send)
+    raw = Module(host_key, "ok")
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=1), sh=3, has_mechanism=lambda _: True
+        )
+    )
+    values = []
+    try:
+        p.test_rsa_legacy_sign(objects, lambda _, v: values.append(v), form)
+    finally:
+        objects.close()
+    [item] = values
+    assert valid_observation(item)
+    assert item["oracle"]["comparison"] == "mismatch"
+    assert raw.calls == ["create", "init", "sign", "destroy"]
+
+
+def test_recovery_init_requires_the_current_case_key():
+    from pkcs11_check.core.characterization.disposable_admission import AdmissionError
+
+    guard = SessionObjectGuard(SimpleNamespace(), session=3, slot=1)
+    for operation in ("C_SignRecoverInit", "C_VerifyRecoverInit"):
+        with pytest.raises(AdmissionError, match="not owned"):
+            getattr(guard, operation)(3, None, 7)
+        with pytest.raises(AdmissionError, match="different session"):
+            getattr(guard, operation)(4, None, 7)
+
+
+@pytest.mark.parametrize("form", ("digest-info", "encoded"))
+@pytest.mark.parametrize("direction", ("sign", "verify"))
+def test_recovery_stages_and_external_bytes(monkeypatch, host_key, form, direction):
+    import hashlib
+
+    from pkcs11_check.testcases.characterization_disposable import probe_rsa as p
+
+    monkeypatch.setattr(p, "new_key", lambda: host_key)
+    info = (
+        bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(p.MESSAGE).digest()
+    )
+    encoded = b"\0\1" + b"\xff" * 202 + b"\0" + info
+    data = info if form == "digest-info" else encoded
+    signature = host_key.sign(p.MESSAGE, padding.PKCS1v15(), hashes.SHA256())
+    operation = "C_" + direction.title() + "Recover"
+
+    class Recover(Module):
+        def available_function_names(self):
+            return (
+                {operation + "Init"} if self.mode == "missing" else {operation + "Init", operation}
+            )
+
+        def C_GetMechanismInfo(self, slot, mechanism, info):  # noqa: N802
+            assert slot == 1
+            info._obj.ulMinKeySize = 1024
+            info._obj.ulMaxKeySize = 4096
+            info._obj.flags = (
+                0 if self.mode == "flag" else ck.CKF_SIGN_RECOVER | ck.CKF_VERIFY_RECOVER
+            )
+            return 0
+
+        def _recover(self, sh, source, n, out, size):
+            self.calls.append("recover")
+            assert bytes(source[:n]) == (data if direction == "sign" else signature)
+            usage = ck.CKA_SIGN_RECOVER if direction == "sign" else ck.CKA_VERIFY_RECOVER
+            assert usage in self.fields
+            if self.mode == "refusal":
+                return ck.CKR_FUNCTION_NOT_SUPPORTED
+            return self._write(out, size, signature if direction == "sign" else data)
+
+        C_SignRecoverInit = C_VerifyRecoverInit = Module._init
+        C_SignRecover = C_VerifyRecover = _recover
+
+    for mode in ("missing", "flag", "init", "refusal", "ok", "wrong"):
+        raw = Recover(host_key, mode)
+        objects = OwnedObjects(
+            SimpleNamespace(
+                raw=SessionObjectGuard(raw, session=3, slot=1),
+                sh=3,
+                slot_id=1,
+                has_mechanism=lambda _: True,
+            )
+        )
+        values = []
+        try:
+            try:
+                p.test_rsa_recover(objects, lambda _, v: values.append(v), form, direction)
+            except pytest.skip.Exception:
+                assert mode in ("missing", "flag")
+        finally:
+            objects.close()
+        [item] = values
+        assert item["operation"] == operation
+        if mode in ("missing", "flag"):
+            assert not raw.calls and item["operation_attempted"] is False
+            assert item["prerequisite"] == (
+                operation if mode == "missing" else "CKF_" + direction.upper() + "_RECOVER"
+            )
+        else:
+            assert valid_observation(item)
+            assert raw.calls[-1] == "destroy"
+            if mode == "init":
+                assert (
+                    item["context"]["returned_stage"] == operation + "Init"
+                    and "recover" not in raw.calls
+                )
+            elif mode == "refusal":
+                assert (
+                    item["context"]["returned_stage"] == operation
+                    and item["ckr"] == ck.CKR_FUNCTION_NOT_SUPPORTED
+                )
+            else:
+                assert item["oracle"]["comparison"] == ("match" if mode == "ok" else "mismatch")
+
+
+@pytest.mark.parametrize("direction", ("encrypt", "decrypt"))
+def test_rsa_x509_checks_full_width_and_has_no_padding(monkeypatch, host_key, direction):
+    from pkcs11_check.testcases.characterization_disposable import probe_rsa as p
+
+    monkeypatch.setattr(p, "new_key", lambda: host_key)
+    plain = p.MESSAGE.rjust(256, b"\x00")
+    pub = host_key.public_key().public_numbers()
+    cipher = pow(int.from_bytes(plain, "big"), pub.e, pub.n).to_bytes(256, "big")
+
+    class RawRSA(Module):
+        def _process(self, sh, source, n, out, size):
+            assert n == 256 and self.mechanism == ck.CKM_RSA_X_509
+            assert bytes(source[:n]) == (plain if direction == "encrypt" else cipher)
+            assert (ck.CKA_ENCRYPT if direction == "encrypt" else ck.CKA_DECRYPT) in self.fields
+            return self._write(out, size, cipher if direction == "encrypt" else plain)
+
+        C_Encrypt = C_Decrypt = _process
+
+    for mode in ("ok", "wrong"):
+        raw = RawRSA(host_key, mode)
+        objects = OwnedObjects(
+            SimpleNamespace(
+                raw=SessionObjectGuard(raw, session=3, slot=1),
+                sh=3,
+                slot_id=1,
+                has_mechanism=lambda _: True,
+            )
+        )
+        values = []
+        try:
+            p.test_rsa_raw_cipher(objects, lambda _, v: values.append(v), direction)
+        finally:
+            objects.close()
+        [item] = values
+        assert valid_observation(item)
+        assert (
+            item["parameters"]["input_length"] == 256 and item["context"]["returned_length"] == 256
+        )
+        assert item["oracle"]["comparison"] == ("match" if mode == "ok" else "mismatch")
