@@ -265,6 +265,10 @@ def test_positive_signing_checks_provider_bytes_externally(case, parameter: str,
     ("case", "args", "method"),
     (
         (probe_sign.test_eddsa_sign_checked_by_host, ("Ed25519",), "independent_implementation"),
+        *(
+            (probe_verify.test_mldsa_verify_public_signature, (fixture,), "known_answer")
+            for fixture in ("mldsa44-empty", "mldsa65-empty", "mldsa65-context", "mldsa87-empty")
+        ),
         (
             probe_verify.test_rsa_pss_verify_public_signature,
             ("rsa2048-sha256-mgf-sha256-salt32-msg5", "host_digest"),

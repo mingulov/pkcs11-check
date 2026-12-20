@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ML_DSA,
     CKO_PRIVATE_KEY,
     CKP_ML_DSA_65,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
@@ -87,6 +88,8 @@ class MlDsaSignDouble(WorkflowDouble):
         assert bytes(data[:size]) == _MESSAGE and length._obj.value == 3309
         assert self.seed is not None and self.context is not None
         self.operations.append("sign")
+        if self.mode == "terminal-refused":
+            return int(CKR_FUNCTION_NOT_SUPPORTED)
         key = mldsa.MLDSA65PrivateKey.from_seed_bytes(self.seed)
         context = self.context
         if self.mode == "wrong-context":
@@ -111,6 +114,13 @@ class MlDsaSignDouble(WorkflowDouble):
             "mismatch",
             ["create", "sign_init", "sign", "destroy"],
             CKR_OK,
+        ),
+        (
+            "terminal-refused",
+            "C_Sign",
+            "not_applicable",
+            ["create", "sign_init", "sign", "destroy"],
+            CKR_FUNCTION_NOT_SUPPORTED,
         ),
         ("seed-refused", "C_CreateObject", None, ["create"], CKR_TEMPLATE_INCOMPLETE),
         (
@@ -153,6 +163,13 @@ def test_mldsa65_output_must_match_origin_message_and_context(
         assert receipt["oracle"]["comparison"] == result
         assert receipt["parameters"]["context_length"] == len(_CONTEXT)
         assert receipt["parameters"]["signature_length"] == 3309
+        assert receipt["parameters"]["check_method"] == "independent_implementation"
+    if ckr == CKR_OK:
+        assert receipt["context"]["returned_length"] == (
+            3308 if mode == "short-signature" else 3309
+        )
+    else:
+        assert "returned_length" not in receipt["context"]
     assert receipt["parameters"]["parameter_set"] == "ML-DSA-65"
     assert receipt["parameters"]["key_encoding"] == "mldsa-seed"
     report = profile_report(
@@ -170,8 +187,9 @@ def test_mldsa65_output_must_match_origin_message_and_context(
     assert report["attempts"][0]["collection"] == ("skipped" if import_failed else "passed")
     [row] = compare_profiles({"profile": report})
     assert row["profiles"]["profile"]["partial"] == int(import_failed)
+    label = "rejected" if stage in {"C_CreateObject", "C_SignInit"} else result
     assert row["profiles"]["profile"]["recorded"] == {
-        "rejected" if stage in {"C_CreateObject", "C_SignInit"} else result: 1
+        "refused" if mode == "terminal-refused" else label: 1
     }
     encoded = json.dumps(report)
     for blob in (raw.seed, raw.signature, _MESSAGE, _CONTEXT):

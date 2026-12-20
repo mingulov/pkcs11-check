@@ -456,6 +456,7 @@ def test_mldsa_verify_public_signature(
         operation="C_Verify",
         mechanism=CKM_ML_DSA,
         parameters={
+            "check_method": "known_answer",
             "key_usage": "verify",
             "message_length": len(data),
             "signature_length": len(signature),
