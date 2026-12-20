@@ -11,12 +11,22 @@ from pkcs11_check.core.characterization.observation import OBSERVATION_PROPERTY,
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import (
     mech_ike1_extended_derive,
+    mech_ike1_prf_derive,
     mech_ike2_prf_plus_derive,
     mech_ike_prf_derive,
+    mech_simple,
 )
 from pkcs11_check.raw.recipes import derive_key, import_secret_key
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
+from pkcs11_check.testcases.characterization_disposable._ike1_prf_fixture import (
+    IKE1_PRF_COOKIES,
+    IKE1_PRF_GXY,
+    IKE1_PRF_SKEYID,
+)
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
+from pkcs11_check.testcases.characterization_disposable.probe_ike_derivations import (
+    test_ikev1_first_prf_public_effect as run_ike1_prf,
+)
 from pkcs11_check.testcases.characterization_disposable.probe_ike_derivations import (
     test_ikev1_quick_mode_public_effect as run_quick_mode,
 )
@@ -31,6 +41,7 @@ from pkcs11_check.testcases.characterization_disposable.probe_key_workflows impo
 _PRF = ck.CKM_IKE_PRF_DERIVE
 _PLUS = ck.CKM_IKE2_PRF_PLUS_DERIVE
 _QUICK = ck.CKM_IKE1_EXTENDED_DERIVE
+_FIRST = ck.CKM_IKE1_PRF_DERIVE
 _NI = bytes(range(0x10, 0x20))
 _NR = bytes(range(0x80, 0x90))
 _SEED = _NI + _NR + bytes(range(0x40, 0x50))
@@ -43,6 +54,7 @@ _EFFECT = {
     (_PLUS, 16): bytes.fromhex("ea21f9098c7622d41ed978f4f03188cc"),
     (_PLUS, 32): bytes.fromhex("57fb5c50caf432bd8fb4754d673b5cb8"),
     (_QUICK, 32): bytes.fromhex("44db2f5382e729860ba3d043450d487f"),
+    (_FIRST, 16): bytes.fromhex("2887fef512d7e5779c8b30150c1ca755"),
 }
 
 
@@ -79,6 +91,19 @@ class Module:
     def C_CreateObject(self, sh, ptr, n, handle):  # noqa: N802
         self.calls.append("create")
         fields = _template(ptr, n)
+        if self.mechanism == _FIRST:
+            kind = int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder)
+            assert fields[ck.CKA_DERIVE] == fields[ck.CKA_SENSITIVE] == b"\1"
+            assert fields[ck.CKA_TOKEN] == fields[ck.CKA_EXTRACTABLE] == b"\0"
+            if kind == ck.CKK_SHA_1_HMAC:
+                assert fields[ck.CKA_VALUE] == IKE1_PRF_SKEYID
+                handle._obj.value = 19
+            else:
+                assert kind == ck.CKK_GENERIC_SECRET and fields[ck.CKA_VALUE] == IKE1_PRF_GXY
+                if self.mode == "second-import-refusal":
+                    return ck.CKR_TEMPLATE_INCONSISTENT
+                handle._obj.value = 21
+            return ck.CKR_OK
         expected = {
             _PRF: ck.CKK_GENERIC_SECRET,
             _PLUS: ck.CKK_SHA256_HMAC,
@@ -109,6 +134,13 @@ class Module:
             assert param.bDataAsKey == 1 and not (param.bRekey or param.hNewKey)
             assert ctypes.string_at(param.pNi, param.ulNiLen) == _NI
             assert ctypes.string_at(param.pNr, param.ulNrLen) == _NR
+        elif abi.mechanism == _FIRST:
+            assert abi.ulParameterLen == ctypes.sizeof(ck.CK_IKE1_PRF_DERIVE_PARAMS)
+            param = ck.CK_IKE1_PRF_DERIVE_PARAMS.from_address(abi.pParameter)
+            assert param.hKeygxy == 21 and not param.bHasPrevKey and not param.hPrevKey
+            assert param.keyNumber == 0
+            assert ctypes.string_at(param.pCKYi, param.ulCKYiLen) == IKE1_PRF_COOKIES[0]
+            assert ctypes.string_at(param.pCKYr, param.ulCKYrLen) == IKE1_PRF_COOKIES[1]
         elif abi.mechanism == _QUICK:
             assert abi.ulParameterLen == ctypes.sizeof(ck.CK_IKE1_EXTENDED_DERIVE_PARAMS)
             param = ck.CK_IKE1_EXTENDED_DERIVE_PARAMS.from_address(abi.pParameter)
@@ -120,7 +152,7 @@ class Module:
             assert not (param.bHasSeedKey or param.hSeedKey)
             assert ctypes.string_at(param.pSeedData, param.ulSeedDataLen) == _SEED
         assert param.prfMechanism == (
-            ck.CKM_SHA_1_HMAC if abi.mechanism == _QUICK else ck.CKM_SHA256_HMAC
+            ck.CKM_SHA_1_HMAC if abi.mechanism in (_QUICK, _FIRST) else ck.CKM_SHA256_HMAC
         )
         if self.mode == "derive-refusal":
             return ck.CKR_KEY_FUNCTION_NOT_PERMITTED
@@ -166,12 +198,14 @@ def _run(mechanism, width, mode):
         try:
             if mechanism == _QUICK:
                 run_quick_mode(objects, lambda name, record: records.append((name, record)))
+            elif mechanism == _FIRST:
+                run_ike1_prf(objects, lambda name, record: records.append((name, record)))
             else:
                 run_probe(
                     objects, lambda name, record: records.append((name, record)), mechanism, width
                 )
         except pytest.skip.Exception:
-            assert mode == "no-derive"
+            assert mode in ("no-derive", "second-import-refusal")
     finally:
         objects.close()
     observations = [item for name, item in records if name == OBSERVATION_PROPERTY]
@@ -195,7 +229,26 @@ def test_ike_control_checks_actual_aes_of_owned_opaque_output(mechanism, width, 
     assert effect["parameters"]["key_bits"] == width * 8
     assert effect["parameters"]["check_method"] == "independent_implementation"
     assert effect["oracle"]["comparison"] == comparison
-    assert calls == ["create", "derive", "effect-init", "effect", ("destroy", 31), ("destroy", 19)]
+    if mechanism == _FIRST:
+        assert calls == [
+            "create",
+            "create",
+            "derive",
+            "effect-init",
+            "effect",
+            ("destroy", 31),
+            ("destroy", 21),
+            ("destroy", 19),
+        ]
+    else:
+        assert calls == [
+            "create",
+            "derive",
+            "effect-init",
+            "effect",
+            ("destroy", 31),
+            ("destroy", 19),
+        ]
 
 
 @pytest.mark.parametrize("mode", ("no-derive", "derive-refusal", "effect-refusal", "no-effect"))
@@ -273,3 +326,69 @@ def test_ike_guard_refuses_other_host_shapes_before_even_a_mock_derive(mechanism
         assert module.calls == ["create"]
     finally:
         assert raw.C_DestroyObject(3, base) == ck.CKR_OK
+
+
+def test_ike1_first_prf_never_takes_derive_branch_on_second_import_refusal():
+    calls, records = _run(_FIRST, 16, "second-import-refusal")
+    assert calls == ["create", "create", ("destroy", 19)]
+    assert len(records) == 1 and records[0]["operation"] == "C_CreateObject"
+    assert records[0]["mechanism"] is None and records[0]["ckr"] == ck.CKR_TEMPLATE_INCONSISTENT
+
+
+@pytest.mark.parametrize(
+    "shape",
+    (
+        "ordinary-gxy",
+        "ordinary-skeyid",
+        "alias",
+        "wrong-role",
+        "number",
+        "prior",
+        "cookie",
+        "borrowed",
+        "generic-read",
+        "generic-aes",
+    ),
+)
+def test_ike1_prf_requires_exact_case_owned_input_roles_and_receipt_shape(shape):
+    module, session = _case(_FIRST, 16, "ok")
+    raw = session.raw
+    if shape == "ordinary-skeyid":
+        base = import_secret_key(
+            raw, 3, ck.CKK_SHA_1_HMAC, IKE1_PRF_SKEYID, {**_OWNED, ck.CKA_DERIVE: True}
+        )
+    else:
+        base = raw.import_ike1_prf_fixture("skeyid")
+    if shape == "ordinary-gxy":
+        gxy = import_secret_key(
+            raw, 3, ck.CKK_GENERIC_SECRET, IKE1_PRF_GXY, {**_OWNED, ck.CKA_DERIVE: True}
+        )
+    else:
+        gxy = raw.import_ike1_prf_fixture("gxy")
+    params = mech_ike1_prf_derive(
+        _FIRST,
+        prf_mechanism=ck.CKM_SHA_1_HMAC,
+        keygxy_handle=base if shape == "alias" else 900 if shape == "borrowed" else gxy,
+        initiator_cookie=IKE1_PRF_COOKIES[0][:-1] if shape == "cookie" else IKE1_PRF_COOKIES[0],
+        responder_cookie=IKE1_PRF_COOKIES[1],
+        key_number=1 if shape == "number" else 0,
+        previous_key_handle=base if shape == "prior" else 0,
+    )
+    try:
+        with pytest.raises(AdmissionError):
+            if shape == "generic-read":
+                raw.C_GetObjectSize(3, gxy, ctypes.byref(ck.CK_ULONG(0)))
+            elif shape == "generic-aes":
+                raw.C_EncryptInit(3, mech_simple(ck.CKM_AES_ECB).byref(), base)
+            else:
+                derive_key(
+                    raw,
+                    3,
+                    gxy if shape == "wrong-role" else base,
+                    _FIRST,
+                    {**_AES_EFFECT, ck.CKA_VALUE_LEN: 16},
+                    mech_param=params,
+                )
+        assert module.calls == ["create", "create"]
+    finally:
+        assert raw.C_DestroyObject(3, gxy) == raw.C_DestroyObject(3, base) == ck.CKR_OK
