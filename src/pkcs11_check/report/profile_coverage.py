@@ -34,13 +34,23 @@ def _inventory_text(item: dict[str, Any]) -> str:
             table += f"; {title}: {', '.join(names)}"
     if item["listed_ids"] is None:
         return f"{location}  {table}  list {item['list_state']}, membership unknown"
+    segment = item["native_segment_coverage"]
+    scoped = (
+        "same native segment: coverage unknown (snapshot unbound or incomplete)."
+        if segment is None
+        else (
+            f"same native segment: {segment['measured_ids']} IDs measured, "
+            f"{segment['matched_ids']} with a match, "
+            f"{segment['unmeasured_flags']}/{item['known_operation_flags']} flags unmeasured."
+        )
+    )
     return (
         f"{location}  {table}  {item['listed_ids']} IDs ({item['vendor_ids']} vendor), "
-        f"{item['metadata_returned']} complete metadata rows, "
+        f"{item['metadata_returned']} complete metadata rows; report-wide overlap: "
         f"{item['measured_ids']} with an operation, {item['matched_ids']} with a match, "
         f"{item['without_operation']} without a completed measurement. "
         f"{item['unmeasured_flags']}/{item['known_operation_flags']} operation flags unmeasured, "
-        f"{item['unknown_flag_sets']} flag sets unknown."
+        f"{item['unknown_flag_sets']} flag sets unknown; {scoped}"
     )
 
 
@@ -195,7 +205,12 @@ def _metadata_text(item: dict[str, Any], unit: str) -> str:
         if info["unknown_flags"]:
             result += f" unknown=0x{info['unknown_flags']:x}"
         if info["unmeasured_flags"]:
-            result += " unmeasured=" + ",".join(info["unmeasured_flags"])
+            result += " report-wide unmeasured=" + ",".join(info["unmeasured_flags"])
+        scoped_flags = info["native_segment_unmeasured_flags"]
+        if scoped_flags is None:
+            result += " same-segment coverage=unknown"
+        elif scoped_flags:
+            result += " same-segment unmeasured=" + ",".join(scoped_flags)
     if "min_key_size" in info or "max_key_size" in info:
         result += f" range={info.get('min_key_size', '?')}..{info.get('max_key_size', '?')} {unit}"
     return result
