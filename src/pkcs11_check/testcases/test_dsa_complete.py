@@ -119,6 +119,7 @@ from pkcs11_check.testcases._copy_mutability import (
     run_copy_compare_leg,
     validate_qc3_shape,
 )
+from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases._ec_export import parse_raw_dss_or_classify
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._signature_policy import (
@@ -204,27 +205,6 @@ _DSA_HASH_MECHS = [
 # with an independent DSA implementation at transcription time. Importing
 # this vector bounds the ordinary-profile leg: no parameter or keypair
 # generation runs on its hot path.
-_FIXED_DSA_P = bytes.fromhex(
-    "9db6fb5951b66bb6fe1e140f1d2ce5502374161fd6538df1648218642f0b5c48"
-    "c8f7a41aadfa187324b87674fa1822b00f1ecf8136943d7c55757264e5a1a44f"
-    "fe012e9936e00c1d3e9310b01c7d179805d3058b2a9f4bb6f9716bfe6117c6b5"
-    "b3cc4d9be341104ad4a80ad6c94e005f4b993e14f091eb51743bf33050c38de2"
-    "35567e1b34c3d6a5c0ceaa1a0f368213c3d19843d0b4b09dcb9fc72d39c8de41"
-    "f1bf14d4bb4563ca28371621cad3324b6a2d392145bebfac748805236f5ca2fe"
-    "92b871cd8f9c36d3292b5509ca8caa77a2adfc7bfd77dda6f71125a7456fea15"
-    "3e433256a2261c6a06ed3693797e7995fad5aabbcfbe3eda2741e375404ae25b"
-)
-_FIXED_DSA_Q = bytes.fromhex("f2c3119374ce76c9356990b465374a17f23f9ed35089bd969f61c6dde9998c1f")
-_FIXED_DSA_G = bytes.fromhex(
-    "5c7ff6b06f8f143fe8288433493e4769c4d988ace5be25a0e24809670716c613"
-    "d7b0cee6932f8faa7c44d2cb24523da53fbe4f6ec3595892d1aa58c4328a06c4"
-    "6a15662e7eaa703a1decf8bbb2d05dbe2eb956c142a338661d10461c0d135472"
-    "085057f3494309ffa73c611f78b32adbb5740c361c9f35be90997db2014e2ef5"
-    "aa61782f52abeb8bd6432c4dd097bc5423b285dafb60dc364e8161f4a2a35aca"
-    "3a10b1c4d203cc76a470a33afdcbdd92959859abd8b56e1725252d78eac66e71"
-    "ba9ae3f1dd2487199874393cd4d832186800654760e1e34c09e4d155179f9ec0"
-    "dc4473f996bdce6eed1cabed8b6f116f7ad9cf505df0f998e34ab27514b0ffe7"
-)
 _FIXED_DSA_X = bytes.fromhex("69c7548c21d0dfea6b9a51c9ead4e27c33d3b3f180316e5bcab92c933f0e4dbc")
 _FIXED_DSA_Y = bytes.fromhex(
     "667098c654426c78d7f8201eac6c203ef030d43605032c2f1fa937e5237dbd94"
@@ -236,6 +216,9 @@ _FIXED_DSA_Y = bytes.fromhex(
     "23ac35fd977219597aa7d15c1a9a428e59194f75c721ebcbcfae44696a499afa"
     "74e04299f132026601638cb87ab79190d4a0986315da8eec6561c938996beadf"
 )
+_FIXED_DSA_P = DSA_2048_P
+_FIXED_DSA_Q = DSA_2048_Q
+_FIXED_DSA_G = DSA_2048_G
 _FIXED_DSA_Q_INT = int.from_bytes(_FIXED_DSA_Q, "big")
 _FIXED_DSA_HALF_LEN = 32
 _FIXED_DSA_SAMPLE_DIGEST = hashlib.sha256(b"sample").digest()
