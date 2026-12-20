@@ -93,7 +93,8 @@ from pkcs11_check.testcases._copy_mutability import (
     judge_copy_compare,
     run_copy_compare_leg,
 )
-from pkcs11_check.testcases._dh_fixture import DH_GEN, DH_PRIME_2048
+from pkcs11_check.testcases._dh_fixture import DH_GEN as DH_GEN
+from pkcs11_check.testcases._dh_fixture import DH_PRIME_2048 as DH_PRIME_2048
 from pkcs11_check.testcases._dh_fixture import (
     GROUP14_ALICE_PRIVATE as _DH_RFC3526_GROUP14_ALICE_PRIVATE,
 )
