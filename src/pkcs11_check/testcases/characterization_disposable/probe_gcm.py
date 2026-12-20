@@ -29,6 +29,7 @@ from pkcs11_check.testcases.characterization._measure import (
 )
 from pkcs11_check.testcases.characterization_disposable._cipher import (
     cipher_output,
+    defined_output_length,
     record_output_rejection,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -193,13 +194,15 @@ def test_gcm_buffer_and_iv(
         rv = cipher_output(s, shape.encrypt, data, None, size)
         facts.update(
             query_ckr=rv,
-            query_length=int(size.value),
             output_pointer_present=False,
             iv_changed_at_query=packed.buffer_bytes("iv") != initial,
             iv_length_at_query=int(params.ulIvLen),
             iv_bits_at_query=int(params.ulIvBits),
             iv_pointer_same=bool(facts["iv_pointer_same"]) and params.pIv == pointer,
         )
+        query_length = defined_output_length(rv, size, 0)
+        if query_length is not None:
+            facts["query_length"] = query_length
         if rv:
             record_output_rejection(s, shape.encrypt, data, obs, rv, facts, key=handle)
             return
@@ -210,13 +213,15 @@ def test_gcm_buffer_and_iv(
     rv = cipher_output(s, shape.encrypt, data, output, size)
     facts.update(
         output_pointer_present=True,
-        returned_length=int(size.value),
         iv_changed_on_data=packed.buffer_bytes("iv") != before_data,
         iv_changed_after_data=packed.buffer_bytes("iv") != initial,
         iv_length_after_data=int(params.ulIvLen),
         iv_bits_after_data=int(params.ulIvBits),
         iv_pointer_same=bool(facts["iv_pointer_same"]) and params.pIv == pointer,
     )
+    returned_length = defined_output_length(rv, size, shape.capacity)
+    if returned_length is not None:
+        facts["returned_length"] = returned_length
     if rv:
         record_output_rejection(s, shape.encrypt, data, obs, rv, facts, key=handle)
         return
