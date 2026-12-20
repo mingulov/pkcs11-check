@@ -126,9 +126,7 @@ def _native_child(
     receipt, log, attempts = (
         tmp_path / name for name in ("receipt.json", "report.jsonl", "calls.json")
     )
-    interface = (
-        "3.0" if mode.startswith(("aead-", "message-mac-", "message-signature-")) else "2.40"
-    )
+    interface = "3.0" if mode.startswith(("aead-", "message-")) else "2.40"
     create_disposable_receipt(receipt, module=module, slot=0, interface=interface)
     env = dict(
         os.environ,

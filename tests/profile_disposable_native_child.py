@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import hashes, padding, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa, utils
 from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM, ChaCha20Poly1305
@@ -27,9 +27,11 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 
 _ROOT, _MODULE, _RECEIPT, _LOG, _ATTEMPTS = map(Path, sys.argv[1:6])
 _MODE = sys.argv[6]
-_INTERFACE = "3.0" if _MODE.startswith(("aead-", "message-mac-", "message-signature-")) else "2.40"
+_INTERFACE = "3.0" if _MODE.startswith(("aead-", "message-")) else "2.40"
 _CLASSICAL = _MODE.startswith("message-signature-")
-_SIGNATURE_MODE = _CLASSICAL or _MODE.startswith("message-mac-")
+_EDWARDS = _MODE.startswith("message-eddsa-")
+_ASYMMETRIC_SIGNATURE = _CLASSICAL or _EDWARDS
+_SIGNATURE_MODE = _ASYMMETRIC_SIGNATURE or _MODE.startswith("message-mac-")
 _CALLS: Counter[str] = Counter()
 _AES_KEY_METADATA: dict[int, dict[int, bytes]] = {}
 _TRACE: dict[str, list[str]] = {}
@@ -64,16 +66,13 @@ _SIGNATURE_CALLS = _SIGNATURE_INITS | {
     "C_MessageVerifyFinal",
     "C_SessionCancel",
 }
-_SIGNATURES: dict[int, tuple[int, int, bytearray]] = {}
-_CLASSICAL_KEYS: dict[int, dict[int, bytes]] = {}
+_SIGNATURES: dict[int, tuple[int, int, bytearray, bytes | None]] = {}
+_SIGNATURE_KEYS: dict[int, dict[int, bytes]] = {}
 _CLASSICAL_MECHANISMS = {ck.CKM_SHA256_RSA_PKCS, ck.CKM_SHA256_RSA_PKCS_PSS, ck.CKM_ECDSA_SHA256}
 
 
-def _classical_effect(
-    mechanism: int, handle: int, data: bytes, inputs: tuple[Any, ...], sign: bool
-) -> int:
-    attrs = _CLASSICAL_KEYS[handle]
-    digest = hashes.SHA256()
+def _signature_key(handle: int, sign: bool) -> dict[int, bytes]:
+    attrs = _SIGNATURE_KEYS[handle]
     assert int.from_bytes(attrs[ck.CKA_CLASS], sys.byteorder) == (
         ck.CKO_PRIVATE_KEY if sign else ck.CKO_PUBLIC_KEY
     )
@@ -81,6 +80,14 @@ def _classical_effect(
     assert (ck.CKA_VERIFY if sign else ck.CKA_SIGN) not in attrs
     if sign:
         assert attrs[ck.CKA_SENSITIVE] == b"\x01" and attrs[ck.CKA_EXTRACTABLE] == b"\0"
+    return attrs
+
+
+def _classical_effect(
+    mechanism: int, handle: int, data: bytes, inputs: tuple[Any, ...], sign: bool
+) -> int:
+    attrs = _signature_key(handle, sign)
+    digest = hashes.SHA256()
 
     if mechanism == ck.CKM_ECDSA_SHA256:
         assert int.from_bytes(attrs[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_EC
@@ -137,28 +144,87 @@ def _classical_effect(
     return ck.CKR_OK
 
 
+def _edwards_effect(
+    handle: int, data: bytes, context: bytes | None, inputs: tuple[Any, ...], sign: bool
+) -> int:
+    attrs = _signature_key(handle, sign)
+    assert int.from_bytes(attrs[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_EC_EDWARDS
+    curve = attrs[ck.CKA_EC_PARAMS]
+    if context is None:
+        assert curve in (b"\x06\x03\x2b\x65\x70", b"\x06\x03\x2b\x65\x71")
+        is_255 = curve[-1] == 0x70
+    else:
+        assert curve in (b"\x13\x0cedwards25519", b"\x13\x0aedwards448")
+        is_255 = curve.endswith(b"25519")
+        assert bool(context) == is_255
+    width = 64 if is_255 else 114
+    if sign:
+        assert not context and inputs[1]._obj.value == width
+        key_class = ed25519.Ed25519PrivateKey if is_255 else ed448.Ed448PrivateKey
+        answer = key_class.from_private_bytes(attrs[ck.CKA_VALUE]).sign(data)
+        if _MODE == "message-eddsa-cancel-interrupted":
+            inputs[1]._obj.value = width + 1
+            return ck.CKR_BUFFER_TOO_SMALL
+        if _MODE == "message-eddsa-mismatch":
+            answer = bytes((answer[0] ^ 1,)) + answer[1:]
+        _write_output(inputs, answer)
+        return ck.CKR_OK
+
+    assert ck.CKA_VALUE not in attrs and inputs[1] == width
+    point = attrs[ck.CKA_EC_POINT]
+    signature = bytes(inputs[0][: inputs[1]])
+    if context:
+        from pkcs11_check.testcases.characterization_disposable.probe_verify import public_vector
+
+        # This branch checks the exact published input tuple at the ABI.
+        # The host Ed25519 verifier does not implement Ed25519ctx.
+        vector = {b"foo": "ed25519ctx-foo", b"bar": "ed25519ctx-bar"}[context]
+        row = public_vector(vector)
+        assert bytes.fromhex(row["message_hex"]) == data
+        assert bytes.fromhex(row["public_hex"]) == point
+        assert bytes.fromhex(row["signature_hex"]) == signature
+    else:
+        verifier = ed25519.Ed25519PublicKey if is_255 else ed448.Ed448PublicKey
+        verifier.from_public_bytes(point).verify(signature, data)
+    return ck.CKR_OK
+
+
 def _signature_call(name: str, args: tuple[Any, ...]) -> int:
     sh = args[0]
     if name in _SIGNATURE_INITS:
         assert sh not in _SIGNATURES and _HANDLES[args[2]] == sh
         mech = args[1]._obj
+        context: bytes | None = None
         if _CLASSICAL and mech.mechanism == ck.CKM_SHA256_RSA_PKCS_PSS:
             assert mech.ulParameterLen == ctypes.sizeof(ck.CK_RSA_PKCS_PSS_PARAMS)
             pss = ck.CK_RSA_PKCS_PSS_PARAMS.from_address(mech.pParameter)
             assert (pss.hashAlg, pss.mgf, pss.sLen) == (ck.CKM_SHA256, ck.CKG_MGF1_SHA256, 32)
+        elif _EDWARDS and mech.pParameter:
+            assert mech.ulParameterLen == ctypes.sizeof(ck.CK_EDDSA_PARAMS)
+            eddsa = ck.CK_EDDSA_PARAMS.from_address(mech.pParameter)
+            assert eddsa.phFlag == 0 and eddsa.ulContextDataLen in (0, 3)
+            assert bool(eddsa.pContextData) == bool(eddsa.ulContextDataLen)
+            context = (
+                ctypes.string_at(eddsa.pContextData, eddsa.ulContextDataLen)
+                if eddsa.pContextData
+                else b""
+            )
         else:
             assert not mech.pParameter and mech.ulParameterLen == 0
         if _MODE == "message-mac-init-refused":
             return ck.CKR_FUNCTION_NOT_SUPPORTED
-        _SIGNATURES[sh] = (mech.mechanism, args[2], bytearray())
+        if _MODE == "message-eddsa-init-refused":
+            assert context == b""
+            return ck.CKR_MECHANISM_PARAM_INVALID
+        _SIGNATURES[sh] = (mech.mechanism, args[2], bytearray(), context)
         return ck.CKR_OK
-    mechanism, key, data = _SIGNATURES[sh]
+    mechanism, key, data, context = _SIGNATURES[sh]
     if name == "C_SessionCancel":
         flag = (
             ck.CKF_MESSAGE_VERIFY if _MODE == "message-mac-verify-rejected" else ck.CKF_MESSAGE_SIGN
         )
         assert args[1] == flag
-        if _MODE == "message-mac-cancel-interrupted":
+        if _MODE in {"message-mac-cancel-interrupted", "message-eddsa-cancel-interrupted"}:
             raise RuntimeError("Scripted interruption during cancellation")
         if _MODE == "message-mac-cancel-refused":
             return ck.CKR_OPERATION_CANCEL_FAILED
@@ -192,9 +258,13 @@ def _signature_call(name: str, args: tuple[Any, ...]) -> int:
         return ck.CKR_FUNCTION_NOT_SUPPORTED
     if _MODE == "message-mac-device":
         return ck.CKR_DEVICE_ERROR
-    if _CLASSICAL:
-        result = _classical_effect(mechanism, key, bytes(data), inputs, signing)
-        if not is_message:
+    if _ASYMMETRIC_SIGNATURE:
+        result = (
+            _edwards_effect(key, bytes(data), context, inputs, signing)
+            if _EDWARDS
+            else _classical_effect(mechanism, key, bytes(data), inputs, signing)
+        )
+        if not is_message and result == ck.CKR_OK:
             del _SIGNATURES[sh]
         return result
     if mechanism == ck.CKM_AES_CMAC:
@@ -289,6 +359,8 @@ class InertRaw(RawPKCS11):
                 names.remove("C_SessionCancel")
             if _MODE == "message-signature-missing":
                 names.remove("C_VerifyMessageNext")
+            if _MODE == "message-eddsa-missing":
+                names.remove("C_SignMessageBegin")
         self._interface_version = _INTERFACE
         self._selected_function_list_names = names
         self._funcs = {name: self._stub(name) for name in names}
@@ -329,10 +401,10 @@ class InertRaw(RawPKCS11):
                 _CIPHER.pop(args[0], None)
                 if args[0] in _SIGNATURES:
                     # Session close owns a key whose operation was never confirmed terminated.
-                    _, handle, _ = _SIGNATURES.pop(args[0])
+                    _, handle, _, _ = _SIGNATURES.pop(args[0])
                     assert _HANDLES.pop(handle) == args[0]
-                    if _CLASSICAL:
-                        _CLASSICAL_KEYS.pop(handle)
+                    if _ASYMMETRIC_SIGNATURE:
+                        _SIGNATURE_KEYS.pop(handle)
                     else:
                         _VALUES.pop(handle)
                 assert not _HANDLES or args[0] not in _HANDLES.values()
@@ -353,6 +425,8 @@ class InertRaw(RawPKCS11):
                 mechanisms = (
                     _CLASSICAL_MECHANISMS if _CLASSICAL else {ck.CKM_SHA256_HMAC, ck.CKM_AES_CMAC}
                 )
+                if _EDWARDS:
+                    mechanisms = {ck.CKM_EDDSA}
                 assert args[0] == 27 and args[1] in mechanisms
                 flags = ck.CKF_SIGN | ck.CKF_VERIFY | ck.CKF_MESSAGE_VERIFY
                 if _MODE != "message-mac-no-flag":
@@ -360,8 +434,8 @@ class InertRaw(RawPKCS11):
                 if _MODE != "message-signature-no-multi":
                     flags |= ck.CKF_MULTI_MESSAGE
                 args[2]._obj.flags = flags
-                args[2]._obj.ulMinKeySize = 1
-                args[2]._obj.ulMaxKeySize = 2048 if _CLASSICAL else 256
+                args[2]._obj.ulMinKeySize = 255 if _EDWARDS else 1
+                args[2]._obj.ulMaxKeySize = 448 if _EDWARDS else (2048 if _CLASSICAL else 256)
             elif name == "C_GenerateKeyPair":
                 session, mech, ptr_pub, n_pub, ptr_priv, n_priv, pub, priv = args
                 assert session in _OPEN and mech._obj.mechanism == ck.CKM_EC_KEY_PAIR_GEN
@@ -415,8 +489,8 @@ class InertRaw(RawPKCS11):
                 handle = 1000 + sum(_CALLS.values())
                 args[-1]._obj.value = handle
                 _HANDLES[handle] = args[0]
-                if _CLASSICAL and name == "C_CreateObject":
-                    _CLASSICAL_KEYS[handle] = _attributes(args[1], args[2])
+                if _ASYMMETRIC_SIGNATURE and name == "C_CreateObject":
+                    _SIGNATURE_KEYS[handle] = _attributes(args[1], args[2])
                 if name == "C_GenerateKey":
                     public_attrs = {
                         int(ck.CKA_VALUE_LEN),
@@ -462,7 +536,7 @@ class InertRaw(RawPKCS11):
                 _VALUES.pop(args[1], None)
                 _AES_KEY_METADATA.pop(args[1], None)
                 _EC_PAIRS.pop(args[1], None)
-                _CLASSICAL_KEYS.pop(args[1], None)
+                _SIGNATURE_KEYS.pop(args[1], None)
             elif name in (
                 "C_EncryptInit",
                 "C_DecryptInit",
@@ -758,6 +832,11 @@ elif _MODE.startswith("message-signature-"):
     elif _MODE != "message-signature-match":
         probe += "::test_signature_call_forms[rsa-pss-sha256-message_multipart-sign]"
     argv.append(probe)
+elif _MODE.startswith("message-eddsa-"):
+    probe = str(_ROOT / "probe_message_eddsa.py")
+    if _MODE != "message-eddsa-match":
+        probe += "::test_eddsa_call_forms[ed448-explicit-message_multipart-sign]"
+    argv.append(probe)
 else:
     argv.extend(
         str(_ROOT / f"probe_{file}.py")
@@ -798,7 +877,7 @@ assert not any(
         _EC_SIGN,
         _CIPHER,
         _SIGNATURES,
-        _CLASSICAL_KEYS,
+        _SIGNATURE_KEYS,
     )
 )
 _ATTEMPTS.write_text(json.dumps({"totals": _CALLS, "cases": _TRACE}), encoding="utf-8")
