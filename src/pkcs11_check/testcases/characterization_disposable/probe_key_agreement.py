@@ -9,9 +9,16 @@ from cryptography.hazmat.primitives.asymmetric import ec, x448, x25519
 
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import mech_ecdh
-from pkcs11_check.raw.recipes import derive_key, import_ec_private_key
+from pkcs11_check.raw.pack import mech_bytes, mech_ecdh
+from pkcs11_check.raw.recipes import create_object, derive_key, import_ec_private_key
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases._dh_fixture import (
+    DH_GEN,
+    DH_PRIME_2048,
+    GROUP14_ALICE_PRIVATE,
+    GROUP14_BOB_PUBLIC,
+    GROUP14_EXPECTED_SECRET_32,
+)
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
@@ -132,3 +139,71 @@ def test_ec_agreement_public_effect(
     # ECDH CKD_NULL removes leading bytes when the target key is shorter.
     # The provider's derived key is never exported.
     measure_produced_aes_effect(disposable_objects, obs, derived, shared[-_AES_BYTES:])
+
+
+def test_dh_agreement_public_effect(
+    disposable_objects: OwnedObjects, record_property: RecordProperty
+) -> None:
+    """Reuse the ordinary positive MODP Group 14 reference, without secret readback."""
+    mech = ck.CKM_DH_PKCS_DERIVE
+    obs = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=mech,
+        parameters={
+            "parameter_set": "rfc3526-group14",
+            "key_bits": 2048,
+            "key_usage": "derive",
+            "key_type": "CKK_DH",
+            "key_encoding": "dh-private-integer",
+            "point_encoding": "big-endian-unsigned",
+            "target_key_bits": 8 * _AES_BYTES,
+            "mechanism_parameters": "explicit",
+            "effect": "aes-ecb-known-answer",
+        },
+        oracle_id="rfc3526-group14-pkcs11-aes256-effect",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    s = disposable_objects.session
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(
+        s,
+        "C_GetMechanismInfo",
+        "C_CreateObject",
+        "C_DestroyObject",
+        "C_DeriveKey",
+        check_flag=True,
+    )
+    base = obs.import_handle(
+        disposable_objects,
+        lambda: create_object(
+            s.raw,
+            s.sh,
+            {
+                **{int(kind): value for kind, value in _OWNED.items()},
+                ck.CKA_CLASS: ck.CKO_PRIVATE_KEY,
+                ck.CKA_KEY_TYPE: ck.CKK_DH,
+                ck.CKA_PRIME: DH_PRIME_2048,
+                ck.CKA_BASE: DH_GEN,
+                ck.CKA_VALUE: GROUP14_ALICE_PRIVATE,
+                ck.CKA_DERIVE: True,
+            },
+        ),
+    )
+    try:
+        packed = mech_bytes(mech, GROUP14_BOB_PUBLIC)
+        derived = disposable_objects.add(
+            lambda: derive_key(
+                s.raw,
+                s.sh,
+                base,
+                mech,
+                {**_AES_EFFECT, ck.CKA_VALUE_LEN: _AES_BYTES},
+                mech_param=packed,
+            )
+        )
+    except CkrAssertionError as exc:
+        if not obs.refusal_if_measured(int(exc.rv), "C_DeriveKey"):
+            raise
+        return
+    measure_produced_aes_effect(disposable_objects, obs, derived, GROUP14_EXPECTED_SECRET_32)

@@ -153,3 +153,76 @@ def test_agreement_refused_derivation_keeps_return_without_claiming_effect():
     assert primary["operation"] == "C_DeriveKey"
     assert primary["ckr"] == ck.CKR_MECHANISM_PARAM_INVALID
     assert raw.calls == ["create", "derive", ("destroy", 19)]
+
+
+class DhModule(Module):
+    def C_GetMechanismInfo(self, slot, kind, ptr):  # noqa: N802
+        if kind == ck.CKM_DH_PKCS_DERIVE:
+            assert slot == 7
+            ptr._obj.ulMinKeySize = ptr._obj.ulMaxKeySize = 2048
+            ptr._obj.flags = ck.CKF_DERIVE
+            return ck.CKR_OK
+        return super().C_GetMechanismInfo(slot, kind, ptr)
+
+    def C_CreateObject(self, sh, attrs, count, out):  # noqa: N802
+        from pkcs11_check.testcases import _dh_fixture as fixture
+
+        assert sh == 3
+        fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in attrs[:count]}
+        assert fields[ck.CKA_PRIME] == fixture.DH_PRIME_2048
+        assert fields[ck.CKA_BASE] == fixture.DH_GEN
+        assert fields[ck.CKA_VALUE] == fixture.GROUP14_ALICE_PRIVATE
+        assert int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_DH
+        assert fields[ck.CKA_TOKEN] == fields[ck.CKA_PRIVATE] == fields[ck.CKA_EXTRACTABLE] == b"\0"
+        assert fields[ck.CKA_DERIVE] == fields[ck.CKA_SENSITIVE] == b"\1"
+        self.calls.append("create")
+        out._obj.value = 19
+        return ck.CKR_OK
+
+    def C_DeriveKey(self, sh, packed, base, attrs, count, out):  # noqa: N802
+        from pkcs11_check.testcases import _dh_fixture as fixture
+
+        assert (sh, base, packed._obj.mechanism) == (3, 19, ck.CKM_DH_PKCS_DERIVE)
+        mech = packed._obj
+        assert ctypes.string_at(mech.pParameter, mech.ulParameterLen) == fixture.GROUP14_BOB_PUBLIC
+        fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in attrs[:count]}
+        assert ck.CKA_VALUE not in fields
+        assert int.from_bytes(fields[ck.CKA_VALUE_LEN], sys.byteorder) == 32
+        assert fields[ck.CKA_TOKEN] == fields[ck.CKA_PRIVATE] == fields[ck.CKA_EXTRACTABLE] == b"\0"
+        self.derived = (
+            bytes(reversed(fixture.GROUP14_EXPECTED_SECRET_32))
+            if self.mode == "different-key"
+            else fixture.GROUP14_EXPECTED_SECRET_32
+        )
+        self.calls.append("derive")
+        out._obj.value = 31
+        return ck.CKR_OK
+
+
+@pytest.mark.parametrize(
+    ("mode", "comparison"), (("normal", "match"), ("different-key", "mismatch"))
+)
+def test_group14_reference_is_checked_without_reading_the_derived_secret(mode, comparison):
+    from pkcs11_check.testcases.characterization_disposable import probe_key_agreement as p
+
+    assert hasattr(p, "test_dh_agreement_public_effect"), "Missing Group14 workflow"
+    raw = DhModule("MODP-2048", mode)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        p.test_dh_agreement_public_effect(objects, lambda name, row: receipts.append(row))
+    finally:
+        objects.close()
+    assert len(receipts) == 2 and all(map(valid_observation, receipts))
+    primary, effect = receipts
+    assert (primary["operation"], primary["mechanism"]) == ("C_DeriveKey", "CKM_DH_PKCS_DERIVE")
+    assert effect["operation"] == "C_Encrypt"
+    assert effect["oracle"]["comparison"] == comparison
+    assert raw.calls == ["create", "derive", "init", "effect", ("destroy", 31), ("destroy", 19)]
