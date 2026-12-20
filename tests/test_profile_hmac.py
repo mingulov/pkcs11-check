@@ -19,6 +19,16 @@ class Mac:
         self.mode = mode
         self.operations = []
 
+    def available_function_names(self) -> set[str]:
+        return {
+            "C_CreateObject",
+            "C_DestroyObject",
+            "C_SignInit",
+            "C_Sign",
+            "C_VerifyInit",
+            "C_Verify",
+        }
+
     def C_CreateObject(self, sh, attrs, n, out):  # noqa: N802
         item = next(a for a in attrs[:n] if a.type == ck.CKA_VALUE)
         self.key = ctypes.string_at(item.pValue, item.ulValueLen)

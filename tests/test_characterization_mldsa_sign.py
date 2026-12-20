@@ -35,7 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
 )
-from pkcs11_check.testcases.characterization_disposable import probe_sign
+from pkcs11_check.testcases.characterization_disposable import probe_sign, probe_verify
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from tests.test_characterization_disposable_workflows import WorkflowDouble
 from tests.test_characterization_native_profile import capture, phase, session
@@ -232,3 +232,63 @@ def test_mldsa65_unavailable_prerequisite_creates_no_objects(
         assert claim["operation"] == "C_Sign" and claim["operation_attempted"] is False
     else:
         assert not values  # no slot identity on this double
+
+
+@pytest.mark.parametrize("operation", ("C_Sign", "C_Verify"))
+@pytest.mark.parametrize("missing_part", ("create", "destroy", "init", "data"))
+def test_ordinary_mldsa_missing_selected_entry_is_not_attempted(
+    tmp_path: Path, operation: str, missing_part: str
+) -> None:
+    names = {
+        "create": "C_CreateObject",
+        "destroy": "C_DestroyObject",
+        "init": f"{operation}Init",
+        "data": operation,
+    }
+    missing = names[missing_part]
+
+    def no_dispatch(*args: object) -> int:
+        pytest.fail("No native call may run if a required selected entry is unavailable")
+
+    raw = SimpleNamespace(
+        available_function_names=lambda: set(names.values()) - {missing},
+        **dict.fromkeys(names.values(), no_dispatch),
+    )
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, slot_id=1, has_mechanism=lambda _: True))
+    facts: list[tuple[str, dict[str, Any]]] = []
+
+    def record(tag: str, receipt: dict[str, Any]) -> None:
+        facts.append((tag, receipt))
+
+    with pytest.raises(pytest.skip.Exception):
+        if operation == "C_Sign":
+            probe_sign.test_mldsa65_sign_with_context_checked_by_host(objects, record)
+        else:
+            probe_verify.test_mldsa_verify_public_signature(objects, record, "mldsa65-context")
+    objects.close()
+
+    node = (
+        _NODE
+        if operation == "C_Sign"
+        else (
+            "src/pkcs11_check/testcases/characterization_disposable/probe_verify.py"
+            "::test_mldsa_verify_public_signature[mldsa65-context]"
+        )
+    )
+    report = profile_report(
+        capture(
+            tmp_path / "report.jsonl",
+            session(
+                phase("setup", node=node),
+                phase("call", "skipped", node=node, user_properties=facts),
+                phase("teardown", node=node),
+            ),
+        )
+    )
+    assert report["source"]["invalid_observations"] == 0
+    [attempt] = report["attempts"]
+    assert attempt["collection"] == "skipped" and attempt["observations"] == []
+    assert attempt["admission"]["operation"] == operation
+    assert attempt["admission"]["operation_attempted"] is False
+    assert attempt["admission"]["reason"] == "function_entry_point_unavailable"
+    assert attempt["admission"]["prerequisite"] == missing

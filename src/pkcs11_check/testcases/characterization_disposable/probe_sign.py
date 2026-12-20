@@ -79,6 +79,7 @@ def sign_and_check(
 ) -> None:
     """Apply the external oracle; a native CKR_OK alone is not a verified signature."""
     s = objects.session
+    obs.require_functions(s, "C_CreateObject", "C_DestroyObject", "C_SignInit", "C_Sign")
     obj = obs.import_handle(objects, create)
     try:
         actual = sign_single(

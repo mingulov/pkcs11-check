@@ -136,6 +136,7 @@ def verify_positive(
     """Preserve the exact CK_RV instead of the bool-only verify recipe's coalescing."""
     s = objects.session
     obs.no_operation_if_unadvertised(s)
+    obs.require_functions(s, "C_CreateObject", "C_DestroyObject", "C_VerifyInit", "C_Verify")
     key = obs.import_handle(objects, create)
 
     rv = s.raw.C_VerifyInit(s.sh, packed.byref(), key)
