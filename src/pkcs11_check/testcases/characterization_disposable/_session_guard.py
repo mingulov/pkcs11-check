@@ -124,6 +124,7 @@ _DERIVATIONS = {
     *_FIXED_HASH_DERIVATIONS,
     ck.CKM_HKDF_DERIVE,
     CKM_ECDH1_DERIVE,
+    ck.CKM_ECDH1_COFACTOR_DERIVE,
     CKM_SP800_108_COUNTER_KDF,
     CKM_SHAKE_128_KEY_DERIVATION,
     CKM_SHAKE_256_KEY_DERIVATION,
@@ -177,6 +178,23 @@ def _no_additional_derived_keys(mechanism_arg: Any) -> None:
     mechanism = getattr(mechanism_arg, "_obj", None)
     if not isinstance(mechanism, CK_MECHANISM) or mechanism.mechanism not in _DERIVATIONS:
         raise AdmissionError("Unreviewed derivation not allowed in disposable profiling.")
+    if mechanism.mechanism == ck.CKM_ECDH1_COFACTOR_DERIVE:
+        if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
+            ck.CK_ECDH1_DERIVE_PARAMS
+        ):
+            raise AdmissionError("Unexpected cofactor ECDH mechanism parameters.")
+        cofactor = ctypes.cast(
+            mechanism.pParameter, ctypes.POINTER(ck.CK_ECDH1_DERIVE_PARAMS)
+        ).contents
+        if (
+            cofactor.kdf != ck.CKD_NULL
+            or cofactor.pSharedData
+            or cofactor.ulSharedDataLen
+            or not cofactor.pPublicData
+            or cofactor.ulPublicDataLen != 65
+            or ctypes.string_at(cofactor.pPublicData, 1) != b"\x04"
+        ):
+            raise AdmissionError("Reviewed cofactor ECDH uses a raw P-256 point and NULL KDF.")
     if mechanism.mechanism in _FIXED_HASH_DERIVATIONS:
         if mechanism.pParameter or mechanism.ulParameterLen:
             raise AdmissionError("Fixed hash derivation requires NULL parameters.")
