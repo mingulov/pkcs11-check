@@ -9,6 +9,7 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa, padding, rsa, utils
 
+from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_eddsa, mech_pss, mech_sign_context
 from pkcs11_check.raw.recipes import (
@@ -49,6 +50,9 @@ from pkcs11_check.testcases.characterization_disposable._crypto import (
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     disposable_objects as disposable_objects,  # pytest fixture
+)
+from pkcs11_check.testcases.characterization_disposable.probe_classical_roundtrip import (
+    capture_fixed_signature,
 )
 
 _MESSAGE = b"pkcs11-check positive public signing workflow v1"
@@ -166,6 +170,115 @@ def test_rsa_pss_sign_checked_by_host(
         data,
         256,
         verify,
+    )
+
+
+# Positive controls corresponding to the widths and MGF/salt contrasts of the
+# bundled public Verify rows. Keep this catalog independent of those public keys.
+_PSS_SIGN_CONTROLS = {
+    "rsa2048-sha224-mgf-sha224-salt0": (2048, "sha224", "sha224", 0),
+    "rsa2048-sha224-mgf-sha224-salt20": (2048, "sha224", "sha224", 20),
+    "rsa2048-sha256-mgf-sha384-salt32": (2048, "sha256", "sha384", 32),
+    "rsa3072-sha256-mgf-sha256-salt32": (3072, "sha256", "sha256", 32),
+    "rsa4096-sha384-mgf-sha384-salt48": (4096, "sha384", "sha384", 48),
+    "rsa4096-sha512-mgf-sha512-salt32": (4096, "sha512", "sha512", 32),
+    "rsa4096-sha512-mgf-sha512-salt64": (4096, "sha512", "sha512", 64),
+}
+_PSS_DIGESTS: dict[str, tuple[hashes.HashAlgorithm, ck.CKM, ck.CKM, ck.CKG]] = {
+    "sha224": (hashes.SHA224(), ck.CKM_SHA224, ck.CKM_SHA224_RSA_PKCS_PSS, ck.CKG_MGF1_SHA224),
+    "sha256": (hashes.SHA256(), ck.CKM_SHA256, ck.CKM_SHA256_RSA_PKCS_PSS, ck.CKG_MGF1_SHA256),
+    "sha384": (hashes.SHA384(), ck.CKM_SHA384, ck.CKM_SHA384_RSA_PKCS_PSS, ck.CKG_MGF1_SHA384),
+    "sha512": (hashes.SHA512(), ck.CKM_SHA512, ck.CKM_SHA512_RSA_PKCS_PSS, ck.CKG_MGF1_SHA512),
+}
+
+
+def _new_pss_host_key(bits: int) -> rsa.RSAPrivateKey:
+    return rsa.generate_private_key(public_exponent=65537, key_size=bits)
+
+
+@pytest.mark.parametrize("form", _FORM)
+@pytest.mark.parametrize("recipe_id", tuple(_PSS_SIGN_CONTROLS))
+def test_rsa_pss_sign_parameter_control(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    recipe_id: str,
+    form: Literal["provider_message", "host_digest"],
+) -> None:
+    """Check actual signatures with the held digest, MGF, salt, and modulus."""
+    s = disposable_objects.session
+    bits, digest_name, mgf_name, salt_length = _PSS_SIGN_CONTROLS[recipe_id]
+    digest, hash_mech, combined, _ = _PSS_DIGESTS[digest_name]
+    mgf_digest, _, _, mgf_id = _PSS_DIGESTS[mgf_name]
+    width = bits // 8
+    raw_form = form == "host_digest"
+    mechanism = CKM_RSA_PKCS_PSS if raw_form else combined
+    obs = CryptoObservation(
+        operation="C_Sign",
+        mechanism=mechanism,
+        parameters={
+            "check_method": "independent_implementation",
+            "key_bits": bits,
+            "key_usage": "sign",
+            "message_length": len(_MESSAGE),
+            "input_length": digest.digest_size if raw_form else len(_MESSAGE),
+            "signature_length": width,
+            "digest_name": digest_name,
+            "mgf_hash": mgf_name,
+            "salt_length": salt_length,
+            "input_form": form,
+            "mechanism_parameters": "explicit",
+            "output_capacity": width,
+            "output_buffer": "single_known_capacity",
+        },
+        oracle_id=f"host-verify-pss-{recipe_id}",
+        import_key_encoding="rsa-crt-integers",
+        record_property=record_property,
+    )
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(s, "C_CreateObject", "C_DestroyObject", "C_SignInit", "C_Sign")
+    pad = padding.PSS(mgf=padding.MGF1(mgf_digest), salt_length=salt_length)
+    try:
+        host = _new_pss_host_key(bits)
+        public = host.public_key()
+
+        def verify(signature: bytes) -> None:
+            public.verify(signature, _MESSAGE, pad, digest)
+
+        verify(host.sign(_MESSAGE, pad, digest))
+    except UnsupportedAlgorithm:
+        obs.not_attempted("host_oracle_unavailable")
+    data = _MESSAGE
+    if raw_form:
+        hasher = hashes.Hash(digest)
+        hasher.update(data)
+        data = hasher.finalize()
+    private = host.private_numbers()
+    half = width // 2
+
+    def create() -> int:
+        return import_rsa_private_key(
+            s.raw,
+            s.sh,
+            n=private.public_numbers.n.to_bytes(width, "big"),
+            e=private.public_numbers.e.to_bytes(3, "big"),
+            d=private.d.to_bytes(width, "big"),
+            p=private.p.to_bytes(half, "big"),
+            q=private.q.to_bytes(half, "big"),
+            dmp1=private.dmp1.to_bytes(half, "big"),
+            dmq1=private.dmq1.to_bytes(half, "big"),
+            iqmp=private.iqmp.to_bytes(half, "big"),
+            attrs=_SIGN_ONLY,
+        )
+
+    handle = obs.import_handle(disposable_objects, create)
+    capture_fixed_signature(
+        disposable_objects,
+        obs,
+        handle,
+        mech_pss(mechanism, hash_mech=hash_mech, mgf=mgf_id, salt_len=salt_length),
+        data,
+        width,
+        verify_externally=verify,
     )
 
 
