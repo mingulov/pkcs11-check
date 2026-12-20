@@ -1,5 +1,7 @@
 """Standard generated session keys: separate producer, readback and use evidence."""
 
+import hashlib
+from collections.abc import Mapping
 from ctypes import byref
 from dataclasses import dataclass
 from typing import Literal
@@ -9,7 +11,13 @@ import pytest
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_simple, template
-from pkcs11_check.raw.pack_mechanisms import mech_chacha20, mech_eddsa, mech_hkdf, mech_salsa20
+from pkcs11_check.raw.pack_mechanisms import (
+    mech_chacha20,
+    mech_eddsa,
+    mech_hkdf,
+    mech_pbkdf2,
+    mech_salsa20,
+)
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
     decrypt_single,
@@ -43,6 +51,12 @@ from pkcs11_check.testcases.characterization_disposable._crypto import (
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     disposable_objects as disposable_objects,  # pytest fixture
+)
+from pkcs11_check.testcases.characterization_disposable._key_effect import (
+    measure_produced_aes_effect,
+)
+from pkcs11_check.testcases.characterization_disposable._session_guard import (
+    pbkdf2_params2_available,
 )
 from pkcs11_check.testcases.characterization_disposable.probe_key_workflows import (
     _AES_EFFECT,
@@ -119,11 +133,6 @@ for _name, _family, _width in (
 
 
 def _generate(objects: OwnedObjects, obs: CryptoObservation, recipe: Recipe) -> int | None:
-    s = objects.session
-    obs.no_operation_if_unadvertised(s)
-    obs.require_functions(
-        s, "C_GetMechanismInfo", "C_GenerateKey", "C_DestroyObject", check_flag=True
-    )
     attrs = {**_OWNED, ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: recipe.key_type}
     if not recipe.fixed_length:
         attrs[ck.CKA_VALUE_LEN] = recipe.key_bytes
@@ -133,17 +142,31 @@ def _generate(objects: OwnedObjects, obs: CryptoObservation, recipe: Recipe) -> 
         attrs.update({ck.CKA_SIGN: True, ck.CKA_VERIFY: True})
     else:
         attrs[ck.CKA_DERIVE] = True
+    key = _generate_owned(objects, obs, attrs, mech_simple(recipe.generator))
+    if key is not None:
+        obs.complete(comparison="not_applicable")
+    return key
+
+
+def _generate_owned(
+    objects: OwnedObjects,
+    obs: CryptoObservation,
+    attrs: Mapping[ck.CKA, int | bool | bytes],
+    mechanism: PackedMechanism,
+) -> int | None:
+    s = objects.session
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(
+        s, "C_GetMechanismInfo", "C_GenerateKey", "C_DestroyObject", check_flag=True
+    )
     tpl = template(*pack_attrs(attrs))
-    mechanism = mech_simple(recipe.generator)
     out = ck.CK_OBJECT_HANDLE(0)
     rv = int(s.raw.C_GenerateKey(s.sh, mechanism.byref(), tpl.ptr, tpl.count, byref(out)))
     if rv != ck.CKR_OK:
         if not obs.refusal_if_measured(rv, "C_GenerateKey"):
             raise unexpected_return("C_GenerateKey", rv)
         return None
-    key = objects.add(lambda: int(out.value))
-    obs.complete(comparison="not_applicable")
-    return key
+    return objects.add(lambda: int(out.value))
 
 
 def _metadata(objects: OwnedObjects, obs: CryptoObservation, key: int, recipe: Recipe) -> None:
@@ -509,3 +532,57 @@ def test_generated_signing_pair_workflow(
     _signature_use(
         disposable_objects, obs, sign, verify, recipe.effect, recipe.signature_bytes, packed=packed
     )
+
+
+# Fixed published/test-only inputs, not production password parameters.
+_PBKDF2_CASES = {
+    "sha1": (ck.CKP_PKCS5_PBKD2_HMAC_SHA1, b"password", b"salt", 2, 16, "rfc6070-prefix"),
+    "sha256": (
+        ck.CKP_PKCS5_PBKD2_HMAC_SHA256,
+        b"public-profile-password",
+        b"pkcs11-check-profile-salt",
+        1024,
+        32,
+        "public-fixture",
+    ),
+}
+
+
+@pytest.mark.parametrize("digest", tuple(_PBKDF2_CASES))
+def test_pbkdf2_generation_public_effect(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, digest: str
+) -> None:
+    """Check PKCS #5 generation into one new opaque AES key with the Params2 ABI."""
+    prf, password, salt, rounds, width, reference = _PBKDF2_CASES[digest]
+    mechanism = ck.CKM_PKCS5_PBKD2
+    obs = CryptoObservation(
+        operation="C_GenerateKey",
+        mechanism=mechanism,
+        parameters={
+            "digest_name": digest,
+            "input_length": len(password),
+            "salt_length": len(salt),
+            "target_key_bits": 8 * width,
+            "key_type": "CKK_AES",
+            "key_usage": "encrypt",
+            "mode": f"pkcs5-pbkdf2-params2-{rounds}-iterations",
+            "mechanism_parameters": "explicit",
+            "effect": "aes-ecb-known-answer",
+        },
+        oracle_id=f"host-pbkdf2-{digest}-{reference}-aes-effect",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    s = disposable_objects.session
+    if not pbkdf2_params2_available(s.raw):
+        obs.not_attempted("parameter_abi_unconfirmed", "CK_PKCS5_PBKD2_PARAMS2")
+    obs.no_operation_if_unadvertised(s)
+    try:
+        expected = hashlib.pbkdf2_hmac(digest, password, salt, rounds, width)
+    except ValueError:
+        obs.not_attempted("host_oracle_unavailable")
+        return
+    packed = mech_pbkdf2(mechanism, salt=salt, iterations=rounds, prf=prf, password=password)
+    key = _generate_owned(disposable_objects, obs, {**_AES_EFFECT, ck.CKA_VALUE_LEN: width}, packed)
+    if key is not None:
+        measure_produced_aes_effect(disposable_objects, obs, key, expected)

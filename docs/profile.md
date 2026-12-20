@@ -210,6 +210,11 @@ pkcs11-check profile --disposable --full --list \
 | `probe_classical_signatures.py` | DSA, ECDSA and EdDSA: separate signature creation from verification on the exact curve, digest and input form. A host library that cannot perform the reference control leaves that case unmeasured. |
 | `probe_pq.py`, `probe_pq_vectors.py` | Compare a generated-key round trip with an independent host check where available. Fixed public SLH-DSA verification covers a pure input and two different APIs for the same prehash vector. The named prehash receives the message; the generic form receives its digest. |
 
+The PBKDF2 generation recipe uses the documented Params2 structure only on a
+positively selected 3.0, 3.1 or 3.2 interface. Profile conservatively leaves
+other selections unmeasured rather than guessing an ABI. This does not imply
+that an older module lacks PBKDF2 or cannot implement Params2.
+
 The JSON field `parameters.check_method` names the check planned for a
 specific call. Only a completed comparison can establish a match. Output
 length alone tests a public invariant, not the contents; a same-provider

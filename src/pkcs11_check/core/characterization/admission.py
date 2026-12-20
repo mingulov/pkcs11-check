@@ -115,6 +115,7 @@ _SOURCES = {
     "token_flag_not_advertised": "token_info",
     "vector_unavailable": "package",
     "host_oracle_unavailable": "host",
+    "parameter_abi_unconfirmed": "function_table",
 }
 _SHAPES = {"single", "sequence", "multipart", "message", "message_multipart", "query"}
 _COPY_WORKFLOW_ENTRIES = frozenset(
@@ -200,6 +201,13 @@ def valid_prerequisite(value: object) -> bool:
     ):
         return False
     item = value["prerequisite"]
+    if reason == "parameter_abi_unconfirmed":
+        return bool(
+            operation == "C_GenerateKey"
+            and name == "CKM_PKCS5_PBKD2"
+            and shape == "sequence"
+            and item == "CK_PKCS5_PBKD2_PARAMS2"
+        )
     if reason in ("vector_unavailable", "host_oracle_unavailable"):
         return item is None
     if not isinstance(item, str):

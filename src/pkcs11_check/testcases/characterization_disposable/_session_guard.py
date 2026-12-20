@@ -157,6 +157,7 @@ _HOST_MEMBERS = {
     "call_log",
     "call_log_ok",
     "interface_version",
+    "function_table_source",
     "used_mechanisms",
     "mechanism_counts",
     "mechanism_rv_counts",
@@ -190,6 +191,40 @@ def _session_template(ptr: Any, count: int) -> None:
             or ctypes.cast(entry.pValue, ctypes.POINTER(CK_BBOOL)).contents.value != 0
         ):
             raise AdmissionError(f"Disposable object template requires explicit {label}=false.")
+
+
+def pbkdf2_params2_available(raw: RawPKCS11) -> bool:
+    """Only opt in on an actual modern table selection, not an export or inferred version."""
+    return getattr(raw, "function_table_source", None) == "C_GetInterface" and getattr(
+        raw, "interface_version", None
+    ) in {"3.0", "3.1", "3.2"}
+
+
+def _validate_pbkdf2(mechanism_arg: Any, raw: RawPKCS11) -> None:
+    mechanism = getattr(mechanism_arg, "_obj", None)
+    if not isinstance(mechanism, CK_MECHANISM):
+        raise AdmissionError("Disposable generation requires a typed mechanism from its recipe.")
+    if mechanism.mechanism != ck.CKM_PKCS5_PBKD2:
+        return
+    if not pbkdf2_params2_available(raw):
+        raise AdmissionError("Disposable PBKDF2 requires a confirmed PKCS #11 3.x interface.")
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
+        ck.CK_PKCS5_PBKD2_PARAMS2
+    ):
+        raise AdmissionError("Disposable PBKDF2 requires the documented PARAMS2 layout.")
+    params = ck.CK_PKCS5_PBKD2_PARAMS2.from_address(mechanism.pParameter)
+    if (
+        params.saltSource != ck.CKZ_SALT_SPECIFIED
+        or not params.pSaltSourceData
+        or not 1 <= params.ulSaltSourceDataLen <= 64
+        or not params.pPassword
+        or not 1 <= params.ulPasswordLen <= 64
+        or not 1 <= params.iterations <= 4096
+        or params.prf not in (ck.CKP_PKCS5_PBKD2_HMAC_SHA1, ck.CKP_PKCS5_PBKD2_HMAC_SHA256)
+        or params.pPrfData
+        or params.ulPrfDataLen
+    ):
+        raise AdmissionError("Disposable PBKDF2 requires bounded positive public fixture inputs.")
 
 
 def _validate_sp800_single(mechanism: CK_MECHANISM) -> None:
@@ -463,6 +498,8 @@ class SessionObjectGuard:
         templates = _TEMPLATES.get(name, ())
         for index, count in templates:
             _session_template(args[index], _int(args[count]))
+        if name == "C_GenerateKey":
+            _validate_pbkdf2(args[1], self._raw)
         if name == "C_DeriveKey":
             _no_additional_derived_keys(args[1], self._owned, _int(args[2]))
         if name in _KEM_CREATE_CALLS:
