@@ -131,7 +131,14 @@ def test_hash_derive_public_effect(
         call_shape="sequence",
     )
     try:
-        reference = hashlib.new(digest, _PUBLIC_IKM).digest()[:_AES_BYTES]
+        # BLAKE2b's named widths are digest-size parameters, not truncations
+        # of BLAKE2b-512. PKCS#11 then selects a prefix for the AES target.
+        if digest.startswith("blake2b-"):
+            digest_size = int(digest.removeprefix("blake2b-")) // 8
+            full = hashlib.blake2b(_PUBLIC_IKM, digest_size=digest_size).digest()
+        else:
+            full = hashlib.new(digest, _PUBLIC_IKM).digest()
+        reference = full[:_AES_BYTES]
     except ValueError:
         obs.not_attempted("host_oracle_unavailable")
     _measure_derivation(disposable_objects, obs, reference)
