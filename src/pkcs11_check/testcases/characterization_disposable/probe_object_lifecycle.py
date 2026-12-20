@@ -70,7 +70,12 @@ def _observe(
         record,
         operation=operation,
         mechanism=None,
-        parameters={"key_encoding": "aes", "key_bits": 128, "key_usage": role},
+        parameters={
+            "key_encoding": "aes",
+            "key_bits": 128,
+            "key_usage": role,
+            **({"check_method": "public_invariant"} if oracle is not None else {}),
+        },
         context={
             "profile": "disposable",
             "fixture": "disposable_serial_session",
@@ -116,7 +121,7 @@ def _label(
             session, handle, (ck.CKA_LABEL,), label="owned session object label"
         )
     except CkrAssertionError as exc:
-        _observe(record, "C_GetAttributeValue", role, int(exc.rv))
+        _observe(record, "C_GetAttributeValue", role, int(exc.rv), oracle=check)
         return
     if not missing:
         comparison: Comparison = "match" if values[ck.CKA_LABEL] == expected else "mismatch"
@@ -126,11 +131,13 @@ def _label(
     _, refusal, _, _ = row
     rv = clean_refusal_ckr(missing)
     if rv is not None:
-        _observe(record, "C_GetAttributeValue", role, rv)
+        _observe(record, "C_GetAttributeValue", role, rv, oracle=check)
     elif refusal is not None:
         raise RuntimeError(f"Unproved object label delivery ({describe_delivery_failure(missing)})")
     else:
-        _observe(record, "C_GetAttributeValue", role, facts={"effect": "delivery-unproved"})
+        _observe(
+            record, "C_GetAttributeValue", role, facts={"effect": "delivery-unproved"}, oracle=check
+        )
 
 
 def test_owned_session_aes_lifecycle(
