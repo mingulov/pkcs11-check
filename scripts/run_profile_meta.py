@@ -13,6 +13,7 @@ _PORTABLE = (
     "tests/test_test_selection.py",
     "tests/test_report_input_boundaries.py",
     "tests/test_report_digest_labels.py",
+    "tests/test_inherit_mechanism_ratchet.py",
     "tests/test_profile_command.py",
     "tests/test_profile_inventory.py",
     "tests/test_profile_coverage.py",

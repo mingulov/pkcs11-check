@@ -26,7 +26,8 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # 0310-finalfix: +1 ACVP keygen leak grade read (guarded).
 # ML-KEM pair and standalone answer share one strictly guarded source site.
 # Profile: +2 strict sites for generated AES metadata and a fresh public EC point.
-EXPECTED_ATTR_OR_RECORD_SITES = 474
+# Profile PQ: +1 strict public-value projection after the public identity proof.
+EXPECTED_ATTR_OR_RECORD_SITES = 475
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:
