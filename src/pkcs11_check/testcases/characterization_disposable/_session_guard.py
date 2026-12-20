@@ -82,10 +82,14 @@ _KEYS = {
     "C_DestroyObject": (1,),
     "C_DigestKey": (1,),
     "C_GetAttributeValue": (1,),
+    "C_GetObjectSize": (1,),
+    "C_CopyObject": (1,),
+    "C_SetAttributeValue": (1,),
 }
 # (template pointer argument, count argument) for each distinct output.
 _TEMPLATES = {
     "C_CreateObject": ((1, 2),),
+    "C_CopyObject": ((2, 3),),
     "C_GenerateKey": ((2, 3),),
     "C_GenerateKeyPair": ((2, 3), (4, 5)),
     "C_UnwrapKey": ((5, 6),),
@@ -246,6 +250,14 @@ def _kem_call_shape(name: str, args: tuple[Any, ...]) -> None:
         raise AdmissionError("Disposable ML-KEM requires one fixed-width ciphertext allocation.")
 
 
+def _bounded_label(attribute: Any) -> bool:
+    return (
+        attribute.type == ck.CKA_LABEL
+        and bool(attribute.pValue)
+        and 1 <= int(attribute.ulValueLen) <= 64
+    )
+
+
 class SessionObjectGuard:
     """Constrain existing native recipes to only public objects created by this case."""
 
@@ -255,6 +267,7 @@ class SessionObjectGuard:
         self._slot = slot
         self._owned: set[int] = set()
         self._generated_ec_public: set[int] = set()
+        self._labelled: set[int] = set()
 
     def _call(self, name: str, *args: Any) -> Any:
         if name in _METADATA:
@@ -269,10 +282,25 @@ class SessionObjectGuard:
             allowed = _PUBLIC_METADATA
             if _int(args[1]) in self._generated_ec_public:
                 allowed = allowed | {CKA_EC_POINT}
+            if _int(args[1]) in self._labelled:
+                allowed = allowed | {ck.CKA_LABEL}
             if any(attribute.type not in allowed for attribute in _attrs(args[2], _int(args[3]))):
                 raise AdmissionError(
                     "Disposable profile may read only reviewed public key metadata."
                 )
+        if name == "C_SetAttributeValue":
+            entries = _attrs(args[2], _int(args[3]))
+            if (
+                _int(args[1]) not in self._labelled
+                or len(entries) != 1
+                or not _bounded_label(entries[0])
+            ):
+                raise AdmissionError("Disposable Profile may change only its owned fixture label.")
+        if name == "C_CopyObject" and any(
+            attribute.type not in {CKA_TOKEN, CKA_PRIVATE}
+            for attribute in _attrs(args[2], _int(args[3]))
+        ):
+            raise AdmissionError("Disposable copies may only restate the session template.")
         templates = _TEMPLATES.get(name, ())
         for index, count in templates:
             _session_template(args[index], _int(args[count]))
@@ -291,6 +319,12 @@ class SessionObjectGuard:
             ):
                 raise AdmissionError("Provider did not return new distinct session-object handles.")
             self._owned.update(handles)
+            if name == "C_CreateObject" and any(
+                _bounded_label(attribute) for attribute in _attrs(args[1], _int(args[2]))
+            ):
+                self._labelled.add(handles[0])
+            if name == "C_CopyObject" and _int(args[1]) in self._labelled:
+                self._labelled.add(handles[0])
             mechanism = getattr(args[1], "_obj", None)
             if (
                 name == "C_GenerateKeyPair"
@@ -302,6 +336,7 @@ class SessionObjectGuard:
         if rv == CKR_OK and name == "C_DestroyObject":
             self._owned.remove(_int(args[1]))
             self._generated_ec_public.discard(_int(args[1]))
+            self._labelled.discard(_int(args[1]))
         return rv
 
     def __getattr__(self, name: str) -> Any:
