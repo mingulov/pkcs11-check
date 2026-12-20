@@ -160,3 +160,143 @@ def test_refused_generation_does_not_claim_metadata_or_use():
     assert len(rows) == 1 and rows[0]["operation"] == "C_GenerateKey"
     assert rows[0]["ckr"] == ck.CKR_TEMPLATE_INCONSISTENT
     assert raw.calls == ["generate"]
+
+
+@pytest.mark.parametrize(
+    ("case", "kind", "bits", "mechanism", "width"),
+    (
+        ("rsa-2048", ck.CKM_RSA_PKCS_KEY_PAIR_GEN, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
+        ("rsa-3072", ck.CKM_RSA_PKCS_KEY_PAIR_GEN, 3072, ck.CKM_SHA256_RSA_PKCS, 384),
+        ("rsa-x931", ck.CKM_RSA_X9_31_KEY_PAIR_GEN, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
+        ("ed25519", ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, 255, ck.CKM_EDDSA, 64),
+        ("ed448", ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, 448, ck.CKM_EDDSA, 114),
+    ),
+)
+@pytest.mark.parametrize(
+    "mode", ("ok", "missing-verify-flag", "short-signature", "refused-signature")
+)
+def test_new_signing_pair_has_independent_producer_and_native_role_evidence(
+    case, kind, bits, mechanism, width, mode
+):
+    from pkcs11_check.testcases.characterization_disposable import probe_key_generation as p
+
+    assert hasattr(p, "test_generated_signing_pair_workflow"), "Missing generated pair workflow"
+
+    class SigningPairModule(Module):
+        def available_function_names(self):
+            return super().available_function_names() - {"C_GetAttributeValue"}
+
+        def C_GetMechanismInfo(self, slot, mech, ptr):  # noqa: N802
+            assert slot == 7 and mech in (kind, mechanism)
+            ptr._obj.ulMinKeySize = ptr._obj.ulMaxKeySize = bits
+            if mech == kind:
+                ptr._obj.flags = ck.CKF_GENERATE_KEY_PAIR
+            else:
+                ptr._obj.flags = ck.CKF_SIGN
+                if mode != "missing-verify-flag":
+                    ptr._obj.flags |= ck.CKF_VERIFY
+            return ck.CKR_OK
+
+        def C_GenerateKeyPair(self, sh, ref, pub, pub_n, priv, priv_n, h_pub, h_priv):  # noqa: N802
+            assert sh == 3 and ref._obj.mechanism == kind
+            assert ref._obj.ulParameterLen == 0 and not ref._obj.pParameter
+            public, private = (
+                {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in arr[:count]}
+                for arr, count in ((pub, pub_n), (priv, priv_n))
+            )
+            for f in (public, private):
+                assert f[ck.CKA_TOKEN] == f[ck.CKA_PRIVATE] == b"\0"
+                assert ck.CKA_VALUE not in f
+            assert public[ck.CKA_VERIFY] == private[ck.CKA_SIGN] == b"\1"
+            assert private[ck.CKA_SENSITIVE] == b"\1" and private[ck.CKA_EXTRACTABLE] == b"\0"
+            if kind == ck.CKM_EC_EDWARDS_KEY_PAIR_GEN:
+                assert public[ck.CKA_EC_PARAMS] == bytes.fromhex(
+                    "06032b6570" if case == "ed25519" else "06032b6571"
+                )
+            else:
+                assert int.from_bytes(public[ck.CKA_MODULUS_BITS], sys.byteorder) == bits
+                assert public[ck.CKA_PUBLIC_EXPONENT] == bytes.fromhex("010001")
+            self.calls.append("generate-pair")
+            h_pub._obj.value, h_priv._obj.value = 19, 20
+            return ck.CKR_OK
+
+        def _mechanism(self, packed):
+            assert packed._obj.mechanism == mechanism
+            if mechanism == ck.CKM_EDDSA:
+                assert packed._obj.ulParameterLen == ctypes.sizeof(ck.CK_EDDSA_PARAMS)
+                p = ck.CK_EDDSA_PARAMS.from_address(packed._obj.pParameter)
+                assert p.phFlag == p.ulContextDataLen == 0 and not p.pContextData
+            else:
+                assert packed._obj.ulParameterLen == 0 and not packed._obj.pParameter
+
+        def C_SignInit(self, sh, packed, key):  # noqa: N802
+            assert (sh, key) == (3, 20)
+            self._mechanism(packed)
+            self.calls.append("sign-init")
+            return ck.CKR_OK
+
+        def C_Sign(self, sh, msg, length, out, out_len):  # noqa: N802
+            assert sh == 3 and out_len._obj.value == width
+            out[:width] = bytes([55]) * width
+            out_len._obj.value = width - 1 if mode == "short-signature" else width
+            self.calls.append("sign")
+            if mode == "refused-signature":
+                return ck.CKR_FUNCTION_NOT_SUPPORTED
+            return ck.CKR_OK
+
+        def C_VerifyInit(self, sh, packed, key):  # noqa: N802
+            assert (sh, key) == (3, 19)
+            self._mechanism(packed)
+            self.calls.append("verify-init")
+            return ck.CKR_OK
+
+        def C_Verify(self, sh, msg, n, signature, sn):  # noqa: N802
+            assert sh == 3 and sn == width and bytes(signature[:sn]) == bytes([55]) * width
+            self.calls.append("verify")
+            return ck.CKR_OK
+
+        def C_DestroyObject(self, sh, handle):  # noqa: N802
+            assert sh == 3 and handle in (19, 20)
+            self.calls.append(("destroy", handle))
+            return ck.CKR_OK
+
+    raw = SigningPairModule(mode)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        p.test_generated_signing_pair_workflow(
+            objects, lambda name, row: receipts.append(row), case
+        )
+    finally:
+        objects.close()
+    assert all(map(valid_observation, receipts))
+    assert receipts[0]["operation"] == "C_GenerateKeyPair" and receipts[0]["ckr"] == ck.CKR_OK
+    sign = receipts[1]
+    assert sign["operation"] == "C_Sign"
+    # Same requested comparator inputs for all four outcomes of the same call.
+    assert sign["parameters"]["check_method"] == "public_invariant"
+    assert sign["parameters"]["signature_length"] == width
+    assert sign["oracle"]["id"] == "generated-signature-length"
+    assert (
+        sign["oracle"]["comparison"]
+        == {
+            "ok": "match",
+            "missing-verify-flag": "match",
+            "short-signature": "mismatch",
+            "refused-signature": "not_applicable",
+        }[mode]
+    )
+    if mode == "ok":
+        assert receipts[2]["operation"] == "C_Verify"
+        assert receipts[2]["parameters"]["check_method"] == "same_provider_round_trip"
+        assert receipts[2]["oracle"]["comparison"] == "match"
+    else:
+        assert len(receipts) == 2 and "verify-init" not in raw.calls
+    assert raw.calls[-2:] == [("destroy", 20), ("destroy", 19)]

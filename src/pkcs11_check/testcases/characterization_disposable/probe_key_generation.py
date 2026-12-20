@@ -7,13 +7,15 @@ from typing import Literal
 import pytest
 
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_simple, template
-from pkcs11_check.raw.pack_mechanisms import mech_chacha20, mech_hkdf, mech_salsa20
+from pkcs11_check.raw.pack_mechanisms import mech_chacha20, mech_eddsa, mech_hkdf, mech_salsa20
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
     decrypt_single,
     derive_key,
     encrypt_single,
+    gen_keypair,
     pack_attrs,
     read_attributes,
     sign_single,
@@ -311,26 +313,45 @@ def _cipher(objects: OwnedObjects, parent: CryptoObservation, key: int, mechanis
     )
 
 
-def _mac(objects: OwnedObjects, parent: CryptoObservation, key: int, recipe: Recipe) -> None:
+def _signature_use(
+    objects: OwnedObjects,
+    parent: CryptoObservation,
+    signing: int,
+    verifying: int,
+    mechanism: ck.CKM,
+    width: int,
+    *,
+    packed: PackedMechanism | None = None,
+) -> None:
     s = objects.session
-    mechanism = recipe.operation_mechanism
     sign = _effect_observation(parent, mechanism, "C_Sign")
+    sign.parameters.update(check_method="public_invariant", signature_length=width)
+    sign.oracle_id = "generated-signature-length"
+    if packed is not None:
+        sign.parameters["mechanism_parameters"] = "explicit"
     if not _available(objects, sign, int(ck.CKF_SIGN), "C_SignInit", "C_Sign"):
         return
     try:
-        tag = sign_single(s.raw, s.sh, key, mechanism, _MESSAGE, output_size_hint=recipe.tag_bytes)
+        tag = sign_single(
+            s.raw, s.sh, signing, mechanism, _MESSAGE, mech_param=packed, output_size_hint=width
+        )
     except CkrAssertionError as exc:
         if not sign.refusal_if_measured(int(exc.rv), exc.operation or "C_Sign"):
             raise
         return
-    sign.complete(comparison="not_applicable", facts={"returned_length": len(tag)})
-    if len(tag) != recipe.tag_bytes:
+    valid_width = len(tag) == width
+    sign.complete(
+        comparison="match" if valid_width else "mismatch", facts={"returned_length": len(tag)}
+    )
+    if not valid_width:
         return
     verify = _effect_observation(parent, mechanism, "C_Verify", check=True)
+    if packed is not None:
+        verify.parameters["mechanism_parameters"] = "explicit"
     if not _available(objects, verify, int(ck.CKF_VERIFY), "C_VerifyInit", "C_Verify"):
         return
-    packed = mech_simple(mechanism)
-    rv = int(s.raw.C_VerifyInit(s.sh, packed.byref(), key))
+    mechanism_args = packed if packed is not None else mech_simple(mechanism)
+    rv = int(s.raw.C_VerifyInit(s.sh, mechanism_args.byref(), verifying))
     if rv != ck.CKR_OK:
         if not verify.refusal_if_measured(rv, "C_VerifyInit"):
             raise unexpected_return("C_VerifyInit", rv)
@@ -401,8 +422,90 @@ def test_generated_secret_key_workflow(
         return
     _metadata(disposable_objects, obs, key, recipe)
     if recipe.use == "mac":
-        _mac(disposable_objects, obs, key, recipe)
+        _signature_use(
+            disposable_objects, obs, key, key, recipe.operation_mechanism, recipe.tag_bytes
+        )
     elif recipe.use == "cipher":
         _cipher(disposable_objects, obs, key, recipe.operation_mechanism)
     else:
         _hkdf(disposable_objects, obs, key)
+
+
+@dataclass(frozen=True)
+class _Pair:
+    generator: ck.CKM
+    key_type: ck.CKK
+    bits: int
+    effect: ck.CKM
+    signature_bytes: int
+    curve: str | None = None
+
+
+_PAIRS = {
+    "rsa-2048": _Pair(ck.CKM_RSA_PKCS_KEY_PAIR_GEN, ck.CKK_RSA, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
+    "rsa-3072": _Pair(ck.CKM_RSA_PKCS_KEY_PAIR_GEN, ck.CKK_RSA, 3072, ck.CKM_SHA256_RSA_PKCS, 384),
+    "rsa-x931": _Pair(ck.CKM_RSA_X9_31_KEY_PAIR_GEN, ck.CKK_RSA, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
+    "ed25519": _Pair(
+        ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, ck.CKK_EC_EDWARDS, 255, ck.CKM_EDDSA, 64, "Ed25519"
+    ),
+    "ed448": _Pair(
+        ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, ck.CKK_EC_EDWARDS, 448, ck.CKM_EDDSA, 114, "Ed448"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", tuple(_PAIRS))
+def test_generated_signing_pair_workflow(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, name: str
+) -> None:
+    """Keep the generation return and ordinary paired sign/verify distinct."""
+    recipe = _PAIRS[name]
+    s = disposable_objects.session
+    fields: PublicFields = {
+        "key_bits": recipe.bits,
+        "key_type": str(recipe.key_type),
+        "key_usage": "sign-verify",
+        "mechanism_parameters": "null",
+        "signature_length": recipe.signature_bytes,
+    }
+    public: dict[ck.CKA, bool | int | bytes] = {
+        ck.CKA_TOKEN: False,
+        ck.CKA_PRIVATE: False,
+        ck.CKA_VERIFY: True,
+    }
+    if recipe.curve:
+        fields.update(curve=recipe.curve, key_encoding="edwards-named-curve-oid")
+        public[ck.CKA_EC_PARAMS] = encode_named_curve_parameters(recipe.curve)
+        packed = mech_eddsa(recipe.effect)
+    else:
+        fields.update(digest_name="sha256", key_encoding="rsa-standard-exponent")
+        public.update({ck.CKA_MODULUS_BITS: recipe.bits, ck.CKA_PUBLIC_EXPONENT: b"\x01\x00\x01"})
+        packed = None
+    obs = CryptoObservation(
+        "C_GenerateKeyPair",
+        recipe.generator,
+        fields,
+        "new-owned-signing-key-pair",
+        record_property,
+        call_shape="sequence",
+    )
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(
+        s, "C_GetMechanismInfo", "C_GenerateKeyPair", "C_DestroyObject", check_flag=True
+    )
+    try:
+        verify, sign = disposable_objects.add_pair(
+            lambda: gen_keypair(
+                s.raw, s.sh, recipe.generator, [], [], public, {**_OWNED, ck.CKA_SIGN: True}
+            )
+        )
+    except CkrAssertionError as exc:
+        if not obs.refusal_if_measured(
+            int(exc.rv), "C_GenerateKeyPair", extra_rejections=(int(ck.CKR_CURVE_NOT_SUPPORTED),)
+        ):
+            raise
+        return
+    obs.complete(comparison="not_applicable")
+    _signature_use(
+        disposable_objects, obs, sign, verify, recipe.effect, recipe.signature_bytes, packed=packed
+    )
