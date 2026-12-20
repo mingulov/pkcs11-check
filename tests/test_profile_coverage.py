@@ -263,3 +263,33 @@ def test_summary_shows_single_input_conflicts_and_locates_missing_and_partial_re
     assert main(args) == 0
     text = capsys.readouterr().out
     assert "1 same" in text and " mismatch " in text and "partial=1/1" in text
+
+
+def test_summary_distinguishes_table_slots_callable_fallbacks_and_unindexed_exports(
+    tmp_path, capsys
+):
+    from pkcs11_check.report.profile import main
+
+    class ExportModule(Module):
+        def available_function_names(self):
+            return super().available_function_names() | {"C_Sign", "C_DigestXof"}
+
+    raw = []
+    collect(ExportModule(*listing()), raw)
+    native = capture(tmp_path / "report.jsonl", raw)
+    args = ["--report", f"fixture={native}"]
+    assert main([*args, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    [snapshot] = data["coverage"]["fixture"]["inventories"]
+    assert snapshot["function_table_entries"] == 3 and snapshot["null_entries"] == 1
+    assert snapshot["callable_with_null_slot"] == ["C_Sign"]
+    assert snapshot["callable_outside_selected_table"] == ["C_DigestXof", "C_GetInterface"]
+    assert snapshot["callable_unindexed_exports"] == ["C_DigestXof"]
+    assert snapshot["available_functions"] == 5
+    assert data["coverage"]["fixture"]["observed_ids"] == 0
+    for extra in ([], ["--summary"]):
+        assert main([*args, *extra]) == 0
+        text = capsys.readouterr().out
+        assert "callable despite NULL slot: C_Sign" in text
+        assert "callable outside selected table: C_DigestXof, C_GetInterface" in text
+        assert "unindexed exports: C_DigestXof" in text

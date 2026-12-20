@@ -25,6 +25,13 @@ def _inventory_text(item: dict[str, Any]) -> str:
         f"interface {item['interface']}, {item['function_table_entries']} table entries, "
         f"{item['null_entries']} NULL, {item['available_functions']} callable"
     )
+    for field, title in (
+        ("callable_with_null_slot", "callable despite NULL slot"),
+        ("callable_outside_selected_table", "callable outside selected table"),
+        ("callable_unindexed_exports", "unindexed exports"),
+    ):
+        if names := item[field]:
+            table += f"; {title}: {', '.join(names)}"
     if item["listed_ids"] is None:
         return f"{location}  {table}  list {item['list_state']}, membership unknown"
     return (
