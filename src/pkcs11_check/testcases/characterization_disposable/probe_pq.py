@@ -8,6 +8,8 @@ from ctypes import byref, c_ubyte
 from dataclasses import dataclass
 
 import pytest
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem
 
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple, template
@@ -16,15 +18,28 @@ from pkcs11_check.raw.recipes import (
     _cancel_operation,
     decapsulate_key,
     gen_keypair,
+    import_pqc_public_key,
     pack_attrs,
+    read_attributes,
     sign_single,
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases._attribute_values import (
+    delivery_unproved,
+    refusal_for,
+    sentinel_without_ckr,
+)
 from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
+    emit,
+    fail_measurement,
     unexpected_return,
+)
+from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
+    clean_refusal_ckr,
+    profile_attr_is_delivered,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
@@ -52,6 +67,38 @@ _KEM = {
     "ML-KEM-768": (int(ck.CKP_ML_KEM_768), 1088),
     "ML-KEM-1024": (int(ck.CKP_ML_KEM_1024), 1568),
 }
+
+# The locked host API does not expose ML-KEM-512. That set retains the
+# standard provider-only checked round trip, never an independent claim.
+_KEM_HOST: dict[
+    str,
+    tuple[
+        type[mlkem.MLKEM768PrivateKey | mlkem.MLKEM1024PrivateKey],
+        type[mlkem.MLKEM768PublicKey | mlkem.MLKEM1024PublicKey],
+        int,
+    ],
+] = {
+    "ML-KEM-768": (mlkem.MLKEM768PrivateKey, mlkem.MLKEM768PublicKey, 1184),
+    "ML-KEM-1024": (mlkem.MLKEM1024PrivateKey, mlkem.MLKEM1024PublicKey, 1568),
+}
+_DSA_HOST: dict[
+    str,
+    tuple[
+        type[mldsa.MLDSA44PrivateKey | mldsa.MLDSA65PrivateKey | mldsa.MLDSA87PrivateKey],
+        type[mldsa.MLDSA44PublicKey | mldsa.MLDSA65PublicKey | mldsa.MLDSA87PublicKey],
+        int,
+    ],
+] = {
+    "ML-DSA-44": (mldsa.MLDSA44PrivateKey, mldsa.MLDSA44PublicKey, 1312),
+    "ML-DSA-65": (mldsa.MLDSA65PrivateKey, mldsa.MLDSA65PublicKey, 1952),
+    "ML-DSA-87": (mldsa.MLDSA87PrivateKey, mldsa.MLDSA87PublicKey, 2592),
+}
+_KEM_TEMPLATE_REFUSALS = (
+    int(ck.CKR_TEMPLATE_INCOMPLETE),
+    int(ck.CKR_TEMPLATE_INCONSISTENT),
+    int(ck.CKR_ATTRIBUTE_TYPE_INVALID),
+    int(ck.CKR_ATTRIBUTE_VALUE_INVALID),
+)
 
 
 @dataclass(frozen=True)
@@ -175,7 +222,12 @@ def _encapsulate(
     )
     facts: PublicFields = {"returned_length": size.value}
     if rv != ck.CKR_OK:
-        if not obs.refusal_if_measured(rv, "C_EncapsulateKey", facts=facts):
+        if not obs.refusal_if_measured(
+            rv,
+            "C_EncapsulateKey",
+            facts=facts,
+            extra_rejections=_KEM_TEMPLATE_REFUSALS,
+        ):
             raise unexpected_return("C_EncapsulateKey", rv)
         return None
     obs.complete(comparison="not_applicable" if size.value == width else "mismatch", facts=facts)
@@ -201,7 +253,11 @@ def _decapsulate(
             )
         )
     except CkrAssertionError as exc:
-        if not obs.refusal_if_measured(int(exc.rv), "C_DecapsulateKey"):
+        if not obs.refusal_if_measured(
+            int(exc.rv),
+            "C_DecapsulateKey",
+            extra_rejections=_KEM_TEMPLATE_REFUSALS,
+        ):
             raise
         return None
     obs.complete(comparison="not_applicable")
@@ -266,6 +322,12 @@ def _hmac(
     if result is None:
         return None
     facts: PublicFields = {"returned_length": len(result)}
+    if expected is not None:
+        obs.parameters["check_method"] = (
+            "same_provider_round_trip"
+            if obs.oracle_id == _KEM_EFFECT
+            else "independent_implementation"
+        )
     if len(result) != 32:
         obs.complete(comparison="mismatch", facts=facts)
         return None
@@ -410,6 +472,150 @@ def test_mlkem_owned_encapsulation(
         _encapsulate(disposable_objects, enc, pair[0], width)
 
 
+def _read_public(
+    objects: OwnedObjects,
+    parent: CryptoObservation,
+    handle: int,
+    width: int,
+) -> bytes | None:
+    """Read only one documented raw public attribute from the generated public half."""
+    s = objects.session
+    kind = ck.CKA_VALUE
+    context = parent.context("C_GetAttributeValue")
+    context.pop("advertised")  # Native mechanism flags do not advertise this attribute call.
+    params = {name: parent.parameters[name] for name in ("parameter_set", "key_type")}
+
+    def record_refusal(rv: int) -> None:
+        emit(
+            parent.record_property,
+            operation="C_GetAttributeValue",
+            mechanism=None,
+            parameters=params,
+            context=context,
+            ckr=rv,
+            behavior="rejected",
+            oracle_id=None,
+        )
+
+    try:
+        attrs = read_attributes(s.raw, s.sh, handle, [kind], verify_delivery=True)
+    except CkrAssertionError as exc:
+        # A refusal while proving the public key's class/type is still a
+        # measurement of attribute retrieval, never one of Sign or Decapsulate.
+        if exc.rv not in (ck.CKR_ATTRIBUTE_TYPE_INVALID, ck.CKR_ATTRIBUTE_SENSITIVE):
+            fail_measurement(parent.record_property, "C_GetAttributeValue", int(exc.rv))
+        record_refusal(int(exc.rv))
+        return None
+    if not profile_attr_is_delivered(attrs, kind):
+        refusal = clean_refusal_ckr(
+            (
+                (
+                    kind,
+                    refusal_for(attrs, kind),
+                    delivery_unproved(attrs, kind),
+                    sentinel_without_ckr(attrs, kind),
+                ),
+            )
+        )
+        if refusal is not None:
+            record_refusal(int(refusal))
+            return None
+        raise RuntimeError("Raw public key attribute delivery was unproved")
+    result = attrs[kind]
+    if not isinstance(result, bytes):
+        raise RuntimeError("Raw public key attribute had an unexpected host type")
+    emit(
+        parent.record_property,
+        operation="C_GetAttributeValue",
+        mechanism=None,
+        ckr=int(ck.CKR_OK),
+        parameters={
+            **params,
+            "key_encoding": "raw-public-value",
+            "check_method": "public_invariant",
+        },
+        context={**context, "returned_length": len(result)},
+        behavior="returned",
+        oracle_id="standard-pq-public-key-width",
+        comparison="match" if len(result) == width else "mismatch",
+    )
+    return result if len(result) == width else None
+
+
+@pytest.mark.parametrize("parameter_set", tuple(_KEM_HOST))
+@pytest.mark.parametrize("direction", ("encapsulate", "decapsulate"))
+def test_mlkem_independent_public_effect(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    parameter_set: str,
+    direction: str,
+) -> None:
+    """Cross the standard host/provider boundary without reading either provider secret."""
+    private_cls, public_cls, public_width = _KEM_HOST[parameter_set]
+    parameter, width = _KEM[parameter_set]
+    s = disposable_objects.session
+    enc = _encap_obs(record_property, parameter_set, width, "host-raw-public-key")
+    dec = _decap_obs(record_property, parameter_set, width, "independent-host-ciphertext")
+    effect = _hmac_obs(
+        record_property,
+        parameter_set,
+        direction,
+        oracle="host-mlkem-independent-hmac",
+    )
+    if direction == "encapsulate":
+        _require(disposable_objects, enc, "C_CreateObject", "C_EncapsulateKey", "C_DestroyObject")
+        primary = enc
+    else:
+        _require(disposable_objects, dec, "C_GetAttributeValue", "C_DecapsulateKey")
+        primary = dec
+    _require(disposable_objects, effect, "C_SignInit", "C_Sign")
+    try:
+        host = private_cls.generate()
+    except UnsupportedAlgorithm:
+        primary.not_attempted("host_oracle_unavailable")
+    if direction == "encapsulate":
+        key = enc.import_handle(
+            disposable_objects,
+            lambda: import_pqc_public_key(
+                s.raw,
+                s.sh,
+                key_type=int(ck.CKK_ML_KEM),
+                value=host.public_key().public_bytes_raw(),
+                parameter_set=parameter,
+                attrs={**_SESSION, ck.CKA_ENCAPSULATE: True},
+            ),
+        )
+        result = _encapsulate(disposable_objects, enc, key, width)
+        if result is None:
+            return
+        generated, ciphertext = result
+        expected = host.decapsulate(ciphertext)
+    else:
+        pair = _generate(
+            disposable_objects,
+            _kem_gen_obs(record_property, parameter_set),
+            parameter,
+            ck.CKA_ENCAPSULATE,
+            ck.CKA_DECAPSULATE,
+        )
+        if pair is None:
+            return
+        public = _read_public(disposable_objects, dec, pair[0], public_width)
+        if public is None:
+            return
+        # The independently computed ciphertext is sent unchanged to native
+        # decapsulation. The host peer's temporary key is never recorded.
+        try:
+            expected, ciphertext = public_cls.from_public_bytes(public).encapsulate()
+        except ValueError:
+            raise RuntimeError("Host could not use the generated public ML-KEM key") from None
+        generated_key = _decapsulate(disposable_objects, dec, pair[1], ciphertext)
+        if generated_key is None:
+            return
+        generated = generated_key
+    _hmac(disposable_objects, effect, generated, hmac.digest(expected, MESSAGE, "sha256"))
+
+
 def _signature_input(
     recipe: SignatureSet,
     form: str,
@@ -496,7 +702,7 @@ def test_pq_generated_signature(
     verify = CryptoObservation(
         "C_Verify",
         mechanism,
-        {**params, "key_usage": "verify"},
+        {**params, "key_usage": "verify", "check_method": "same_provider_round_trip"},
         "same-provider-pq-signature-roundtrip",
         record_property,
     )
@@ -535,4 +741,73 @@ def test_pq_generated_signature(
         verify_params,
         data,
         signature,
+    )
+
+
+@pytest.mark.parametrize("parameter_set", tuple(_DSA_HOST))
+def test_mldsa_generated_signature_checked_by_host(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    parameter_set: str,
+) -> None:
+    """Check the exact returned signature without provider Verify or seed import."""
+    private_cls, public_cls, public_width = _DSA_HOST[parameter_set]
+    recipe = _SIGNATURES[parameter_set]
+    params: PublicFields = {"parameter_set": parameter_set, "key_type": str(recipe.key_type)}
+    sign = CryptoObservation(
+        "C_Sign",
+        recipe.pure,
+        {
+            **params,
+            "key_usage": "sign",
+            "input_form": "provider_message",
+            "mechanism_parameters": "explicit",
+            "message_length": len(MESSAGE),
+            "context_length": len(_CONTEXT),
+            "signature_length": recipe.width,
+            "check_method": "independent_implementation",
+        },
+        "host-verifies-generated-mldsa-signature",
+        record_property,
+    )
+    _require(disposable_objects, sign, "C_GetAttributeValue", "C_SignInit", "C_Sign")
+    try:
+        private_cls.generate()  # Host capability check; no provider object exists yet.
+    except UnsupportedAlgorithm:
+        sign.not_attempted("host_oracle_unavailable")
+    gen = CryptoObservation(
+        "C_GenerateKeyPair",
+        recipe.generator,
+        {**params, "key_usage": "sign-verify"},
+        "owned-pq-signature-keypair",
+        record_property,
+    )
+    pair = _generate(disposable_objects, gen, recipe.parameter, ck.CKA_VERIFY, ck.CKA_SIGN)
+    if pair is None:
+        return
+    public = _read_public(disposable_objects, sign, pair[0], public_width)
+    if public is None:
+        return
+    try:
+        verifier = public_cls.from_public_bytes(public)
+    except ValueError:
+        raise RuntimeError("Host could not use the generated public ML-DSA key") from None
+    actual = _sign(
+        disposable_objects,
+        sign,
+        pair[1],
+        mech_sign_context(recipe.pure, context=_CONTEXT),
+        MESSAGE,
+        recipe.width,
+    )
+    if actual is None:
+        return
+    passed = len(actual) == recipe.width
+    if passed:
+        try:
+            verifier.verify(actual, MESSAGE, _CONTEXT)
+        except InvalidSignature:
+            passed = False
+    sign.complete(
+        comparison="match" if passed else "mismatch", facts={"returned_length": len(actual)}
     )

@@ -8,7 +8,9 @@ from typing import Any
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
     CK_ATTRIBUTE_PTR,
     CK_BBOOL,
     CK_BYTE,
@@ -16,6 +18,7 @@ from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_SP800_108_KDF_PARAMS,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
     CKA_EC_POINT,
     CKA_EXTRACTABLE,
@@ -27,12 +30,17 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKK_GENERIC_SECRET,
+    CKK_ML_DSA,
+    CKK_ML_KEM,
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDH1_DERIVE,
+    CKM_ML_DSA_KEY_PAIR_GEN,
     CKM_ML_KEM,
+    CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_SHAKE_128_KEY_DERIVATION,
     CKM_SHAKE_256_KEY_DERIVATION,
     CKM_SP800_108_COUNTER_KDF,
+    CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_OK,
 )
@@ -268,6 +276,33 @@ class SessionObjectGuard:
         self._owned: set[int] = set()
         self._generated_ec_public: set[int] = set()
         self._labelled: set[int] = set()
+        self._generated_pq_public: dict[int, int] = {}
+        self._confirmed_pq_public: set[int] = set()
+
+    def _confirm_pq_public(self, handle: int) -> None:
+        if handle in self._confirmed_pq_public:
+            return
+        expected = (CKO_PUBLIC_KEY, self._generated_pq_public[handle])
+        # Do not let an omitted metadata write look like positive proof.
+        # Both reads use fixed, integer-width buffers; no raw CKA_VALUE
+        # invocation occurs until both class/type values really agree.
+        for fill in (0, int(CK_UNAVAILABLE_INFORMATION)):
+            values = [CK_ULONG(fill), CK_ULONG(fill)]
+            attrs = (CK_ATTRIBUTE * 2)()
+            for item, kind, value in zip(attrs, (CKA_CLASS, CKA_KEY_TYPE), values, strict=True):
+                item.type = kind
+                item.pValue = ctypes.cast(ctypes.byref(value), ctypes.c_void_p)
+                item.ulValueLen = ctypes.sizeof(CK_ULONG)
+            rv = self._raw.C_GetAttributeValue(self._session, handle, attrs, len(attrs))
+            expect_rv(rv, CKR_OK, operation="C_GetAttributeValue")
+            if (
+                any(item.ulValueLen != ctypes.sizeof(CK_ULONG) for item in attrs)
+                or tuple(value.value for value in values) != expected
+            ):
+                raise AdmissionError(
+                    "Returned object does not identify itself as the expected public key."
+                )
+        self._confirmed_pq_public.add(handle)
 
     def _call(self, name: str, *args: Any) -> Any:
         if name in _METADATA:
@@ -279,15 +314,21 @@ class SessionObjectGuard:
         if any(_int(args[index]) not in self._owned for index in _KEYS.get(name, ())):
             raise AdmissionError("Disposable profile object is not owned by this case.")
         if name == "C_GetAttributeValue":
+            handle = _int(args[1])
+            requested = {a.type for a in _attrs(args[2], _int(args[3]))}
             allowed = _PUBLIC_METADATA
-            if _int(args[1]) in self._generated_ec_public:
+            if handle in self._generated_ec_public:
                 allowed = allowed | {CKA_EC_POINT}
-            if _int(args[1]) in self._labelled:
+            if handle in self._labelled:
                 allowed = allowed | {ck.CKA_LABEL}
-            if any(attribute.type not in allowed for attribute in _attrs(args[2], _int(args[3]))):
+            if handle in self._generated_pq_public:
+                allowed = allowed | {CKA_VALUE}
+            if not requested.issubset(allowed):
                 raise AdmissionError(
                     "Disposable profile may read only reviewed public key metadata."
                 )
+            if CKA_VALUE in requested:
+                self._confirm_pq_public(handle)
         if name == "C_SetAttributeValue":
             entries = _attrs(args[2], _int(args[3]))
             if (
@@ -333,10 +374,24 @@ class SessionObjectGuard:
             ):
                 # C_GenerateKeyPair returns the public handle first.
                 self._generated_ec_public.add(handles[0])
+            if (
+                name == "C_GenerateKeyPair"
+                and isinstance(mechanism, CK_MECHANISM)
+                and mechanism.mechanism in (CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_DSA_KEY_PAIR_GEN)
+            ):
+                # A PQ public CKA_VALUE is the documented raw public key.
+                # Never add the second (private) handle or KEM-derived handles.
+                self._generated_pq_public[handles[0]] = (
+                    int(CKK_ML_KEM)
+                    if mechanism.mechanism == CKM_ML_KEM_KEY_PAIR_GEN
+                    else int(CKK_ML_DSA)
+                )
         if rv == CKR_OK and name == "C_DestroyObject":
             self._owned.remove(_int(args[1]))
             self._generated_ec_public.discard(_int(args[1]))
             self._labelled.discard(_int(args[1]))
+            self._generated_pq_public.pop(_int(args[1]), None)
+            self._confirmed_pq_public.discard(_int(args[1]))
         return rv
 
     def __getattr__(self, name: str) -> Any:

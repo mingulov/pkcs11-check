@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem
 
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.core.characterization.native_profile import profile_report
@@ -399,3 +400,213 @@ def test_kem_guard_rejects_non_session_workflow_without_native_call(case: str) -
     finally:
         objects.close()
     assert raw.calls == ["generate"] and raw.destroyed == [12, 11]
+
+
+class PqInteropDouble(PqDouble):
+    """Call double performing ordinary crypto through the same published host API."""
+
+    def __init__(self, mode: str = "match", width: int = 1088) -> None:
+        super().__init__(mode, width)
+        self.mlkem = (
+            mlkem.MLKEM768PrivateKey if width == 1088 else mlkem.MLKEM1024PrivateKey
+        ).from_seed_bytes(bytes(range(64)))
+        self.mldsa: (
+            mldsa.MLDSA44PrivateKey | mldsa.MLDSA65PrivateKey | mldsa.MLDSA87PrivateKey | None
+        ) = None
+        self.imported: bytes | None = None
+        self.secret: bytes | None = None
+
+    def C_CreateObject(self, s, attrs, count, output) -> int:  # noqa: N802
+        fields = self.attributes(attrs, count)
+        assert s == 3 and fields[ck.CKA_TOKEN] == b"\0"
+        assert int.from_bytes(fields[ck.CKA_CLASS], sys.byteorder) == ck.CKO_PUBLIC_KEY
+        assert int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_ML_KEM
+        assert fields[ck.CKA_ENCAPSULATE] == b"\x01"
+        self.imported = fields[ck.CKA_VALUE]
+        output._obj.value = 11
+        self.owned.add(11)
+        self.calls.append("import-public")
+        return ck.CKR_OK
+
+    def C_GenerateKeyPair(self, s, mech, pub, pub_n, priv, priv_n, p, q) -> int:  # noqa: N802
+        if mech._obj.mechanism == ck.CKM_ML_DSA_KEY_PAIR_GEN:
+            parameter = int.from_bytes(
+                self.attributes(pub, pub_n)[ck.CKA_PARAMETER_SET], sys.byteorder
+            )
+            cls = {
+                1: mldsa.MLDSA44PrivateKey,
+                2: mldsa.MLDSA65PrivateKey,
+                3: mldsa.MLDSA87PrivateKey,
+            }[parameter]
+            self.mldsa = cls.from_seed_bytes(bytes(range(32)))
+        return super().C_GenerateKeyPair(s, mech, pub, pub_n, priv, priv_n, p, q)
+
+    def C_GetAttributeValue(self, s, key, attrs, count) -> int:  # noqa: N802
+        if count == 2:
+            assert (s, key, attrs[0].type, attrs[1].type) == (3, 11, ck.CKA_CLASS, ck.CKA_KEY_TYPE)
+            self.calls.append("public-kind")
+            object_class = ck.CKO_PRIVATE_KEY if self.mode == "wrong-class" else ck.CKO_PUBLIC_KEY
+            key_kind = ck.CKK_ML_DSA if self.mldsa is not None else ck.CKK_ML_KEM
+            if self.mode == "wrong-key-type":
+                key_kind = ck.CKK_AES
+            for attr, value in zip(attrs, (object_class, key_kind), strict=True):
+                assert attr.ulValueLen == ctypes.sizeof(ck.CK_ULONG)
+                ctypes.cast(attr.pValue, ctypes.POINTER(ck.CK_ULONG)).contents.value = value
+            return ck.CKR_OK
+        assert (s, key, count, attrs[0].type) == (3, 11, 1, ck.CKA_VALUE)
+        self.calls.append("public-attribute")
+        if self.mode == "bad-delivery":
+            attrs[0].ulValueLen = ck.CK_UNAVAILABLE_INFORMATION
+            return ck.CKR_ATTRIBUTE_TYPE_INVALID
+        fixture = self.mldsa if self.mldsa is not None else self.mlkem
+        data = fixture.public_key().public_bytes_raw()
+        if attrs[0].pValue:
+            assert attrs[0].ulValueLen == len(data)
+            ctypes.memmove(attrs[0].pValue, data, len(data))
+        attrs[0].ulValueLen = len(data)
+        return ck.CKR_OK
+
+    def C_EncapsulateKey(self, s, m, key, attrs, n, data, size, out) -> int:  # noqa: N802
+        assert self.imported is not None
+        cls = mlkem.MLKEM768PublicKey if self.width == 1088 else mlkem.MLKEM1024PublicKey
+        self.secret, ciphertext = cls.from_public_bytes(self.imported).encapsulate()
+        rv = super().C_EncapsulateKey(s, m, key, attrs, n, data, size, out)
+        data[:] = ciphertext
+        return rv
+
+    def C_DecapsulateKey(self, s, m, key, attrs, n, data, size, out) -> int:  # noqa: N802
+        assert (s, key, m._obj.mechanism) == (3, 12, ck.CKM_ML_KEM)
+        self._output_template(attrs, n)
+        assert size == self.width
+        self.secret = self.mlkem.decapsulate(bytes(data[:size]))
+        self.calls.append("decapsulate")
+        out._obj.value = 14
+        self.owned.add(14)
+        return ck.CKR_OK
+
+    def C_Sign(self, s, msg, n, out, length) -> int:  # noqa: N802
+        assert s == 3 and out is not None and self.initialized is not None
+        mid, key, context = self.initialized
+        if mid == ck.CKM_SHA256_HMAC:
+            assert key in (13, 14) and self.secret is not None
+            answer = hmac.digest(self.secret, bytes(msg[:n]), "sha256")
+        else:
+            assert key == 12 and self.mldsa is not None
+            answer = self.mldsa.sign(bytes(msg[:n]), context)
+        if self.mode == "wrong-effect":
+            answer = bytes([answer[0] ^ 1]) + answer[1:]
+        assert length._obj.value == len(answer)
+        out[:] = answer
+        self.calls.append("sign")
+        return ck.CKR_OK
+
+
+@pytest.mark.parametrize(("param_set", "width"), [("ML-KEM-768", 1088), ("ML-KEM-1024", 1568)])
+@pytest.mark.parametrize("direction", ["encapsulate", "decapsulate"])
+@pytest.mark.parametrize("mode", ["match", "wrong-effect"])
+def test_mlkem_independent_host_effect_checks_the_actual_output(
+    param_set: str,
+    width: int,
+    direction: str,
+    mode: str,
+) -> None:
+    raw = PqInteropDouble(mode, width)
+    objects = _objects(raw)
+    receipts = []
+    try:
+        probe_pq.test_mlkem_independent_public_effect(
+            objects,
+            lambda name, row: receipts.append((name, row)),
+            param_set,
+            direction,
+        )
+    finally:
+        objects.close()
+    assert not raw.owned
+    observations = [row for _, row in receipts]
+    assert all(valid_observation(row) for row in observations)
+    assert observations[-1]["operation"] == "C_Sign"
+    assert observations[-1]["parameters"]["check_method"] == "independent_implementation"
+    assert observations[-1]["oracle"]["comparison"] == ("match" if mode == "match" else "mismatch")
+    assert observations[-2]["operation"] == (
+        "C_EncapsulateKey" if direction == "encapsulate" else "C_DecapsulateKey"
+    )
+    if direction == "encapsulate":
+        assert raw.calls == ["import-public", "encapsulate", "sign-init", "sign"]
+    else:
+        assert raw.calls[0] == "generate" and raw.calls[-3:] == ["decapsulate", "sign-init", "sign"]
+        assert raw.calls.count("public-attribute") >= 2
+
+
+@pytest.mark.parametrize("param_set", ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"])
+@pytest.mark.parametrize("mode", ["match", "wrong-effect", "bad-delivery"])
+def test_mldsa_generated_signature_uses_independent_public_key(
+    param_set: str,
+    mode: str,
+) -> None:
+    raw = PqInteropDouble(mode)
+    objects = _objects(raw)
+    receipts = []
+    try:
+        probe_pq.test_mldsa_generated_signature_checked_by_host(
+            objects,
+            lambda name, row: receipts.append((name, row)),
+            param_set,
+        )
+    finally:
+        objects.close()
+    assert raw.destroyed == [12, 11] and not raw.owned and "verify" not in raw.calls
+    observations = [row for _, row in receipts]
+    assert all(valid_observation(row) for row in observations)
+    assert [row["operation"] for row in observations[:2]] == [
+        "C_GenerateKeyPair",
+        "C_GetAttributeValue",
+    ]
+    if mode == "bad-delivery":
+        assert len(observations) == 2 and "sign" not in raw.calls
+        assert observations[-1]["ckr"] == ck.CKR_ATTRIBUTE_TYPE_INVALID
+    else:
+        assert observations[-1]["parameters"]["check_method"] == "independent_implementation"
+        assert observations[-1]["oracle"]["comparison"] == (
+            "match" if mode == "match" else "mismatch"
+        )
+
+
+def test_pq_guard_never_reads_generated_private_value() -> None:
+    raw = PqInteropDouble()
+    objects = _objects(raw)
+    pair = probe_pq._generate(
+        objects,
+        probe_pq.CryptoObservation(
+            "C_GenerateKeyPair", ck.CKM_ML_KEM_KEY_PAIR_GEN, {}, "keygen", lambda *_: None
+        ),
+        int(ck.CKP_ML_KEM_768),
+        ck.CKA_ENCAPSULATE,
+        ck.CKA_DECAPSULATE,
+    )
+    assert pair == (11, 12)
+    template = template_from_dict({ck.CKA_VALUE: b"x"})
+    try:
+        with pytest.raises(AdmissionError):
+            objects.session.raw.C_GetAttributeValue(3, pair[1], template.ptr, template.count)
+    finally:
+        objects.close()
+    assert raw.calls == ["generate"] and raw.destroyed == [12, 11]
+
+
+@pytest.mark.parametrize("mode", ["wrong-class", "wrong-key-type"])
+def test_guard_proves_public_class_and_key_type_before_value_read(mode: str) -> None:
+    raw = PqInteropDouble(mode)
+    objects = _objects(raw)
+    receipts = []
+    try:
+        with pytest.raises(AdmissionError):
+            probe_pq.test_mldsa_generated_signature_checked_by_host(
+                objects, lambda name, row: receipts.append((name, row)), "ML-DSA-44"
+            )
+    finally:
+        objects.close()
+    assert raw.calls == ["generate", "public-kind"]
+    assert raw.destroyed == [12, 11] and not raw.owned
+    [(_, primary)] = receipts
+    assert primary["operation"] == "C_GenerateKeyPair" and primary["ckr"] == ck.CKR_OK
