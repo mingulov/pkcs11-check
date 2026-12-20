@@ -537,23 +537,34 @@ def _signature_call(name: str, args: tuple[Any, ...]) -> int:
     mechanism, key, data, context = _SIGNATURES[sh]
     if name == "C_SessionCancel":
         flag = (
-            ck.CKF_MESSAGE_VERIFY if _MODE == "message-mac-verify-rejected" else ck.CKF_MESSAGE_SIGN
+            ck.CKF_MESSAGE_VERIFY
+            if _MODE.startswith("message-mac-verify-")
+            else ck.CKF_MESSAGE_SIGN
         )
         assert args[1] == flag
-        if _MODE in {
-            "message-mac-cancel-interrupted",
-            "message-eddsa-cancel-interrupted",
-            "message-pq-cancel-interrupted",
-        }:
+        if (
+            _MODE
+            in {
+                "message-mac-cancel-interrupted",
+                "message-eddsa-cancel-interrupted",
+                "message-pq-cancel-interrupted",
+            }
+            or _MODE.startswith("message-mac-device-")
+            and _MODE.endswith("-interrupted")
+        ):
             raise RuntimeError("Scripted interruption during cancellation")
-        if _MODE == "message-mac-cancel-refused":
+        if _MODE == "message-mac-cancel-refused" or (
+            _MODE.startswith("message-mac-device-") and _MODE.endswith("-refused")
+        ):
             return ck.CKR_OPERATION_CANCEL_FAILED
         del _SIGNATURES[sh]
         return ck.CKR_OK
     if name in {"C_MessageSignFinal", "C_MessageVerifyFinal"}:
         assert len(args) == 1 and data
-        if _MODE == "message-mac-final-refused":
+        if _MODE.startswith(("message-mac-final-refused", "message-mac-verify-final-refused")):
             return ck.CKR_FUNCTION_NOT_SUPPORTED
+        if _MODE == "message-mac-final-device":
+            return ck.CKR_DEVICE_ERROR
         del _SIGNATURES[sh]
         return ck.CKR_OK
     is_message = "Message" in name
@@ -570,6 +581,10 @@ def _signature_call(name: str, args: tuple[Any, ...]) -> int:
         data.extend(ctypes.string_at(inputs[0], inputs[1]))
         inputs = inputs[2:]
     signing = "Sign" in name
+    if name == "C_SignMessageNext" and _MODE.startswith("message-mac-device-"):
+        position = "first" if inputs[0] is None else "last"
+        if _MODE.startswith(f"message-mac-device-{position}-"):
+            return ck.CKR_DEVICE_ERROR
     if name.endswith("Update") or (name.endswith("Next") and inputs[0] is None):
         assert inputs == (() if name.endswith("Update") else (None, None if signing else 0))
         return ck.CKR_OK
@@ -604,12 +619,12 @@ def _signature_call(name: str, args: tuple[Any, ...]) -> int:
         }:
             inputs[1]._obj.value = len(tag) + 1
             return ck.CKR_BUFFER_TOO_SMALL
-        if _MODE == "message-mac-mismatch":
+        if _MODE in {"message-mac-mismatch", "message-mac-final-refused-mismatch"}:
             tag = bytes((tag[0] ^ 1,)) + tag[1:]
         _write_output(inputs, tag)
     else:
         assert bytes(inputs[0][: inputs[1]]) == tag and inputs[1] == len(tag)
-        if _MODE == "message-mac-verify-rejected":
+        if _MODE in {"message-mac-verify-rejected", "message-mac-verify-final-refused-rejected"}:
             return ck.CKR_SIGNATURE_INVALID
     if not is_message:
         del _SIGNATURES[sh]
@@ -1190,7 +1205,7 @@ elif _MODE.startswith("aead-"):
 elif _MODE.startswith("message-mac-"):
     mac = str(_ROOT / "probe_message_mac.py")
     if _MODE != "message-mac-match":
-        direction = "verify" if _MODE == "message-mac-verify-rejected" else "sign"
+        direction = "verify" if _MODE.startswith("message-mac-verify-") else "sign"
         mac += f"::test_mac_call_forms[hmac-sha256-short-message_multipart-{direction}]"
     argv.append(mac)
 elif _MODE.startswith("message-signature-"):
@@ -1219,6 +1234,7 @@ elif _MODE.startswith("message-pq-"):
         "message-pq-import-refused": ml_sign,
         "message-pq-mismatch": ml_sign,
         "message-pq-cancel-interrupted": ml_sign,
+        "message-pq-roundtrip": slh_sign,
     }
     if _MODE != "message-pq-match":
         probe += "::" + nodes[_MODE]

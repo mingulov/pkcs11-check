@@ -93,8 +93,9 @@ class SignatureForm:
         signature_args: tuple[Any, ...],
         output_length: ck.CK_ULONG | None = None,
         *,
+        check_effect: Callable[[], Comparison],
         init_signature_args: tuple[Any, ...] = (),
-    ) -> tuple[str, PublicFields] | None:
+    ) -> tuple[str, PublicFields, Comparison] | None:
         message = self.shape in ("message", "message_multipart")
         if not parts or (self.shape in ("single", "message") and len(parts) != 1):
             raise ValueError("Signature parts do not match the selected call form.")
@@ -133,6 +134,8 @@ class SignatureForm:
         active = False
         effect = False
         error: CkrAssertionError | None = None
+        data_rejection: tuple[str, int] | None = None
+        comparison: Comparison = "not_applicable"
         stage = init
         try:
             rv = int(getattr(s.raw, init)(s.sh, packed.byref(), key, *init_signature_args))
@@ -151,8 +154,21 @@ class SignatureForm:
                     length = defined_output_length(rv, output_length, capacity)
                     if length is not None:
                         facts["returned_length"] = length
+                if message and index == len(steps) - 1:
+                    facts.update(final_stage=stage, final_ckr=rv)
+                if message and effect and self.direction == "verify" and rv in _VERIFY_REJECTIONS:
+                    # The last data call rejected the signature. The message-based
+                    # verification process still needs its separate Final.
+                    facts.update(data_stage=stage, data_ckr=rv, data_comparison="not_applicable")
+                    data_rejection = (stage, rv)
+                    continue
                 expect_rv(rv, ck.CKR_OK, operation=stage)
-                facts["completed_steps"] = index + 2
+                if data_rejection is None:
+                    facts["completed_steps"] = index + 2
+                if effect:
+                    comparison = check_effect()
+                    if message:
+                        facts.update(data_stage=stage, data_ckr=rv, data_comparison=comparison)
             active = False
         except CkrAssertionError as exc:
             error = exc
@@ -171,20 +187,30 @@ class SignatureForm:
                         error.operation or stage,
                         facts=facts,
                         extra_rejections=rejections,
+                        error_context={"call_shape": self.shape, **facts},
                     ):
                         raise error
-        return (stage, facts) if error is None else None
+        if error is not None:
+            return None
+        if data_rejection is not None:
+            stage, rv = data_rejection
+            obs.refusal_if_measured(rv, stage, facts=facts, extra_rejections=_VERIFY_REJECTIONS)
+            return None
+        return stage, facts, comparison
 
     def _cancel(self, objects: OwnedObjects, key: int, message: bool, facts: PublicFields) -> None:
         s = objects.session
         flag = getattr(ck, f"CKF_{'MESSAGE_' if message else ''}{self.direction.upper()}")
         ended = False
         try:
-            if "C_SessionCancel" in s.raw.available_function_names():
-                facts["cleanup_stage"] = "C_SessionCancel"
-                rv = int(s.raw.C_SessionCancel(s.sh, flag))
-                facts["cleanup_cancel_ckr"] = rv
-                ended = rv == ck.CKR_OK
+            if "C_SessionCancel" not in s.raw.available_function_names():
+                facts["cleanup_cancel_status"] = "unavailable"
+                return
+            facts.update(cleanup_stage="C_SessionCancel", cleanup_cancel_status="interrupted")
+            rv = int(s.raw.C_SessionCancel(s.sh, flag))
+            facts["cleanup_cancel_ckr"] = rv
+            ended = rv == ck.CKR_OK
+            facts["cleanup_cancel_status"] = "succeeded" if ended else "failed"
         finally:
             if not ended:
                 objects.defer_destroy_until_session_close(key)
@@ -220,18 +246,30 @@ class SignatureForm:
             raise ValueError("A signing form requires a positive output capacity.")
         output = (ck.CK_BYTE * capacity)()
         length = ck.CK_ULONG(capacity)
-        result = self._execute(objects, obs, create, packed, parts, (output, byref(length)), length)
-        if result is None:
-            return None
-        stage, facts = result
-        comparison: Comparison = "mismatch"
         actual = None
-        if 0 < length.value <= capacity:
+
+        def check_effect() -> Comparison:
+            nonlocal actual
+            if not 0 < length.value <= capacity:
+                return "mismatch"
             actual = bytes(output[: length.value])
             if not any(actual):
-                comparison = "not_applicable"  # An unchanged zero buffer cannot prove delivery.
-            elif check(addressof(output), actual):
-                comparison = "match"
+                return "not_applicable"  # An unchanged zero buffer cannot prove delivery.
+            return "match" if check(addressof(output), actual) else "mismatch"
+
+        result = self._execute(
+            objects,
+            obs,
+            create,
+            packed,
+            parts,
+            (output, byref(length)),
+            length,
+            check_effect=check_effect,
+        )
+        if result is None:
+            return None
+        stage, facts, comparison = result
         obs.complete(comparison=comparison, stage=stage, facts=facts)
         return actual if comparison == "match" else None
 
@@ -255,8 +293,9 @@ class SignatureForm:
             packed,
             parts,
             () if self.signature_at_init else signature_args,
+            check_effect=lambda: "match",
             init_signature_args=signature_args if self.signature_at_init else (),
         )
         if result is not None:
-            stage, facts = result
-            obs.complete(comparison="match", stage=stage, facts=facts)
+            stage, facts, comparison = result
+            obs.complete(comparison=comparison, stage=stage, facts=facts)

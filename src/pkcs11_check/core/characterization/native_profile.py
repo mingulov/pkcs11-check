@@ -38,6 +38,7 @@ from pkcs11_check.core.characterization.observation import (
     OBSERVATION_PROPERTY,
     OBSERVED_CONTEXT_FIELDS,
     observed_label,
+    signature_cancel_status,
     valid_observation,
 )
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
@@ -145,6 +146,15 @@ class _Attempt:
     cleanup: list[dict[str, Any]] = field(default_factory=list)
     inventory: InventoryTrace = field(default_factory=InventoryTrace)
 
+    def _cleanup_resolved(self) -> bool:
+        statuses = {signature_cancel_status(row) for row in self.observations}
+        if statuses.intersection({"failed", "interrupted"}):
+            return False
+        if "unavailable" in statuses:
+            close = [row for row in self.cleanup if row["operation"] == "close_session"]
+            return close == [{"operation": "close_session", "ckr": 0, "outcome": "ok"}]
+        return True
+
     def as_record(self) -> dict[str, Any]:
         statuses = set(self.phases.values())
         if statuses.intersection({"failed", "error", "crashed", "timeout"}):
@@ -158,7 +168,7 @@ class _Attempt:
         ):
             state = "skipped"
         elif self.phases == {"setup": "passed", "call": "passed", "teardown": "passed"}:
-            state = "passed" if self.observations else "inconclusive"
+            state = "passed" if self.observations and self._cleanup_resolved() else "inconclusive"
         else:
             state = "inconclusive"
         return {

@@ -193,6 +193,7 @@ class CryptoObservation:
         facts: PublicFields | None = None,
         comparison: Comparison = "not_applicable",
         extra_rejections: tuple[int, ...] = (),
+        error_context: PublicFields | None = None,
     ) -> bool:
         is_import = stage == "C_CreateObject"
         rejections = _IMPORT_REJECTIONS if stage in _TEMPLATE_STAGES else _OP_REJECTIONS
@@ -213,6 +214,7 @@ class CryptoObservation:
                 stage,
                 None if is_import else self.mechanism,
                 rv,
+                context=error_context,
             )
             return False
         # A failed prerequisite is not evidence that the planned crypto call was attempted.
