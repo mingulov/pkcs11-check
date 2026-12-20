@@ -8,9 +8,21 @@ from typing import Any
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 
+# Reporter identity is anchored to the published PKCS #11 v3.2 registry, not
+# every name exposed by the generated raw bindings. These two additions are
+# absent from the OASIS published/3-02/pkcs11t.h (blob 9919248573...), even
+# though their draft-assigned values are below CKM_VENDOR_DEFINED.
+_DRAFT_NAMES = {
+    int(ck.CKM_ML_DSA_EXTERNAL_MU_GEN): str(ck.CKM_ML_DSA_EXTERNAL_MU_GEN),
+    int(ck.CKM_ML_DSA_EXTERNAL_MU): str(ck.CKM_ML_DSA_EXTERNAL_MU),
+}
 _NAMES: dict[int, list[str]] = defaultdict(list)
 for _name, _constant in vars(ck).items():
-    if isinstance(_constant, ck.CKM) and int(_constant) < ck.CKM_VENDOR_DEFINED:
+    if (
+        isinstance(_constant, ck.CKM)
+        and int(_constant) < ck.CKM_VENDOR_DEFINED
+        and int(_constant) not in _DRAFT_NAMES
+    ):
         _NAMES[int(_constant)].append(_name)
 
 
@@ -18,8 +30,16 @@ def standard_names(mid: int) -> list[str]:
     return sorted(_NAMES.get(mid, ()))
 
 
+def draft_namespace(mid: int) -> dict[str, Any]:
+    """Attach a documented draft label, not a provider-confirmed binding."""
+    name = _DRAFT_NAMES.get(mid)
+    if name is None:
+        return {}
+    return {"namespace": {"kind": "draft", "revision": "3.3", "names": [name]}}
+
+
 def mechanism_id(mechanism: str | None) -> int | None:
-    """Resolve older standard names too. Never consult a different vendor registry."""
+    """Resolve raw names without upgrading their comparison namespace."""
     if mechanism is None:
         return None
     if mechanism.startswith("0x"):
@@ -38,7 +58,7 @@ def comparison_identity(name: str, label: str) -> dict[str, Any]:
     if mid is None:
         return {"mechanism": name, "local_to": label}
     if local_id(mid):
-        return {"mechanism": hex(mid), "local_to": label}
+        return {"mechanism": hex(mid), "local_to": label, **draft_namespace(mid)}
     return {"mechanism": MECHANISM_NAMES[mid]}
 
 

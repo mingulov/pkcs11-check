@@ -144,6 +144,13 @@ A merged log without trusted boundaries can supply a self-contained
 `call-only` snapshot, with no phase or checkpoint join. Earlier logs
 can lack snapshots entirely. A missing list leaves advertisement unknown.
 
+Cross-report mechanism IDs use the [published PKCS #11 v3.2 registry](https://github.com/oasis-tcs/pkcs11/blob/master/published/3-02/pkcs11t.h).
+The raw bindings also recognize two ExternalMu IDs from the v3.3 draft.
+They retain their numeric IDs and display the documented draft names in a
+separate `namespace` field, local to each report label. Neither spelling nor
+numeric equality pairs these cases across reports. This label does not prove
+that the provider implements the draft ABI or that an operation was attempted.
+
 ## Digest, cipher and MAC coverage
 
 In the full read-only roster, `probe_digest_families.py` measures MD5, SHA-1,

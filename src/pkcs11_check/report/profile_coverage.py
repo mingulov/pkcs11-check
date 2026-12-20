@@ -171,12 +171,21 @@ def overview(
             )
 
 
+def _draft_label(row: dict[str, Any]) -> str | None:
+    namespace = row.get("namespace")
+    if namespace is None:
+        return None
+    names = ", ".join(namespace["names"])
+    return f"{names} (PKCS #11 {namespace['revision']} draft)"
+
+
 def membership_lines(rows: Records) -> Iterator[str]:
     """Group IDs by the inputs listing them. Preserve conflicts and local extensions."""
     groups: dict[tuple[str, tuple[str, ...]], list[str]] = defaultdict(list)
     for row in rows:
         names = row["names"]
-        name = names[0] if names else row["hex"]
+        draft = _draft_label(row)
+        name = f"{row['hex']} {draft}" if draft else names[0] if names else row["hex"]
         if row["local_to"]:
             name += f" (local to {row['local_to']})"
         for state in ("listed", "conflict"):
@@ -222,8 +231,10 @@ def mechanism_lines(rows: Records) -> Iterator[str]:
     yield "\nMechanism inventory and operation receipts grouped by input"
     yield "Rows combine separate attempts for navigation. Each snapshot keeps its own scope."
     for row in rows:
-        names = ", ".join(row["names"]) or (
-            "vendor defined" if row["vendor_defined"] else "unknown"
+        names = (
+            _draft_label(row)
+            or ", ".join(row["names"])
+            or ("vendor defined" if row["vendor_defined"] else "unknown")
         )
         owner = f" (local to {row['local_to']})" if row["local_to"] is not None else ""
         yield f"{row['hex']} {names}{owner}"
