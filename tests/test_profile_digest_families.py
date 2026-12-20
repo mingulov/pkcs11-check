@@ -81,6 +81,7 @@ def test_public_digest_binds_mechanism_and_exact_oracle(monkeypatch, algorithm, 
         measure()
         [(tag, obs)] = props
         assert len(calls) == 1 and tag == "pkcs11_characterization_v2" and valid_observation(obs)
+        assert obs["parameters"]["check_method"] == "known_answer"
         assert obs["parameters"]["chunk_lengths"] == ([3] if shape == "single" else [1, 2])
         assert obs["operation"] == ("C_Digest" if shape == "single" else "C_DigestFinal")
         assert obs["context"]["mechanism_id"] == int(_ALGORITHMS[algorithm])

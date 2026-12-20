@@ -54,6 +54,7 @@ def _digest(
         "operation": operation,
         "mechanism": "CKM_SHA256",
         "parameters": {
+            "check_method": "known_answer",
             "message_length": 3,
             "chunk_lengths": [3] if form == "single" else [1, 2],
             "output_buffer": "query_then_allocate",
