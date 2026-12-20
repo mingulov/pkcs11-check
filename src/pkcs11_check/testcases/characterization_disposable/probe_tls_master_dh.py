@@ -1,5 +1,6 @@
 """Measure the ordinary single-output TLS 1.2 DH and extended master derivations."""
 
+import ctypes
 import hashlib
 import hmac
 
@@ -7,6 +8,7 @@ import pytest
 
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import (
+    PackedMechanism,
     mech_tls12_extended_master_key_derive,
     mech_tls12_master_key_derive,
     mech_tls_kdf,
@@ -15,6 +17,7 @@ from pkcs11_check.raw.recipes import derive_key, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization._inventory import read_metadata
 from pkcs11_check.testcases.characterization._measure import (
+    Comparison,
     RecordProperty,
     fail_measurement,
 )
@@ -46,36 +49,6 @@ _SESSION_HASH = hashlib.sha256(b"PKCS11 Profile TLS 1.2 public handshake transcr
 def test_tls12_dh_master_public_effect(
     disposable_objects: OwnedObjects, record_property: RecordProperty, mechanism: ck.CKM
 ) -> None:
-    session = disposable_objects.session
-    raw, sh = session.raw, session.sh
-    oracle_id = "tls12-dh-master-rfc5705-aes128-effect"
-    primary = CryptoObservation(
-        operation="C_DeriveKey",
-        mechanism=mechanism,
-        parameters={
-            "key_bits": 8 * len(_PMS),
-            "target_key_bits": 384,
-            "key_usage": "derive",
-            "key_encoding": "generic-secret",
-            "digest_name": "sha256",
-            "input_form": "random-pair"
-            if mechanism == ck.CKM_TLS12_MASTER_KEY_DERIVE_DH
-            else "session-hash",
-            "mechanism_parameters": "explicit",
-        },
-        oracle_id=oracle_id,
-        record_property=record_property,
-        call_shape="sequence",
-    )
-    primary.no_operation_if_unadvertised(session)
-    primary.require_functions(
-        session,
-        "C_GetMechanismInfo",
-        "C_CreateObject",
-        "C_DestroyObject",
-        "C_DeriveKey",
-        check_flag=True,
-    )
     if mechanism == ck.CKM_TLS12_MASTER_KEY_DERIVE_DH:
         packed = mech_tls12_master_key_derive(
             mechanism, _TLS_CLIENT, _TLS_SERVER, ck.CKM_SHA256, with_version=False
@@ -86,11 +59,67 @@ def test_tls12_dh_master_public_effect(
             mechanism, ck.CKM_SHA256, _SESSION_HASH, with_version=False
         )
         seed = b"extended master secret" + _SESSION_HASH
+    _measure_tls_master(
+        disposable_objects,
+        record_property,
+        mechanism,
+        packed,
+        pms=_PMS,
+        seed=seed,
+        extended=mechanism == ck.CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH,
+    )
+
+
+def _measure_tls_master(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    mechanism: ck.CKM,
+    packed: PackedMechanism,
+    *,
+    pms: bytes,
+    seed: bytes,
+    extended: bool,
+    version_output: ck.CK_VERSION | None = None,
+) -> None:
+    session = disposable_objects.session
+    raw, sh = session.raw, session.sh
+    oracle_id = (
+        "tls12-dh-master-rfc5705-aes128-effect"
+        if version_output is None
+        else "tls12-versioned-master-rfc5705-aes128-effect"
+    )
+    primary = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+        parameters={
+            "key_bits": 8 * len(pms),
+            "target_key_bits": 384,
+            "key_usage": "derive",
+            "key_encoding": "generic-secret",
+            "digest_name": "sha256",
+            "input_form": "session-hash" if extended else "random-pair",
+            "mechanism_parameters": "explicit",
+        },
+        oracle_id=oracle_id if version_output is None else "tls12-public-client-version",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    if version_output is not None:
+        primary.parameters["check_method"] = "public_invariant"
+    primary.no_operation_if_unadvertised(session)
+    primary.require_functions(
+        session,
+        "C_GetMechanismInfo",
+        "C_CreateObject",
+        "C_DestroyObject",
+        "C_DeriveKey",
+        check_flag=True,
+    )
 
     base = primary.import_handle(
         disposable_objects,
         lambda: import_secret_key(
-            raw, sh, ck.CKK_GENERIC_SECRET, _PMS, {**_OWNED, ck.CKA_DERIVE: True}
+            raw, sh, ck.CKK_GENERIC_SECRET, pms, {**_OWNED, ck.CKA_DERIVE: True}
         ),
     )
     try:
@@ -115,20 +144,31 @@ def test_tls12_dh_master_public_effect(
             raise
         return
 
-    # PKCS #11 v3.2 §6.40.5: the new object's allowed mechanisms include
+    comparison: Comparison = "not_applicable"
+    if version_output is not None:
+        # Never follow a returned pointer. Only read the original caller-owned
+        # CK_VERSION when the mechanism still names that exact backing object.
+        comparison = (
+            "match"
+            if packed.params.pVersion == ctypes.addressof(version_output)
+            and (version_output.major, version_output.minor) == tuple(pms[:2])
+            else "mismatch"
+        )
+
+    # PKCS #11 v3.2 §§6.40.4–5: the new object's allowed mechanisms include
     # TLS_KDF. Do not circumvent that set by trying AES or reading its value.
     if not session.has_mechanism("CKM_TLS_KDF"):
-        primary.complete(comparison="not_applicable", facts={"effect": "exporter-not-listed"})
+        primary.complete(comparison=comparison, facts={"effect": "exporter-not-listed"})
         return
     info = read_metadata(session, ck.CKM_TLS_KDF)
     if info["ckrs"][-1] != ck.CKR_OK:
-        primary.complete(comparison="not_applicable", facts={"effect": "exporter-flags-error"})
+        primary.complete(comparison=comparison, facts={"effect": "exporter-flags-error"})
         fail_measurement(record_property, "C_GetMechanismInfo", info["ckrs"][-1], ck.CKM_TLS_KDF)
     if "flags" not in info or not info["flags"] & ck.CKF_DERIVE:
         reason = "exporter-flag-not-advertised" if "flags" in info else "exporter-flags-unproven"
-        primary.complete(comparison="not_applicable", facts={"effect": reason})
+        primary.complete(comparison=comparison, facts={"effect": reason})
         return
-    primary.complete(comparison="not_applicable")
+    primary.complete(comparison=comparison)
     exporter = CryptoObservation(
         operation="C_DeriveKey",
         mechanism=ck.CKM_TLS_KDF,
@@ -150,9 +190,9 @@ def test_tls12_dh_master_public_effect(
     )
     # RFC 5246 §§5/8.1 and RFC 7627 §4: take 48 bytes of SHA-256 P_hash,
     # then use the independently reconstructed fixtures in the RFC 5705 check.
-    a1 = hmac.digest(_PMS, seed, "sha256")
-    a2 = hmac.digest(_PMS, a1, "sha256")
-    reference_master = _tls12_first_block(_PMS, seed) + hmac.digest(_PMS, a2 + seed, "sha256")[:16]
+    a1 = hmac.digest(pms, seed, "sha256")
+    a2 = hmac.digest(pms, a1, "sha256")
+    reference_master = _tls12_first_block(pms, seed) + hmac.digest(pms, a2 + seed, "sha256")[:16]
     expected = _tls12_first_block(
         reference_master, _TLS_EXPORTER_LABEL + _TLS_CLIENT + _TLS_SERVER
     )[:16]
