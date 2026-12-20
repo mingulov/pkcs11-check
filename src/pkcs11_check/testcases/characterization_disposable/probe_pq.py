@@ -155,6 +155,28 @@ _SIGNATURES = {
         7856,
     ),
 }
+# Additional FIPS 205 Table 2 parameter sets sampled once in pure mode.
+# SHA2-128f and SHAKE-192s already have independent fixed Verify recipes.
+_SLH_PURE_SIGNATURES = {
+    name: SignatureSet(
+        ck.CKK_SLH_DSA,
+        int(parameter),
+        ck.CKM_SLH_DSA_KEY_PAIR_GEN,
+        ck.CKM_SLH_DSA,
+        ck.CKM_HASH_SLH_DSA,
+        width,
+    )
+    for name, parameter, width in (
+        ("SLH-DSA-SHAKE-128f", ck.CKP_SLH_DSA_SHAKE_128F, 17088),
+        ("SLH-DSA-SHA2-192s", ck.CKP_SLH_DSA_SHA2_192S, 16224),
+        ("SLH-DSA-SHA2-192f", ck.CKP_SLH_DSA_SHA2_192F, 35664),
+        ("SLH-DSA-SHAKE-192f", ck.CKP_SLH_DSA_SHAKE_192F, 35664),
+        ("SLH-DSA-SHA2-256s", ck.CKP_SLH_DSA_SHA2_256S, 29792),
+        ("SLH-DSA-SHAKE-256s", ck.CKP_SLH_DSA_SHAKE_256S, 29792),
+        ("SLH-DSA-SHA2-256f", ck.CKP_SLH_DSA_SHA2_256F, 49856),
+        ("SLH-DSA-SHAKE-256f", ck.CKP_SLH_DSA_SHAKE_256F, 49856),
+    )
+}
 _NAMED_HASHES = (
     "sha224",
     "sha256",
@@ -669,9 +691,14 @@ def _verify(
             raise unexpected_return("C_Verify", rv)
 
 
-@pytest.mark.parametrize("parameter_set", tuple(_SIGNATURES))
 @pytest.mark.parametrize(
-    "form", ("pure", "external-sha256", *(f"named-{n}" for n in _NAMED_HASHES))
+    ("form", "parameter_set"),
+    [
+        (form, name)
+        for form in ("pure", "external-sha256", *(f"named-{n}" for n in _NAMED_HASHES))
+        for name in _SIGNATURES
+    ]
+    + [("pure", name) for name in _SLH_PURE_SIGNATURES],
 )
 def test_pq_generated_signature(
     disposable_objects: OwnedObjects,
@@ -680,7 +707,7 @@ def test_pq_generated_signature(
     form: str,
 ) -> None:
     """Check returned signature with its fresh provider key; this is a round trip."""
-    recipe = _SIGNATURES[parameter_set]
+    recipe = (_SIGNATURES | _SLH_PURE_SIGNATURES)[parameter_set]
     mechanism, data, packed, input_facts = _signature_input(recipe, form)
     base: PublicFields = {"parameter_set": parameter_set, "key_type": str(recipe.key_type)}
     params: PublicFields = {
