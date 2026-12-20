@@ -200,7 +200,7 @@ def test_gcm_buffer_and_iv(
             iv_pointer_same=bool(facts["iv_pointer_same"]) and params.pIv == pointer,
         )
         if rv:
-            record_output_rejection(s, shape.encrypt, data, obs, rv, facts)
+            record_output_rejection(s, shape.encrypt, data, obs, rv, facts, key=handle)
             return
     before_data = packed.buffer_bytes("iv")
     # Never allocate from the module's query response.
@@ -217,7 +217,7 @@ def test_gcm_buffer_and_iv(
         iv_pointer_same=bool(facts["iv_pointer_same"]) and params.pIv == pointer,
     )
     if rv:
-        record_output_rejection(s, shape.encrypt, data, obs, rv, facts)
+        record_output_rejection(s, shape.encrypt, data, obs, rv, facts, key=handle)
         return
     comparison: Comparison
     if size.value > shape.capacity:

@@ -292,10 +292,20 @@ class SessionObjectGuard:
         self._session = session
         self._slot = slot
         self._owned: set[int] = set()
+        self._deferred_destroy: set[int] = set()
         self._generated_ec_public: set[int] = set()
         self._labelled: set[int] = set()
         self._generated_pq_public: dict[int, int] = {}
         self._confirmed_pq_public: set[int] = set()
+
+    def defer_destroy_until_session_close(self, handle: int) -> None:
+        """Leave this already-owned key to the enclosing session teardown."""
+        if handle not in self._owned:
+            raise AdmissionError("Disposable profile object is not owned by this case.")
+        self._deferred_destroy.add(handle)
+
+    def is_destroy_deferred(self, handle: int) -> bool:
+        return handle in self._deferred_destroy
 
     def _confirm_pq_public(self, handle: int) -> None:
         if handle in self._confirmed_pq_public:
@@ -331,6 +341,8 @@ class SessionObjectGuard:
             raise AdmissionError("Profile operation attempted to use a different session.")
         if any(_int(args[index]) not in self._owned for index in _KEYS.get(name, ())):
             raise AdmissionError("Disposable profile object is not owned by this case.")
+        if name == "C_DestroyObject" and self.is_destroy_deferred(_int(args[1])):
+            raise AdmissionError("Disposable profile object is deferred to session teardown.")
         if name == "C_GetAttributeValue":
             handle = _int(args[1])
             requested = {a.type for a in _attrs(args[2], _int(args[3]))}
