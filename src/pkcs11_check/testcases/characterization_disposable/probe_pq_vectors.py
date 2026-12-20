@@ -44,7 +44,16 @@ _KEYS = {
     "SLH-DSA-SHAKE-128s": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHAKE_128S, 32, 7856),
     "SLH-DSA-SHA2-192s": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHA2_192S, 48, 16224),
     "SLH-DSA-SHA2-256f": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHA2_256F, 64, 49856),
+    "SLH-DSA-SHA2-192f": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHA2_192F, 48, 35664),
+    "SLH-DSA-SHA2-256s": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHA2_256S, 64, 29792),
+    "SLH-DSA-SHAKE-128f": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHAKE_128F, 32, 17088),
+    "SLH-DSA-SHAKE-192f": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHAKE_192F, 48, 35664),
+    "SLH-DSA-SHAKE-256f": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHAKE_256F, 64, 49856),
+    "SLH-DSA-SHAKE-256s": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHAKE_256S, 64, 29792),
 }
+
+# One smallest pinned positive pure/external case per previously uncovered set.
+_SLH_ADDITIONAL_PURE_IDS = (33, 98, 120, 148, 309, 405)
 
 
 class DigestForm(NamedTuple):
@@ -105,12 +114,15 @@ class PublicVector:
 
 def load_positive_vector(vector_id: int, family: str = "slh") -> PublicVector:
     """Load one NIST ACVP sigVer row whose matching expected result is true."""
-    path = files(__package__).joinpath(
-        {
-            "ml": "public_mldsa_signatures.json",
-            "slh": "public_slhdsa_signatures.json",
-        }[family]
-    )
+    name = {
+        "ml": "public_mldsa_signatures.json",
+        "slh": (
+            "public_slhdsa_pure_signatures.json"
+            if vector_id in _SLH_ADDITIONAL_PURE_IDS
+            else "public_slhdsa_signatures.json"
+        ),
+    }[family]
+    path = files(__package__).joinpath(name)
     if not path.is_file():
         pytest.skip("Bundled fixed positive PQ signature is unavailable")
     doc = json.loads(path.read_text(encoding="utf-8"))
@@ -248,6 +260,7 @@ def _verify_acvp_public_signature(
         (295, "external-sha512_256"),
         (75, "external-sha3_512"),
         (75, "named-sha3_512"),
+        *((case, "pure") for case in _SLH_ADDITIONAL_PURE_IDS),
     ),
 )
 def test_slhdsa_verify_acvp_public_signature(

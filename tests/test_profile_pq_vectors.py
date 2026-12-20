@@ -18,11 +18,12 @@ from tests.test_profile_pq import PqDouble
 
 
 class SlhVectorDouble(PqDouble):
-    def __init__(self, vector, form: str, rv: int) -> None:
+    def __init__(self, vector, form: str, rv: int, parameter_set=ck.CKP_SLH_DSA_SHA2_128S) -> None:
         super().__init__()
         self.vector = vector
         self.form = form
         self.rv = rv
+        self.parameter_set = parameter_set
 
     def C_CreateObject(self, s, attrs, count, out) -> int:  # noqa: N802
         words = self.attributes(attrs, count)
@@ -30,9 +31,7 @@ class SlhVectorDouble(PqDouble):
         assert words[ck.CKA_VERIFY] == b"\1"
         assert int.from_bytes(words[ck.CKA_CLASS], sys.byteorder) == ck.CKO_PUBLIC_KEY
         assert int.from_bytes(words[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_SLH_DSA
-        assert (
-            int.from_bytes(words[ck.CKA_PARAMETER_SET], sys.byteorder) == ck.CKP_SLH_DSA_SHA2_128S
-        )
+        assert int.from_bytes(words[ck.CKA_PARAMETER_SET], sys.byteorder) == self.parameter_set
         assert words[ck.CKA_VALUE] == self.vector.public
         assert ck.CKA_SEED not in words
         self.calls.append("create-public")
@@ -119,6 +118,72 @@ def test_slh_positive_fixed_vector_exercises_exact_call_form(
 def test_nist_public_fixture_bytes_are_pinned(vector_id: int, expected: str) -> None:
     v = vectors.load_positive_vector(vector_id)
     assert hashlib.sha256(v.public + v.message + v.context + v.signature).hexdigest() == expected
+
+
+@pytest.mark.parametrize(
+    ("case", "parameter_set", "expected"),
+    [
+        (
+            33,
+            ck.CKP_SLH_DSA_SHA2_192F,
+            "09345e7a45990d44865adb1a7c0d17e42ca369a8a01dd6cc35990bc1dac5e3a8",
+        ),
+        (
+            98,
+            ck.CKP_SLH_DSA_SHAKE_128F,
+            "09f4e3370f9c57a9217e05e38eab07827a1852fb0d8ab84baea1fef9c26ab11d",
+        ),
+        (
+            120,
+            ck.CKP_SLH_DSA_SHAKE_192F,
+            "b283d50af73b6a071733a3d64ecebc6decaef2c1299f43500113a27c852b4d9f",
+        ),
+        (
+            148,
+            ck.CKP_SLH_DSA_SHAKE_256F,
+            "6bc7bd3e56e488727108a6e462702378b2ac213d3b454d0c2d54721b97875a02",
+        ),
+        (
+            309,
+            ck.CKP_SLH_DSA_SHA2_256S,
+            "d33719b26bef44003f16416727e127b9b72f026cf15fe04daaf5bb74e6be17c7",
+        ),
+        (
+            405,
+            ck.CKP_SLH_DSA_SHAKE_256S,
+            "0f6e38508d12d984883997b823b5e497008c3066d0bfda5019cf74b69e624f34",
+        ),
+    ],
+)
+def test_remaining_slh_parameter_sets_have_pinned_public_verification(
+    case, parameter_set, expected
+):
+    v = vectors.load_positive_vector(case)
+    assert v.prehash is None
+    assert hashlib.sha256(v.public + v.message + v.context + v.signature).hexdigest() == expected
+    raw = SlhVectorDouble(v, "pure", ck.CKR_OK, parameter_set)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=1),
+            sh=3,
+            slot_id=1,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        vectors.test_slhdsa_verify_acvp_public_signature(
+            objects, lambda name, row: receipts.append((name, row)), case, "pure"
+        )
+    finally:
+        objects.close()
+    assert raw.calls == ["create-public", "verify-init", "verify"] and raw.destroyed == [11]
+    [(_, row)] = receipts
+    assert valid_observation(row)
+    assert row["operation"] == row["context"]["returned_stage"] == "C_Verify"
+    assert row["ckr"] == ck.CKR_OK and row["oracle"]["comparison"] == "match"
+    assert row["parameters"]["check_method"] == "known_answer"
+    assert row["oracle"]["id"] == f"nist-acvp-slh-dsa-sigver-tc{case}"
 
 
 @pytest.mark.parametrize(
