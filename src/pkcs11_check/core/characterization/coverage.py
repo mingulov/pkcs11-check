@@ -10,6 +10,7 @@ from pkcs11_check.core.characterization.codec import canonical
 from pkcs11_check.core.characterization.mechanisms import (
     OPERATIONS,
     decoded_info,
+    draft_namespace,
     local_id,
     mechanism_id,
     size_unit,
@@ -146,6 +147,7 @@ def mechanism_matrix(profiles: Profiles) -> Records:
             "id": mid,
             "hex": f"0x{mid:08x}",
             "names": standard_names(mid),
+            **draft_namespace(mid),
             "vendor_defined": mid >= CKM_VENDOR_DEFINED,
             "local_to": owner or None,
             "size_unit": size_unit(mid),
