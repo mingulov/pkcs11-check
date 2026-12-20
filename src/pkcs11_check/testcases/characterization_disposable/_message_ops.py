@@ -34,14 +34,27 @@ class OwnedSignatureKey:
 class SignatureForm:
     direction: SignatureDirection
     shape: SignatureShape
+    signature_at_init: bool = False
+
+    def __post_init__(self) -> None:
+        if self.signature_at_init and (
+            self.direction != "verify" or self.shape not in ("single", "multipart")
+        ):
+            raise ValueError("Signature-first initialization requires a Verify continuation form.")
+
+    @property
+    def _action(self) -> str:
+        return "VerifySignature" if self.signature_at_init else self.direction.title()
 
     @property
     def operation(self) -> str:
+        if self.signature_at_init:
+            return "C_VerifySignatureFinal" if self.shape == "multipart" else "C_VerifySignature"
         suffix = "Message" if self.shape in ("message", "message_multipart") else ""
-        return f"C_{self.direction.title()}{suffix}"
+        return f"C_{self._action}{suffix}"
 
     def _steps(self, parts: tuple[bytes, ...], signature_args: tuple[Any, ...]) -> list[_Step]:
-        action = self.direction.title()
+        action = self._action
         data = [(to_ubyte_buf(part), len(part)) for part in parts]
         match self.shape:
             case "single":
@@ -77,6 +90,8 @@ class SignatureForm:
         parts: tuple[bytes, ...],
         signature_args: tuple[Any, ...],
         output_length: ck.CK_ULONG | None = None,
+        *,
+        init_signature_args: tuple[Any, ...] = (),
     ) -> tuple[str, PublicFields] | None:
         message = self.shape in ("message", "message_multipart")
         if not parts or (self.shape in ("single", "message") and len(parts) != 1):
@@ -85,7 +100,7 @@ class SignatureForm:
             raise ValueError("Signature observation does not match the selected call form.")
         if packed.ck.mechanism != obs.mechanism:
             raise ValueError("Signature observation does not match the supplied mechanism.")
-        action = self.direction.title()
+        action = self._action
         init = f"C_Message{action}Init" if message else f"C_{action}Init"
         steps = self._steps(parts, signature_args)
         # A message process has a separate Final after the signature result.
@@ -116,7 +131,7 @@ class SignatureForm:
         error: CkrAssertionError | None = None
         stage = init
         try:
-            rv = int(getattr(s.raw, init)(s.sh, packed.byref(), key))
+            rv = int(getattr(s.raw, init)(s.sh, packed.byref(), key, *init_signature_args))
             facts["init_ckr"] = rv
             active = rv in (ck.CKR_OK, ck.CKR_PENDING)
             expect_rv(rv, ck.CKR_OK, operation=init)
@@ -143,8 +158,10 @@ class SignatureForm:
                     self._cancel(objects, key, message, facts)
             finally:
                 if error is not None:
-                    rejected_tag = effect and self.direction == "verify"
-                    rejections = _VERIFY_REJECTIONS if rejected_tag else ()
+                    signature_in_scope = self.signature_at_init or (
+                        effect and self.direction == "verify"
+                    )
+                    rejections = _VERIFY_REJECTIONS if signature_in_scope else ()
                     if not obs.refusal_if_measured(
                         error.rv,
                         error.operation or stage,
@@ -211,8 +228,15 @@ class SignatureForm:
         """Submit the supplied positive control and preserve the stage evaluating it."""
         if self.direction != "verify" or not signature:
             raise ValueError("A verification form requires a nonempty signature.")
+        signature_args = (to_ubyte_buf(signature), len(signature))
         result = self._execute(
-            objects, obs, create, packed, parts, (to_ubyte_buf(signature), len(signature))
+            objects,
+            obs,
+            create,
+            packed,
+            parts,
+            () if self.signature_at_init else signature_args,
+            init_signature_args=signature_args if self.signature_at_init else (),
         )
         if result is not None:
             stage, facts = result

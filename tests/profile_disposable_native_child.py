@@ -28,11 +28,12 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 _ROOT, _MODULE, _RECEIPT, _LOG, _ATTEMPTS = map(Path, sys.argv[1:6])
 _MODE = sys.argv[6]
 _INTERFACE = "3.0" if _MODE.startswith(("aead-", "message-")) else "2.40"
-if _MODE.startswith("message-pq-"):
+if _MODE.startswith(("message-pq-", "verify-signature-")):
     _INTERFACE = "3.2"
 _CLASSICAL = _MODE.startswith("message-signature-")
 _EDWARDS = _MODE.startswith("message-eddsa-")
 _PQ = _MODE.startswith("message-pq-")
+_SIGNATURE_FIRST = _MODE.startswith("verify-signature-")
 _ASYMMETRIC_SIGNATURE = _CLASSICAL or _EDWARDS or _PQ
 _SIGNATURE_MODE = _ASYMMETRIC_SIGNATURE or _MODE.startswith("message-mac-")
 _CALLS: Counter[str] = Counter()
@@ -71,6 +72,24 @@ _SIGNATURE_CALLS = _SIGNATURE_INITS | {
 }
 _SIGNATURES: dict[int, tuple[int, int, bytearray, bytes | None]] = {}
 _SIGNATURE_KEYS: dict[int, dict[int, bytes]] = {}
+_SIGNATURE_FIRST_CALLS = {
+    "C_VerifySignatureInit",
+    "C_VerifySignature",
+    "C_VerifySignatureUpdate",
+    "C_VerifySignatureFinal",
+    "C_SessionCancel",
+}
+_SIGNATURE_FIRST_WIDTHS = {
+    ck.CKM_SHA256_HMAC: 32,
+    ck.CKM_AES_CMAC: 16,
+    ck.CKM_SHA256_RSA_PKCS: 256,
+    ck.CKM_SHA256_RSA_PKCS_PSS: 256,
+    ck.CKM_ECDSA_SHA256: 64,
+    ck.CKM_EDDSA: 64,
+    ck.CKM_ML_DSA: 3309,
+    ck.CKM_SLH_DSA: 7856,
+}
+_FIRST_SIGNATURES: dict[int, tuple[int, int, bytes, bytearray, bytes]] = {}
 _CLASSICAL_MECHANISMS = {ck.CKM_SHA256_RSA_PKCS, ck.CKM_SHA256_RSA_PKCS_PSS, ck.CKM_ECDSA_SHA256}
 _PQ_MECHANISMS = {
     ck.CKM_ML_DSA,
@@ -313,6 +332,86 @@ def _pq_effect(
     return ck.CKR_OK
 
 
+def _signature_first_call(name: str, args: tuple[Any, ...]) -> int:
+    sh = args[0]
+    if name == "C_VerifySignatureInit":
+        _, mech_arg, handle, signature, width = args
+        assert sh not in _FIRST_SIGNATURES and _HANDLES[handle] == sh
+        mech = mech_arg._obj
+        mechanism = mech.mechanism
+        assert signature is not None and width == _SIGNATURE_FIRST_WIDTHS[mechanism]
+        context = b""
+        if mechanism == ck.CKM_SHA256_RSA_PKCS_PSS:
+            assert mech.ulParameterLen == ctypes.sizeof(ck.CK_RSA_PKCS_PSS_PARAMS)
+            pss = ck.CK_RSA_PKCS_PSS_PARAMS.from_address(mech.pParameter)
+            assert (pss.hashAlg, pss.mgf, pss.sLen) == (ck.CKM_SHA256, ck.CKG_MGF1_SHA256, 32)
+        elif mechanism in (ck.CKM_ML_DSA, ck.CKM_SLH_DSA):
+            assert mech.ulParameterLen == ctypes.sizeof(ck.CK_SIGN_ADDITIONAL_CONTEXT)
+            pq = ck.CK_SIGN_ADDITIONAL_CONTEXT.from_address(mech.pParameter)
+            assert pq.hedgeVariant == ck.CKH_HEDGE_PREFERRED and 0 < pq.ulContextLen <= 255
+            assert pq.pContext
+            context = ctypes.string_at(pq.pContext, pq.ulContextLen)
+        else:
+            assert not mech.pParameter and mech.ulParameterLen == 0
+        if _MODE == "verify-signature-init":
+            return ck.CKR_SIGNATURE_LEN_RANGE
+        _FIRST_SIGNATURES[sh] = (mechanism, handle, bytes(signature[:width]), bytearray(), context)
+        return ck.CKR_OK
+
+    mechanism, handle, signature, data, context = _FIRST_SIGNATURES[sh]
+    if name == "C_SessionCancel":
+        assert args[1] == ck.CKF_VERIFY
+        if _MODE == "verify-signature-cancel-interrupted":
+            raise RuntimeError("Scripted interruption during signature verification cancellation")
+        if _MODE == "verify-signature-cancel-refused":
+            return ck.CKR_OPERATION_CANCEL_FAILED
+        del _FIRST_SIGNATURES[sh]
+        return ck.CKR_OK
+    if name == "C_VerifySignatureUpdate":
+        _, part, length = args
+        if _MODE.startswith("verify-signature-cancel-"):
+            # Script an unexpected size refusal and an unconfirmed operation.
+            return ck.CKR_BUFFER_TOO_SMALL
+        if _MODE == "verify-signature-update" and data:
+            del _FIRST_SIGNATURES[sh]
+            return ck.CKR_DATA_LEN_RANGE
+        data.extend(ctypes.string_at(part, length))
+        return ck.CKR_OK
+    if name == "C_VerifySignature":
+        assert not data
+        _, part, length = args
+        data.extend(ctypes.string_at(part, length))
+    else:
+        assert name == "C_VerifySignatureFinal" and len(args) == 1 and data
+    del _FIRST_SIGNATURES[sh]
+    if _MODE in {"verify-signature-data", "verify-signature-final"}:
+        return ck.CKR_SIGNATURE_INVALID
+    if _MODE == "verify-signature-device":
+        return ck.CKR_DEVICE_ERROR
+
+    if mechanism in (ck.CKM_SHA256_HMAC, ck.CKM_AES_CMAC):
+        attrs = _SIGNATURE_KEYS[handle]
+        assert int.from_bytes(attrs[ck.CKA_CLASS], sys.byteorder) == ck.CKO_SECRET_KEY
+        assert attrs[ck.CKA_VERIFY] == b"\x01" and ck.CKA_SIGN not in attrs
+        key_type = int.from_bytes(attrs[ck.CKA_KEY_TYPE], sys.byteorder)
+        key = attrs[ck.CKA_VALUE]
+        if mechanism == ck.CKM_AES_CMAC:
+            assert key_type == ck.CKK_AES
+            mac = CMAC(algorithms.AES(key))
+            mac.update(bytes(data))
+            expected = mac.finalize()
+        else:
+            assert key_type == ck.CKK_GENERIC_SECRET
+            expected = hmac.digest(key, data, "sha256")
+        return ck.CKR_OK if hmac.compare_digest(signature, expected) else ck.CKR_SIGNATURE_INVALID
+    inputs = (signature, len(signature))
+    if mechanism == ck.CKM_EDDSA:
+        return _edwards_effect(handle, bytes(data), None, inputs, False)
+    if mechanism in (ck.CKM_ML_DSA, ck.CKM_SLH_DSA):
+        return _pq_effect(mechanism, handle, bytes(data), context, inputs, False)
+    return _classical_effect(mechanism, handle, bytes(data), inputs, False)
+
+
 def _signature_call(name: str, args: tuple[Any, ...]) -> int:
     sh = args[0]
     if name in _SIGNATURE_INITS:
@@ -502,6 +601,10 @@ class InertRaw(RawPKCS11):
                 names.remove("C_MessageVerifyFinal")
             if _MODE == "message-pq-gen-missing-verify":
                 names.remove("C_Verify")
+        if _SIGNATURE_FIRST:
+            names.update(_SIGNATURE_FIRST_CALLS)
+            if _MODE == "verify-signature-missing":
+                names.remove("C_VerifySignatureUpdate")
         self._interface_version = _INTERFACE
         self._selected_function_list_names = names
         self._funcs = {name: self._stub(name) for name in names}
@@ -513,6 +616,8 @@ class InertRaw(RawPKCS11):
                 _TRACE[_CURRENT].append(name)
             if _SIGNATURE_MODE and name in _SIGNATURE_CALLS:
                 return _signature_call(name, args)
+            if _SIGNATURE_FIRST and name in _SIGNATURE_FIRST_CALLS:
+                return _signature_first_call(name, args)
             if name in {"C_Login", "C_Logout", "C_InitToken", "C_CloseAllSessions"}:
                 assert False, f"Unexpected call: {name}"
             if name == "C_GetSlotList":
@@ -548,6 +653,10 @@ class InertRaw(RawPKCS11):
                         _SIGNATURE_KEYS.pop(handle)
                     else:
                         _VALUES.pop(handle)
+                if args[0] in _FIRST_SIGNATURES:
+                    _, handle, _, _, _ = _FIRST_SIGNATURES.pop(args[0])
+                    assert _HANDLES.pop(handle) == args[0]
+                    _SIGNATURE_KEYS.pop(handle)
                 assert not _HANDLES or args[0] not in _HANDLES.values()
                 if _MODE == "close-failed":
                     return ck.CKR_GENERAL_ERROR
@@ -562,6 +671,15 @@ class InertRaw(RawPKCS11):
             elif name == "C_GetMechanismInfo" and _MODE.startswith("aead-"):
                 assert args[:2] == (27, ck.CKM_AES_GCM)
                 args[2]._obj.flags = ck.CKF_MESSAGE_ENCRYPT | ck.CKF_MESSAGE_DECRYPT
+            elif name == "C_GetMechanismInfo" and _SIGNATURE_FIRST:
+                assert args[0] == 27 and args[1] in _SIGNATURE_FIRST_WIDTHS
+                info = args[2]._obj
+                info.ulMinKeySize, info.ulMaxKeySize = 1, 2048
+                info.flags = (
+                    ck.CKF_MESSAGE_VERIFY | ck.CKF_MULTI_MESSAGE
+                    if _MODE == "verify-signature-no-flag"
+                    else ck.CKF_VERIFY
+                )
             elif name == "C_GetMechanismInfo" and _SIGNATURE_MODE:
                 mechanisms = (
                     _CLASSICAL_MECHANISMS if _CLASSICAL else {ck.CKM_SHA256_HMAC, ck.CKM_AES_CMAC}
@@ -639,7 +757,7 @@ class InertRaw(RawPKCS11):
                 handle = 1000 + sum(_CALLS.values())
                 args[-1]._obj.value = handle
                 _HANDLES[handle] = args[0]
-                if _ASYMMETRIC_SIGNATURE and name == "C_CreateObject":
+                if (_ASYMMETRIC_SIGNATURE or _SIGNATURE_FIRST) and name == "C_CreateObject":
                     _SIGNATURE_KEYS[handle] = _attributes(args[1], args[2])
                 if name == "C_GenerateKey":
                     public_attrs = {
@@ -1002,6 +1120,16 @@ elif _MODE.startswith("message-pq-"):
     if _MODE != "message-pq-match":
         probe += "::" + nodes[_MODE]
     argv.append(probe)
+elif _MODE.startswith("verify-signature-"):
+    probe = str(_ROOT / "probe_verify_signature.py")
+    if _MODE != "verify-signature-match":
+        shape = (
+            "single"
+            if _MODE in {"verify-signature-data", "verify-signature-device"}
+            else "multipart"
+        )
+        probe += f"::test_public_verify_signature_forms[rsa-pss-{shape}]"
+    argv.append(probe)
 else:
     argv.extend(
         str(_ROOT / f"probe_{file}.py")
@@ -1042,6 +1170,7 @@ assert not any(
         _EC_SIGN,
         _CIPHER,
         _SIGNATURES,
+        _FIRST_SIGNATURES,
         _SIGNATURE_KEYS,
     )
 )
