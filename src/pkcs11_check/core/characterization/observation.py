@@ -225,9 +225,9 @@ def valid_observation(value: object) -> bool:
         return False
     if not isinstance(behavior, str) or behavior not in _BEHAVIORS or not _integer(ckr, 2**64 - 1):
         return False
-    # An authenticated GCM query, data refusal and cleanup use 26 context fields.
+    # An authenticated GCM query, refusal, retry, and deferred cancellation use 28 fields.
     if not _public_metadata(value["parameters"], limit=24) or not _public_metadata(
-        value["context"], limit=26
+        value["context"], limit=28
     ):
         return False
     observed_only = (

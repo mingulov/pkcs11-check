@@ -7,8 +7,10 @@ from types import SimpleNamespace
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from pkcs11_check.core.characterization.observation import valid_observation
+from pkcs11_check.core.characterization.admission import ERROR_PROPERTY
+from pkcs11_check.core.characterization.observation import OBSERVATION_PROPERTY, valid_observation
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.recipes import import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
@@ -28,6 +30,9 @@ class Module:
         self.mode = mode
         self.calls = []
         self.destroyed = []
+        self.destroy_attempts = []
+        self.cancels = []
+        self.next_key = 71
         self.pending = False
         self.drains = []
 
@@ -35,14 +40,27 @@ class Module:
         assert sh == 7
         key = next(a for a in attrs[:count] if a.type == ck.CKA_VALUE)
         assert ctypes.string_at(key.pValue, key.ulValueLen) == _KEY
-        output._obj.value = 71
+        output._obj.value = self.next_key
+        self.next_key += 1
         return ck.CKR_OK
 
     def C_DestroyObject(self, sh, key):  # noqa: N802
-        assert (sh, key) == (7, 71)
-        if self.pending:
+        assert sh == 7 and 70 <= key < self.next_key
+        self.destroy_attempts.append(key)
+        if self.pending and key == 71:
             return ck.CKR_OPERATION_ACTIVE
         self.destroyed.append(key)
+        return ck.CKR_OK
+
+    def available_function_names(self):
+        return {"C_SessionCancel"} if self.mode.startswith("cancel-") else set()
+
+    def C_SessionCancel(self, sh, flags):  # noqa: N802
+        assert sh == 7 and self.pending
+        self.cancels.append(flags)
+        if self.mode == "cancel-error":
+            return ck.CKR_OPERATION_CANCEL_FAILED
+        self.pending = False
         return ck.CKR_OK
 
     def C_EncryptInit(self, sh, mechanism, key):  # noqa: N802
@@ -71,6 +89,9 @@ class Module:
         if self.pending:
             self.drains.append(capacity)
             assert capacity == 64
+            if self.mode in ("drain-still-small", "cancel-ok", "cancel-error"):
+                length._obj.value = 72
+                return ck.CKR_BUFFER_TOO_SMALL
             self.pending = False
             if self.mode == "drain-error":
                 return ck.CKR_DEVICE_ERROR
@@ -95,7 +116,13 @@ class Module:
             self.p.pIv = None
         if self.mode == "device":
             return ck.CKR_DEVICE_ERROR
-        if capacity < 32 or self.mode in ("sizing", "data-refuse"):
+        if capacity < 32 or self.mode in (
+            "sizing",
+            "data-refuse",
+            "drain-still-small",
+            "cancel-ok",
+            "cancel-error",
+        ):
             length._obj.value = 48
             self.pending = True
             return ck.CKR_BUFFER_TOO_SMALL
@@ -293,9 +320,10 @@ def test_small_output_is_finished_before_owned_key_destruction(plan, mode, clean
     assert raw.drains == [64] and receipt["ckr"] == ck.CKR_BUFFER_TOO_SMALL
     facts = receipt["context"]
     assert facts["cleanup_ckr"] == cleanup and facts["cleanup_capacity"] == 64
-    assert facts["cleanup_length"] == (
-        64 if cleanup else (48 if plan.startswith("encrypt") else 32)
-    )
+    if cleanup == ck.CKR_OK:
+        assert facts["cleanup_length"] == (48 if plan.startswith("encrypt") else 32)
+    else:
+        assert "cleanup_length" not in facts
     if mode == "query-too-small":
         assert "returned_length" not in facts and facts["query_length"] == 48
     else:
@@ -337,3 +365,110 @@ def test_authenticated_query_then_too_small_keeps_all_three_calls(tmp_path):
     assert facts["query_ckr"] == 0 and facts["query_length"] == 48
     assert facts["returned_length"] == 48 and facts["cleanup_length"] == 32
     assert facts["cleanup_ckr"] == 0
+
+
+@pytest.mark.parametrize(
+    "plan,flag", [("encrypt-query", ck.CKF_ENCRYPT), ("decrypt-query", ck.CKF_DECRYPT)]
+)
+@pytest.mark.parametrize("mode", ["drain-still-small", "cancel-ok", "cancel-error"])
+def test_still_pending_cipher_uses_exact_cancel_or_defers_only_its_key(tmp_path, plan, flag, mode):
+    from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
+    from pkcs11_check.testcases.characterization_disposable import probe_gcm as probe
+    from tests.test_characterization_native_profile import capture, phase, session
+
+    raw = Module(mode)
+    guarded = SessionObjectGuard(raw, session=7, slot=3)
+    objects = OwnedObjects(
+        SimpleNamespace(raw=guarded, sh=7, slot_id=3, has_mechanism=lambda n: n == "CKM_AES_GCM")
+    )
+    emitted = []
+    error = None
+    raw.next_key = 70
+    try:
+        assert (
+            objects.add(
+                lambda: import_secret_key(
+                    guarded,
+                    7,
+                    ck.CKK_AES,
+                    _KEY,
+                    {ck.CKA_TOKEN: False, ck.CKA_PRIVATE: False},
+                )
+            )
+            == 70
+        )
+        try:
+            probe.test_gcm_buffer_and_iv(objects, lambda k, v: emitted.append((k, v)), plan)
+        except CkrAssertionError as exc:
+            error = exc.rv
+    finally:
+        objects.close()
+
+    assert raw.drains == [64]
+    if mode == "cancel-ok":
+        assert error is None and raw.cancels == [flag]
+        assert raw.destroy_attempts == [71, 70] and raw.destroyed == [71, 70]
+    else:
+        expected = (
+            ck.CKR_OPERATION_CANCEL_FAILED if mode == "cancel-error" else ck.CKR_BUFFER_TOO_SMALL
+        )
+        assert error == expected
+        assert raw.cancels == ([flag] if mode == "cancel-error" else [])
+        assert raw.destroy_attempts == [70] and raw.destroyed == [70]
+
+    [receipt] = [item for key, item in emitted if key == OBSERVATION_PROPERTY]
+    errors = [item for key, item in emitted if key == ERROR_PROPERTY]
+    if error is None:
+        assert not errors
+    else:
+        [cleanup_error] = errors
+        assert cleanup_error["ckr"] == error
+        assert cleanup_error["stage"] == (
+            "C_SessionCancel" if mode == "cancel-error" else receipt["operation"]
+        )
+    receipt["context"]["user_authenticated"] = True
+    assert valid_observation(receipt)
+    assert receipt["ckr"] == ck.CKR_BUFFER_TOO_SMALL
+    assert receipt["behavior"] == "rejected" and receipt["oracle"]["comparison"] == "not_applicable"
+    facts = receipt["context"]
+    assert facts["query_ckr"] == ck.CKR_OK and facts["query_length"] == 48
+    assert facts["returned_length"] == 48
+    assert facts["cleanup_ckr"] == ck.CKR_BUFFER_TOO_SMALL and facts["cleanup_length"] == 72
+    if mode == "drain-still-small":
+        assert "cleanup_cancel_ckr" not in facts
+    else:
+        assert facts["cleanup_cancel_ckr"] == (
+            ck.CKR_OK if mode == "cancel-ok" else ck.CKR_OPERATION_CANCEL_FAILED
+        )
+    assert facts.get("cleanup_deferred_to_session_close", False) == (mode != "cancel-ok")
+
+    node = f"testcases/characterization_disposable/probe_gcm.py::test_gcm_buffer_and_iv[{plan}]"
+    report = profile_report(
+        capture(
+            tmp_path / "report.jsonl",
+            session(
+                phase("setup", node=node),
+                phase(
+                    "call",
+                    node=node,
+                    outcome="failed" if error is not None else "passed",
+                    user_properties=emitted,
+                ),
+                phase("teardown", node=node),
+            ),
+        )
+    )
+    [attempt] = report["attempts"]
+    assert attempt["collection"] == ("failed" if error is not None else "passed")
+    assert attempt["observations"] == [receipt]
+    assert attempt.get("measurement_error") == (errors[0] if errors else None)
+    [row] = compare_profiles({"one": report})
+    [outcome] = row["profiles"]["one"]["outcomes"]
+    assert outcome["ckr"] == ck.CKR_BUFFER_TOO_SMALL
+    for name in (
+        "cleanup_ckr",
+        "cleanup_length",
+        "cleanup_cancel_ckr",
+        "cleanup_deferred_to_session_close",
+    ):
+        assert outcome["observed_context"].get(name) == facts.get(name)

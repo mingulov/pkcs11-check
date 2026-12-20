@@ -44,6 +44,7 @@ from pkcs11_check.testcases.characterization._measure import (
     not_attempted,
     record_error,
 )
+from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
 
 _REFUSALS = EXPLICIT_REFUSALS | {
     int(CKR_ACTION_PROHIBITED),
@@ -107,11 +108,14 @@ class OwnedObjects:
         Used when a pending native operation cannot safely release its key.
         This does not emit a destroy receipt or claim that close succeeded.
         """
-        self._handles.remove(handle)
+        defer_owned_key_destruction(self.session, handle)
 
     def close(self) -> None:
         errors = []
+        raw = self.session.raw
         for handle in reversed(self._handles):
+            if isinstance(raw, SessionObjectGuard) and raw.is_destroy_deferred(handle):
+                continue
             rv = destroy_quietly(self.session.raw, self.session.sh, handle)
             _record_fixture_cleanup("destroy_object", rv, fixture_name="disposable_objects")
             if rv != CKR_OK:
@@ -121,6 +125,13 @@ class OwnedObjects:
             raise RuntimeError(
                 "Cleanup could not confirm destruction of every owned session object"
             )
+
+
+def defer_owned_key_destruction(session: RawSession, handle: int) -> None:
+    raw = session.raw
+    if not isinstance(raw, SessionObjectGuard):
+        raise RuntimeError("Pending key cleanup requires the guarded disposable session.")
+    raw.defer_destroy_until_session_close(handle)
 
 
 @pytest.fixture

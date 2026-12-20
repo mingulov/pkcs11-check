@@ -9,16 +9,22 @@ from pkcs11_check.raw.recipes import to_ubyte_buf
 from pkcs11_check.raw.types_std import (
     CK_BYTE,
     CK_ULONG,
+    CKF_DECRYPT,
+    CKF_ENCRYPT,
     CKR_BUFFER_TOO_SMALL,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_PENDING,
 )
 from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     fail_measurement,
     unexpected_return,
 )
-from pkcs11_check.testcases.characterization_disposable._crypto import CryptoObservation
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    CryptoObservation,
+    defer_owned_key_destruction,
+)
 
 
 def cipher_output(
@@ -39,20 +45,40 @@ def record_output_rejection(
     rv: int,
     facts: PublicFields,
     *,
+    key: int,
     cleanup_capacity: int = 64,
 ) -> None:
-    # CKR_BUFFER_TOO_SMALL can keep the operation (and the key) active.
-    # Finish it once, separately from the measured call. Discard these bytes.
-    if rv == CKR_BUFFER_TOO_SMALL:
-        capacity = cleanup_capacity
-        size = CK_ULONG(capacity)
-        cleanup = cipher_output(s, encrypt, data, (CK_BYTE * capacity)(), size)
-        facts.update(cleanup_capacity=capacity, cleanup_ckr=cleanup, cleanup_length=int(size.value))
+    if rv != CKR_BUFFER_TOO_SMALL:
+        if not obs.refusal_if_measured(rv, obs.operation, facts=facts):
+            raise unexpected_return(obs.operation, rv)
+        return
+    # A too-small one-shot output can keep the operation and its key active.
+    # Retry the original input once at a caller-bounded capacity; discard the bytes.
+    size = CK_ULONG(cleanup_capacity)
+    facts["cleanup_capacity"] = cleanup_capacity
+    ended = False
+    try:
+        cleanup = cipher_output(s, encrypt, data, (CK_BYTE * cleanup_capacity)(), size)
+        facts["cleanup_ckr"] = cleanup
+        if cleanup == CKR_OK or (
+            cleanup == CKR_BUFFER_TOO_SMALL and size.value != cleanup_capacity
+        ):
+            facts["cleanup_length"] = int(size.value)
+        ended = cleanup not in (CKR_BUFFER_TOO_SMALL, CKR_PENDING)
+        if not ended and "C_SessionCancel" in s.raw.available_function_names():
+            cancel = int(s.raw.C_SessionCancel(s.sh, CKF_ENCRYPT if encrypt else CKF_DECRYPT))
+            facts["cleanup_cancel_ckr"] = cancel
+            ended = cancel == CKR_OK
+            if not ended:
+                fail_measurement(obs.record_property, "C_SessionCancel", cancel, obs.mechanism)
+            return
         if cleanup not in (CKR_OK, CKR_OPERATION_NOT_INITIALIZED):
-            obs.refusal_if_measured(rv, obs.operation, facts=facts)
             fail_measurement(obs.record_property, obs.operation, cleanup, obs.mechanism)
-    if not obs.refusal_if_measured(rv, obs.operation, facts=facts):
-        raise unexpected_return(obs.operation, rv)
+    finally:
+        if not ended:
+            defer_owned_key_destruction(s, key)
+            facts["cleanup_deferred_to_session_close"] = True
+        obs.refusal_if_measured(rv, obs.operation, facts=facts)
 
 
 def cipher_once(
@@ -84,7 +110,7 @@ def cipher_once(
     facts.update(returned_length=int(size.value), output_pointer_present=True)
     if rv:
         record_output_rejection(
-            s, encrypt, data, obs, rv, facts, cleanup_capacity=max(64, capacity + 16)
+            s, encrypt, data, obs, rv, facts, key=key, cleanup_capacity=max(64, capacity + 16)
         )
         return
     matches = size.value <= capacity and check(bytes(output[: size.value]))
