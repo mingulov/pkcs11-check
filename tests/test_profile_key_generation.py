@@ -300,3 +300,186 @@ def test_new_signing_pair_has_independent_producer_and_native_role_evidence(
     else:
         assert len(receipts) == 2 and "verify-init" not in raw.calls
     assert raw.calls[-2:] == [("destroy", 20), ("destroy", 19)]
+
+
+@pytest.mark.parametrize(("digest", "bits"), (("sha1", 128), ("sha256", 256)))
+def test_pbkdf2_params2_generates_only_an_opaque_key_and_anchors_effect(digest, bits):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+    from pkcs11_check.testcases.characterization_disposable import probe_key_generation as p
+
+    assert hasattr(p, "test_pbkdf2_generation_public_effect"), "Missing PBKDF2 positive workflow"
+
+    class KdfModule(Module):
+        function_table_source = "C_GetInterface"
+        interface_version = "3.1"
+
+        def C_GetMechanismInfo(self, slot, mech, ptr):  # noqa: N802
+            assert slot == 7 and mech in (ck.CKM_PKCS5_PBKD2, ck.CKM_AES_ECB)
+            ptr._obj.ulMinKeySize = ptr._obj.ulMaxKeySize = bits // 8
+            ptr._obj.flags = ck.CKF_GENERATE if mech == ck.CKM_PKCS5_PBKD2 else ck.CKF_ENCRYPT
+            return ck.CKR_OK
+
+        def C_GenerateKey(self, sh, ref, attrs, count, out):  # noqa: N802
+            abi = ref._obj
+            assert (sh, abi.mechanism) == (3, ck.CKM_PKCS5_PBKD2)
+            assert abi.ulParameterLen == ctypes.sizeof(ck.CK_PKCS5_PBKD2_PARAMS2)
+            fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in attrs[:count]}
+            assert ck.CKA_VALUE not in fields
+            assert (
+                fields[ck.CKA_TOKEN]
+                == fields[ck.CKA_PRIVATE]
+                == fields[ck.CKA_EXTRACTABLE]
+                == b"\0"
+            )
+            assert fields[ck.CKA_SENSITIVE] == fields[ck.CKA_ENCRYPT] == b"\1"
+            assert int.from_bytes(fields[ck.CKA_VALUE_LEN], sys.byteorder) == bits // 8
+            params = ck.CK_PKCS5_PBKD2_PARAMS2.from_address(abi.pParameter)
+            assert params.saltSource == ck.CKZ_SALT_SPECIFIED
+            assert not params.pPrfData and params.ulPrfDataLen == 0
+            phrase = ctypes.string_at(params.pPassword, params.ulPasswordLen)
+            salt = ctypes.string_at(params.pSaltSourceData, params.ulSaltSourceDataLen)
+            if digest == "sha1":
+                assert (phrase, salt, params.iterations) == (b"password", b"salt", 2)
+                assert params.prf == ck.CKP_PKCS5_PBKD2_HMAC_SHA1
+                algorithm = hashes.SHA1()
+            else:
+                assert (phrase, salt, params.iterations) == (
+                    b"public-profile-password",
+                    b"pkcs11-check-profile-salt",
+                    1024,
+                )
+                assert params.prf == ck.CKP_PKCS5_PBKD2_HMAC_SHA256
+                algorithm = hashes.SHA256()
+            self.key = PBKDF2HMAC(
+                algorithm=algorithm, length=bits // 8, salt=salt, iterations=params.iterations
+            ).derive(phrase)
+            out._obj.value = 19
+            self.calls.append("generate")
+            return ck.CKR_OK
+
+        def C_EncryptInit(self, sh, packed, key):  # noqa: N802
+            assert (sh, packed._obj.mechanism, key) == (3, ck.CKM_AES_ECB, 19)
+            self.calls.append("init")
+            return ck.CKR_OK
+
+        def C_Encrypt(self, sh, data, n, out, length):  # noqa: N802
+            assert (sh, n, length._obj.value) == (3, 16, 16)
+            enc = Cipher(algorithms.AES(self.key), modes.ECB()).encryptor()
+            out[:16] = enc.update(bytes(data[:16])) + enc.finalize()
+            self.calls.append("effect")
+            return ck.CKR_OK
+
+    raw = KdfModule("ordinary")
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        p.test_pbkdf2_generation_public_effect(
+            objects, lambda name, row: receipts.append(row), digest
+        )
+    finally:
+        objects.close()
+    assert len(receipts) == 2 and all(map(valid_observation, receipts))
+    assert receipts[0]["operation"] == "C_GenerateKey" and receipts[0]["ckr"] == ck.CKR_OK
+    assert (
+        receipts[1]["operation"] == "C_Encrypt" and receipts[1]["oracle"]["comparison"] == "match"
+    )
+    assert receipts[1]["parameters"]["check_method"] == "independent_implementation"
+    assert raw.calls == ["generate", "init", "effect", "destroy"]
+
+
+def test_pbkdf2_guard_rejects_unbounded_local_recipe_before_dispatch():
+    from pkcs11_check.core.characterization.disposable_admission import AdmissionError
+    from pkcs11_check.raw.pack import mech_pbkdf2, template
+    from pkcs11_check.raw.recipes import pack_attrs
+
+    raw = Module("ordinary")
+    raw.function_table_source = "C_GetInterface"
+    raw.interface_version = "3.1"
+    guard = SessionObjectGuard(raw, session=3, slot=7)
+    params = mech_pbkdf2(
+        ck.CKM_PKCS5_PBKD2,
+        salt=b"fixed local fixture",
+        iterations=4097,
+        prf=ck.CKP_PKCS5_PBKD2_HMAC_SHA256,
+        password=b"public test phrase",
+    )
+    attrs = template(*pack_attrs({ck.CKA_TOKEN: False, ck.CKA_PRIVATE: False}))
+    with pytest.raises(AdmissionError, match="requires bounded positive public fixture"):
+        guard.C_GenerateKey(
+            3, params.byref(), attrs.ptr, attrs.count, ctypes.byref(ck.CK_OBJECT_HANDLE())
+        )
+    assert not raw.calls
+
+
+@pytest.mark.parametrize(
+    ("source", "version"),
+    (("C_GetInterface", "2.40"), ("C_GetFunctionList", "3.2"), ("C_GetInterface", "unknown")),
+)
+def test_pbkdf2_skips_unproven_params2_abi_without_native_dispatch(source, version, tmp_path):
+    from pkcs11_check.core.characterization.admission import valid_prerequisite
+    from pkcs11_check.core.characterization.native_profile import profile_report
+    from pkcs11_check.testcases.characterization_disposable import probe_key_generation as p
+    from tests.test_characterization_native_profile import capture, phase, session
+
+    raw = Module("ordinary")
+    raw.function_table_source = source
+    raw.interface_version = version
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: pytest.fail("No inventory lookup before definite ABI"),
+        )
+    )
+    receipts = []
+    try:
+        with pytest.raises(pytest.skip.Exception):
+            p.test_pbkdf2_generation_public_effect(
+                objects, lambda name, row: receipts.append((name, row)), "sha256"
+            )
+    finally:
+        objects.close()
+    assert not raw.calls
+    [(tag, blocked)] = receipts
+    assert tag == "pkcs11_admission_v2" and valid_prerequisite(blocked)
+    assert blocked["reason"] == "parameter_abi_unconfirmed" and not blocked["operation_attempted"]
+    assert (
+        blocked["source"] == "function_table"
+        and blocked["prerequisite"] == "CK_PKCS5_PBKD2_PARAMS2"
+    )
+    assert not valid_prerequisite({**blocked, "call_shape": "single"})
+    assert not valid_prerequisite({**blocked, "prerequisite": "unknown_layout"})
+    node = (
+        "testcases/characterization_disposable/probe_key_generation.py"
+        "::test_pbkdf2_generation_public_effect[sha256]"
+    )
+    path = capture(
+        tmp_path / "report.jsonl",
+        session(
+            phase("setup", node=node),
+            phase("call", "skipped", node=node, user_properties=receipts),
+            phase("teardown", node=node),
+        ),
+    )
+    [attempt] = profile_report(path)["attempts"]
+    assert attempt["admission"] == blocked and attempt["observations"] == []
+
+
+def test_generation_admission_requires_a_typed_mechanism():
+    from pkcs11_check.core.characterization.disposable_admission import AdmissionError
+    from pkcs11_check.testcases.characterization_disposable._session_guard import _validate_pbkdf2
+
+    # Internal recipe contract only. This never dispatches anything to a module.
+    with pytest.raises(AdmissionError, match="typed mechanism"):
+        _validate_pbkdf2(object(), Module("ordinary"))
