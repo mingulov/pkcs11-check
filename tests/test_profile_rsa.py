@@ -377,6 +377,172 @@ def test_recovery_stages_and_external_bytes(monkeypatch, host_key, form, directi
                 assert item["oracle"]["comparison"] == ("match" if mode == "ok" else "mismatch")
 
 
+@pytest.mark.parametrize("direction", ("sign", "verify"))
+@pytest.mark.parametrize(
+    "cleanup,ckr",
+    [
+        ("cancel", ck.CKR_OK),
+        ("cancel", ck.CKR_OPERATION_CANCEL_FAILED),
+        ("cancel", ck.CKR_FUNCTION_NOT_SUPPORTED),
+        ("retry", ck.CKR_OK),
+        ("retry-with-cancel-entry", ck.CKR_OK),
+        ("retry", ck.CKR_OPERATION_NOT_INITIALIZED),
+        ("retry", ck.CKR_DEVICE_ERROR),
+        ("retry", ck.CKR_BUFFER_TOO_SMALL),
+    ],
+)
+def test_rsa_recovery_finishes_pending_buffer_refusal(
+    monkeypatch, host_key, direction, cleanup, ckr, tmp_path, capsys
+):
+    import json
+
+    from pkcs11_check.report.profile import main as report_main
+    from pkcs11_check.testcases.characterization_disposable import probe_rsa as p
+    from tests.test_characterization_native_profile import capture, phase
+    from tests.test_characterization_native_profile import session as session_records
+
+    operation = "C_" + direction.title() + "Recover"
+    cleanup_stage = "C_SessionCancel" if cleanup == "cancel" else operation
+    pending = ckr == ck.CKR_BUFFER_TOO_SMALL or (cleanup == "cancel" and ckr != ck.CKR_OK)
+    succeeds = ckr in (ck.CKR_OK, ck.CKR_OPERATION_NOT_INITIALIZED)
+    monkeypatch.setattr(p, "new_key", lambda: host_key)
+
+    class PendingRecovery(Module):
+        active = False
+        source = b""
+
+        def available_function_names(self):
+            optional = {"C_SessionCancel"} if cleanup != "retry" else set()
+            return {operation, operation + "Init"} | optional
+
+        def C_GetMechanismInfo(self, slot, mechanism, info):  # noqa: N802
+            info._obj.ulMinKeySize = 1024
+            info._obj.ulMaxKeySize = 4096
+            info._obj.flags = ck.CKF_SIGN_RECOVER | ck.CKF_VERIFY_RECOVER
+            return ck.CKR_OK
+
+        def _recover(self, sh, source, n, out, size):
+            assert sh == 3 and out is not None and size._obj.value == len(out)
+            if not self.source:
+                self.calls.append("recover")
+                assert len(out) == 256
+                self.source = bytes(source[:n])
+                self.active = ckr != ck.CKR_OPERATION_NOT_INITIALIZED
+                if self.active:
+                    size._obj.value = 272
+                return ck.CKR_BUFFER_TOO_SMALL
+            self.calls.append("retry")
+            assert bytes(source[:n]) == self.source and len(out) == 512
+            if cleanup == "cancel" or ckr == ck.CKR_BUFFER_TOO_SMALL:
+                size._obj.value = 528
+                return ck.CKR_BUFFER_TOO_SMALL
+            self.active = False
+            if ckr == ck.CKR_OK:
+                size._obj.value = 256
+            return ckr
+
+        def C_SessionCancel(self, sh, flag):  # noqa: N802
+            self.calls.append("cancel")
+            assert cleanup == "cancel" and sh == 3 and self.active
+            assert flag == (ck.CKF_SIGN_RECOVER if direction == "sign" else ck.CKF_VERIFY_RECOVER)
+            self.active = pending
+            return ckr
+
+        def C_DestroyObject(self, sh, handle):  # noqa: N802
+            assert not self.active, "must not destroy a key while recovery is active"
+            return super().C_DestroyObject(sh, handle)
+
+        C_SignRecoverInit = C_VerifyRecoverInit = Module._init
+        C_SignRecover = C_VerifyRecover = _recover
+
+    raw = PendingRecovery(host_key, "ok")
+    session = SimpleNamespace(
+        raw=SessionObjectGuard(raw, session=3, slot=1),
+        sh=3,
+        slot_id=1,
+        has_mechanism=lambda _: True,
+    )
+    objects = OwnedObjects(session)
+    records = []
+
+    def measure():
+        p.test_rsa_recover(
+            objects, lambda key, val: records.append((key, val)), "encoded", direction
+        )
+
+    try:
+        if succeeds:
+            measure()
+        else:
+            with pytest.raises(CkrAssertionError) as err:
+                measure()
+            assert err.value.rv == ckr and err.value.operation == cleanup_stage
+    finally:
+        objects.close()
+
+    expected_calls = ["create", "init", "recover", "retry"]
+    if cleanup == "cancel":
+        expected_calls.append("cancel")
+    if not pending:
+        expected_calls.append("destroy")
+    assert raw.calls == expected_calls
+    [receipt] = [item for name, item in records if name == "pkcs11_characterization_v2"]
+    assert valid_observation(receipt)
+    assert receipt["ckr"] == ck.CKR_BUFFER_TOO_SMALL
+    assert receipt["oracle"]["comparison"] == "not_applicable"
+    ctx = receipt["context"]
+    assert ctx.get("returned_length") == (None if ckr == ck.CKR_OPERATION_NOT_INITIALIZED else 272)
+    assert ctx["cleanup_stage"] == operation and ctx["cleanup_capacity"] == 512
+    assert ctx.get("cleanup_deferred_to_session_close", False) is pending
+    assert not valid_observation(
+        {**receipt, "parameters": {**receipt["parameters"], "cleanup_stage": operation}}
+    )
+    if cleanup == "cancel":
+        assert ctx["cleanup_ckr"] == ck.CKR_BUFFER_TOO_SMALL and ctx["cleanup_length"] == 528
+        assert ctx["cleanup_cancel_ckr"] == ckr
+    else:
+        assert ctx["cleanup_ckr"] == ckr and "cleanup_cancel_ckr" not in ctx
+        expected_length = {ck.CKR_OK: 256, ck.CKR_BUFFER_TOO_SMALL: 528}.get(ckr)
+        assert ctx.get("cleanup_length") == expected_length
+    if not succeeds:
+        [error] = [item for name, item in records if name == "pkcs11_profile_error_v1"]
+        assert error["ckr"] == ckr and error["stage"] == cleanup_stage
+
+    # Exercise the actual offline CLI over saved, run-bound double evidence.
+    node = (
+        f"testcases/characterization_disposable/probe_rsa.py::test_rsa_recover[{direction}-encoded]"
+    )
+    status = "passed" if succeeds else "failed"
+    path = capture(
+        tmp_path / "report.jsonl",
+        session_records(
+            phase("setup", node=node),
+            phase("call", status, node=node, user_properties=records),
+            phase("teardown", node=node),
+        ),
+    )
+    args = ["--report", f"double={path}"]
+    assert report_main([*args, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    [attempt] = report["profiles"]["double"]["attempts"]
+    assert attempt["collection"] == status and attempt["observations"] == [receipt]
+    if not succeeds:
+        assert attempt["measurement_error"] == error
+    [comparison] = report["matrix"]
+    assert "cleanup_stage" not in comparison["scope"]["context"]
+    [outcome] = comparison["profiles"]["double"]["outcomes"]
+    assert outcome["observed_context"]["cleanup_stage"] == operation
+    assert report_main(args) == 0
+    text_output = capsys.readouterr().out
+    assert f"CKR=0x{ck.CKR_BUFFER_TOO_SMALL:x}" in text_output
+    assert f'"cleanup_stage": "{operation}"' in text_output
+    assert report_main([*args, "--summary"]) == 0
+    summary = capsys.readouterr().out
+    assert f"{status}=1" in summary
+    if not succeeds:
+        assert f"at {cleanup_stage} CKR=0x{ckr:x}" in summary
+
+
 @pytest.mark.parametrize("direction", ("encrypt", "decrypt"))
 def test_rsa_x509_checks_full_width_and_has_no_padding(monkeypatch, host_key, direction):
     from pkcs11_check.testcases.characterization_disposable import probe_rsa as p

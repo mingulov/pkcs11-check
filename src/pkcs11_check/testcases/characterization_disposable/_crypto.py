@@ -101,6 +101,14 @@ class OwnedObjects:
         self._handles.extend((public, private))
         return public, private
 
+    def defer_destroy_until_session_close(self, handle: int) -> None:
+        """Leave this owned session object to the existing session teardown.
+
+        Used when a pending native operation cannot safely release its key.
+        This does not emit a destroy receipt or claim that close succeeded.
+        """
+        self._handles.remove(handle)
+
     def close(self) -> None:
         errors = []
         for handle in reversed(self._handles):
