@@ -551,3 +551,102 @@ def test_rfc8032_verify_keeps_public_fixture_context_and_provider_message(
         assert receipt["oracle"]["comparison"] == ("match" if mode == "ok" else "not_applicable")
         planned.append(params)
     assert planned[0] == planned[1] == planned[2]
+
+
+@pytest.mark.parametrize("form", ("provider_message", "host_digest"))
+def test_dsa1024_rfc6979_verify_exact_public_input(form):
+    from pkcs11_check.testcases.characterization_disposable import probe_verify
+
+    check = probe_verify.test_dsa_verify_rfc6979_public_signature
+    raw_form = form == "host_digest"
+    mechanism = ck.CKM_DSA if raw_form else ck.CKM_DSA_SHA1
+    message = b"sample"
+    supplied = bytes.fromhex("8151325dcdbae9e0ff95f9f9658432dbedfdb209") if raw_form else message
+    signature = bytes.fromhex(
+        "2e1a0c2562b2912caaf89186fb0f42001585da5529efb6b0aff2d7a68eb70ca313022253b9a88df5"
+    )
+
+    class DsaPublicDouble:
+        def __init__(self, mode):
+            self.mode = mode
+            self.calls = []
+            self.public = None
+
+        def available_function_names(self):
+            return {"C_CreateObject", "C_DestroyObject", "C_VerifyInit", "C_Verify"}
+
+        def C_CreateObject(self, sh, ptr, n, key):  # noqa: N802
+            self.calls.append("create")
+            fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
+            assert sh == 3 and fields[ck.CKA_TOKEN] == fields[ck.CKA_PRIVATE] == b"\0"
+            assert fields[ck.CKA_VERIFY] == b"\1"
+            assert int.from_bytes(fields[ck.CKA_CLASS], sys.byteorder) == ck.CKO_PUBLIC_KEY
+            assert int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_DSA
+            assert ck.CKA_SIGN not in fields
+            components = tuple(
+                fields[attr] for attr in (ck.CKA_PRIME, ck.CKA_SUBPRIME, ck.CKA_BASE, ck.CKA_VALUE)
+            )
+            assert tuple(map(len, components)) == (128, 20, 128, 128)
+            assert hashlib.sha256(b"".join(components)).hexdigest() == (
+                "baaf8aca47c328a676ef3ee2bd9e2a5f49894d4974a88a7928b25b567c1da604"
+            )
+            p_int, q, g, y = (int.from_bytes(part, "big") for part in components)
+            self.public = dsa.DSAPublicNumbers(y, dsa.DSAParameterNumbers(p_int, q, g)).public_key()
+            key._obj.value = 19
+            return ck.CKR_OK
+
+        def C_VerifyInit(self, sh, packed, key):  # noqa: N802
+            self.calls.append("init")
+            assert (sh, key) == (3, 19)
+            assert packed._obj.mechanism == mechanism
+            assert packed._obj.ulParameterLen == 0 and not packed._obj.pParameter
+            return ck.CKR_OK
+
+        def C_Verify(self, sh, data, n, sig, sn):  # noqa: N802
+            self.calls.append("verify")
+            assert sh == 3 and bytes(data[:n]) == supplied
+            assert sn == 40 and bytes(sig[:sn]) == signature
+            assert self.public is not None
+            self.public.verify(
+                utils.encode_dss_signature(
+                    int.from_bytes(signature[:20], "big"), int.from_bytes(signature[20:], "big")
+                ),
+                message,
+                hashes.SHA1(),
+            )
+            return ck.CKR_SIGNATURE_INVALID if self.mode == "refused" else ck.CKR_OK
+
+        def C_DestroyObject(self, sh, key):  # noqa: N802
+            self.calls.append("destroy")
+            assert (sh, key) == (3, 19)
+            return ck.CKR_OK
+
+    planned = []
+    for mode in ("ok", "refused"):
+        module = DsaPublicDouble(mode)
+        objects = OwnedObjects(
+            SimpleNamespace(
+                raw=SessionObjectGuard(module, session=3, slot=1),
+                sh=3,
+                slot_id=1,
+                has_mechanism=lambda _: True,
+            )
+        )
+        receipts = []
+        try:
+            check(objects, lambda _, row: receipts.append(row), form)
+        finally:
+            objects.close()
+        [actual] = receipts
+        assert valid_observation(actual)
+        assert module.calls == ["create", "init", "verify", "destroy"]
+        assert actual["operation"] == "C_Verify" and actual["context"]["mechanism_id"] == mechanism
+        assert actual["ckr"] == (ck.CKR_OK if mode == "ok" else ck.CKR_SIGNATURE_INVALID)
+        assert actual["oracle"]["comparison"] == ("match" if mode == "ok" else "not_applicable")
+        p = actual["parameters"]
+        assert p["check_method"] == "known_answer"
+        assert p["key_bits"] == 1024 and p["parameter_set"] == "L1024-N160"
+        assert p["signature_length"] == 40 and p["input_length"] == len(supplied)
+        assert p["digest_name"] == "sha1" and p["input_form"] == form
+        planned.append(p)
+    assert planned[0] == planned[1]

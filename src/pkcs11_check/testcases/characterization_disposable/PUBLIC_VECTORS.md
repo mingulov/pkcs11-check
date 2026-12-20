@@ -25,6 +25,10 @@ characterization property.
   with explicit EdDSA parameters, not the RFC 8410 pure-mode OID. Prehash
   cases pass the original message and let the mechanism hash it. The two
   equal-length Ed25519ctx contexts have separate public fixture IDs.
+  The legacy DSA row uses the public domain parameters, public key and
+  SHA-1 "sample" signature from [RFC 6979 A.2.1](https://www.rfc-editor.org/rfc/rfc6979.html#appendix-A.2.1).
+  It pairs the same public signature against the fixed SHA-1 digest and the
+  original message. This is a legacy interoperability control.
   The other fixed public rows were generated and
   independently verified by the host cryptography library, with ephemeral
   test private keys never saved. All bundled rows contain only the fields
