@@ -29,14 +29,26 @@ from pkcs11_check.testcases.characterization_disposable.probe_key_workflows impo
 from pkcs11_check.testcases.characterization_disposable.probe_tls_master_dh import (
     test_tls12_dh_master_public_effect as run_probe,
 )
+from pkcs11_check.testcases.characterization_disposable.probe_tls_master_version import (
+    _versioned_tls_master_recipe,
+)
+from pkcs11_check.testcases.characterization_disposable.probe_tls_master_version import (
+    test_tls12_versioned_master_public_effect as run_versioned,
+)
 
 _MASTER = ck.CKM_TLS12_MASTER_KEY_DERIVE_DH
 _EXTENDED = ck.CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH
+_VERSIONED = ck.CKM_TLS12_MASTER_KEY_DERIVE
+_EXTENDED_VERSIONED = ck.CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE
+_VERSIONED_IDS = (_VERSIONED, _EXTENDED_VERSIONED)
+_VERSIONED_PMS = bytes((3, 3)) + bytes(range(1, 47))
 # Independent OpenSSL EVP TLS1-PRF twice then AES-ECB of bytes(range(16)).
 # This test's expected effect is not calculated by the Profile implementation.
 _AES = {
     _MASTER: bytes.fromhex("4e71c5bca141422703dad0fbfc438c9f"),
     _EXTENDED: bytes.fromhex("71680ccd787da39622820ff042387284"),
+    _VERSIONED: bytes.fromhex("ce62a2d537937771d3999ba5df16f95b"),
+    _EXTENDED_VERSIONED: bytes.fromhex("50eb078c63f80c9dd7283f0751ae2857"),
 }
 _TRANSCRIPT_HASH = bytes.fromhex("e09ee66eb74340defa333ae09d9805f3c735c52094536aeaef3d73a8b5715bac")
 
@@ -87,7 +99,8 @@ class Module:
         assert sh == 3 and fields[ck.CKA_DERIVE] == 1
         assert fields[ck.CKA_KEY_TYPE] == ck.CKK_GENERIC_SECRET
         assert fields[ck.CKA_SENSITIVE] == 1 and fields[ck.CKA_EXTRACTABLE] == 0
-        assert ctypes.string_at(val.pValue, val.ulValueLen) == bytes(range(1, 33))
+        pms = _VERSIONED_PMS if self.mechanism in _VERSIONED_IDS else bytes(range(1, 33))
+        assert ctypes.string_at(val.pValue, val.ulValueLen) == pms
         handle._obj.value = self.next_import_handle
         return ck.CKR_OK
 
@@ -103,7 +116,7 @@ class Module:
             assert base == 19 and fields[ck.CKA_KEY_TYPE] == ck.CKK_GENERIC_SECRET
             assert fields[ck.CKA_VALUE_LEN] == 48 and fields[ck.CKA_DERIVE] == 1
             assert not ({ck.CKA_ALLOWED_MECHANISMS, ck.CKA_ENCRYPT, ck.CKA_WRAP} & fields.keys())
-            if self.mechanism == _MASTER:
+            if self.mechanism in (_MASTER, _VERSIONED):
                 assert abi.ulParameterLen == ctypes.sizeof(ck.CK_TLS12_MASTER_KEY_DERIVE_PARAMS)
                 p = ck.CK_TLS12_MASTER_KEY_DERIVE_PARAMS.from_address(abi.pParameter)
                 randoms = p.RandomInfo
@@ -119,7 +132,20 @@ class Module:
                 )
                 p = ck.CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS.from_address(abi.pParameter)
                 assert ctypes.string_at(p.pSessionHash, p.ulSessionHashLen) == _TRANSCRIPT_HASH
-            assert not p.pVersion and p.prfHashMechanism == ck.CKM_SHA256
+            if self.mechanism in _VERSIONED_IDS:
+                assert p.pVersion and ctypes.sizeof(ck.CK_VERSION) == 2
+                version = ck.CK_VERSION.from_address(p.pVersion)
+                assert (version.major, version.minor) not in ((3, 3), (0, 0))
+                if self.mode != "missing-version-output":
+                    version.major, version.minor = (
+                        3,
+                        2 if self.mode == "wrong-version-output" else 3,
+                    )
+                if self.mode == "rewritten-version-pointer":
+                    p.pVersion = None
+            else:
+                assert not p.pVersion
+            assert p.prfHashMechanism == ck.CKM_SHA256
             if self.mode == "master-refusal":
                 return ck.CKR_KEY_FUNCTION_NOT_PERMITTED
             handle._obj.value = 21
@@ -186,7 +212,8 @@ def _run(mechanism, mode):
     records = []
     try:
         try:
-            run_probe(objs, lambda name, item: records.append((name, item)), mechanism)
+            case = run_versioned if mechanism in _VERSIONED_IDS else run_probe
+            case(objs, lambda name, item: records.append((name, item)), mechanism)
         except CkrAssertionError as exc:
             assert mode == "exporter-error" and exc.rv == ck.CKR_DEVICE_ERROR
     finally:
@@ -319,15 +346,22 @@ def test_dh_master_guard_rejects_mismatched_host_recipe_without_native_dispatch(
         session.raw.C_DestroyObject(3, base)
 
 
-def _produce_master(session):
+def _produce_master(session, mechanism=_MASTER):
+    pms = _VERSIONED_PMS if mechanism == _VERSIONED else bytes(range(1, 33))
     base = import_secret_key(
-        session.raw, 3, ck.CKK_GENERIC_SECRET, bytes(range(1, 33)), {**_OWNED, ck.CKA_DERIVE: True}
+        session.raw, 3, ck.CKK_GENERIC_SECRET, pms, {**_OWNED, ck.CKA_DERIVE: True}
     )
+    if mechanism == _VERSIONED:
+        prepare, _, _, _ = _versioned_tls_master_recipe(mechanism)
+    else:
+        prepare = mech_tls12_master_key_derive(
+            mechanism, bytes(range(32)), bytes(range(80, 112)), ck.CKM_SHA256, with_version=False
+        )
     master = derive_key(
         session.raw,
         3,
         base,
-        _MASTER,
+        mechanism,
         {
             **_OWNED,
             ck.CKA_CLASS: ck.CKO_SECRET_KEY,
@@ -335,9 +369,7 @@ def _produce_master(session):
             ck.CKA_VALUE_LEN: 48,
             ck.CKA_DERIVE: True,
         },
-        mech_param=mech_tls12_master_key_derive(
-            _MASTER, bytes(range(32)), bytes(range(80, 112)), ck.CKM_SHA256, with_version=False
-        ),
+        mech_param=prepare,
     )
     return base, master
 
@@ -346,9 +378,10 @@ def _produce_master(session):
     "use",
     ("aes", "size", "fixed-hash", "embedded", "legacy", "label", "context", "width", "extractable"),
 )
-def test_tls_dh_master_has_no_generic_owned_handle_permissions(use):
-    mock, session = _case(_MASTER, "ok")
-    base, master = _produce_master(session)
+@pytest.mark.parametrize("producer", (_MASTER, _VERSIONED))
+def test_tls_master_has_no_generic_owned_handle_permissions(use, producer):
+    mock, session = _case(producer, "ok")
+    base, master = _produce_master(session, producer)
     raw = session.raw
     try:
         with pytest.raises(AdmissionError):
@@ -387,7 +420,7 @@ def test_tls_dh_master_has_no_generic_owned_handle_permissions(use):
                     },
                     mech_param=params,
                 )
-        assert mock.calls == ["create", ("derive", _MASTER, 19)]
+        assert mock.calls == ["create", ("derive", producer, 19)]
     finally:
         assert raw.C_DestroyObject(3, master) == raw.C_DestroyObject(3, base) == ck.CKR_OK
 
@@ -411,3 +444,90 @@ def test_master_role_remains_on_failed_destroy_and_not_on_reused_ordinary_handle
     assert raw.C_GetObjectSize(3, ordinary, ctypes.byref(size)) == ck.CKR_OK and size.value == 48
     assert mock.calls.count(("size", master)) == 1
     assert raw.C_DestroyObject(3, ordinary) == raw.C_DestroyObject(3, base) == ck.CKR_OK
+
+
+@pytest.mark.parametrize("mechanism", _VERSIONED_IDS)
+@pytest.mark.parametrize(
+    ("mode", "comparison"),
+    (
+        ("ok", "match"),
+        ("wrong-version-output", "mismatch"),
+        ("missing-version-output", "mismatch"),
+        ("rewritten-version-pointer", "mismatch"),
+    ),
+)
+def test_tls_version_public_invariant_is_independent_of_actual_aes_comparison(
+    mechanism, mode, comparison
+):
+    calls, records = _run(mechanism, mode)
+    primary, exporter, effect = [item for name, item in records if name == OBSERVATION_PROPERTY]
+    assert primary["operation"] == "C_DeriveKey" and primary["mechanism"] == str(mechanism)
+    assert (
+        primary["ckr"] == ck.CKR_OK and primary["parameters"]["check_method"] == "public_invariant"
+    )
+    assert primary["oracle"]["comparison"] == comparison
+    assert exporter["ckr"] == ck.CKR_OK and exporter["oracle"]["comparison"] == "not_applicable"
+    assert "check_method" not in exporter["parameters"]
+    assert effect["operation"] == "C_Encrypt" and effect["mechanism"] == "CKM_AES_ECB"
+    assert effect["parameters"]["check_method"] == "independent_implementation"
+    assert effect["oracle"]["comparison"] == "match"
+    assert calls == [
+        "create",
+        ("derive", mechanism, 19),
+        ("derive", ck.CKM_TLS_KDF, 21),
+        "effect-init",
+        "effect",
+        ("destroy", 31),
+        ("destroy", 21),
+        ("destroy", 19),
+    ]
+
+
+@pytest.mark.parametrize("mode", ("exporter-error", "exporter-absent", "master-refusal"))
+def test_tls_versioned_primary_receipt_survives_absent_effect_or_returns_literal_refusal(mode):
+    calls, records = _run(_VERSIONED, mode)
+    [primary] = [item for name, item in records if name == OBSERVATION_PROPERTY]
+    assert primary["parameters"]["check_method"] == "public_invariant"
+    assert primary["ckr"] == (
+        ck.CKR_KEY_FUNCTION_NOT_PERMITTED if mode == "master-refusal" else ck.CKR_OK
+    )
+    assert primary["oracle"]["comparison"] == (
+        "not_applicable" if mode == "master-refusal" else "match"
+    )
+    assert "effect-init" not in calls
+    assert calls[-1] == ("destroy", 19)
+
+
+@pytest.mark.parametrize("mechanism", _VERSIONED_IDS)
+@pytest.mark.parametrize(
+    "shape", ("null", "different-backing", "ordinary-unregistered", "nonfresh")
+)
+def test_tls_version_requires_the_exact_bound_fresh_two_byte_scalar(mechanism, shape):
+    module, session = _case(mechanism, "ok")
+    raw = session.raw
+    input_key = import_secret_key(
+        raw, 3, ck.CKK_GENERIC_SECRET, _VERSIONED_PMS, {**_OWNED, ck.CKA_DERIVE: True}
+    )
+    params, version, _seed, _extended = _versioned_tls_master_recipe(mechanism)
+    other = ck.CK_VERSION(0x5A, 0xC3)
+    if shape == "null":
+        params.params.pVersion = None
+    if shape == "different-backing":
+        params.params.pVersion = ctypes.addressof(other)
+    if shape == "ordinary-unregistered":
+        del params.ck._profile_tls_version_output
+    if shape == "nonfresh":
+        version.minor = 3
+    attrs = {
+        **_OWNED,
+        ck.CKA_CLASS: ck.CKO_SECRET_KEY,
+        ck.CKA_KEY_TYPE: ck.CKK_GENERIC_SECRET,
+        ck.CKA_DERIVE: True,
+        ck.CKA_VALUE_LEN: 48,
+    }
+    try:
+        with pytest.raises(AdmissionError):
+            derive_key(raw, 3, input_key, mechanism, attrs, mech_param=params)
+        assert module.calls == ["create"]
+    finally:
+        assert raw.C_DestroyObject(3, input_key) == ck.CKR_OK
