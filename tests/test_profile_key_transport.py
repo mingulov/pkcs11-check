@@ -270,3 +270,102 @@ def test_unwrap_unavailable_prerequisite_never_creates_objects(mode, reason):
     tag, item = _measure(raw)
     assert tag == "pkcs11_admission_v2" and item["reason"] == reason
     assert raw.calls == []
+
+
+@pytest.mark.parametrize(
+    ("case", "mechanism"),
+    (
+        ("ecb", ck.CKM_AES_ECB),
+        ("cbc", ck.CKM_AES_CBC),
+        ("cbc-pad", ck.CKM_AES_CBC_PAD),
+        ("ctr", ck.CKM_AES_CTR),
+    ),
+)
+@pytest.mark.parametrize("direction", ("wrap", "unwrap"))
+def test_classic_aes_transport_checks_actual_output_with_typed_params(case, mechanism, direction):
+    from pkcs11_check.testcases.characterization_disposable import probe_key_transport as p
+
+    assert hasattr(p, "test_classic_aes_transport"), "Missing classic AES key transport"
+    iv = bytes(range(96, 112))
+
+    class ClassicModule(Module):
+        def C_GetMechanismInfo(self, slot, kind, ptr):  # noqa: N802
+            assert slot == 7 and kind in (mechanism, ck.CKM_AES_ECB)
+            ptr._obj.ulMinKeySize = ptr._obj.ulMaxKeySize = 16
+            ptr._obj.flags = ck.CKF_ENCRYPT
+            if kind == mechanism:
+                ptr._obj.flags |= ck.CKF_WRAP | ck.CKF_UNWRAP
+            return ck.CKR_OK
+
+        def _classic(self, packed):
+            m = packed._obj
+            assert m.mechanism == mechanism
+            if case == "ecb":
+                assert m.ulParameterLen == 0 and not m.pParameter
+                mode = modes.ECB()
+            elif case == "ctr":
+                assert m.ulParameterLen == ctypes.sizeof(ck.CK_AES_CTR_PARAMS)
+                params = ck.CK_AES_CTR_PARAMS.from_address(m.pParameter)
+                assert params.ulCounterBits == 128 and bytes(params.cb) == iv
+                mode = modes.CTR(iv)
+            else:
+                assert m.ulParameterLen == 16 and ctypes.string_at(m.pParameter, 16) == iv
+                mode = modes.CBC(iv)
+            data = _TARGET if case != "cbc-pad" else _TARGET + bytes([16]) * 16
+            enc = Cipher(algorithms.AES(_KEYS), mode).encryptor()
+            return enc.update(data) + enc.finalize()
+
+        def C_WrapKey(self, sh, packed, kek, target, out, length):  # noqa: N802
+            assert (sh, kek, target) == (3, 19, 31)
+            self.calls.append("wrap")
+            return self._write(self._classic(packed), out, length)
+
+        def C_UnwrapKey(self, sh, packed, kek, data, n, attrs, count, out):  # noqa: N802
+            assert (sh, kek) == (3, 19) and bytes(data[:n]) == self._classic(packed)
+            f = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in attrs[:count]}
+            assert ck.CKA_VALUE not in f
+            assert f[ck.CKA_SENSITIVE] == f[ck.CKA_ENCRYPT] == b"\1"
+            assert f[ck.CKA_TOKEN] == f[ck.CKA_PRIVATE] == f[ck.CKA_EXTRACTABLE] == b"\0"
+            if case == "cbc-pad":
+                assert ck.CKA_VALUE_LEN not in f
+            else:
+                assert int.from_bytes(f[ck.CKA_VALUE_LEN], sys.byteorder) == 16
+            self.calls.append("unwrap")
+            out._obj.value = 31
+            self.handles[31] = _TARGET
+            return ck.CKR_OK
+
+    raw = ClassicModule(case, direction)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        p.test_classic_aes_transport(
+            objects, lambda name, row: receipts.append(row), case, direction
+        )
+    finally:
+        objects.close()
+    assert not raw.handles and all(map(valid_observation, receipts))
+    assert receipts[0]["mechanism"] == str(mechanism)
+    if direction == "wrap":
+        assert len(receipts) == 1 and receipts[0]["operation"] == "C_WrapKey"
+        assert raw.calls == ["create", "create", "wrap", ("destroy", 31), ("destroy", 19)]
+    else:
+        assert len(receipts) == 2 and receipts[0]["operation"] == "C_UnwrapKey"
+        assert receipts[1]["operation"] == "C_Encrypt"
+        assert raw.calls == [
+            "create",
+            "unwrap",
+            "init",
+            "encrypt",
+            ("destroy", 31),
+            ("destroy", 19),
+        ]
+    assert receipts[-1]["parameters"]["check_method"] == "independent_implementation"
+    assert receipts[-1]["oracle"]["comparison"] == "match"
