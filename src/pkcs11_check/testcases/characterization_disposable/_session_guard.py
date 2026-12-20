@@ -133,7 +133,21 @@ _SP800_SINGLE_DERIVATIONS = {
     ck.CKM_SP800_108_FEEDBACK_KDF,
     ck.CKM_SP800_108_DOUBLE_PIPELINE_KDF,
 }
+_ENCRYPT_DATA_ECB_ABIS = {
+    ck.CKM_AES_ECB_ENCRYPT_DATA,
+    ck.CKM_CAMELLIA_ECB_ENCRYPT_DATA,
+    ck.CKM_DES_ECB_ENCRYPT_DATA,
+    ck.CKM_DES3_ECB_ENCRYPT_DATA,
+}
+ENCRYPT_DATA_CBC_ABIS = {
+    ck.CKM_AES_CBC_ENCRYPT_DATA: ck.CK_AES_CBC_ENCRYPT_DATA_PARAMS,
+    ck.CKM_CAMELLIA_CBC_ENCRYPT_DATA: ck.CK_CAMELLIA_CBC_ENCRYPT_DATA_PARAMS,
+    ck.CKM_DES_CBC_ENCRYPT_DATA: ck.CK_DES_CBC_ENCRYPT_DATA_PARAMS,
+    ck.CKM_DES3_CBC_ENCRYPT_DATA: ck.CK_DES_CBC_ENCRYPT_DATA_PARAMS,
+}
 _DERIVATIONS = {
+    *_ENCRYPT_DATA_ECB_ABIS,
+    *ENCRYPT_DATA_CBC_ABIS,
     *_SP800_SINGLE_DERIVATIONS,
     *_SIMPLE_STRING_DERIVATIONS,
     ck.CKM_CONCATENATE_BASE_AND_KEY,
@@ -299,7 +313,14 @@ def _no_additional_derived_keys(mechanism_arg: Any, owned: set[int], base: int) 
             or ctypes.string_at(cofactor.pPublicData, 1) != b"\x04"
         ):
             raise AdmissionError("Reviewed cofactor ECDH uses a raw P-256 point and NULL KDF.")
-    if mechanism.mechanism in _SIMPLE_STRING_DERIVATIONS:
+    if mechanism.mechanism in ENCRYPT_DATA_CBC_ABIS:
+        cbc_params = ENCRYPT_DATA_CBC_ABIS[mechanism.mechanism]
+        if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(cbc_params):
+            raise AdmissionError("Unexpected disposable CBC encrypt-data ABI.")
+        cbc = cbc_params.from_address(mechanism.pParameter)
+        if not cbc.pData or cbc.length != 16:
+            raise AdmissionError("Disposable CBC encrypt-data requires a 16-byte backing.")
+    if mechanism.mechanism in _SIMPLE_STRING_DERIVATIONS | _ENCRYPT_DATA_ECB_ABIS:
         if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
             ck.CK_KEY_DERIVATION_STRING_DATA
         ):
