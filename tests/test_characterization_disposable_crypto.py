@@ -170,6 +170,8 @@ class SyntheticRaw:
     operations = 0
 
     def available_function_names(self):
+        if case.startswith("verify"):
+            return {"C_CreateObject", "C_DestroyObject", "C_VerifyInit", "C_Verify"}
         return set()
 
     def C_CreateObject(self, session, attrs, count, output):

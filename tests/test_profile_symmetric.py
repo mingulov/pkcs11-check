@@ -22,6 +22,16 @@ class Raw:
         self.calls = []
         self.key = None
 
+    def available_function_names(self) -> set[str]:
+        return {
+            "C_CreateObject",
+            "C_DestroyObject",
+            "C_SignInit",
+            "C_Sign",
+            "C_VerifyInit",
+            "C_Verify",
+        }
+
     def C_CreateObject(self, sh, ptr, n, out):  # noqa: N802
         self.calls.append("create")
         fields = {v.type: v for v in ptr[:n]}

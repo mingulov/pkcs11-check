@@ -103,6 +103,10 @@ class WorkflowDouble:
         self.wrong_output = False
         self.refuse_derive = False
 
+    def available_function_names(self) -> set[str]:
+        # The receipt subclass also implements ordinary Verify.
+        return {name for name in dir(self) if name.startswith("C_")}
+
     def _create(self, attrs, count: int, output, data: bytes = b"") -> int:
         values = {int(a.type): ctypes.string_at(a.pValue, a.ulValueLen) for a in attrs[:count]}
         assert values[CKA_TOKEN] == b"\x00" and values[CKA_PRIVATE] == b"\x00"
