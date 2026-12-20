@@ -98,11 +98,9 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
-from pkcs11_check.testcases._x942_positive_fixture import (
-    X942_GEN,
-    X942_PRIME_2048,
-    X942_SUBPRIME,
-)
+from pkcs11_check.testcases._x942_positive_fixture import X942_GEN as X942_GEN
+from pkcs11_check.testcases._x942_positive_fixture import X942_PRIME_2048 as X942_PRIME_2048
+from pkcs11_check.testcases._x942_positive_fixture import X942_SUBPRIME as X942_SUBPRIME
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
