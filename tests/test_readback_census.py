@@ -97,16 +97,19 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # dedicated tests/guarded recipes; five extra safe mechanism-free states from
 # proved public-attribute delivery. The coordinate-free tree diff shows no
 # new unsafe states or changed direct conformance emission counts.
+# The guarded public-output derivation, exact generated agreement and ordinary
+# AEAD transport add six unresolved sites and six states, without changing
+# any pre-existing unsafe-state identity or direct emitter count.
 _PINNED = CensusDigest(
-    total=2582,
-    candidate_total=2036,
-    file_total=297,
+    total=2588,
+    candidate_total=2042,
+    file_total=300,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 546),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 870),
+        ("unresolved", 876),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -114,12 +117,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1767),
         ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2637),
+        ("unresolved", 2643),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="c087c7bdfa10ecda07909bec699d02ee6302cd6a0efea6df52b5f3d0aeef5d4d",
-    candidate_digest="e12bcba222e6bf9ac813861a3c11644af81568512847374a789ed3aefd7cdaf6",
+    digest="1f74a57c9ddaf873de8ec33959a20b8709b24e90895ef8d49bb9d62071a3d4c9",
+    candidate_digest="fd1bbb0606df796ddfd8c531efa11e82d1233023544450d503613a473b8dc892",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),
