@@ -39,6 +39,7 @@ _INTEGER_FIELDS = {
     "output_capacity",
     "tag_bits",
     "aad_length",
+    "label_length",
     "session_state",
 }
 _KEY_READBACK_UINT64_FIELDS = {"observed_key_bits", "observed_key_type"}
@@ -70,6 +71,7 @@ _BOOLEAN_FIELDS = {
     *_BUFFER_BOOL_FIELDS,
     "iv_pointer_present",
     "aad_pointer_present",
+    "label_pointer_present",
     *_KEY_READBACK_BOOL_FIELDS,
     "advertised",
     "requested_serial",

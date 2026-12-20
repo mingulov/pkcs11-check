@@ -6,7 +6,9 @@ from typing import Never
 
 import pytest
 
+from pkcs11_check.core.characterization.mechanisms import OPERATIONS
 from pkcs11_check.fixtures import RawSession, _record_fixture_cleanup
+from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -30,7 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
-from pkcs11_check.testcases.characterization._inventory import require_advertisement
+from pkcs11_check.testcases.characterization._inventory import read_metadata, require_advertisement
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     Behavior,
@@ -38,6 +40,7 @@ from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
     emit,
+    fail_measurement,
     not_attempted,
     record_error,
 )
@@ -261,3 +264,23 @@ class CryptoObservation:
 
     def no_operation_if_unadvertised(self, session: RawSession) -> None:
         self.require_mechanism(session, self.mechanism)
+
+    def require_functions(
+        self, session: RawSession, *functions: str, check_flag: bool = False
+    ) -> None:
+        """Check the selected table, and where applicable the exact operation bit."""
+        available = session.raw.available_function_names()
+        for name in functions:
+            if name not in available:
+                self.not_attempted("function_entry_point_unavailable", name)
+        if not check_flag:
+            return
+        flag = OPERATIONS[self.operation]
+        info = read_metadata(session, self.mechanism)
+        rv = info["ckrs"][-1]
+        if rv != CKR_OK:
+            fail_measurement(self.record_property, "C_GetMechanismInfo", rv, self.mechanism)
+        if "flags" not in info:
+            pytest.skip("Operation flags unproven. Operation not attempted.")
+        if not info["flags"] & getattr(ck, flag):
+            self.not_attempted("mechanism_flag_not_advertised", flag)

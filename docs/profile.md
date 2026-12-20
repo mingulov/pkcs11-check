@@ -170,6 +170,22 @@ These measurements describe interoperability on the supplied inputs. Legacy
 algorithms are included to describe existing modules. A listing, an import
 refusal and a checked output answer three different questions.
 
+## RSA interoperability
+
+With `--disposable`, select `--target characterization_disposable/probe_rsa.py`
+for RSA-2048 measurements. Each case imports the required half of a fresh test
+key into a session object. Signing checks the actual signature against the
+host public key. Verification receives a host-generated signature. Separate
+cases cover combined hashing, caller-supplied DigestInfo, full-width encoded
+blocks, PSS parameters and legacy signatures. Recovery calls require both
+the corresponding capability flag and the negotiated entry points.
+
+PKCS v1.5 and OAEP encryption results are decrypted on the host. Decryption
+uses independently produced ciphertext. OAEP cases record the hash, MGF
+hash, label length and pointer presence. Raw X.509 cases compare entire
+modulus-width blocks, including leading zero bytes. The raw and legacy forms
+are interoperability fixtures only.
+
 ## AES-GCM buffers and HMAC inputs
 
 For a focused run on an authorized disposable token, select the two families
