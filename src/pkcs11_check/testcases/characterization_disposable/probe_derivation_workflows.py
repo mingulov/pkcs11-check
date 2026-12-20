@@ -3,6 +3,7 @@
 import ctypes
 import hashlib
 import hmac
+from typing import Literal
 
 import pytest
 
@@ -79,6 +80,10 @@ def _derive_aes(
     base: int,
     expected_key: bytes,
     params: PackedMechanism | None,
+    *,
+    check_method: Literal[
+        "known_answer", "independent_implementation"
+    ] = "independent_implementation",
 ) -> None:
     raw, sh = objects.session.raw, objects.session.sh
     try:
@@ -96,7 +101,7 @@ def _derive_aes(
         if not obs.refusal_if_measured(int(exc.rv), "C_DeriveKey"):
             raise
         return
-    measure_produced_aes_effect(objects, obs, key, expected_key)
+    measure_produced_aes_effect(objects, obs, key, expected_key, check_method=check_method)
 
 
 def test_hkdf_derive_public_effect(

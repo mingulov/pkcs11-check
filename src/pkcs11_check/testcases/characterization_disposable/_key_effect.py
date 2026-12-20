@@ -1,5 +1,7 @@
 """Measure an independent public AES effect after a successful owned-key producer."""
 
+from typing import Literal
+
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -20,7 +22,14 @@ _BLOCK = bytes(range(16))
 
 
 def measure_produced_aes_effect(
-    objects: OwnedObjects, producer: CryptoObservation, key: int, expected_key: bytes
+    objects: OwnedObjects,
+    producer: CryptoObservation,
+    key: int,
+    expected_key: bytes,
+    *,
+    check_method: Literal[
+        "known_answer", "independent_implementation"
+    ] = "independent_implementation",
 ) -> None:
     """Preserve the producer's return, and name the effect's actual mechanism and stage."""
     session = objects.session
@@ -59,7 +68,7 @@ def measure_produced_aes_effect(
     # compare with an AES control from a different producer or input shape.
     parameters: PublicFields = {
         **producer.parameters,
-        "check_method": "independent_implementation",
+        "check_method": check_method,
         "key_bits": 8 * len(expected_key),
         "key_usage": "produced-key-encrypt",
         "key_encoding": "aes",
