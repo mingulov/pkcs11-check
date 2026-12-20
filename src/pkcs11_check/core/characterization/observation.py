@@ -141,6 +141,9 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "advertised",
         "returned_stage",
         "cleanup_stage",
+        # A requested effect belongs in parameters; the context value records
+        # what actually blocked or qualified the planned consuming operation.
+        "effect",
         "observed_serial",
         "observed_rw",
         "slot_consistent",
