@@ -1,0 +1,408 @@
+"""Standard generated session keys: separate producer, readback and use evidence."""
+
+from ctypes import byref
+from dataclasses import dataclass
+from typing import Literal
+
+import pytest
+
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_simple, template
+from pkcs11_check.raw.pack_mechanisms import mech_chacha20, mech_hkdf, mech_salsa20
+from pkcs11_check.raw.recipes import (
+    _cancel_operation,
+    decrypt_single,
+    derive_key,
+    encrypt_single,
+    pack_attrs,
+    read_attributes,
+    sign_single,
+    to_ubyte_buf,
+)
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases._attribute_values import delivery_unproved, sentinel_without_ckr
+from pkcs11_check.testcases.characterization._inventory import read_metadata
+from pkcs11_check.testcases.characterization._measure import (
+    Comparison,
+    PublicFields,
+    RecordProperty,
+    emit,
+    fail_measurement,
+    unexpected_return,
+)
+from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
+    clean_refusal_ckr,
+    describe_delivery_failure,
+    profile_attr_is_delivered,
+)
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    CryptoObservation,
+    OwnedObjects,
+)
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    disposable_objects as disposable_objects,  # pytest fixture
+)
+from pkcs11_check.testcases.characterization_disposable.probe_key_workflows import (
+    _AES_EFFECT,
+    _OWNED,
+)
+
+_MESSAGE = bytes(range(32))
+_MAC_REFUSALS = (int(ck.CKR_SIGNATURE_INVALID), int(ck.CKR_SIGNATURE_LEN_RANGE))
+_ATTRIBUTE_REFUSALS = (int(ck.CKR_ATTRIBUTE_TYPE_INVALID), int(ck.CKR_ATTRIBUTE_SENSITIVE))
+
+
+@dataclass(frozen=True)
+class Recipe:
+    generator: ck.CKM
+    key_type: ck.CKK
+    key_bytes: int
+    operation_mechanism: ck.CKM
+    use: Literal["cipher", "mac", "hkdf"]
+    fixed_length: bool = False
+    tag_bytes: int = 0
+
+
+_RECIPES = {
+    "aes": Recipe(ck.CKM_AES_KEY_GEN, ck.CKK_AES, 16, ck.CKM_AES_ECB, "cipher"),
+    "aes-xts": Recipe(ck.CKM_AES_XTS_KEY_GEN, ck.CKK_AES_XTS, 32, ck.CKM_AES_XTS, "cipher"),
+    "des": Recipe(ck.CKM_DES_KEY_GEN, ck.CKK_DES, 8, ck.CKM_DES_ECB, "cipher", True),
+    "des2": Recipe(ck.CKM_DES2_KEY_GEN, ck.CKK_DES2, 16, ck.CKM_DES3_ECB, "cipher", True),
+    "des3": Recipe(ck.CKM_DES3_KEY_GEN, ck.CKK_DES3, 24, ck.CKM_DES3_ECB, "cipher", True),
+    "camellia": Recipe(ck.CKM_CAMELLIA_KEY_GEN, ck.CKK_CAMELLIA, 16, ck.CKM_CAMELLIA_ECB, "cipher"),
+    "aria": Recipe(ck.CKM_ARIA_KEY_GEN, ck.CKK_ARIA, 16, ck.CKM_ARIA_ECB, "cipher"),
+    "chacha20": Recipe(
+        ck.CKM_CHACHA20_KEY_GEN, ck.CKK_CHACHA20, 32, ck.CKM_CHACHA20, "cipher", True
+    ),
+    "salsa20": Recipe(ck.CKM_SALSA20_KEY_GEN, ck.CKK_SALSA20, 32, ck.CKM_SALSA20, "cipher", True),
+    "seed": Recipe(ck.CKM_SEED_KEY_GEN, ck.CKK_SEED, 16, ck.CKM_SEED_ECB, "cipher", True),
+    "poly1305": Recipe(
+        ck.CKM_POLY1305_KEY_GEN, ck.CKK_POLY1305, 32, ck.CKM_POLY1305, "mac", True, tag_bytes=16
+    ),
+    "generic": Recipe(
+        ck.CKM_GENERIC_SECRET_KEY_GEN,
+        ck.CKK_GENERIC_SECRET,
+        32,
+        ck.CKM_SHA256_HMAC,
+        "mac",
+        tag_bytes=32,
+    ),
+    "hkdf": Recipe(ck.CKM_HKDF_KEY_GEN, ck.CKK_HKDF, 32, ck.CKM_HKDF_DERIVE, "hkdf"),
+}
+for _name, _family, _width in (
+    ("sha1", "SHA_1", 20),
+    ("sha224", "SHA224", 28),
+    ("sha256", "SHA256", 32),
+    ("sha384", "SHA384", 48),
+    ("sha512", "SHA512", 64),
+    ("sha512-224", "SHA512_224", 28),
+    ("sha512-256", "SHA512_256", 32),
+    ("sha3-224", "SHA3_224", 28),
+    ("sha3-256", "SHA3_256", 32),
+    ("sha3-384", "SHA3_384", 48),
+    ("sha3-512", "SHA3_512", 64),
+    ("blake2b-160", "BLAKE2B_160", 20),
+    ("blake2b-256", "BLAKE2B_256", 32),
+    ("blake2b-384", "BLAKE2B_384", 48),
+    ("blake2b-512", "BLAKE2B_512", 64),
+):
+    _RECIPES[_name] = Recipe(
+        getattr(ck, f"CKM_{_family}_KEY_GEN"),
+        getattr(ck, f"CKK_{_family}_HMAC"),
+        _width,
+        getattr(ck, f"CKM_{_family}_HMAC"),
+        "mac",
+        tag_bytes=_width,
+    )
+
+
+def _generate(objects: OwnedObjects, obs: CryptoObservation, recipe: Recipe) -> int | None:
+    s = objects.session
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(
+        s, "C_GetMechanismInfo", "C_GenerateKey", "C_DestroyObject", check_flag=True
+    )
+    attrs = {**_OWNED, ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: recipe.key_type}
+    if not recipe.fixed_length:
+        attrs[ck.CKA_VALUE_LEN] = recipe.key_bytes
+    if recipe.use == "cipher":
+        attrs.update({ck.CKA_ENCRYPT: True, ck.CKA_DECRYPT: True})
+    elif recipe.use == "mac":
+        attrs.update({ck.CKA_SIGN: True, ck.CKA_VERIFY: True})
+    else:
+        attrs[ck.CKA_DERIVE] = True
+    tpl = template(*pack_attrs(attrs))
+    mechanism = mech_simple(recipe.generator)
+    out = ck.CK_OBJECT_HANDLE(0)
+    rv = int(s.raw.C_GenerateKey(s.sh, mechanism.byref(), tpl.ptr, tpl.count, byref(out)))
+    if rv != ck.CKR_OK:
+        if not obs.refusal_if_measured(rv, "C_GenerateKey"):
+            raise unexpected_return("C_GenerateKey", rv)
+        return None
+    key = objects.add(lambda: int(out.value))
+    obs.complete(comparison="not_applicable")
+    return key
+
+
+def _metadata(objects: OwnedObjects, obs: CryptoObservation, key: int, recipe: Recipe) -> None:
+    s = objects.session
+    if "C_GetAttributeValue" not in s.raw.available_function_names():
+        return
+    requested = (ck.CKA_KEY_TYPE, ck.CKA_VALUE_LEN)
+    context = {k: v for k, v in obs.context("C_GetAttributeValue").items() if k != "advertised"}
+    observed: PublicFields = {}
+    comparison: Comparison = "not_applicable"
+    rv = int(ck.CKR_OK)
+    try:
+        attrs = read_attributes(s.raw, s.sh, key, requested, verify_delivery=True)
+    except CkrAssertionError as exc:
+        rv = int(exc.rv)
+    else:
+        delivered = {a: attrs[a] for a in requested if profile_attr_is_delivered(attrs, a)}
+        kind, size = delivered.get(ck.CKA_KEY_TYPE), delivered.get(ck.CKA_VALUE_LEN)
+        if type(kind) is int and 0 <= kind < 2**64:
+            observed["observed_key_type"] = kind
+        if type(size) is int and 0 <= size <= (2**64 - 1) // 8:
+            observed["observed_key_bits"] = 8 * size
+        if len(observed) == 2:
+            comparison = (
+                "match"
+                if (kind == int(recipe.key_type) and size == recipe.key_bytes)
+                else "mismatch"
+            )
+        else:
+            missing = [
+                (
+                    a,
+                    attrs.refusals.get(a),
+                    delivery_unproved(attrs, a),
+                    sentinel_without_ckr(attrs, a),
+                )
+                for a in requested
+                if a not in delivered
+            ]
+            clean = clean_refusal_ckr(missing)
+            if clean is not None:
+                rv = clean
+            elif any(refusal is not None for _, refusal, _, _ in missing):
+                detail = describe_delivery_failure(missing)
+                raise RuntimeError(f"Unproved generated-key metadata delivery ({detail})")
+    if rv not in (int(ck.CKR_OK), *_ATTRIBUTE_REFUSALS):
+        fail_measurement(obs.record_property, "C_GetAttributeValue", rv)
+    emit(
+        obs.record_property,
+        operation="C_GetAttributeValue",
+        mechanism=None,
+        parameters={
+            **obs.parameters,
+            "input_form": str(recipe.generator),
+            "check_method": "public_invariant",
+        },
+        context={**context, **observed},
+        ckr=rv,
+        behavior="returned" if rv == ck.CKR_OK else "refused",
+        oracle_id="generated-session-key-public-metadata",
+        comparison=comparison,
+    )
+
+
+def _available(objects: OwnedObjects, obs: CryptoObservation, bits: int, *entries: str) -> bool:
+    s = objects.session
+    if not s.has_mechanism(str(obs.mechanism)) or not {"C_GetMechanismInfo", *entries}.issubset(
+        s.raw.available_function_names()
+    ):
+        return False
+    metadata = read_metadata(s, obs.mechanism)
+    if metadata["ckrs"][-1] != ck.CKR_OK:
+        fail_measurement(
+            obs.record_property, "C_GetMechanismInfo", metadata["ckrs"][-1], obs.mechanism
+        )
+    return bool(metadata.get("flags", 0) & bits)
+
+
+def _effect_observation(
+    primary: CryptoObservation,
+    mechanism: ck.CKM,
+    operation: str,
+    *,
+    check: bool = False,
+) -> CryptoObservation:
+    context: PublicFields = {
+        **primary.parameters,
+        "input_form": f"{primary.operation}.{primary.mechanism}",
+        "message_length": len(_MESSAGE),
+    }
+    if mechanism in (ck.CKM_AES_XTS, ck.CKM_CHACHA20, ck.CKM_SALSA20, ck.CKM_HKDF_DERIVE):
+        context["mechanism_parameters"] = "explicit"
+        if mechanism != ck.CKM_HKDF_DERIVE:
+            context["iv_length"] = {
+                ck.CKM_AES_XTS: 16,
+                ck.CKM_CHACHA20: 12,
+                ck.CKM_SALSA20: 8,
+            }[mechanism]
+    else:
+        context["mechanism_parameters"] = "null"
+    if primary.operation == "C_DeriveKey" and mechanism == ck.CKM_AES_ECB:
+        context.update(key_type="CKK_AES", target_key_bits=128)
+    if check:
+        context["check_method"] = "same_provider_round_trip"
+    return CryptoObservation(
+        operation=operation,
+        mechanism=mechanism,
+        parameters=context,
+        oracle_id="generated-owned-key-same-provider-roundtrip",
+        record_property=primary.record_property,
+        call_shape="sequence",
+    )
+
+
+def _cipher_params(mechanism: ck.CKM) -> PackedMechanism:
+    if mechanism == ck.CKM_AES_XTS:
+        return mech_bytes(mechanism, bytes(16))
+    if mechanism == ck.CKM_CHACHA20:
+        return mech_chacha20(mechanism, bytes(12))
+    if mechanism == ck.CKM_SALSA20:
+        return mech_salsa20(mechanism, bytes(8))
+    return mech_simple(mechanism)
+
+
+def _cipher(objects: OwnedObjects, parent: CryptoObservation, key: int, mechanism: ck.CKM) -> None:
+    s = objects.session
+    enc = _effect_observation(parent, mechanism, "C_Encrypt")
+    if not _available(objects, enc, int(ck.CKF_ENCRYPT), "C_EncryptInit", "C_Encrypt"):
+        return
+    try:
+        ciphertext = encrypt_single(
+            s.raw,
+            s.sh,
+            key,
+            mechanism,
+            _MESSAGE,
+            mech_param=_cipher_params(mechanism),
+            output_size_hint=len(_MESSAGE),
+        )
+    except CkrAssertionError as exc:
+        if not enc.refusal_if_measured(int(exc.rv), exc.operation or "C_Encrypt"):
+            raise
+        return
+    enc.complete(comparison="not_applicable", facts={"returned_length": len(ciphertext)})
+    if len(ciphertext) != len(_MESSAGE):
+        return
+    dec = _effect_observation(parent, mechanism, "C_Decrypt", check=True)
+    if not _available(objects, dec, int(ck.CKF_DECRYPT), "C_DecryptInit", "C_Decrypt"):
+        return
+    try:
+        plaintext = decrypt_single(
+            s.raw,
+            s.sh,
+            key,
+            mechanism,
+            ciphertext,
+            mech_param=_cipher_params(mechanism),
+            output_size_hint=len(_MESSAGE),
+        )
+    except CkrAssertionError as exc:
+        if not dec.refusal_if_measured(int(exc.rv), exc.operation or "C_Decrypt"):
+            raise
+        return
+    dec.complete(
+        comparison="match" if plaintext == _MESSAGE else "mismatch",
+        facts={"returned_length": len(plaintext)},
+    )
+
+
+def _mac(objects: OwnedObjects, parent: CryptoObservation, key: int, recipe: Recipe) -> None:
+    s = objects.session
+    mechanism = recipe.operation_mechanism
+    sign = _effect_observation(parent, mechanism, "C_Sign")
+    if not _available(objects, sign, int(ck.CKF_SIGN), "C_SignInit", "C_Sign"):
+        return
+    try:
+        tag = sign_single(s.raw, s.sh, key, mechanism, _MESSAGE, output_size_hint=recipe.tag_bytes)
+    except CkrAssertionError as exc:
+        if not sign.refusal_if_measured(int(exc.rv), exc.operation or "C_Sign"):
+            raise
+        return
+    sign.complete(comparison="not_applicable", facts={"returned_length": len(tag)})
+    if len(tag) != recipe.tag_bytes:
+        return
+    verify = _effect_observation(parent, mechanism, "C_Verify", check=True)
+    if not _available(objects, verify, int(ck.CKF_VERIFY), "C_VerifyInit", "C_Verify"):
+        return
+    packed = mech_simple(mechanism)
+    rv = int(s.raw.C_VerifyInit(s.sh, packed.byref(), key))
+    if rv != ck.CKR_OK:
+        if not verify.refusal_if_measured(rv, "C_VerifyInit"):
+            raise unexpected_return("C_VerifyInit", rv)
+        return
+    rv = int(
+        s.raw.C_Verify(s.sh, to_ubyte_buf(_MESSAGE), len(_MESSAGE), to_ubyte_buf(tag), len(tag))
+    )
+    if rv == ck.CKR_OK:
+        verify.complete(comparison="match")
+    else:
+        if rv not in _MAC_REFUSALS:
+            _cancel_operation(s.raw, s.sh, int(ck.CKF_VERIFY))
+        if not verify.refusal_if_measured(rv, "C_Verify", extra_rejections=_MAC_REFUSALS):
+            raise unexpected_return("C_Verify", rv)
+
+
+def _hkdf(objects: OwnedObjects, parent: CryptoObservation, base: int) -> None:
+    s = objects.session
+    # Fresh generated base bytes are deliberately unknown to the host. A
+    # successful independent invocation is observable, not an HKDF KAT.
+    derive = _effect_observation(parent, ck.CKM_HKDF_DERIVE, "C_DeriveKey")
+    if not _available(objects, derive, int(ck.CKF_DERIVE), "C_DeriveKey"):
+        return
+    params = mech_hkdf(
+        derive.mechanism, hash_mech=ck.CKM_SHA256, salt=bytes(range(13)), info=_MESSAGE
+    )
+    derive.parameters.update(
+        digest_name="sha256", mode="extract-expand", salt_length=13, context_length=len(_MESSAGE)
+    )
+    try:
+        derived = objects.add(
+            lambda: derive_key(
+                s.raw,
+                s.sh,
+                base,
+                derive.mechanism,
+                {**_AES_EFFECT, ck.CKA_VALUE_LEN: 16, ck.CKA_DECRYPT: True},
+                mech_param=params,
+            )
+        )
+    except CkrAssertionError as exc:
+        if not derive.refusal_if_measured(int(exc.rv), "C_DeriveKey"):
+            raise
+        return
+    derive.complete(comparison="not_applicable")
+    _cipher(objects, derive, derived, ck.CKM_AES_ECB)
+
+
+@pytest.mark.parametrize("name", tuple(_RECIPES))
+def test_generated_secret_key_workflow(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, name: str
+) -> None:
+    recipe = _RECIPES[name]
+    obs = CryptoObservation(
+        "C_GenerateKey",
+        recipe.generator,
+        {
+            "target_key_bits": 8 * recipe.key_bytes,
+            "key_type": str(recipe.key_type),
+            "key_usage": recipe.use,
+            "mechanism_parameters": "null",
+        },
+        "new-owned-session-key",
+        record_property,
+    )
+    key = _generate(disposable_objects, obs, recipe)
+    if key is None:
+        return
+    _metadata(disposable_objects, obs, key, recipe)
+    if recipe.use == "mac":
+        _mac(disposable_objects, obs, key, recipe)
+    elif recipe.use == "cipher":
+        _cipher(disposable_objects, obs, key, recipe.operation_mechanism)
+    else:
+        _hkdf(disposable_objects, obs, key)

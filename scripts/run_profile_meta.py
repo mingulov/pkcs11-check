@@ -26,6 +26,7 @@ _PORTABLE = (
     "tests/test_profile_pq.py",
     "tests/test_profile_derivation_workflows.py",
     "tests/test_profile_key_transport.py",
+    "tests/test_profile_key_generation.py",
     "tests/test_profile_object_lifecycle.py",
     "tests/test_provider_profile_report.py",
     "tests/test_provider_profile_budget_report.py",
