@@ -1,0 +1,271 @@
+"""Interoperability checks for distinct AES transport and cipher mechanisms."""
+
+import ctypes
+import sys
+from importlib.util import find_spec
+from types import SimpleNamespace
+
+import pytest
+from cryptography.hazmat.primitives import keywrap, padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from pkcs11_check.core.characterization.observation import valid_observation
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
+from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
+
+_PROBE = "pkcs11_check.testcases.characterization_disposable.probe_key_transport"
+_VARIANTS = {
+    "kw": ck.CKM_AES_KEY_WRAP,
+    "pad": ck.CKM_AES_KEY_WRAP_PAD,
+    "kwp": ck.CKM_AES_KEY_WRAP_KWP,
+    "pkcs7": ck.CKM_AES_KEY_WRAP_PKCS7,
+}
+_KEYS = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+_TARGET = bytes.fromhex("00112233445566778899aabbccddeeff")
+
+
+def _wrapped(variant, data):
+    if variant == "kwp":
+        return keywrap.aes_key_wrap_with_padding(_KEYS, data)
+    if variant in ("pad", "pkcs7"):
+        pad = padding.PKCS7(64).padder()
+        data = pad.update(data) + pad.finalize()
+    return keywrap.aes_key_wrap(_KEYS, data)
+
+
+class Module:
+    def __init__(self, variant, direction, mode="ok"):
+        self.variant = variant
+        self.direction = direction
+        self.handles = {}
+        self.calls = []
+        self.mode = mode
+
+    def available_function_names(self):
+        names = {
+            "C_CreateObject",
+            "C_DestroyObject",
+            "C_WrapKey",
+            "C_UnwrapKey",
+            "C_EncryptInit",
+            "C_Encrypt",
+            "C_DecryptInit",
+            "C_Decrypt",
+        }
+        if self.mode == "missing":
+            names.remove("C_UnwrapKey")
+        return set(names)
+
+    def C_GetMechanismInfo(self, slot, mechanism, ptr):  # noqa: N802
+        assert slot == 7 and mechanism in (_VARIANTS[self.variant], ck.CKM_AES_ECB)
+        ptr._obj.ulMinKeySize = 16
+        ptr._obj.ulMaxKeySize = 32
+        ptr._obj.flags = (
+            0
+            if self.mode == "flag"
+            else {
+                "wrap": ck.CKF_WRAP,
+                "unwrap": ck.CKF_UNWRAP,
+                "encrypt": ck.CKF_ENCRYPT,
+                "decrypt": ck.CKF_DECRYPT,
+            }[self.direction]
+        )
+        if mechanism == ck.CKM_AES_ECB:
+            ptr._obj.flags = ck.CKF_ENCRYPT
+        return ck.CKR_OK
+
+    def C_CreateObject(self, sh, ptr, n, handle):  # noqa: N802
+        assert sh == 3
+        self.calls.append("create")
+        fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
+        assert fields[ck.CKA_TOKEN] == fields[ck.CKA_PRIVATE] == b"\0"
+        assert int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_AES
+        value = fields[ck.CKA_VALUE]
+        if value == _KEYS:
+            flag = {
+                "wrap": ck.CKA_WRAP,
+                "unwrap": ck.CKA_UNWRAP,
+                "encrypt": ck.CKA_ENCRYPT,
+                "decrypt": ck.CKA_DECRYPT,
+            }[self.direction]
+            assert fields[flag] == b"\1"
+            assert fields[ck.CKA_EXTRACTABLE] == b"\0"
+            handle._obj.value = 19
+        else:
+            assert self.direction == "wrap" and value == _TARGET
+            assert fields[ck.CKA_EXTRACTABLE] == b"\1"
+            handle._obj.value = 31
+        self.handles[handle._obj.value] = value
+        return ck.CKR_OK
+
+    def _parameter(self, packed):
+        mech = packed._obj
+        assert mech.mechanism == _VARIANTS[self.variant]
+        assert mech.ulParameterLen == 0 and not mech.pParameter
+
+    def _write(self, result, out, length):
+        assert out is not None
+        assert length._obj.value >= len(result)
+        if self.mode == "wrong":
+            result = bytes(len(result))
+        out[: len(result)] = result
+        length._obj.value = len(result)
+        return ck.CKR_OK
+
+    def C_WrapKey(self, sh, packed, kek, target, out, length):  # noqa: N802
+        assert (sh, kek, target) == (3, 19, 31)
+        self.calls.append("wrap")
+        self._parameter(packed)
+        if self.mode == "refusal":
+            return ck.CKR_KEY_NOT_WRAPPABLE
+        if self.mode == "over-count":
+            length._obj.value += 1
+            return ck.CKR_OK
+        return self._write(_wrapped(self.variant, _TARGET), out, length)
+
+    def C_UnwrapKey(self, sh, packed, kek, data, n, ptr, count, handle):  # noqa: N802
+        assert (sh, kek) == (3, 19)
+        self.calls.append("unwrap")
+        self._parameter(packed)
+        assert bytes(data[:n]) == _wrapped(self.variant, _TARGET)
+        fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:count]}
+        assert ck.CKA_VALUE not in fields
+        assert fields[ck.CKA_EXTRACTABLE] == b"\0"
+        assert fields[ck.CKA_SENSITIVE] == fields[ck.CKA_ENCRYPT] == b"\1"
+        handle._obj.value = 31
+        self.handles[31] = _TARGET
+        return ck.CKR_OK
+
+    def C_EncryptInit(self, sh, packed, key):  # noqa: N802
+        self.calls.append("init")
+        if self.direction == "unwrap":
+            assert (sh, key, packed._obj.mechanism) == (3, 31, ck.CKM_AES_ECB)
+        else:
+            assert (sh, key) == (3, 19)
+            self._parameter(packed)
+        return ck.CKR_OK
+
+    C_DecryptInit = C_EncryptInit
+
+    def C_Encrypt(self, sh, data, n, out, length):  # noqa: N802
+        assert sh == 3
+        self.calls.append("encrypt")
+        block = bytes(data[:n])
+        if self.direction == "unwrap":
+            assert block == bytes(range(16))
+            enc = Cipher(algorithms.AES(self.handles[31]), modes.ECB()).encryptor()
+            return self._write(enc.update(block) + enc.finalize(), out, length)
+        assert n == (16 if self.variant == "kw" else 20)
+        return self._write(_wrapped(self.variant, block), out, length)
+
+    def C_Decrypt(self, sh, data, n, out, length):  # noqa: N802
+        assert sh == 3
+        self.calls.append("decrypt")
+        payload = bytes(range(16 if self.variant == "kw" else 20))
+        assert bytes(data[:n]) == _wrapped(self.variant, payload)
+        return self._write(payload, out, length)
+
+    def C_DestroyObject(self, sh, key):  # noqa: N802
+        assert sh == 3 and key in self.handles
+        self.calls.append(("destroy", key))
+        del self.handles[key]
+        return ck.CKR_OK
+
+
+def _measure(raw):
+    assert find_spec(_PROBE) is not None, "Missing dedicated key transport probe"
+    from pkcs11_check.testcases.characterization_disposable import probe_key_transport as p
+
+    session = SimpleNamespace(
+        raw=SessionObjectGuard(raw, session=3, slot=7),
+        sh=3,
+        slot_id=7,
+        has_mechanism=lambda _: True,
+    )
+    objects = OwnedObjects(session)
+    records = []
+    try:
+        try:
+            p.test_aes_transport_direction(
+                objects, lambda k, v: records.append([k, v]), raw.variant, raw.direction
+            )
+        except pytest.skip.Exception:
+            assert raw.mode in ("missing", "flag")
+    finally:
+        objects.close()
+    assert not raw.handles
+    for tag, item in records:
+        if tag == "pkcs11_characterization_v2":
+            assert valid_observation(item), item
+            assert _TARGET.hex() not in repr(item)
+    if raw.direction == "unwrap" and len(records) == 2:
+        assert records[0][1]["operation"] == "C_UnwrapKey" and records[0][1]["ckr"] == ck.CKR_OK
+        assert records[1][1]["operation"] == "C_Encrypt"
+        assert records[1][1]["parameters"]["input_form"] == (
+            f"C_UnwrapKey.{_VARIANTS[raw.variant]}"
+        )
+    return records[-1]
+
+
+@pytest.mark.parametrize(
+    ("variant", "direction"),
+    [
+        (variant, direction)
+        for variant in _VARIANTS
+        for direction in ("wrap", "unwrap", "encrypt", "decrypt")
+        if variant != "pad" or direction in ("wrap", "unwrap")
+    ],
+)
+def test_independent_transport_direction(variant, direction):
+    raw = Module(variant, direction)
+    tag, item = _measure(raw)
+    assert tag == "pkcs11_characterization_v2"
+    assert (
+        item["operation"]
+        == {
+            "wrap": "C_WrapKey",
+            "unwrap": "C_Encrypt",
+            "encrypt": "C_Encrypt",
+            "decrypt": "C_Decrypt",
+        }[direction]
+    )
+    assert item["parameters"]["mode"] == variant
+    assert item["oracle"]["comparison"] == "match"
+    expected_prefix = {
+        "wrap": ["create", "create", "wrap", ("destroy", 31)],
+        "unwrap": ["create", "unwrap", "init", "encrypt", ("destroy", 31)],
+        "encrypt": ["create", "init", "encrypt"],
+        "decrypt": ["create", "init", "decrypt"],
+    }[direction]
+    assert raw.calls == [*expected_prefix, ("destroy", 19)]
+
+
+@pytest.mark.parametrize("direction", ["wrap", "unwrap", "encrypt", "decrypt"])
+def test_changed_actual_output_does_not_match(direction):
+    _, item = _measure(Module("kwp", direction, "wrong"))
+    assert item["oracle"]["comparison"] == "mismatch"
+
+
+@pytest.mark.parametrize("mode", ["over-count", "refusal"])
+def test_wrap_capacity_and_refusal_do_not_create_verified_results(mode):
+    raw = Module("kwp", "wrap", mode)
+    _, item = _measure(raw)
+    if mode == "over-count":
+        assert item["oracle"]["comparison"] == "mismatch"
+        assert item["context"]["returned_length"] > item["parameters"]["output_capacity"]
+    else:
+        assert item["oracle"]["comparison"] == "not_applicable"
+        assert item["ckr"] == ck.CKR_KEY_NOT_WRAPPABLE
+    assert raw.calls[-2:] == [("destroy", 31), ("destroy", 19)]
+
+
+@pytest.mark.parametrize(
+    "mode, reason",
+    [("missing", "function_entry_point_unavailable"), ("flag", "mechanism_flag_not_advertised")],
+)
+def test_unwrap_unavailable_prerequisite_never_creates_objects(mode, reason):
+    raw = Module("kwp", "unwrap", mode)
+    tag, item = _measure(raw)
+    assert tag == "pkcs11_admission_v2" and item["reason"] == reason
+    assert raw.calls == []

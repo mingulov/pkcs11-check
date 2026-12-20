@@ -6,6 +6,7 @@ import ctypes
 from typing import Any
 
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
+from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
@@ -29,7 +30,6 @@ from pkcs11_check.raw.types_std import (
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDH1_DERIVE,
     CKM_ML_KEM,
-    CKM_SHA256_KEY_DERIVATION,
     CKM_SHAKE_128_KEY_DERIVATION,
     CKM_SHAKE_256_KEY_DERIVATION,
     CKM_SP800_108_COUNTER_KDF,
@@ -94,8 +94,23 @@ _TEMPLATES = {
     "C_DecapsulateKey": ((3, 4),),
 }
 _PUBLIC_METADATA = {CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTRACTABLE}
+FIXED_HASH_DERIVATIONS = {
+    "sha1": ck.CKM_SHA1_KEY_DERIVATION,
+    "sha224": ck.CKM_SHA224_KEY_DERIVATION,
+    "sha256": ck.CKM_SHA256_KEY_DERIVATION,
+    "sha384": ck.CKM_SHA384_KEY_DERIVATION,
+    "sha512": ck.CKM_SHA512_KEY_DERIVATION,
+    "sha512_224": ck.CKM_SHA512_224_KEY_DERIVATION,
+    "sha512_256": ck.CKM_SHA512_256_KEY_DERIVATION,
+    "sha3_224": ck.CKM_SHA3_224_KEY_DERIVATION,
+    "sha3_256": ck.CKM_SHA3_256_KEY_DERIVATION,
+    "sha3_384": ck.CKM_SHA3_384_KEY_DERIVATION,
+    "sha3_512": ck.CKM_SHA3_512_KEY_DERIVATION,
+}
+_FIXED_HASH_DERIVATIONS = frozenset(FIXED_HASH_DERIVATIONS.values())
 _DERIVATIONS = {
-    CKM_SHA256_KEY_DERIVATION,
+    *_FIXED_HASH_DERIVATIONS,
+    ck.CKM_HKDF_DERIVE,
     CKM_ECDH1_DERIVE,
     CKM_SP800_108_COUNTER_KDF,
     CKM_SHAKE_128_KEY_DERIVATION,
@@ -150,6 +165,25 @@ def _no_additional_derived_keys(mechanism_arg: Any) -> None:
     mechanism = getattr(mechanism_arg, "_obj", None)
     if not isinstance(mechanism, CK_MECHANISM) or mechanism.mechanism not in _DERIVATIONS:
         raise AdmissionError("Unreviewed derivation not allowed in disposable profiling.")
+    if mechanism.mechanism in _FIXED_HASH_DERIVATIONS:
+        if mechanism.pParameter or mechanism.ulParameterLen:
+            raise AdmissionError("Fixed hash derivation requires NULL parameters.")
+    if mechanism.mechanism == ck.CKM_HKDF_DERIVE:
+        if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(ck.CK_HKDF_PARAMS):
+            raise AdmissionError("Unexpected HKDF parameters in disposable profiling.")
+        hkdf = ctypes.cast(mechanism.pParameter, ctypes.POINTER(ck.CK_HKDF_PARAMS)).contents
+        if (
+            hkdf.bExtract != 1
+            or hkdf.bExpand != 1
+            or hkdf.prfHashMechanism != ck.CKM_SHA256
+            or hkdf.ulSaltType != ck.CKF_HKDF_SALT_DATA
+            or hkdf.hSaltKey
+            or not hkdf.pSalt
+            or not 1 <= hkdf.ulSaltLen <= 64
+            or not hkdf.pInfo
+            or not 1 <= hkdf.ulInfoLen <= 256
+        ):
+            raise AdmissionError("Disposable HKDF requires bounded public salt and info.")
     if mechanism.mechanism == CKM_SP800_108_COUNTER_KDF:
         if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
             CK_SP800_108_KDF_PARAMS
