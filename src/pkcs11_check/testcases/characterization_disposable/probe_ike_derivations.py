@@ -5,7 +5,11 @@ import hmac
 import pytest
 
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.pack import mech_ike2_prf_plus_derive, mech_ike_prf_derive
+from pkcs11_check.raw.pack import (
+    mech_ike1_extended_derive,
+    mech_ike2_prf_plus_derive,
+    mech_ike_prf_derive,
+)
 from pkcs11_check.raw.recipes import import_secret_key
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -26,6 +30,8 @@ _INITIATOR_NONCE = bytes(range(0x10, 0x20))
 _RESPONDER_NONCE = bytes(range(0x80, 0x90))
 _NONCE_PAIR = _INITIATOR_NONCE + _RESPONDER_NONCE
 _SEED = _NONCE_PAIR + bytes(range(0x40, 0x50))  # SPIi and SPIr, 8 bytes each.
+_QUICK_BASE = bytes(range(0x30, 0x44))
+_QUICK_DATA = b"\x03" + bytes.fromhex("a1b2c3d4") + _NONCE_PAIR  # ESP protocol and SPI.
 
 
 @pytest.mark.parametrize(
@@ -100,3 +106,56 @@ def test_ikev2_derivation_public_effect(
         lambda: import_secret_key(raw, sh, key_type, _BASE, {**_OWNED, ck.CKA_DERIVE: True}),
     )
     _derive_aes(disposable_objects, obs, base, expected, params)
+
+
+def test_ikev1_quick_mode_public_effect(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+) -> None:
+    """Check historical RFC 2409 §5.5 input and two-block KEYMAT framing."""
+    session = disposable_objects.session
+    raw, sh = session.raw, session.sh
+    mechanism = ck.CKM_IKE1_EXTENDED_DERIVE
+    obs = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+        parameters={
+            "key_bits": 160,
+            "target_key_bits": 256,
+            "key_usage": "derive",
+            "key_encoding": str(ck.CKK_SHA_1_HMAC),
+            "digest_name": "sha1",
+            "mode": "ikev1-quick-mode-data-only",
+            "input_length": len(_QUICK_DATA),
+            "mechanism_parameters": "explicit",
+            "effect": "aes-ecb-known-answer",
+        },
+        oracle_id="rfc2409-quick-mode-hmac-sha1-two-block-aes256-effect",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    obs.no_operation_if_unadvertised(session)
+    obs.require_functions(
+        session,
+        "C_GetMechanismInfo",
+        "C_CreateObject",
+        "C_DestroyObject",
+        "C_DeriveKey",
+        check_flag=True,
+    )
+    params = mech_ike1_extended_derive(
+        mechanism,
+        prf_mechanism=ck.CKM_SHA_1_HMAC,
+        extra_data=_QUICK_DATA,
+    )
+    # The 32-byte result exceeds the 20-byte PRF output, so the standard's
+    # short-output/no-gxy truncation path cannot stand in for the two PRF calls.
+    first = hmac.digest(_QUICK_BASE, _QUICK_DATA, "sha1")
+    second = hmac.digest(_QUICK_BASE, first + _QUICK_DATA, "sha1")
+    base = obs.import_handle(
+        disposable_objects,
+        lambda: import_secret_key(
+            raw, sh, ck.CKK_SHA_1_HMAC, _QUICK_BASE, {**_OWNED, ck.CKA_DERIVE: True}
+        ),
+    )
+    _derive_aes(disposable_objects, obs, base, (first + second)[:32], params)
