@@ -152,7 +152,7 @@ def test_hash_derive_public_effect(
     )
     try:
         # BLAKE2b's named widths are digest-size parameters, not truncations
-        # of BLAKE2b-512. PKCS#11 then selects a prefix for the AES target.
+        # of BLAKE2b-512. This fixture checks the digest prefix for the AES target.
         if digest.startswith("blake2b-"):
             digest_size = int(digest.removeprefix("blake2b-")) // 8
             full = hashlib.blake2b(_PUBLIC_IKM, digest_size=digest_size).digest()
