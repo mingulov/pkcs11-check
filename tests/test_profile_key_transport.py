@@ -279,14 +279,28 @@ def test_unwrap_unavailable_prerequisite_never_creates_objects(mode, reason):
         ("cbc", ck.CKM_AES_CBC),
         ("cbc-pad", ck.CKM_AES_CBC_PAD),
         ("ctr", ck.CKM_AES_CTR),
+        ("des-ecb", ck.CKM_DES_ECB),
+        ("des-cbc", ck.CKM_DES_CBC),
+        ("des-cbc-pad", ck.CKM_DES_CBC_PAD),
+        ("des3-cbc", ck.CKM_DES3_CBC),
+        ("des3-cbc-pad", ck.CKM_DES3_CBC_PAD),
     ),
 )
 @pytest.mark.parametrize("direction", ("wrap", "unwrap"))
-def test_classic_aes_transport_checks_actual_output_with_typed_params(case, mechanism, direction):
+def test_classic_transport_checks_actual_output_with_typed_params(case, mechanism, direction):
+    from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+
     from pkcs11_check.testcases.characterization_disposable import probe_key_transport as p
 
-    assert hasattr(p, "test_classic_aes_transport"), "Missing classic AES key transport"
-    iv = bytes(range(96, 112))
+    family, mode = case.split("-", 1) if case.startswith("des") else ("aes", case)
+    if family != "aes":
+        assert hasattr(p, "test_classic_des_transport"), "Missing classic DES key transport"
+    key_type, key_bytes, block = {
+        "aes": (ck.CKK_AES, _KEYS, 16),
+        "des": (ck.CKK_DES, bytes.fromhex("133457799bbcdff1"), 8),
+        "des3": (ck.CKK_DES3, bytes.fromhex("0123456789abcdef23456789abcdef01456789abcdef0123"), 8),
+    }[family]
+    iv = bytes(range(96, 96 + block))
 
     class ClassicModule(Module):
         def C_GetMechanismInfo(self, slot, kind, ptr):  # noqa: N802
@@ -297,22 +311,42 @@ def test_classic_aes_transport_checks_actual_output_with_typed_params(case, mech
                 ptr._obj.flags |= ck.CKF_WRAP | ck.CKF_UNWRAP
             return ck.CKR_OK
 
+        def C_CreateObject(self, sh, ptr, n, handle):  # noqa: N802
+            if family == "aes":
+                return super().C_CreateObject(sh, ptr, n, handle)
+            f = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
+            if f[ck.CKA_VALUE] == _TARGET:
+                return super().C_CreateObject(sh, ptr, n, handle)
+            assert sh == 3 and f[ck.CKA_VALUE] == key_bytes
+            assert int.from_bytes(f[ck.CKA_KEY_TYPE], sys.byteorder) == key_type
+            assert f[ck.CKA_TOKEN] == f[ck.CKA_PRIVATE] == f[ck.CKA_EXTRACTABLE] == b"\0"
+            assert f[ck.CKA_WRAP if direction == "wrap" else ck.CKA_UNWRAP] == b"\1"
+            handle._obj.value = 19
+            self.handles[19] = key_bytes
+            self.calls.append("create")
+            return ck.CKR_OK
+
         def _classic(self, packed):
             m = packed._obj
             assert m.mechanism == mechanism
-            if case == "ecb":
+            if mode == "ecb":
                 assert m.ulParameterLen == 0 and not m.pParameter
-                mode = modes.ECB()
-            elif case == "ctr":
+                host_mode = modes.ECB()
+            elif mode == "ctr":
                 assert m.ulParameterLen == ctypes.sizeof(ck.CK_AES_CTR_PARAMS)
                 params = ck.CK_AES_CTR_PARAMS.from_address(m.pParameter)
                 assert params.ulCounterBits == 128 and bytes(params.cb) == iv
-                mode = modes.CTR(iv)
+                host_mode = modes.CTR(iv)
             else:
-                assert m.ulParameterLen == 16 and ctypes.string_at(m.pParameter, 16) == iv
-                mode = modes.CBC(iv)
-            data = _TARGET if case != "cbc-pad" else _TARGET + bytes([16]) * 16
-            enc = Cipher(algorithms.AES(_KEYS), mode).encryptor()
+                assert m.ulParameterLen == block and ctypes.string_at(m.pParameter, block) == iv
+                host_mode = modes.CBC(iv)
+            data = _TARGET if mode != "cbc-pad" else _TARGET + bytes([block]) * block
+            algorithm = (
+                algorithms.AES(key_bytes)
+                if family == "aes"
+                else TripleDES(key_bytes * 3 if family == "des" else key_bytes)
+            )
+            enc = Cipher(algorithm, host_mode).encryptor()
             return enc.update(data) + enc.finalize()
 
         def C_WrapKey(self, sh, packed, kek, target, out, length):  # noqa: N802
@@ -326,7 +360,7 @@ def test_classic_aes_transport_checks_actual_output_with_typed_params(case, mech
             assert ck.CKA_VALUE not in f
             assert f[ck.CKA_SENSITIVE] == f[ck.CKA_ENCRYPT] == b"\1"
             assert f[ck.CKA_TOKEN] == f[ck.CKA_PRIVATE] == f[ck.CKA_EXTRACTABLE] == b"\0"
-            if case == "cbc-pad":
+            if mode == "cbc-pad":
                 assert ck.CKA_VALUE_LEN not in f
             else:
                 assert int.from_bytes(f[ck.CKA_VALUE_LEN], sys.byteorder) == 16
@@ -346,9 +380,8 @@ def test_classic_aes_transport_checks_actual_output_with_typed_params(case, mech
     )
     receipts = []
     try:
-        p.test_classic_aes_transport(
-            objects, lambda name, row: receipts.append(row), case, direction
-        )
+        probe = p.test_classic_aes_transport if family == "aes" else p.test_classic_des_transport
+        probe(objects, lambda name, row: receipts.append(row), case, direction)
     finally:
         objects.close()
     assert not raw.handles and all(map(valid_observation, receipts))
