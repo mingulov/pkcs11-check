@@ -668,3 +668,107 @@ def test_tls_exporter_matches_single_opaque_aes_effect(kind, context):
         ("destroy", 31),
         ("destroy", 19),
     ]
+
+
+@pytest.mark.parametrize("kind", (ck.CKM_TLS_MAC, ck.CKM_TLS12_MAC))
+@pytest.mark.parametrize("role", ("server", "client"))
+@pytest.mark.parametrize("direction", ("sign", "verify"))
+def test_tls_finished_has_distinct_explicit_sign_and_verify_oracles(kind, role, direction):
+    from cryptography.hazmat.primitives import hmac as host_hmac
+
+    from pkcs11_check.testcases.characterization_disposable import probe_derivation_workflows as p
+
+    assert hasattr(p, "test_tls_finished_mac_positive"), "Missing scoped native TLS Finished MAC"
+    transcript = hashlib.sha256(b"public profile TLS1.2 handshake transcript fixture").digest()
+    label = b"server finished" if role == "server" else b"client finished"
+    expected_role = 1 if role == "server" else 2
+    fixture = bytes(range(48))
+
+    class FinishedModule(Module):
+        def available_function_names(self):
+            return super().available_function_names() | {
+                "C_Sign",
+                "C_SignInit",
+                "C_Verify",
+                "C_VerifyInit",
+            }
+
+        def C_GetMechanismInfo(self, slot, mechanism, ptr):  # noqa: N802
+            assert (slot, mechanism) == (7, kind)
+            ptr._obj.ulMinKeySize = ptr._obj.ulMaxKeySize = 48
+            ptr._obj.flags = ck.CKF_SIGN if direction == "sign" else ck.CKF_VERIFY
+            return ck.CKR_OK
+
+        def C_CreateObject(self, sh, attrs, count, out):  # noqa: N802
+            assert sh == 3
+            f = _fields(attrs, count)
+            assert f[ck.CKA_VALUE] == fixture
+            assert f[ck.CKA_TOKEN] == f[ck.CKA_PRIVATE] == f[ck.CKA_EXTRACTABLE] == b"\0"
+            assert (
+                f[ck.CKA_SENSITIVE]
+                == f[ck.CKA_SIGN if direction == "sign" else ck.CKA_VERIFY]
+                == b"\1"
+            )
+            out._obj.value = 19
+            self.calls.append("create")
+            return ck.CKR_OK
+
+        def _init(self, sh, ref, key):
+            mac = ref._obj
+            assert (sh, key, mac.mechanism) == (3, 19, kind)
+            assert mac.ulParameterLen == ctypes.sizeof(ck.CK_TLS_MAC_PARAMS)
+            params = ck.CK_TLS_MAC_PARAMS.from_address(mac.pParameter)
+            assert (params.prfHashMechanism, params.ulMacLength, params.ulServerOrClient) == (
+                ck.CKM_SHA256,
+                12,
+                expected_role,
+            )
+            self.calls.append("init")
+            return ck.CKR_OK
+
+        C_SignInit = C_VerifyInit = _init
+
+        def _expected(self, msg, length):
+            assert bytes(msg[:length]) == transcript
+
+            def digest(data):
+                signer = host_hmac.HMAC(fixture, hashes.SHA256())
+                signer.update(data)
+                return signer.finalize()
+
+            seed = label + transcript
+            return digest(digest(seed) + seed)[:12]
+
+        def C_Sign(self, sh, msg, length, out, capacity):  # noqa: N802
+            assert sh == 3 and capacity._obj.value == 12 and direction == "sign"
+            out[:12] = self._expected(msg, length)
+            self.calls.append("sign")
+            return ck.CKR_OK
+
+        def C_Verify(self, sh, msg, length, tag, tag_n):  # noqa: N802
+            assert sh == 3 and tag_n == 12 and direction == "verify"
+            assert bytes(tag[:tag_n]) == self._expected(msg, length)
+            self.calls.append("verify")
+            return ck.CKR_OK
+
+    raw = FinishedModule(kind)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        p.test_tls_finished_mac_positive(
+            objects, lambda name, row: receipts.append(row), kind, role, direction
+        )
+    finally:
+        objects.close()
+    assert len(receipts) == 1 and valid_observation(receipts[0])
+    assert receipts[0]["operation"] == ("C_Sign" if direction == "sign" else "C_Verify")
+    assert receipts[0]["parameters"]["check_method"] == "independent_implementation"
+    assert receipts[0]["oracle"]["comparison"] == "match"
+    assert raw.calls == ["create", "init", direction, ("destroy", 19)]
