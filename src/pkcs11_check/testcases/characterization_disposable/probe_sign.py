@@ -43,7 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKO_PRIVATE_KEY,
     CKP_ML_DSA_65,
 )
-from pkcs11_check.testcases.characterization._measure import RecordProperty
+from pkcs11_check.testcases.characterization._measure import PublicFields, RecordProperty
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
@@ -95,15 +95,16 @@ def sign_and_check(
             raise
         return
 
+    delivery: PublicFields = {"returned_length": len(actual)}
     if len(actual) != expected_size:
-        obs.complete(comparison="mismatch")
+        obs.complete(comparison="mismatch", facts=delivery)
         return
     try:
         verify_externally(actual)
     except InvalidSignature:
-        obs.complete(comparison="mismatch")
+        obs.complete(comparison="mismatch", facts=delivery)
     else:
-        obs.complete(comparison="match")
+        obs.complete(comparison="match", facts=delivery)
 
 
 @pytest.mark.parametrize("form", _FORM)
@@ -403,6 +404,7 @@ def test_mldsa65_sign_with_context_checked_by_host(
         operation="C_Sign",
         mechanism=CKM_ML_DSA,
         parameters={
+            "check_method": "independent_implementation",
             "parameter_set": "ML-DSA-65",
             "key_usage": "sign",
             "key_encoding": "mldsa-seed",
