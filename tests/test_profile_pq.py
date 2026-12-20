@@ -122,6 +122,8 @@ class PqDouble:
         context = b"" if m == ck.CKM_SHA256_HMAC else self._signature_fields(mech)
         self.initialized = m, key, context
         self.calls.append("sign-init")
+        if self.mode == "hmac-init-refused" and key == 14:
+            return ck.CKR_MECHANISM_INVALID
         return ck.CKR_OK
 
     def C_Sign(self, s, msg, n, out, length) -> int:  # noqa: N802
@@ -610,3 +612,23 @@ def test_guard_proves_public_class_and_key_type_before_value_read(mode: str) -> 
     assert raw.destroyed == [12, 11] and not raw.owned
     [(_, primary)] = receipts
     assert primary["operation"] == "C_GenerateKeyPair" and primary["ckr"] == ck.CKR_OK
+
+
+def test_kem_comparison_identity_is_independent_of_sign_refusal():
+    rows = []
+    for mode in ("match", "hmac-init-refused"):
+        objects = _objects(PqDouble(mode))
+        receipts = []
+        try:
+            probe_pq.test_mlkem_owned_workflow(
+                objects, lambda name, row: receipts.append(row), "ML-KEM-512"
+            )
+        finally:
+            objects.close()
+        rows.append(receipts[-1])
+    good, refused = rows
+    assert good["parameters"]["check_method"] == "same_provider_round_trip"
+    assert good["parameters"] == refused["parameters"]
+    assert good["oracle"]["comparison"] == "match"
+    assert refused["oracle"]["comparison"] == "not_applicable"
+    assert refused["context"]["returned_stage"] == "C_SignInit"
