@@ -111,7 +111,8 @@ def test_encrypt_data_dispatch_uses_exact_abi_and_independent_effect(family, mod
             else:
                 oracle_key = key * 3 if family == "des" else key
                 worker = Cipher(
-                    algorithm(oracle_key), modes.CBC(iv) if iv else modes.ECB()
+                    algorithm(oracle_key),
+                    modes.CBC(iv) if iv else modes.ECB(),  # nosec B305
                 ).encryptor()
                 self.output = worker.update(actual) + worker.finalize()
             out._obj.value = 31
@@ -125,7 +126,7 @@ def test_encrypt_data_dispatch_uses_exact_abi_and_independent_effect(family, mod
 
         def C_Encrypt(self, sh, data, n, out, length):  # noqa: N802
             assert (sh, n, length._obj.value) == (3, 16, 16)
-            worker = Cipher(algorithms.AES(self.output), modes.ECB()).encryptor()
+            worker = Cipher(algorithms.AES(self.output), modes.ECB()).encryptor()  # nosec B305
             out[:16] = worker.update(bytes(data[:16])) + worker.finalize()
             self.calls.append("effect")
             return ck.CKR_OK

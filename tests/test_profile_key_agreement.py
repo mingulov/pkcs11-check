@@ -94,7 +94,7 @@ class Module:
 
     def C_Encrypt(self, sh, data, n, out, length):  # noqa: N802
         assert sh == 3 and length._obj.value == n == 16
-        crypt = Cipher(algorithms.AES(self.derived), modes.ECB()).encryptor()
+        crypt = Cipher(algorithms.AES(self.derived), modes.ECB()).encryptor()  # nosec B305
         self.calls.append("effect")
         out[:16] = crypt.update(bytes(data[:n])) + crypt.finalize()
         length._obj.value = 16

@@ -25,12 +25,10 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     gen_keypair,
     pack_attrs,
-    read_attributes,
     sign_single,
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.testcases._attribute_values import delivery_unproved, sentinel_without_ckr
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases.characterization._inventory import read_metadata
 from pkcs11_check.testcases.characterization._measure import (
@@ -44,7 +42,6 @@ from pkcs11_check.testcases.characterization._measure import (
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
     clean_refusal_ckr,
     describe_delivery_failure,
-    profile_attr_is_delivered,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
@@ -62,6 +59,7 @@ from pkcs11_check.testcases.characterization_disposable._session_guard import (
 from pkcs11_check.testcases.characterization_disposable.probe_key_workflows import (
     _AES_EFFECT,
     _OWNED,
+    _read_profile_public_metadata,
 )
 
 _MESSAGE = bytes(range(32))
@@ -182,11 +180,12 @@ def _metadata(
     comparison: Comparison = "not_applicable"
     rv = int(ck.CKR_OK)
     try:
-        attrs = read_attributes(s.raw, s.sh, key, requested, verify_delivery=True)
+        delivered, missing = _read_profile_public_metadata(
+            s, key, requested, label="generated session key public metadata"
+        )
     except CkrAssertionError as exc:
         rv = int(exc.rv)
     else:
-        delivered = {a: attrs[a] for a in requested if profile_attr_is_delivered(attrs, a)}
         kind, size = delivered.get(ck.CKA_KEY_TYPE), delivered.get(ck.CKA_VALUE_LEN)
         if type(kind) is int and 0 <= kind < 2**64:
             observed["observed_key_type"] = kind
@@ -195,16 +194,6 @@ def _metadata(
         if len(observed) == 2:
             comparison = "match" if (kind == int(key_type) and size == key_bytes) else "mismatch"
         else:
-            missing = [
-                (
-                    a,
-                    attrs.refusals.get(a),
-                    delivery_unproved(attrs, a),
-                    sentinel_without_ckr(attrs, a),
-                )
-                for a in requested
-                if a not in delivered
-            ]
             clean = clean_refusal_ckr(missing)
             if clean is not None:
                 rv = clean

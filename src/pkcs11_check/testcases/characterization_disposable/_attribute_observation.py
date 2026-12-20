@@ -55,7 +55,7 @@ def clean_refusal_ckr(observed: Iterable[DeliveryRow]) -> int | None:
         and not sentinel
     ]
     if rows and len(clean) == len(rows) and len(set(clean)) == 1:
-        return clean[0]
+        return int(clean[0])
     return None
 
 

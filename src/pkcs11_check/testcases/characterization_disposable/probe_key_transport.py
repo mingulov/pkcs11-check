@@ -231,7 +231,7 @@ def _classic_cipher(
 ) -> tuple[PackedMechanism, modes.ECB | modes.CBC | modes.CTR, bytes]:
     data = _WRAP_TARGET
     if mode == "ecb":
-        return mech_simple(mechanism), modes.ECB(), data
+        return mech_simple(mechanism), modes.ECB(), data  # nosec B305
     if mode == "ctr":
         # One fixture call with a fixed-width initial counter; never used as
         # a general-purpose encryption configuration.

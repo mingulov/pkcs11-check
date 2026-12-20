@@ -359,7 +359,7 @@ def test_pbkdf2_params2_generates_only_an_opaque_key_and_anchors_effect(digest, 
             if digest == "sha1":
                 assert (phrase, salt, params.iterations) == (b"password", b"salt", 2)
                 assert params.prf == ck.CKP_PKCS5_PBKD2_HMAC_SHA1
-                algorithm = hashes.SHA1()
+                algorithm = hashes.SHA1()  # nosec B303
             else:
                 assert (phrase, salt, params.iterations) == (
                     b"public-profile-password",
@@ -382,7 +382,7 @@ def test_pbkdf2_params2_generates_only_an_opaque_key_and_anchors_effect(digest, 
 
         def C_Encrypt(self, sh, data, n, out, length):  # noqa: N802
             assert (sh, n, length._obj.value) == (3, 16, 16)
-            enc = Cipher(algorithms.AES(self.key), modes.ECB()).encryptor()
+            enc = Cipher(algorithms.AES(self.key), modes.ECB()).encryptor()  # nosec B305
             out[:16] = enc.update(bytes(data[:16])) + enc.finalize()
             self.calls.append("effect")
             return ck.CKR_OK
@@ -500,7 +500,16 @@ def test_generation_admission_requires_a_typed_mechanism():
         _validate_pbkdf2(object(), Module("ordinary"))
 
 
-@pytest.mark.parametrize("mode", ("metadata-match", "metadata-other-size", "missing-readback"))
+@pytest.mark.parametrize(
+    "mode",
+    (
+        "metadata-match",
+        "metadata-other-size",
+        "missing-readback",
+        "metadata-unwritten",
+        "metadata-refused",
+    ),
+)
 def test_hotp_key_generation_checks_public_type_length_only(mode):
     from pkcs11_check.testcases.characterization_disposable import probe_key_generation as p
 
@@ -549,8 +558,12 @@ def test_hotp_key_generation_checks_public_type_length_only(mode):
             return ck.CKR_OK
 
         def C_GetAttributeValue(self, sh, key, attrs, count):  # noqa: N802
-            assert (sh, key, count) == (3, 19, 2)
+            assert (sh, key) == (3, 19) and 1 <= count <= 2
             self.calls.append("public-metadata")
+            if mode == "metadata-refused":
+                for attr in attrs[:count]:
+                    attr.ulValueLen = ck.CK_UNAVAILABLE_INFORMATION
+                return ck.CKR_ATTRIBUTE_TYPE_INVALID
             for attr in attrs[:count]:
                 assert attr.type in (ck.CKA_KEY_TYPE, ck.CKA_VALUE_LEN)
                 value = (
@@ -560,7 +573,9 @@ def test_hotp_key_generation_checks_public_type_length_only(mode):
                     if mode == "metadata-other-size"
                     else 20
                 )
-                if attr.pValue:
+                if attr.pValue and not (
+                    mode == "metadata-unwritten" and attr.type == ck.CKA_VALUE_LEN
+                ):
                     ctypes.cast(attr.pValue, ctypes.POINTER(ck.CK_ULONG)).contents.value = int(
                         value
                     )
@@ -590,6 +605,13 @@ def test_hotp_key_generation_checks_public_type_length_only(mode):
         assert set(raw.calls) == {"generate", "public-metadata", "destroy"}
         assert receipts[1]["operation"] == "C_GetAttributeValue"
         assert receipts[1]["parameters"]["check_method"] == "public_invariant"
-        assert receipts[1]["oracle"]["comparison"] == (
-            "match" if mode == "metadata-match" else "mismatch"
-        )
+        expected = {"metadata-match": "match", "metadata-other-size": "mismatch"}
+        assert receipts[1]["oracle"]["comparison"] == expected.get(mode, "not_applicable")
+        if mode in ("metadata-unwritten", "metadata-refused"):
+            assert "observed_key_bits" not in receipts[1]["context"]
+            assert receipts[1]["ckr"] == (
+                ck.CKR_ATTRIBUTE_TYPE_INVALID if mode == "metadata-refused" else ck.CKR_OK
+            )
+            assert receipts[1]["behavior"] == (
+                "refused" if mode == "metadata-refused" else "returned"
+            )

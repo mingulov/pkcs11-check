@@ -8,9 +8,8 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import copy_object, import_secret_key, read_attributes, set_attributes
+from pkcs11_check.raw.recipes import copy_object, import_secret_key, set_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.testcases._attribute_values import delivery_unproved, sentinel_without_ckr
 from pkcs11_check.testcases.characterization._inventory import read_metadata
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
@@ -24,7 +23,6 @@ from pkcs11_check.testcases.characterization._measure import (
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
     clean_refusal_ckr,
     describe_delivery_failure,
-    profile_attr_is_delivered,
 )
 from pkcs11_check.testcases.characterization_disposable._cipher import cipher_once
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -34,7 +32,10 @@ from pkcs11_check.testcases.characterization_disposable._crypto import (
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     disposable_objects as disposable_objects,  # pytest fixture
 )
-from pkcs11_check.testcases.characterization_disposable.probe_key_workflows import _OWNED
+from pkcs11_check.testcases.characterization_disposable.probe_key_workflows import (
+    _OWNED,
+    _read_profile_public_metadata,
+)
 
 # Fixed public inputs. Labels exist only in the token's newly owned session
 # objects; the report records checked/mismatch, never the label bytes.
@@ -111,24 +112,23 @@ def _label(
     check: str,
 ) -> None:
     try:
-        attrs = read_attributes(
-            session.raw, session.sh, handle, (ck.CKA_LABEL,), verify_delivery=True
+        values, missing = _read_profile_public_metadata(
+            session, handle, (ck.CKA_LABEL,), label="owned session object label"
         )
     except CkrAssertionError as exc:
         _observe(record, "C_GetAttributeValue", role, int(exc.rv))
         return
-    if profile_attr_is_delivered(attrs, ck.CKA_LABEL):
-        comparison: Comparison = "match" if attrs[ck.CKA_LABEL] == expected else "mismatch"
+    if not missing:
+        comparison: Comparison = "match" if values[ck.CKA_LABEL] == expected else "mismatch"
         _observe(record, "C_GetAttributeValue", role, comparison=comparison, oracle=check)
         return
-    attr = ck.CKA_LABEL
-    refusal = attrs.refusals.get(attr)
-    row = (attr, refusal, delivery_unproved(attrs, attr), sentinel_without_ckr(attrs, attr))
-    rv = clean_refusal_ckr([row])
+    [row] = missing
+    _, refusal, _, _ = row
+    rv = clean_refusal_ckr(missing)
     if rv is not None:
         _observe(record, "C_GetAttributeValue", role, rv)
     elif refusal is not None:
-        raise RuntimeError(f"Unproved object label delivery ({describe_delivery_failure([row])})")
+        raise RuntimeError(f"Unproved object label delivery ({describe_delivery_failure(missing)})")
     else:
         _observe(record, "C_GetAttributeValue", role, facts={"effect": "delivery-unproved"})
 

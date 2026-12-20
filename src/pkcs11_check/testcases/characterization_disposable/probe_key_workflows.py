@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, _pack_bytes
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh
 from pkcs11_check.raw.recipes import (
@@ -35,12 +36,14 @@ from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
     CK_VOID_PTR,
+    CKA,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_DERIVE,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_LABEL,
     CKA_PRIVATE,
     CKA_SENSITIVE,
     CKA_TOKEN,
@@ -79,6 +82,7 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases.characterization._measure import PublicFields, RecordProperty
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
+    DeliveryRow,
     clean_refusal_ckr,
     describe_delivery_failure,
     profile_attr_is_delivered,
@@ -448,6 +452,45 @@ def test_ecdh_p256_null_kdf_derive_and_use_nonextractable_result(
     _check_aes_effect(disposable_objects, obs, key, expected)
 
 
+def _read_profile_public_metadata(
+    session: RawSession,
+    handle: int,
+    fields: tuple[CKA, ...],
+    *,
+    label: str,
+    raw_bool: bool = False,
+) -> tuple[dict[int, object], list[DeliveryRow]]:
+    """Project proved delivery and missing-value evidence; never export the raw map."""
+    allowed = {CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTRACTABLE, CKA_LABEL}
+    if not fields or set(fields) - allowed:
+        raise ValueError("Unreviewed Profile public metadata request")
+    attrs = read_attributes(
+        session.raw, session.sh, handle, fields, raw_bool=raw_bool, verify_delivery=True
+    )
+    values: dict[int, object] = {}
+    for name in fields:
+        # The measurement-only predicate marks every refusal, unavailable
+        # sentinel, or unproved delivery as absent. Do not emit a conformance
+        # verdict for it or consume bytes until delivery is proved.
+        if not profile_attr_is_delivered(attrs, name):
+            continue
+        value = attr_or_record(
+            attrs, name, label=label, inherit_mechanism=False, strict_delivery=True
+        )
+        if value is not MISSING_ATTRIBUTE:
+            values[name] = value
+    return values, [
+        (
+            name,
+            refusal_for(attrs, name),
+            delivery_unproved(attrs, name),
+            sentinel_without_ckr(attrs, name),
+        )
+        for name in fields
+        if name not in values
+    ]
+
+
 @pytest.mark.parametrize("bits", (128, 192, 256))
 def test_aes_session_keygen_and_readback_public_attributes(
     disposable_objects: OwnedObjects, record_property: RecordProperty, bits: int
@@ -482,37 +525,14 @@ def test_aes_session_keygen_and_readback_public_attributes(
     # Never ask for CKA_VALUE. Read only the metadata on the handle we own.
     fields = (CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTRACTABLE)
     try:
-        attrs = read_attributes(s.raw, s.sh, key, fields, raw_bool=True, verify_delivery=True)
+        values, rows = _read_profile_public_metadata(
+            s, key, fields, label="generated AES key metadata", raw_bool=True
+        )
     except CkrAssertionError as exc:
         obs.effect_error(exc, "C_GetAttributeValue", 1)
         return
     facts: PublicFields = {"completed_steps": 1}
-    values: dict[int, object] = {}
-    for name in fields:
-        # Unproved values belong to Profile's observation below, not to
-        # conformance verdict arbitration. Only decode proved deliveries.
-        if not profile_attr_is_delivered(attrs, name):
-            continue
-        value = attr_or_record(
-            attrs,
-            name,
-            label="generated AES key metadata",
-            inherit_mechanism=False,
-            strict_delivery=True,
-        )
-        if value is not MISSING_ATTRIBUTE:
-            values[name] = value
-    missing = [name for name in fields if name not in values]
-    if missing:
-        rows = [
-            (
-                name,
-                refusal_for(attrs, name),
-                delivery_unproved(attrs, name),
-                sentinel_without_ckr(attrs, name),
-            )
-            for name in missing
-        ]
+    if rows:
         clean_rv = clean_refusal_ckr(rows)
         if clean_rv is not None:
             if obs.refusal_if_measured(
