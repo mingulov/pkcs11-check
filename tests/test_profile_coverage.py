@@ -278,6 +278,49 @@ def test_partial_attempt_neither_decides_nor_erases_comparable_results(tmp_path)
     assert retry["conflicting_attempts"] == [0] and retry["different"] == []
 
 
+def test_followup_ckr_never_counts_as_the_producer_operation(tmp_path, capsys):
+    from pkcs11_check.raw.types_std import CKM_AES_GCM, CKM_AES_KEY_WRAP
+    from pkcs11_check.report.profile import main
+
+    wrapper, gcm = CKM_AES_KEY_WRAP, CKM_AES_GCM
+    legacy = _receipt(int(wrapper), str(wrapper), operation="C_UnwrapKey", stage="C_EncryptInit")
+    legacy.update(behavior="refused", ckr=0x54)
+    legacy["oracle"]["comparison"] = "not_applicable"
+    direct = _receipt(int(wrapper), str(wrapper), operation="C_UnwrapKey", kind="not_applicable")
+    same = _receipt(int(gcm), str(gcm), operation="C_Encrypt", stage="C_EncryptInit")
+    same.update(behavior="refused", ckr=0x54)
+    same["oracle"]["comparison"] = "not_applicable"
+    msg = _receipt(int(gcm), str(gcm), operation="C_DecryptMessage", stage="C_MessageDecryptFinal")
+    msg["context"]["call_shape"] = "message"
+    log = tmp_path / "saved.jsonl"
+    _profile(log, None, legacy, direct, same, msg)
+    args = ["--report", str(log)]
+
+    assert main([*args, "--json"]) == 0
+    profile = json.loads(capsys.readouterr().out)
+    rows = {r["id"]: r["profiles"]["profile"] for r in profile["mechanism_matrix"]}
+    unwrap = rows[int(wrapper)]
+    assert unwrap["operations"]["CKF_UNWRAP"]["recorded"] == {"returned": 1}
+    assert unwrap["workflow_follow_ups"] == {"C_UnwrapKey -> C_EncryptInit": 1}
+    assert rows[int(gcm)]["operations"]["CKF_ENCRYPT"]["recorded"] == {"refused": 1}
+    assert rows[int(gcm)]["operations"]["CKF_MESSAGE_DECRYPT"]["recorded"] == {"match": 1}
+    summary = profile["coverage"]["profile"]
+    assert summary["operation_pairs"]["refused_or_rejected"] == 1
+    assert summary["workflow_follow_up_receipts"] == 1
+    assert len(profile["profiles"]["profile"]["attempts"]) == 4
+    assert profile["profiles"]["profile"]["attempts"][0]["observations"] == [legacy]
+
+    assert main([*args, "--summary"]) == 0
+    assert "1 workflow follow-up receipt(s) excluded from operation-flag counts" in (
+        capsys.readouterr().out
+    )
+    assert main([*args, "--merged", "--json"]) == 0
+    merged = json.loads(capsys.readouterr().out)["coverage"]["profile"]
+    assert merged["operation_pairs"]["measured"] == 0
+    assert merged["operation_pairs"]["partial"] == 3
+    assert merged["workflow_follow_up_receipts"] == 1
+
+
 def test_observed_effect_does_not_change_the_planned_recipe(tmp_path, capsys):
     from pkcs11_check.raw.types_std import CKM_SHA256_KEY_DERIVATION
     from pkcs11_check.report.profile import main

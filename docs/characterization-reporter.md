@@ -131,7 +131,12 @@ Missing shards and unstarted cases are not provider refusals.
 - `coverage[LABEL].operation_pairs` counts distinct (numeric mechanism ID,
   operation flag) pairs represented in the supplied report, including operations
   outside the earlier advertised flags. It is not a count of retries or
-  supported mechanisms. An entry with no ordinary operation flag, such as
+  supported mechanisms. A same-family initialization refusal remains a
+  measured refusal. A legacy composite receipt whose returned stage is in
+  another operation family stays in the detailed comparison, and in the
+  separate `workflow_follow_up_receipts` count; its CKR cannot count for the
+  producer flag or establish the consuming operation's mechanism. An entry
+  with no ordinary operation flag, such as
   `C_WrapKeyAuthenticated`, stays in the detailed observation matrix. It does
   not fill an ordinary `CKF_WRAP` cell. A completed match is "independently matched" only
   if its recipe explicitly reports `check_method=known_answer` or

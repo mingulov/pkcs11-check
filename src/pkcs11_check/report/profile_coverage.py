@@ -98,6 +98,10 @@ def overview(
             f"{data['matched_ids']} with a match, {data['recorded_ids']} including partial receipts"
         )
         pairs = data["operation_pairs"]
+        if follow_ups := data["workflow_follow_up_receipts"]:
+            yield (
+                f"  {follow_ups} workflow follow-up receipt(s) excluded from operation-flag counts."
+            )
         if pairs["measured"] or pairs["partial"]:
             yield (
                 f"  Operation pairs in supplied receipts: {pairs['measured']} measured, "
@@ -251,6 +255,8 @@ def mechanism_lines(rows: Records) -> Iterator[str]:
                 results = ",".join(f"{k}={v}" for k, v in sorted(op["recorded"].items()))
                 partial = f" ({op['partial']} partial)" if op["partial"] else ""
                 parts.append(f"{flag} {results}{partial}")
+            for stage, count in cell["workflow_follow_ups"].items():
+                parts.append(f"workflow follow-up {stage} ×{count}")
             if not cell["operations"]:
                 parts.append("no operation receipt")
             entries[label] = " | ".join(parts)
