@@ -216,6 +216,14 @@ def valid_prerequisite(value: object) -> bool:
                     ("CKM_AES_CCM", "CK_CCM_MESSAGE_PARAMS"),
                 )
             )
+            or (
+                operation in {"C_WrapKey", "C_UnwrapKey"}
+                and (name, item)
+                in (
+                    ("CKM_AES_GCM", "CK_GCM_WRAP_PARAMS"),
+                    ("CKM_AES_CCM", "CK_CCM_WRAP_PARAMS"),
+                )
+            )
         )
     if reason in ("vector_unavailable", "host_oracle_unavailable"):
         return item is None

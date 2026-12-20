@@ -57,6 +57,9 @@ from pkcs11_check.testcases.characterization_disposable._ike1_prf_fixture import
     IKE1_PRF_GXY,
     IKE1_PRF_SKEYID,
 )
+from pkcs11_check.testcases.characterization_disposable._ordinary_aead_fixture import (
+    ORDINARY_AEAD_VECTORS,
+)
 from pkcs11_check.testcases.characterization_disposable._public_derived_fixtures import (
     ED25519_DERIVED_PUBLIC_OUTPUT,
     ED25519_FIXTURE_OID,
@@ -271,6 +274,7 @@ def _session_template(ptr: Any, count: int) -> None:
 _AUTH_WRAP = "C_WrapKeyAuthenticated"
 _AUTH_UNWRAP = "C_UnwrapKeyAuthenticated"
 _AUTH_TRANSFERS = {_AUTH_WRAP, _AUTH_UNWRAP}
+_ORDINARY_AEAD_TRANSFERS = {"C_WrapKey", "C_UnwrapKey"}
 _AUTH_KEY_OCTETS = 16
 _AUTH_IV_OCTETS = 12
 _AUTH_TAG_OCTETS = 16
@@ -418,6 +422,92 @@ def _authenticated_transport_shape(
             raise AdmissionError(
                 "Authenticated unwrap requires one opaque owned AES session object."
             )
+
+
+def ordinary_aead_transport_selected(raw: RawPKCS11, name: str) -> bool:
+    """Check the selected ordinary function, not an authenticated slot or export."""
+    return (
+        name in _ORDINARY_AEAD_TRANSFERS
+        and name in raw.selected_function_list_names()
+        and name not in raw.missing_function_list_names()
+        and name in raw.available_function_names()
+    )
+
+
+def _ordinary_aead_transport_shape(
+    name: str, args: tuple[Any, ...], raw: RawPKCS11, roles: dict[int, str]
+) -> None:
+    mechanism = getattr(args[1], "_obj", None)
+    if not isinstance(mechanism, CK_MECHANISM):
+        raise AdmissionError("Disposable key transport requires a typed mechanism.")
+    fixture = ORDINARY_AEAD_VECTORS.get(mechanism.mechanism)
+    if fixture is None:
+        return
+    if not authenticated_transport_abi(raw) or not ordinary_aead_transport_selected(raw, name):
+        raise AdmissionError("Ordinary AEAD transport requires the confirmed PKCS #11 3.2 slot.")
+    gcm = mechanism.mechanism == ck.CKM_AES_GCM
+    p_type = ck.CK_GCM_WRAP_PARAMS if gcm else ck.CK_CCM_WRAP_PARAMS
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(p_type):
+        raise AdmissionError("Unexpected ordinary AEAD wrap ABI.")
+    if gcm:
+        gcm_p = ck.CK_GCM_WRAP_PARAMS.from_address(mechanism.pParameter)
+        nonce, nonce_width = gcm_p.pIv, gcm_p.ulIvLen
+        aad, aad_width = gcm_p.pAAD, gcm_p.ulAADLen
+        valid = (
+            not gcm_p.ulIvFixedBits
+            and gcm_p.ivGenerator == ck.CKG_NO_GENERATE
+            and gcm_p.ulTagBits == 128
+        )
+    else:
+        ccm_p = ck.CK_CCM_WRAP_PARAMS.from_address(mechanism.pParameter)
+        nonce, nonce_width = ccm_p.pNonce, ccm_p.ulNonceLen
+        aad, aad_width = ccm_p.pAAD, ccm_p.ulAADLen
+        valid = (
+            not ccm_p.ulDataLen
+            and not ccm_p.ulNonceFixedBits
+            and ccm_p.nonceGenerator == ck.CKG_NO_GENERATE
+            and ccm_p.ulMACLen == 16
+        )
+    if (
+        not valid
+        or not nonce
+        or nonce_width != len(fixture.nonce)
+        or ctypes.string_at(nonce, nonce_width) != fixture.nonce
+        or not aad
+        or aad_width != len(fixture.aad)
+        or ctypes.string_at(aad, aad_width) != fixture.aad
+    ):
+        raise AdmissionError(
+            "Ordinary AEAD transport requires the exact public fixture parameters."
+        )
+    width = len(fixture.wrapped)
+    if name == "C_WrapKey":
+        count = getattr(args[5], "_obj", None)
+        if (
+            roles.get(_int(args[2])) != "wrap"
+            or roles.get(_int(args[3])) != "target"
+            or not _bounded_byte_array(args[4], width)
+            or not isinstance(count, CK_ULONG)
+            or count.value != width
+        ):
+            raise AdmissionError("Ordinary AEAD wrap requires distinct owned roles and one output.")
+    else:
+        entries = _attrs(args[5], _int(args[6]))
+        fields = {a.type: a for a in entries}
+        handle = getattr(args[7], "_obj", None)
+        if (
+            roles.get(_int(args[2])) != "unwrap"
+            or not _bounded_byte_array(args[3], width)
+            or _int(args[4]) != width
+            or bytes(args[3]) != fixture.wrapped
+            or not isinstance(handle, CK_OBJECT_HANDLE)
+            or handle.value != 0
+            or len(fields) != len(entries)
+            or not _auth_template_matches(
+                fields, {**_AUTH_AES_SESSION, CKA_EXTRACTABLE: False, ck.CKA_ENCRYPT: True}
+            )
+        ):
+            raise AdmissionError("Ordinary AEAD unwrap requires the exact blob and one opaque key.")
 
 
 def pbkdf2_params2_available(raw: RawPKCS11) -> bool:
@@ -1463,6 +1553,8 @@ class SessionObjectGuard:
             _kem_call_shape(name, args)
         if name in _AUTH_TRANSFERS:
             _authenticated_transport_shape(name, args, self._raw, self._authenticated_roles)
+        elif name in _ORDINARY_AEAD_TRANSFERS:
+            _ordinary_aead_transport_shape(name, args, self._raw, self._authenticated_roles)
         role = (
             _authenticated_fixture_role(_attrs(args[1], _int(args[2])))
             if name == "C_CreateObject"
