@@ -37,8 +37,8 @@ class Module:
             else None
             if form == "x509"
             else padding.OAEP(
-                algorithm=hashes.SHA256() if form != "oaep-sha1" else hashes.SHA1(),
-                mgf=padding.MGF1(hashes.SHA256() if form != "oaep-sha1" else hashes.SHA1()),
+                algorithm=hashes.SHA256() if form != "oaep-sha1" else hashes.SHA1(),  # nosec B303
+                mgf=padding.MGF1(hashes.SHA256() if form != "oaep-sha1" else hashes.SHA1()),  # nosec B303
                 label=_LABEL if form.endswith("-label") else None,
             )
         )
@@ -143,7 +143,7 @@ class Module:
 
     def C_Encrypt(self, sh, data, n, out, size):  # noqa: N802
         assert sh == 3 and n == 16 and size._obj.value == 16
-        crypt = Cipher(algorithms.AES(_WRAP_TARGET), modes.ECB()).encryptor()
+        crypt = Cipher(algorithms.AES(_WRAP_TARGET), modes.ECB()).encryptor()  # nosec B305
         out[:16] = crypt.update(bytes(data[:n])) + crypt.finalize()
         self.calls.append("effect")
         return ck.CKR_OK

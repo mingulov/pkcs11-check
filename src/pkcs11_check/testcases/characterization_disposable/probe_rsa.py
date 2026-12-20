@@ -43,7 +43,7 @@ MESSAGE = b"pkcs11-check positive RSA interoperability"
 _LABEL = b"pkcs11-check OAEP"
 _WIDTH = 256
 _HASHES: dict[str, hashes.HashAlgorithm] = {
-    "sha1": hashes.SHA1(),
+    "sha1": hashes.SHA1(),  # nosec B303
     "sha224": hashes.SHA224(),
     "sha256": hashes.SHA256(),
     "sha384": hashes.SHA384(),
