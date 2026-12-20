@@ -27,10 +27,15 @@ class Module:
         self.form, self.direction, self.mode = form, direction, mode
         self.handles = {}
         self.calls = []
-        self.mechanism = ck.CKM_RSA_PKCS if form == "pkcs" else ck.CKM_RSA_PKCS_OAEP
+        self.mechanism = {
+            "x509": ck.CKM_RSA_X_509,
+            "pkcs": ck.CKM_RSA_PKCS,
+        }.get(form, ck.CKM_RSA_PKCS_OAEP)
         self.pad = (
             padding.PKCS1v15()
             if form == "pkcs"
+            else None
+            if form == "x509"
             else padding.OAEP(
                 algorithm=hashes.SHA256() if form != "oaep-sha1" else hashes.SHA1(),
                 mgf=padding.MGF1(hashes.SHA256() if form != "oaep-sha1" else hashes.SHA1()),
@@ -56,7 +61,7 @@ class Module:
     def _parameter(self, ref):
         mech = ref._obj
         assert mech.mechanism == self.mechanism
-        if self.form == "pkcs":
+        if self.form in ("pkcs", "x509"):
             assert not mech.pParameter and mech.ulParameterLen == 0
             return
         assert mech.ulParameterLen == ctypes.sizeof(ck.CK_RSA_PKCS_OAEP_PARAMS)
@@ -90,6 +95,12 @@ class Module:
         self.calls.append("create")
         return ck.CKR_OK
 
+    def _raw_public_fixture(self):
+        public = self.private.public_key().public_numbers()
+        assert _WRAP_TARGET[0] == 0 and len(_WRAP_TARGET) == 16
+        encoded = int.from_bytes(_WRAP_TARGET.rjust(256, b"\0"), "big")
+        return pow(encoded, public.e, public.n).to_bytes(256, "big")
+
     def C_WrapKey(self, sh, ref, wrapping, target, out, length):  # noqa: N802
         assert (sh, wrapping, target) == (3, 19, 20)
         assert length._obj.value == 256
@@ -98,7 +109,11 @@ class Module:
         if self.mode == "refused":
             return ck.CKR_KEY_NOT_WRAPPABLE
         plain = b"x" * len(_WRAP_TARGET) if self.mode == "different-key" else _WRAP_TARGET
-        ciphertext = self.private.public_key().encrypt(plain, self.pad)
+        ciphertext = (
+            self._raw_public_fixture()
+            if self.form == "x509"
+            else self.private.public_key().encrypt(plain, self.pad)
+        )
         out[:256] = ciphertext
         length._obj.value = 256
         return ck.CKR_OK
@@ -111,7 +126,12 @@ class Module:
         assert ck.CKA_VALUE not in fields
         assert fields[ck.CKA_EXTRACTABLE] == fields[ck.CKA_PRIVATE] == fields[ck.CKA_TOKEN] == b"\0"
         assert fields[ck.CKA_SENSITIVE] == fields[ck.CKA_ENCRYPT] == b"\1"
-        assert self.private.decrypt(bytes(data[:n]), self.pad) == _WRAP_TARGET
+        if self.form == "x509":
+            assert int.from_bytes(fields[ck.CKA_VALUE_LEN], sys.byteorder) == len(_WRAP_TARGET)
+            assert bytes(data[:n]) == self._raw_public_fixture()
+        else:
+            assert ck.CKA_VALUE_LEN not in fields
+            assert self.private.decrypt(bytes(data[:n]), self.pad) == _WRAP_TARGET
         out._obj.value = 20
         self.handles[20] = ck.CKO_SECRET_KEY
         return ck.CKR_OK
@@ -166,19 +186,25 @@ def _exercise(monkeypatch, direction, form, mode="normal"):
     return raw, rows
 
 
-@pytest.mark.parametrize("form", ("pkcs", "oaep-sha1", "oaep-sha256", "oaep-sha256-label"))
+@pytest.mark.parametrize("form", ("pkcs", "oaep-sha1", "oaep-sha256", "oaep-sha256-label", "x509"))
 def test_rsa_wrap_checks_the_actual_ciphertext(monkeypatch, form):
     raw, (row,) = _exercise(monkeypatch, "wrap", form)
     assert row["operation"] == "C_WrapKey" and row["oracle"]["comparison"] == "match"
     assert row["parameters"]["check_method"] == "independent_implementation"
+    if form == "x509":
+        assert row["mechanism"] == "CKM_RSA_X_509"
+        assert row["parameters"]["mechanism_parameters"] == "null"
     assert raw.calls == ["create", "create", "wrap", ("destroy", 20), ("destroy", 19)]
 
 
-@pytest.mark.parametrize("form", ("pkcs", "oaep-sha1", "oaep-sha256", "oaep-sha256-label"))
+@pytest.mark.parametrize("form", ("pkcs", "oaep-sha1", "oaep-sha256", "oaep-sha256-label", "x509"))
 def test_rsa_unwrap_anchors_the_independent_aes_effect(monkeypatch, form):
     raw, (primary, effect) = _exercise(monkeypatch, "unwrap", form)
     assert (primary["operation"], primary["ckr"]) == ("C_UnwrapKey", ck.CKR_OK)
     assert primary["oracle"]["comparison"] == "not_applicable"
+    if form == "x509":
+        assert primary["mechanism"] == "CKM_RSA_X_509"
+        assert primary["parameters"]["mechanism_parameters"] == "null"
     assert effect["operation"] == "C_Encrypt" and effect["oracle"]["comparison"] == "match"
     assert raw.calls == ["create", "unwrap", "init", "effect", ("destroy", 20), ("destroy", 19)]
 
