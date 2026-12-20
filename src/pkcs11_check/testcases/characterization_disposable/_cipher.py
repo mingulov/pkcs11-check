@@ -107,7 +107,12 @@ def cipher_once(
     output = (CK_BYTE * capacity)()
     size = CK_ULONG(capacity)
     rv = cipher_output(s, encrypt, data, output, size)
-    facts.update(returned_length=int(size.value), output_pointer_present=True)
+    facts["output_pointer_present"] = True
+    # A refused call need not write the length. The only error with a
+    # defined size is BUFFER_TOO_SMALL, and an unchanged caller value
+    # does not prove that the module wrote it.
+    if rv == CKR_OK or (rv == CKR_BUFFER_TOO_SMALL and size.value != capacity):
+        facts["returned_length"] = int(size.value)
     if rv:
         record_output_rejection(
             s, encrypt, data, obs, rv, facts, key=key, cleanup_capacity=max(64, capacity + 16)
