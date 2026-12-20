@@ -132,7 +132,8 @@ class TransportDouble:
 
     def C_Encrypt(self, sh, data, n, out, size):  # noqa: N802
         assert sh == 3 and n == 16 and size._obj.value == 16
-        cipher = Cipher(algorithms.AES(self.keys[20]), modes.ECB()).encryptor()
+        # Independent public-data effect of the inert positive unwrap fixture.
+        cipher = Cipher(algorithms.AES(self.keys[20]), modes.ECB()).encryptor()  # nosec B305
         out[:16] = cipher.update(bytes(data[:n])) + cipher.finalize()
         self.calls.append("effect")
         return ck.CKR_OK

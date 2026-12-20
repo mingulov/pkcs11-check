@@ -26,6 +26,8 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases._attribute_values import (
+    MISSING_ATTRIBUTE,
+    attr_or_record,
     delivery_unproved,
     refusal_for,
     sentinel_without_ckr,
@@ -39,7 +41,6 @@ from pkcs11_check.testcases.characterization._measure import (
 )
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
     clean_refusal_ckr,
-    profile_attr_is_delivered,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
@@ -47,6 +48,9 @@ from pkcs11_check.testcases.characterization_disposable._crypto import (
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     disposable_objects as disposable_objects,
+)
+from pkcs11_check.testcases.characterization_disposable._session_guard import (
+    PqPublicIdentityReadError,
 )
 
 MESSAGE = b"pkcs11-check positive post-quantum public operation v1"
@@ -505,18 +509,24 @@ def _read_public(
     kind = ck.CKA_VALUE
     context = parent.context("C_GetAttributeValue")
     context.pop("advertised")  # Native mechanism flags do not advertise this attribute call.
-    params = {name: parent.parameters[name] for name in ("parameter_set", "key_type")}
+    identity = {name: parent.parameters[name] for name in ("parameter_set", "key_type")}
+    identity["check_method"] = "public_invariant"
+    value_params = {**identity, "key_encoding": "raw-public-value"}
 
-    def record_refusal(rv: int) -> None:
+    def record_refusal(rv: int, *, during_identity: bool = False) -> None:
         emit(
             parent.record_property,
             operation="C_GetAttributeValue",
             mechanism=None,
-            parameters=params,
+            parameters={**identity, "input_form": "public-class-type"}
+            if during_identity
+            else value_params,
             context=context,
             ckr=rv,
             behavior="rejected",
-            oracle_id=None,
+            oracle_id="standard-pq-public-class-type"
+            if during_identity
+            else "standard-pq-public-key-width",
         )
 
     try:
@@ -526,24 +536,30 @@ def _read_public(
         # measurement of attribute retrieval, never one of Sign or Decapsulate.
         if exc.rv not in (ck.CKR_ATTRIBUTE_TYPE_INVALID, ck.CKR_ATTRIBUTE_SENSITIVE):
             fail_measurement(parent.record_property, "C_GetAttributeValue", int(exc.rv))
-        record_refusal(int(exc.rv))
+        record_refusal(int(exc.rv), during_identity=isinstance(exc, PqPublicIdentityReadError))
         return None
-    if not profile_attr_is_delivered(attrs, kind):
-        refusal = clean_refusal_ckr(
-            (
-                (
-                    kind,
-                    refusal_for(attrs, kind),
-                    delivery_unproved(attrs, kind),
-                    sentinel_without_ckr(attrs, kind),
-                ),
-            )
-        )
+    delivery = (
+        kind,
+        refusal_for(attrs, kind),
+        delivery_unproved(attrs, kind),
+        sentinel_without_ckr(attrs, kind),
+    )
+    # This read asked for one attribute: no delivered values means absence.
+    if not attrs or delivery[1] is not None or delivery[2] or delivery[3]:
+        refusal = clean_refusal_ckr((delivery,))
         if refusal is not None:
             record_refusal(int(refusal))
             return None
         raise RuntimeError("Raw public key attribute delivery was unproved")
-    result = attrs[kind]
+    result = attr_or_record(
+        attrs,
+        kind,
+        label="fresh public PQ key value",
+        inherit_mechanism=False,
+        strict_delivery=True,
+    )
+    if result is MISSING_ATTRIBUTE:
+        raise RuntimeError("Raw public key attribute delivery was unproved")
     if not isinstance(result, bytes):
         raise RuntimeError("Raw public key attribute had an unexpected host type")
     emit(
@@ -551,11 +567,7 @@ def _read_public(
         operation="C_GetAttributeValue",
         mechanism=None,
         ckr=int(ck.CKR_OK),
-        parameters={
-            **params,
-            "key_encoding": "raw-public-value",
-            "check_method": "public_invariant",
-        },
+        parameters=value_params,
         context={**context, "returned_length": len(result)},
         behavior="returned",
         oracle_id="standard-pq-public-key-width",
