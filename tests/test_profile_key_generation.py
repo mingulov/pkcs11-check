@@ -168,6 +168,7 @@ def test_refused_generation_does_not_claim_metadata_or_use():
         ("rsa-2048", ck.CKM_RSA_PKCS_KEY_PAIR_GEN, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
         ("rsa-3072", ck.CKM_RSA_PKCS_KEY_PAIR_GEN, 3072, ck.CKM_SHA256_RSA_PKCS, 384),
         ("rsa-x931", ck.CKM_RSA_X9_31_KEY_PAIR_GEN, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
+        ("dsa-2048", ck.CKM_DSA_KEY_PAIR_GEN, 2048, ck.CKM_DSA_SHA256, 64),
         ("ed25519", ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, 255, ck.CKM_EDDSA, 64),
         ("ed448", ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, 448, ck.CKM_EDDSA, 114),
     ),
@@ -213,6 +214,13 @@ def test_new_signing_pair_has_independent_producer_and_native_role_evidence(
                 assert public[ck.CKA_EC_PARAMS] == bytes.fromhex(
                     "06032b6570" if case == "ed25519" else "06032b6571"
                 )
+            elif kind == ck.CKM_DSA_KEY_PAIR_GEN:
+                from pkcs11_check.testcases import _dsa_fixture as fixture
+
+                assert public[ck.CKA_PRIME] == fixture.DSA_2048_P
+                assert public[ck.CKA_SUBPRIME] == fixture.DSA_2048_Q
+                assert public[ck.CKA_BASE] == fixture.DSA_2048_G
+                assert all(k not in private for k in (ck.CKA_PRIME, ck.CKA_SUBPRIME, ck.CKA_BASE))
             else:
                 assert int.from_bytes(public[ck.CKA_MODULUS_BITS], sys.byteorder) == bits
                 assert public[ck.CKA_PUBLIC_EXPONENT] == bytes.fromhex("010001")

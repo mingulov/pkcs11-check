@@ -31,6 +31,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases._attribute_values import delivery_unproved, sentinel_without_ckr
+from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases.characterization._inventory import read_metadata
 from pkcs11_check.testcases.characterization._measure import (
     Comparison,
@@ -468,6 +469,7 @@ _PAIRS = {
     "rsa-2048": _Pair(ck.CKM_RSA_PKCS_KEY_PAIR_GEN, ck.CKK_RSA, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
     "rsa-3072": _Pair(ck.CKM_RSA_PKCS_KEY_PAIR_GEN, ck.CKK_RSA, 3072, ck.CKM_SHA256_RSA_PKCS, 384),
     "rsa-x931": _Pair(ck.CKM_RSA_X9_31_KEY_PAIR_GEN, ck.CKK_RSA, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
+    "dsa-2048": _Pair(ck.CKM_DSA_KEY_PAIR_GEN, ck.CKK_DSA, 2048, ck.CKM_DSA_SHA256, 64),
     "ed25519": _Pair(
         ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, ck.CKK_EC_EDWARDS, 255, ck.CKM_EDDSA, 64, "Ed25519"
     ),
@@ -500,6 +502,16 @@ def test_generated_signing_pair_workflow(
         fields.update(curve=recipe.curve, key_encoding="edwards-named-curve-oid")
         public[ck.CKA_EC_PARAMS] = encode_named_curve_parameters(recipe.curve)
         packed = mech_eddsa(recipe.effect)
+    elif recipe.key_type == ck.CKK_DSA:
+        fields.update(
+            digest_name="sha256",
+            key_encoding="dsa-domain-parameters",
+            parameter_set="rfc6979-a.2.2-dsa-2048-256",
+        )
+        public.update(
+            {ck.CKA_PRIME: DSA_2048_P, ck.CKA_SUBPRIME: DSA_2048_Q, ck.CKA_BASE: DSA_2048_G}
+        )
+        packed = None
     else:
         fields.update(digest_name="sha256", key_encoding="rsa-standard-exponent")
         public.update({ck.CKA_MODULUS_BITS: recipe.bits, ck.CKA_PUBLIC_EXPONENT: b"\x01\x00\x01"})
@@ -524,7 +536,9 @@ def test_generated_signing_pair_workflow(
         )
     except CkrAssertionError as exc:
         if not obs.refusal_if_measured(
-            int(exc.rv), "C_GenerateKeyPair", extra_rejections=(int(ck.CKR_CURVE_NOT_SUPPORTED),)
+            int(exc.rv),
+            "C_GenerateKeyPair",
+            extra_rejections=(int(ck.CKR_CURVE_NOT_SUPPORTED), int(ck.CKR_DOMAIN_PARAMS_INVALID)),
         ):
             raise
         return
