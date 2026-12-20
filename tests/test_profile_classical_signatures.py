@@ -41,6 +41,8 @@ def dsa_host_key():
         ),
         ("ec", "P-224", "sha224", "host_digest", ck.CKM_ECDSA),
         ("ec", "P-521", "sha512", "provider_message", ck.CKM_ECDSA_SHA512),
+        ("ec", "P-384", "sha384", "host_digest", ck.CKM_ECDSA),
+        ("ec", "P-384", "sha384", "provider_message", ck.CKM_ECDSA_SHA384),
         ("ec", "P-256", "sha1", "provider_message", ck.CKM_ECDSA_SHA1),
     ],
 )
@@ -52,6 +54,7 @@ def test_classical_input_form_and_external_check(
     curve_and_oid = {
         "P-224": (ec.SECP224R1, bytes.fromhex("06052b81040021")),
         "P-256": (ec.SECP256R1, bytes.fromhex("06082a8648ce3d030107")),
+        "P-384": (ec.SECP384R1, bytes.fromhex("06052b81040022")),
         "P-521": (ec.SECP521R1, bytes.fromhex("06052b81040023")),
     }
     sign = direction == "sign"
@@ -295,7 +298,7 @@ def test_new_classical_cases_require_full_disposable_selection():
     nodes = [
         line.removeprefix(prefix) for line in full.stdout.splitlines() if line.startswith(prefix)
     ]
-    assert len(nodes) == len(set(nodes)) == 48
+    assert len(nodes) == len(set(nodes)) == 52
     assert {node.partition("[")[0] for node in nodes} == {
         "test_dsa_signature",
         "test_ecdsa_signature",
