@@ -16,3 +16,19 @@ HKDF_PUBLIC_OUTPUT = {
     ck.CKA_PRIVATE: False,
     ck.CKA_VALUE_LEN: len(HKDF_PUBLIC_ANSWER),
 }
+
+# RFC 8032 §7.1 TEST 1, and RFC 8410 §3 id-Ed25519.
+# These fixtures are published test constants, never module-supplied secrets.
+ED25519_FIXTURE_OID = bytes.fromhex("06032b6570")
+ED25519_FIXTURE_SEED = bytes.fromhex(
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+)
+ED25519_PUBLIC_ANSWER = bytes.fromhex(
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+)
+# CKM_PUB_KEY_FROM_PRIV_KEY defaults CKA_DESTROYABLE to false (v3.2 §6.43.8).
+ED25519_DERIVED_PUBLIC_OUTPUT: dict[ck.CKA, int | bool] = {
+    ck.CKA_TOKEN: False,
+    ck.CKA_PRIVATE: False,
+    ck.CKA_DESTROYABLE: True,
+}

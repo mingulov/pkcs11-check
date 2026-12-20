@@ -1,10 +1,11 @@
 """Measure standard single-output derivations of explicitly public objects."""
 
+from collections.abc import Callable
 from typing import Literal
 
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.pack import mech_hkdf
+from pkcs11_check.raw.pack import PackedMechanism, mech_hkdf, mech_simple
 from pkcs11_check.raw.recipes import derive_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization._measure import (
@@ -21,6 +22,8 @@ from pkcs11_check.testcases.characterization_disposable._crypto import (
     disposable_objects as disposable_objects,  # pytest fixture
 )
 from pkcs11_check.testcases.characterization_disposable._public_derived_fixtures import (
+    ED25519_DERIVED_PUBLIC_OUTPUT,
+    ED25519_PUBLIC_ANSWER,
     HKDF_PUBLIC_ANSWER,
     HKDF_PUBLIC_INFO,
     HKDF_PUBLIC_OUTPUT,
@@ -90,6 +93,68 @@ def test_hkdf_data_public_input_known_answer(
         oracle_id="owned-public-hkdf-data-derive",
         record_property=record_property,
     )
+    _measure_public_result(
+        obs,
+        disposable_objects,
+        raw,
+        raw.create_hkdf_public_input,
+        HKDF_PUBLIC_OUTPUT,
+        mech_hkdf(mechanism, hash_mech=ck.CKM_SHA256, salt=HKDF_PUBLIC_SALT, info=HKDF_PUBLIC_INFO),
+        raw.prove_hkdf_public_output,
+        raw.compare_hkdf_public_output,
+        "hkdf-data-public-output-identity",
+        "hkdf-sha256-public-data-known-answer",
+    )
+
+
+def test_ed25519_public_key_from_private_known_answer(
+    disposable_objects: OwnedObjects, record_property: RecordProperty
+) -> None:
+    """Check only the derived public point, never the temporary private input."""
+    raw = disposable_objects.session.raw
+    if not isinstance(raw, SessionObjectGuard):
+        raise AdmissionError("Disposable public output requires the guarded fixture session.")
+    mechanism = ck.CKM_PUB_KEY_FROM_PRIV_KEY
+    obs = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+        parameters={
+            "curve": "Ed25519",
+            "output_length": len(ED25519_PUBLIC_ANSWER),
+            "input_form": "rfc8032-session-fixture",
+            "mechanism_parameters": "null",
+            "effect": "public-point-known-answer",
+        },
+        oracle_id="owned-ed25519-public-from-private",
+        record_property=record_property,
+    )
+    _measure_public_result(
+        obs,
+        disposable_objects,
+        raw,
+        raw.create_ed25519_public_derive_fixture,
+        ED25519_DERIVED_PUBLIC_OUTPUT,
+        mech_simple(mechanism),
+        raw.prove_derived_ed25519_public,
+        raw.compare_derived_ed25519_point,
+        "ed25519-derived-public-key-identity",
+        "rfc8032-ed25519-derived-public-point",
+    )
+
+
+def _measure_public_result(
+    obs: CryptoObservation,
+    objects: OwnedObjects,
+    raw: SessionObjectGuard,
+    create: Callable[[], int],
+    template: dict[ck.CKA, int | bool],
+    params: PackedMechanism,
+    prove: Callable[[int], tuple[int, bool | None]],
+    compare: Callable[[int], tuple[int, bool | None]],
+    identity_oracle: str,
+    answer_oracle: str,
+) -> None:
+    session = objects.session
     obs.no_operation_if_unadvertised(session)
     obs.require_functions(
         session,
@@ -99,14 +164,11 @@ def test_hkdf_data_public_input_known_answer(
         "C_DestroyObject",
         check_flag=True,
     )
-    base = obs.import_handle(disposable_objects, raw.create_hkdf_public_input)
-    params = mech_hkdf(
-        mechanism, hash_mech=ck.CKM_SHA256, salt=HKDF_PUBLIC_SALT, info=HKDF_PUBLIC_INFO
-    )
+    base = obs.import_handle(objects, create)
     try:
-        handle = disposable_objects.add(
+        handle = objects.add(
             lambda: derive_key(
-                raw, session.sh, base, mechanism, HKDF_PUBLIC_OUTPUT, mech_param=params
+                session.raw, session.sh, base, obs.mechanism, template, mech_param=params
             )
         )
     except CkrAssertionError as exc:
@@ -117,14 +179,7 @@ def test_hkdf_data_public_input_known_answer(
         obs.complete(comparison="not_applicable", facts={"effect": "metadata-function-unavailable"})
         return
     obs.complete(comparison="not_applicable")
-    identity = raw.prove_hkdf_public_output(handle)
-    _read_receipt(
-        obs, identity, check="public_invariant", oracle_id="hkdf-data-public-output-identity"
-    )
+    identity = prove(handle)
+    _read_receipt(obs, identity, check="public_invariant", oracle_id=identity_oracle)
     if identity[1] is True:
-        _read_receipt(
-            obs,
-            raw.compare_hkdf_public_output(handle),
-            check="known_answer",
-            oracle_id="hkdf-sha256-public-data-known-answer",
-        )
+        _read_receipt(obs, compare(handle), check="known_answer", oracle_id=answer_oracle)

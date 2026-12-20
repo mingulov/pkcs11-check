@@ -8,7 +8,7 @@ from typing import Any, Literal, cast
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.recipes import create_object, import_secret_key
+from pkcs11_check.raw.recipes import create_object, import_ec_private_key, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -52,6 +52,10 @@ from pkcs11_check.testcases.characterization_disposable._ike1_prf_fixture import
     IKE1_PRF_SKEYID,
 )
 from pkcs11_check.testcases.characterization_disposable._public_derived_fixtures import (
+    ED25519_DERIVED_PUBLIC_OUTPUT,
+    ED25519_FIXTURE_OID,
+    ED25519_FIXTURE_SEED,
+    ED25519_PUBLIC_ANSWER,
     HKDF_PUBLIC_ANSWER,
     HKDF_PUBLIC_INFO,
     HKDF_PUBLIC_INPUT,
@@ -203,6 +207,7 @@ _DERIVATIONS = {
     *_FIXED_HASH_DERIVATIONS,
     ck.CKM_HKDF_DERIVE,
     ck.CKM_HKDF_DATA,
+    ck.CKM_PUB_KEY_FROM_PRIV_KEY,
     CKM_ECDH1_DERIVE,
     ck.CKM_ECDH1_COFACTOR_DERIVE,
     ck.CKM_DH_PKCS_DERIVE,
@@ -972,6 +977,8 @@ class SessionObjectGuard:
         self._hkdf_public_inputs: set[int] = set()
         self._hkdf_public_outputs: set[int] = set()
         self._proved_public_outputs: set[int] = set()
+        self._ed25519_public_derive_inputs: set[int] = set()
+        self._ed25519_public_derive_outputs: set[int] = set()
 
     def import_ike1_prf_fixture(self, role: Literal["skeyid", "gxy"]) -> int:
         """Create only the named fixed fixture and tag its actual fresh handle."""
@@ -1085,6 +1092,43 @@ class SessionObjectGuard:
         if handle not in self._hkdf_public_outputs:
             raise AdmissionError("Disposable HKDF data requires a new scoped output handle.")
         return self._compare_fixed_public_output(handle, ck.CKA_VALUE, HKDF_PUBLIC_ANSWER)
+
+    def create_ed25519_public_derive_fixture(self) -> int:
+        """Provision the fixed test seed; no native private-key read is authorized."""
+        handle = import_ec_private_key(
+            cast(RawPKCS11, self),
+            self._session,
+            ec_params=ED25519_FIXTURE_OID,
+            value=ED25519_FIXTURE_SEED,
+            key_type=int(ck.CKK_EC_EDWARDS),
+            attrs={
+                ck.CKA_TOKEN: False,
+                ck.CKA_PRIVATE: False,
+                ck.CKA_SENSITIVE: True,
+                ck.CKA_EXTRACTABLE: False,
+                ck.CKA_DERIVE: True,
+            },
+        )
+        self._ed25519_public_derive_inputs.add(handle)
+        return handle
+
+    def prove_derived_ed25519_public(self, handle: int) -> tuple[int, bool | None]:
+        if handle not in self._ed25519_public_derive_outputs:
+            raise AdmissionError("Disposable Ed25519 public derivation requires its fresh output.")
+        return self._prove_public_output(
+            handle,
+            (
+                (ck.CKA_CLASS, ck.CKO_PUBLIC_KEY),
+                (ck.CKA_KEY_TYPE, ck.CKK_EC_EDWARDS),
+                (ck.CKA_TOKEN, False),
+                (ck.CKA_PRIVATE, False),
+            ),
+        )
+
+    def compare_derived_ed25519_point(self, handle: int) -> tuple[int, bool | None]:
+        if handle not in self._ed25519_public_derive_outputs:
+            raise AdmissionError("Disposable Ed25519 public derivation requires its fresh output.")
+        return self._compare_fixed_public_output(handle, ck.CKA_EC_POINT, ED25519_PUBLIC_ANSWER)
 
     def read_generated_domain_metadata(self, handle: int) -> tuple[int, tuple[int, ...] | None]:
         """Only read stable public scalars from a fresh tagged domain handle."""
@@ -1209,14 +1253,16 @@ class SessionObjectGuard:
             handle in self._generated_domain_parameters for handle in handles_in
         ):
             raise AdmissionError("Disposable domain handles have no generic object permissions.")
-        if any(handle in self._hkdf_public_outputs for handle in handles_in) and (
-            name != "C_DestroyObject"
+        public_derive_outputs = self._hkdf_public_outputs | self._ed25519_public_derive_outputs
+        public_derive_inputs = self._hkdf_public_inputs | self._ed25519_public_derive_inputs
+        if name != "C_DestroyObject" and any(
+            handle in public_derive_outputs for handle in handles_in
         ):
-            raise AdmissionError("Disposable HKDF data outputs have no generic object access.")
-        if any(handle in self._hkdf_public_inputs for handle in handles_in) and (
-            name not in ("C_DeriveKey", "C_DestroyObject")
+            raise AdmissionError("Disposable public derive outputs have no generic object access.")
+        if name not in ("C_DeriveKey", "C_DestroyObject") and any(
+            handle in public_derive_inputs for handle in handles_in
         ):
-            raise AdmissionError("Disposable HKDF data inputs have no generic object access.")
+            raise AdmissionError("Disposable public derive inputs have no generic object access.")
         if name == "C_DestroyObject" and self.is_destroy_deferred(_int(args[1])):
             raise AdmissionError("Disposable profile object is deferred to session teardown.")
         if name == "C_GetAttributeValue":
@@ -1259,6 +1305,7 @@ class SessionObjectGuard:
             domain_recipe = _validate_domain_generation(args[1], args[2], _int(args[3]))
         tls_master_output = False
         hkdf_public_output = False
+        ed25519_public_output = False
         if name == "C_DeriveKey":
             base = _int(args[2])
             _no_additional_derived_keys(
@@ -1267,8 +1314,8 @@ class SessionObjectGuard:
                 - self._tls_masters
                 - self._ike1_prf_roles.keys()
                 - self._generated_domain_parameters.keys()
-                - self._hkdf_public_inputs
-                - self._hkdf_public_outputs,
+                - public_derive_inputs
+                - public_derive_outputs,
                 base,
             )
             mechanism = args[1]._obj
@@ -1277,6 +1324,17 @@ class SessionObjectGuard:
                 raise AdmissionError("Disposable HKDF data requires only its own public input.")
             if hkdf_public_output:
                 _validate_hkdf_public_output(mechanism, args[3], _int(args[4]))
+            ed25519_public_output = mechanism.mechanism == ck.CKM_PUB_KEY_FROM_PRIV_KEY
+            if ed25519_public_output != (base in self._ed25519_public_derive_inputs):
+                raise AdmissionError("Disposable Ed25519 public derivation requires its fixture.")
+            if ed25519_public_output:
+                if mechanism.pParameter or mechanism.ulParameterLen:
+                    raise AdmissionError(
+                        "Disposable Ed25519 public derivation has NULL parameters."
+                    )
+                _validate_public_output_template(
+                    args[3], _int(args[4]), ED25519_DERIVED_PUBLIC_OUTPUT
+                )
             if base in self._ike1_prf_roles and mechanism.mechanism != ck.CKM_IKE1_PRF_DERIVE:
                 raise AdmissionError("Disposable IKEv1 PRF inputs are not generic derive bases.")
             if mechanism.mechanism == ck.CKM_IKE1_PRF_DERIVE:
@@ -1330,6 +1388,8 @@ class SessionObjectGuard:
                 self._tls_masters.add(handles[0])
             if hkdf_public_output:
                 self._hkdf_public_outputs.add(handles[0])
+            if ed25519_public_output:
+                self._ed25519_public_derive_outputs.add(handles[0])
             if role is not None:
                 self._authenticated_roles[handles[0]] = role
             if name == "C_CreateObject" and any(
@@ -1377,6 +1437,8 @@ class SessionObjectGuard:
             self._generated_domain_parameters.pop(_int(args[1]), None)
             self._hkdf_public_inputs.discard(_int(args[1]))
             self._hkdf_public_outputs.discard(_int(args[1]))
+            self._ed25519_public_derive_inputs.discard(_int(args[1]))
+            self._ed25519_public_derive_outputs.discard(_int(args[1]))
             self._proved_public_outputs.discard(_int(args[1]))
         return rv
 
