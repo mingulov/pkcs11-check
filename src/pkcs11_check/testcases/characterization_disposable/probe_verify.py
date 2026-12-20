@@ -163,6 +163,7 @@ def test_rsa_pss_verify_public_signature(
         operation="C_Verify",
         mechanism=mech,
         parameters={
+            "check_method": "known_answer",
             "key_bits": row["key_bits"],
             "key_usage": "verify",
             "message_length": len(data),
@@ -218,6 +219,7 @@ def test_ecdsa_verify_public_signature(
         operation="C_Verify",
         mechanism=mech,
         parameters={
+            "check_method": "known_answer",
             "key_bits": int(curve[2:]),
             "key_usage": "verify",
             "message_length": len(data),
@@ -272,6 +274,7 @@ def test_eddsa_verify_public_signature(
         operation="C_Verify",
         mechanism=CKM_EDDSA,
         parameters={
+            "check_method": "known_answer",
             "key_bits": 255 if curve == "Ed25519" else 448,
             "key_usage": "verify",
             "message_length": len(data),
