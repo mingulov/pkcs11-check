@@ -63,7 +63,7 @@ def test_rfc5114_public_control_matches_pinned_transcription_and_aes():
         assert hashlib.sha256(value).hexdigest() == digest
     # Match the independent OpenSSL EVP AES256 control against the published
     # sample suffix, without depending on a deprecated DH backend in CI.
-    op = Cipher(algorithms.AES(X942_APPENDIX_A3_TRAILING_32), modes.ECB()).encryptor()
+    op = Cipher(algorithms.AES(X942_APPENDIX_A3_TRAILING_32), modes.ECB()).encryptor()  # nosec B305
     assert op.update(bytes(range(16))) + op.finalize() == _EFFECT
 
 

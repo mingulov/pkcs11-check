@@ -127,7 +127,7 @@ class Module:
         self.calls.append("effect")
         block = bytes(data[:n])
         assert sh == 3 and block == bytes(range(16)) and length._obj.value == 16
-        crypt = Cipher(algorithms.AES(self.derived), modes.ECB()).encryptor()
+        crypt = Cipher(algorithms.AES(self.derived), modes.ECB()).encryptor()  # nosec B305
         value = crypt.update(block) + crypt.finalize()
         out[:16] = bytes(16) if self.mode == "wrong" else value
         length._obj.value = 16

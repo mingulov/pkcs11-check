@@ -73,12 +73,15 @@ class Module:
         self.calls.append(("read", key))
         for a in attrs[:count]:
             assert a.type == ck.CKA_LABEL
+            if self.mode == "label-refused":
+                a.ulValueLen = ck.CK_UNAVAILABLE_INFORMATION
+                continue
             label = self.handles[key][a.type]
-            if a.pValue:
+            if a.pValue and self.mode != "label-unwritten":
                 assert a.ulValueLen >= len(label)
                 ctypes.memmove(a.pValue, label, len(label))
             a.ulValueLen = len(label)
-        return ck.CKR_OK
+        return ck.CKR_ATTRIBUTE_TYPE_INVALID if self.mode == "label-refused" else ck.CKR_OK
 
     def C_SetAttributeValue(self, sh, key, ptr, n):  # noqa: N802
         assert (sh, key) == (3, 31)
@@ -100,7 +103,7 @@ class Module:
 
     def C_Encrypt(self, sh, data, n, out, length):  # noqa: N802
         assert sh == 3 and n == 16 and length._obj.value == 16
-        crypt = Cipher(algorithms.AES(self.handles[self.active][ck.CKA_VALUE]), modes.ECB())
+        crypt = Cipher(algorithms.AES(self.handles[self.active][ck.CKA_VALUE]), modes.ECB())  # nosec B305
         encrypt = crypt.encryptor()
         self.calls.append(("encrypt", self.active))
         result = encrypt.update(bytes(data[:n])) + encrypt.finalize()
@@ -180,6 +183,20 @@ def test_lifecycle_missing_size_delivery_is_not_a_measured_zero():
         for row in rows
         if row["operation"] == "C_GetObjectSize"
     )
+
+
+@pytest.mark.parametrize("mode", ("label-unwritten", "label-refused"))
+def test_lifecycle_public_label_absence_is_a_profile_receipt_not_a_mismatch(mode):
+    raw, rows = _exercise(mode)
+    reads = [row for row in rows if row["operation"] == "C_GetAttributeValue"]
+    assert len(reads) == 3 and raw.calls[-2:] == [("destroy", 31), ("destroy", 19)]
+    for row in reads:
+        assert row["oracle"] is None
+        if mode == "label-unwritten":
+            assert row["ckr"] == ck.CKR_OK and row["context"]["effect"] == "delivery-unproved"
+        else:
+            assert row["ckr"] == ck.CKR_ATTRIBUTE_TYPE_INVALID and row["behavior"] == "refused"
+    assert [row["oracle"]["comparison"] for row in rows[-2:]] == ["match", "match"]
 
 
 def test_lifecycle_refusal_and_no_effect_are_distinct():

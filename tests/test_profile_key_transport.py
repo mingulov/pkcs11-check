@@ -155,7 +155,7 @@ class Module:
         block = bytes(data[:n])
         if self.direction == "unwrap":
             assert block == bytes(range(16))
-            enc = Cipher(algorithms.AES(self.handles[31]), modes.ECB()).encryptor()
+            enc = Cipher(algorithms.AES(self.handles[31]), modes.ECB()).encryptor()  # nosec B305
             return self._write(enc.update(block) + enc.finalize(), out, length)
         assert n == (16 if self.variant == "kw" else 20)
         return self._write(_wrapped(self.variant, block), out, length)
@@ -331,7 +331,7 @@ def test_classic_transport_checks_actual_output_with_typed_params(case, mechanis
             assert m.mechanism == mechanism
             if mode == "ecb":
                 assert m.ulParameterLen == 0 and not m.pParameter
-                host_mode = modes.ECB()
+                host_mode = modes.ECB()  # nosec B305
             elif mode == "ctr":
                 assert m.ulParameterLen == ctypes.sizeof(ck.CK_AES_CTR_PARAMS)
                 params = ck.CK_AES_CTR_PARAMS.from_address(m.pParameter)
