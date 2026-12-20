@@ -14,6 +14,7 @@ from pkcs11_check.raw.recipes import import_pqc_public_key
 from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
+    not_attempted,
     public_vector_or_skip,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -40,14 +41,17 @@ _KEYS = {
     "SLH-DSA-SHA2-128s": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHA2_128S, 32, 7856),
     "SLH-DSA-SHA2-128f": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHA2_128F, 32, 17088),
     "SLH-DSA-SHAKE-192s": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHAKE_192S, 48, 16224),
+    "SLH-DSA-SHAKE-128s": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHAKE_128S, 32, 7856),
+    "SLH-DSA-SHA2-192s": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHA2_192S, 48, 16224),
+    "SLH-DSA-SHA2-256f": KeyForm(ck.CKK_SLH_DSA, ck.CKP_SLH_DSA_SHA2_256F, 64, 49856),
 }
 
 
 class DigestForm(NamedTuple):
     acvp_name: str
     digest: ck.CKM | None
-    named_ml: ck.CKM
-    named_slh: ck.CKM
+    named_ml: ck.CKM | None
+    named_slh: ck.CKM | None
 
 
 _HASH = {
@@ -69,6 +73,13 @@ _HASH = {
     "sha3_256": DigestForm(
         "SHA3-256", ck.CKM_SHA3_256, ck.CKM_HASH_ML_DSA_SHA3_256, ck.CKM_HASH_SLH_DSA_SHA3_256
     ),
+    "sha3_512": DigestForm(
+        "SHA3-512", ck.CKM_SHA3_512, ck.CKM_HASH_ML_DSA_SHA3_512, ck.CKM_HASH_SLH_DSA_SHA3_512
+    ),
+    # The SHA-512/t algorithms have their own digest IDs, but no named
+    # HashML/HashSLH mechanism in PKCS #11 v3.2.
+    "sha512_224": DigestForm("SHA2-512/224", ck.CKM_SHA512_224, None, None),
+    "sha512_256": DigestForm("SHA2-512/256", ck.CKM_SHA512_256, None, None),
     # PKCS #11 v3.2 has named signature mechanisms, but no standalone SHAKE
     # digest identifier to marshal in CK_HASH_SIGN_ADDITIONAL_CONTEXT.
     "shake128": DigestForm(
@@ -146,7 +157,12 @@ def _verify_acvp_public_signature(
             external = True
             mech = ck.CKM_HASH_ML_DSA if ml else ck.CKM_HASH_SLH_DSA
         elif route == "named":
-            mech = digest.named_ml if ml else digest.named_slh
+            named = digest.named_ml if ml else digest.named_slh
+            if named is None:
+                raise RuntimeError(
+                    "The published digest has no named PKCS #11 PQ signature mechanism"
+                )
+            mech = named
         else:
             raise RuntimeError("Unreviewed PQ digest input form")
     vector = public_vector_or_skip(
@@ -173,7 +189,10 @@ def _verify_acvp_public_signature(
     context = vector.context or None
     if external:
         assert digest is not None and digest.digest is not None
-        message = hashlib.new(digest_name, message).digest()
+        try:
+            message = hashlib.new(digest_name, message).digest()
+        except ValueError:
+            not_attempted(record_property, "C_Verify", mech, "single", "host_oracle_unavailable")
         params["input_form"] = "host_digest"
         packed = mech_hash_sign_context(mech, digest.digest, context=context)
     else:
@@ -225,6 +244,10 @@ def _verify_acvp_public_signature(
         (15, "named-shake128"),
         (380, "external-sha384"),
         (380, "named-sha384"),
+        (351, "external-sha512_224"),
+        (295, "external-sha512_256"),
+        (75, "external-sha3_512"),
+        (75, "named-sha3_512"),
     ),
 )
 def test_slhdsa_verify_acvp_public_signature(
