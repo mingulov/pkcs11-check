@@ -116,6 +116,7 @@ def test_rsa_pss_sign_checked_by_host(
         operation="C_Sign",
         mechanism=mech,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": 2048,
             "key_usage": "sign",
             "message_length": len(data),
@@ -182,6 +183,7 @@ def test_ecdsa_p256_sha3_sign_checked_by_host(
         operation="C_Sign",
         mechanism=mech,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": 256,
             "key_usage": "sign",
             "message_length": len(data),
@@ -235,6 +237,7 @@ def test_eddsa_sign_checked_by_host(
         operation="C_Sign",
         mechanism=CKM_EDDSA,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": 255 if ed255 else 448,
             "key_usage": "sign",
             "message_length": len(_MESSAGE),

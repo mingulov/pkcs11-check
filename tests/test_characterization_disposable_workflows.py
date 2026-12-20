@@ -56,6 +56,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS_PSS,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -64,6 +65,7 @@ from pkcs11_check.testcases.characterization_disposable import (
     probe_key_workflows,
     probe_keypair,
     probe_sign,
+    probe_verify,
 )
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
     clean_refusal_ckr,
@@ -253,9 +255,72 @@ def test_positive_signing_checks_provider_bytes_externally(case, parameter: str,
     assert raw.operations == ["create", "sign_init", "sign", "destroy"]
     assert not raw.objects
     assert value["operation"] == "C_Sign" and value["context"]["returned_stage"] == "C_Sign"
+    assert value["parameters"]["check_method"] == "independent_implementation"
     assert value["oracle"]["id"].startswith("host-external-verify-")
     assert value["oracle"]["comparison"] == ("mismatch" if corrupt else "match")
     assert "signature_hex" not in repr(value)
+
+
+@pytest.mark.parametrize(
+    ("case", "args", "method"),
+    (
+        (probe_sign.test_eddsa_sign_checked_by_host, ("Ed25519",), "independent_implementation"),
+        (
+            probe_verify.test_rsa_pss_verify_public_signature,
+            ("rsa2048-sha256-mgf-sha256-salt32-msg5", "host_digest"),
+            "known_answer",
+        ),
+        (
+            probe_verify.test_ecdsa_verify_public_signature,
+            ("p256-sha3_256", "host_digest"),
+            "known_answer",
+        ),
+        (
+            probe_verify.test_eddsa_verify_public_signature,
+            ("ed25519", "raw", "null"),
+            "known_answer",
+        ),
+    ),
+)
+def test_classical_signature_method_is_stable_across_refusal(case, args, method):
+    from pkcs11_check.core.characterization.observation import valid_observation
+
+    class ReceiptDouble(WorkflowDouble):
+        def __init__(self, refuse):
+            super().__init__()
+            self.refuse = refuse
+
+        def C_SignInit(self, s, mechanism, handle):  # noqa: N802
+            rv = super().C_SignInit(s, mechanism, handle)
+            return int(CKR_FUNCTION_NOT_SUPPORTED) if self.refuse else rv
+
+        def C_VerifyInit(self, s, mechanism, handle):  # noqa: N802
+            assert s == 3 and handle in self.objects
+            return int(CKR_FUNCTION_NOT_SUPPORTED) if self.refuse else int(CKR_OK)
+
+        def C_Verify(self, s, data, n, signature, sn):  # noqa: N802
+            assert s == 3 and sn > 0 and not self.refuse
+            return int(CKR_OK)
+
+    rows = []
+    for refuse in (False, True):
+        raw = ReceiptDouble(refuse)
+        objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
+        receipts = []
+        try:
+            case(objects, lambda _, row: receipts.append(row), *args)
+        finally:
+            objects.close()
+        [row] = receipts
+        assert valid_observation(row)
+        rows.append(row)
+    positive, refusal = rows
+    assert positive["parameters"]["check_method"] == method
+    assert positive["parameters"] == refusal["parameters"]
+    assert positive["oracle"]["comparison"] == "match"
+    assert refusal["ckr"] == CKR_FUNCTION_NOT_SUPPORTED
+    assert refusal["oracle"]["comparison"] == "not_applicable"
+    assert refusal["context"]["returned_stage"] == refusal["operation"] + "Init"
 
 
 @pytest.mark.parametrize(
