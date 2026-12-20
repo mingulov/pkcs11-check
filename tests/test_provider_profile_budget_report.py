@@ -64,6 +64,14 @@ def test_native_limit_is_an_unverified_units_diagnostic(
     assert "held, excluded and unscheduled cases: unknown" in human.stdout
     assert "measured mismatch" in human.stdout and "measured match" in human.stdout
     assert _PRIVATE not in human.stdout + human.stderr + machine.stdout + machine.stderr
+    compact = _cli(tmp_path, "profile", *args, "--summary")
+    assert compact.returncode == 0, compact.stderr
+    assert (
+        "profile  Native results summary reports incomplete (binding unverified)." in compact.stdout
+    )
+    assert f"{unstarted} execution unit(s) reported unstarted" in compact.stdout
+    assert f"Profile {label} diagnostic (binding unverified)" in compact.stdout
+    assert _PRIVATE not in compact.stdout + compact.stderr
     assert (_sha(raw), _sha(results)) == before
 
 
