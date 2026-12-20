@@ -1,7 +1,7 @@
 """Bounded classic and message signing/verification for owned Profile objects."""
 
 from collections.abc import Callable
-from ctypes import byref
+from ctypes import addressof, byref
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -53,9 +53,11 @@ class SignatureForm:
         suffix = "Message" if self.shape in ("message", "message_multipart") else ""
         return f"C_{self._action}{suffix}"
 
-    def _steps(self, parts: tuple[bytes, ...], signature_args: tuple[Any, ...]) -> list[_Step]:
+    def _steps(
+        self, parts: tuple[bytes | None, ...], signature_args: tuple[Any, ...]
+    ) -> list[_Step]:
         action = self._action
-        data = [(to_ubyte_buf(part), len(part)) for part in parts]
+        data = [(None, 0) if part is None else (to_ubyte_buf(part), len(part)) for part in parts]
         match self.shape:
             case "single":
                 return [(self.operation, (*data[0], *signature_args))]
@@ -87,7 +89,7 @@ class SignatureForm:
         obs: CryptoObservation,
         create: Callable[[], int] | OwnedSignatureKey,
         packed: PackedMechanism,
-        parts: tuple[bytes, ...],
+        parts: tuple[bytes | None, ...],
         signature_args: tuple[Any, ...],
         output_length: ck.CK_ULONG | None = None,
         *,
@@ -96,6 +98,8 @@ class SignatureForm:
         message = self.shape in ("message", "message_multipart")
         if not parts or (self.shape in ("single", "message") and len(parts) != 1):
             raise ValueError("Signature parts do not match the selected call form.")
+        if None in parts and (self.direction, self.shape) != ("sign", "single"):
+            raise ValueError("NULL data requires a single-part signing form.")
         if (obs.operation, obs.call_shape) != (self.operation, self.shape):
             raise ValueError("Signature observation does not match the selected call form.")
         if packed.ck.mechanism != obs.mechanism:
@@ -197,6 +201,21 @@ class SignatureForm:
         check: Callable[[bytes], bool],
     ) -> bytes | None:
         """Use a fixed capacity and return checked bytes only to the case."""
+        return self.sign_checked_buffer(
+            objects, obs, create, packed, parts, capacity, lambda _base, actual: check(actual)
+        )
+
+    def sign_checked_buffer(
+        self,
+        objects: OwnedObjects,
+        obs: CryptoObservation,
+        create: Callable[[], int] | OwnedSignatureKey,
+        packed: PackedMechanism,
+        parts: tuple[bytes | None, ...],
+        capacity: int,
+        check: Callable[[int, bytes], bool],
+    ) -> bytes | None:
+        """Supply the buffer base for validating offsets in structured signing output."""
         if self.direction != "sign" or capacity <= 0:
             raise ValueError("A signing form requires a positive output capacity.")
         output = (ck.CK_BYTE * capacity)()
@@ -211,7 +230,7 @@ class SignatureForm:
             actual = bytes(output[: length.value])
             if not any(actual):
                 comparison = "not_applicable"  # An unchanged zero buffer cannot prove delivery.
-            elif check(actual):
+            elif check(addressof(output), actual):
                 comparison = "match"
         obs.complete(comparison=comparison, stage=stage, facts=facts)
         return actual if comparison == "match" else None

@@ -27,13 +27,14 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 
 _ROOT, _MODULE, _RECEIPT, _LOG, _ATTEMPTS = map(Path, sys.argv[1:6])
 _MODE = sys.argv[6]
-_INTERFACE = "3.0" if _MODE.startswith(("aead-", "message-")) else "2.40"
+_INTERFACE = "3.0" if _MODE.startswith(("aead-", "message-", "hotp-")) else "2.40"
 if _MODE.startswith(("message-pq-", "verify-signature-")):
     _INTERFACE = "3.2"
 _CLASSICAL = _MODE.startswith("message-signature-")
 _EDWARDS = _MODE.startswith("message-eddsa-")
 _PQ = _MODE.startswith("message-pq-")
 _SIGNATURE_FIRST = _MODE.startswith("verify-signature-")
+_HOTP = _MODE.startswith("hotp-")
 _ASYMMETRIC_SIGNATURE = _CLASSICAL or _EDWARDS or _PQ
 _SIGNATURE_MODE = _ASYMMETRIC_SIGNATURE or _MODE.startswith("message-mac-")
 _CALLS: Counter[str] = Counter()
@@ -90,6 +91,8 @@ _SIGNATURE_FIRST_WIDTHS = {
     ck.CKM_SLH_DSA: 7856,
 }
 _FIRST_SIGNATURES: dict[int, tuple[int, int, bytes, bytearray, bytes]] = {}
+_HOTP_OPERATIONS = {"C_SignInit", "C_Sign", "C_SessionCancel"}
+_HOTP_ACTIVE: dict[int, int] = {}
 _CLASSICAL_MECHANISMS = {ck.CKM_SHA256_RSA_PKCS, ck.CKM_SHA256_RSA_PKCS_PSS, ck.CKM_ECDSA_SHA256}
 _PQ_MECHANISMS = {
     ck.CKM_ML_DSA,
@@ -330,6 +333,90 @@ def _pq_effect(
         answer = bytes((answer[0] ^ 1,)) + answer[1:]
     _write_output(inputs, answer)
     return ck.CKR_OK
+
+
+def _hotp_call(name: str, args: tuple[Any, ...]) -> int:
+    sh = args[0]
+    if name == "C_SignInit":
+        _, mech_arg, handle = args
+        assert sh not in _HOTP_ACTIVE and _HANDLES[handle] == sh
+        attrs = _SIGNATURE_KEYS[handle]
+        assert attrs[ck.CKA_CLASS] == bytes(ck.CK_ULONG(ck.CKO_OTP_KEY))
+        assert attrs[ck.CKA_KEY_TYPE] == bytes(ck.CK_ULONG(ck.CKK_HOTP))
+        assert attrs[ck.CKA_SIGN] == attrs[ck.CKA_SENSITIVE] == b"\x01"
+        assert attrs[ck.CKA_EXTRACTABLE] == b"\x00" and ck.CKA_VERIFY not in attrs
+        assert attrs[ck.CKA_VALUE] == b"12345678901234567890"
+        assert attrs[ck.CKA_OTP_COUNTER] == bytes(8)
+        mandatory = bytes(ck.CK_ULONG(ck.CK_OTP_PARAM_MANDATORY))
+        assert attrs[ck.CKA_OTP_COUNTER_REQUIREMENT] == mandatory
+        for field in (
+            ck.CKA_OTP_PIN_REQUIREMENT,
+            ck.CKA_OTP_TIME_REQUIREMENT,
+            ck.CKA_OTP_CHALLENGE_REQUIREMENT,
+        ):
+            assert attrs[field] == bytes(ck.CK_ULONG(ck.CK_OTP_PARAM_IGNORED))
+        assert attrs[ck.CKA_OTP_FORMAT] == bytes(ck.CK_ULONG(ck.CK_OTP_FORMAT_DECIMAL))
+        assert attrs[ck.CKA_OTP_LENGTH] == bytes(ck.CK_ULONG(6))
+        mech = mech_arg._obj
+        assert mech.mechanism == ck.CKM_HOTP
+        assert mech.ulParameterLen == ctypes.sizeof(ck.CK_OTP_PARAMS)
+        params = ck.CK_OTP_PARAMS.from_address(mech.pParameter)
+        assert params.ulCount == 2
+        entries = (ck.CK_OTP_PARAM * 2).from_address(params.pParams)
+        fields = [
+            (entry.type, ctypes.string_at(entry.pValue, entry.ulValueLen)) for entry in entries
+        ]
+        assert fields == [
+            (ck.CK_OTP_COUNTER, (1).to_bytes(8, "big")),
+            (ck.CK_OTP_FLAGS, bytes(ck.CK_FLAGS(ck.CKF_EXCLUDE_PIN))),
+        ]
+        if _MODE == "hotp-init-refused":
+            return ck.CKR_MECHANISM_PARAM_INVALID
+        _HOTP_ACTIVE[sh] = handle
+        return ck.CKR_OK
+
+    assert _HOTP_ACTIVE[sh] in _SIGNATURE_KEYS
+    if name == "C_SessionCancel":
+        assert args[1] == ck.CKF_SIGN and _MODE == "hotp-cancel-interrupted"
+        raise RuntimeError("Scripted interruption during HOTP cancellation")
+    assert name == "C_Sign"
+    _, data, data_size, output, size_arg = args
+    assert data is None and data_size == 0 and output is not None
+    size = size_arg._obj
+    assert size.value == 512
+    if _MODE == "hotp-cancel-interrupted":
+        size.value += 1
+        return ck.CKR_BUFFER_TOO_SMALL
+    del _HOTP_ACTIVE[sh]
+    if _MODE == "hotp-data-refused":
+        return ck.CKR_FUNCTION_NOT_SUPPORTED
+    _write_hotp_output(output, size)
+    return ck.CKR_OK
+
+
+def _write_hotp_output(output: ctypes.Array[ck.CK_BYTE], size: ck.CK_ULONG) -> None:
+    base = ctypes.addressof(output)
+    header_size = ctypes.sizeof(ck.CK_OTP_SIGNATURE_INFO)
+    entries_size = ctypes.sizeof(ck.CK_OTP_PARAM) * 2
+    value_start = header_size + entries_size
+    otp = b"287083" if _MODE == "hotp-wrong-code" else b"287082"
+    counter = (1).to_bytes(8, "big")
+    total = value_start + len(counter) + len(otp)
+    assert total < size.value
+    if _MODE != "hotp-no-output":
+        header = ck.CK_OTP_SIGNATURE_INFO.from_buffer(output)
+        header.pParams = base + header_size
+        header.ulCount = 2
+        entries = (ck.CK_OTP_PARAM * 2).from_buffer(output, header_size)
+        other = ck.CK_OTP_VALUE if _MODE == "hotp-duplicate" else ck.CK_OTP_COUNTER
+        entries[0] = ck.CK_OTP_PARAM(other, base + value_start, len(counter))
+        entries[1] = ck.CK_OTP_PARAM(ck.CK_OTP_VALUE, base + value_start + len(counter), len(otp))
+        output[value_start:total] = counter + otp
+    if _MODE == "hotp-outside-params":
+        total = header_size
+    elif _MODE == "hotp-outside-value":
+        total = value_start + len(counter)
+    size.value = total
 
 
 def _signature_first_call(name: str, args: tuple[Any, ...]) -> int:
@@ -605,6 +692,10 @@ class InertRaw(RawPKCS11):
             names.update(_SIGNATURE_FIRST_CALLS)
             if _MODE == "verify-signature-missing":
                 names.remove("C_VerifySignatureUpdate")
+        if _HOTP:
+            names.add("C_SessionCancel")
+            if _MODE == "hotp-missing":
+                names.remove("C_Sign")
         self._interface_version = _INTERFACE
         self._selected_function_list_names = names
         self._funcs = {name: self._stub(name) for name in names}
@@ -618,6 +709,8 @@ class InertRaw(RawPKCS11):
                 return _signature_call(name, args)
             if _SIGNATURE_FIRST and name in _SIGNATURE_FIRST_CALLS:
                 return _signature_first_call(name, args)
+            if _HOTP and name in _HOTP_OPERATIONS:
+                return _hotp_call(name, args)
             if name in {"C_Login", "C_Logout", "C_InitToken", "C_CloseAllSessions"}:
                 assert False, f"Unexpected call: {name}"
             if name == "C_GetSlotList":
@@ -657,6 +750,10 @@ class InertRaw(RawPKCS11):
                     _, handle, _, _, _ = _FIRST_SIGNATURES.pop(args[0])
                     assert _HANDLES.pop(handle) == args[0]
                     _SIGNATURE_KEYS.pop(handle)
+                if args[0] in _HOTP_ACTIVE:
+                    handle = _HOTP_ACTIVE.pop(args[0])
+                    assert _HANDLES.pop(handle) == args[0]
+                    _SIGNATURE_KEYS.pop(handle)
                 assert not _HANDLES or args[0] not in _HANDLES.values()
                 if _MODE == "close-failed":
                     return ck.CKR_GENERAL_ERROR
@@ -680,6 +777,9 @@ class InertRaw(RawPKCS11):
                     if _MODE == "verify-signature-no-flag"
                     else ck.CKF_VERIFY
                 )
+            elif name == "C_GetMechanismInfo" and _HOTP:
+                assert args[:2] == (27, ck.CKM_HOTP)
+                args[2]._obj.flags = ck.CKF_MESSAGE_SIGN if _MODE == "hotp-no-flag" else ck.CKF_SIGN
             elif name == "C_GetMechanismInfo" and _SIGNATURE_MODE:
                 mechanisms = (
                     _CLASSICAL_MECHANISMS if _CLASSICAL else {ck.CKM_SHA256_HMAC, ck.CKM_AES_CMAC}
@@ -748,6 +848,7 @@ class InertRaw(RawPKCS11):
                         "import-inconclusive": ck.CKR_DEVICE_ERROR,
                     }[_MODE]
                 if name == "C_CreateObject" and _MODE in {
+                    "hotp-import-refused",
                     "message-mac-import-refused",
                     "message-pq-import-refused",
                 }:
@@ -757,7 +858,9 @@ class InertRaw(RawPKCS11):
                 handle = 1000 + sum(_CALLS.values())
                 args[-1]._obj.value = handle
                 _HANDLES[handle] = args[0]
-                if (_ASYMMETRIC_SIGNATURE or _SIGNATURE_FIRST) and name == "C_CreateObject":
+                if name == "C_CreateObject" and (
+                    _ASYMMETRIC_SIGNATURE or _SIGNATURE_FIRST or _HOTP
+                ):
                     _SIGNATURE_KEYS[handle] = _attributes(args[1], args[2])
                 if name == "C_GenerateKey":
                     public_attrs = {
@@ -1130,6 +1233,8 @@ elif _MODE.startswith("verify-signature-"):
         )
         probe += f"::test_public_verify_signature_forms[rsa-pss-{shape}]"
     argv.append(probe)
+elif _HOTP:
+    argv.append(str(_ROOT / "probe_hotp.py"))
 else:
     argv.extend(
         str(_ROOT / f"probe_{file}.py")
@@ -1171,6 +1276,7 @@ assert not any(
         _CIPHER,
         _SIGNATURES,
         _FIRST_SIGNATURES,
+        _HOTP_ACTIVE,
         _SIGNATURE_KEYS,
     )
 )
