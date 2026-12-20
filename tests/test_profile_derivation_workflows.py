@@ -468,3 +468,121 @@ def test_guard_rejects_nonowned_concat_key_before_native_call():
         )
     assert raw.calls == ["create"]
     guard.C_DestroyObject(3, base)
+
+
+@pytest.mark.parametrize(
+    ("form", "kind", "width", "iv"),
+    (
+        ("feedback-empty", ck.CKM_SP800_108_FEEDBACK_KDF, 16, b""),
+        ("feedback-iv", ck.CKM_SP800_108_FEEDBACK_KDF, 16, bytes(range(32))),
+        ("double-pipeline", ck.CKM_SP800_108_DOUBLE_PIPELINE_KDF, 32, b""),
+    ),
+)
+def test_sp800_single_output_abi_and_independent_effect(form, kind, width, iv):
+    from cryptography.hazmat.primitives import hmac as host_hmac
+
+    from pkcs11_check.testcases.characterization_disposable import probe_derivation_workflows as p
+
+    assert hasattr(p, "test_sp800_single_output_public_effect"), "Missing single-output KDF case"
+
+    class Sp800Module(Module):
+        def C_DeriveKey(self, sh, ref, base, ptr, n, handle):  # noqa: N802
+            mech = ref._obj
+            assert (sh, base, mech.mechanism) == (3, 19, kind)
+            abi = (
+                ck.CK_SP800_108_KDF_PARAMS
+                if form == "double-pipeline"
+                else ck.CK_SP800_108_FEEDBACK_KDF_PARAMS
+            )
+            p = abi.from_address(mech.pParameter)
+            assert mech.ulParameterLen == ctypes.sizeof(abi)
+            assert p.prfType == ck.CKM_SHA256_HMAC and p.ulNumberOfDataParams == 3
+            assert (p.ulAdditionalDerivedKeys, p.pAdditionalDerivedKeys) == (0, None)
+            if form != "double-pipeline":
+                assert p.ulIVLen == len(iv)
+                assert (ctypes.string_at(p.pIV, p.ulIVLen) if p.pIV else b"") == iv
+            parts = (ck.CK_PRF_DATA_PARAM * 3).from_address(p.pDataParams)
+            assert [x.type for x in parts] == [
+                ck.CK_SP800_108_ITERATION_VARIABLE,
+                ck.CK_SP800_108_BYTE_ARRAY,
+                ck.CK_SP800_108_DKM_LENGTH,
+            ]
+            assert not parts[0].pValue and parts[0].ulValueLen == 0
+            suffix = ctypes.string_at(parts[1].pValue, parts[1].ulValueLen)
+            assert suffix == b"pkcs11-check profile\x00sp800-108 positive"
+            length = ck.CK_SP800_108_DKM_LENGTH_FORMAT.from_address(parts[2].pValue)
+            assert length.dkmLengthMethod == ck.CK_SP800_108_DKM_LENGTH_SUM_OF_KEYS
+            assert length.bLittleEndian == 0 and length.ulWidthInBits == 32
+            assert int.from_bytes(_fields(ptr, n)[ck.CKA_VALUE_LEN], sys.byteorder) == width
+            fixed = suffix + (width * 8).to_bytes(4, "big")
+
+            def mac(data):
+                signer = host_hmac.HMAC(self.secret, hashes.SHA256())
+                signer.update(data)
+                return signer.finalize()
+
+            previous = mac(fixed) if form == "double-pipeline" else iv
+            self.derived = mac(previous + fixed)[:width]
+            self.calls.append("derive")
+            handle._obj.value = 31
+            return ck.CKR_OK
+
+    raw = Sp800Module(kind)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        p.test_sp800_single_output_public_effect(
+            objects, lambda name, row: receipts.append(row), form
+        )
+    finally:
+        objects.close()
+    assert len(receipts) == 2 and all(map(valid_observation, receipts))
+    assert receipts[0]["mechanism"] == str(kind)
+    assert receipts[0]["parameters"]["target_key_bits"] == width * 8
+    assert receipts[1]["oracle"]["comparison"] == "match"
+    assert raw.calls[-2:] == [("destroy", 31), ("destroy", 19)]
+
+
+@pytest.mark.parametrize(
+    "kind", (ck.CKM_SP800_108_FEEDBACK_KDF, ck.CKM_SP800_108_DOUBLE_PIPELINE_KDF)
+)
+def test_sp800_guard_blocks_additional_outputs_before_native_dispatch(kind):
+    from pkcs11_check.testcases.characterization_disposable import probe_derivation_workflows as p
+
+    raw = Module(kind)
+    guard = SessionObjectGuard(raw, session=3, slot=7)
+    base = import_secret_key(
+        guard,
+        3,
+        ck.CKK_GENERIC_SECRET,
+        bytes(range(32)),
+        {
+            ck.CKA_TOKEN: False,
+            ck.CKA_PRIVATE: False,
+            ck.CKA_DERIVE: True,
+            ck.CKA_EXTRACTABLE: False,
+            ck.CKA_SENSITIVE: True,
+        },
+    )
+    params = p._sp800_params(kind, b"")
+    params.params.ulAdditionalDerivedKeys = 1
+    try:
+        with pytest.raises(AdmissionError, match="requires one reviewed output"):
+            derive_key(
+                guard,
+                3,
+                base,
+                kind,
+                {ck.CKA_TOKEN: False, ck.CKA_PRIVATE: False},
+                mech_param=params,
+            )
+    finally:
+        guard.C_DestroyObject(3, base)
+    assert raw.calls == ["create", ("destroy", 19)]

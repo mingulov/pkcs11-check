@@ -129,7 +129,12 @@ _SIMPLE_STRING_DERIVATIONS = {
     ck.CKM_CONCATENATE_DATA_AND_BASE,
     ck.CKM_XOR_BASE_AND_DATA,
 }
+_SP800_SINGLE_DERIVATIONS = {
+    ck.CKM_SP800_108_FEEDBACK_KDF,
+    ck.CKM_SP800_108_DOUBLE_PIPELINE_KDF,
+}
 _DERIVATIONS = {
+    *_SP800_SINGLE_DERIVATIONS,
     *_SIMPLE_STRING_DERIVATIONS,
     ck.CKM_CONCATENATE_BASE_AND_KEY,
     ck.CKM_EXTRACT_KEY_FROM_KEY,
@@ -187,10 +192,57 @@ def _session_template(ptr: Any, count: int) -> None:
             raise AdmissionError(f"Disposable object template requires explicit {label}=false.")
 
 
+def _validate_sp800_single(mechanism: CK_MECHANISM) -> None:
+    params_type = (
+        ck.CK_SP800_108_FEEDBACK_KDF_PARAMS
+        if mechanism.mechanism == ck.CKM_SP800_108_FEEDBACK_KDF
+        else ck.CK_SP800_108_KDF_PARAMS
+    )
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(params_type):
+        raise AdmissionError("Unexpected single-output SP800-108 parameters.")
+    params = params_type.from_address(mechanism.pParameter)
+    if (
+        params.prfType != ck.CKM_SHA256_HMAC
+        or params.ulAdditionalDerivedKeys
+        or params.pAdditionalDerivedKeys
+        or params.ulNumberOfDataParams != 3
+        or not params.pDataParams
+    ):
+        raise AdmissionError(
+            "SP800-108 requires one reviewed output and an HMAC-SHA256 transcript."
+        )
+    if isinstance(params, ck.CK_SP800_108_FEEDBACK_KDF_PARAMS) and (
+        params.ulIVLen not in (0, 32) or bool(params.pIV) != bool(params.ulIVLen)
+    ):
+        raise AdmissionError("SP800-108 feedback only permits absent IV or a 32-byte backing.")
+    iteration, public, length = (ck.CK_PRF_DATA_PARAM * 3).from_address(params.pDataParams)
+    if (
+        iteration.type != ck.CK_SP800_108_ITERATION_VARIABLE
+        or iteration.pValue
+        or iteration.ulValueLen
+        or public.type != ck.CK_SP800_108_BYTE_ARRAY
+        or not public.pValue
+        or not 1 <= public.ulValueLen <= 128
+        or length.type != ck.CK_SP800_108_DKM_LENGTH
+        or not length.pValue
+        or length.ulValueLen != ctypes.sizeof(ck.CK_SP800_108_DKM_LENGTH_FORMAT)
+    ):
+        raise AdmissionError("Unexpected single-output SP800-108 transcript fields.")
+    fmt = ck.CK_SP800_108_DKM_LENGTH_FORMAT.from_address(length.pValue)
+    if (
+        fmt.dkmLengthMethod != ck.CK_SP800_108_DKM_LENGTH_SUM_OF_KEYS
+        or fmt.bLittleEndian
+        or fmt.ulWidthInBits != 32
+    ):
+        raise AdmissionError("SP800-108 expects 32-bit big-endian sum-of-key lengths.")
+
+
 def _no_additional_derived_keys(mechanism_arg: Any, owned: set[int], base: int) -> None:
     mechanism = getattr(mechanism_arg, "_obj", None)
     if not isinstance(mechanism, CK_MECHANISM) or mechanism.mechanism not in _DERIVATIONS:
         raise AdmissionError("Unreviewed derivation not allowed in disposable profiling.")
+    if mechanism.mechanism in _SP800_SINGLE_DERIVATIONS:
+        _validate_sp800_single(mechanism)
     if mechanism.mechanism == ck.CKM_DH_PKCS_DERIVE and (
         not mechanism.pParameter or mechanism.ulParameterLen != 256
     ):

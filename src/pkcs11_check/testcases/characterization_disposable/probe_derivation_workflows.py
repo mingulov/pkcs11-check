@@ -1,11 +1,20 @@
 """Standard derivations measured through their new session key's public effect."""
 
+import ctypes
 import hashlib
+import hmac
 
 import pytest
 
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.pack import PackedMechanism, mech_hkdf, mech_string_data, mech_ulong
+from pkcs11_check.raw.pack import (
+    PackedMechanism,
+    _mech_struct,
+    _pack_bytes,
+    mech_hkdf,
+    mech_string_data,
+    mech_ulong,
+)
 from pkcs11_check.raw.recipes import derive_key, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization._measure import RecordProperty
@@ -221,3 +230,73 @@ def test_simple_derive_public_effect(
     else:
         packed = mech_string_data(mechanism, other_fixture)
     _derive_aes(disposable_objects, obs, base, reference, packed)
+
+
+_SP800_PREFIX = b"pkcs11-check profile\x00sp800-108 positive"
+_SP800_CASES = {
+    "feedback-empty": (ck.CKM_SP800_108_FEEDBACK_KDF, b"", 16),
+    "feedback-iv": (ck.CKM_SP800_108_FEEDBACK_KDF, bytes(range(32)), 16),
+    "double-pipeline": (ck.CKM_SP800_108_DOUBLE_PIPELINE_KDF, b"", 32),
+}
+
+
+def _sp800_params(mechanism: ck.CKM, iv: bytes) -> PackedMechanism:
+    length = ck.CK_SP800_108_DKM_LENGTH_FORMAT(
+        dkmLengthMethod=ck.CK_SP800_108_DKM_LENGTH_SUM_OF_KEYS,
+        bLittleEndian=False,
+        ulWidthInBits=32,
+    )
+    keepalive = [length]
+    string_ptr, string_n = _pack_bytes(_SP800_PREFIX, keepalive)
+    fields = (ck.CK_PRF_DATA_PARAM * 3)(
+        ck.CK_PRF_DATA_PARAM(ck.CK_SP800_108_ITERATION_VARIABLE, None, 0),
+        ck.CK_PRF_DATA_PARAM(ck.CK_SP800_108_BYTE_ARRAY, string_ptr, string_n),
+        ck.CK_PRF_DATA_PARAM(
+            ck.CK_SP800_108_DKM_LENGTH,
+            ctypes.cast(ctypes.pointer(length), ck.CK_VOID_PTR),
+            ctypes.sizeof(length),
+        ),
+    )
+    params: ck.CK_SP800_108_FEEDBACK_KDF_PARAMS | ck.CK_SP800_108_KDF_PARAMS
+    if mechanism == ck.CKM_SP800_108_FEEDBACK_KDF:
+        feedback = ck.CK_SP800_108_FEEDBACK_KDF_PARAMS()
+        feedback.pIV, feedback.ulIVLen = _pack_bytes(iv or None, keepalive)
+        params = feedback
+    else:
+        params = ck.CK_SP800_108_KDF_PARAMS()
+    params.prfType = ck.CKM_SHA256_HMAC
+    params.ulNumberOfDataParams = len(fields)
+    params.pDataParams = ctypes.cast(fields, ck.CK_VOID_PTR)
+    params.ulAdditionalDerivedKeys = 0
+    params.pAdditionalDerivedKeys = None
+    return _mech_struct(mechanism, params, "profile-sp800-108", [*keepalive, fields])
+
+
+@pytest.mark.parametrize("form", tuple(_SP800_CASES))
+def test_sp800_single_output_public_effect(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, form: str
+) -> None:
+    """Compare one opaque output for each standardized optional-counter-free form."""
+    mechanism, iv, width = _SP800_CASES[form]
+    obs = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+        parameters={
+            "key_bits": 8 * len(_PUBLIC_IKM),
+            "target_key_bits": 8 * width,
+            "key_usage": "derive",
+            "key_encoding": "generic-secret",
+            "digest_name": "sha256",
+            "mode": form,
+            "iv_length": len(iv),
+            "mechanism_parameters": "explicit",
+            "effect": "aes-ecb-known-answer",
+        },
+        oracle_id=f"host-sp800-108-{form}-hmac-sha256-aes-effect",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    fixed = _SP800_PREFIX + (8 * width).to_bytes(4, "big")
+    previous = hmac.digest(_PUBLIC_IKM, fixed, "sha256") if form == "double-pipeline" else iv
+    expected = hmac.digest(_PUBLIC_IKM, previous + fixed, "sha256")[:width]
+    _measure_derivation(disposable_objects, obs, expected, params=_sp800_params(mechanism, iv))
