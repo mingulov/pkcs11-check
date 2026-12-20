@@ -141,9 +141,16 @@ def overview(
                     f"  Excluded {source['malformed_records']} malformed records and "
                     f"{source['invalid_observations']} invalid properties."
                 )
-            if plans is not None and label in plans["bound_profiles"]:
-                states = Counter(row["profiles"][label]["state"] for row in plans["rows"])
-                yield "  Planned cases  " + ", ".join(f"{k}={v}" for k, v in sorted(states.items()))
+            if plans is not None and (plan := plans["plan_summary"].get(label)) is not None:
+                states = ", ".join(f"{k}={v}" for k, v in plan["case_states"].items())
+                evidence = plan["case_evidence"]
+                yield f"  Planned cases  selected={plan['selected']}, {states}"
+                yield (
+                    f"  Planned case evidence  retained={evidence['retained']}, "
+                    f"no-retained-attempt={evidence['no_retained_attempt']}, "
+                    f"ambiguous={evidence['ambiguous']}. No retained attempt does not establish "
+                    "that a case never ran."
+                )
     if len(profiles) > 1:
         yield (
             f"Exact parameter tuples  {len(comparisons['same'])} same, "

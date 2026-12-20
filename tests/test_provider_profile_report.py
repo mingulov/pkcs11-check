@@ -412,6 +412,18 @@ def test_bound_plans_compare_cases_unmeasured_by_both_without_changing_observati
     coverage = result.pop("selection_coverage")
     assert result == previous
     assert coverage["bound_profiles"] == ["left", "right"]
+    assert coverage["plan_summary"] == {
+        "left": {
+            "selected": 3,
+            "case_states": {"measured": 1, "not-measured": 2},
+            "case_evidence": {"retained": 2, "no_retained_attempt": 1, "ambiguous": 0},
+        },
+        "right": {
+            "selected": 2,
+            "case_states": {"measured": 1, "not-measured": 1},
+            "case_evidence": {"retained": 1, "no_retained_attempt": 1, "ambiguous": 0},
+        },
+    }
     assert {row["node"]: row["profiles"] for row in coverage["rows"]} == {
         _PENDING.removeprefix("src/pkcs11_check/"): {
             "left": {"state": "not-measured", "collections": []},
@@ -432,11 +444,28 @@ def test_bound_plans_compare_cases_unmeasured_by_both_without_changing_observati
         row["profiles"]["right"] is None
         for row in json.loads(by_label.stdout)["selection_coverage"]["rows"]
     )
+    compact = _cli(
+        tmp_path,
+        "profile",
+        *sources,
+        "--selection",
+        f"left={left_plan}",
+        "--selection",
+        f"right={right_plan}",
+        "--summary",
+    )
+    assert compact.returncode == 0, compact.stderr
+    assert "selected=3, measured=1, not-measured=2" in compact.stdout
+    assert "selected=2, measured=1, not-measured=1" in compact.stdout
+    assert "not-selected=" not in compact.stdout
+    assert "retained=2, no-retained-attempt=1, ambiguous=0" in compact.stdout
+    assert "retained=1, no-retained-attempt=1, ambiguous=0" in compact.stdout
     text = _cli(tmp_path, "profile", *sources, "--selection", f"left={left_plan}")
     assert "Planned case coverage" in text.stdout
     assert (
         "not measured" in text.stdout and _PENDING.removeprefix("src/pkcs11_check/") in text.stdout
     )
+    assert "no retained matching attempt" in text.stdout
     assert [left.read_bytes(), right.read_bytes()] == originals
 
 
@@ -493,7 +522,16 @@ def test_coverage_does_not_attribute_two_recorded_paths_with_the_same_case_tail(
     assert result["selection_coverage"]["rows"][0]["profiles"]["profile"] == {
         "state": "not-measured",
         "collections": [],
+        "attribution": "ambiguous-native-node",
     }
+    assert result["selection_coverage"]["plan_summary"]["profile"] == {
+        "selected": 1,
+        "case_states": {"not-measured": 1},
+        "case_evidence": {"retained": 0, "no_retained_attempt": 0, "ambiguous": 1},
+    }
+    text = _cli(tmp_path, "profile", "--report", raw, "--selection", planned)
+    assert "ambiguous recorded source paths" in text.stdout
+    assert "no retained matching attempt" not in text.stdout
 
 
 def _saved_absent(tmp_path: Path, case: str = "absent") -> Path:

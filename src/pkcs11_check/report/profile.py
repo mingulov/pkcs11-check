@@ -339,6 +339,10 @@ def _render_text(
                 line = f"  {label}: {state}" + (f" (collection: {evidence})" if evidence else "")
                 if "not_attempted_reason" in cell:
                     line += f"; not attempted: {cell['not_attempted_reason'].replace('_', ' ')}"
+                elif cell.get("attribution") == "ambiguous-native-node":
+                    line += "; ambiguous recorded source paths"
+                elif cell["state"] == "not-measured" and not evidence:
+                    line += "; no retained matching attempt"
                 print(line)
 
 

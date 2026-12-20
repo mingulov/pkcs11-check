@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -179,7 +179,8 @@ def compare_selections(
     """Project case coverage without joining the separate observed-parameter matrix."""
     if not plans:
         return None
-    recorded: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    per_case: dict[str, dict[str, dict[str, Any]]] = {}
+    summaries: dict[str, dict[str, Any]] = {}
     for label, plan in plans.items():
         attempts: dict[str, list[dict[str, Any]]] = defaultdict(list)
         view = views[label]
@@ -188,13 +189,27 @@ def compare_selections(
             node = _profile_node(attempt["node"])
             if node in plan:
                 attempts[node].append(attempt)
-        # A layout-independent tail can normalize across checkouts but does not
-        # disambiguate distinct recorded source nodes within the same artifact.
-        recorded[label] = {
-            key: rows for key, rows in attempts.items() if len({r["node"] for r in rows}) == 1
+        cases: dict[str, dict[str, Any]] = {}
+        evidence = {"retained": 0, "no_retained_attempt": 0, "ambiguous": 0}
+        for node in plan:
+            rows = attempts.get(node, [])
+            # A normalized tail cannot disambiguate distinct recorded source
+            # nodes. Preserve the lack of attribution, not an inferred outcome.
+            if len({r["node"] for r in rows}) > 1:
+                cases[node] = {**_case_cell([]), "attribution": "ambiguous-native-node"}
+                evidence["ambiguous"] += 1
+            else:
+                cases[node] = _case_cell(rows)
+                evidence["retained" if rows else "no_retained_attempt"] += 1
+        per_case[label] = cases
+        summaries[label] = {
+            "selected": len(plan),
+            "case_states": dict(sorted(Counter(case["state"] for case in cases.values()).items())),
+            "case_evidence": evidence,
         }
     return {
         "bound_profiles": sorted(plans),
+        "plan_summary": summaries,
         "rows": [
             {
                 "node": node,
@@ -202,7 +217,7 @@ def compare_selections(
                     label: (
                         None
                         if label not in plans
-                        else _case_cell(recorded[label].get(node, []))
+                        else per_case[label][node]
                         if node in plans[label]
                         else {"state": "not-selected", "collections": []}
                     )
