@@ -44,6 +44,7 @@ class Module:
 
     def available_function_names(self):
         names = {
+            "C_GetMechanismInfo",
             "C_CreateObject",
             "C_DestroyObject",
             "C_WrapKey",

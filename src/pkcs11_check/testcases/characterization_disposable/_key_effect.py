@@ -28,7 +28,7 @@ def measure_produced_aes_effect(
     prefix: PublicFields = {"completed_steps": 1}
     if not session.has_mechanism("CKM_AES_ECB"):
         prefix["effect"] = "mechanism-not-advertised"
-    elif not {"C_EncryptInit", "C_Encrypt"}.issubset(available):
+    elif not {"C_GetMechanismInfo", "C_EncryptInit", "C_Encrypt"}.issubset(available):
         prefix["effect"] = "function-unavailable"
     if "effect" in prefix:
         producer.complete(comparison="not_applicable", facts=prefix)
@@ -59,6 +59,7 @@ def measure_produced_aes_effect(
     # compare with an AES control from a different producer or input shape.
     parameters: PublicFields = {
         **producer.parameters,
+        "check_method": "independent_implementation",
         "key_bits": 8 * len(expected_key),
         "key_usage": "produced-key-encrypt",
         "key_encoding": "aes",
