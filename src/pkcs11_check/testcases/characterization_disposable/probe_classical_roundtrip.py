@@ -3,12 +3,18 @@
 import ctypes
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
+import pytest
 from cryptography.exceptions import InvalidSignature
 
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.ec import (
+    encode_edwards_curve_name_parameters,
+    encode_named_curve_parameters,
+)
 from pkcs11_check.raw.pack import PackedMechanism, mech_ulong
+from pkcs11_check.raw.pack_mechanisms import mech_eddsa
 from pkcs11_check.raw.recipes import OutputLengthOverrunError, gen_keypair, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization._measure import (
@@ -37,23 +43,68 @@ class _RoundTrip:
     pack: Callable[[], PackedMechanism]
 
 
-_X25519 = _RoundTrip(
-    ck.CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
-    ck.CKM_XEDDSA,
-    encode_named_curve_parameters("X25519"),
-    64,
-    b"pkcs11-check positive XEdDSA signature v1",
-    {
-        "curve": "X25519",
-        "key_type": "CKK_EC_MONTGOMERY",
-        "key_bits": 255,
-        "key_encoding": "rfc8410-oid",
-        "mode": "xeddsa-same-provider",
-        "digest_name": "sha512",
-    },
-    # OASIS Table 76: CK_XEDDSA_PARAMS has one CK_XEDDSA_HASH_TYPE (CK_ULONG).
-    lambda: mech_ulong(ck.CKM_XEDDSA, ck.CKM_SHA512),
-)
+def _xeddsa_recipe(curve: Literal["X25519", "X448"], bits: int, width: int) -> _RoundTrip:
+    return _RoundTrip(
+        ck.CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
+        ck.CKM_XEDDSA,
+        encode_named_curve_parameters(curve),
+        width,
+        b"pkcs11-check positive XEdDSA signature v1",
+        {
+            "curve": curve,
+            "key_type": "CKK_EC_MONTGOMERY",
+            "key_bits": bits,
+            "key_encoding": "rfc8410-oid",
+            "mode": "xeddsa-same-provider",
+            "digest_name": "sha512",
+        },
+        # OASIS Table 76: CK_XEDDSA_PARAMS has one CK_XEDDSA_HASH_TYPE (CK_ULONG).
+        lambda: mech_ulong(ck.CKM_XEDDSA, ck.CKM_SHA512),
+    )
+
+
+_X25519 = _xeddsa_recipe("X25519", 255, 64)
+# Signal's XEdDSA §6 uses SHA-512 and b=456 bits, i.e. 114 signature octets.
+_X448 = _xeddsa_recipe("X448", 448, 114)
+
+
+def _edwards_recipe(
+    curve_name: Literal["edwards25519", "edwards448"],
+    scheme: str,
+    *,
+    context: bytes | None = None,
+    prehash: bool = False,
+) -> _RoundTrip:
+    is25519 = curve_name == "edwards25519"
+    return _RoundTrip(
+        ck.CKM_EC_EDWARDS_KEY_PAIR_GEN,
+        ck.CKM_EDDSA,
+        encode_edwards_curve_name_parameters(curve_name),
+        64 if is25519 else 114,
+        b"pkcs11-check positive RFC 8032 signature v1",
+        {
+            "curve": "Ed25519" if is25519 else "Ed448",
+            "key_type": "CKK_EC_EDWARDS",
+            "key_bits": 255 if is25519 else 448,
+            "key_encoding": "rfc8032-curve-name",
+            "parameter_set": scheme,
+            "mode": "eddsa-same-provider",
+            "context_length": len(context or b""),
+            **({"digest_name": "sha512" if is25519 else "shake256"} if prehash else {}),
+        },
+        lambda: mech_eddsa(ck.CKM_EDDSA, context_data=context, prehash=prehash),
+    )
+
+
+_EDWARDS = {
+    "ed25519ctx": _edwards_recipe("edwards25519", "Ed25519ctx", context=b"foo"),
+    "ed25519ph": _edwards_recipe("edwards25519", "Ed25519ph", prehash=True),
+    "ed25519ph-context": _edwards_recipe("edwards25519", "Ed25519ph", context=b"foo", prehash=True),
+    "ed448": _edwards_recipe("edwards448", "Ed448"),
+    "ed448-context": _edwards_recipe("edwards448", "Ed448", context=b"foo"),
+    "ed448ph": _edwards_recipe("edwards448", "Ed448ph", prehash=True),
+    "ed448ph-context": _edwards_recipe("edwards448", "Ed448ph", context=b"foo", prehash=True),
+}
 _SIG_REFUSALS = (int(ck.CKR_SIGNATURE_INVALID), int(ck.CKR_SIGNATURE_LEN_RANGE))
 
 
@@ -211,3 +262,18 @@ def test_xeddsa_x25519_roundtrip(
 ) -> None:
     """X25519/SHA-512 checked by the matching provider-owned public key, not by the host."""
     _measure_round_trip(disposable_objects, record_property, _X25519)
+
+
+def test_xeddsa_x448_roundtrip(
+    disposable_objects: OwnedObjects, record_property: RecordProperty
+) -> None:
+    """X448/SHA-512 checked by the matching provider-owned public key, not by the host."""
+    _measure_round_trip(disposable_objects, record_property, _X448)
+
+
+@pytest.mark.parametrize("recipe_id", tuple(_EDWARDS))
+def test_eddsa_generated_context_roundtrip(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, recipe_id: str
+) -> None:
+    """Check selected RFC 8032 instances with a fresh pair, without a host Sign oracle."""
+    _measure_round_trip(disposable_objects, record_property, _EDWARDS[recipe_id])
