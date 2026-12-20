@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -71,7 +73,7 @@ def test_only_reviewed_profile_paths_are_allowed(tmp_path: Path) -> None:
 
 def test_public_object_guard_refuses_token_templates_and_borrowed_handles() -> None:
     import ctypes
-    from typing import Any, cast
+    from typing import cast
 
     from pkcs11_check.core.characterization.disposable_admission import AdmissionError
     from pkcs11_check.raw.api import RawPKCS11
@@ -107,9 +109,12 @@ def test_public_object_guard_refuses_token_templates_and_borrowed_handles() -> N
     assert calls == ["create", "destroy"]
 
 
-def _native_child(tmp_path: Path, mode: str, *, addopts: str = ""):
+def _native_child(
+    tmp_path: Path, mode: str, *, addopts: str = ""
+) -> tuple[
+    subprocess.CompletedProcess[str], list[dict[str, Any]], dict[str, int], dict[str, list[str]]
+]:
     import json
-    import subprocess
     import sys
 
     from pkcs11_check.core.characterization.disposable_admission import create_disposable_receipt
@@ -121,7 +126,7 @@ def _native_child(tmp_path: Path, mode: str, *, addopts: str = ""):
     receipt, log, attempts = (
         tmp_path / name for name in ("receipt.json", "report.jsonl", "calls.json")
     )
-    interface = "3.0" if mode.startswith("aead-") else "2.40"
+    interface = "3.0" if mode.startswith(("aead-", "message-mac-")) else "2.40"
     create_disposable_receipt(receipt, module=module, slot=0, interface=interface)
     env = dict(
         os.environ,
@@ -547,7 +552,7 @@ def test_ec_keypair_profile_reports_wrong_effect_and_curve_refusal(
 
 
 def test_disposable_guard_admits_only_its_generated_public_ec_point() -> None:
-    from typing import Any, cast
+    from typing import cast
 
     from pkcs11_check.core.characterization.disposable_admission import AdmissionError
     from pkcs11_check.raw.api import RawPKCS11
