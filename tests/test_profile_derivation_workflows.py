@@ -27,6 +27,14 @@ def _fields(ptr, n):
     return {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
 
 
+_BLAKE_AES = {
+    "blake2b-160": bytes.fromhex("b1b133b99f516e6c82ceda892ef5af50"),
+    "blake2b-256": bytes.fromhex("cb2f5160fc1f7e05a55ef49d340b48da"),
+    "blake2b-384": bytes.fromhex("7df0b7be6c29a965d6c3a8056cc72bf3"),
+    "blake2b-512": bytes.fromhex("5c52920a7263e39d57920ca0cb752ac6"),
+}
+
+
 class Module:
     def __init__(self, mechanism, digest=None, mode="ok"):
         self.mechanism = mechanism
@@ -98,7 +106,11 @@ class Module:
             )
         else:
             assert not mechanism._obj.pParameter and mechanism._obj.ulParameterLen == 0
-            self.derived = hashlib.new(self.digest, self.secret).digest()[:16]
+            if self.digest in _BLAKE_AES:
+                assert self.secret == bytes(range(32))
+                self.derived = _BLAKE_AES[self.digest]
+            else:
+                self.derived = hashlib.new(self.digest, self.secret).digest()[:16]
         handle._obj.value = 31
         return ck.CKR_OK
 
@@ -257,6 +269,10 @@ def test_hkdf_unavailable_prerequisite_never_creates_objects(mode, reason):
         (ck.CKM_SHA3_256_KEY_DERIVATION, "sha3_256"),
         (ck.CKM_SHA3_384_KEY_DERIVATION, "sha3_384"),
         (ck.CKM_SHA3_512_KEY_DERIVATION, "sha3_512"),
+        (ck.CKM_BLAKE2B_160_KEY_DERIVE, "blake2b-160"),
+        (ck.CKM_BLAKE2B_256_KEY_DERIVE, "blake2b-256"),
+        (ck.CKM_BLAKE2B_384_KEY_DERIVE, "blake2b-384"),
+        (ck.CKM_BLAKE2B_512_KEY_DERIVE, "blake2b-512"),
     ],
 )
 def test_fixed_digest_derivation_matches_independent_aes_effect(mechanism, digest):
