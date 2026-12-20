@@ -191,12 +191,46 @@ def test_lifecycle_public_label_absence_is_a_profile_receipt_not_a_mismatch(mode
     reads = [row for row in rows if row["operation"] == "C_GetAttributeValue"]
     assert len(reads) == 3 and raw.calls[-2:] == [("destroy", 31), ("destroy", 19)]
     for row in reads:
-        assert row["oracle"] is None
+        assert row["oracle"]["comparison"] == "not_applicable"
+        assert row["parameters"]["check_method"] == "public_invariant"
         if mode == "label-unwritten":
             assert row["ckr"] == ck.CKR_OK and row["context"]["effect"] == "delivery-unproved"
         else:
             assert row["ckr"] == ck.CKR_ATTRIBUTE_TYPE_INVALID and row["behavior"] == "refused"
     assert [row["oracle"]["comparison"] for row in rows[-2:]] == ["match", "match"]
+
+
+def test_native_label_refusal_stays_comparable_at_its_own_lifecycle_phase(tmp_path):
+    from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
+    from tests.test_characterization_native_profile import capture, phase, session
+
+    node = "testcases/characterization_disposable/probe_object_lifecycle.py::owned_copy"
+    profiles = {}
+    for mode in ("ok", "label-refused", "label-unwritten"):
+        _, rows = _exercise(mode)
+        native = capture(
+            tmp_path / mode,
+            session(
+                phase("setup", node=node),
+                phase("call", node=node, facts=rows),
+                phase("teardown", node=node),
+            ),
+        )
+        profiles[mode] = profile_report(native)
+    readbacks = [
+        r for r in compare_profiles(profiles) if r["scope"]["operation"] == "C_GetAttributeValue"
+    ]
+    assert {r["scope"]["oracle"] for r in readbacks} == {
+        "copied-label-delivery",
+        "original-label-stable",
+        "copied-label-updated",
+    }
+    assert len(readbacks) == 3
+    for r in readbacks:
+        assert r["scope"]["parameters"]["check_method"] == "public_invariant"
+        assert r["profiles"]["ok"]["recorded"] == {"match": 1}
+        assert r["profiles"]["label-refused"]["recorded"] == {"refused": 1}
+        assert r["profiles"]["label-unwritten"]["recorded"] == {"returned": 1}
 
 
 def test_lifecycle_refusal_and_no_effect_are_distinct():
