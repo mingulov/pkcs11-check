@@ -90,6 +90,11 @@ text groups identical outcomes and shows the stages, CKRs and observed facts
 behind differences. Omit `--summary` for the detailed inventory and every
 parameter tuple. Use `--json` for all evidence and comparison indexes.
 
+With `--results-json LABEL=PATH`, the compact view also discloses a companion
+that reports incomplete execution, even if the surviving raw log has a complete
+session trailer. The companion is not bound to the exact raw log.
+Missing shards and unstarted cases are not provider refusals.
+
 - `profiles[LABEL].inventories` contains independent snapshots. Each preserves
   raw `mechanism_ids`, per-ID metadata and its `ckrs` in call order. A stable
   list can contain a mechanism whose information request failed. Two reads
@@ -120,7 +125,9 @@ parameter tuple. Use `--json` for all evidence and comparison indexes.
 - `coverage[LABEL].operation_pairs` counts distinct (numeric mechanism ID,
   operation flag) pairs represented in the supplied report, including operations
   outside the earlier advertised flags. It is not a count of retries or
-  supported mechanisms. A completed match is "independently matched" only
+  supported mechanisms. An entry with no ordinary operation flag, such as
+  `C_WrapKeyAuthenticated`, stays in the detailed observation matrix. It does
+  not fill an ordinary `CKF_WRAP` cell. A completed match is "independently matched" only
   if its recipe explicitly reports `check_method=known_answer` or
   `independent_implementation`. `round_trip_only` means every completed match
   for that pair was explicitly `same_provider_round_trip`; `public_invariant`
