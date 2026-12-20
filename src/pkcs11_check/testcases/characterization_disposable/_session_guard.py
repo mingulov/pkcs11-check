@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._dh_fixture import DH_GEN, DH_PRIME_2048, GROUP14_ALICE_PUBLIC
 from pkcs11_check.testcases._x942_positive_fixture import (
     X942_APPENDIX_A3_BOB,
     X942_GEN,
@@ -858,6 +859,12 @@ X942_GENERATED_PUBLIC: dict[ck.CKA, int | bool | bytes] = {
     ck.CKA_BASE: X942_GEN,
     ck.CKA_SUBPRIME: X942_SUBPRIME,
 }
+PKCS_DH_GENERATED_PUBLIC: dict[ck.CKA, int | bool | bytes] = {
+    ck.CKA_TOKEN: False,
+    ck.CKA_PRIVATE: False,
+    ck.CKA_PRIME: DH_PRIME_2048,
+    ck.CKA_BASE: DH_GEN,
+}
 X942_GENERATED_PRIVATE = {
     ck.CKA_TOKEN: False,
     ck.CKA_PRIVATE: False,
@@ -1101,6 +1108,8 @@ class SessionObjectGuard:
         self._ed25519_public_derive_outputs: set[int] = set()
         self._x942_generated_public: set[int] = set()
         self._x942_generated_private: set[int] = set()
+        self._pkcs_dh_generated_public: set[int] = set()
+        self._pkcs_dh_generated_private: set[int] = set()
 
     def import_ike1_prf_fixture(self, role: Literal["skeyid", "gxy"]) -> int:
         """Create only the named fixed fixture and tag its actual fresh handle."""
@@ -1266,13 +1275,35 @@ class SessionObjectGuard:
         )
 
     def read_generated_x942_public_integer(self, handle: int) -> tuple[int, bytes | None]:
+        if handle not in self._x942_generated_public:
+            raise AdmissionError("Disposable X9.42 public value requires its generated half.")
+        return self._read_proved_dh_public_integer(handle, len(X942_PRIME_2048))
+
+    def prove_generated_pkcs_dh_public(self, handle: int) -> tuple[int, bool | None]:
+        if handle not in self._pkcs_dh_generated_public:
+            raise AdmissionError("Disposable Group14 public metadata requires its generated half.")
+        return self._prove_public_output(
+            handle,
+            (
+                (ck.CKA_CLASS, ck.CKO_PUBLIC_KEY),
+                (ck.CKA_KEY_TYPE, ck.CKK_DH),
+                (ck.CKA_TOKEN, False),
+                (ck.CKA_PRIVATE, False),
+            ),
+        )
+
+    def read_generated_pkcs_dh_public_integer(self, handle: int) -> tuple[int, bytes | None]:
+        if handle not in self._pkcs_dh_generated_public:
+            raise AdmissionError("Disposable Group14 public value requires its generated half.")
+        return self._read_proved_dh_public_integer(handle, len(DH_PRIME_2048))
+
+    def _read_proved_dh_public_integer(
+        self, handle: int, capacity: int
+    ) -> tuple[int, bytes | None]:
         """Read only one proven public unsigned integer, at a fixed group capacity."""
-        if handle not in self._x942_generated_public or handle not in self._proved_public_outputs:
-            raise AdmissionError(
-                "Disposable X9.42 public value requires proven generated identity."
-            )
+        if handle not in self._proved_public_outputs:
+            raise AdmissionError("Disposable public DH value requires proven generated identity.")
         self._proved_public_outputs.discard(handle)
-        capacity = len(X942_PRIME_2048)
         reads: list[bytes] = []
         for sentinel in (0, 0xFF):
             buf = (CK_BYTE * capacity)(*([sentinel] * capacity))
@@ -1418,11 +1449,13 @@ class SessionObjectGuard:
             self._hkdf_public_outputs
             | self._ed25519_public_derive_outputs
             | self._x942_generated_public
+            | self._pkcs_dh_generated_public
         )
         public_derive_inputs = (
             self._hkdf_public_inputs
             | self._ed25519_public_derive_inputs
             | self._x942_generated_private
+            | self._pkcs_dh_generated_private
         )
         if name != "C_DestroyObject" and any(
             handle in public_derive_outputs for handle in handles_in
@@ -1469,6 +1502,7 @@ class SessionObjectGuard:
         if name in ("C_SignInit", "C_VerifyInit"):
             _validate_tls_mac(args[1])
         x942_pair = False
+        pkcs_dh_pair = False
         if name == "C_GenerateKeyPair":
             packed = getattr(args[1], "_obj", None)
             if not isinstance(packed, CK_MECHANISM):
@@ -1478,6 +1512,12 @@ class SessionObjectGuard:
                 if packed.pParameter or packed.ulParameterLen:
                     raise AdmissionError("Disposable X9.42 generation requires NULL parameters.")
                 _validate_public_output_template(args[2], _int(args[3]), X942_GENERATED_PUBLIC)
+                _validate_public_output_template(args[4], _int(args[5]), X942_GENERATED_PRIVATE)
+            if packed.mechanism == ck.CKM_DH_PKCS_KEY_PAIR_GEN:
+                pkcs_dh_pair = True
+                if packed.pParameter or packed.ulParameterLen:
+                    raise AdmissionError("Disposable Group14 generation requires NULL parameters.")
+                _validate_public_output_template(args[2], _int(args[3]), PKCS_DH_GENERATED_PUBLIC)
                 _validate_public_output_template(args[4], _int(args[5]), X942_GENERATED_PRIVATE)
         domain_recipe = None
         if name == "C_GenerateKey":
@@ -1543,6 +1583,20 @@ class SessionObjectGuard:
                 raise AdmissionError(
                     "Disposable X9.42 generated private half is not a generic input."
                 )
+            if base in self._pkcs_dh_generated_private:
+                if (
+                    mechanism.mechanism != ck.CKM_DH_PKCS_DERIVE
+                    or not mechanism.pParameter
+                    or mechanism.ulParameterLen != len(GROUP14_ALICE_PUBLIC)
+                    or ctypes.string_at(mechanism.pParameter, mechanism.ulParameterLen)
+                    != GROUP14_ALICE_PUBLIC
+                ):
+                    raise AdmissionError(
+                        "Disposable Group14 derive requires its exact public peer."
+                    )
+                _validate_owned_derive_template(
+                    args[3], _int(args[4]), key_type=ck.CKK_AES, width=32, usage=ck.CKA_ENCRYPT
+                )
             if mechanism.mechanism == ck.CKM_X9_42_DH_DERIVE:
                 _validate_x942_positive_agreement(mechanism, args[3], _int(args[4]))
             if mechanism.mechanism in _IKEV2_DATA_ONLY_DERIVATIONS:
@@ -1574,6 +1628,9 @@ class SessionObjectGuard:
             if x942_pair:
                 self._x942_generated_public.add(handles[0])
                 self._x942_generated_private.add(handles[1])
+            if pkcs_dh_pair:
+                self._pkcs_dh_generated_public.add(handles[0])
+                self._pkcs_dh_generated_private.add(handles[1])
             if domain_recipe is not None:
                 self._generated_domain_parameters[handles[0]] = domain_recipe
             if tls_master_output:
@@ -1634,6 +1691,8 @@ class SessionObjectGuard:
             self._proved_public_outputs.discard(_int(args[1]))
             self._x942_generated_public.discard(_int(args[1]))
             self._x942_generated_private.discard(_int(args[1]))
+            self._pkcs_dh_generated_public.discard(_int(args[1]))
+            self._pkcs_dh_generated_private.discard(_int(args[1]))
         return rv
 
     def __getattr__(self, name: str) -> Any:
