@@ -93,15 +93,8 @@ Two non-obvious rules:
 If anything fails, run **`pkcs11-check doctor`** first - it checks the module,
 slot, PIN, token, and data, and prints the exact next step for each problem.
 
-> **Tip (software tokens):** Many software tokens `fsync` every write, which makes
-> large runs disk-bound. Keep disposable test token files (such as SoftHSM2's
-> `directories.tokendir` or Kryoptic's SQLite path) on a RAM disk (`/dev/shm` or
-> `tmpfs` on Linux, a RAM disk on macOS/Windows, or `--tmpfs` in Docker) while
-> keeping `--output-file` reports on normal storage. Use this only for disposable
-> test tokens (contents are lost on unmount or restart, do not apply to hardware
-> tokens/network HSMs, and skip this when testing power-loss or full-disk
-> behavior). See [docs/getting-started-softhsm2.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/getting-started-softhsm2.md)
-> and [docs/docker-examples.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/docker-examples.md).
+For large runs against software tokens that sync every write to disk (not
+SoftHSM2), a RAM disk can help; see [docs/ram-disk-token-files.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/ram-disk-token-files.md).
 
 **New to this?** [docs/getting-started-softhsm2.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/getting-started-softhsm2.md)
 is a complete copy-pasteable walkthrough - install, create a SoftHSM2 config and
