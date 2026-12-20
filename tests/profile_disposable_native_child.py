@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import hashes, padding, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ec, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM, ChaCha20Poly1305
 from cryptography.hazmat.primitives.cmac import CMAC
@@ -26,7 +27,9 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 
 _ROOT, _MODULE, _RECEIPT, _LOG, _ATTEMPTS = map(Path, sys.argv[1:6])
 _MODE = sys.argv[6]
-_INTERFACE = "3.0" if _MODE.startswith(("aead-", "message-mac-")) else "2.40"
+_INTERFACE = "3.0" if _MODE.startswith(("aead-", "message-mac-", "message-signature-")) else "2.40"
+_CLASSICAL = _MODE.startswith("message-signature-")
+_SIGNATURE_MODE = _CLASSICAL or _MODE.startswith("message-mac-")
 _CALLS: Counter[str] = Counter()
 _AES_KEY_METADATA: dict[int, dict[int, bytes]] = {}
 _TRACE: dict[str, list[str]] = {}
@@ -43,8 +46,8 @@ _XOF_AES: dict[int, int] = {}
 _EC_PAIRS: dict[int, tuple[ec.EllipticCurvePrivateKey, bool]] = {}
 _EC_SIGN: dict[int, int] = {}
 _CIPHER: dict[int, tuple[int, Any]] = {}
-_MAC_INITS = {"C_SignInit", "C_VerifyInit", "C_MessageSignInit", "C_MessageVerifyInit"}
-_MAC_CALLS = _MAC_INITS | {
+_SIGNATURE_INITS = {"C_SignInit", "C_VerifyInit", "C_MessageSignInit", "C_MessageVerifyInit"}
+_SIGNATURE_CALLS = _SIGNATURE_INITS | {
     "C_Sign",
     "C_Verify",
     "C_SignUpdate",
@@ -61,20 +64,95 @@ _MAC_CALLS = _MAC_INITS | {
     "C_MessageVerifyFinal",
     "C_SessionCancel",
 }
-_MACS: dict[int, tuple[int, int, bytearray]] = {}
+_SIGNATURES: dict[int, tuple[int, int, bytearray]] = {}
+_CLASSICAL_KEYS: dict[int, dict[int, bytes]] = {}
+_CLASSICAL_MECHANISMS = {ck.CKM_SHA256_RSA_PKCS, ck.CKM_SHA256_RSA_PKCS_PSS, ck.CKM_ECDSA_SHA256}
 
 
-def _mac_call(name: str, args: tuple[Any, ...]) -> int:
+def _classical_effect(
+    mechanism: int, handle: int, data: bytes, inputs: tuple[Any, ...], sign: bool
+) -> int:
+    attrs = _CLASSICAL_KEYS[handle]
+    digest = hashes.SHA256()
+    assert int.from_bytes(attrs[ck.CKA_CLASS], sys.byteorder) == (
+        ck.CKO_PRIVATE_KEY if sign else ck.CKO_PUBLIC_KEY
+    )
+    assert attrs[ck.CKA_SIGN if sign else ck.CKA_VERIFY] == b"\x01"
+    assert (ck.CKA_VERIFY if sign else ck.CKA_SIGN) not in attrs
+    if sign:
+        assert attrs[ck.CKA_SENSITIVE] == b"\x01" and attrs[ck.CKA_EXTRACTABLE] == b"\0"
+
+    if mechanism == ck.CKM_ECDSA_SHA256:
+        assert int.from_bytes(attrs[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_EC
+        assert attrs[ck.CKA_EC_PARAMS] == encode_named_curve_parameters("secp256r1")
+        algorithm = ec.ECDSA(digest)
+        curve = ec.SECP256R1()
+        width = 64
+        if sign:
+            scalar = int.from_bytes(attrs[ck.CKA_VALUE], "big")
+            key = ec.derive_private_key(scalar, curve)
+            r, s = utils.decode_dss_signature(key.sign(data, algorithm))
+            answer = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+        else:
+            point = attrs[ck.CKA_EC_POINT]
+            assert len(point) == 67 and point[:3] == b"\x04\x41\x04"
+            ec_public = ec.EllipticCurvePublicKey.from_encoded_point(curve, point[2:])
+            native = bytes(inputs[0][: inputs[1]])
+            assert len(native) == inputs[1] == width
+            signature = utils.encode_dss_signature(
+                int.from_bytes(native[:32], "big"), int.from_bytes(native[32:], "big")
+            )
+            ec_public.verify(signature, data, algorithm)
+    else:
+        assert int.from_bytes(attrs[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_RSA
+        public = rsa.RSAPublicNumbers(
+            int.from_bytes(attrs[ck.CKA_PUBLIC_EXPONENT], "big"),
+            int.from_bytes(attrs[ck.CKA_MODULUS], "big"),
+        )
+        pad = (
+            rsa_padding.PSS(mgf=rsa_padding.MGF1(digest), salt_length=32)
+            if mechanism == ck.CKM_SHA256_RSA_PKCS_PSS
+            else rsa_padding.PKCS1v15()
+        )
+        width = 256
+        if sign:
+            private = rsa.RSAPrivateNumbers(
+                p=int.from_bytes(attrs[ck.CKA_PRIME_1], "big"),
+                q=int.from_bytes(attrs[ck.CKA_PRIME_2], "big"),
+                d=int.from_bytes(attrs[ck.CKA_PRIVATE_EXPONENT], "big"),
+                dmp1=int.from_bytes(attrs[ck.CKA_EXPONENT_1], "big"),
+                dmq1=int.from_bytes(attrs[ck.CKA_EXPONENT_2], "big"),
+                iqmp=int.from_bytes(attrs[ck.CKA_COEFFICIENT], "big"),
+                public_numbers=public,
+            ).private_key()
+            answer = private.sign(data, pad, digest)
+        else:
+            assert ck.CKA_PRIVATE_EXPONENT not in attrs and inputs[1] == width
+            public.public_key().verify(bytes(inputs[0][: inputs[1]]), data, pad, digest)
+    if sign:
+        assert inputs[1]._obj.value == width == len(answer)
+        if _MODE == "message-signature-mismatch":
+            answer = bytes((answer[0] ^ 1,)) + answer[1:]
+        _write_output(inputs, answer)
+    return ck.CKR_OK
+
+
+def _signature_call(name: str, args: tuple[Any, ...]) -> int:
     sh = args[0]
-    if name in _MAC_INITS:
-        assert sh not in _MACS and _HANDLES[args[2]] == sh
+    if name in _SIGNATURE_INITS:
+        assert sh not in _SIGNATURES and _HANDLES[args[2]] == sh
         mech = args[1]._obj
-        assert not mech.pParameter and mech.ulParameterLen == 0
+        if _CLASSICAL and mech.mechanism == ck.CKM_SHA256_RSA_PKCS_PSS:
+            assert mech.ulParameterLen == ctypes.sizeof(ck.CK_RSA_PKCS_PSS_PARAMS)
+            pss = ck.CK_RSA_PKCS_PSS_PARAMS.from_address(mech.pParameter)
+            assert (pss.hashAlg, pss.mgf, pss.sLen) == (ck.CKM_SHA256, ck.CKG_MGF1_SHA256, 32)
+        else:
+            assert not mech.pParameter and mech.ulParameterLen == 0
         if _MODE == "message-mac-init-refused":
             return ck.CKR_FUNCTION_NOT_SUPPORTED
-        _MACS[sh] = (mech.mechanism, args[2], bytearray())
+        _SIGNATURES[sh] = (mech.mechanism, args[2], bytearray())
         return ck.CKR_OK
-    mechanism, key, data = _MACS[sh]
+    mechanism, key, data = _SIGNATURES[sh]
     if name == "C_SessionCancel":
         flag = (
             ck.CKF_MESSAGE_VERIFY if _MODE == "message-mac-verify-rejected" else ck.CKF_MESSAGE_SIGN
@@ -84,13 +162,13 @@ def _mac_call(name: str, args: tuple[Any, ...]) -> int:
             raise RuntimeError("Scripted interruption during cancellation")
         if _MODE == "message-mac-cancel-refused":
             return ck.CKR_OPERATION_CANCEL_FAILED
-        del _MACS[sh]
+        del _SIGNATURES[sh]
         return ck.CKR_OK
     if name in {"C_MessageSignFinal", "C_MessageVerifyFinal"}:
         assert len(args) == 1 and data
         if _MODE == "message-mac-final-refused":
             return ck.CKR_FUNCTION_NOT_SUPPORTED
-        del _MACS[sh]
+        del _SIGNATURES[sh]
         return ck.CKR_OK
     is_message = "Message" in name
     inputs = args[1:]
@@ -99,6 +177,8 @@ def _mac_call(name: str, args: tuple[Any, ...]) -> int:
         inputs = inputs[2:]
     if name.endswith("Begin"):
         assert not inputs and not data
+        if _MODE == "message-signature-begin-refused":
+            return ck.CKR_FUNCTION_NOT_SUPPORTED
         return ck.CKR_OK
     if not name.endswith("Final"):
         data.extend(ctypes.string_at(inputs[0], inputs[1]))
@@ -112,6 +192,11 @@ def _mac_call(name: str, args: tuple[Any, ...]) -> int:
         return ck.CKR_FUNCTION_NOT_SUPPORTED
     if _MODE == "message-mac-device":
         return ck.CKR_DEVICE_ERROR
+    if _CLASSICAL:
+        result = _classical_effect(mechanism, key, bytes(data), inputs, signing)
+        if not is_message:
+            del _SIGNATURES[sh]
+        return result
     if mechanism == ck.CKM_AES_CMAC:
         ctx = CMAC(algorithms.AES(_VALUES[key]))
         ctx.update(bytes(data))
@@ -136,7 +221,7 @@ def _mac_call(name: str, args: tuple[Any, ...]) -> int:
         if _MODE == "message-mac-verify-rejected":
             return ck.CKR_SIGNATURE_INVALID
     if not is_message:
-        del _MACS[sh]
+        del _SIGNATURES[sh]
     return ck.CKR_OK
 
 
@@ -196,12 +281,14 @@ class InertRaw(RawPKCS11):
                 names.remove("C_EncryptMessage")
         if _MODE.startswith("keypair-"):
             names.add("C_GenerateKeyPair")
-        if _MODE.startswith("message-mac-"):
-            names.update(_MAC_CALLS)
+        if _SIGNATURE_MODE:
+            names.update(_SIGNATURE_CALLS)
             if _MODE == "message-mac-missing":
                 names.remove("C_SignMessageNext")
             if _MODE == "message-mac-no-cancel":
                 names.remove("C_SessionCancel")
+            if _MODE == "message-signature-missing":
+                names.remove("C_VerifyMessageNext")
         self._interface_version = _INTERFACE
         self._selected_function_list_names = names
         self._funcs = {name: self._stub(name) for name in names}
@@ -211,8 +298,8 @@ class InertRaw(RawPKCS11):
             _CALLS[name] += 1
             if _CURRENT is not None:
                 _TRACE[_CURRENT].append(name)
-            if _MODE.startswith("message-mac-") and name in _MAC_CALLS:
-                return _mac_call(name, args)
+            if _SIGNATURE_MODE and name in _SIGNATURE_CALLS:
+                return _signature_call(name, args)
             if name in {"C_Login", "C_Logout", "C_InitToken", "C_CloseAllSessions"}:
                 assert False, f"Unexpected call: {name}"
             if name == "C_GetSlotList":
@@ -240,11 +327,14 @@ class InertRaw(RawPKCS11):
                 _XOF_AES.pop(args[0], None)
                 _EC_SIGN.pop(args[0], None)
                 _CIPHER.pop(args[0], None)
-                if args[0] in _MACS:
+                if args[0] in _SIGNATURES:
                     # Session close owns a key whose operation was never confirmed terminated.
-                    _, handle, _ = _MACS.pop(args[0])
+                    _, handle, _ = _SIGNATURES.pop(args[0])
                     assert _HANDLES.pop(handle) == args[0]
-                    _VALUES.pop(handle)
+                    if _CLASSICAL:
+                        _CLASSICAL_KEYS.pop(handle)
+                    else:
+                        _VALUES.pop(handle)
                 assert not _HANDLES or args[0] not in _HANDLES.values()
                 if _MODE == "close-failed":
                     return ck.CKR_GENERAL_ERROR
@@ -259,14 +349,19 @@ class InertRaw(RawPKCS11):
             elif name == "C_GetMechanismInfo" and _MODE.startswith("aead-"):
                 assert args[:2] == (27, ck.CKM_AES_GCM)
                 args[2]._obj.flags = ck.CKF_MESSAGE_ENCRYPT | ck.CKF_MESSAGE_DECRYPT
-            elif name == "C_GetMechanismInfo" and _MODE.startswith("message-mac-"):
-                assert args[0] == 27 and args[1] in (ck.CKM_SHA256_HMAC, ck.CKM_AES_CMAC)
+            elif name == "C_GetMechanismInfo" and _SIGNATURE_MODE:
+                mechanisms = (
+                    _CLASSICAL_MECHANISMS if _CLASSICAL else {ck.CKM_SHA256_HMAC, ck.CKM_AES_CMAC}
+                )
+                assert args[0] == 27 and args[1] in mechanisms
                 flags = ck.CKF_SIGN | ck.CKF_VERIFY | ck.CKF_MESSAGE_VERIFY
                 if _MODE != "message-mac-no-flag":
                     flags |= ck.CKF_MESSAGE_SIGN
+                if _MODE != "message-signature-no-multi":
+                    flags |= ck.CKF_MULTI_MESSAGE
                 args[2]._obj.flags = flags
                 args[2]._obj.ulMinKeySize = 1
-                args[2]._obj.ulMaxKeySize = 256
+                args[2]._obj.ulMaxKeySize = 2048 if _CLASSICAL else 256
             elif name == "C_GenerateKeyPair":
                 session, mech, ptr_pub, n_pub, ptr_priv, n_priv, pub, priv = args
                 assert session in _OPEN and mech._obj.mechanism == ck.CKM_EC_KEY_PAIR_GEN
@@ -320,6 +415,8 @@ class InertRaw(RawPKCS11):
                 handle = 1000 + sum(_CALLS.values())
                 args[-1]._obj.value = handle
                 _HANDLES[handle] = args[0]
+                if _CLASSICAL and name == "C_CreateObject":
+                    _CLASSICAL_KEYS[handle] = _attributes(args[1], args[2])
                 if name == "C_GenerateKey":
                     public_attrs = {
                         int(ck.CKA_VALUE_LEN),
@@ -365,6 +462,7 @@ class InertRaw(RawPKCS11):
                 _VALUES.pop(args[1], None)
                 _AES_KEY_METADATA.pop(args[1], None)
                 _EC_PAIRS.pop(args[1], None)
+                _CLASSICAL_KEYS.pop(args[1], None)
             elif name in (
                 "C_EncryptInit",
                 "C_DecryptInit",
@@ -650,6 +748,16 @@ elif _MODE.startswith("message-mac-"):
         direction = "verify" if _MODE == "message-mac-verify-rejected" else "sign"
         mac += f"::test_mac_call_forms[hmac-sha256-short-message_multipart-{direction}]"
     argv.append(mac)
+elif _MODE.startswith("message-signature-"):
+    probe = str(_ROOT / "probe_message_signatures.py")
+    if _MODE == "message-signature-missing":
+        probe += "::test_signature_call_forms[ecdsa-sha256-message_multipart-verify]"
+    elif _MODE == "message-signature-no-multi":
+        argv.append(probe + "::test_signature_call_forms[ecdsa-sha256-message-verify]")
+        probe += "::test_signature_call_forms[ecdsa-sha256-message_multipart-verify]"
+    elif _MODE != "message-signature-match":
+        probe += "::test_signature_call_forms[rsa-pss-sha256-message_multipart-sign]"
+    argv.append(probe)
 else:
     argv.extend(
         str(_ROOT / f"probe_{file}.py")
@@ -679,7 +787,19 @@ class CaseCalls:
 
 rc = pytest.main(argv, plugins=[CaseCalls()])
 assert not any(
-    (_OPEN, _HANDLES, _VALUES, _DIGESTS, _AEAD, _XOF_AES, _EC_PAIRS, _EC_SIGN, _CIPHER, _MACS)
+    (
+        _OPEN,
+        _HANDLES,
+        _VALUES,
+        _DIGESTS,
+        _AEAD,
+        _XOF_AES,
+        _EC_PAIRS,
+        _EC_SIGN,
+        _CIPHER,
+        _SIGNATURES,
+        _CLASSICAL_KEYS,
+    )
 )
 _ATTEMPTS.write_text(json.dumps({"totals": _CALLS, "cases": _TRACE}), encoding="utf-8")
 raise SystemExit(int(rc))

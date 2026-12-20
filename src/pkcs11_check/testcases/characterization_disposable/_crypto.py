@@ -6,7 +6,7 @@ from typing import Never
 
 import pytest
 
-from pkcs11_check.core.characterization.mechanisms import OPERATIONS
+from pkcs11_check.core.characterization.admission import mechanism_prerequisite_flags
 from pkcs11_check.fixtures import RawSession, _record_fixture_cleanup
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import destroy_quietly
@@ -287,19 +287,20 @@ class CryptoObservation:
     def require_functions(
         self, session: RawSession, *functions: str, check_flag: bool = False
     ) -> None:
-        """Check the selected table, and where applicable the exact operation bit."""
+        """Check the selected table and, where requested, the call form's mechanism flags."""
         available = session.raw.available_function_names()
         for name in functions:
             if name not in available:
                 self.not_attempted("function_entry_point_unavailable", name)
         if not check_flag:
             return
-        flag = OPERATIONS[self.operation]
+        flags = mechanism_prerequisite_flags(self.operation, self.call_shape)
         info = read_metadata(session, self.mechanism)
         rv = info["ckrs"][-1]
         if rv != CKR_OK:
             fail_measurement(self.record_property, "C_GetMechanismInfo", rv, self.mechanism)
         if "flags" not in info:
             pytest.skip("Operation flags unproven. Operation not attempted.")
-        if not info["flags"] & getattr(ck, flag):
-            self.not_attempted("mechanism_flag_not_advertised", flag)
+        for flag in flags:
+            if not info["flags"] & getattr(ck, flag):
+                self.not_attempted("mechanism_flag_not_advertised", flag)
