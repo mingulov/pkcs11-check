@@ -100,16 +100,20 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The guarded public-output derivation, exact generated agreement and ordinary
 # AEAD transport add six unresolved sites and six states, without changing
 # any pre-existing unsafe-state identity or direct emitter count.
+# The disposable signature and MAC driver adds two unresolved expect_rv sites
+# (three states) for Init and dynamically selected operation steps. Signature
+# admission shifts three existing guard coordinates. Direct emitter counts and
+# unsafe-state identities are preserved.
 _PINNED = CensusDigest(
-    total=2588,
-    candidate_total=2042,
-    file_total=300,
+    total=2590,
+    candidate_total=2044,
+    file_total=301,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 546),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 876),
+        ("unresolved", 878),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -117,12 +121,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1767),
         ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2643),
+        ("unresolved", 2646),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="1f74a57c9ddaf873de8ec33959a20b8709b24e90895ef8d49bb9d62071a3d4c9",
-    candidate_digest="fd1bbb0606df796ddfd8c531efa11e82d1233023544450d503613a473b8dc892",
+    digest="a09405c486b0049bb56f764cf7ebf54829331fb3b633c5822da824b6b189909e",
+    candidate_digest="8ad4d04e40319d840199b7146523855d3232d31e714f75e6fa348aac1924549b",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),
