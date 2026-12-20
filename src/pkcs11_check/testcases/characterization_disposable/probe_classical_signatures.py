@@ -42,6 +42,7 @@ _DIGESTS: dict[str, hashes.HashAlgorithm] = {
 _CURVES: dict[str, tuple[type[ec.EllipticCurve], bytes]] = {
     "P-224": (ec.SECP224R1, bytes.fromhex("06052b81040021")),
     "P-256": (ec.SECP256R1, bytes.fromhex("06082a8648ce3d030107")),
+    "P-384": (ec.SECP384R1, bytes.fromhex("06052b81040022")),
     "P-521": (ec.SECP521R1, bytes.fromhex("06052b81040023")),
 }
 # Cover a combined representative for each uncovered digest, then raw and
@@ -51,6 +52,8 @@ _EC_CASES = (
     ("P-256", "sha1", "host_digest"),
     ("P-224", "sha224", "provider_message"),
     ("P-224", "sha224", "host_digest"),
+    ("P-384", "sha384", "provider_message"),
+    ("P-384", "sha384", "host_digest"),
     ("P-521", "sha512", "provider_message"),
     ("P-521", "sha512", "host_digest"),
 )
