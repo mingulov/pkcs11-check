@@ -14,6 +14,7 @@ from pkcs11_check.raw.pack import (
     _pack_bytes,
     mech_hkdf,
     mech_string_data,
+    mech_tls_kdf,
     mech_ulong,
 )
 from pkcs11_check.raw.recipes import derive_key, import_secret_key
@@ -53,6 +54,7 @@ def _measure_derivation(
     expected_key: bytes,
     *,
     params: PackedMechanism | None = None,
+    fixture_key: bytes = _PUBLIC_IKM,
 ) -> None:
     session = objects.session
     raw, sh = session.raw, session.sh
@@ -68,7 +70,7 @@ def _measure_derivation(
     base = obs.import_handle(
         objects,
         lambda: import_secret_key(
-            raw, sh, ck.CKK_GENERIC_SECRET, _PUBLIC_IKM, {**_OWNED, ck.CKA_DERIVE: True}
+            raw, sh, ck.CKK_GENERIC_SECRET, fixture_key, {**_OWNED, ck.CKA_DERIVE: True}
         ),
     )
     _derive_aes(objects, obs, base, expected_key, params)
@@ -305,3 +307,55 @@ def test_sp800_single_output_public_effect(
     previous = hmac.digest(_PUBLIC_IKM, fixed, "sha256") if form == "double-pipeline" else iv
     expected = hmac.digest(_PUBLIC_IKM, previous + fixed, "sha256")[:width]
     _measure_derivation(disposable_objects, obs, expected, params=_sp800_params(mechanism, iv))
+
+
+_TLS_EXPORTER_FIXTURE = bytes(range(48))
+_TLS_EXPORTER_LABEL = b"EXPORTER-pkcs11-check-profile"
+_TLS_CLIENT = bytes(range(32))
+_TLS_SERVER = bytes(range(80, 112))
+
+
+@pytest.mark.parametrize("mechanism", (ck.CKM_TLS_KDF, ck.CKM_TLS12_KDF))
+@pytest.mark.parametrize("context", (None, b"profile-context"), ids=("no-context", "context"))
+def test_tls_exporter_public_effect(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    mechanism: ck.CKM,
+    context: bytes | None,
+) -> None:
+    """Check RFC 5705 TLS 1.2 exporter framing on one fixed, public fixture."""
+    obs = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+        parameters={
+            "key_bits": 8 * len(_TLS_EXPORTER_FIXTURE),
+            "target_key_bits": 128,
+            "key_usage": "derive",
+            "key_encoding": "generic-secret",
+            "digest_name": "sha256",
+            "mode": "tls12-exporter-context" if context else "tls12-exporter-no-context",
+            "label_length": len(_TLS_EXPORTER_LABEL),
+            "context_length": len(context or b""),
+            "mechanism_parameters": "explicit",
+            "effect": "aes-ecb-known-answer",
+        },
+        oracle_id="rfc5705-tls12-p-hash-sha256-aes128-effect",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    seed = _TLS_EXPORTER_LABEL + _TLS_CLIENT + _TLS_SERVER
+    if context is not None:
+        seed += len(context).to_bytes(2, "big") + context
+    a1 = hmac.digest(_TLS_EXPORTER_FIXTURE, seed, "sha256")
+    expected = hmac.digest(_TLS_EXPORTER_FIXTURE, a1 + seed, "sha256")[:16]
+    packed = mech_tls_kdf(
+        mechanism,
+        ck.CKM_SHA256,
+        _TLS_EXPORTER_LABEL,
+        _TLS_CLIENT,
+        _TLS_SERVER,
+        context_data=context,
+    )
+    _measure_derivation(
+        disposable_objects, obs, expected, params=packed, fixture_key=_TLS_EXPORTER_FIXTURE
+    )

@@ -147,7 +147,9 @@ ENCRYPT_DATA_CBC_ABIS = {
     ck.CKM_DES_CBC_ENCRYPT_DATA: ck.CK_DES_CBC_ENCRYPT_DATA_PARAMS,
     ck.CKM_DES3_CBC_ENCRYPT_DATA: ck.CK_DES_CBC_ENCRYPT_DATA_PARAMS,
 }
+_TLS_EXPORTER_DERIVATIONS = {ck.CKM_TLS_KDF, ck.CKM_TLS12_KDF}
 _DERIVATIONS = {
+    *_TLS_EXPORTER_DERIVATIONS,
     *_ENCRYPT_DATA_ECB_ABIS,
     *ENCRYPT_DATA_CBC_ABIS,
     *_SP800_SINGLE_DERIVATIONS,
@@ -294,6 +296,25 @@ def _no_additional_derived_keys(mechanism_arg: Any, owned: set[int], base: int) 
         raise AdmissionError("Unreviewed derivation not allowed in disposable profiling.")
     if mechanism.mechanism in _SP800_SINGLE_DERIVATIONS:
         _validate_sp800_single(mechanism)
+    if mechanism.mechanism in _TLS_EXPORTER_DERIVATIONS:
+        if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
+            ck.CK_TLS_KDF_PARAMS
+        ):
+            raise AdmissionError("Disposable TLS exporter requires CK_TLS_KDF_PARAMS.")
+        tls = ck.CK_TLS_KDF_PARAMS.from_address(mechanism.pParameter)
+        randoms = tls.RandomInfo
+        if (
+            tls.prfMechanism != ck.CKM_SHA256
+            or not tls.pLabel
+            or not 1 <= tls.ulLabelLength <= 64
+            or not randoms.pClientRandom
+            or not randoms.pServerRandom
+            or randoms.ulClientRandomLen != 32
+            or randoms.ulServerRandomLen != 32
+            or not 0 <= tls.ulContextDataLength <= 64
+            or bool(tls.pContextData) != bool(tls.ulContextDataLength)
+        ):
+            raise AdmissionError("Disposable TLS exporter requires bounded SHA-256 public inputs.")
     if mechanism.mechanism == ck.CKM_DH_PKCS_DERIVE and (
         not mechanism.pParameter or mechanism.ulParameterLen != 256
     ):

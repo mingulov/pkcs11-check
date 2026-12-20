@@ -586,3 +586,85 @@ def test_sp800_guard_blocks_additional_outputs_before_native_dispatch(kind):
     finally:
         guard.C_DestroyObject(3, base)
     assert raw.calls == ["create", ("destroy", 19)]
+
+
+@pytest.mark.parametrize("kind", (ck.CKM_TLS_KDF, ck.CKM_TLS12_KDF))
+@pytest.mark.parametrize("context", (None, b"profile-context"))
+def test_tls_exporter_matches_single_opaque_aes_effect(kind, context):
+    from cryptography.hazmat.primitives import hmac as host_hmac
+
+    from pkcs11_check.testcases.characterization_disposable import probe_derivation_workflows as p
+
+    assert hasattr(p, "test_tls_exporter_public_effect"), "Missing scoped TLS exporter profile"
+
+    class ExporterModule(Module):
+        def C_DeriveKey(self, sh, ref, base, ptr, n, handle):  # noqa: N802
+            mech = ref._obj
+            assert (sh, base, mech.mechanism) == (3, 19, kind)
+            assert mech.ulParameterLen == ctypes.sizeof(ck.CK_TLS_KDF_PARAMS)
+            kdf = ck.CK_TLS_KDF_PARAMS.from_address(mech.pParameter)
+            assert kdf.prfMechanism == ck.CKM_SHA256
+            label = ctypes.string_at(kdf.pLabel, kdf.ulLabelLength)
+            assert label == b"EXPORTER-pkcs11-check-profile"
+            client = ctypes.string_at(
+                kdf.RandomInfo.pClientRandom, kdf.RandomInfo.ulClientRandomLen
+            )
+            server = ctypes.string_at(
+                kdf.RandomInfo.pServerRandom, kdf.RandomInfo.ulServerRandomLen
+            )
+            assert client == bytes(range(32)) and server == bytes(range(80, 112))
+            seed = label + client + server
+            if context is not None:
+                assert bool(kdf.pContextData) and kdf.ulContextDataLength == len(context)
+                assert ctypes.string_at(kdf.pContextData, kdf.ulContextDataLength) == context
+                seed += len(context).to_bytes(2, "big") + context
+            else:
+                assert not kdf.pContextData and kdf.ulContextDataLength == 0
+            assert self.secret == bytes(range(48))
+            f = _fields(ptr, n)
+            assert ck.CKA_VALUE not in f
+            assert int.from_bytes(f[ck.CKA_VALUE_LEN], sys.byteorder) == 16
+            assert f[ck.CKA_SENSITIVE] == b"\1" and f[ck.CKA_EXTRACTABLE] == b"\0"
+
+            def digest(data):
+                signer = host_hmac.HMAC(self.secret, hashes.SHA256())
+                signer.update(data)
+                return signer.finalize()
+
+            self.derived = digest(digest(seed) + seed)[:16]
+            handle._obj.value = 31
+            self.calls.append("derive")
+            return ck.CKR_OK
+
+    raw = ExporterModule(kind)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        p.test_tls_exporter_public_effect(
+            objects,
+            lambda name, row: receipts.append(row),
+            kind,
+            context,
+        )
+    finally:
+        objects.close()
+    assert len(receipts) == 2 and all(map(valid_observation, receipts))
+    assert receipts[0]["operation"] == "C_DeriveKey" and receipts[0]["mechanism"] == str(kind)
+    assert receipts[1]["operation"] == "C_Encrypt"
+    assert receipts[1]["parameters"]["check_method"] == "independent_implementation"
+    assert receipts[1]["oracle"]["comparison"] == "match"
+    assert raw.calls == [
+        "create",
+        "derive",
+        "effect-init",
+        "effect",
+        ("destroy", 31),
+        ("destroy", 19),
+    ]
