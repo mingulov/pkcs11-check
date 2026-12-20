@@ -19,7 +19,7 @@ characterization property.
   success is not a successful sequence.
 * public_signatures.json has schema version 1. Its Ed25519 row uses RFC 8032
   section 7.1 TEST 1. Context and prehash controls use the exact positive
-  [RFC 8032 §§7.2–7.5](https://www.rfc-editor.org/rfc/rfc8032.html#section-7.2)
+  [RFC 8032 sections 7.2-7.5](https://www.rfc-editor.org/rfc/rfc8032.html#section-7.2)
   public keys, messages, contexts and signatures. No test private key from
   that RFC is bundled. These rows use the RFC 8032 curve name and raw point
   with explicit EdDSA parameters, not the RFC 8410 pure-mode OID. Prehash
