@@ -117,6 +117,16 @@ _SOURCES = {
     "host_oracle_unavailable": "host",
 }
 _SHAPES = {"single", "sequence", "multipart", "message", "message_multipart", "query"}
+_COPY_WORKFLOW_ENTRIES = frozenset(
+    {
+        "C_CreateObject",
+        "C_GetObjectSize",
+        "C_CopyObject",
+        "C_GetAttributeValue",
+        "C_SetAttributeValue",
+        "C_DestroyObject",
+    }
+)
 
 
 def prerequisite_record(
@@ -170,7 +180,16 @@ def valid_prerequisite(value: object) -> bool:
         if reason == "token_flag_not_advertised":
             return bool(operation == "C_GenerateRandom" and value["prerequisite"] == "CKF_RNG")
         if reason == REASON_ENTRY_POINT:
-            return bool(operation == "C_GetFunctionStatus" and value["prerequisite"] == operation)
+            prerequisite = value["prerequisite"]
+            return bool(
+                (operation == "C_GetFunctionStatus" and prerequisite == operation)
+                or (
+                    operation == "C_CopyObject"
+                    and shape == "sequence"
+                    and isinstance(prerequisite, str)
+                    and prerequisite in _COPY_WORKFLOW_ENTRIES
+                )
+            )
         if reason != "vector_unavailable":
             return False
     elif (
