@@ -632,3 +632,77 @@ def test_kem_comparison_identity_is_independent_of_sign_refusal():
     assert good["oracle"]["comparison"] == "match"
     assert refused["oracle"]["comparison"] == "not_applicable"
     assert refused["context"]["returned_stage"] == "C_SignInit"
+
+
+@pytest.mark.parametrize(
+    ("parameter_set", "parameter", "width"),
+    [
+        ("SLH-DSA-SHAKE-128f", ck.CKP_SLH_DSA_SHAKE_128F, 17088),
+        ("SLH-DSA-SHA2-192s", ck.CKP_SLH_DSA_SHA2_192S, 16224),
+        ("SLH-DSA-SHA2-192f", ck.CKP_SLH_DSA_SHA2_192F, 35664),
+        ("SLH-DSA-SHAKE-192f", ck.CKP_SLH_DSA_SHAKE_192F, 35664),
+        ("SLH-DSA-SHA2-256s", ck.CKP_SLH_DSA_SHA2_256S, 29792),
+        ("SLH-DSA-SHAKE-256s", ck.CKP_SLH_DSA_SHAKE_256S, 29792),
+        ("SLH-DSA-SHA2-256f", ck.CKP_SLH_DSA_SHA2_256F, 49856),
+        ("SLH-DSA-SHAKE-256f", ck.CKP_SLH_DSA_SHAKE_256F, 49856),
+    ],
+)
+@pytest.mark.parametrize("short", [False, True])
+def test_additional_slh_pure_sets_use_exact_public_width_and_owned_pair(
+    parameter_set,
+    parameter,
+    width,
+    short,
+):
+    class PureSlhDouble(PqDouble):
+        def C_GenerateKeyPair(self, s, mech, pub, pub_n, priv, priv_n, p, q):  # noqa: N802
+            fields = self.attributes(pub, pub_n)
+            assert mech._obj.mechanism == ck.CKM_SLH_DSA_KEY_PAIR_GEN
+            assert int.from_bytes(fields[ck.CKA_PARAMETER_SET], sys.byteorder) == parameter
+            return super().C_GenerateKeyPair(s, mech, pub, pub_n, priv, priv_n, p, q)
+
+        def C_Sign(self, s, msg, n, out, length):  # noqa: N802
+            assert s == 3 and length._obj.value == width and len(out) == width
+            assert self.initialized == (ck.CKM_SLH_DSA, 12, b"pkcs11-check")
+            assert bytes(msg[:n]) == probe_pq.MESSAGE
+            output = b"s" * (width - short)
+            out[: len(output)] = output
+            length._obj.value = len(output)
+            self.calls.append("sign")
+            return ck.CKR_OK
+
+        def C_Verify(self, s, msg, n, sig, sn):  # noqa: N802
+            assert s == 3 and self.initialized == (ck.CKM_SLH_DSA, 11, b"pkcs11-check")
+            assert bytes(msg[:n]) == probe_pq.MESSAGE and sn == width
+            assert bytes(sig[:sn]) == b"s" * width
+            self.calls.append("verify")
+            return ck.CKR_OK
+
+    raw = PureSlhDouble()
+    objects = _objects(raw)
+    receipts = []
+    try:
+        probe_pq.test_pq_generated_signature(
+            objects,
+            lambda _, row: receipts.append(row),
+            parameter_set,
+            "pure",
+        )
+    finally:
+        objects.close()
+    assert raw.destroyed == [12, 11] and not raw.owned
+    assert all(map(valid_observation, receipts))
+    gen, sign, *verify = receipts
+    assert gen["operation"] == "C_GenerateKeyPair"
+    assert sign["operation"] == "C_Sign"
+    assert sign["parameters"]["signature_length"] == width
+    assert sign["context"]["returned_length"] == width - short
+    assert sign["oracle"]["comparison"] == ("mismatch" if short else "not_applicable")
+    if short:
+        assert verify == [] and raw.calls == ["generate", "sign-init", "sign"]
+    else:
+        assert raw.calls == ["generate", "sign-init", "sign", "verify-init", "verify"]
+        [result] = verify
+        assert result["operation"] == "C_Verify"
+        assert result["parameters"]["check_method"] == "same_provider_round_trip"
+        assert result["oracle"]["comparison"] == "match"
