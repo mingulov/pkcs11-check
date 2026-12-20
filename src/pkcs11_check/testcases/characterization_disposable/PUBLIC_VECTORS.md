@@ -71,3 +71,14 @@ The optional workflow slice also includes:
   readback only. These observations describe what the module claims about the
   test object, not extraction resistance or proof of destruction. Cleanup of
   owned handles is separately measured by the ordinary fixture teardown.
+
+`public_rsa_legacy.json` contains only the message, RSA public integers and
+fixed positive signatures for the two X9.31 and one RIPEMD-160 verification
+case. The key was generated temporarily with OpenSSL 3.5.10 and discarded.
+For each digest/padding pair (SHA-256/X9.31, SHA-1/X9.31 and RIPEMD-160/PKCS1),
+the input was prepared by `openssl dgst -DIGEST -binary`; `openssl pkeyutl
+-sign -pkeyopt digest:DIGEST -pkeyopt rsa_padding_mode:PADDING` produced the
+signature and `pkeyutl -verify -pubin` confirmed it with the same options.
+The module receives digest plus trailer ID for raw X9.31 and the original
+message for the two combined mechanisms. These are legacy interoperability
+controls, not algorithm recommendations.

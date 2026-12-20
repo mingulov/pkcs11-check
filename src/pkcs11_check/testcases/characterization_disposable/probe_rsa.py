@@ -1,7 +1,9 @@
 """RSA signing, verification and cipher directions with host interoperability checks."""
 
 import hashlib
+import json
 from ctypes import Array, byref
+from importlib.resources import files
 
 import pytest
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -23,6 +25,7 @@ from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
     fail_measurement,
+    public_vector_or_skip,
     unexpected_return,
 )
 from pkcs11_check.testcases.characterization_disposable._cipher import cipher_once
@@ -487,4 +490,71 @@ def test_rsa_recover(
     obs.complete(
         comparison="match" if bytes(output[:length]) == expected else "mismatch",
         facts={"returned_length": length},
+    )
+
+
+_LEGACY_VERIFY = {
+    "x931-sha256": (ck.CKM_RSA_X9_31, "sha256", True),
+    "x931-sha1-combined": (ck.CKM_SHA1_RSA_X9_31, "sha1", False),
+    "pkcs-ripemd160": (ck.CKM_RIPEMD160_RSA_PKCS, "ripemd160", False),
+}
+
+
+def _legacy_public_vector(form: str) -> tuple[bytes, bytes, bytes]:
+    path = files(__package__).joinpath("public_rsa_legacy.json")
+    if not path.is_file():
+        pytest.skip("Bundled legacy RSA signature unavailable; verification not attempted")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc["version"] == 1 and bytes.fromhex(doc["message_hex"]) == MESSAGE
+    n = bytes.fromhex(doc["n_hex"])
+    e = bytes.fromhex(doc["e_hex"])
+    signature = bytes.fromhex(doc["signatures"][form])
+    assert len(n) == len(signature) == _WIDTH and e == b"\x01\0\x01"
+    return n, e, signature
+
+
+@pytest.mark.parametrize("form", tuple(_LEGACY_VERIFY))
+def test_rsa_legacy_verify(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, form: str
+) -> None:
+    """Verify one fixed positive OpenSSL signature without a provider Sign prerequisite."""
+    s = disposable_objects.session
+    mech, digest, raw_form = _LEGACY_VERIFY[form]
+    data = x931_sign_input(MESSAGE, digest) if raw_form else MESSAGE
+    obs = CryptoObservation(
+        "C_Verify",
+        mech,
+        {
+            "key_type": "CKK_RSA",
+            "key_bits": _WIDTH * 8,
+            "key_usage": "verify",
+            "message_length": len(MESSAGE),
+            "input_length": len(data),
+            "signature_length": _WIDTH,
+            "digest_name": digest,
+            "input_form": "host_digest_and_trailer" if raw_form else "provider_message",
+            "check_method": "known_answer",
+        },
+        f"fixed-positive-rsa2048-{form}-verify",
+        record_property,
+        import_key_encoding="rsa-public-integers",
+    )
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(s, "C_VerifyInit", "C_Verify")
+    n, e, signature = public_vector_or_skip(
+        lambda: _legacy_public_vector(form), record_property, "C_Verify", mech
+    )
+    verify_positive(
+        disposable_objects,
+        obs,
+        lambda: import_rsa_public_key(
+            s.raw,
+            s.sh,
+            n=n,
+            e=e,
+            attrs={ck.CKA_TOKEN: False, ck.CKA_PRIVATE: False, ck.CKA_VERIFY: True},
+        ),
+        mech_simple(mech),
+        data,
+        signature,
     )

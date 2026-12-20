@@ -618,3 +618,93 @@ def test_rsa_x509_checks_full_width_and_has_no_padding(monkeypatch, host_key, di
             item["parameters"]["input_length"] == 256 and item["context"]["returned_length"] == 256
         )
         assert item["oracle"]["comparison"] == ("match" if mode == "ok" else "mismatch")
+
+
+@pytest.mark.parametrize(
+    "form,key_mechanism,digest,raw_input",
+    [
+        ("x931-sha256", ck.CKM_RSA_X9_31, "sha256", True),
+        ("x931-sha1-combined", ck.CKM_SHA1_RSA_X9_31, "sha1", False),
+        ("pkcs-ripemd160", ck.CKM_RIPEMD160_RSA_PKCS, "ripemd160", False),
+    ],
+)
+def test_rsa_legacy_verify_uses_fixed_external_signature(form, key_mechanism, digest, raw_input):
+    import hashlib
+
+    from pkcs11_check.testcases._x931 import verify_x931_signature
+    from pkcs11_check.testcases.characterization_disposable import probe_rsa as p
+
+    class LegacyVerify:
+        def __init__(self, mode):
+            self.mode = mode
+            self.calls = []
+
+        def available_function_names(self):
+            return {"C_VerifyInit", "C_Verify"}
+
+        def C_CreateObject(self, sh, ptr, n, out):  # noqa: N802
+            self.calls.append("create")
+            fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
+            assert sh == 3 and fields[ck.CKA_TOKEN] == fields[ck.CKA_PRIVATE] == b"\0"
+            assert fields[ck.CKA_VERIFY] == b"\1"
+            assert ck.CKA_PRIVATE_EXPONENT not in fields and ck.CKA_VALUE not in fields
+            self.modulus = int.from_bytes(fields[ck.CKA_MODULUS], "big")
+            self.exponent = int.from_bytes(fields[ck.CKA_PUBLIC_EXPONENT], "big")
+            assert self.modulus.bit_length() == 2048 and self.exponent == 65537
+            out._obj.value = 19
+            return ck.CKR_OK
+
+        def C_VerifyInit(self, sh, packed, key):  # noqa: N802
+            self.calls.append("init")
+            assert (sh, key) == (3, 19)
+            assert packed._obj.mechanism == key_mechanism and packed._obj.ulParameterLen == 0
+            return ck.CKR_OK
+
+        def C_Verify(self, sh, data, n, signature, length):  # noqa: N802
+            self.calls.append("verify")
+            assert sh == 3 and length == 256
+            expected = hashlib.sha256(p.MESSAGE).digest() + b"\x34" if raw_input else p.MESSAGE
+            assert bytes(data[:n]) == expected
+            actual = bytes(signature[:length])
+            if digest == "ripemd160":
+                public = rsa.RSAPublicNumbers(self.exponent, self.modulus).public_key()
+                info = public.recover_data_from_signature(actual, padding.PKCS1v15(), None)
+                assert info == bytes.fromhex(
+                    "3021300906052b24030201050004148748b53c9a2db8c8e93e2c275d1d5e62d52cc5c9"
+                )
+            else:
+                assert (
+                    verify_x931_signature(actual, self.exponent, self.modulus, p.MESSAGE, digest)
+                    is None
+                )
+            return ck.CKR_SIGNATURE_INVALID if self.mode == "refused" else ck.CKR_OK
+
+        def C_DestroyObject(self, sh, key):  # noqa: N802
+            self.calls.append("destroy")
+            assert (sh, key) == (3, 19)
+            return ck.CKR_OK
+
+    for mode in ("ok", "refused"):
+        raw = LegacyVerify(mode)
+        objects = OwnedObjects(
+            SimpleNamespace(
+                raw=SessionObjectGuard(raw, session=3, slot=1),
+                sh=3,
+                slot_id=1,
+                has_mechanism=lambda _: True,
+            )
+        )
+        records = []
+        try:
+            p.test_rsa_legacy_verify(objects, lambda _, receipt: records.append(receipt), form)
+        finally:
+            objects.close()
+        [receipt] = records
+        assert valid_observation(receipt)
+        assert raw.calls == ["create", "init", "verify", "destroy"]
+        assert receipt["operation"] == receipt["context"]["returned_stage"] == "C_Verify"
+        assert receipt["context"]["mechanism_id"] == key_mechanism
+        assert receipt["parameters"]["input_length"] == (33 if raw_input else len(p.MESSAGE))
+        assert receipt["parameters"]["check_method"] == "known_answer"
+        assert receipt["oracle"]["comparison"] == ("match" if mode == "ok" else "not_applicable")
+        assert receipt["ckr"] == (ck.CKR_OK if mode == "ok" else ck.CKR_SIGNATURE_INVALID)
