@@ -170,7 +170,9 @@ def _generate_owned(
     return objects.add(lambda: int(out.value))
 
 
-def _metadata(objects: OwnedObjects, obs: CryptoObservation, key: int, recipe: Recipe) -> None:
+def _metadata(
+    objects: OwnedObjects, obs: CryptoObservation, key: int, key_type: ck.CKK, key_bytes: int
+) -> None:
     s = objects.session
     if "C_GetAttributeValue" not in s.raw.available_function_names():
         return
@@ -191,11 +193,7 @@ def _metadata(objects: OwnedObjects, obs: CryptoObservation, key: int, recipe: R
         if type(size) is int and 0 <= size <= (2**64 - 1) // 8:
             observed["observed_key_bits"] = 8 * size
         if len(observed) == 2:
-            comparison = (
-                "match"
-                if (kind == int(recipe.key_type) and size == recipe.key_bytes)
-                else "mismatch"
-            )
+            comparison = "match" if (kind == int(key_type) and size == key_bytes) else "mismatch"
         else:
             missing = [
                 (
@@ -221,7 +219,7 @@ def _metadata(objects: OwnedObjects, obs: CryptoObservation, key: int, recipe: R
         mechanism=None,
         parameters={
             **obs.parameters,
-            "input_form": str(recipe.generator),
+            "input_form": str(obs.mechanism),
             "check_method": "public_invariant",
         },
         context={**context, **observed},
@@ -444,7 +442,7 @@ def test_generated_secret_key_workflow(
     key = _generate(disposable_objects, obs, recipe)
     if key is None:
         return
-    _metadata(disposable_objects, obs, key, recipe)
+    _metadata(disposable_objects, obs, key, recipe.key_type, recipe.key_bytes)
     if recipe.use == "mac":
         _signature_use(
             disposable_objects, obs, key, key, recipe.operation_mechanism, recipe.tag_bytes
@@ -470,6 +468,12 @@ _PAIRS = {
     "rsa-3072": _Pair(ck.CKM_RSA_PKCS_KEY_PAIR_GEN, ck.CKK_RSA, 3072, ck.CKM_SHA256_RSA_PKCS, 384),
     "rsa-x931": _Pair(ck.CKM_RSA_X9_31_KEY_PAIR_GEN, ck.CKK_RSA, 2048, ck.CKM_SHA256_RSA_PKCS, 256),
     "dsa-2048": _Pair(ck.CKM_DSA_KEY_PAIR_GEN, ck.CKK_DSA, 2048, ck.CKM_DSA_SHA256, 64),
+    "ec-extra-p256": _Pair(
+        ck.CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS, ck.CKK_EC, 256, ck.CKM_ECDSA_SHA256, 64, "P-256"
+    ),
+    "ec-extra-p384": _Pair(
+        ck.CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS, ck.CKK_EC, 384, ck.CKM_ECDSA_SHA384, 96, "P-384"
+    ),
     "ed25519": _Pair(
         ck.CKM_EC_EDWARDS_KEY_PAIR_GEN, ck.CKK_EC_EDWARDS, 255, ck.CKM_EDDSA, 64, "Ed25519"
     ),
@@ -498,10 +502,19 @@ def test_generated_signing_pair_workflow(
         ck.CKA_PRIVATE: False,
         ck.CKA_VERIFY: True,
     }
+    packed: PackedMechanism | None
     if recipe.curve:
-        fields.update(curve=recipe.curve, key_encoding="edwards-named-curve-oid")
+        edwards = recipe.key_type == ck.CKK_EC_EDWARDS
+        fields.update(
+            curve=recipe.curve,
+            key_encoding="edwards-named-curve-oid" if edwards else "ec-named-curve-oid",
+        )
         public[ck.CKA_EC_PARAMS] = encode_named_curve_parameters(recipe.curve)
-        packed = mech_eddsa(recipe.effect)
+        if edwards:
+            packed = mech_eddsa(recipe.effect)
+        else:
+            fields["digest_name"] = "sha256" if recipe.bits == 256 else "sha384"
+            packed = None
     elif recipe.key_type == ck.CKK_DSA:
         fields.update(
             digest_name="sha256",
@@ -600,3 +613,40 @@ def test_pbkdf2_generation_public_effect(
     key = _generate_owned(disposable_objects, obs, {**_AES_EFFECT, ck.CKA_VALUE_LEN: width}, packed)
     if key is not None:
         measure_produced_aes_effect(disposable_objects, obs, key, expected)
+
+
+def test_generated_hotp_key_public_metadata(
+    disposable_objects: OwnedObjects, record_property: RecordProperty
+) -> None:
+    """Observe HOTP key generation, independent of OTP issuance or validation."""
+    mechanism = ck.CKM_HOTP_KEY_GEN
+    width = 20  # RFC 4226's recommended shared secret size; test fixture only.
+    obs = CryptoObservation(
+        operation="C_GenerateKey",
+        mechanism=mechanism,
+        parameters={
+            "target_key_bits": 8 * width,
+            "key_type": "CKK_HOTP",
+            "key_usage": "otp-key-generation",
+            "mode": "decimal-6",
+            "mechanism_parameters": "null",
+        },
+        oracle_id="new-owned-hotp-session-key",
+        record_property=record_property,
+    )
+    key = _generate_owned(
+        disposable_objects,
+        obs,
+        {
+            **_OWNED,
+            ck.CKA_CLASS: ck.CKO_OTP_KEY,
+            ck.CKA_KEY_TYPE: ck.CKK_HOTP,
+            ck.CKA_VALUE_LEN: width,
+            ck.CKA_OTP_FORMAT: ck.CK_OTP_FORMAT_DECIMAL,
+            ck.CKA_OTP_LENGTH: 6,
+        },
+        mech_simple(mechanism),
+    )
+    if key is not None:
+        obs.complete(comparison="not_applicable")
+        _metadata(disposable_objects, obs, key, ck.CKK_HOTP, width)
