@@ -122,9 +122,11 @@ def overview(
                 stage = error["stage"] or "unknown stage"
                 mid = error["mechanism_id"]
                 mechanism = "" if mid is None else f" mechanism=0x{mid:x}"
+                progress = error.get("context")
+                facts = "" if progress is None else " " + json.dumps(progress, sort_keys=True)
                 yield (
                     f"  {node}  measurement failed  {error['operation']}{mechanism}"
-                    f" at {stage} CKR=0x{error['ckr']:x}"
+                    f" at {stage} CKR=0x{error['ckr']:x}{facts}"
                 )
         if not data["inventories"]:
             yield "  No numeric inventory snapshot. Advertisement unknown."
@@ -262,6 +264,11 @@ def mechanism_lines(rows: Records) -> Iterator[str]:
                 results = ",".join(f"{k}={v}" for k, v in sorted(op["recorded"].items()))
                 partial = f" ({op['partial']} partial)" if op["partial"] else ""
                 parts.append(f"{flag} {results}{partial}")
+                if data := op.get("message_data"):
+                    data_results = ",".join(f"{k}={v}" for k, v in sorted(data.items()))
+                    parts.append(f"{flag} message data {data_results}")
+                if errors := op.get("unexpected_errors"):
+                    parts.append(f"{flag} unexpected errors={errors}")
             for stage, count in cell["workflow_follow_ups"].items():
                 parts.append(f"workflow follow-up {stage} ×{count}")
             if not cell["operations"]:

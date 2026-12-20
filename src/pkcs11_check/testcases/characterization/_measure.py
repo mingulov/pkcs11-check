@@ -86,6 +86,8 @@ def record_error(
     stage: str | None,
     mechanism: int | None,
     rv: int,
+    *,
+    context: PublicFields | None = None,
 ) -> None:
     """Retain the literal return for a failed collection. The caller still raises."""
     evidence = {
@@ -93,6 +95,7 @@ def record_error(
         "stage": stage,
         "mechanism_id": int(mechanism) if mechanism is not None else None,
         "ckr": int(rv),
+        **({"context": context} if context is not None else {}),
     }
     if valid_error(evidence):
         record_property(ERROR_PROPERTY, evidence)

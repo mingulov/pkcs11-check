@@ -20,6 +20,31 @@ _MECHANISM = re.compile(r"CKM_[A-Z0-9_]{1,79}|0x[0-9a-f]{1,16}")
 _SYMBOL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 _BEHAVIORS = {"returned", "refused", "rejected"}
 _COMPARISONS = {"match", "mismatch", "not_applicable"}
+_DATA_STAGES = {"C_SignMessage", "C_SignMessageNext", "C_VerifyMessage", "C_VerifyMessageNext"}
+_FINAL_BY_MESSAGE = {
+    "C_SignMessage": "C_MessageSignFinal",
+    "C_VerifyMessage": "C_MessageVerifyFinal",
+}
+_SIGNATURE_OPERATIONS = {
+    *_FINAL_BY_MESSAGE,
+    "C_Sign",
+    "C_Verify",
+    "C_VerifySignature",
+    "C_VerifySignatureFinal",
+}
+_CANCEL_STATES = {"succeeded", "failed", "unavailable", "interrupted"}
+_DATA_FIELDS = {"data_stage", "data_ckr", "data_comparison"}
+_FINAL_FIELDS = {"final_stage", "final_ckr"}
+_SIGNATURE_FIELDS = _DATA_FIELDS | _FINAL_FIELDS | {"cleanup_cancel_status"}
+_PROGRESS_FIELDS = _SIGNATURE_FIELDS | {
+    "call_shape",
+    "completed_steps",
+    "init_ckr",
+    "returned_length",
+    "cleanup_stage",
+    "cleanup_cancel_ckr",
+    "cleanup_deferred_to_session_close",
+}
 CHECK_METHODS = frozenset(
     {"known_answer", "independent_implementation", "same_provider_round_trip", "public_invariant"}
 )
@@ -114,6 +139,8 @@ _CTS_VARIANTS = {"CS1", "CS2", "CS3", "unknown"}
 _UINT64_FIELDS = {
     *_BUFFER_UINT_FIELDS,
     *_KEY_READBACK_UINT64_FIELDS,
+    "data_ckr",
+    "final_ckr",
     "mechanism_id",
     "mechanism_count",
     "flags",
@@ -141,6 +168,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "advertised",
         "returned_stage",
         "cleanup_stage",
+        *_SIGNATURE_FIELDS,
         # A requested effect belongs in parameters; the context value records
         # what actually blocked or qualified the planned consuming operation.
         "effect",
@@ -183,6 +211,14 @@ def _public_metadata(value: object, *, limit: int) -> bool:
             continue
         if key == "cleanup_stage" and _token(item, _OPERATION):
             continue
+        if key == "data_stage" and isinstance(item, str) and item in _DATA_STAGES:
+            continue
+        if key == "final_stage" and item in _FINAL_BY_MESSAGE.values():
+            continue
+        if key == "data_comparison" and isinstance(item, str) and item in _COMPARISONS:
+            continue
+        if key == "cleanup_cancel_status" and isinstance(item, str) and item in _CANCEL_STATES:
+            continue
         if key == "completed_steps" and _integer(item, 64):
             continue
         if key in _UINT64_FIELDS and _integer(item, 2**64 - 1):
@@ -202,6 +238,85 @@ def _public_metadata(value: object, *, limit: int) -> bool:
             continue
         return False
     return True
+
+
+def _consistent_signature_progress(
+    context: dict[str, Any], operation: str, stage: str | None, primary_ckr: int
+) -> bool:
+    if _DATA_FIELDS.intersection(context):
+        shape = context.get("call_shape")
+        if (
+            not _DATA_FIELDS <= context.keys()
+            or operation not in _FINAL_BY_MESSAGE
+            or shape not in ("message", "message_multipart")
+            or context["data_stage"]
+            != (operation + "Next" if shape == "message_multipart" else operation)
+        ):
+            return False
+        rv = context["data_ckr"]
+        if rv != 0 and not (
+            context["data_stage"].startswith("C_Verify")
+            and rv in (types_std.CKR_SIGNATURE_INVALID, types_std.CKR_SIGNATURE_LEN_RANGE)
+            and context["data_comparison"] == "not_applicable"
+        ):
+            return False
+    if _FINAL_FIELDS.intersection(context):
+        if not (_DATA_FIELDS | _FINAL_FIELDS) <= context.keys():
+            return False
+        if context["final_stage"] != _FINAL_BY_MESSAGE.get(operation):
+            return False
+        if stage == context["final_stage"]:
+            if context["final_ckr"] != primary_ckr:
+                return False
+        elif not (
+            context["final_ckr"] == 0
+            and stage == context["data_stage"]
+            and primary_ckr == context["data_ckr"] != 0
+        ):
+            return False
+    status = context.get("cleanup_cancel_status")
+    if status is None:
+        return True
+    stage, rv = context.get("cleanup_stage"), context.get("cleanup_cancel_ckr")
+    deferred = context.get("cleanup_deferred_to_session_close", False)
+    if status == "succeeded":
+        return stage == "C_SessionCancel" and rv == 0 and not deferred
+    if not deferred:
+        return False
+    if status == "unavailable":
+        return stage is None and rv is None
+    return stage == "C_SessionCancel" and (rv is None if status == "interrupted" else bool(rv))
+
+
+def valid_error_progress(value: object, operation: str, stage: str | None, ckr: int) -> bool:
+    """Optional closed-vocabulary context on a stage-bound signature error."""
+    return (
+        operation in _SIGNATURE_OPERATIONS
+        and stage is not None
+        and isinstance(value, dict)
+        and {"call_shape", "init_ckr", "completed_steps"} <= value.keys() <= _PROGRESS_FIELDS
+        and value["call_shape"] in ("single", "multipart", "message", "message_multipart")
+        and _public_metadata(value, limit=len(_PROGRESS_FIELDS))
+        and _consistent_signature_progress(value, operation, stage, ckr)
+    )
+
+
+def signature_cancel_status(value: Mapping[str, Any]) -> str | None:
+    """Interpret both the explicit status and the equivalent older driver facts."""
+    context = value["context"]
+    if status := context.get("cleanup_cancel_status"):
+        return str(status)
+    if (
+        value["operation"] in _SIGNATURE_OPERATIONS
+        and {"init_ckr", "completed_steps"} <= context.keys()
+        and context.get("cleanup_deferred_to_session_close")
+    ):
+        stage = context.get("cleanup_stage")
+        if stage == "C_SessionCancel":
+            return "failed" if "cleanup_cancel_ckr" in context else "interrupted"
+        if stage is None:
+            return "unavailable"
+    return None
 
 
 def valid_observation(value: object) -> bool:
@@ -239,8 +354,13 @@ def valid_observation(value: object) -> bool:
         | {"mechanism_id", "iv_check", "cleanup_stage"}
         | _BUFFER_BOOL_FIELDS
         | _BUFFER_UINT_FIELDS
+        | _SIGNATURE_FIELDS
     )
     if observed_only.intersection(value["parameters"]):
+        return False
+    if not _consistent_signature_progress(
+        value["context"], value["operation"], value["context"].get("returned_stage"), ckr
+    ):
         return False
     if "mechanism_id" in value["context"]:
         if mechanism is None:

@@ -117,6 +117,20 @@ Missing shards and unstarted cases are not provider refusals.
   `recorded` includes partial receipts. `passed` requires a completed
   collection. A call rejected at initialization can measure that refusal
   while leaving the effect unchecked.
+- Signature message receipts keep the terminal data return and comparison in
+  `data_stage`, `data_ckr`, and `data_comparison`. The separate Final return
+  is recorded in `final_stage` and `final_ckr`. The mechanism reader lists
+  these data results under `message_data`. Only the primary result of a
+  completed collection contributes to measured and matched operation counts.
+  A Final refusal can therefore retain a data match and still count as a
+  refusal for the operation.
+- If signature cancellation is unavailable, the attempt can enter definitive
+  coverage only with a single case-bound `C_CloseSession` receipt carrying
+  `CKR_OK` and outcome `ok`. A returned cancellation failure or interruption
+  leaves the operation partial, even when session close releases its key.
+  The rule also applies to older signature driver receipts that record the
+  equivalent cancellation and deferral facts. The primary operation result
+  and cancellation facts remain visible.
 - `coverage[LABEL]` juxtaposes the IDs and flags in each snapshot with the
   completed operation measurements in the same supplied report. This is
   report-wide overlap, a navigation aid across isolated sessions, not proof
@@ -323,5 +337,8 @@ a single `measurement_error` on a failed call with a matching passed setup in
 the same scope. It records the operation, literal nonzero CKR, stage if known
 and numeric mechanism ID if applicable. Setup echoes, xfails, conflicting
 diagnostics and unbound failed calls cannot supply it. The failure stays visible
-in both text views and JSON. It has no comparison or inferred refusal. A crash
-or timeout may leave no return code at all.
+in both text views and JSON. Signature errors can include a typed context with
+call shape, initialization CKR, completed steps, defined length, and separate
+data, Final and cancellation facts when available. Coverage counts these as
+partial errors. A data comparison in the context applies to the earlier data
+return. A crash or timeout may leave no return code at all.

@@ -60,19 +60,25 @@ def _operations(
     follow_ups: WorkflowReceipts = defaultdict(Counter)
     bound = profile["source"]["phase_binding"] == "recorded-segment"
     for attempt in profile["attempts"]:
-        for item in attempt["observations"]:
+        error = attempt.get("measurement_error")
+        receipts = [*attempt["observations"]]
+        if error is not None and "context" in error:
+            receipts.append(error)
+        for item in receipts:
             flag = OPERATIONS.get(item["operation"])
             if flag is None:
                 continue
             context = item["context"]
-            mid = context.get("mechanism_id")
-            if mid is None:
+            unexpected = item is error
+            mid = item["mechanism_id"] if unexpected else context.get("mechanism_id")
+            if mid is None and not unexpected:
                 mid = mechanism_id(item["mechanism"])
             if mid is None:
                 continue
-            stage = context.get("returned_stage")
+            stage = item["stage"] if unexpected else context.get("returned_stage")
             if stage is not None and _FLAG_BY_STAGE.get(stage) != flag:
-                follow_ups[mid][f"{item['operation']} -> {stage}"] += 1
+                if not unexpected:
+                    follow_ups[mid][f"{item['operation']} -> {stage}"] += 1
                 continue
             op = operations[mid].setdefault(
                 flag,
@@ -85,6 +91,17 @@ def _operations(
                     "passed_matches_by_method": Counter(),
                 },
             )
+            if "data_comparison" in context:
+                data_label = "rejected" if context["data_ckr"] else context["data_comparison"]
+                op.setdefault("message_data", Counter())[data_label] += 1
+            if stage is not None:
+                op["stages"].add(stage)
+            if "call_shape" in context:
+                op["call_shapes"].add(context["call_shape"])
+            if unexpected:
+                op["unexpected_errors"] = op.get("unexpected_errors", 0) + 1
+                op["partial"] += 1
+                continue
             label = observed_label(item)
             op["recorded"][label] += 1
             if attempt["collection"] == "passed":
@@ -97,9 +114,6 @@ def _operations(
                     op["passed_matches_by_method"][method] += 1
             else:
                 op["partial"] += 1
-            for source, target in (("returned_stage", "stages"), ("call_shape", "call_shapes")):
-                if source in context:
-                    op[target].add(context[source])
     for by_flag in operations.values():
         for op in by_flag.values():
             for key in ("stages", "call_shapes"):

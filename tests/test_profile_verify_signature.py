@@ -121,7 +121,7 @@ def test_verify_rejection_keeps_the_literal_stage_in_both_readers(
     ("mode", "cancel", "destroy", "collection"),
     [
         ("cancel-ok", ck.CKR_OK, True, "passed"),
-        ("cancel-refused", ck.CKR_OPERATION_CANCEL_FAILED, False, "passed"),
+        ("cancel-refused", ck.CKR_OPERATION_CANCEL_FAILED, False, "inconclusive"),
         ("cancel-interrupted", None, False, "failed"),
     ],
 )

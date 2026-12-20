@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from pkcs11_check.core.characterization.mechanisms import OPERATIONS, mechanism_id
+from pkcs11_check.core.characterization.observation import valid_error_progress
 from pkcs11_check.raw.metadata_std import FUNCTION_SIGNATURES
 
 ADMISSION_PROPERTY = "pkcs11_admission_v1"
@@ -250,7 +251,8 @@ def valid_prerequisite(value: object) -> bool:
 
 def valid_error(value: object) -> bool:
     """A literal unclassified error has no behavior verdict or comparison."""
-    if not isinstance(value, dict) or set(value) != {"operation", "stage", "mechanism_id", "ckr"}:
+    required = {"operation", "stage", "mechanism_id", "ckr"}
+    if not isinstance(value, dict) or not required <= value.keys() <= required | {"context"}:
         return False
     operation, stage, mid, rv = (value[k] for k in ("operation", "stage", "mechanism_id", "ckr"))
     return (
@@ -261,4 +263,5 @@ def valid_error(value: object) -> bool:
         and (stage != "C_CreateObject" or (operation == stage and mid is None))
         and type(rv) is int
         and 0 < rv < 2**64
+        and ("context" not in value or valid_error_progress(value["context"], operation, stage, rv))
     )
