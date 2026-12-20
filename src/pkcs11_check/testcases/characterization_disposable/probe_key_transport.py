@@ -1,0 +1,189 @@
+"""Checked standard AES transport and the corresponding independent cipher directions."""
+
+from ctypes import byref
+from typing import Literal
+
+import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import keywrap, padding
+
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.recipes import import_secret_key, unwrap_key
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases.characterization._measure import (
+    PublicFields,
+    RecordProperty,
+    unexpected_return,
+)
+from pkcs11_check.testcases.characterization_disposable._cipher import cipher_once
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    CryptoObservation,
+    OwnedObjects,
+)
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    disposable_objects as disposable_objects,  # pytest fixture
+)
+from pkcs11_check.testcases.characterization_disposable._key_effect import (
+    measure_produced_aes_effect,
+)
+from pkcs11_check.testcases.characterization_disposable.probe_key_workflows import (
+    _AES_EFFECT,
+    _OWNED,
+    _UNWRAP_REFUSALS,
+    _WRAP_KEK,
+    _WRAP_REFUSALS,
+    _WRAP_TARGET,
+)
+
+type Direction = Literal["wrap", "unwrap", "encrypt", "decrypt"]
+
+_VARIANTS = {
+    "kw": (ck.CKM_AES_KEY_WRAP, "rfc3394"),
+    "pad": (ck.CKM_AES_KEY_WRAP_PAD, "pkcs11-v3.0-legacy-pad"),
+    "kwp": (ck.CKM_AES_KEY_WRAP_KWP, "rfc5649"),
+    "pkcs7": (ck.CKM_AES_KEY_WRAP_PKCS7, "pkcs11-pkcs7-semiblock"),
+}
+_CALLS = {
+    "wrap": ("C_WrapKey", ck.CKA_WRAP, ()),
+    "unwrap": ("C_UnwrapKey", ck.CKA_UNWRAP, ()),
+    "encrypt": ("C_Encrypt", ck.CKA_ENCRYPT, ("C_EncryptInit",)),
+    "decrypt": ("C_Decrypt", ck.CKA_DECRYPT, ("C_DecryptInit",)),
+}
+_CASES = (
+    *((variant, "wrap") for variant in _VARIANTS),
+    *((variant, "unwrap") for variant in _VARIANTS),
+    *((variant, "encrypt") for variant in _VARIANTS if variant != "pad"),
+    *((variant, "decrypt") for variant in _VARIANTS if variant != "pad"),
+)
+
+
+def _host_wrapped(variant: str, data: bytes) -> bytes:
+    if variant == "kwp":
+        return keywrap.aes_key_wrap_with_padding(_WRAP_KEK, data)
+    if variant in ("pad", "pkcs7"):
+        # PKCS #11 v3.0 defined legacy PAD as PKCS #7 before AES-KW. Later
+        # revisions deprecated PAD, and define the explicit PKCS7 ID on
+        # 8-byte semiblocks. KWP is RFC 5649 and never enters this branch.
+        padder = padding.PKCS7(64).padder()
+        data = padder.update(data) + padder.finalize()
+    return keywrap.aes_key_wrap(_WRAP_KEK, data)
+
+
+def _wrap(
+    objects: OwnedObjects, obs: CryptoObservation, kek: int, expected: bytes, capacity: int
+) -> None:
+    session = objects.session
+    raw, sh = session.raw, session.sh
+    target_observation = CryptoObservation(
+        obs.operation,
+        obs.mechanism,
+        {**obs.parameters, "key_usage": "wrap-target"},
+        obs.oracle_id,
+        obs.record_property,
+    )
+    target = target_observation.import_handle(
+        objects,
+        lambda: import_secret_key(
+            raw, sh, ck.CKK_AES, _WRAP_TARGET, {**_OWNED, ck.CKA_EXTRACTABLE: True}
+        ),
+    )
+    packed = mech_simple(obs.mechanism)
+    buf = (ck.CK_BYTE * capacity)()
+    size = ck.CK_ULONG(capacity)
+    rv = int(raw.C_WrapKey(sh, packed.byref(), kek, target, buf, byref(size)))
+    facts: PublicFields = {"returned_length": int(size.value), "output_pointer_present": True}
+    if rv != ck.CKR_OK:
+        if not obs.refusal_if_measured(
+            rv, "C_WrapKey", facts=facts, extra_rejections=_WRAP_REFUSALS
+        ):
+            raise unexpected_return("C_WrapKey", rv)
+        return
+    matches = size.value <= capacity and expected == bytes(buf[: size.value])
+    obs.complete(comparison="match" if matches else "mismatch", facts=facts)
+
+
+def _unwrap(objects: OwnedObjects, obs: CryptoObservation, kek: int, wrapped: bytes) -> None:
+    session = objects.session
+    try:
+        key = objects.add(
+            lambda: unwrap_key(session.raw, session.sh, kek, wrapped, obs.mechanism, _AES_EFFECT)
+        )
+    except CkrAssertionError as exc:
+        if not obs.refusal_if_measured(
+            int(exc.rv), "C_UnwrapKey", extra_rejections=_UNWRAP_REFUSALS
+        ):
+            raise
+        return
+    measure_produced_aes_effect(objects, obs, key, _WRAP_TARGET)
+
+
+@pytest.mark.parametrize(("variant", "direction"), _CASES)
+def test_aes_transport_direction(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    variant: str,
+    direction: Direction,
+) -> None:
+    session = disposable_objects.session
+    mechanism, specification = _VARIANTS[variant]
+    operation, usage, init = _CALLS[direction]
+    if direction in ("wrap", "unwrap"):
+        data = _WRAP_TARGET
+    else:
+        data = bytes(range(16 if variant == "kw" else 20))
+    # Both sides have a bounded unambiguous single-call capacity; use one
+    # pointer-backed data call, not a second result as proof of the first.
+    capacity = 64
+    obs = CryptoObservation(
+        operation=operation,
+        mechanism=mechanism,
+        parameters={
+            "key_bits": 128,
+            "key_usage": direction,
+            "key_encoding": "aes",
+            "message_length": len(data),
+            "mode": variant,
+            "output_buffer": "single-bounded" if direction != "unwrap" else "new-session-key",
+            "mechanism_parameters": "null",
+        },
+        oracle_id=f"host-{specification}-{direction}",
+        record_property=record_property,
+        call_shape="sequence" if direction == "unwrap" else "single",
+    )
+    if direction in ("wrap", "unwrap"):
+        obs.parameters["target_key_bits"] = 128
+    if direction != "unwrap":
+        obs.parameters["output_capacity"] = capacity
+    else:
+        obs.parameters["effect"] = "aes-ecb-known-answer"
+    obs.no_operation_if_unadvertised(session)
+    obs.require_functions(
+        session, "C_CreateObject", "C_DestroyObject", *init, operation, check_flag=True
+    )
+    try:
+        wrapped = _host_wrapped(variant, data)
+    except UnsupportedAlgorithm:
+        obs.not_attempted("host_oracle_unavailable")
+    obs.parameters["input_length"] = len(wrapped if direction in ("decrypt", "unwrap") else data)
+    kek = obs.import_handle(
+        disposable_objects,
+        lambda: import_secret_key(
+            session.raw, session.sh, ck.CKK_AES, _WRAP_KEK, {**_OWNED, usage: True}
+        ),
+    )
+    if direction == "wrap":
+        _wrap(disposable_objects, obs, kek, wrapped, capacity)
+    elif direction == "unwrap":
+        _unwrap(disposable_objects, obs, kek, wrapped)
+    else:
+        supplied, reference = (data, wrapped) if direction == "encrypt" else (wrapped, data)
+        cipher_once(
+            session,
+            obs,
+            kek,
+            mech_simple(mechanism),
+            supplied,
+            capacity,
+            lambda actual: actual == reference,
+        )
