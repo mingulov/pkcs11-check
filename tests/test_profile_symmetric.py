@@ -163,6 +163,7 @@ def test_cipher_directions_are_checked_against_distinct_reference_inputs(name, k
     assert raw.key_type == key_type and raw.calls == ["create", "init", direction, "destroy"]
     assert item["oracle"]["comparison"] == "match"
     assert item["parameters"]["key_bits"] == len(raw.key) * 8
+    assert item["parameters"]["check_method"] == "known_answer"
     assert item["mechanism"] == "CKM_" + name.upper()
     _, bad = measure(name, direction, "bad")
     assert bad["oracle"]["comparison"] == "mismatch"
@@ -177,10 +178,13 @@ def test_mac_verification_receives_the_external_answer_and_exact_form(name, dire
     raw, item = measure(name, direction)
     assert raw.calls == ["create", "init", direction, "destroy"]
     assert item["oracle"]["comparison"] == "match"
+    expected_method = "known_answer" if name.startswith("aes_mac") else "independent_implementation"
+    assert item["parameters"]["check_method"] == expected_method
     if name.startswith("aes_gmac"):
         assert item["parameters"]["iv_length"] == 12
         assert item["parameters"]["mode"] == ("iv-bytes" if name.endswith("_iv") else "gcm-params")
     _, bad = measure(name, direction, "bad")
+    assert bad["parameters"] == item["parameters"]
     if direction == "sign":
         assert bad["oracle"]["comparison"] == "mismatch"
     else:

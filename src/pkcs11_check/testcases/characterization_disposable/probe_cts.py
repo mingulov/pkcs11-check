@@ -57,6 +57,7 @@ def test_aes_cts_variant(
             "key_bits": key_bits,
             "key_usage": "encrypt",
             "iv_length": len(_CTS_ORACLE_IV),
+            "check_method": "known_answer",
             "cts_lengths": [len(p) for p in _STEPS],
             "output_buffer": "single_known_capacity",
         },

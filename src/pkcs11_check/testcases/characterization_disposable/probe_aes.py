@@ -90,6 +90,7 @@ def test_aes_public_known_answer(
         operation=operation,
         mechanism=mech,
         parameters={
+            "check_method": "known_answer",
             "key_bits": vector["key_bits"],
             "key_usage": direction,
             "message_length": len(data),

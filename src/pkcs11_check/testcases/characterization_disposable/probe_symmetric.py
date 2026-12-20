@@ -2,6 +2,7 @@
 
 import hmac
 from dataclasses import dataclass
+from typing import Literal
 
 import pytest
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -93,6 +94,7 @@ class _Answer:
     packed: PackedMechanism
     mode: str
     oracle: str
+    check_method: Literal["known_answer", "independent_implementation"]
     iv_length: int = 0
 
 
@@ -121,6 +123,7 @@ def _cipher(name: str) -> _Answer:
             packed,
             mode,
             "openssl-" + name,
+            "known_answer",
             len(iv),
         )
     if name == "chacha20":
@@ -144,12 +147,14 @@ def _cipher(name: str) -> _Answer:
         packed,
         mode,
         "bundled-" + row["id"],
+        "known_answer",
         len(iv),
     )
 
 
 def _mac(name: str) -> _Answer:
     mechanism, key_type = _identity(name)
+    method: Literal["known_answer", "independent_implementation"] = "known_answer"
     if name in _MAC_VECTORS:
         row = _positive_vector(name, _MAC_VECTORS[name])
         msg = bytes.fromhex(row["input_hex"])
@@ -169,6 +174,7 @@ def _mac(name: str) -> _Answer:
         msg = b"Profile public authentication input"
         key = bytes(range(32 if name == "poly1305" else 16))
         oracle = "host-" + name
+        method = "independent_implementation"
         if name.startswith("aes_gmac"):
             iv = bytes(range(12))
             tag = AESGCM(key).encrypt(iv, b"", msg)
@@ -186,6 +192,7 @@ def _mac(name: str) -> _Answer:
                 packed,
                 "iv-bytes" if name == "aes_gmac_iv" else "gcm-params",
                 oracle,
+                method,
                 len(iv),
             )
         if name == "poly1305":
@@ -197,7 +204,15 @@ def _mac(name: str) -> _Answer:
     general = name.endswith("_general")
     packed = mech_ulong(mechanism, len(tag)) if general else mech_simple(mechanism)
     return _Answer(
-        key, msg, tag, mechanism, key_type, packed, "general" if general else "fixed", oracle
+        key,
+        msg,
+        tag,
+        mechanism,
+        key_type,
+        packed,
+        "general" if general else "fixed",
+        oracle,
+        method,
     )
 
 
@@ -254,6 +269,7 @@ def _measure_cipher(
         operation,
         case.mechanism,
         {
+            "check_method": case.check_method,
             "key_type": str(case.key_type),
             "key_bits": len(case.key) * 8,
             "key_usage": direction,
@@ -292,6 +308,7 @@ def test_block_mac_positive(
         operation,
         case.mechanism,
         {
+            "check_method": case.check_method,
             "key_type": str(case.key_type),
             "key_usage": direction,
             "key_bits": len(case.key) * 8,
