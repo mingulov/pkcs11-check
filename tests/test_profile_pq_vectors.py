@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.core.characterization.admission import valid_prerequisite
 from pkcs11_check.core.characterization.observation import valid_observation
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases.characterization_disposable import probe_pq_vectors as vectors
@@ -147,6 +148,42 @@ def test_nist_public_fixture_bytes_are_pinned(vector_id: int, expected: str) -> 
             ck.CKP_SLH_DSA_SHAKE_192S,
             "sha384",
         ),
+        (
+            "slh",
+            351,
+            False,
+            ck.CKM_HASH_SLH_DSA,
+            ck.CKK_SLH_DSA,
+            ck.CKP_SLH_DSA_SHAKE_128S,
+            "sha512_224",
+        ),
+        (
+            "slh",
+            295,
+            False,
+            ck.CKM_HASH_SLH_DSA,
+            ck.CKK_SLH_DSA,
+            ck.CKP_SLH_DSA_SHA2_192S,
+            "sha512_256",
+        ),
+        (
+            "slh",
+            75,
+            False,
+            ck.CKM_HASH_SLH_DSA,
+            ck.CKK_SLH_DSA,
+            ck.CKP_SLH_DSA_SHA2_256F,
+            "sha3_512",
+        ),
+        (
+            "slh",
+            75,
+            True,
+            ck.CKM_HASH_SLH_DSA_SHA3_512,
+            ck.CKK_SLH_DSA,
+            ck.CKP_SLH_DSA_SHA2_256F,
+            None,
+        ),
     ],
 )
 def test_fixed_signature_uses_a_public_key_and_the_nist_message_or_digest(
@@ -198,13 +235,29 @@ def test_fixed_signature_uses_a_public_key_and_the_nist_message_or_digest(
                         "sha384": ck.CKM_SHA384,
                         "sha3_224": ck.CKM_SHA3_224,
                         "sha3_256": ck.CKM_SHA3_256,
+                        "sha512_224": ck.CKM_SHA512_224,
+                        "sha512_256": ck.CKM_SHA512_256,
+                        "sha3_512": ck.CKM_SHA3_512,
                     }[digest]
                 )
             self.calls.append("verify-init")
             return ck.CKR_OK
 
         def C_Verify(self, s, data, n, sig, sn) -> int:  # noqa: N802
-            expected = vector.message if named else hashlib.new(digest, vector.message).digest()
+            independently_computed = {
+                351: "c0856a3234033a602f6b9ea09880114ab70b9f9dc2676ff61bca7296",
+                295: "7b88f77015e13897f416506d6744f86d6270558be9082df561dcde30cd735b41",
+                75: (
+                    "29dc9f07177c7f1a8f55be4090cf788fd93b1d945633a5d2d57ba0369b21a91300"
+                    "432053ed74a4f21a1138311fe9c8ea5fe870fe5f60ab2804a0c7689e631732"
+                ),
+            }
+            if named:
+                expected = vector.message
+            elif case in independently_computed:
+                expected = bytes.fromhex(independently_computed[case])
+            else:
+                expected = hashlib.new(digest, vector.message).digest()
             assert s == 3 and bytes(data[:n]) == expected and bytes(sig[:sn]) == vector.signature
             self.calls.append("verify")
             return ck.CKR_OK
@@ -233,6 +286,9 @@ def test_fixed_signature_uses_a_public_key_and_the_nist_message_or_digest(
         90: "sha3_256",
         15: "shake128",
         380: "sha384",
+        351: "sha512_224",
+        295: "sha512_256",
+        75: "sha3_512",
     }[case]
     try:
         probe(objects, lambda name, row: receipts.append(row), case, form)
@@ -258,8 +314,41 @@ def test_fixed_signature_uses_a_public_key_and_the_nist_message_or_digest(
         ("ml", 90, "03fa67a40c366fa2cb772e184ab436dd220686da2ab5a43489e855f2956c3c5b"),
         ("slh", 15, "5451c6e3f03870b1263dec82ded047ad759cfd00bb8111cb09a376182df62d74"),
         ("slh", 380, "26db397184fb49e81fb07fec8dfd06e90db22c3e36aa2dcecd97651f1a21e03e"),
+        ("slh", 351, "410df2e3c877803e6bfa84eb0d0bfc81ae4edb343f72ba73d6b0be23d0427a0e"),
+        ("slh", 295, "3ed1432bdd3460d1465f33705b31c28c8f6704a5a4fc962a52ad4da5568e0a1a"),
+        ("slh", 75, "dd5ce2d9629f9c62ad955b25b9766a4a3cddabd0a5e765aab0b3f011f0e629cb"),
     ),
 )
 def test_extended_nist_public_fixture_bytes_are_pinned(family, case, expected):
     v = vectors.load_positive_vector(case, family)
     assert hashlib.sha256(v.public + v.message + v.context + v.signature).hexdigest() == expected
+
+
+def test_missing_host_external_prehash_never_creates_a_provider_object(monkeypatch):
+    raw = SlhVectorDouble(vectors.load_positive_vector(351), "unused", ck.CKR_OK)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=1),
+            sh=3,
+            slot_id=1,
+            has_mechanism=lambda _: True,
+        )
+    )
+
+    def no_host_digest(name, message):
+        assert name == "sha512_224" and message == raw.vector.message
+        raise ValueError("Not supported by the host")
+
+    monkeypatch.setattr(vectors.hashlib, "new", no_host_digest)
+    receipts = []
+    try:
+        with pytest.raises(pytest.skip.Exception):
+            vectors.test_slhdsa_verify_acvp_public_signature(
+                objects, lambda name, row: receipts.append((name, row)), 351, "external-sha512_224"
+            )
+    finally:
+        objects.close()
+    [(tag, row)] = receipts
+    assert tag == "pkcs11_admission_v2" and valid_prerequisite(row)
+    assert row["operation"] == "C_Verify" and row["reason"] == "host_oracle_unavailable"
+    assert not raw.calls and not raw.destroyed
