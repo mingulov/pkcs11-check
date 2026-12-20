@@ -18,7 +18,14 @@ characterization property.
   session key and asks for 48, 24 and 48 bytes in that order; isolated
   success is not a successful sequence.
 * public_signatures.json has schema version 1. Its Ed25519 row uses RFC 8032
-  section 7.1 TEST 1. The other fixed public rows were generated and
+  section 7.1 TEST 1. Context and prehash controls use the exact positive
+  [RFC 8032 §§7.2–7.5](https://www.rfc-editor.org/rfc/rfc8032.html#section-7.2)
+  public keys, messages, contexts and signatures. No test private key from
+  that RFC is bundled. These rows use the RFC 8032 curve name and raw point
+  with explicit EdDSA parameters, not the RFC 8410 pure-mode OID. Prehash
+  cases pass the original message and let the mechanism hash it. The two
+  equal-length Ed25519ctx contexts have separate public fixture IDs.
+  The other fixed public rows were generated and
   independently verified by the host cryptography library, with ephemeral
   test private keys never saved. All bundled rows contain only the fields
   needed to reproduce public verification. ECDSA and RSA-PSS digest-vs-message

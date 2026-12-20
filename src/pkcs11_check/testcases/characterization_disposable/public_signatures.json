@@ -14,6 +14,76 @@
       "public_hex": "56883f26d3d3ea9cb67686d75f7d7a566d257af9ca33284435a3470e3afd745f7581fda9c6927783c8cda15defacd664781b9a06324018eb80",
       "signature_hex": "d9caf2f07e95c3938a6dfb5cf4a89983deaeadf888c6fcb76d56af7c1951fb2c70f667a1ea255b569a568e56af0d5da2dca649d84527420d0013b927a86b0faa944f8fdae350579953418f25ab4bdcd3f0b7b59689a43d5426b7b6f92c304758370c96ccb6b4ce3924603a17e55f33972800"
     },
+    "ed25519ctx-foo": {
+      "curve": "Ed25519",
+      "family": "eddsa",
+      "instance": "Ed25519ctx",
+      "source": "RFC 8032 \u00a77.2 foo",
+      "context_hex": "666f6f",
+      "message_hex": "f726936d19c800494e3fdaff20b276a8",
+      "public_hex": "dfc9425e4f968f7f0c29f0259cf5f9aed6851c2bb4ad8bfb860cfee0ab248292",
+      "signature_hex": "55a4cc2f70a54e04288c5f4cd1e45a7bb520b36292911876cada7323198dd87a8b36950b95130022907a7fb7c4e9b2d5f6cca685a587b4b21f4b888e4e7edb0d"
+    },
+    "ed25519ctx-bar": {
+      "curve": "Ed25519",
+      "family": "eddsa",
+      "instance": "Ed25519ctx",
+      "source": "RFC 8032 \u00a77.2 bar",
+      "context_hex": "626172",
+      "message_hex": "f726936d19c800494e3fdaff20b276a8",
+      "public_hex": "dfc9425e4f968f7f0c29f0259cf5f9aed6851c2bb4ad8bfb860cfee0ab248292",
+      "signature_hex": "fc60d5872fc46b3aa69f8b5b4351d5808f92bcc044606db097abab6dbcb1aee3216c48e8b3b66431b5b186d1d28f8ee15a5ca2df6668346291c2043d4eb3e90d"
+    },
+    "ed25519ph-abc": {
+      "curve": "Ed25519",
+      "family": "eddsa",
+      "instance": "Ed25519ph",
+      "source": "RFC 8032 \u00a77.3 TEST abc",
+      "context_hex": "",
+      "message_hex": "616263",
+      "public_hex": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+      "signature_hex": "98a70222f0b8121aa9d30f813d683f809e462b469c7ff87639499bb94e6dae4131f85042463c2a355a2003d062adf5aaa10b8c61e636062aaad11c2a26083406"
+    },
+    "ed448-rfc8032-one-byte": {
+      "curve": "Ed448",
+      "family": "eddsa",
+      "instance": "Ed448",
+      "source": "RFC 8032 \u00a77.4 1 octet",
+      "context_hex": "",
+      "message_hex": "03",
+      "public_hex": "43ba28f430cdff456ae531545f7ecd0ac834a55d9358c0372bfa0c6c6798c0866aea01eb00742802b8438ea4cb82169c235160627b4c3a9480",
+      "signature_hex": "26b8f91727bd62897af15e41eb43c377efb9c610d48f2335cb0bd0087810f4352541b143c4b981b7e18f62de8ccdf633fc1bf037ab7cd779805e0dbcc0aae1cbcee1afb2e027df36bc04dcecbf154336c19f0af7e0a6472905e799f1953d2a0ff3348ab21aa4adafd1d234441cf807c03a00"
+    },
+    "ed448-rfc8032-context": {
+      "curve": "Ed448",
+      "family": "eddsa",
+      "instance": "Ed448",
+      "source": "RFC 8032 \u00a77.4 1 octet (with context)",
+      "context_hex": "666f6f",
+      "message_hex": "03",
+      "public_hex": "43ba28f430cdff456ae531545f7ecd0ac834a55d9358c0372bfa0c6c6798c0866aea01eb00742802b8438ea4cb82169c235160627b4c3a9480",
+      "signature_hex": "d4f8f6131770dd46f40867d6fd5d5055de43541f8c5e35abbcd001b32a89f7d2151f7647f11d8ca2ae279fb842d607217fce6e042f6815ea000c85741de5c8da1144a6a1aba7f96de42505d7a7298524fda538fccbbb754f578c1cad10d54d0d5428407e85dcbc98a49155c13764e66c3c00"
+    },
+    "ed448ph-abc": {
+      "curve": "Ed448",
+      "family": "eddsa",
+      "instance": "Ed448ph",
+      "source": "RFC 8032 \u00a77.5 TEST abc",
+      "context_hex": "",
+      "message_hex": "616263",
+      "public_hex": "259b71c19f83ef77a7abd26524cbdb3161b590a48f7d17de3ee0ba9c52beb743c09428a131d6b1b57303d90d8132c276d5ed3d5d01c0f53880",
+      "signature_hex": "822f6901f7480f3d5f562c592994d9693602875614483256505600bbc281ae381f54d6bce2ea911574932f52a4e6cadd78769375ec3ffd1b801a0d9b3f4030cd433964b6457ea39476511214f97469b57dd32dbc560a9a94d00bff07620464a3ad203df7dc7ce360c3cd3696d9d9fab90f00"
+    },
+    "ed448ph-abc-context": {
+      "curve": "Ed448",
+      "family": "eddsa",
+      "instance": "Ed448ph",
+      "source": "RFC 8032 \u00a77.5 TEST abc (with context)",
+      "context_hex": "666f6f",
+      "message_hex": "616263",
+      "public_hex": "259b71c19f83ef77a7abd26524cbdb3161b590a48f7d17de3ee0ba9c52beb743c09428a131d6b1b57303d90d8132c276d5ed3d5d01c0f53880",
+      "signature_hex": "c32299d46ec8ff02b54540982814dce9a05812f81962b649d528095916a2aa481065b1580423ef927ecf0af5888f90da0f6a9a85ad5dc3f280d91224ba9911a3653d00e484e2ce232521481c8658df304bb7745a73514cdb9bf3e15784ab71284f8d0704a608c54a6b62d97beb511d132100"
+    },
     "mldsa44-empty": {
       "context_hex": "",
       "family": "mldsa",

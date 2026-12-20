@@ -90,6 +90,20 @@ _OID = {
     "Ed25519": bytes.fromhex("06032b6570"),
     "Ed448": bytes.fromhex("06032b6571"),
 }
+_RFC8032_VERIFY_IDS = (
+    "ed25519ctx-foo",
+    "ed25519ctx-bar",
+    "ed25519ph-abc",
+    "ed448-rfc8032-one-byte",
+    "ed448-rfc8032-context",
+    "ed448ph-abc",
+    "ed448ph-abc-context",
+)
+# These RFC 8032 curveName choices are distinct from the RFC 8410 pure-mode OIDs.
+_EDWARDS_CURVE_NAME = {
+    "Ed25519": b"\x13\x0cedwards25519",
+    "Ed448": b"\x13\x0aedwards448",
+}
 _MLDSA_IDS = ("mldsa44-empty", "mldsa65-empty", "mldsa65-context", "mldsa87-empty")
 _MLDSA_SETS = {"ML-DSA-44": CKP_ML_DSA_44, "ML-DSA-65": CKP_ML_DSA_65, "ML-DSA-87": CKP_ML_DSA_87}
 _VERIFY_USAGE = {CKA_TOKEN: False, CKA_PRIVATE: False, CKA_VERIFY: True}
@@ -301,6 +315,65 @@ def test_eddsa_verify_public_signature(
             attrs=_VERIFY_USAGE,
         ),
         mech_simple(CKM_EDDSA) if mechanism_parameters == "null" else mech_eddsa(CKM_EDDSA),
+        data,
+        signature,
+    )
+
+
+@pytest.mark.parametrize("vector_id", _RFC8032_VERIFY_IDS)
+def test_eddsa_verify_rfc8032_public_signature(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, vector_id: str
+) -> None:
+    """Verify the published original message with explicit RFC 8032 parameters."""
+    s = disposable_objects.session
+    row = public_vector_or_skip(
+        lambda: public_vector(vector_id), record_property, "C_Verify", CKM_EDDSA
+    )
+    curve: str = row["curve"]
+    instance: str = row["instance"]
+    prehash = instance.endswith("ph")
+    context = bytes.fromhex(row["context_hex"])
+    data = bytes.fromhex(row["message_hex"])
+    signature = bytes.fromhex(row["signature_hex"])
+    point = bytes.fromhex(row["public_hex"])
+    obs = CryptoObservation(
+        operation="C_Verify",
+        mechanism=CKM_EDDSA,
+        parameters={
+            "check_method": "known_answer",
+            "key_bits": 255 if curve == "Ed25519" else 448,
+            "key_usage": "verify",
+            "message_length": len(data),
+            "signature_length": len(signature),
+            "curve": curve,
+            "key_encoding": "edwards-public-point-curve-name",
+            "point_encoding": "raw",
+            "context_length": len(context),
+            # Public fixture identity keeps same-length contexts distinct.
+            "fixture": f"rfc8032-{vector_id}",
+            "parameter_set": instance,
+            "mechanism_parameters": "explicit",
+            "input_form": "provider_message",
+            **({"digest_name": "sha512" if curve == "Ed25519" else "shake256"} if prehash else {}),
+        },
+        oracle_id=f"fixed-positive-rfc8032-{vector_id}",
+        import_key_encoding="edwards-public-point-curve-name",
+        record_property=record_property,
+    )
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(s, "C_CreateObject", "C_DestroyObject", "C_VerifyInit", "C_Verify")
+    verify_positive(
+        disposable_objects,
+        obs,
+        lambda: import_ec_public_key(
+            s.raw,
+            s.sh,
+            ec_params=_EDWARDS_CURVE_NAME[curve],
+            ec_point=point,
+            key_type=int(CKK_EC_EDWARDS),
+            attrs=_VERIFY_USAGE,
+        ),
+        mech_eddsa(CKM_EDDSA, context_data=context or None, prehash=prehash),
         data,
         signature,
     )
