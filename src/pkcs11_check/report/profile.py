@@ -219,6 +219,19 @@ def _admission_summary(view: dict[str, Any]) -> Iterator[str]:
     )
 
 
+def _completion_diagnostics(diagnostic: dict[str, Any]) -> Iterator[str]:
+    """A results companion is diagnostic; it cannot bind or promote the raw phases."""
+    if diagnostic["reported_summary"].get("incomplete") is True:
+        yield "Native results summary reports incomplete (binding unverified)."
+    if "execution_limit" in diagnostic:
+        limit = diagnostic["execution_limit"]
+        kind = _EXECUTION_LIMIT_LABELS[limit["reason"]]
+        yield (
+            f"Profile {kind} diagnostic (binding unverified): "
+            f"{limit['unstarted_units']} execution unit(s) reported unstarted."
+        )
+
+
 def _render_text(
     profiles: dict[str, dict[str, Any] | None],
     matrix: list[dict[str, Any]],
@@ -239,6 +252,10 @@ def _render_text(
     for line in overview(profiles, summary, comparisons, matrix, coverage, compact=compact):
         print(line)
     if compact:
+        for label, view in profiles.items():
+            if view is not None and (diagnostic := view.get("diagnostic_summary")) is not None:
+                for line in _completion_diagnostics(diagnostic):
+                    print(f"{label}  {line}")
         for line in membership_lines(mechanisms):
             print(line)
         return
@@ -292,15 +309,8 @@ def _render_text(
         if diagnostic is None:
             print("Native C-function counters: unknown (no usable results.json companion).")
         else:
-            if diagnostic["reported_summary"].get("incomplete") is True:
-                print("Native results summary reports incomplete (binding unverified).")
-            if "execution_limit" in diagnostic:
-                limit = diagnostic["execution_limit"]
-                kind = _EXECUTION_LIMIT_LABELS[limit["reason"]]
-                print(
-                    f"Profile {kind} diagnostic (binding unverified): "
-                    f"{limit['unstarted_units']} execution unit(s) reported unstarted."
-                )
+            for line in _completion_diagnostics(diagnostic):
+                print(line)
             for line in format_call_counters(diagnostic["call_counters"]):
                 print(line)
     for line in mechanism_lines(mechanisms):
