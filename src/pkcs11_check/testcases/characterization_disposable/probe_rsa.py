@@ -1,6 +1,7 @@
 """RSA signing, verification and cipher directions with host interoperability checks."""
 
 import hashlib
+from ctypes import Array, byref
 
 import pytest
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -12,16 +13,16 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_oaep, mech_pss
 from pkcs11_check.raw.recipes import (
-    _two_call_output,
+    OutputLengthOverrunError,
     import_rsa_private_key,
     import_rsa_public_key,
     to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases._x931 import verify_x931_signature, x931_sign_input
 from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
+    fail_measurement,
     unexpected_return,
 )
 from pkcs11_check.testcases.characterization_disposable._cipher import cipher_once
@@ -363,6 +364,56 @@ def test_rsa_legacy_sign(
     )
 
 
+def _recovery_output(
+    s: RawSession, operation: str, data: bytes, capacity: int
+) -> tuple[int, int, Array[ck.CK_BYTE]]:
+    output = (ck.CK_BYTE * capacity)()
+    size = ck.CK_ULONG(capacity)
+    call = getattr(s.raw, operation)
+    rv = int(call(s.sh, to_ubyte_buf(data), len(data), output, byref(size)))
+    return rv, int(size.value), output
+
+
+def _finish_small_recovery(
+    objects: OwnedObjects, obs: CryptoObservation, key: int, data: bytes, facts: PublicFields
+) -> None:
+    s = objects.session
+    ended = False
+    stage = obs.operation
+    capacity = 2 * _WIDTH
+    facts.update(cleanup_stage=stage, cleanup_capacity=capacity)
+    try:
+        # Use the original input once in a wider, fixed buffer. The reported
+        # required length never controls allocation, and these bytes are discarded.
+        cleanup, length, _ = _recovery_output(s, stage, data, capacity)
+        facts["cleanup_ckr"] = cleanup
+        if cleanup == ck.CKR_OK or (cleanup == ck.CKR_BUFFER_TOO_SMALL and length != capacity):
+            facts["cleanup_length"] = length
+        ended = cleanup not in (ck.CKR_BUFFER_TOO_SMALL, ck.CKR_PENDING)
+        if not ended and "C_SessionCancel" in s.raw.available_function_names():
+            # C_SessionCancel takes the exact CK_MECHANISM_INFO operation bit.
+            stage = "C_SessionCancel"
+            flag = (
+                ck.CKF_SIGN_RECOVER if obs.operation == "C_SignRecover" else ck.CKF_VERIFY_RECOVER
+            )
+            cancel = int(s.raw.C_SessionCancel(s.sh, flag))
+            facts["cleanup_cancel_ckr"] = cancel
+            ended = cancel == ck.CKR_OK
+            if not ended:
+                fail_measurement(obs.record_property, stage, cancel, obs.mechanism)
+            return
+    finally:
+        if not ended:
+            objects.defer_destroy_until_session_close(key)
+            facts["cleanup_deferred_to_session_close"] = True
+        # Even if the cleanup call itself fails, this is still the measured return.
+        obs.refusal_if_measured(int(ck.CKR_BUFFER_TOO_SMALL), obs.operation, facts=facts)
+    if cleanup not in (ck.CKR_OK, ck.CKR_OPERATION_NOT_INITIALIZED):
+        fail_measurement(obs.record_property, stage, cleanup, obs.mechanism)
+    if cleanup == ck.CKR_OK and length > capacity:
+        raise OutputLengthOverrunError(call=stage, capacity=capacity, reported=length)
+
+
 @pytest.mark.parametrize("form", ("digest-info", "encoded"))
 @pytest.mark.parametrize("direction", ("sign", "verify"))
 def test_rsa_recover(
@@ -412,16 +463,19 @@ def test_rsa_recover(
         if not obs.refusal_if_measured(rv, init):
             raise unexpected_return(init, rv)
         return
-    try:
-        actual = _two_call_output(
-            s.raw, operation, s.sh, to_ubyte_buf(data), len(data), output_size_hint=_WIDTH
-        )
-    except CkrAssertionError as exc:
+    rv, length, output = _recovery_output(s, operation, data, _WIDTH)
+    if rv:
+        if rv == ck.CKR_BUFFER_TOO_SMALL:
+            facts: PublicFields = {"returned_length": length} if length != _WIDTH else {}
+            _finish_small_recovery(disposable_objects, obs, key, data, facts)
+            return
         extra = () if sign else (int(ck.CKR_SIGNATURE_INVALID), int(ck.CKR_SIGNATURE_LEN_RANGE))
-        if not obs.refusal_if_measured(int(exc.rv), operation, extra_rejections=extra):
-            raise
+        if not obs.refusal_if_measured(rv, operation, extra_rejections=extra):
+            raise unexpected_return(operation, rv)
         return
+    if length > _WIDTH:
+        raise OutputLengthOverrunError(call=operation, capacity=_WIDTH, reported=length)
     obs.complete(
-        comparison="match" if actual == expected else "mismatch",
-        facts={"returned_length": len(actual)},
+        comparison="match" if bytes(output[:length]) == expected else "mismatch",
+        facts={"returned_length": length},
     )

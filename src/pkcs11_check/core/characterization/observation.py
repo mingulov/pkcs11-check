@@ -45,6 +45,7 @@ _INTEGER_FIELDS = {
 _KEY_READBACK_UINT64_FIELDS = {"observed_key_bits", "observed_key_type"}
 _KEY_READBACK_BOOL_FIELDS = {"observed_token", "observed_sensitive", "observed_extractable"}
 _BUFFER_BOOL_FIELDS = {
+    "cleanup_deferred_to_session_close",
     "iv_changed_at_init",
     "iv_changed_at_query",
     "iv_changed_on_data",
@@ -53,6 +54,7 @@ _BUFFER_BOOL_FIELDS = {
     "output_pointer_present",
 }
 _BUFFER_UINT_FIELDS = {
+    "cleanup_cancel_ckr",
     "cleanup_capacity",
     "cleanup_ckr",
     "cleanup_length",
@@ -135,6 +137,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
     {
         "advertised",
         "returned_stage",
+        "cleanup_stage",
         "observed_serial",
         "observed_rw",
         "slot_consistent",
@@ -169,6 +172,8 @@ def _public_metadata(value: object, *, limit: int) -> bool:
         if key == "iv_check" and item in ("unresolved", "changed_buffer", "unchanged_buffer"):
             continue
         if key == "cts_variant" and isinstance(item, str) and item in _CTS_VARIANTS:
+            continue
+        if key == "cleanup_stage" and _token(item, _OPERATION):
             continue
         if key == "completed_steps" and _integer(item, 64):
             continue
@@ -223,7 +228,7 @@ def valid_observation(value: object) -> bool:
     observed_only = (
         _KEY_READBACK_UINT64_FIELDS
         | _KEY_READBACK_BOOL_FIELDS
-        | {"mechanism_id", "iv_check"}
+        | {"mechanism_id", "iv_check", "cleanup_stage"}
         | _BUFFER_BOOL_FIELDS
         | _BUFFER_UINT_FIELDS
     )
