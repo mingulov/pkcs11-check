@@ -16,6 +16,7 @@ from pkcs11_check.core.characterization.mechanisms import (
     standard_names,
 )
 from pkcs11_check.core.characterization.observation import observed_label
+from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
 from pkcs11_check.raw.types_std import CKM_VENDOR_DEFINED
 
 type Profiles = Mapping[str, dict[str, Any] | None]
@@ -151,6 +152,7 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
         snapshot = item["snapshot"]
         ids = snapshot["mechanism_ids"]
         table = snapshot["functions"]
+        available = set(table["available"])
         info: dict[str, Any] = {
             "index": index,
             "collection": item["collection"],
@@ -159,7 +161,10 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
             "list_state": snapshot["list_state"],
             "function_table_entries": len(table["selected"]),
             "null_entries": len(table["null"]),
-            "available_functions": len(table["available"]),
+            "available_functions": len(available),
+            "callable_with_null_slot": sorted(available.intersection(table["null"])),
+            "callable_outside_selected_table": sorted(available.difference(table["selected"])),
+            "callable_unindexed_exports": sorted(available.difference(FUNCTION_INDICES)),
             "listed_ids": None,
             "vendor_ids": None,
             "without_operation": None,

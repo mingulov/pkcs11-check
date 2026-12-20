@@ -8,7 +8,7 @@ from typing import Any
 
 from pkcs11_check.core.characterization.codec import HEX, canonical
 from pkcs11_check.core.nodeids import testcases_tail
-from pkcs11_check.raw.metadata_std import FUNCTION_SIGNATURES
+from pkcs11_check.raw.metadata_std import FUNCTION_INDICES, FUNCTION_SIGNATURES
 from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_FUNCTION_REJECTED,
@@ -86,7 +86,11 @@ def _valid_functions(data: object) -> bool:
             return False
     selected, missing = set(data["selected"]), set(data["null"])
     # A directly exported symbol may be callable even if its table slot is NULL.
-    return missing <= selected and selected - missing <= set(data["available"])
+    return (
+        selected <= FUNCTION_INDICES.keys()
+        and missing <= selected
+        and selected - missing <= set(data["available"])
+    )
 
 
 def _valid_header(value: dict[str, Any]) -> bool:

@@ -435,3 +435,14 @@ raise SystemExit(pytest.main([
     assert prefix["snapshot"]["mechanism_ids"] == [SHA, ALIAS, VENDOR]
     assert not doc["attempts"][0]["observations"]
     assert not doc["source"]["session_complete"]
+
+
+def test_standalone_export_is_not_an_indexed_table_slot():
+    from pkcs11_check.core.characterization.inventory import valid_inventory
+
+    snapshot = collect(Module(*listing()), [])
+    table = snapshot["functions"]
+    table["available"] = sorted([*table["available"], "C_DigestXof", "C_Sign"])
+    assert valid_inventory(snapshot)  # NULL in a table and callable elsewhere can coexist.
+    table["selected"] = sorted([*table["selected"], "C_DigestXof"])
+    assert not valid_inventory(snapshot)

@@ -99,6 +99,13 @@ parameter tuple. Use `--json` for all evidence and comparison indexes.
   shared by two vendor extensions cannot establish equivalent behavior.
   `size_unit` describes the standard mechanism's unit where mapped. Bounds
   are unchanged. `unknown` leaves the raw numbers uninterpreted.
+- The per-snapshot function counts describe what the loader inspected, not
+  which functions ran. `callable_with_null_slot` lists callable names whose
+  inspected slot was NULL. `callable_outside_selected_table` lists available
+  names without an inspected slot; its `callable_unindexed_exports` subset
+  has no slot index in the binding at all. These overlapping lists must not
+  be added to the total. The version label alone does not determine the table
+  length: a legacy `C_GetFunctionList` fallback reads only its legacy prefix.
 - Each cell preserves all snapshots by index, marks contradictory list
   membership as `conflict`, and shows unknown flag bits. `operations`
   summarizes receipts by operation flag, call shape and returned stage.
