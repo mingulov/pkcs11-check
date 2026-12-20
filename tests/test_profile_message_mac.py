@@ -320,7 +320,7 @@ def test_cleanup_disposition_requires_a_bound_close_and_preserves_legacy_facts(
     assert {"operation": "close_session", "ckr": ck.CKR_OK, "outcome": "ok"} in attempt["cleanup"]
     if not close_receipt or legacy:
         path = tmp_path / "report.jsonl"
-        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         for row in rows:
             for key, value in row.get("user_properties", []):
                 if legacy and key == "pkcs11_characterization_v2":
@@ -329,7 +329,7 @@ def test_cleanup_disposition_requires_a_bound_close_and_preserves_legacy_facts(
                     value[:] = [
                         event for event in value if event.get("operation") != "close_session"
                     ]
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     payload, text = _readers(tmp_path, capsys)
     (attempt,) = payload["profiles"]["profile"]["attempts"]
     assert attempt["collection"] == ("passed" if resolved else "inconclusive")
