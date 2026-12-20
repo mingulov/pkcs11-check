@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Mapping
 from typing import Any, Literal, cast
 
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
@@ -45,7 +46,12 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
-from pkcs11_check.testcases._x942_positive_fixture import X942_APPENDIX_A3_BOB
+from pkcs11_check.testcases._x942_positive_fixture import (
+    X942_APPENDIX_A3_BOB,
+    X942_GEN,
+    X942_PRIME_2048,
+    X942_SUBPRIME,
+)
 from pkcs11_check.testcases.characterization_disposable._ike1_prf_fixture import (
     IKE1_PRF_COOKIES,
     IKE1_PRF_GXY,
@@ -755,21 +761,45 @@ def _validate_ike_target(ptr: Any, count: int, widths: tuple[int, ...]) -> None:
             raise AdmissionError("Unexpected disposable IKE derive template input.")
 
 
+X942_GENERATED_PUBLIC: dict[ck.CKA, int | bool | bytes] = {
+    ck.CKA_TOKEN: False,
+    ck.CKA_PRIVATE: False,
+    ck.CKA_PRIME: X942_PRIME_2048,
+    ck.CKA_BASE: X942_GEN,
+    ck.CKA_SUBPRIME: X942_SUBPRIME,
+}
+X942_GENERATED_PRIVATE = {
+    ck.CKA_TOKEN: False,
+    ck.CKA_PRIVATE: False,
+    ck.CKA_SENSITIVE: True,
+    ck.CKA_EXTRACTABLE: False,
+    ck.CKA_DERIVE: True,
+}
+
+
 def _validate_public_output_template(
-    ptr: Any, count: int, expected: dict[ck.CKA, int | bool]
+    ptr: Any, count: int, expected: Mapping[ck.CKA, int | bool | bytes]
 ) -> None:
     entries = _attrs(ptr, count)
     if count != len(expected) or {a.type for a in entries} != expected.keys():
         raise AdmissionError("Disposable public derive requires the exact session template.")
     for entry in entries:
         value = expected[entry.type]
-        kind = CK_BBOOL if type(value) is bool else CK_ULONG
-        if (
-            not entry.pValue
-            or entry.ulValueLen != ctypes.sizeof(kind)
-            or kind.from_address(entry.pValue).value != value
-        ):
-            raise AdmissionError("Disposable public derive requires fixed typed attributes.")
+        if isinstance(value, bytes):
+            valid = (
+                entry.pValue
+                and entry.ulValueLen == len(value)
+                and ctypes.string_at(entry.pValue, entry.ulValueLen) == value
+            )
+        else:
+            kind = CK_BBOOL if type(value) is bool else CK_ULONG
+            valid = (
+                entry.pValue
+                and entry.ulValueLen == ctypes.sizeof(kind)
+                and kind.from_address(entry.pValue).value == value
+            )
+        if not valid:
+            raise AdmissionError("Disposable public-output recipes require fixed typed attributes.")
 
 
 def _validate_hkdf_public_output(mechanism: CK_MECHANISM, ptr: Any, count: int) -> None:
@@ -979,6 +1009,8 @@ class SessionObjectGuard:
         self._proved_public_outputs: set[int] = set()
         self._ed25519_public_derive_inputs: set[int] = set()
         self._ed25519_public_derive_outputs: set[int] = set()
+        self._x942_generated_public: set[int] = set()
+        self._x942_generated_private: set[int] = set()
 
     def import_ike1_prf_fixture(self, role: Literal["skeyid", "gxy"]) -> int:
         """Create only the named fixed fixture and tag its actual fresh handle."""
@@ -1130,6 +1162,45 @@ class SessionObjectGuard:
             raise AdmissionError("Disposable Ed25519 public derivation requires its fresh output.")
         return self._compare_fixed_public_output(handle, ck.CKA_EC_POINT, ED25519_PUBLIC_ANSWER)
 
+    def prove_generated_x942_public(self, handle: int) -> tuple[int, bool | None]:
+        if handle not in self._x942_generated_public:
+            raise AdmissionError("Disposable X9.42 public metadata requires its generated half.")
+        return self._prove_public_output(
+            handle,
+            (
+                (ck.CKA_CLASS, ck.CKO_PUBLIC_KEY),
+                (ck.CKA_KEY_TYPE, ck.CKK_X9_42_DH),
+                (ck.CKA_TOKEN, False),
+                (ck.CKA_PRIVATE, False),
+            ),
+        )
+
+    def read_generated_x942_public_integer(self, handle: int) -> tuple[int, bytes | None]:
+        """Read only one proven public unsigned integer, at a fixed group capacity."""
+        if handle not in self._x942_generated_public or handle not in self._proved_public_outputs:
+            raise AdmissionError(
+                "Disposable X9.42 public value requires proven generated identity."
+            )
+        self._proved_public_outputs.discard(handle)
+        capacity = len(X942_PRIME_2048)
+        reads: list[bytes] = []
+        for sentinel in (0, 0xFF):
+            buf = (CK_BYTE * capacity)(*([sentinel] * capacity))
+            address = ctypes.addressof(buf)
+            attrs = (CK_ATTRIBUTE * 1)(CK_ATTRIBUTE(ck.CKA_VALUE, address, capacity))
+            rv = int(self._raw.C_GetAttributeValue(self._session, handle, attrs, 1))
+            length = attrs[0].ulValueLen
+            if (
+                rv != CKR_OK
+                or attrs[0].type != ck.CKA_VALUE
+                or attrs[0].pValue != address
+                or not 1 <= length <= capacity
+            ):
+                return rv, None
+            # A shorter valid Biginteger occupies exactly the returned slice.
+            reads.append(bytes(buf[:length]))
+        return int(CKR_OK), reads[0] if reads[0] == reads[1] else None
+
     def read_generated_domain_metadata(self, handle: int) -> tuple[int, tuple[int, ...] | None]:
         """Only read stable public scalars from a fresh tagged domain handle."""
         recipe = self._generated_domain_parameters.get(handle)
@@ -1253,8 +1324,16 @@ class SessionObjectGuard:
             handle in self._generated_domain_parameters for handle in handles_in
         ):
             raise AdmissionError("Disposable domain handles have no generic object permissions.")
-        public_derive_outputs = self._hkdf_public_outputs | self._ed25519_public_derive_outputs
-        public_derive_inputs = self._hkdf_public_inputs | self._ed25519_public_derive_inputs
+        public_derive_outputs = (
+            self._hkdf_public_outputs
+            | self._ed25519_public_derive_outputs
+            | self._x942_generated_public
+        )
+        public_derive_inputs = (
+            self._hkdf_public_inputs
+            | self._ed25519_public_derive_inputs
+            | self._x942_generated_private
+        )
         if name != "C_DestroyObject" and any(
             handle in public_derive_outputs for handle in handles_in
         ):
@@ -1299,6 +1378,17 @@ class SessionObjectGuard:
             _session_template(args[index], _int(args[count]))
         if name in ("C_SignInit", "C_VerifyInit"):
             _validate_tls_mac(args[1])
+        x942_pair = False
+        if name == "C_GenerateKeyPair":
+            packed = getattr(args[1], "_obj", None)
+            if not isinstance(packed, CK_MECHANISM):
+                raise AdmissionError("Disposable pair generation requires typed mechanism backing.")
+            if packed.mechanism == ck.CKM_X9_42_DH_KEY_PAIR_GEN:
+                x942_pair = True
+                if packed.pParameter or packed.ulParameterLen:
+                    raise AdmissionError("Disposable X9.42 generation requires NULL parameters.")
+                _validate_public_output_template(args[2], _int(args[3]), X942_GENERATED_PUBLIC)
+                _validate_public_output_template(args[4], _int(args[5]), X942_GENERATED_PRIVATE)
         domain_recipe = None
         if name == "C_GenerateKey":
             _validate_pbkdf2(args[1], self._raw)
@@ -1356,6 +1446,13 @@ class SessionObjectGuard:
                     width=48,
                     usage=ck.CKA_DERIVE,
                 )
+            if (
+                base in self._x942_generated_private
+                and mechanism.mechanism != ck.CKM_X9_42_DH_DERIVE
+            ):
+                raise AdmissionError(
+                    "Disposable X9.42 generated private half is not a generic input."
+                )
             if mechanism.mechanism == ck.CKM_X9_42_DH_DERIVE:
                 _validate_x942_positive_agreement(mechanism, args[3], _int(args[4]))
             if mechanism.mechanism in _IKEV2_DATA_ONLY_DERIVATIONS:
@@ -1382,6 +1479,9 @@ class SessionObjectGuard:
             ):
                 raise AdmissionError("Provider did not return new distinct session-object handles.")
             self._owned.update(handles)
+            if x942_pair:
+                self._x942_generated_public.add(handles[0])
+                self._x942_generated_private.add(handles[1])
             if domain_recipe is not None:
                 self._generated_domain_parameters[handles[0]] = domain_recipe
             if tls_master_output:
@@ -1440,6 +1540,8 @@ class SessionObjectGuard:
             self._ed25519_public_derive_inputs.discard(_int(args[1]))
             self._ed25519_public_derive_outputs.discard(_int(args[1]))
             self._proved_public_outputs.discard(_int(args[1]))
+            self._x942_generated_public.discard(_int(args[1]))
+            self._x942_generated_private.discard(_int(args[1]))
         return rv
 
     def __getattr__(self, name: str) -> Any:

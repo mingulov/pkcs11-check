@@ -60,7 +60,7 @@ def _read_receipt(
         mechanism=None,
         parameters={
             **obs.parameters,
-            "input_form": f"C_DeriveKey.{obs.mechanism}",
+            "input_form": f"{obs.operation}.{obs.mechanism}",
             "check_method": check,
         },
         context=context,
