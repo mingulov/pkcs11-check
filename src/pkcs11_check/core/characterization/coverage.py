@@ -23,12 +23,41 @@ from pkcs11_check.raw.types_std import CKM_VENDOR_DEFINED
 type Profiles = Mapping[str, dict[str, Any] | None]
 type Records = list[dict[str, Any]]
 type SegmentEvidence = dict[int, dict[int, dict[str, set[str]]]]
+type WorkflowReceipts = dict[int, Counter[str]]
+
+# Init and terminal errors can measure an operation family's refusal even
+# without reaching data. Let explicit stages from a different family stay
+# attached to their whole workflow, never masquerade as the producer CKR.
+_FLAG_BY_STAGE = {
+    **OPERATIONS,
+    **{
+        f"C_{action}{stage}": OPERATIONS[f"C_{action}"]
+        for action in ("Encrypt", "Decrypt", "Digest", "Sign", "Verify")
+        for stage in ("Init", "Update", "Final")
+    },
+    **{f"C_{action}RecoverInit": OPERATIONS[f"C_{action}Recover"] for action in ("Sign", "Verify")},
+    **{
+        f"C_Message{action}{stage}": OPERATIONS[f"C_{action}Message"]
+        for action in ("Encrypt", "Decrypt", "Sign", "Verify")
+        for stage in ("Init", "Final")
+    },
+    **{
+        f"C_{action}Message{stage}": OPERATIONS[f"C_{action}Message"]
+        for action in ("Encrypt", "Decrypt", "Sign", "Verify")
+        for stage in ("Begin", "Next")
+    },
+    "C_VerifySignatureInit": OPERATIONS["C_VerifySignature"],
+    "C_VerifySignatureUpdate": OPERATIONS["C_VerifySignature"],
+}
 
 
-def _operations(profile: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], SegmentEvidence]:
+def _operations(
+    profile: dict[str, Any],
+) -> tuple[dict[int, dict[str, Any]], SegmentEvidence, WorkflowReceipts]:
     """Count only literal operation receipts. A refusal is still an observation."""
     operations: dict[int, dict[str, Any]] = defaultdict(dict)
     segments: SegmentEvidence = {}
+    follow_ups: WorkflowReceipts = defaultdict(Counter)
     bound = profile["source"]["phase_binding"] == "recorded-segment"
     for attempt in profile["attempts"]:
         for item in attempt["observations"]:
@@ -40,6 +69,10 @@ def _operations(profile: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], Seg
             if mid is None:
                 mid = mechanism_id(item["mechanism"])
             if mid is None:
+                continue
+            stage = context.get("returned_stage")
+            if stage is not None and _FLAG_BY_STAGE.get(stage) != flag:
+                follow_ups[mid][f"{item['operation']} -> {stage}"] += 1
                 continue
             op = operations[mid].setdefault(
                 flag,
@@ -71,7 +104,7 @@ def _operations(profile: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], Seg
         for op in by_flag.values():
             for key in ("stages", "call_shapes"):
                 op[key] = sorted(op[key])
-    return dict(operations), segments
+    return dict(operations), segments, dict(follow_ups)
 
 
 def _index_inventory(profile: dict[str, Any], segments: SegmentEvidence) -> Records:
@@ -91,7 +124,9 @@ def _index_inventory(profile: dict[str, Any], segments: SegmentEvidence) -> Reco
     return indexes
 
 
-def _cell(mid: int, inventories: Records, operations: dict[str, Any]) -> dict[str, Any]:
+def _cell(
+    mid: int, inventories: Records, operations: dict[str, Any], follow_ups: Counter[str]
+) -> dict[str, Any]:
     # Compare co-occurrence in the supplied report, not facts about another
     # worker's token. Preserve each inventory and disagreements independently.
     measured = {flag for flag, op in operations.items() if op["passed"]}
@@ -125,7 +160,12 @@ def _cell(mid: int, inventories: Records, operations: dict[str, Any]) -> dict[st
         state = "conflict"
     else:
         state = "listed" if True in known else "absent"
-    return {"advertisement": state, "inventories": facts, "operations": operations}
+    return {
+        "advertisement": state,
+        "inventories": facts,
+        "operations": operations,
+        "workflow_follow_ups": dict(sorted(follow_ups.items())),
+    }
 
 
 def mechanism_matrix(profiles: Profiles) -> Records:
@@ -135,10 +175,10 @@ def mechanism_matrix(profiles: Profiles) -> Records:
     for label, profile in profiles.items():
         if profile is None:
             continue
-        operations, segments = _operations(profile)
+        operations, segments, follow_ups = _operations(profile)
         inventories = _index_inventory(profile, segments)
-        indexes[label] = (inventories, operations)
-        ids = set(operations)
+        indexes[label] = (inventories, operations, follow_ups)
+        ids = operations.keys() | follow_ups.keys()
         for entry in inventories:
             ids.update(entry["ids"] or ())
         identities.update((mid, label if local_id(mid) else "") for mid in ids)
@@ -153,7 +193,12 @@ def mechanism_matrix(profiles: Profiles) -> Records:
             "size_unit": size_unit(mid),
             "profiles": {
                 label: (
-                    _cell(mid, indexes[label][0], indexes[label][1].get(mid, {}))
+                    _cell(
+                        mid,
+                        indexes[label][0],
+                        indexes[label][1].get(mid, {}),
+                        indexes[label][2].get(mid, Counter()),
+                    )
                     if label in indexes and (not owner or owner == label)
                     else None
                 )
@@ -269,6 +314,9 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
         inventories.append(info)
     return {
         "operation_pairs": _operation_pairs(cells),
+        "workflow_follow_up_receipts": sum(
+            sum(cell["workflow_follow_ups"].values()) for cell in cells.values()
+        ),
         "recorded_ids": len(recorded),
         "observed_ids": len(measured),
         "matched_ids": len(matched),
