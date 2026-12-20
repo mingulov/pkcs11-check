@@ -37,6 +37,13 @@ def cipher_output(
     return int(s.raw.C_Decrypt(s.sh, buf, len(data), output, byref(size)))
 
 
+def defined_output_length(rv: int, size: CK_ULONG, initial: int) -> int | None:
+    """Keep the length only when defined and not just the caller's error-path input."""
+    if rv == CKR_OK or (rv == CKR_BUFFER_TOO_SMALL and size.value != initial):
+        return int(size.value)
+    return None
+
+
 def record_output_rejection(
     s: RawSession,
     encrypt: bool,
@@ -60,10 +67,9 @@ def record_output_rejection(
     try:
         cleanup = cipher_output(s, encrypt, data, (CK_BYTE * cleanup_capacity)(), size)
         facts["cleanup_ckr"] = cleanup
-        if cleanup == CKR_OK or (
-            cleanup == CKR_BUFFER_TOO_SMALL and size.value != cleanup_capacity
-        ):
-            facts["cleanup_length"] = int(size.value)
+        cleanup_length = defined_output_length(cleanup, size, cleanup_capacity)
+        if cleanup_length is not None:
+            facts["cleanup_length"] = cleanup_length
         ended = cleanup not in (CKR_BUFFER_TOO_SMALL, CKR_PENDING)
         if not ended and "C_SessionCancel" in s.raw.available_function_names():
             cancel = int(s.raw.C_SessionCancel(s.sh, CKF_ENCRYPT if encrypt else CKF_DECRYPT))
@@ -108,11 +114,9 @@ def cipher_once(
     size = CK_ULONG(capacity)
     rv = cipher_output(s, encrypt, data, output, size)
     facts["output_pointer_present"] = True
-    # A refused call need not write the length. The only error with a
-    # defined size is BUFFER_TOO_SMALL, and an unchanged caller value
-    # does not prove that the module wrote it.
-    if rv == CKR_OK or (rv == CKR_BUFFER_TOO_SMALL and size.value != capacity):
-        facts["returned_length"] = int(size.value)
+    returned_length = defined_output_length(rv, size, capacity)
+    if returned_length is not None:
+        facts["returned_length"] = returned_length
     if rv:
         record_output_rejection(
             s, encrypt, data, obs, rv, facts, key=key, cleanup_capacity=max(64, capacity + 16)

@@ -116,6 +116,8 @@ class Module:
             self.p.pIv = None
         if self.mode == "device":
             return ck.CKR_DEVICE_ERROR
+        if self.mode == "data-ordinary-refusal":
+            return ck.CKR_FUNCTION_NOT_SUPPORTED
         if capacity < 32 or self.mode in (
             "sizing",
             "data-refuse",
@@ -194,7 +196,10 @@ def test_query_and_data_have_distinct_lengths_and_returns(plan, mode, calls, rv,
     assert item["parameters"]["input_length"] == (32 if plan.startswith("encrypt") else 48)
     if calls[0] is None:
         assert facts["query_ckr"] == (0x54 if returned is None else 0)
-        assert facts["query_length"] == (2**31 if mode == "large-query" else 48)
+        if mode == "query-refuse":
+            assert "query_length" not in facts
+        else:
+            assert facts["query_length"] == (2**31 if mode == "large-query" else 48)
     else:
         assert "query_ckr" not in facts
     if returned is None:
@@ -250,6 +255,17 @@ def test_writeback_on_a_refusal_is_not_a_verified_encryption(mode, rv, stage):
         assert not raw.calls and "returned_length" not in item["context"]
     else:
         assert item["context"]["iv_changed_on_data"]
+
+
+def test_ordinary_data_refusal_does_not_report_the_callers_length():
+    raw, receipt = run_case("encrypt-exact", "data-ordinary-refusal")
+    assert raw.calls == [48] and not raw.drains
+    assert receipt["ckr"] == ck.CKR_FUNCTION_NOT_SUPPORTED
+    assert receipt["context"]["returned_stage"] == "C_Encrypt"
+    assert receipt["context"]["output_pointer_present"] is True
+    assert receipt["parameters"]["output_capacity"] == 48
+    assert "returned_length" not in receipt["context"]
+    assert receipt["oracle"]["comparison"] == "not_applicable"
 
 
 def test_unexpected_error_is_still_raised():
@@ -328,6 +344,8 @@ def test_small_output_is_finished_before_owned_key_destruction(plan, mode, clean
         assert "cleanup_length" not in facts
     if mode == "query-too-small":
         assert "returned_length" not in facts and facts["query_length"] == 48
+    elif facts["output_pointer_present"] and receipt["parameters"]["output_capacity"] == 48:
+        assert "returned_length" not in facts  # the input and returned count are indistinguishable
     else:
         assert facts["returned_length"] == 48
     assert receipt["oracle"]["comparison"] == "not_applicable"
@@ -365,7 +383,7 @@ def test_authenticated_query_then_too_small_keeps_all_three_calls(tmp_path):
     assert outcome["ckr"] == ck.CKR_BUFFER_TOO_SMALL
     facts = outcome["observed_context"]
     assert facts["query_ckr"] == 0 and facts["query_length"] == 48
-    assert facts["returned_length"] == 48 and facts["cleanup_length"] == 32
+    assert "returned_length" not in facts and facts["cleanup_length"] == 32
     assert facts["cleanup_ckr"] == 0
 
 
@@ -434,7 +452,7 @@ def test_still_pending_cipher_uses_exact_cancel_or_defers_only_its_key(tmp_path,
     assert receipt["behavior"] == "rejected" and receipt["oracle"]["comparison"] == "not_applicable"
     facts = receipt["context"]
     assert facts["query_ckr"] == ck.CKR_OK and facts["query_length"] == 48
-    assert facts["returned_length"] == 48
+    assert "returned_length" not in facts
     assert facts["cleanup_ckr"] == ck.CKR_BUFFER_TOO_SMALL and facts["cleanup_length"] == 72
     if mode == "drain-still-small":
         assert "cleanup_cancel_ckr" not in facts
