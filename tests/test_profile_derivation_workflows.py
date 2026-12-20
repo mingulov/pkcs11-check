@@ -357,3 +357,114 @@ def test_native_report_does_not_attribute_effect_refusal_to_derivation(tmp_path)
     comparison = compare_profiles({"known-shape": report})
     assert {row["scope"]["operation"] for row in comparison} == {"C_DeriveKey", "C_Encrypt"}
     assert "refused" in "\n".join(format_profile(report))
+
+
+@pytest.mark.parametrize(
+    ("case", "mechanism", "fixture_answer"),
+    (
+        ("base-data", ck.CKM_CONCATENATE_BASE_AND_DATA, bytes(range(16)) + bytes(range(80, 96))),
+        ("data-base", ck.CKM_CONCATENATE_DATA_AND_BASE, bytes(range(80, 96)) + bytes(range(16))),
+        ("base-key", ck.CKM_CONCATENATE_BASE_AND_KEY, bytes(range(16)) + bytes(range(80, 96))),
+        ("xor", ck.CKM_XOR_BASE_AND_DATA, bytes([80]) * 16),
+        ("extract", ck.CKM_EXTRACT_KEY_FROM_KEY, bytes(range(8, 24))),
+    ),
+)
+def test_simple_derivation_native_forms_and_effect(case, mechanism, fixture_answer):
+    from pkcs11_check.testcases.characterization_disposable import probe_derivation_workflows as p
+
+    assert hasattr(p, "test_simple_derive_public_effect"), (
+        "Missing fixed simple derivation workflow"
+    )
+
+    class SimpleModule(Module):
+        extra: int | None = None
+
+        def C_CreateObject(self, sh, ptr, n, handle):  # noqa: N802
+            f = _fields(ptr, n)
+            assert f[ck.CKA_TOKEN] == f[ck.CKA_PRIVATE] == f[ck.CKA_EXTRACTABLE] == b"\0"
+            assert f[ck.CKA_DERIVE] == f[ck.CKA_SENSITIVE] == b"\1"
+            if self.calls:
+                assert f[ck.CKA_VALUE] == bytes(range(80, 96)) and case == "base-key"
+                self.extra = handle._obj.value = 20
+            else:
+                assert f[ck.CKA_VALUE] == bytes(range(32 if case == "extract" else 16))
+                handle._obj.value = 19
+            self.calls.append("create")
+            return ck.CKR_OK
+
+        def C_DeriveKey(self, sh, ref, base, ptr, n, handle):  # noqa: N802
+            kind = ref._obj
+            assert (sh, base, kind.mechanism) == (3, 19, mechanism)
+            f = _fields(ptr, n)
+            assert int.from_bytes(f[ck.CKA_VALUE_LEN], sys.byteorder) == len(fixture_answer)
+            assert ck.CKA_VALUE not in f
+            assert f[ck.CKA_EXTRACTABLE] == b"\0" and f[ck.CKA_SENSITIVE] == b"\1"
+            if case in ("base-data", "data-base", "xor"):
+                assert kind.ulParameterLen == ctypes.sizeof(ck.CK_KEY_DERIVATION_STRING_DATA)
+                value = ck.CK_KEY_DERIVATION_STRING_DATA.from_address(kind.pParameter)
+                assert ctypes.string_at(value.pData, value.ulLen) == bytes(range(80, 96))
+            elif case == "base-key":
+                assert kind.ulParameterLen == ctypes.sizeof(ck.CK_OBJECT_HANDLE)
+                assert ck.CK_OBJECT_HANDLE.from_address(kind.pParameter).value == self.extra
+            else:
+                assert kind.ulParameterLen == ctypes.sizeof(ck.CK_EXTRACT_PARAMS)
+                assert ck.CK_EXTRACT_PARAMS.from_address(kind.pParameter).value == 64
+            self.derived = fixture_answer
+            self.calls.append("derive")
+            handle._obj.value = 31
+            return ck.CKR_OK
+
+    raw = SimpleModule(mechanism)
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        p.test_simple_derive_public_effect(objects, lambda name, row: receipts.append(row), case)
+    finally:
+        objects.close()
+    assert len(receipts) == 2 and all(map(valid_observation, receipts))
+    assert receipts[0]["mechanism"] == str(mechanism)
+    assert receipts[1]["oracle"]["comparison"] == "match"
+    assert raw.calls[-2:] == (
+        [("destroy", 20), ("destroy", 19)]
+        if case == "base-key"
+        else [("destroy", 31), ("destroy", 19)]
+    )
+
+
+def test_guard_rejects_nonowned_concat_key_before_native_call():
+    from pkcs11_check.raw.pack import mech_ulong
+
+    raw = Module(ck.CKM_CONCATENATE_BASE_AND_KEY)
+    guard = SessionObjectGuard(raw, session=3, slot=7)
+    base = import_secret_key(
+        guard,
+        3,
+        ck.CKK_GENERIC_SECRET,
+        bytes(range(16)),
+        {
+            ck.CKA_TOKEN: False,
+            ck.CKA_PRIVATE: False,
+            ck.CKA_DERIVE: True,
+            ck.CKA_SENSITIVE: True,
+            ck.CKA_EXTRACTABLE: False,
+        },
+    )
+    attrs = {ck.CKA_TOKEN: False, ck.CKA_PRIVATE: False, ck.CKA_VALUE_LEN: 32}
+    with pytest.raises(AdmissionError, match="second owned key"):
+        derive_key(
+            guard,
+            3,
+            base,
+            ck.CKM_CONCATENATE_BASE_AND_KEY,
+            attrs,
+            mech_param=mech_ulong(ck.CKM_CONCATENATE_BASE_AND_KEY, 87),
+        )
+    assert raw.calls == ["create"]
+    guard.C_DestroyObject(3, base)

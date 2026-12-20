@@ -5,7 +5,7 @@ import hashlib
 import pytest
 
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.pack import PackedMechanism, mech_hkdf
+from pkcs11_check.raw.pack import PackedMechanism, mech_hkdf, mech_string_data, mech_ulong
 from pkcs11_check.raw.recipes import derive_key, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization._measure import RecordProperty
@@ -61,6 +61,17 @@ def _measure_derivation(
             raw, sh, ck.CKK_GENERIC_SECRET, _PUBLIC_IKM, {**_OWNED, ck.CKA_DERIVE: True}
         ),
     )
+    _derive_aes(objects, obs, base, expected_key, params)
+
+
+def _derive_aes(
+    objects: OwnedObjects,
+    obs: CryptoObservation,
+    base: int,
+    expected_key: bytes,
+    params: PackedMechanism | None,
+) -> None:
+    raw, sh = objects.session.raw, objects.session.sh
     try:
         key = objects.add(
             lambda: derive_key(
@@ -68,7 +79,7 @@ def _measure_derivation(
                 sh,
                 base,
                 obs.mechanism,
-                {**_AES_EFFECT, ck.CKA_VALUE_LEN: _AES_BYTES},
+                {**_AES_EFFECT, ck.CKA_VALUE_LEN: len(expected_key)},
                 mech_param=params,
             )
         )
@@ -142,3 +153,71 @@ def test_hash_derive_public_effect(
     except ValueError:
         obs.not_attempted("host_oracle_unavailable")
     _measure_derivation(disposable_objects, obs, reference)
+
+
+_SIMPLE_CASES = {
+    "base-data": ck.CKM_CONCATENATE_BASE_AND_DATA,
+    "data-base": ck.CKM_CONCATENATE_DATA_AND_BASE,
+    "base-key": ck.CKM_CONCATENATE_BASE_AND_KEY,
+    "xor": ck.CKM_XOR_BASE_AND_DATA,
+    "extract": ck.CKM_EXTRACT_KEY_FROM_KEY,
+}
+
+
+@pytest.mark.parametrize("form", tuple(_SIMPLE_CASES))
+def test_simple_derive_public_effect(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, form: str
+) -> None:
+    """Check specified operations on fixed inputs via an opaque derived key."""
+    mechanism = _SIMPLE_CASES[form]
+    base_fixture = bytes(range(32 if form == "extract" else 16))
+    other_fixture = bytes(range(80, 96))
+    if form == "extract":
+        reference = base_fixture[8:24]
+    elif form == "xor":
+        reference = bytes(a ^ b for a, b in zip(base_fixture, other_fixture, strict=True))
+    elif form == "data-base":
+        reference = other_fixture + base_fixture
+    else:
+        reference = base_fixture + other_fixture
+    obs = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+        parameters={
+            "key_bits": 8 * len(base_fixture),
+            "target_key_bits": 8 * len(reference),
+            "key_usage": "derive",
+            "key_encoding": "generic-secret",
+            "mode": "extract-bit-offset-64" if form == "extract" else form,
+            "mechanism_parameters": "explicit",
+            "effect": "aes-ecb-known-answer",
+        },
+        oracle_id=f"fixed-{form}-aes-effect",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    s = disposable_objects.session
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(
+        s,
+        "C_GetMechanismInfo",
+        "C_CreateObject",
+        "C_DestroyObject",
+        "C_DeriveKey",
+        check_flag=True,
+    )
+
+    def import_fixture(value: bytes) -> int:
+        return import_secret_key(
+            s.raw, s.sh, ck.CKK_GENERIC_SECRET, value, {**_OWNED, ck.CKA_DERIVE: True}
+        )
+
+    base = obs.import_handle(disposable_objects, lambda: import_fixture(base_fixture))
+    if form == "base-key":
+        other = obs.import_handle(disposable_objects, lambda: import_fixture(other_fixture))
+        packed = mech_ulong(mechanism, other)
+    elif form == "extract":
+        packed = mech_ulong(mechanism, 64)
+    else:
+        packed = mech_string_data(mechanism, other_fixture)
+    _derive_aes(disposable_objects, obs, base, reference, packed)

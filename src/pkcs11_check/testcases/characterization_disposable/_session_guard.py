@@ -124,7 +124,15 @@ FIXED_HASH_DERIVATIONS = {
     "blake2b-512": ck.CKM_BLAKE2B_512_KEY_DERIVE,
 }
 _FIXED_HASH_DERIVATIONS = frozenset(FIXED_HASH_DERIVATIONS.values())
+_SIMPLE_STRING_DERIVATIONS = {
+    ck.CKM_CONCATENATE_BASE_AND_DATA,
+    ck.CKM_CONCATENATE_DATA_AND_BASE,
+    ck.CKM_XOR_BASE_AND_DATA,
+}
 _DERIVATIONS = {
+    *_SIMPLE_STRING_DERIVATIONS,
+    ck.CKM_CONCATENATE_BASE_AND_KEY,
+    ck.CKM_EXTRACT_KEY_FROM_KEY,
     *_FIXED_HASH_DERIVATIONS,
     ck.CKM_HKDF_DERIVE,
     CKM_ECDH1_DERIVE,
@@ -179,7 +187,7 @@ def _session_template(ptr: Any, count: int) -> None:
             raise AdmissionError(f"Disposable object template requires explicit {label}=false.")
 
 
-def _no_additional_derived_keys(mechanism_arg: Any) -> None:
+def _no_additional_derived_keys(mechanism_arg: Any, owned: set[int], base: int) -> None:
     mechanism = getattr(mechanism_arg, "_obj", None)
     if not isinstance(mechanism, CK_MECHANISM) or mechanism.mechanism not in _DERIVATIONS:
         raise AdmissionError("Unreviewed derivation not allowed in disposable profiling.")
@@ -204,6 +212,25 @@ def _no_additional_derived_keys(mechanism_arg: Any) -> None:
             or ctypes.string_at(cofactor.pPublicData, 1) != b"\x04"
         ):
             raise AdmissionError("Reviewed cofactor ECDH uses a raw P-256 point and NULL KDF.")
+    if mechanism.mechanism in _SIMPLE_STRING_DERIVATIONS:
+        if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
+            ck.CK_KEY_DERIVATION_STRING_DATA
+        ):
+            raise AdmissionError("Unexpected disposable string derivation ABI.")
+        data = ck.CK_KEY_DERIVATION_STRING_DATA.from_address(mechanism.pParameter)
+        if not data.pData or data.ulLen != 16:
+            raise AdmissionError("Disposable string derivation needs a bounded 16-byte input.")
+    if mechanism.mechanism in (ck.CKM_CONCATENATE_BASE_AND_KEY, ck.CKM_EXTRACT_KEY_FROM_KEY):
+        if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(ck.CK_ULONG):
+            raise AdmissionError("Unexpected disposable scalar derivation ABI.")
+        value = ck.CK_ULONG.from_address(mechanism.pParameter).value
+        if mechanism.mechanism == ck.CKM_CONCATENATE_BASE_AND_KEY:
+            if value not in owned or value == base:
+                raise AdmissionError(
+                    "Disposable concatenation requires a distinct second owned key."
+                )
+        elif value != 64:
+            raise AdmissionError("Disposable extraction uses the reviewed 64-bit offset.")
     if mechanism.mechanism in _FIXED_HASH_DERIVATIONS:
         if mechanism.pParameter or mechanism.ulParameterLen:
             raise AdmissionError("Fixed hash derivation requires NULL parameters.")
@@ -385,7 +412,7 @@ class SessionObjectGuard:
         for index, count in templates:
             _session_template(args[index], _int(args[count]))
         if name == "C_DeriveKey":
-            _no_additional_derived_keys(args[1])
+            _no_additional_derived_keys(args[1], self._owned, _int(args[2]))
         if name in _KEM_CREATE_CALLS:
             _kem_call_shape(name, args)
         rv = getattr(self._raw, name)(*args)
