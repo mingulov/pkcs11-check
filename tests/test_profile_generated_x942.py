@@ -5,13 +5,16 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from pkcs11_check.core.characterization.admission import ERROR_PROPERTY
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.core.characterization.observation import OBSERVATION_PROPERTY, valid_observation
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import mech_simple, template
 from pkcs11_check.raw.recipes import pack_attrs
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.report.profile import main
 from pkcs11_check.testcases._x942_positive_fixture import (
     X942_APPENDIX_A3_BOB,
@@ -80,6 +83,14 @@ class X942Double:
     def C_GetMechanismInfo(self, slot, kind, ptr):  # noqa: N802
         assert slot == 7
         ptr._obj.ulMinKeySize = ptr._obj.ulMaxKeySize = 2048
+        if kind == _DERIVE:
+            if self.mode == "derive-flags-unproven":
+                return ck.CKR_OK
+            if self.mode == "derive-flags-missing":
+                ptr._obj.flags = 0
+                return ck.CKR_OK
+            if self.mode == "derive-metadata-error":
+                return ck.CKR_DEVICE_ERROR
         ptr._obj.flags = {
             _GEN: ck.CKF_GENERATE_KEY_PAIR,
             _DERIVE: ck.CKF_DERIVE,
@@ -305,3 +316,91 @@ def test_x942_guard_does_not_dispatch_other_group_parameters():
             ctypes.byref(priv),
         )
     assert native.calls == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    (
+        ("derive-flags-unproven", "derive-flags-unproven"),
+        ("derive-flags-missing", "derive-flag-not-advertised"),
+        ("host-unavailable", "host-agreement-unavailable"),
+        ("host-refused", "host-agreement-input-unusable"),
+    ),
+)
+def test_incomplete_agreement_has_only_actual_receipts_and_a_saved_reason(
+    mode,
+    reason,
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    from pkcs11_check.testcases.characterization_disposable import probe_generated_x942 as probe
+
+    def blocked_reference(_):
+        if mode == "host-unavailable":
+            raise UnsupportedAlgorithm("offline test lacks host agreement backend")
+        raise ValueError("offline test host cannot use returned public input")
+
+    if mode.startswith("host-"):
+        monkeypatch.setattr(probe, "_host_x942_reference", blocked_reference)
+    native, rows = _exercise(mode)
+    assert [row["operation"] for row in rows] == [
+        "C_GenerateKeyPair",
+        "C_GetAttributeValue",
+        "C_GetAttributeValue",
+    ]
+    assert rows[-1]["oracle"]["comparison"] == "match"
+    assert rows[-1]["context"]["effect"] == reason
+    assert "derive" not in native.calls
+    path = capture(
+        tmp_path / f"{mode}.jsonl",
+        session(
+            phase("setup", node=_NODE),
+            phase("call", node=_NODE, facts=rows),
+            phase("teardown", node=_NODE),
+        ),
+    )
+    assert main(["--report", f"generated={path}", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    [attempt] = data["profiles"]["generated"]["attempts"]
+    assert attempt["collection"] == "passed" and attempt["observations"] == rows
+
+
+def test_unexpected_dependent_metadata_error_leaves_successful_public_prefix(tmp_path, capsys):
+    from pkcs11_check.testcases.characterization_disposable import probe_generated_x942 as probe
+
+    native, objects = _setup("derive-metadata-error")
+    props = []
+    try:
+        with pytest.raises(CkrAssertionError) as exc:
+            probe.test_generated_x942_pair_public_effect(
+                objects, lambda name, item: props.append((name, item))
+            )
+        assert exc.value.rv == ck.CKR_DEVICE_ERROR
+    finally:
+        objects.close()
+    assert "derive" not in native.calls
+    assert [kind for kind, _ in props] == [OBSERVATION_PROPERTY] * 3 + [ERROR_PROPERTY]
+    error = {
+        "operation": "C_GetMechanismInfo",
+        "stage": "C_GetMechanismInfo",
+        "mechanism_id": int(_DERIVE),
+        "ckr": int(ck.CKR_DEVICE_ERROR),
+    }
+    assert props[-1][1] == error
+    assert props[2][1]["context"]["effect"] == "derive-flags-unavailable"
+    call = phase("call", "failed", node=_NODE, user_properties=props)
+    path = capture(
+        tmp_path / "device-error.jsonl",
+        session(
+            phase("setup", node=_NODE),
+            call,
+            phase("teardown", node=_NODE),
+        ),
+    )
+    assert main(["--report", f"generated={path}", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    [attempt] = data["profiles"]["generated"]["attempts"]
+    assert attempt["collection"] == "failed"
+    assert attempt["measurement_error"] == error
+    assert attempt["observations"] == [item for _, item in props[:3]]

@@ -118,23 +118,36 @@ def test_generated_x942_pair_public_effect(
         if encoded is None
         else 1 < int.from_bytes(encoded) < int.from_bytes(X942_PRIME_2048) - 1
     )
-    _read_receipt(
-        obs, (rv, bounded), check="public_invariant", oracle_id="x942-public-unsigned-integer"
-    )
-    if not bounded or not can_derive or encoded is None:
-        return
-
     derive_mechanism = ck.CKM_X9_42_DH_DERIVE
-    info = read_metadata(session, derive_mechanism)
-    if info["ckrs"][-1] != ck.CKR_OK:
-        fail_measurement(record_property, "C_GetMechanismInfo", info["ckrs"][-1], derive_mechanism)
-    if not info.get("flags", 0) & ck.CKF_DERIVE:
-        return
-    try:
-        expected = _host_x942_reference(encoded)
-    except (UnsupportedAlgorithm, ValueError):
-        # The host comparator is not available for this returned public
-        # input. Keep the generation and scalar evidence without a use claim.
+    expected = None
+    info_error = None
+    effect = None
+    if bounded and can_derive and encoded is not None:
+        info = read_metadata(session, derive_mechanism)
+        if info["ckrs"][-1] != ck.CKR_OK:
+            info_error = info["ckrs"][-1]
+            effect = "derive-flags-unavailable"
+        elif "flags" not in info:
+            effect = "derive-flags-unproven"
+        elif not info["flags"] & ck.CKF_DERIVE:
+            effect = "derive-flag-not-advertised"
+        else:
+            try:
+                expected = _host_x942_reference(encoded)
+            except UnsupportedAlgorithm:
+                effect = "host-agreement-unavailable"
+            except ValueError:
+                effect = "host-agreement-input-unusable"
+    _read_receipt(
+        obs,
+        (rv, bounded),
+        check="public_invariant",
+        oracle_id="x942-public-unsigned-integer",
+        effect=effect,
+    )
+    if info_error is not None:
+        fail_measurement(record_property, "C_GetMechanismInfo", info_error, derive_mechanism)
+    if expected is None:
         return
     derive = CryptoObservation(
         operation="C_DeriveKey",

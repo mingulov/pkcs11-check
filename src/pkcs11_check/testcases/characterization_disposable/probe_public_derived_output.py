@@ -40,6 +40,7 @@ def _read_receipt(
     *,
     check: Literal["public_invariant", "known_answer"],
     oracle_id: str,
+    effect: str | None = None,
 ) -> None:
     rv, result = measured
     if rv not in (int(ck.CKR_OK), *_ATTRIBUTE_REFUSALS):
@@ -54,6 +55,8 @@ def _read_receipt(
         comparison = "match" if result else "mismatch"
     elif rv == ck.CKR_OK:
         context["effect"] = "output-delivery-unproven"
+    if effect is not None:
+        context["effect"] = effect
     emit(
         obs.record_property,
         operation="C_GetAttributeValue",
