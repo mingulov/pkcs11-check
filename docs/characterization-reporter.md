@@ -196,10 +196,19 @@ can be a measurement. A failed/incomplete attempt with a retained literal
 observation stays partial; a skipped case with only a prerequisite refusal is
 not a primary measurement. `not-measured` does not say why, or whether the
 provider was called. Distinct recorded paths with an ambiguous case tail are
-not attributed to that planned case. `not-selected` refers only to the supplied
-plan; labels without a validated plan show unknown selection. The observed-parameter matrix
-and native counters do not use plans as measurement evidence. An invalid
-optional selection exits 2 and leaves the existing native evidence available.
+not attributed to that planned case; the row identifies the ambiguity without
+assigning an outcome. `not-selected` refers only to the supplied plan; labels
+without a validated plan show unknown selection.
+
+`selection_coverage.plan_summary` and the compact text count each input's own
+selected cases, never the union of all inputs' plans. Within those cases, the
+coverage view distinguishes a retained attempt from no retained matching
+attempt or ambiguous recorded source paths. An attempt can have no observation;
+no retained attempt does not prove that the case never ran.
+
+The observed-parameter matrix and native counters do not use plans as measurement
+evidence. An invalid optional selection exits 2 and leaves the existing native
+evidence available.
 
 ## Read an optional execution-limit diagnostic
 
