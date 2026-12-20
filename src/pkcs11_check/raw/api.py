@@ -179,6 +179,7 @@ _MECHANISM_ARG_FUNCS = frozenset(
         "C_DigestInit",
         "C_SignInit",
         "C_VerifyInit",
+        "C_VerifySignatureInit",
         "C_SignRecoverInit",
         "C_VerifyRecoverInit",
         "C_GenerateKey",

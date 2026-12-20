@@ -100,6 +100,17 @@ _UNKEYED = {
     "C_Verify",
     "C_VerifyUpdate",
     "C_VerifyFinal",
+    "C_SignMessage",
+    "C_SignMessageBegin",
+    "C_SignMessageNext",
+    "C_MessageSignFinal",
+    "C_VerifyMessage",
+    "C_VerifyMessageBegin",
+    "C_VerifyMessageNext",
+    "C_MessageVerifyFinal",
+    "C_VerifySignature",
+    "C_VerifySignatureUpdate",
+    "C_VerifySignatureFinal",
     "C_GetSessionInfo",
     "C_SessionCancel",
     "C_DigestInit",
@@ -115,6 +126,9 @@ _KEYS = {
     "C_VerifyRecoverInit": (2,),
     "C_SignInit": (2,),
     "C_VerifyInit": (2,),
+    "C_MessageSignInit": (2,),
+    "C_MessageVerifyInit": (2,),
+    "C_VerifySignatureInit": (2,),
     "C_WrapKey": (2, 3),
     "C_UnwrapKey": (2,),
     "C_WrapKeyAuthenticated": (2, 3),
@@ -1500,6 +1514,13 @@ class SessionObjectGuard:
         for index, count in templates:
             _session_template(args[index], _int(args[count]))
         if name in ("C_SignInit", "C_VerifyInit"):
+            _validate_tls_mac(args[1])
+        if name in ("C_MessageSignInit", "C_MessageVerifyInit", "C_VerifySignatureInit"):
+            mechanism = getattr(args[1], "_obj", None)
+            if not isinstance(mechanism, CK_MECHANISM):
+                raise AdmissionError("Disposable signature initialization requires typed backing.")
+            if mechanism.mechanism >= ck.CKM_VENDOR_DEFINED:
+                raise AdmissionError("Disposable signatures exclude vendor mechanisms.")
             _validate_tls_mac(args[1])
         x942_pair = False
         pkcs_dh_pair = False
