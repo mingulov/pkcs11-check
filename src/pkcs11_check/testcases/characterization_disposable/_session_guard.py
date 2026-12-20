@@ -440,6 +440,7 @@ class SessionObjectGuard:
         self._owned: set[int] = set()
         self._deferred_destroy: set[int] = set()
         self._generated_ec_public: set[int] = set()
+        self._generated_montgomery_public: set[int] = set()
         self._labelled: set[int] = set()
         self._generated_pq_public: dict[int, int] = {}
         self._confirmed_pq_public: set[int] = set()
@@ -456,15 +457,20 @@ class SessionObjectGuard:
     def _confirm_pq_public(self, handle: int) -> None:
         if handle in self._confirmed_pq_public:
             return
-        expected = (CKO_PUBLIC_KEY, self._generated_pq_public[handle])
-        # Do not let an omitted metadata write look like positive proof.
-        # Both reads use fixed, integer-width buffers; no raw CKA_VALUE
-        # invocation occurs until both class/type values really agree.
+        self._confirm_public(handle, self._generated_pq_public[handle])
+        self._confirmed_pq_public.add(handle)
+
+    def _confirm_public(self, handle: int, kind: int) -> None:
+        expected = (CKO_PUBLIC_KEY, kind)
+        # Both reads use fixed integer widths and different initial values,
+        # so an omitted write cannot be mistaken for confirming class/type.
         for fill in (0, int(CK_UNAVAILABLE_INFORMATION)):
             values = [CK_ULONG(fill), CK_ULONG(fill)]
             attrs = (CK_ATTRIBUTE * 2)()
-            for item, kind, value in zip(attrs, (CKA_CLASS, CKA_KEY_TYPE), values, strict=True):
-                item.type = kind
+            for item, attribute, value in zip(
+                attrs, (CKA_CLASS, CKA_KEY_TYPE), values, strict=True
+            ):
+                item.type = attribute
                 item.pValue = ctypes.cast(ctypes.byref(value), ctypes.c_void_p)
                 item.ulValueLen = ctypes.sizeof(CK_ULONG)
             rv = self._raw.C_GetAttributeValue(self._session, handle, attrs, len(attrs))
@@ -476,7 +482,26 @@ class SessionObjectGuard:
                 raise AdmissionError(
                     "Returned object does not identify itself as the expected public key."
                 )
-        self._confirmed_pq_public.add(handle)
+
+    def read_generated_montgomery_public_point(self, handle: int, width: int) -> bytes:
+        """Read only the raw RFC 7748 point on the proven case-owned public half."""
+        if handle not in self._generated_montgomery_public or width not in (32, 56):
+            raise AdmissionError("Disposable Montgomery point requires a generated public handle.")
+        self._confirm_public(handle, int(ck.CKK_EC_MONTGOMERY))
+        points = []
+        for fill in (0, 0xFF):
+            buf = (CK_BYTE * width)(*([fill] * width))
+            attrs = (CK_ATTRIBUTE * 1)(
+                CK_ATTRIBUTE(CKA_EC_POINT, ctypes.cast(buf, ctypes.c_void_p), width)
+            )
+            rv = self._raw.C_GetAttributeValue(self._session, handle, attrs, 1)
+            expect_rv(rv, CKR_OK, operation="C_GetAttributeValue")
+            if attrs[0].ulValueLen != width or attrs[0].pValue != ctypes.addressof(buf):
+                raise AdmissionError("Generated Montgomery key did not deliver the raw point.")
+            points.append(bytes(buf))
+        if points[0] != points[1]:
+            raise AdmissionError("Generated Montgomery public point delivery was unproved.")
+        return points[0]
 
     def _call(self, name: str, *args: Any) -> Any:
         if name in _METADATA:
@@ -555,6 +580,12 @@ class SessionObjectGuard:
             if (
                 name == "C_GenerateKeyPair"
                 and isinstance(mechanism, CK_MECHANISM)
+                and mechanism.mechanism == ck.CKM_EC_MONTGOMERY_KEY_PAIR_GEN
+            ):
+                self._generated_montgomery_public.add(handles[0])
+            if (
+                name == "C_GenerateKeyPair"
+                and isinstance(mechanism, CK_MECHANISM)
                 and mechanism.mechanism in (CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_DSA_KEY_PAIR_GEN)
             ):
                 # A PQ public CKA_VALUE is the documented raw public key.
@@ -567,6 +598,7 @@ class SessionObjectGuard:
         if rv == CKR_OK and name == "C_DestroyObject":
             self._owned.remove(_int(args[1]))
             self._generated_ec_public.discard(_int(args[1]))
+            self._generated_montgomery_public.discard(_int(args[1]))
             self._labelled.discard(_int(args[1]))
             self._generated_pq_public.pop(_int(args[1]), None)
             self._confirmed_pq_public.discard(_int(args[1]))
