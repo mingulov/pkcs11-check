@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import hashes, padding, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa, rsa, utils
 from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM, ChaCha20Poly1305
@@ -28,9 +28,12 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 _ROOT, _MODULE, _RECEIPT, _LOG, _ATTEMPTS = map(Path, sys.argv[1:6])
 _MODE = sys.argv[6]
 _INTERFACE = "3.0" if _MODE.startswith(("aead-", "message-")) else "2.40"
+if _MODE.startswith("message-pq-"):
+    _INTERFACE = "3.2"
 _CLASSICAL = _MODE.startswith("message-signature-")
 _EDWARDS = _MODE.startswith("message-eddsa-")
-_ASYMMETRIC_SIGNATURE = _CLASSICAL or _EDWARDS
+_PQ = _MODE.startswith("message-pq-")
+_ASYMMETRIC_SIGNATURE = _CLASSICAL or _EDWARDS or _PQ
 _SIGNATURE_MODE = _ASYMMETRIC_SIGNATURE or _MODE.startswith("message-mac-")
 _CALLS: Counter[str] = Counter()
 _AES_KEY_METADATA: dict[int, dict[int, bytes]] = {}
@@ -69,6 +72,18 @@ _SIGNATURE_CALLS = _SIGNATURE_INITS | {
 _SIGNATURES: dict[int, tuple[int, int, bytearray, bytes | None]] = {}
 _SIGNATURE_KEYS: dict[int, dict[int, bytes]] = {}
 _CLASSICAL_MECHANISMS = {ck.CKM_SHA256_RSA_PKCS, ck.CKM_SHA256_RSA_PKCS_PSS, ck.CKM_ECDSA_SHA256}
+_PQ_MECHANISMS = {
+    ck.CKM_ML_DSA,
+    ck.CKM_SLH_DSA,
+    ck.CKM_HASH_ML_DSA_SHA256,
+    ck.CKM_HASH_SLH_DSA_SHA3_256,
+    ck.CKM_SLH_DSA_KEY_PAIR_GEN,
+}
+_MLDSA_KEYS = {
+    ck.CKP_ML_DSA_44: (mldsa.MLDSA44PrivateKey, mldsa.MLDSA44PublicKey, 2420),
+    ck.CKP_ML_DSA_65: (mldsa.MLDSA65PrivateKey, mldsa.MLDSA65PublicKey, 3309),
+    ck.CKP_ML_DSA_87: (mldsa.MLDSA87PrivateKey, mldsa.MLDSA87PublicKey, 4627),
+}
 
 
 def _signature_key(handle: int, sign: bool) -> dict[int, bytes]:
@@ -189,6 +204,115 @@ def _edwards_effect(
     return ck.CKR_OK
 
 
+def _slh_keypair(args: tuple[Any, ...]) -> int:
+    session, mech, pub, pub_count, priv, priv_count, public, private = args
+    native = mech._obj
+    assert session in _OPEN and native.mechanism == ck.CKM_SLH_DSA_KEY_PAIR_GEN
+    assert not native.pParameter and not native.ulParameterLen
+    public_attrs, private_attrs = _attributes(pub, pub_count), _attributes(priv, priv_count)
+    for attrs in (public_attrs, private_attrs):
+        assert attrs[ck.CKA_TOKEN] == attrs[ck.CKA_PRIVATE] == b"\0"
+    assert ck.CKA_PARAMETER_SET not in private_attrs
+    parameter = public_attrs[ck.CKA_PARAMETER_SET]
+    assert int.from_bytes(parameter, sys.byteorder) in (
+        ck.CKP_SLH_DSA_SHA2_128S,
+        ck.CKP_SLH_DSA_SHAKE_128S,
+    )
+    if _MODE == "message-pq-gen-refused":
+        return ck.CKR_TEMPLATE_INCONSISTENT
+    public_handle = 1000 + 2 * sum(_CALLS.values())
+    for output, handle, key_class, attrs in (
+        (public, public_handle, ck.CKO_PUBLIC_KEY, public_attrs),
+        (private, public_handle + 1, ck.CKO_PRIVATE_KEY, private_attrs),
+    ):
+        output._obj.value = handle
+        _HANDLES[handle] = session
+        _SIGNATURE_KEYS[handle] = {
+            **attrs,
+            ck.CKA_CLASS: bytes(ck.CK_ULONG(key_class)),
+            ck.CKA_KEY_TYPE: bytes(ck.CK_ULONG(ck.CKK_SLH_DSA)),
+            ck.CKA_PARAMETER_SET: parameter,
+        }
+    return ck.CKR_OK
+
+
+def _held_pq_verification(
+    mechanism: int, parameter: int, public: bytes, data: bytes, context: bytes, signature: bytes
+) -> int:
+    from pkcs11_check.testcases.characterization_disposable.probe_pq_vectors import (
+        _KEYS,
+        load_positive_vector,
+    )
+
+    if mechanism == ck.CKM_SLH_DSA:
+        vectors = (load_positive_vector(case) for case in (258, 33, 98, 120, 148, 309, 405))
+    elif mechanism == ck.CKM_HASH_SLH_DSA_SHA3_256:
+        vectors = iter((load_positive_vector(271),))
+    else:
+        assert mechanism == ck.CKM_HASH_ML_DSA_SHA256
+        vectors = iter((load_positive_vector(82, "ml"),))
+    # These are wire checks against held external positives. The stand-in
+    # makes no claim to implement SLH-DSA or the named prehash algorithms.
+    for vector in vectors:
+        if _KEYS[vector.parameter_set].parameter == parameter and (
+            vector.public,
+            vector.message,
+            vector.context,
+            vector.signature,
+        ) == (public, data, context, signature):
+            return ck.CKR_OK
+    return ck.CKR_SIGNATURE_INVALID
+
+
+def _pq_effect(
+    mechanism: int, handle: int, data: bytes, context: bytes, inputs: tuple[Any, ...], sign: bool
+) -> int:
+    attrs = _signature_key(handle, sign)
+    parameter = int.from_bytes(attrs[ck.CKA_PARAMETER_SET], sys.byteorder)
+    key_type = int.from_bytes(attrs[ck.CKA_KEY_TYPE], sys.byteorder)
+    if mechanism == ck.CKM_SLH_DSA and ck.CKA_VALUE not in attrs:
+        assert key_type == ck.CKK_SLH_DSA and not context
+        # Script a signature for the generated pair, tied to the exact public
+        # input and the pair identity. No SLH-DSA implementation is simulated.
+        pair = handle - int(sign)
+        stamp = hashlib.sha256(data + pair.to_bytes(8, "big")).digest()
+        width = 7856
+        answer = (stamp * ((width + len(stamp) - 1) // len(stamp)))[:width]
+        if sign:
+            assert inputs[1]._obj.value == width
+            _write_output(inputs, answer)
+            return ck.CKR_OK
+        return (
+            ck.CKR_OK
+            if inputs[1] == width and bytes(inputs[0][:width]) == answer
+            else ck.CKR_SIGNATURE_INVALID
+        )
+
+    if mechanism != ck.CKM_ML_DSA:
+        assert not sign
+        return _held_pq_verification(
+            mechanism, parameter, attrs[ck.CKA_VALUE], data, context, bytes(inputs[0][: inputs[1]])
+        )
+    assert key_type == ck.CKK_ML_DSA
+    private_cls, public_cls, width = _MLDSA_KEYS[parameter]
+    if not sign:
+        assert inputs[1] == width and ck.CKA_SEED not in attrs
+        public_cls.from_public_bytes(attrs[ck.CKA_VALUE]).verify(
+            bytes(inputs[0][:width]), data, context
+        )
+        return ck.CKR_OK
+    assert inputs[1]._obj.value == width
+    if _MODE == "message-pq-cancel-interrupted":
+        inputs[1]._obj.value = width + 1
+        return ck.CKR_BUFFER_TOO_SMALL
+    assert len(attrs[ck.CKA_SEED]) == 32 and ck.CKA_VALUE not in attrs
+    answer = private_cls.from_seed_bytes(attrs[ck.CKA_SEED]).sign(data, context)
+    if _MODE == "message-pq-mismatch":
+        answer = bytes((answer[0] ^ 1,)) + answer[1:]
+    _write_output(inputs, answer)
+    return ck.CKR_OK
+
+
 def _signature_call(name: str, args: tuple[Any, ...]) -> int:
     sh = args[0]
     if name in _SIGNATURE_INITS:
@@ -209,6 +333,12 @@ def _signature_call(name: str, args: tuple[Any, ...]) -> int:
                 if eddsa.pContextData
                 else b""
             )
+        elif _PQ and mech.pParameter:
+            assert mech.ulParameterLen == ctypes.sizeof(ck.CK_SIGN_ADDITIONAL_CONTEXT)
+            pq = ck.CK_SIGN_ADDITIONAL_CONTEXT.from_address(mech.pParameter)
+            assert pq.hedgeVariant == ck.CKH_HEDGE_PREFERRED and 0 < pq.ulContextLen <= 255
+            assert pq.pContext
+            context = ctypes.string_at(pq.pContext, pq.ulContextLen)
         else:
             assert not mech.pParameter and mech.ulParameterLen == 0
         if _MODE == "message-mac-init-refused":
@@ -224,7 +354,11 @@ def _signature_call(name: str, args: tuple[Any, ...]) -> int:
             ck.CKF_MESSAGE_VERIFY if _MODE == "message-mac-verify-rejected" else ck.CKF_MESSAGE_SIGN
         )
         assert args[1] == flag
-        if _MODE in {"message-mac-cancel-interrupted", "message-eddsa-cancel-interrupted"}:
+        if _MODE in {
+            "message-mac-cancel-interrupted",
+            "message-eddsa-cancel-interrupted",
+            "message-pq-cancel-interrupted",
+        }:
             raise RuntimeError("Scripted interruption during cancellation")
         if _MODE == "message-mac-cancel-refused":
             return ck.CKR_OPERATION_CANCEL_FAILED
@@ -259,11 +393,12 @@ def _signature_call(name: str, args: tuple[Any, ...]) -> int:
     if _MODE == "message-mac-device":
         return ck.CKR_DEVICE_ERROR
     if _ASYMMETRIC_SIGNATURE:
-        result = (
-            _edwards_effect(key, bytes(data), context, inputs, signing)
-            if _EDWARDS
-            else _classical_effect(mechanism, key, bytes(data), inputs, signing)
-        )
+        if _PQ:
+            result = _pq_effect(mechanism, key, bytes(data), context or b"", inputs, signing)
+        elif _EDWARDS:
+            result = _edwards_effect(key, bytes(data), context, inputs, signing)
+        else:
+            result = _classical_effect(mechanism, key, bytes(data), inputs, signing)
         if not is_message and result == ck.CKR_OK:
             del _SIGNATURES[sh]
         return result
@@ -353,6 +488,8 @@ class InertRaw(RawPKCS11):
             names.add("C_GenerateKeyPair")
         if _SIGNATURE_MODE:
             names.update(_SIGNATURE_CALLS)
+            if _PQ:
+                names.add("C_GenerateKeyPair")
             if _MODE == "message-mac-missing":
                 names.remove("C_SignMessageNext")
             if _MODE == "message-mac-no-cancel":
@@ -361,6 +498,10 @@ class InertRaw(RawPKCS11):
                 names.remove("C_VerifyMessageNext")
             if _MODE == "message-eddsa-missing":
                 names.remove("C_SignMessageBegin")
+            if _MODE == "message-pq-missing":
+                names.remove("C_MessageVerifyFinal")
+            if _MODE == "message-pq-gen-missing-verify":
+                names.remove("C_Verify")
         self._interface_version = _INTERFACE
         self._selected_function_list_names = names
         self._funcs = {name: self._stub(name) for name in names}
@@ -427,15 +568,21 @@ class InertRaw(RawPKCS11):
                 )
                 if _EDWARDS:
                     mechanisms = {ck.CKM_EDDSA}
+                if _PQ:
+                    mechanisms = _PQ_MECHANISMS
                 assert args[0] == 27 and args[1] in mechanisms
                 flags = ck.CKF_SIGN | ck.CKF_VERIFY | ck.CKF_MESSAGE_VERIFY
                 if _MODE != "message-mac-no-flag":
                     flags |= ck.CKF_MESSAGE_SIGN
                 if _MODE != "message-signature-no-multi":
                     flags |= ck.CKF_MULTI_MESSAGE
+                if args[1] == ck.CKM_SLH_DSA_KEY_PAIR_GEN:
+                    flags = ck.CKF_GENERATE_KEY_PAIR
                 args[2]._obj.flags = flags
                 args[2]._obj.ulMinKeySize = 255 if _EDWARDS else 1
                 args[2]._obj.ulMaxKeySize = 448 if _EDWARDS else (2048 if _CLASSICAL else 256)
+            elif name == "C_GenerateKeyPair" and _PQ:
+                return _slh_keypair(args)
             elif name == "C_GenerateKeyPair":
                 session, mech, ptr_pub, n_pub, ptr_priv, n_priv, pub, priv = args
                 assert session in _OPEN and mech._obj.mechanism == ck.CKM_EC_KEY_PAIR_GEN
@@ -482,7 +629,10 @@ class InertRaw(RawPKCS11):
                         "import-rejected": ck.CKR_TEMPLATE_INCONSISTENT,
                         "import-inconclusive": ck.CKR_DEVICE_ERROR,
                     }[_MODE]
-                if name == "C_CreateObject" and _MODE == "message-mac-import-refused":
+                if name == "C_CreateObject" and _MODE in {
+                    "message-mac-import-refused",
+                    "message-pq-import-refused",
+                }:
                     return ck.CKR_TEMPLATE_INCONSISTENT
                 if name == "C_DeriveKey" and _MODE == "xof-derive-refusal":
                     return ck.CKR_FUNCTION_NOT_SUPPORTED
@@ -836,6 +986,21 @@ elif _MODE.startswith("message-eddsa-"):
     probe = str(_ROOT / "probe_message_eddsa.py")
     if _MODE != "message-eddsa-match":
         probe += "::test_eddsa_call_forms[ed448-explicit-message_multipart-sign]"
+    argv.append(probe)
+elif _MODE.startswith("message-pq-"):
+    probe = str(_ROOT / "probe_message_pq.py")
+    ml_sign = "test_mldsa_sign_call_forms[mldsa65-context-message_multipart]"
+    slh_sign = "test_slhdsa_sign_call_forms[SLH-DSA-SHA2-128s-message]"
+    nodes = {
+        "message-pq-missing": "test_pq_verify_call_forms[slh-pure-258-message]",
+        "message-pq-gen-refused": slh_sign,
+        "message-pq-gen-missing-verify": slh_sign,
+        "message-pq-import-refused": ml_sign,
+        "message-pq-mismatch": ml_sign,
+        "message-pq-cancel-interrupted": ml_sign,
+    }
+    if _MODE != "message-pq-match":
+        probe += "::" + nodes[_MODE]
     argv.append(probe)
 else:
     argv.extend(

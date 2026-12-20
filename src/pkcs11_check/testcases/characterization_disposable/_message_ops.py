@@ -24,6 +24,13 @@ _VERIFY_REJECTIONS = (int(ck.CKR_SIGNATURE_INVALID), int(ck.CKR_SIGNATURE_LEN_RA
 
 
 @dataclass(frozen=True)
+class OwnedSignatureKey:
+    """Acquire an already tracked key or stop after a separate prerequisite receipt."""
+
+    acquire: Callable[[], int | None]
+
+
+@dataclass(frozen=True)
 class SignatureForm:
     direction: SignatureDirection
     shape: SignatureShape
@@ -65,7 +72,7 @@ class SignatureForm:
         self,
         objects: OwnedObjects,
         obs: CryptoObservation,
-        create: Callable[[], int],
+        create: Callable[[], int] | OwnedSignatureKey,
         packed: PackedMechanism,
         parts: tuple[bytes, ...],
         signature_args: tuple[Any, ...],
@@ -85,16 +92,23 @@ class SignatureForm:
         effect_index = len(steps) - (2 if message else 1)
         s = objects.session
         obs.no_operation_if_unadvertised(s)
+        import_slot = () if isinstance(create, OwnedSignatureKey) else ("C_CreateObject",)
         obs.require_functions(
             s,
             "C_GetMechanismInfo",
-            "C_CreateObject",
+            *import_slot,
             "C_DestroyObject",
             init,
             *(name for name, _ in steps),
             check_flag=True,
         )
-        key = obs.import_handle(objects, create)
+        key = (
+            create.acquire()
+            if isinstance(create, OwnedSignatureKey)
+            else obs.import_handle(objects, create)
+        )
+        if key is None:
+            return None
         capacity = output_length.value if output_length is not None else 0
         facts: PublicFields = {"completed_steps": 0}
         active = False
@@ -159,22 +173,23 @@ class SignatureForm:
         self,
         objects: OwnedObjects,
         obs: CryptoObservation,
-        create: Callable[[], int],
+        create: Callable[[], int] | OwnedSignatureKey,
         packed: PackedMechanism,
         parts: tuple[bytes, ...],
         capacity: int,
         check: Callable[[bytes], bool],
-    ) -> None:
-        """Use a caller-fixed capacity with no query or repeated input submission."""
+    ) -> bytes | None:
+        """Use a fixed capacity and return checked bytes only to the case."""
         if self.direction != "sign" or capacity <= 0:
             raise ValueError("A signing form requires a positive output capacity.")
         output = (ck.CK_BYTE * capacity)()
         length = ck.CK_ULONG(capacity)
         result = self._execute(objects, obs, create, packed, parts, (output, byref(length)), length)
         if result is None:
-            return
+            return None
         stage, facts = result
         comparison: Comparison = "mismatch"
+        actual = None
         if 0 < length.value <= capacity:
             actual = bytes(output[: length.value])
             if not any(actual):
@@ -182,6 +197,7 @@ class SignatureForm:
             elif check(actual):
                 comparison = "match"
         obs.complete(comparison=comparison, stage=stage, facts=facts)
+        return actual if comparison == "match" else None
 
     def verify_checked(
         self,
