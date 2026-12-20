@@ -70,6 +70,7 @@ def measure_produced_aes_effect(
         **producer.parameters,
         "check_method": check_method,
         "key_bits": 8 * len(expected_key),
+        "key_type": "CKK_AES",
         "key_usage": "produced-key-encrypt",
         "key_encoding": "aes",
         "input_form": f"{producer.operation}.{producer.mechanism}",

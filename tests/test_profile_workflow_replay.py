@@ -124,3 +124,31 @@ def test_32_operations_keep_literal_receipts_without_borrowing_legacy_flags(tmp_
         assert main([*args, *extra]) == 0
         rendered = capsys.readouterr().out
         assert "C_WrapKeyAuthenticated" in rendered and "C_DecapsulateKey" in rendered
+
+
+def test_generated_cipher_optional_stages_and_width_preserve_native_outcomes(tmp_path, capsys):
+    from tests.test_profile_key_generation import _exercise_cipher
+
+    args = []
+    expected = {}
+    for mode in ("encrypt-entry-absent", "short", "decrypt-flag-absent"):
+        _, props = _exercise_cipher(mode)
+        node = "probe_key_generation.py::test_generated_secret_key_workflow[aes]"
+        expected[mode] = [row for name, row in props if name == "pkcs11_characterization_v2"]
+        path = tmp_path / f"{mode}.jsonl"
+        _capture_cases(path, {node: expected[mode]})
+        args.extend(("--report", f"{mode}={path}"))
+    assert main([*args, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert not data["input_errors"]
+    for mode, props in expected.items():
+        [attempt] = data["profiles"][mode]["attempts"]
+        assert attempt["collection"] == "passed" and attempt["observations"] == props
+        assert data["profiles"][mode]["source"]["invalid_observations"] == 0
+        assert props[0]["operation"] == "C_GenerateKey" and props[0]["ckr"] == 0
+        assert "C_Decrypt" not in {row["operation"] for row in props}
+    assert expected["encrypt-entry-absent"][0]["context"]["effect"] == "C_Encrypt-entry-unavailable"
+    assert expected["short"][-1]["oracle"]["comparison"] == "mismatch"
+    assert (
+        expected["decrypt-flag-absent"][-1]["context"]["effect"] == "C_Decrypt-flag-not-advertised"
+    )

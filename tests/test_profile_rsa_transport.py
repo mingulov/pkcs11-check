@@ -220,3 +220,41 @@ def test_clean_rsa_transport_refusal_has_no_oracle_verdict(monkeypatch):
     assert row["parameters"] == positive["parameters"]
     assert row["ckr"] == ck.CKR_KEY_NOT_WRAPPABLE
     assert row["oracle"]["comparison"] == "not_applicable"
+
+
+def test_rsa_unwrap_profile_replay_keeps_actual_consuming_aes_key_type(
+    monkeypatch, tmp_path, capsys
+):
+    import json
+
+    from pkcs11_check.report.profile import main
+    from tests.test_characterization_native_profile import capture, phase, session
+
+    _, rows = _exercise(monkeypatch, "unwrap", "pkcs")
+    [producer, effect] = rows
+    assert (
+        producer["operation"] == "C_UnwrapKey" and producer["parameters"]["key_type"] == "CKK_RSA"
+    )
+    assert effect["operation"] == "C_Encrypt" and effect["mechanism"] == "CKM_AES_ECB"
+    assert effect["parameters"]["input_form"] == "C_UnwrapKey.CKM_RSA_PKCS"
+    assert effect["parameters"]["key_type"] == "CKK_AES" and effect["parameters"]["key_bits"] == 128
+    node = (
+        "src/pkcs11_check/testcases/characterization_disposable/"
+        "probe_rsa_transport.py::test_rsa_key_transport[unwrap-pkcs]"
+    )
+    path = tmp_path / "rsa-unwrap.jsonl"
+    capture(
+        path,
+        session(
+            phase("setup", node=node),
+            phase("call", node=node, facts=rows),
+            phase("teardown", node=node),
+        ),
+    )
+    assert main(["--report", f"fixture={path}", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["input_errors"] == []
+    profile = data["profiles"]["fixture"]
+    assert profile["source"]["invalid_observations"] == 0
+    [attempt] = profile["attempts"]
+    assert attempt["collection"] == "passed" and attempt["observations"] == rows

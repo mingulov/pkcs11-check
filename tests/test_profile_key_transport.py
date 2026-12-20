@@ -402,3 +402,57 @@ def test_classic_transport_checks_actual_output_with_typed_params(case, mechanis
         ]
     assert receipts[-1]["parameters"]["check_method"] == "independent_implementation"
     assert receipts[-1]["oracle"]["comparison"] == "match"
+
+
+def test_des_wrap_second_import_refusal_names_actual_aes_recipient():
+    from pkcs11_check.testcases.characterization_disposable import probe_key_transport as p
+
+    class TargetDouble(Module):
+        def C_GetMechanismInfo(self, slot, kind, ptr):  # noqa: N802
+            assert (slot, kind) == (7, ck.CKM_DES_ECB)
+            ptr._obj.ulMinKeySize, ptr._obj.ulMaxKeySize = 8, 8
+            ptr._obj.flags = ck.CKF_WRAP
+            return ck.CKR_OK
+
+        def C_CreateObject(self, sh, ptr, n, handle):  # noqa: N802
+            attrs = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
+            kind = int.from_bytes(attrs[ck.CKA_KEY_TYPE], sys.byteorder)
+            assert sh == 3 and attrs[ck.CKA_TOKEN] == attrs[ck.CKA_PRIVATE] == b"\0"
+            if kind == ck.CKK_DES:
+                self.calls.append("create-des-kek")
+                assert attrs[ck.CKA_WRAP] == b"\1" and attrs[ck.CKA_EXTRACTABLE] == b"\0"
+                self.handles[19] = attrs[ck.CKA_VALUE]
+                handle._obj.value = 19
+                return ck.CKR_OK
+            assert kind == ck.CKK_AES and attrs[ck.CKA_VALUE] == _TARGET
+            assert attrs[ck.CKA_EXTRACTABLE] == b"\1"
+            self.calls.append("refuse-aes-target")
+            return ck.CKR_TEMPLATE_INCONSISTENT
+
+    raw = TargetDouble("des-ecb", "wrap")
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=7),
+            sh=3,
+            slot_id=7,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        with pytest.raises(pytest.skip.Exception):
+            p.test_classic_des_transport(
+                objects, lambda name, row: receipts.append(row), "des-ecb", "wrap"
+            )
+    finally:
+        objects.close()
+    [item] = receipts
+    assert valid_observation(item)
+    assert item["operation"] == "C_CreateObject" and item["mechanism"] is None
+    assert item["ckr"] == ck.CKR_TEMPLATE_INCONSISTENT
+    assert item["parameters"] == {
+        "key_bits": 128,
+        "key_usage": "wrap-target",
+        "key_encoding": "aes",
+    }
+    assert raw.calls == ["create-des-kek", "refuse-aes-target", ("destroy", 19)]

@@ -86,9 +86,10 @@ def _wrap(
     target_observation = CryptoObservation(
         obs.operation,
         obs.mechanism,
-        {**obs.parameters, "key_usage": "wrap-target"},
+        {"key_bits": 8 * len(_WRAP_TARGET), "key_usage": "wrap-target"},
         obs.oracle_id,
         obs.record_property,
+        import_key_encoding="aes",
     )
     target = target_observation.import_handle(
         objects,
