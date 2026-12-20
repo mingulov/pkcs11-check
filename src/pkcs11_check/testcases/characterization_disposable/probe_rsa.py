@@ -106,6 +106,16 @@ def import_key(s: RawSession, key: rsa.RSAPrivateKey, usage: ck.CKA) -> int:
     )
 
 
+def _require_owned_operation(
+    s: RawSession, obs: CryptoObservation, *, check_flag: bool = False
+) -> None:
+    obs.no_operation_if_unadvertised(s)
+    entries = ["C_CreateObject", "C_DestroyObject", obs.operation + "Init", obs.operation]
+    if check_flag:
+        entries.append("C_GetMechanismInfo")
+    obs.require_functions(s, *entries, check_flag=check_flag)
+
+
 def _hash(name: str) -> ck.CKM:
     if name == "sha1":
         return ck.CKM_SHA_1
@@ -173,7 +183,7 @@ def test_rsa_signature(
         record_property,
         import_key_encoding="rsa-crt-integers" if sign else "rsa-public-integers",
     )
-    obs.no_operation_if_unadvertised(s)
+    _require_owned_operation(s, obs)
     try:
         private = new_key()
         public = private.public_key()
@@ -244,7 +254,7 @@ def test_rsa_encryption(
         record_property,
         import_key_encoding="rsa-public-integers" if encrypt else "rsa-crt-integers",
     )
-    obs.no_operation_if_unadvertised(s)
+    _require_owned_operation(s, obs)
     try:
         private = new_key()
         external = private.public_key().encrypt(MESSAGE, pad)
@@ -296,7 +306,7 @@ def test_rsa_raw_cipher(
         record_property,
         import_key_encoding="rsa-public-integers" if encrypt else "rsa-crt-integers",
     )
-    obs.no_operation_if_unadvertised(s)
+    _require_owned_operation(s, obs)
     try:
         private = new_key()
     except UnsupportedAlgorithm:
@@ -344,7 +354,7 @@ def test_rsa_legacy_sign(
         record_property,
         import_key_encoding="rsa-crt-integers",
     )
-    obs.no_operation_if_unadvertised(s)
+    _require_owned_operation(s, obs)
     try:
         private = new_key()
     except UnsupportedAlgorithm:
@@ -456,8 +466,7 @@ def test_rsa_recover(
         record_property,
         import_key_encoding="rsa-crt-integers" if sign else "rsa-public-integers",
     )
-    obs.no_operation_if_unadvertised(s)
-    obs.require_functions(s, init, operation, check_flag=True)
+    _require_owned_operation(s, obs, check_flag=True)
     try:
         private = new_key()
         external = private.sign(MESSAGE, padding.PKCS1v15(), hashes.SHA256())
@@ -539,8 +548,7 @@ def test_rsa_legacy_verify(
         record_property,
         import_key_encoding="rsa-public-integers",
     )
-    obs.no_operation_if_unadvertised(s)
-    obs.require_functions(s, "C_VerifyInit", "C_Verify")
+    _require_owned_operation(s, obs)
     n, e, signature = public_vector_or_skip(
         lambda: _legacy_public_vector(form), record_property, "C_Verify", mech
     )

@@ -90,7 +90,9 @@ def _bigint(value: int) -> bytes:
 def _dispatch_evidence(objects: OwnedObjects, obs: CryptoObservation) -> None:
     s = objects.session
     obs.no_operation_if_unadvertised(s)
-    obs.require_functions(s, obs.operation + "Init", obs.operation)
+    obs.require_functions(
+        s, "C_CreateObject", "C_DestroyObject", obs.operation + "Init", obs.operation
+    )
 
 
 def _dss_workflow(

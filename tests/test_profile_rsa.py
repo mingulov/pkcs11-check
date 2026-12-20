@@ -28,6 +28,20 @@ class Module:
         self.params = None
         self.label = None
 
+    def available_function_names(self):
+        return {
+            "C_CreateObject",
+            "C_DestroyObject",
+            "C_SignInit",
+            "C_Sign",
+            "C_VerifyInit",
+            "C_Verify",
+            "C_EncryptInit",
+            "C_Encrypt",
+            "C_DecryptInit",
+            "C_Decrypt",
+        }
+
     def C_CreateObject(self, sh, ptr, n, out):  # noqa: N802
         self.calls.append("create")
         fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:n]}
@@ -346,9 +360,13 @@ def test_recovery_stages_and_external_bytes(monkeypatch, host_key, form, directi
 
     class Recover(Module):
         def available_function_names(self):
-            return (
-                {operation + "Init"} if self.mode == "missing" else {operation + "Init", operation}
-            )
+            entries = {
+                "C_CreateObject",
+                "C_DestroyObject",
+                "C_GetMechanismInfo",
+                operation + "Init",
+            }
+            return entries if self.mode == "missing" else entries | {operation}
 
         def C_GetMechanismInfo(self, slot, mechanism, info):  # noqa: N802
             assert slot == 1
@@ -449,7 +467,13 @@ def test_rsa_recovery_finishes_pending_buffer_refusal(
 
         def available_function_names(self):
             optional = {"C_SessionCancel"} if cleanup != "retry" else set()
-            return {operation, operation + "Init"} | optional
+            return {
+                "C_CreateObject",
+                "C_DestroyObject",
+                "C_GetMechanismInfo",
+                operation,
+                operation + "Init",
+            } | optional
 
         def C_GetMechanismInfo(self, slot, mechanism, info):  # noqa: N802
             info._obj.ulMinKeySize = 1024
@@ -640,7 +664,7 @@ def test_rsa_legacy_verify_uses_fixed_external_signature(form, key_mechanism, di
             self.calls = []
 
         def available_function_names(self):
-            return {"C_VerifyInit", "C_Verify"}
+            return {"C_CreateObject", "C_DestroyObject", "C_VerifyInit", "C_Verify"}
 
         def C_CreateObject(self, sh, ptr, n, out):  # noqa: N802
             self.calls.append("create")
@@ -941,3 +965,135 @@ def test_pss_host_control_cannot_start_if_local_oracle_is_unavailable(monkeypatc
     [(tag, receipt)] = receipts
     assert tag == "pkcs11_admission_v2" and receipt["reason"] == "host_oracle_unavailable"
     assert receipt["operation_attempted"] is False
+
+
+@pytest.mark.parametrize(
+    "probe,args,operation",
+    (
+        ("test_rsa_signature", ("pkcs-sha256", "sign"), "C_Sign"),
+        ("test_rsa_signature", ("pkcs-sha256", "verify"), "C_Verify"),
+        ("test_rsa_encryption", ("pkcs", "encrypt"), "C_Encrypt"),
+        ("test_rsa_encryption", ("oaep-sha256", "decrypt"), "C_Decrypt"),
+        ("test_rsa_raw_cipher", ("encrypt",), "C_Encrypt"),
+        ("test_rsa_raw_cipher", ("decrypt",), "C_Decrypt"),
+        ("test_rsa_legacy_sign", ("x931-sha256",), "C_Sign"),
+        ("test_rsa_recover", ("digest-info", "sign"), "C_SignRecover"),
+        ("test_rsa_recover", ("encoded", "verify"), "C_VerifyRecover"),
+        ("test_rsa_legacy_verify", ("x931-sha256",), "C_Verify"),
+    ),
+)
+@pytest.mark.parametrize("required", ("C_DestroyObject", "data"))
+def test_rsa_missing_selected_entry_never_imports_key(
+    monkeypatch, probe, args, operation, required
+):
+    from pkcs11_check.testcases.characterization_disposable import probe_rsa as p
+
+    missing = operation if required == "data" else required
+
+    def unexpected_native(*_):
+        raise AssertionError("Native stage dispatched despite an unavailable selected entry")
+
+    def unexpected_host_key():
+        raise AssertionError("Host key preparation started before entry admission")
+
+    entries = {
+        "C_CreateObject",
+        "C_DestroyObject",
+        "C_GetMechanismInfo",
+        operation + "Init",
+        operation,
+    }
+    raw = SimpleNamespace(
+        available_function_names=lambda: entries - {missing},
+        **dict.fromkeys(entries, unexpected_native),
+    )
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=1),
+            sh=3,
+            slot_id=1,
+            has_mechanism=lambda _: True,
+        )
+    )
+    monkeypatch.setattr(p, "new_key", unexpected_host_key)
+    facts = []
+    try:
+        with pytest.raises(pytest.skip.Exception):
+            getattr(p, probe)(objects, lambda tag, row: facts.append((tag, row)), *args)
+    finally:
+        objects.close()
+    [(tag, row)] = facts
+    assert tag == "pkcs11_admission_v2" and row["operation_attempted"] is False
+    assert row["operation"] == operation and row["prerequisite"] == missing
+    assert row["reason"] == "function_entry_point_unavailable"
+
+
+def test_rsa_saved_admission_distinguishes_unavailable_function_from_callable_refusal(
+    monkeypatch, host_key, tmp_path
+):
+    from pkcs11_check.core.characterization.native_profile import profile_report
+    from pkcs11_check.testcases.characterization_disposable import probe_rsa as p
+    from tests.test_characterization_native_profile import capture, phase, session
+
+    class SignAvailabilityDouble(Module):
+        def available_function_names(self):
+            entries = {"C_CreateObject", "C_DestroyObject", "C_SignInit", "C_Sign"}
+            return entries - {"C_Sign"} if self.mode == "missing" else entries
+
+        def C_Sign(self, sh, source, n, output, size):  # noqa: N802
+            self.calls.append("sign")
+            assert sh == 3 and bytes(source[:n]) == p.MESSAGE
+            return ck.CKR_FUNCTION_NOT_SUPPORTED
+
+    monkeypatch.setattr(p, "new_key", lambda: host_key)
+    rows = []
+    node = (
+        "src/pkcs11_check/testcases/characterization_disposable/"
+        "probe_rsa.py::test_rsa_signature[sign-pkcs-sha256]"
+    )
+    for mode in ("missing", "callable-refusal"):
+        raw = SignAvailabilityDouble(host_key, mode)
+        objects = OwnedObjects(
+            SimpleNamespace(
+                raw=SessionObjectGuard(raw, session=3, slot=1),
+                sh=3,
+                slot_id=1,
+                has_mechanism=lambda _: True,
+            )
+        )
+        facts = []
+        record = lambda tag, row: facts.append((tag, row))  # noqa: E731
+        try:
+            if mode == "missing":
+                with pytest.raises(pytest.skip.Exception):
+                    p.test_rsa_signature(objects, record, "pkcs-sha256", "sign")
+            else:
+                p.test_rsa_signature(objects, record, "pkcs-sha256", "sign")
+        finally:
+            objects.close()
+        if mode == "missing":
+            assert not raw.calls
+        else:
+            assert raw.calls == ["create", "init", "sign", "destroy"]
+        rows.extend(
+            (
+                phase("setup", node=node),
+                phase(
+                    "call",
+                    "skipped" if mode == "missing" else "passed",
+                    node=node,
+                    user_properties=facts,
+                ),
+                phase("teardown", node=node),
+            )
+        )
+    result = profile_report(capture(tmp_path / "report.jsonl", session(*rows)))
+    assert result["source"]["invalid_observations"] == 0
+    missing, callable_refusal = result["attempts"]
+    assert missing["collection"] == "skipped" and missing["observations"] == []
+    assert missing["admission"]["prerequisite"] == "C_Sign"
+    assert missing["admission"]["operation_attempted"] is False
+    assert callable_refusal["collection"] == "passed" and callable_refusal["admission"] is None
+    [receipt] = callable_refusal["observations"]
+    assert receipt["operation"] == receipt["context"]["returned_stage"] == "C_Sign"
+    assert receipt["behavior"] == "refused" and receipt["ckr"] == ck.CKR_FUNCTION_NOT_SUPPORTED

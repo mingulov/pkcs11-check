@@ -89,7 +89,8 @@ def test_classical_input_form_and_external_check(
             self.calls = []
 
         def available_function_names(self):
-            return {op + "Init", op} if self.mode != "missing" else {op + "Init"}
+            entries = {"C_CreateObject", "C_DestroyObject", op + "Init"}
+            return entries | {op} if self.mode != "missing" else entries
 
         def C_CreateObject(self, sh, ptr, n, out):  # noqa: N802
             self.calls.append("create")
@@ -225,7 +226,7 @@ def test_edwards_sign_null_is_a_distinct_checked_form(monkeypatch, curve, key_cl
             self.calls = []
 
         def available_function_names(self):
-            return {"C_SignInit", "C_Sign"}
+            return {"C_CreateObject", "C_DestroyObject", "C_SignInit", "C_Sign"}
 
         def C_CreateObject(self, sh, ptr, n, out):  # noqa: N802
             self.calls.append("create")
@@ -335,7 +336,8 @@ def test_dsa_retires_unsupported_host_oracle_before_provider(
         raise AssertionError("provider object creation happened before the host preflight")
 
     raw = SimpleNamespace(
-        available_function_names=lambda: {op + "Init", op}, C_CreateObject=unexpected_native
+        available_function_names=lambda: {"C_CreateObject", "C_DestroyObject", op + "Init", op},
+        C_CreateObject=unexpected_native,
     )
     objects = OwnedObjects(
         SimpleNamespace(
@@ -650,3 +652,44 @@ def test_dsa1024_rfc6979_verify_exact_public_input(form):
         assert p["digest_name"] == "sha1" and p["input_form"] == form
         planned.append(p)
     assert planned[0] == planned[1]
+
+
+@pytest.mark.parametrize(
+    "case,args,operation",
+    (
+        ("test_dsa_signature", ("sha256", "host_digest", "verify"), "C_Verify"),
+        ("test_ecdsa_signature", ("P-384", "sha384", "host_digest", "sign"), "C_Sign"),
+        ("test_eddsa_null_sign", ("Ed25519",), "C_Sign"),
+    ),
+)
+def test_classical_unavailable_destroy_never_starts_preparation(monkeypatch, case, args, operation):
+    from pkcs11_check.testcases.characterization_disposable import probe_classical_signatures as p
+
+    def unexpected(*_):
+        raise AssertionError("Native or host work dispatched before required destructor admission")
+
+    for name in ("_new_dsa_key", "_new_ec_key", "_new_edwards_key"):
+        monkeypatch.setattr(p, name, unexpected)
+    entries = {"C_CreateObject", operation + "Init", operation}
+    raw = SimpleNamespace(
+        available_function_names=lambda: entries,
+        C_DestroyObject=unexpected,
+        **dict.fromkeys(entries, unexpected),
+    )
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=SessionObjectGuard(raw, session=3, slot=1),
+            sh=3,
+            slot_id=1,
+            has_mechanism=lambda _: True,
+        )
+    )
+    receipts = []
+    try:
+        with pytest.raises(pytest.skip.Exception):
+            getattr(p, case)(objects, lambda tag, row: receipts.append((tag, row)), *args)
+    finally:
+        objects.close()
+    [(tag, admission)] = receipts
+    assert tag == "pkcs11_admission_v2" and admission["operation"] == operation
+    assert admission["prerequisite"] == "C_DestroyObject" and not admission["operation_attempted"]
