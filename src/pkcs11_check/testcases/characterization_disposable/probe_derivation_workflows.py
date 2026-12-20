@@ -6,6 +6,7 @@ import hmac
 from typing import Literal
 
 import pytest
+from cryptography.exceptions import InvalidSignature
 
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import (
@@ -15,6 +16,7 @@ from pkcs11_check.raw.pack import (
     mech_hkdf,
     mech_string_data,
     mech_tls_kdf,
+    mech_tls_mac,
     mech_ulong,
 )
 from pkcs11_check.raw.recipes import derive_key, import_secret_key
@@ -37,6 +39,8 @@ from pkcs11_check.testcases.characterization_disposable.probe_key_workflows impo
     _AES_EFFECT,
     _OWNED,
 )
+from pkcs11_check.testcases.characterization_disposable.probe_sign import sign_and_check
+from pkcs11_check.testcases.characterization_disposable.probe_verify import verify_positive
 
 _PUBLIC_IKM = bytes(range(32))
 _AES_BYTES = 16
@@ -315,6 +319,11 @@ _TLS_CLIENT = bytes(range(32))
 _TLS_SERVER = bytes(range(80, 112))
 
 
+def _tls12_first_block(secret: bytes, seed: bytes) -> bytes:
+    a1 = hmac.digest(secret, seed, "sha256")
+    return hmac.digest(secret, a1 + seed, "sha256")
+
+
 @pytest.mark.parametrize("mechanism", (ck.CKM_TLS_KDF, ck.CKM_TLS12_KDF))
 @pytest.mark.parametrize("context", (None, b"profile-context"), ids=("no-context", "context"))
 def test_tls_exporter_public_effect(
@@ -346,8 +355,7 @@ def test_tls_exporter_public_effect(
     seed = _TLS_EXPORTER_LABEL + _TLS_CLIENT + _TLS_SERVER
     if context is not None:
         seed += len(context).to_bytes(2, "big") + context
-    a1 = hmac.digest(_TLS_EXPORTER_FIXTURE, seed, "sha256")
-    expected = hmac.digest(_TLS_EXPORTER_FIXTURE, a1 + seed, "sha256")[:16]
+    expected = _tls12_first_block(_TLS_EXPORTER_FIXTURE, seed)[:16]
     packed = mech_tls_kdf(
         mechanism,
         ck.CKM_SHA256,
@@ -359,3 +367,78 @@ def test_tls_exporter_public_effect(
     _measure_derivation(
         disposable_objects, obs, expected, params=packed, fixture_key=_TLS_EXPORTER_FIXTURE
     )
+
+
+_TLS_FINISHED_TRANSCRIPT = hashlib.sha256(
+    b"public profile TLS1.2 handshake transcript fixture"
+).digest()
+_TLS_FINISHED_WIDTH = 12
+
+
+@pytest.mark.parametrize("mechanism", (ck.CKM_TLS_MAC, ck.CKM_TLS12_MAC))
+@pytest.mark.parametrize("role", ("server", "client"))
+@pytest.mark.parametrize("direction", ("sign", "verify"))
+def test_tls_finished_mac_positive(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    mechanism: ck.CKM,
+    role: str,
+    direction: str,
+) -> None:
+    """Check the standard TLS 1.2 Finished PRF on a fixed public offline transcript."""
+    s = disposable_objects.session
+    sign = direction == "sign"
+    operation = "C_Sign" if sign else "C_Verify"
+    init = "C_SignInit" if sign else "C_VerifyInit"
+    data = _TLS_FINISHED_TRANSCRIPT
+    obs = CryptoObservation(
+        operation=operation,
+        mechanism=mechanism,
+        parameters={
+            "digest_name": "sha256",
+            "key_bits": 8 * len(_TLS_EXPORTER_FIXTURE),
+            "key_usage": direction,
+            "key_encoding": "generic-secret",
+            "mode": f"{role}-finished",
+            "message_length": len(data),
+            "signature_length": _TLS_FINISHED_WIDTH,
+            "input_form": "host_digest",
+            "mechanism_parameters": "explicit",
+            "check_method": "independent_implementation",
+        },
+        oracle_id="rfc5246-tls12-finished-p-hash-sha256",
+        record_property=record_property,
+    )
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(
+        s,
+        "C_GetMechanismInfo",
+        "C_CreateObject",
+        "C_DestroyObject",
+        init,
+        operation,
+        check_flag=True,
+    )
+    params = mech_tls_mac(
+        mechanism, ck.CKM_SHA256, _TLS_FINISHED_WIDTH, 1 if role == "server" else 2
+    )
+    seed = f"{role} finished".encode("ascii") + data
+    expected = _tls12_first_block(_TLS_EXPORTER_FIXTURE, seed)[:_TLS_FINISHED_WIDTH]
+
+    def create() -> int:
+        return import_secret_key(
+            s.raw,
+            s.sh,
+            ck.CKK_GENERIC_SECRET,
+            _TLS_EXPORTER_FIXTURE,
+            {**_OWNED, (ck.CKA_SIGN if sign else ck.CKA_VERIFY): True},
+        )
+
+    def compare(actual: bytes) -> None:
+        if not hmac.compare_digest(actual, expected):
+            raise InvalidSignature
+
+    if sign:
+        sign_and_check(disposable_objects, obs, create, params, data, len(expected), compare)
+    else:
+        verify_positive(disposable_objects, obs, create, params, data, expected)

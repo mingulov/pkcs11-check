@@ -218,6 +218,24 @@ def pbkdf2_params2_available(raw: RawPKCS11) -> bool:
     ) in {"3.0", "3.1", "3.2"}
 
 
+def _validate_tls_mac(mechanism_arg: Any) -> None:
+    mechanism = getattr(mechanism_arg, "_obj", None)
+    if not isinstance(mechanism, CK_MECHANISM) or mechanism.mechanism not in (
+        ck.CKM_TLS_MAC,
+        ck.CKM_TLS12_MAC,
+    ):
+        return
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(ck.CK_TLS_MAC_PARAMS):
+        raise AdmissionError("Disposable TLS MAC requires CK_TLS_MAC_PARAMS.")
+    mac = ck.CK_TLS_MAC_PARAMS.from_address(mechanism.pParameter)
+    if (
+        mac.prfHashMechanism != ck.CKM_SHA256
+        or mac.ulMacLength != 12
+        or mac.ulServerOrClient not in (1, 2)
+    ):
+        raise AdmissionError("Disposable TLS MAC requires the bounded TLS 1.2 Finished recipe.")
+
+
 def _validate_pbkdf2(mechanism_arg: Any, raw: RawPKCS11) -> None:
     mechanism = getattr(mechanism_arg, "_obj", None)
     if not isinstance(mechanism, CK_MECHANISM):
@@ -567,6 +585,8 @@ class SessionObjectGuard:
         templates = _TEMPLATES.get(name, ())
         for index, count in templates:
             _session_template(args[index], _int(args[count]))
+        if name in ("C_SignInit", "C_VerifyInit"):
+            _validate_tls_mac(args[1])
         if name == "C_GenerateKey":
             _validate_pbkdf2(args[1], self._raw)
         if name == "C_DeriveKey":
