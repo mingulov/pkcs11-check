@@ -29,6 +29,7 @@ _PORTABLE = (
     "tests/test_profile_workflow_replay.py",
     "tests/test_profile_derivation_workflows.py",
     "tests/test_profile_tls_master_dh.py",
+    "tests/test_profile_ike_derivations.py",
     "tests/test_profile_encrypt_data_derivations.py",
     "tests/test_profile_key_transport.py",
     "tests/test_profile_rsa_transport.py",

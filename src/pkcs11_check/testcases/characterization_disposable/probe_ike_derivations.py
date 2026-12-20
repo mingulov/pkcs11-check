@@ -1,0 +1,102 @@
+"""Standard IKEv2 derivations checked through a nonextractable session AES key."""
+
+import hmac
+
+import pytest
+
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.pack import mech_ike2_prf_plus_derive, mech_ike_prf_derive
+from pkcs11_check.raw.recipes import import_secret_key
+from pkcs11_check.testcases.characterization._measure import RecordProperty
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    CryptoObservation,
+    OwnedObjects,
+)
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    disposable_objects as disposable_objects,  # pytest fixture
+)
+from pkcs11_check.testcases.characterization_disposable.probe_derivation_workflows import (
+    _derive_aes,
+)
+from pkcs11_check.testcases.characterization_disposable.probe_key_workflows import _OWNED
+
+# Fixed public controls; no SA, IKE peer, or real shared secret is involved.
+_BASE = bytes(range(1, 33))
+_INITIATOR_NONCE = bytes(range(0x10, 0x20))
+_RESPONDER_NONCE = bytes(range(0x80, 0x90))
+_NONCE_PAIR = _INITIATOR_NONCE + _RESPONDER_NONCE
+_SEED = _NONCE_PAIR + bytes(range(0x40, 0x50))  # SPIi and SPIr, 8 bytes each.
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "width"),
+    (
+        (ck.CKM_IKE_PRF_DERIVE, 32),
+        (ck.CKM_IKE2_PRF_PLUS_DERIVE, 16),
+        (ck.CKM_IKE2_PRF_PLUS_DERIVE, 32),
+    ),
+    ids=("initial-prf-aes256", "prf-plus-aes128", "prf-plus-aes256"),
+)
+def test_ikev2_derivation_public_effect(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    mechanism: ck.CKM,
+    width: int,
+) -> None:
+    session = disposable_objects.session
+    raw, sh = session.raw, session.sh
+    initial = mechanism == ck.CKM_IKE_PRF_DERIVE
+    key_type = ck.CKK_GENERIC_SECRET if initial else ck.CKK_SHA256_HMAC
+    role = "ikev2-initial-skeyseed" if initial else "ikev2-prf-plus-data-only"
+    obs = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+        parameters={
+            "key_bits": 8 * len(_BASE),
+            "target_key_bits": 8 * width,
+            "key_usage": "derive",
+            "key_encoding": str(key_type),
+            "digest_name": "sha256",
+            "mode": role,
+            "input_length": len(_NONCE_PAIR) if initial else len(_SEED),
+            "mechanism_parameters": "explicit",
+            "effect": "aes-ecb-known-answer",
+        },
+        oracle_id=f"rfc7296-{role}-hmac-sha256-aes-effect",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    obs.no_operation_if_unadvertised(session)
+    obs.require_functions(
+        session,
+        "C_GetMechanismInfo",
+        "C_CreateObject",
+        "C_DestroyObject",
+        "C_DeriveKey",
+        check_flag=True,
+    )
+    if initial:
+        # PKCS #11 v3.2 §6.64.3 case 1 supplies the data as the PRF key and
+        # requires the full SHA-256 PRF output length, not an AES128 truncation.
+        params = mech_ike_prf_derive(
+            mechanism,
+            prf_mechanism=ck.CKM_SHA256_HMAC,
+            initiator_nonce=_INITIATOR_NONCE,
+            responder_nonce=_RESPONDER_NONCE,
+            data_as_key=True,
+        )
+        expected = hmac.digest(_NONCE_PAIR, _BASE, "sha256")
+    else:
+        # RFC 7296 §2.13 and §2.14: for these widths, T1 supplies the entire
+        # result. The seed contains public data only; no extra handle is passed.
+        params = mech_ike2_prf_plus_derive(
+            mechanism,
+            prf_mechanism=ck.CKM_SHA256_HMAC,
+            seed_data=_SEED,
+        )
+        expected = hmac.digest(_BASE, _SEED + b"\x01", "sha256")[:width]
+    base = obs.import_handle(
+        disposable_objects,
+        lambda: import_secret_key(raw, sh, key_type, _BASE, {**_OWNED, ck.CKA_DERIVE: True}),
+    )
+    _derive_aes(disposable_objects, obs, base, expected, params)
