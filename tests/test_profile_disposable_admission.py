@@ -3,11 +3,28 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from pkcs11_check.raw.types_std import CKR_KEY_INDIGESTIBLE, CKR_OK
+
+# The inert "all" and "hold" subprocess modes intentionally cover the same
+# fixed six-file fixture, not the entire native Profile catalogue.
+_NATIVE_FIXTURE_FILES = {
+    "probe_aes": 24,
+    "probe_cts": 15,  # 3 encryption classifiers and 12 distinct decrypt inputs
+    "probe_key_workflows": 8,
+    "probe_mac": 8,
+    "probe_sign": 21,
+    "probe_verify": 47,
+}
+_NATIVE_FIXTURE_COUNT = sum(_NATIVE_FIXTURE_FILES.values())
+
+
+def _fixture_counts(nodes) -> Counter[str]:
+    return Counter(Path(node.split("::", 1)[0]).stem for node in nodes)
 
 
 def test_receipt_is_not_an_ambient_pytest_option(tmp_path: Path) -> None:
@@ -144,7 +161,9 @@ def test_all_existing_disposable_nodes_reach_native_fake_calls(tmp_path: Path) -
     child, events, counts, traces = _native_child(tmp_path, "all")
     assert child.returncode == 0, (child.stdout, child.stderr)
     calls = [e for e in events if e.get("$report_type") == "TestReport" and e.get("when") == "call"]
-    assert len({case["nodeid"] for case in calls}) == len(calls) == 88
+    nodes = {case["nodeid"] for case in calls}
+    assert len(nodes) == len(calls) == _NATIVE_FIXTURE_COUNT
+    assert _fixture_counts(nodes) == _NATIVE_FIXTURE_FILES
     assert all(case["outcome"] == "passed" for case in calls)
     observations = [
         obs
@@ -152,7 +171,11 @@ def test_all_existing_disposable_nodes_reach_native_fake_calls(tmp_path: Path) -
         for k, obs in case["user_properties"]
         if k == "pkcs11_characterization_v2"
     ]
-    assert len(observations) == 88
+    assert all(
+        sum(k == "pkcs11_characterization_v2" for k, _ in case["user_properties"]) == 1
+        for case in calls
+    )
+    assert len(observations) == _NATIVE_FIXTURE_COUNT
     assert {item["operation"] for item in observations} >= {
         "C_Encrypt",
         "C_Decrypt",
@@ -165,7 +188,12 @@ def test_all_existing_disposable_nodes_reach_native_fake_calls(tmp_path: Path) -
     }
     assert any(o["oracle"] and o["oracle"]["comparison"] == "mismatch" for o in observations)
     assert any(o["behavior"] == "refused" for o in observations)
-    assert counts["C_OpenSession"] == counts["C_GetSessionInfo"] == counts["C_CloseSession"] == 88
+    assert (
+        counts["C_OpenSession"]
+        == counts["C_GetSessionInfo"]
+        == counts["C_CloseSession"]
+        == _NATIVE_FIXTURE_COUNT
+    )
     assert counts["C_DestroyObject"] == sum(
         counts[n]
         for n in (
@@ -185,17 +213,20 @@ def test_all_existing_disposable_nodes_reach_native_fake_calls(tmp_path: Path) -
         "test_ecdh_p256_null_kdf_derive_and_use_nonextractable_result": "C_DeriveKey",
         "test_aes_session_keygen_and_readback_public_attributes": "C_GenerateKey",
     }
-    assert set(traces) == {case["nodeid"] for case in calls}
+    assert set(traces) == nodes
     for node, operations in traces.items():
         file, name = node.split("::", 1)
         probe = Path(file).stem
         if probe == "probe_aes":
             terminal = "C_Decrypt" if "[decrypt-" in name else "C_Encrypt"
+        elif probe == "probe_cts":
+            classifier = name.startswith("test_aes_cts_variant[")
+            assert classifier or name.startswith("test_aes_cts_decrypt_known_answer[")
+            terminal = "C_Encrypt" if classifier else "C_Decrypt"
         elif probe == "probe_key_workflows":
             terminal = workflow[name.split("[", 1)[0]]
         else:
             terminal = {
-                "probe_cts": "C_Encrypt",
                 "probe_mac": "C_Sign",
                 "probe_sign": "C_Sign",
                 "probe_verify": "C_Verify",
@@ -207,7 +238,10 @@ def test_all_existing_disposable_nodes_reach_native_fake_calls(tmp_path: Path) -
             < operations.index(terminal)
             < operations.index("C_DestroyObject")
         )
-        assert operations.count(terminal) >= (2 if probe == "probe_cts" else 1)
+        if probe == "probe_cts":
+            assert operations.count(terminal) == (2 if classifier else 1)
+        else:
+            assert operations.count(terminal) >= 1
 
 
 def test_direct_default_hold_and_ambient_reject_never_load_standin(tmp_path: Path) -> None:
@@ -217,7 +251,11 @@ def test_direct_default_hold_and_ambient_reject_never_load_standin(tmp_path: Pat
     assert child.returncode == 0, (child.stdout, child.stderr)
     assert not counts and traces and not any(traces.values())
     assert not any(e.get("when") == "call" for e in events)
-    assert sum(e.get("when") == "setup" and e.get("outcome") == "skipped" for e in events) == 88
+    held = [
+        e["nodeid"] for e in events if e.get("when") == "setup" and e.get("outcome") == "skipped"
+    ]
+    assert len(held) == _NATIVE_FIXTURE_COUNT
+    assert set(held) == traces.keys() and _fixture_counts(held) == _NATIVE_FIXTURE_FILES
     ambient = tmp_path / "ambient"
     ambient.mkdir()
     child, events, counts, traces = _native_child(
