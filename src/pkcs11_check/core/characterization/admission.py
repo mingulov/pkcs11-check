@@ -130,6 +130,14 @@ _COPY_WORKFLOW_ENTRIES = frozenset(
 )
 
 
+def mechanism_prerequisite_flags(operation: str, shape: str) -> tuple[str, ...]:
+    """Return the advertised bits required by the operation and call form."""
+    flag = OPERATIONS[operation]
+    if shape == "message_multipart" and operation in {"C_SignMessage", "C_VerifyMessage"}:
+        return (flag, "CKF_MULTI_MESSAGE")
+    return (flag,)
+
+
 def prerequisite_record(
     operation: str,
     mechanism: int | None,
@@ -234,7 +242,7 @@ def valid_prerequisite(value: object) -> bool:
     if reason == "token_flag_not_advertised":
         return False
     if reason == "mechanism_flag_not_advertised":
-        return item == OPERATIONS.get(operation)
+        return operation in OPERATIONS and item in mechanism_prerequisite_flags(operation, shape)
     if not _MECHANISM.fullmatch(item) or mechanism_id(item) is None:
         return False
     return bool((mechanism_id(item) == mid) == (reason == REASON_NOT_ADVERTISED))

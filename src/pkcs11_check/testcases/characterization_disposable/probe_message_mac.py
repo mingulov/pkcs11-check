@@ -116,6 +116,7 @@ def test_mac_call_forms(
         answer = vector.answer or hmac.digest(vector.key, vector.data, "sha256")
     except ValueError:
         obs.not_attempted("host_oracle_unavailable")
+        return
     s = disposable_objects.session
     create = partial(
         import_secret_key,
