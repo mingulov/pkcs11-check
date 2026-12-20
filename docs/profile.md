@@ -219,7 +219,7 @@ pkcs11-check profile --disposable --full --list \
 | `probe_key_transport.py` | Compare wrap with an independently produced result. Unwrap starts from an external positive input and checks whether the new key works. Where offered, encrypt and decrypt are separate calls, not substitutes for wrap and unwrap. |
 | `probe_rsa_transport.py` | Wrap a known session key and check the returned ciphertext against an independent host reference. Unwrap an externally generated positive input and check the returned key with AES. These cases are separate from RSA message encryption. |
 | `probe_classical_signatures.py` | DSA, ECDSA and EdDSA: separate signature creation from verification on the exact curve, digest and input form. A host library that cannot perform the reference control leaves that case unmeasured. |
-| `probe_pq.py`, `probe_pq_vectors.py` | Compare a generated-key round trip with an independent host check where available. Fixed public SLH-DSA verification covers a pure input and two different APIs for the same prehash vector. The named prehash receives the message; the generic form receives its digest. |
+| `probe_pq.py`, `probe_pq_vectors.py` | Compare a generated-key round trip with an independent host check where available. Fixed public NIST vectors cover verification on every standardized SLH-DSA parameter set and representative prehash inputs. The named prehash receives the message; the generic form receives its digest. |
 
 The PBKDF2 generation recipe uses the documented Params2 structure only on a
 positively selected 3.0, 3.1 or 3.2 interface. Profile conservatively leaves
