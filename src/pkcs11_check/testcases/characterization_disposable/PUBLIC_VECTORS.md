@@ -2,8 +2,8 @@
 
 These probes are outside ordinary conformance and ordinary characterization.
 They need the separately reviewed disposable-software admission path and the
-fixture-owned session. They use no login, no ambient key, no token object and
-no test-generated data from prior reports. Test-owned objects request
+fixture-owned session. The runner may use configured USER authentication.
+The cases use no ambient key, token object or data from prior reports. Test-owned objects request
 CKA_TOKEN=false; one probe never adopts a pre-existing public-key handle.
 No test-only key byte, output, signature, data buffer or handle goes into a
 characterization property.

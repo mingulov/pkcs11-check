@@ -173,9 +173,12 @@ refusal and a checked output answer three different questions.
 ## RSA interoperability
 
 With `--disposable`, select `--target characterization_disposable/probe_rsa.py`
-for RSA-2048 measurements. Each case imports the required half of a fresh test
-key into a session object. Signing checks the actual signature against the
-host public key. Verification receives a host-generated signature. Separate
+for RSA-2048 measurements. Most cases import the required half of a fresh
+host-generated test key into a session object. Three legacy verification
+cases instead import a bundled public key and use its fixed positive
+signatures; no private key is in the bundle. Signing checks the actual
+signature against the host public key. Verification receives either a
+host-generated or a fixed signature. Separate
 cases cover combined hashing, caller-supplied DigestInfo, full-width encoded
 blocks, PSS parameters and legacy signatures. Recovery calls require both
 the corresponding capability flag and the negotiated entry points.
@@ -185,6 +188,34 @@ uses independently produced ciphertext. OAEP cases record the hash, MGF
 hash, label length and pointer presence. Raw X.509 cases compare entire
 modulus-width blocks, including leading zero bytes. The raw and legacy forms
 are interoperability fixtures only.
+
+## Select a key workflow
+
+All files below are under `characterization_disposable/`. Use the same
+`--target` option as for RSA. To see the exact recipes in your installed
+wheel before loading any module, for example:
+
+```sh
+pkcs11-check profile --disposable --full --list \
+  --target characterization_disposable/probe_key_agreement.py
+```
+
+| File | What to compare in the saved observations |
+| --- | --- |
+| `probe_object_lifecycle.py` | Compare the original with its copy after changing only the copy's label, then check a public AES result with each object. Raw labels, handles and key bytes are not reported. |
+| `probe_key_generation.py` | Distinguish the return from generation, delivered public metadata and subsequent use. An encrypt/decrypt or sign/verify check with a fresh generated key is a same-provider round trip. |
+| `probe_derivation_workflows.py`, `probe_key_agreement.py` | On a successful derivation, a separate AES operation uses the returned nonextractable key. Its output is compared with a reference calculated by the host. A refusal of AES does not change the earlier derivation CKR. |
+| `probe_key_transport.py` | Compare wrap with an independently produced result. Unwrap starts from an external positive input and checks whether the new key works. Where offered, encrypt and decrypt are separate calls, not substitutes for wrap and unwrap. |
+| `probe_rsa_transport.py` | Wrap a known session key and independently decrypt the returned bytes. Unwrap an externally generated positive input and check the returned key with AES. These cases are separate from RSA message encryption. |
+| `probe_classical_signatures.py` | DSA, ECDSA and EdDSA: separate signature creation from verification on the exact curve, digest and input form. A host library that cannot perform the reference control leaves that case unmeasured. |
+| `probe_pq.py`, `probe_pq_vectors.py` | Compare a generated-key round trip with an independent host check where available. Fixed public SLH-DSA verification covers a pure input and two different APIs for the same prehash vector. The named prehash receives the message; the generic form receives its digest. |
+
+The JSON field `parameters.check_method` names the check planned for a
+specific call. Only a completed comparison can establish a match. Output
+length alone tests a public invariant, not the contents; a same-provider
+round trip is not an independent verification. Older observations may
+not name a method. See the [reporter guide](characterization-reporter.md)
+for how refusal, partial evidence and missing cases appear in comparisons.
 
 ## AES-GCM buffers and HMAC inputs
 
@@ -210,9 +241,13 @@ distinguishable from a refusal at capacity 32. The original fixed answers,
 multipart checks and message API cases remain separate.
 
 After `CKR_BUFFER_TOO_SMALL`, the case makes one bounded 64-byte completion
-call to release an active operation before destroying its key. The observed
-`cleanup_ckr`, `cleanup_capacity` and `cleanup_length` describe only this call.
-Its output is discarded. The measured refusal and its lengths remain intact.
+call to finish the operation. Its output is discarded. If that still leaves
+an active operation and the selected interface offers cancellation, the
+case cancels only the corresponding encrypt or decrypt operation. If
+termination is unconfirmed, it leaves that one owned key to the enclosing
+session's close rather than claiming the key was destroyed. The original
+refusal, cleanup CKR, any separate cancel CKR and known lengths remain
+distinct in the report.
 
 Encryption uses 12 bytes of owned writable IV storage. Each input form records
 its initial length and bit count.
