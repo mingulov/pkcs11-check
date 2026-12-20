@@ -32,6 +32,7 @@ def _digest(operation: str, chunks: list[int], shape: str) -> _Expected:
         shape=shape,
         oracle="rfc6234-sha256-abc",
         parameters={
+            "check_method": "known_answer",
             "message_length": 3,
             "chunk_lengths": chunks,
             "output_buffer": "query_then_allocate",

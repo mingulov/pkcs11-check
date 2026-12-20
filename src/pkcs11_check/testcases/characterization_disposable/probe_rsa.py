@@ -137,6 +137,7 @@ def test_rsa_signature(
     mech, name, shape, data = _signature_input(form)
     digest = hashes.MD5() if name == "md5" else _HASHES[name]
     parameters: PublicFields = {
+        "check_method": "independent_implementation",
         "key_type": "CKK_RSA",
         "key_bits": _WIDTH * 8,
         "key_usage": direction,
@@ -202,6 +203,7 @@ def test_rsa_encryption(
     oaep = form.startswith("oaep-")
     mech = ck.CKM_RSA_PKCS_OAEP if oaep else ck.CKM_RSA_PKCS
     parameters: PublicFields = {
+        "check_method": "independent_implementation",
         "key_type": "CKK_RSA",
         "key_bits": _WIDTH * 8,
         "key_usage": direction,
@@ -273,6 +275,7 @@ def test_rsa_raw_cipher(
         "C_Encrypt" if encrypt else "C_Decrypt",
         mech,
         {
+            "check_method": "independent_implementation",
             "key_type": "CKK_RSA",
             "key_bits": _WIDTH * 8,
             "key_usage": direction,
@@ -319,6 +322,7 @@ def test_rsa_legacy_sign(
         "C_Sign",
         mech,
         {
+            "check_method": "independent_implementation",
             "key_type": "CKK_RSA",
             "key_bits": _WIDTH * 8,
             "key_usage": "sign",
@@ -429,6 +433,7 @@ def test_rsa_recover(
         operation,
         mech,
         {
+            "check_method": "independent_implementation",
             "key_type": "CKK_RSA",
             "key_bits": _WIDTH * 8,
             "key_usage": direction + "-recover",

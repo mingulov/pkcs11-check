@@ -96,6 +96,7 @@ def observe_digest(
     oracle_id: str,
     expected: bytes,
     run_digest: Callable[[], bytes],
+    check_method: Literal["known_answer", "independent_implementation"] = "known_answer",
 ) -> None:
     """Record match, mismatch, or an exact received CKR; never change pytest's verdict."""
     operation: DigestOperation = "C_Digest" if shape == "single" else "C_DigestFinal"
@@ -107,6 +108,7 @@ def observe_digest(
     if shape == "multipart":
         stages = ("C_DigestInit", "C_DigestUpdate", operation)
     params: PublicFields = {
+        "check_method": check_method,
         "message_length": sum(map(len, chunks)),
         "chunk_lengths": list(map(len, chunks)),
         "output_buffer": "query_then_allocate",

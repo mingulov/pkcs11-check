@@ -293,3 +293,69 @@ def test_summary_distinguishes_table_slots_callable_fallbacks_and_unindexed_expo
         assert "callable despite NULL slot: C_Sign" in text
         assert "callable outside selected table: C_DigestXof, C_GetInterface" in text
         assert "unindexed exports: C_DigestXof" in text
+
+
+def test_checked_operation_pairs_do_not_promote_round_trips_partial_or_legacy_oracles(
+    tmp_path, capsys
+):
+    from pkcs11_check.report.profile import main
+
+    def receipt(kind="match", method=None):
+        value = _receipt(SHA, "CKM_SHA256", operation="C_Digest", kind=kind)
+        if method is not None:
+            value["parameters"]["check_method"] = method
+        return value
+
+    def append(path, value, teardown="passed"):
+        with path.open("ab") as stream:
+            for event in session(
+                phase("setup"), phase("call", facts=[value]), phase("teardown", teardown)
+            ):
+                stream.write(json.dumps(event).encode() + b"\n")
+
+    path = tmp_path / "synthetic.jsonl"
+    _profile(path, [SHA], receipt(method="same_provider_round_trip"))
+    append(path, receipt(method="independent_implementation"), "failed")
+    append(path, receipt("mismatch", "known_answer"))
+    append(path, receipt("rejected", "known_answer"))
+    args = ["--report", f"fixture={path}"]
+
+    def counts():
+        assert main([*args, "--json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["profiles"]["fixture"]["source"]["invalid_observations"] == 0
+        return data["coverage"]["fixture"]["operation_pairs"]
+
+    assert counts() == {
+        "measured": 1,
+        "matched": 1,
+        "independently_matched": 0,
+        "round_trip_only": 1,
+        "unclassified_match": 0,
+        "mismatched": 1,
+        "refused_or_rejected": 1,
+        "partial": 1,
+    }
+    # An unlabeled historical match cannot establish independence or round-trip-only status.
+    append(path, receipt())
+    assert counts()["unclassified_match"] == 1 and counts()["round_trip_only"] == 0
+    append(path, receipt(method="independent_implementation"))
+    assert counts()["independently_matched"] == 1 and counts()["measured"] == 1
+    assert main([*args, "--summary"]) == 0
+    assert "1 independently matched, 0 round-trip only" in capsys.readouterr().out
+
+
+def test_check_method_is_a_closed_recipe_field_not_an_observed_outcome():
+    from pkcs11_check.core.characterization.observation import valid_observation
+
+    value = _receipt(SHA, "CKM_SHA256")
+    value["parameters"]["check_method"] = "known_answer"
+    assert valid_observation(value)
+    value["context"]["check_method"] = "known_answer"
+    assert not valid_observation(value)
+    del value["context"]["check_method"]
+    value["parameters"]["check_method"] = "invented_method"
+    assert not valid_observation(value)
+    value["parameters"]["check_method"] = "public_invariant"
+    value["oracle"] = None
+    assert not valid_observation(value)

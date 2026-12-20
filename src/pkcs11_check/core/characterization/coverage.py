@@ -45,12 +45,16 @@ def _operations(profile: dict[str, Any]) -> dict[int, dict[str, Any]]:
                     "stages": set(),
                     "call_shapes": set(),
                     "passed": Counter(),
+                    "passed_matches_by_method": Counter(),
                 },
             )
             label = observed_label(item)
             op["recorded"][label] += 1
             if attempt["collection"] == "passed":
                 op["passed"][label] += 1
+                if label == "match":
+                    method = item["parameters"].get("check_method", "unspecified")
+                    op["passed_matches_by_method"][method] += 1
             else:
                 op["partial"] += 1
             for source, target in (("returned_stage", "stages"), ("call_shape", "call_shapes")):
@@ -137,6 +141,37 @@ def mechanism_matrix(profiles: Profiles) -> Records:
     ]
 
 
+def _operation_pairs(cells: dict[int, Any]) -> dict[str, int]:
+    """Count distinct (mechanism ID, operation flag) pairs, never retries or attempts."""
+    counts = dict.fromkeys(
+        (
+            "measured",
+            "matched",
+            "independently_matched",
+            "round_trip_only",
+            "unclassified_match",
+            "mismatched",
+            "refused_or_rejected",
+            "partial",
+        ),
+        0,
+    )
+    for cell in cells.values():
+        for op in cell["operations"].values():
+            passed, matches = op["passed"], op["passed_matches_by_method"]
+            counts["measured"] += bool(passed)
+            counts["matched"] += bool(matches)
+            counts["independently_matched"] += bool(
+                matches.keys() & {"known_answer", "independent_implementation"}
+            )
+            counts["round_trip_only"] += matches.keys() == {"same_provider_round_trip"}
+            counts["unclassified_match"] += "unspecified" in matches
+            counts["mismatched"] += "mismatch" in passed
+            counts["refused_or_rejected"] += bool(passed.keys() & {"refused", "rejected"})
+            counts["partial"] += bool(op["partial"])
+    return counts
+
+
 def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, Any]:
     cells = {r["id"]: r["profiles"][label] for r in rows if r["profiles"][label] is not None}
     recorded, measured, matched = set(), set(), set()
@@ -196,6 +231,7 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
                     info["unmeasured_flags"] += len(meta["unmeasured_flags"])
         inventories.append(info)
     return {
+        "operation_pairs": _operation_pairs(cells),
         "recorded_ids": len(recorded),
         "observed_ids": len(measured),
         "matched_ids": len(matched),

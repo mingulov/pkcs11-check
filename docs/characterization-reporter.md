@@ -117,6 +117,18 @@ parameter tuple. Use `--json` for all evidence and comparison indexes.
   a navigation aid across isolated sessions. It cannot certify what a
   different worker or slot advertised. Missing metadata leaves its flags
   unknown. Legacy names and native counters never supply numeric inventory.
+- `coverage[LABEL].operation_pairs` counts distinct (numeric mechanism ID,
+  operation flag) pairs represented in the supplied report, including operations
+  outside the earlier advertised flags. It is not a count of retries or
+  supported mechanisms. A completed match is "independently matched" only
+  if its recipe explicitly reports `check_method=known_answer` or
+  `independent_implementation`. `round_trip_only` means every completed match
+  for that pair was explicitly `same_provider_round_trip`; `public_invariant`
+  is a different check. No method is inferred from old oracle names. A
+  historical tuple with no method therefore cannot establish an exact match
+  with a newly classified recipe on its name alone. A
+  refusal, mismatch or partial receipt may coexist with a match on another
+  attempt. Partial attempts cannot supply a completed match.
 - `comparison` contains zero-based indices into `matrix`. `same` and
   `different` compare complete results among at least two labels.
   `conflicting_attempts` identifies multiple complete outcomes within an

@@ -87,6 +87,17 @@ def overview(
             f"{label}  {counts}  {data['observed_ids']} IDs measured, "
             f"{data['matched_ids']} with a match, {data['recorded_ids']} including partial receipts"
         )
+        pairs = data["operation_pairs"]
+        if pairs["measured"] or pairs["partial"]:
+            yield (
+                f"  Operation pairs in supplied receipts: {pairs['measured']} measured, "
+                f"{pairs['independently_matched']} independently matched, "
+                f"{pairs['round_trip_only']} round-trip only, "
+                f"{pairs['unclassified_match']} with a match of unspecified method, "
+                f"{pairs['mismatched']} mismatched, "
+                f"{pairs['refused_or_rejected']} refused or rejected, "
+                f"{pairs['partial']} with partial receipts. Categories can overlap."
+            )
         reasons = Counter(a["admission"]["reason"] for a in view["attempts"] if a.get("admission"))
         if reasons:
             yield "  Not attempted  " + ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))

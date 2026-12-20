@@ -20,6 +20,9 @@ _MECHANISM = re.compile(r"CKM_[A-Z0-9_]{1,79}|0x[0-9a-f]{1,16}")
 _SYMBOL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 _BEHAVIORS = {"returned", "refused", "rejected"}
 _COMPARISONS = {"match", "mismatch", "not_applicable"}
+CHECK_METHODS = frozenset(
+    {"known_answer", "independent_implementation", "same_provider_round_trip", "public_invariant"}
+)
 
 # The allowed keys describe measurement shapes, never returned bytes, PINs, key
 # material, handles, native pointers, paths, provider names or arbitrary prose.
@@ -165,6 +168,8 @@ def _public_metadata(value: object, *, limit: int) -> bool:
     if not isinstance(value, dict) or len(value) > limit:
         return False
     for key, item in value.items():
+        if key == "check_method" and isinstance(item, str) and item in CHECK_METHODS:
+            continue
         if key == "mechanism_parameters" and item in ("null", "explicit"):
             continue
         if key in _CTS_MASK_FIELDS and _integer(item, 7):
@@ -244,6 +249,10 @@ def valid_observation(value: object) -> bool:
         )
         if expected != value["context"]["mechanism_id"]:
             return False
+    if "check_method" in value["context"] or (
+        "check_method" in value["parameters"] and oracle is None
+    ):
+        return False
     if behavior != "returned" and ckr == 0:
         return False
     if oracle is None:

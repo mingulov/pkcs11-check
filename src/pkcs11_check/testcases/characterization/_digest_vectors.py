@@ -48,6 +48,7 @@ def run_vector(
         shape=shape,
         profile=profile,
         oracle_id=f"python-hashlib-{family.hash_name}-{vector_name}",
+        check_method="independent_implementation",
         expected=expected,
         run_digest=run,
     )
