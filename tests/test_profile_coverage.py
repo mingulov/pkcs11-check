@@ -278,6 +278,46 @@ def test_partial_attempt_neither_decides_nor_erases_comparable_results(tmp_path)
     assert retry["conflicting_attempts"] == [0] and retry["different"] == []
 
 
+def test_observed_effect_does_not_change_the_planned_recipe(tmp_path, capsys):
+    from pkcs11_check.raw.types_std import CKM_SHA256_KEY_DERIVATION
+    from pkcs11_check.report.profile import main
+
+    mechanism = CKM_SHA256_KEY_DERIVATION
+
+    def receipt(planned, observed=None):
+        value = _receipt(
+            int(mechanism), str(mechanism), operation="C_DeriveKey", kind="not_applicable"
+        )
+        value["parameters"]["effect"] = planned
+        if observed is not None:
+            value["context"]["effect"] = observed
+        return value
+
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    _profile(a, None, receipt("aes-ecb-known-answer", "function-unavailable"))
+    _profile(b, None, receipt("aes-ecb-known-answer"), receipt("hmac-known-answer"))
+    args = ["--report", f"A={a}", "--report", f"B={b}"]
+    assert main([*args, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["matrix"]) == 2
+    [(i, shared)] = [
+        (i, row)
+        for i, row in enumerate(data["matrix"])
+        if row["scope"]["parameters"]["effect"] == "aes-ecb-known-answer"
+    ]
+    assert data["comparison"]["different"] == [i]
+    assert "effect" not in shared["scope"]["context"]
+    [a_result] = shared["profiles"]["A"]["outcomes"]
+    [b_result] = shared["profiles"]["B"]["outcomes"]
+    assert a_result["ckr"] == b_result["ckr"] == 0
+    assert a_result["observed_context"]["effect"] == "function-unavailable"
+    assert "effect" not in b_result["observed_context"]
+    for mode in ([], ["--summary"]):
+        assert main([*args, *mode]) == 0
+        text = capsys.readouterr().out
+        assert "function-unavailable" in text and "1 different" in text
+
+
 def test_summary_retains_different_inventories_with_equal_counts_and_scoped_vendors(
     tmp_path, capsys
 ):
