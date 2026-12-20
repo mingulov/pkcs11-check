@@ -159,6 +159,7 @@ _TLS_DH_MASTER_DERIVATIONS = {
 _IKEV2_DATA_ONLY_DERIVATIONS = {ck.CKM_IKE_PRF_DERIVE, ck.CKM_IKE2_PRF_PLUS_DERIVE}
 _DERIVATIONS = {
     *_IKEV2_DATA_ONLY_DERIVATIONS,
+    ck.CKM_IKE1_EXTENDED_DERIVE,
     *_TLS_EXPORTER_DERIVATIONS,
     *_TLS_DH_MASTER_DERIVATIONS,
     *_ENCRYPT_DATA_ECB_ABIS,
@@ -573,6 +574,29 @@ def _validate_ikev2_data_only(mechanism: CK_MECHANISM, ptr: Any, count: int) -> 
     if not valid:
         raise AdmissionError("Disposable IKEv2 requires bounded SHA-256 data-only inputs.")
 
+    _validate_ike_target(ptr, count, (32,) if initial else (16, 32))
+
+
+def _validate_ike1_quick_mode(mechanism: CK_MECHANISM, ptr: Any, count: int) -> None:
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
+        ck.CK_IKE1_EXTENDED_DERIVE_PARAMS
+    ):
+        raise AdmissionError("Disposable IKEv1 extended derive requires its exact standard ABI.")
+    params = ck.CK_IKE1_EXTENDED_DERIVE_PARAMS.from_address(mechanism.pParameter)
+    if (
+        params.prfMechanism != ck.CKM_SHA_1_HMAC
+        or params.bHasKeygxy
+        or params.hKeygxy
+        or not params.pExtraData
+        or params.ulExtraDataLen != 37
+    ):
+        raise AdmissionError(
+            "Disposable IKEv1 Quick Mode requires bounded data only, no DH handle."
+        )
+    _validate_ike_target(ptr, count, (32,))
+
+
+def _validate_ike_target(ptr: Any, count: int, widths: tuple[int, ...]) -> None:
     entries = _attrs(ptr, count)
     expected = {
         ck.CKA_TOKEN: False,
@@ -582,18 +606,18 @@ def _validate_ikev2_data_only(mechanism: CK_MECHANISM, ptr: Any, count: int) -> 
         ck.CKA_CLASS: ck.CKO_SECRET_KEY,
         ck.CKA_KEY_TYPE: ck.CKK_AES,
         ck.CKA_ENCRYPT: True,
-        ck.CKA_VALUE_LEN: (32,) if initial else (16, 32),
+        ck.CKA_VALUE_LEN: widths,
     }
     if count != len(expected) or {a.type for a in entries} != expected.keys():
-        raise AdmissionError("Disposable IKEv2 requires an exact session AES template.")
+        raise AdmissionError("Disposable IKE derive requires an exact session AES template.")
     for entry in entries:
         allowed = expected[entry.type]
         kind = CK_BBOOL if type(allowed) is bool else ck.CK_ULONG
         if not entry.pValue or entry.ulValueLen != ctypes.sizeof(kind):
-            raise AdmissionError("Unexpected disposable IKEv2 template field.")
+            raise AdmissionError("Unexpected disposable IKE derive template field.")
         desired = allowed if isinstance(allowed, tuple) else (allowed,)
         if kind.from_address(entry.pValue).value not in desired:
-            raise AdmissionError("Unexpected disposable IKEv2 template input.")
+            raise AdmissionError("Unexpected disposable IKE derive template input.")
 
 
 def _no_additional_derived_keys(mechanism_arg: Any, owned: set[int], base: int) -> None:
@@ -898,6 +922,8 @@ class SessionObjectGuard:
                 _validate_tls_dh_template(args[3], _int(args[4]))
             if mechanism.mechanism in _IKEV2_DATA_ONLY_DERIVATIONS:
                 _validate_ikev2_data_only(mechanism, args[3], _int(args[4]))
+            if mechanism.mechanism == ck.CKM_IKE1_EXTENDED_DERIVE:
+                _validate_ike1_quick_mode(mechanism, args[3], _int(args[4]))
         if name in _KEM_CREATE_CALLS:
             _kem_call_shape(name, args)
         if name in _AUTH_TRANSFERS:
