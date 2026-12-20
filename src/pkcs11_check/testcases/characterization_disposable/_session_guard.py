@@ -151,8 +151,14 @@ ENCRYPT_DATA_CBC_ABIS = {
     ck.CKM_DES3_CBC_ENCRYPT_DATA: ck.CK_DES_CBC_ENCRYPT_DATA_PARAMS,
 }
 _TLS_EXPORTER_DERIVATIONS = {ck.CKM_TLS_KDF, ck.CKM_TLS12_KDF}
+_TLS_PROFILE_EXPORTER_LABEL = b"EXPORTER-pkcs11-check-profile"
+_TLS_DH_MASTER_DERIVATIONS = {
+    ck.CKM_TLS12_MASTER_KEY_DERIVE_DH,
+    ck.CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH,
+}
 _DERIVATIONS = {
     *_TLS_EXPORTER_DERIVATIONS,
+    *_TLS_DH_MASTER_DERIVATIONS,
     *_ENCRYPT_DATA_ECB_ABIS,
     *ENCRYPT_DATA_CBC_ABIS,
     *_SP800_SINGLE_DERIVATIONS,
@@ -463,12 +469,89 @@ def _validate_sp800_single(mechanism: CK_MECHANISM) -> None:
         raise AdmissionError("SP800-108 expects 32-bit big-endian sum-of-key lengths.")
 
 
+def _validate_tls_dh_master(mechanism: CK_MECHANISM) -> None:
+    pointer = mechanism.pParameter
+    if not pointer:
+        raise AdmissionError("Disposable TLS DH master derivation requires explicit parameters.")
+    if mechanism.mechanism == ck.CKM_TLS12_MASTER_KEY_DERIVE_DH:
+        if mechanism.ulParameterLen != ctypes.sizeof(ck.CK_TLS12_MASTER_KEY_DERIVE_PARAMS):
+            raise AdmissionError("Unexpected disposable TLS DH master ABI.")
+        normal = ck.CK_TLS12_MASTER_KEY_DERIVE_PARAMS.from_address(pointer)
+        randoms = normal.RandomInfo
+        valid = (
+            not normal.pVersion
+            and normal.prfHashMechanism == ck.CKM_SHA256
+            and randoms.pClientRandom
+            and randoms.ulClientRandomLen == 32
+            and randoms.pServerRandom
+            and randoms.ulServerRandomLen == 32
+        )
+    else:
+        if mechanism.ulParameterLen != ctypes.sizeof(ck.CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS):
+            raise AdmissionError("Unexpected disposable TLS DH extended master ABI.")
+        extended = ck.CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS.from_address(pointer)
+        valid = (
+            not extended.pVersion
+            and extended.prfHashMechanism == ck.CKM_SHA256
+            and extended.pSessionHash
+            and extended.ulSessionHashLen == 32
+        )
+    if not valid:
+        raise AdmissionError(
+            "Disposable TLS DH master requires bounded SHA-256 inputs and no pVersion."
+        )
+
+
+def _validate_tls_dh_template(ptr: Any, count: int, *, exporter: bool = False) -> None:
+    entries = _attrs(ptr, count)
+    expected = {
+        ck.CKA_TOKEN: False,
+        ck.CKA_PRIVATE: False,
+        ck.CKA_SENSITIVE: True,
+        ck.CKA_EXTRACTABLE: False,
+        ck.CKA_CLASS: ck.CKO_SECRET_KEY,
+        ck.CKA_KEY_TYPE: ck.CKK_AES if exporter else ck.CKK_GENERIC_SECRET,
+        ck.CKA_VALUE_LEN: 16 if exporter else 48,
+        ck.CKA_ENCRYPT if exporter else ck.CKA_DERIVE: True,
+    }
+    if count != len(expected) or {a.type for a in entries} != expected.keys():
+        raise AdmissionError("Disposable TLS DH chain requires an exact session secret template.")
+    for entry in entries:
+        value = expected[entry.type]
+        kind = CK_BBOOL if type(value) is bool else ck.CK_ULONG
+        if (
+            not entry.pValue
+            or entry.ulValueLen != ctypes.sizeof(kind)
+            or kind.from_address(entry.pValue).value != value
+        ):
+            raise AdmissionError("Unexpected disposable TLS DH template input.")
+
+
+def _validate_tls_dh_exporter(mechanism: CK_MECHANISM, ptr: Any, count: int) -> None:
+    if mechanism.mechanism != ck.CKM_TLS_KDF:
+        raise AdmissionError(
+            "A disposable TLS DH master may only be used by the selected exporter."
+        )
+    # The common TLS exporter check already validated the ABI and bounded label pointer.
+    tls = ck.CK_TLS_KDF_PARAMS.from_address(mechanism.pParameter)
+    if (
+        tls.pContextData
+        or tls.ulContextDataLength
+        or tls.ulLabelLength != len(_TLS_PROFILE_EXPORTER_LABEL)
+        or ctypes.string_at(tls.pLabel, tls.ulLabelLength) != _TLS_PROFILE_EXPORTER_LABEL
+    ):
+        raise AdmissionError("A disposable TLS DH master requires the fixed no-context exporter.")
+    _validate_tls_dh_template(ptr, count, exporter=True)
+
+
 def _no_additional_derived_keys(mechanism_arg: Any, owned: set[int], base: int) -> None:
     mechanism = getattr(mechanism_arg, "_obj", None)
     if not isinstance(mechanism, CK_MECHANISM) or mechanism.mechanism not in _DERIVATIONS:
         raise AdmissionError("Unreviewed derivation not allowed in disposable profiling.")
     if mechanism.mechanism in _SP800_SINGLE_DERIVATIONS:
         _validate_sp800_single(mechanism)
+    if mechanism.mechanism in _TLS_DH_MASTER_DERIVATIONS:
+        _validate_tls_dh_master(mechanism)
     if mechanism.mechanism in _TLS_EXPORTER_DERIVATIONS:
         if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
             ck.CK_TLS_KDF_PARAMS
@@ -632,6 +715,7 @@ class SessionObjectGuard:
         self._session = session
         self._slot = slot
         self._owned: set[int] = set()
+        self._tls_dh_masters: set[int] = set()
         self._deferred_destroy: set[int] = set()
         self._generated_ec_public: set[int] = set()
         self._generated_montgomery_public: set[int] = set()
@@ -705,8 +789,13 @@ class SessionObjectGuard:
             return getattr(self._raw, name)(*args)
         if _int(args[0]) != self._session:
             raise AdmissionError("Profile operation attempted to use a different session.")
-        if any(_int(args[index]) not in self._owned for index in _KEYS.get(name, ())):
+        handles_in = tuple(_int(args[index]) for index in _KEYS.get(name, ()))
+        if any(handle not in self._owned for handle in handles_in):
             raise AdmissionError("Disposable profile object is not owned by this case.")
+        if name not in ("C_DeriveKey", "C_DestroyObject") and any(
+            handle in self._tls_dh_masters for handle in handles_in
+        ):
+            raise AdmissionError("Disposable TLS DH masters have no generic object permissions.")
         if name == "C_DestroyObject" and self.is_destroy_deferred(_int(args[1])):
             raise AdmissionError("Disposable profile object is deferred to session teardown.")
         if name == "C_GetAttributeValue":
@@ -745,8 +834,16 @@ class SessionObjectGuard:
             _validate_tls_mac(args[1])
         if name == "C_GenerateKey":
             _validate_pbkdf2(args[1], self._raw)
+        tls_master_output = False
         if name == "C_DeriveKey":
-            _no_additional_derived_keys(args[1], self._owned, _int(args[2]))
+            base = _int(args[2])
+            _no_additional_derived_keys(args[1], self._owned - self._tls_dh_masters, base)
+            mechanism = args[1]._obj
+            if base in self._tls_dh_masters:
+                _validate_tls_dh_exporter(mechanism, args[3], _int(args[4]))
+            tls_master_output = mechanism.mechanism in _TLS_DH_MASTER_DERIVATIONS
+            if tls_master_output:
+                _validate_tls_dh_template(args[3], _int(args[4]))
         if name in _KEM_CREATE_CALLS:
             _kem_call_shape(name, args)
         if name in _AUTH_TRANSFERS:
@@ -767,6 +864,8 @@ class SessionObjectGuard:
             ):
                 raise AdmissionError("Provider did not return new distinct session-object handles.")
             self._owned.update(handles)
+            if tls_master_output:
+                self._tls_dh_masters.add(handles[0])
             if role is not None:
                 self._authenticated_roles[handles[0]] = role
             if name == "C_CreateObject" and any(
@@ -803,6 +902,7 @@ class SessionObjectGuard:
                 )
         if rv == CKR_OK and name == "C_DestroyObject":
             self._owned.remove(_int(args[1]))
+            self._tls_dh_masters.discard(_int(args[1]))
             self._generated_ec_public.discard(_int(args[1]))
             self._generated_montgomery_public.discard(_int(args[1]))
             self._labelled.discard(_int(args[1]))
