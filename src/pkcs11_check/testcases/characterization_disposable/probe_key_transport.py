@@ -5,6 +5,7 @@ from typing import Literal
 
 import pytest
 from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
 from cryptography.hazmat.primitives import keywrap, padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -226,7 +227,7 @@ _CLASSIC_IV = bytes(range(96, 112))
 
 
 def _classic_cipher(
-    mechanism: ck.CKM, mode: str
+    mechanism: ck.CKM, mode: str, iv: bytes
 ) -> tuple[PackedMechanism, modes.ECB | modes.CBC | modes.CTR, bytes]:
     data = _WRAP_TARGET
     if mode == "ecb":
@@ -234,11 +235,11 @@ def _classic_cipher(
     if mode == "ctr":
         # One fixture call with a fixed-width initial counter; never used as
         # a general-purpose encryption configuration.
-        return mech_ctr(mechanism, bits=128, cb=_CLASSIC_IV), modes.CTR(_CLASSIC_IV), data
+        return mech_ctr(mechanism, bits=128, cb=iv), modes.CTR(iv), data
     if mode == "cbc-pad":
-        pad = padding.PKCS7(128).padder()
+        pad = padding.PKCS7(8 * len(iv)).padder()
         data = pad.update(data) + pad.finalize()
-    return mech_bytes(mechanism, _CLASSIC_IV), modes.CBC(_CLASSIC_IV), data
+    return mech_bytes(mechanism, iv), modes.CBC(iv), data
 
 
 @pytest.mark.parametrize("mode", tuple(_CLASSIC_AES))
@@ -247,8 +248,68 @@ def test_classic_aes_transport(
     disposable_objects: OwnedObjects, record_property: RecordProperty, mode: str, direction: str
 ) -> None:
     """Check core AES transport directions independently of cipher-only operations."""
+    _classic_transport(
+        disposable_objects,
+        record_property,
+        _CLASSIC_AES[mode],
+        mode,
+        direction,
+        family="aes",
+        algorithm=algorithms.AES(_WRAP_KEK),
+        raw_key=_WRAP_KEK,
+        key_type=ck.CKK_AES,
+    )
+
+
+_CLASSIC_DES = {
+    "des-ecb": ck.CKM_DES_ECB,
+    "des-cbc": ck.CKM_DES_CBC,
+    "des-cbc-pad": ck.CKM_DES_CBC_PAD,
+    "des3-cbc": ck.CKM_DES3_CBC,
+    "des3-cbc-pad": ck.CKM_DES3_CBC_PAD,
+}
+_DES_KEYS = {
+    "des": (ck.CKK_DES, bytes.fromhex("133457799bbcdff1")),
+    "des3": (ck.CKK_DES3, bytes.fromhex("0123456789abcdef23456789abcdef01456789abcdef0123")),
+}
+
+
+@pytest.mark.parametrize("case", tuple(_CLASSIC_DES))
+@pytest.mark.parametrize("direction", ("wrap", "unwrap"))
+def test_classic_des_transport(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, case: str, direction: str
+) -> None:
+    """Fixed positive interoperability checks for documented historical mechanisms."""
+    family, mode = case.split("-", 1)
+    key_type, key = _DES_KEYS[family]
+    oracle_key = key * 3 if family == "des" else key
+    _classic_transport(
+        disposable_objects,
+        record_property,
+        _CLASSIC_DES[case],
+        mode,
+        direction,
+        family=family,
+        algorithm=TripleDES(oracle_key),
+        raw_key=key,
+        key_type=key_type,
+    )
+
+
+def _classic_transport(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    mech: ck.CKM,
+    mode: str,
+    direction: str,
+    *,
+    family: str,
+    algorithm: algorithms.AES | TripleDES,
+    raw_key: bytes,
+    key_type: ck.CKK,
+) -> None:
     s = disposable_objects.session
-    mech = _CLASSIC_AES[mode]
+    iv = _CLASSIC_IV[: algorithm.block_size // 8]
     wrap = direction == "wrap"
     operation = "C_WrapKey" if wrap else "C_UnwrapKey"
     capacity = 32
@@ -258,16 +319,16 @@ def test_classic_aes_transport(
         operation=operation,
         mechanism=mech,
         parameters={
-            "key_bits": 128,
+            "key_bits": 8 * len(raw_key),
             "key_usage": direction,
-            "key_encoding": "aes",
+            "key_encoding": family,
             "target_key_bits": 8 * len(_WRAP_TARGET),
             "mode": "ctr128" if mode == "ctr" else mode,
-            "iv_length": 0 if mode == "ecb" else len(_CLASSIC_IV),
+            "iv_length": 0 if mode == "ecb" else len(iv),
             "mechanism_parameters": "null" if mode == "ecb" else "explicit",
             "output_buffer": "single-bounded" if wrap else "new-session-key",
         },
-        oracle_id=f"host-aes-{mode}-fixed-secret-{direction}",
+        oracle_id=f"host-{family}-{mode}-fixed-secret-{direction}",
         record_property=record_property,
         call_shape="sequence" if not wrap else "single",
     )
@@ -275,10 +336,10 @@ def test_classic_aes_transport(
     obs.require_functions(
         s, "C_GetMechanismInfo", "C_CreateObject", "C_DestroyObject", operation, check_flag=True
     )
-    packed, host_mode, host_data = _classic_cipher(mech, mode)
+    packed, host_mode, host_data = _classic_cipher(mech, mode, iv)
     try:
         # Fixed, case-owned public fixture only.
-        enc = Cipher(algorithms.AES(_WRAP_KEK), host_mode).encryptor()  # nosec B305
+        enc = Cipher(algorithm, host_mode).encryptor()  # nosec B305
         checked = enc.update(host_data) + enc.finalize()
     except UnsupportedAlgorithm:
         obs.not_attempted("host_oracle_unavailable")
@@ -293,8 +354,8 @@ def test_classic_aes_transport(
         lambda: import_secret_key(
             s.raw,
             s.sh,
-            ck.CKK_AES,
-            _WRAP_KEK,
+            key_type,
+            raw_key,
             {**_OWNED, (ck.CKA_WRAP if wrap else ck.CKA_UNWRAP): True},
         ),
     )
