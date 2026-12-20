@@ -8,9 +8,11 @@ from typing import Any, Literal
 
 import pytest
 
+from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_eddsa, mech_pss, mech_sign_context
 from pkcs11_check.raw.recipes import (
+    create_object,
     import_ec_public_key,
     import_pqc_public_key,
     import_rsa_public_key,
@@ -374,6 +376,65 @@ def test_eddsa_verify_rfc8032_public_signature(
             attrs=_VERIFY_USAGE,
         ),
         mech_eddsa(CKM_EDDSA, context_data=context or None, prehash=prehash),
+        data,
+        signature,
+    )
+
+
+@pytest.mark.parametrize("form", ("provider_message", "host_digest"))
+def test_dsa_verify_rfc6979_public_signature(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    form: Literal["provider_message", "host_digest"],
+) -> None:
+    """Compare one legacy DSA fixture with and without provider hashing."""
+    s = disposable_objects.session
+    mech = ck.CKM_DSA if form == "host_digest" else ck.CKM_DSA_SHA1
+    row = public_vector_or_skip(
+        lambda: public_vector("dsa1024-rfc6979-sha1-sample"), record_property, "C_Verify", mech
+    )
+    message = bytes.fromhex(row["message_hex"])
+    data = bytes.fromhex(row["digest_hex"]) if form == "host_digest" else message
+    signature = bytes.fromhex(row["signature_hex"])
+    obs = CryptoObservation(
+        operation="C_Verify",
+        mechanism=mech,
+        parameters={
+            "check_method": "known_answer",
+            "key_bits": 1024,
+            "key_type": "CKK_DSA",
+            "key_usage": "verify",
+            "message_length": len(message),
+            "input_length": len(data),
+            "signature_length": len(signature),
+            "digest_name": "sha1",
+            "input_form": form,
+            "parameter_set": "L1024-N160",
+            "mechanism_parameters": "null",
+        },
+        oracle_id="rfc6979-a21-positive-dsa1024-sha1-sample",
+        import_key_encoding="dsa-public-integers",
+        record_property=record_property,
+    )
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(s, "C_CreateObject", "C_DestroyObject", "C_VerifyInit", "C_Verify")
+    verify_positive(
+        disposable_objects,
+        obs,
+        lambda: create_object(
+            s.raw,
+            s.sh,
+            {
+                **{int(kind): value for kind, value in _VERIFY_USAGE.items()},
+                ck.CKA_CLASS: ck.CKO_PUBLIC_KEY,
+                ck.CKA_KEY_TYPE: ck.CKK_DSA,
+                ck.CKA_PRIME: bytes.fromhex(row["p_hex"]),
+                ck.CKA_SUBPRIME: bytes.fromhex(row["q_hex"]),
+                ck.CKA_BASE: bytes.fromhex(row["g_hex"]),
+                ck.CKA_VALUE: bytes.fromhex(row["y_hex"]),
+            },
+        ),
+        mech_simple(mech),
         data,
         signature,
     )
