@@ -10,22 +10,30 @@ from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
     CK_BBOOL,
+    CK_BYTE,
     CK_MECHANISM,
     CK_OBJECT_HANDLE,
     CK_SP800_108_KDF_PARAMS,
+    CK_ULONG,
+    CKA_CLASS,
     CKA_EC_POINT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_PRIVATE,
     CKA_SENSITIVE,
+    CKA_SIGN,
     CKA_TOKEN,
+    CKA_VALUE,
     CKA_VALUE_LEN,
+    CKK_GENERIC_SECRET,
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDH1_DERIVE,
+    CKM_ML_KEM,
     CKM_SHA256_KEY_DERIVATION,
     CKM_SHAKE_128_KEY_DERIVATION,
     CKM_SHAKE_256_KEY_DERIVATION,
     CKM_SP800_108_COUNTER_KDF,
+    CKO_SECRET_KEY,
     CKR_OK,
 )
 
@@ -69,6 +77,8 @@ _KEYS = {
     "C_WrapKey": (2, 3),
     "C_UnwrapKey": (2,),
     "C_DeriveKey": (2,),
+    "C_EncapsulateKey": (2,),
+    "C_DecapsulateKey": (2,),
     "C_DestroyObject": (1,),
     "C_DigestKey": (1,),
     "C_GetAttributeValue": (1,),
@@ -80,6 +90,8 @@ _TEMPLATES = {
     "C_GenerateKeyPair": ((2, 3), (4, 5)),
     "C_UnwrapKey": ((5, 6),),
     "C_DeriveKey": ((3, 4),),
+    "C_EncapsulateKey": ((3, 4),),
+    "C_DecapsulateKey": ((3, 4),),
 }
 _PUBLIC_METADATA = {CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTRACTABLE}
 _DERIVATIONS = {
@@ -89,6 +101,9 @@ _DERIVATIONS = {
     CKM_SHAKE_128_KEY_DERIVATION,
     CKM_SHAKE_256_KEY_DERIVATION,
 }
+_KEM_CREATE_CALLS = {"C_EncapsulateKey", "C_DecapsulateKey"}
+# Parameterless ML-KEM standard ciphertext widths (FIPS 203, Table 3).
+_KEM_WIDTHS = frozenset((768, 1088, 1568))
 _HOST_MEMBERS = {
     "available_function_names",
     "selected_function_list_names",
@@ -147,6 +162,56 @@ def _no_additional_derived_keys(mechanism_arg: Any) -> None:
             )
 
 
+def _kem_call_shape(name: str, args: tuple[Any, ...]) -> None:
+    mechanism = getattr(args[1], "_obj", None)
+    if (
+        not isinstance(mechanism, CK_MECHANISM)
+        or mechanism.mechanism != CKM_ML_KEM
+        or mechanism.pParameter
+        or mechanism.ulParameterLen
+    ):
+        raise AdmissionError("Disposable KEM permits only parameterless CKM_ML_KEM.")
+    # Only ordinary owned output keys for the public effect, never key reads.
+    attrs = _attrs(args[3], _int(args[4]))
+    for kind, scalar_type, expected in (
+        (CKA_CLASS, CK_ULONG, CKO_SECRET_KEY),
+        (CKA_KEY_TYPE, CK_ULONG, CKK_GENERIC_SECRET),
+        (CKA_VALUE_LEN, CK_ULONG, 32),
+        (CKA_SENSITIVE, CK_BBOOL, 1),
+        (CKA_EXTRACTABLE, CK_BBOOL, 0),
+        (CKA_SIGN, CK_BBOOL, 1),
+    ):
+        matching = [attr for attr in attrs if attr.type == kind]
+        if (
+            len(matching) != 1
+            or matching[0].ulValueLen != ctypes.sizeof(scalar_type)
+            or not matching[0].pValue
+            or ctypes.cast(matching[0].pValue, ctypes.POINTER(scalar_type)).contents.value
+            != expected
+        ):
+            raise AdmissionError("Disposable ML-KEM requires the reviewed session-key template.")
+    if any(attr.type == CKA_VALUE for attr in attrs):
+        raise AdmissionError("Disposable ML-KEM does not accept a prescribed output key value.")
+    data, length_arg, handle_arg = args[5:8]
+    handle = getattr(handle_arg, "_obj", None)
+    if not isinstance(handle, CK_OBJECT_HANDLE) or handle.value:
+        raise AdmissionError("Disposable ML-KEM requires a fresh output handle field.")
+    if name == "C_EncapsulateKey":
+        length = getattr(length_arg, "_obj", None)
+        if not isinstance(length, CK_ULONG):
+            raise AdmissionError("Disposable ML-KEM requires an explicit ciphertext capacity.")
+        width = length.value
+    else:
+        width = _int(length_arg)
+    if (
+        not isinstance(data, ctypes.Array)
+        or data._type_ is not CK_BYTE
+        or width not in _KEM_WIDTHS
+        or len(data) != width
+    ):
+        raise AdmissionError("Disposable ML-KEM requires one fixed-width ciphertext allocation.")
+
+
 class SessionObjectGuard:
     """Constrain existing native recipes to only public objects created by this case."""
 
@@ -179,6 +244,8 @@ class SessionObjectGuard:
             _session_template(args[index], _int(args[count]))
         if name == "C_DeriveKey":
             _no_additional_derived_keys(args[1])
+        if name in _KEM_CREATE_CALLS:
+            _kem_call_shape(name, args)
         rv = getattr(self._raw, name)(*args)
         if rv == CKR_OK and templates:
             handles = [
