@@ -8,8 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from pkcs11_check.core.characterization.observation import valid_observation
+from pkcs11_check.core.characterization.admission import ERROR_PROPERTY
+from pkcs11_check.core.characterization.observation import OBSERVATION_PROPERTY, valid_observation
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
 
@@ -153,6 +155,7 @@ def test_missing_verify_flag_keeps_completed_prefix_without_dispatch():
     raw, rows = _exercise("missing-verify-flag")
     assert rows[-1]["operation"] == "C_Sign" and rows[-1]["ckr"] == ck.CKR_OK
     assert "verify-init" not in raw.calls and raw.calls[-1] == "destroy"
+    assert rows[-1]["context"]["effect"] == "C_Verify-flag-not-advertised"
 
 
 def test_refused_generation_does_not_claim_metadata_or_use():
@@ -615,3 +618,156 @@ def test_hotp_key_generation_checks_public_type_length_only(mode):
             assert receipts[1]["behavior"] == (
                 "refused" if mode == "metadata-refused" else "returned"
             )
+
+
+def _exercise_cipher(mode):
+    from pkcs11_check.testcases.characterization_disposable import probe_key_generation as p
+
+    class CipherModule(Module):
+        def available_function_names(self):
+            functions = super().available_function_names()
+            if mode == "metadata-entry-absent":
+                functions.remove("C_GetAttributeValue")
+            if mode == "encrypt-entry-absent":
+                functions.remove("C_Encrypt")
+            return functions
+
+        def C_GetMechanismInfo(self, slot, kind, ptr):  # noqa: N802
+            assert slot == 7
+            ptr._obj.ulMinKeySize = ptr._obj.ulMaxKeySize = 16
+            if kind == ck.CKM_AES_KEY_GEN:
+                ptr._obj.flags = ck.CKF_GENERATE
+            else:
+                assert kind == ck.CKM_AES_ECB
+                if mode == "effect-info-error":
+                    return ck.CKR_DEVICE_ERROR
+                if mode == "effect-flags-unproved":
+                    return ck.CKR_OK
+                ptr._obj.flags = (
+                    ck.CKF_ENCRYPT
+                    if mode == "decrypt-flag-absent"
+                    else ck.CKF_ENCRYPT | ck.CKF_DECRYPT
+                )
+            return ck.CKR_OK
+
+        def C_GenerateKey(self, sh, mechanism, attrs, count, out):  # noqa: N802
+            assert (sh, mechanism._obj.mechanism) == (3, ck.CKM_AES_KEY_GEN)
+            self.calls.append("generate")
+            out._obj.value = 19
+            return ck.CKR_OK
+
+        def C_GetAttributeValue(self, sh, key, attrs, count):  # noqa: N802
+            assert (sh, key) == (3, 19)
+            self.calls.append("read")
+            for attr in attrs[:count]:
+                assert attr.type in (ck.CKA_KEY_TYPE, ck.CKA_VALUE_LEN)
+                if attr.pValue:
+                    ck.CK_ULONG.from_address(attr.pValue).value = (
+                        ck.CKK_AES if attr.type == ck.CKA_KEY_TYPE else 16
+                    )
+                attr.ulValueLen = ctypes.sizeof(ck.CK_ULONG)
+            return ck.CKR_OK
+
+        def C_EncryptInit(self, sh, mechanism, key):  # noqa: N802
+            assert (sh, mechanism._obj.mechanism, key) == (3, ck.CKM_AES_ECB, 19)
+            self.calls.append("encrypt-init")
+            return ck.CKR_OK
+
+        def C_Encrypt(self, sh, data, n, out, length):  # noqa: N802
+            self.calls.append("encrypt")
+            assert sh == 3 and length._obj.value == n == 32
+            if mode == "encrypt-refusal":
+                return ck.CKR_KEY_FUNCTION_NOT_PERMITTED
+            n = 31 if mode == "short" else 32
+            out[:n] = bytes(data[:n])[::-1]
+            length._obj.value = n
+            return ck.CKR_OK
+
+        def C_DecryptInit(self, sh, mechanism, key):  # noqa: N802
+            assert (sh, mechanism._obj.mechanism, key) == (3, ck.CKM_AES_ECB, 19)
+            self.calls.append("decrypt-init")
+            return ck.CKR_OK
+
+        def C_Decrypt(self, sh, data, n, out, length):  # noqa: N802
+            self.calls.append("decrypt")
+            assert sh == 3 and length._obj.value == n == 32
+            out[:n] = bytes(data[:n])[::-1]
+            length._obj.value = n
+            return ck.CKR_OK
+
+    raw = CipherModule(mode)
+    session = SimpleNamespace(
+        raw=SessionObjectGuard(raw, session=3, slot=7),
+        sh=3,
+        slot_id=7,
+        has_mechanism=lambda mechanism: (
+            not (mode == "cipher-absent" and mechanism == "CKM_AES_ECB")
+        ),
+    )
+    owned = OwnedObjects(session)
+    facts = []
+    try:
+        try:
+            p.test_generated_secret_key_workflow(
+                owned, lambda prop, entry: facts.append((prop, entry)), "aes"
+            )
+        except CkrAssertionError as exc:
+            assert mode == "effect-info-error" and exc.rv == ck.CKR_DEVICE_ERROR
+    finally:
+        owned.close()
+    return raw, facts
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    (
+        ("metadata-entry-absent", "metadata-entry-unavailable"),
+        ("encrypt-entry-absent", "C_Encrypt-entry-unavailable"),
+        ("effect-flags-unproved", "C_Encrypt-flags-unproven"),
+        ("cipher-absent", "C_Encrypt-mechanism-not-listed"),
+        ("effect-info-error", "C_Encrypt-flags-error"),
+    ),
+)
+def test_cipher_producer_preserves_primary_success_when_companion_is_unavailable(mode, reason):
+    mock, facts = _exercise_cipher(mode)
+    assert mock.calls[-1] == "destroy"
+    primary = next(row for name, row in facts if name == OBSERVATION_PROPERTY)
+    assert (primary["operation"], primary["ckr"]) == ("C_GenerateKey", ck.CKR_OK)
+    assert primary["context"]["effect"] == reason
+    assert "effect" not in primary["parameters"]
+    if mode == "metadata-entry-absent":
+        assert "read" not in mock.calls and "decrypt" in mock.calls
+    else:
+        assert "encrypt-init" not in mock.calls
+    if mode == "effect-info-error":
+        assert facts[0][0] == OBSERVATION_PROPERTY and facts[-1][0] == ERROR_PROPERTY
+        assert facts[-1][1]["ckr"] == ck.CKR_DEVICE_ERROR
+
+
+@pytest.mark.parametrize(
+    ("mode", "comparison", "length"),
+    (
+        ("ok", "match", 32),
+        ("short", "mismatch", 31),
+        ("encrypt-refusal", "not_applicable", None),
+        ("decrypt-flag-absent", "match", 32),
+    ),
+)
+def test_cipher_first_stage_checks_public_width_not_roundtrip_without_inverse(
+    mode, comparison, length
+):
+    mock, facts = _exercise_cipher(mode)
+    observations = [row for name, row in facts if name == OBSERVATION_PROPERTY]
+    assert all(map(valid_observation, observations))
+    enc = next(row for row in observations if row["operation"] == "C_Encrypt")
+    assert enc["parameters"]["check_method"] == "public_invariant"
+    assert enc["parameters"]["output_length"] == 32
+    assert enc["oracle"]["comparison"] == comparison
+    assert enc["context"].get("returned_length") == length
+    if mode == "ok":
+        assert observations[-1]["parameters"]["check_method"] == "same_provider_round_trip"
+        assert observations[-1]["operation"] == "C_Decrypt" and "decrypt" in mock.calls
+    else:
+        assert "decrypt-init" not in mock.calls
+    if mode == "decrypt-flag-absent":
+        assert enc["context"]["effect"] == "C_Decrypt-flag-not-advertised"

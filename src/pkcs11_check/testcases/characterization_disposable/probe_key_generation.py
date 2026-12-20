@@ -141,10 +141,7 @@ def _generate(objects: OwnedObjects, obs: CryptoObservation, recipe: Recipe) -> 
         attrs.update({ck.CKA_SIGN: True, ck.CKA_VERIFY: True})
     else:
         attrs[ck.CKA_DERIVE] = True
-    key = _generate_owned(objects, obs, attrs, mech_simple(recipe.generator))
-    if key is not None:
-        obs.complete(comparison="not_applicable")
-    return key
+    return _generate_owned(objects, obs, attrs, mech_simple(recipe.generator))
 
 
 def _generate_owned(
@@ -219,18 +216,56 @@ def _metadata(
     )
 
 
-def _available(objects: OwnedObjects, obs: CryptoObservation, bits: int, *entries: str) -> bool:
-    s = objects.session
-    if not s.has_mechanism(str(obs.mechanism)) or not {"C_GetMechanismInfo", *entries}.issubset(
-        s.raw.available_function_names()
-    ):
-        return False
-    metadata = read_metadata(s, obs.mechanism)
-    if metadata["ckrs"][-1] != ck.CKR_OK:
-        fail_measurement(
-            obs.record_property, "C_GetMechanismInfo", metadata["ckrs"][-1], obs.mechanism
-        )
-    return bool(metadata.get("flags", 0) & bits)
+_FOLLOWUP_FLAGS = {
+    "C_Encrypt": ck.CKF_ENCRYPT,
+    "C_Decrypt": ck.CKF_DECRYPT,
+    "C_Sign": ck.CKF_SIGN,
+    "C_Verify": ck.CKF_VERIFY,
+    "C_DeriveKey": ck.CKF_DERIVE,
+}
+
+
+def _record_success_before_followup(
+    objects: OwnedObjects,
+    primary: CryptoObservation,
+    mechanism: ck.CKM,
+    operation: str,
+    *,
+    comparison: Comparison = "not_applicable",
+    facts: PublicFields | None = None,
+    missing_metadata: bool = False,
+) -> bool:
+    """Name an unattempted effect on the preceding actual CKR, never invent a call."""
+    session = objects.session
+    available = session.raw.available_function_names()
+    entries = {operation, "C_GetMechanismInfo"}
+    if operation != "C_DeriveKey":
+        entries.add(operation + "Init")
+    error = None
+    status = None
+    if not session.has_mechanism(str(mechanism)):
+        status = "mechanism-not-listed"
+    elif not entries.issubset(available):
+        status = "entry-unavailable"
+    else:
+        info = read_metadata(session, mechanism)
+        if info["ckrs"][-1] != ck.CKR_OK:
+            status = "flags-error"
+            error = info["ckrs"][-1]
+        elif "flags" not in info:
+            status = "flags-unproven"
+        elif not info["flags"] & _FOLLOWUP_FLAGS[operation]:
+            status = "flag-not-advertised"
+    context = dict(facts or {})
+    absent = ["metadata-entry-unavailable"] if missing_metadata else []
+    if status is not None:
+        absent.append(f"{operation}-{status}")
+    if absent:
+        context["effect"] = ".".join(absent)
+    primary.complete(comparison=comparison, facts=context)
+    if error is not None:
+        fail_measurement(primary.record_property, "C_GetMechanismInfo", error, mechanism)
+    return status is None
 
 
 def _effect_observation(
@@ -282,8 +317,8 @@ def _cipher_params(mechanism: ck.CKM) -> PackedMechanism:
 def _cipher(objects: OwnedObjects, parent: CryptoObservation, key: int, mechanism: ck.CKM) -> None:
     s = objects.session
     enc = _effect_observation(parent, mechanism, "C_Encrypt")
-    if not _available(objects, enc, int(ck.CKF_ENCRYPT), "C_EncryptInit", "C_Encrypt"):
-        return
+    enc.parameters.update(check_method="public_invariant", output_length=len(_MESSAGE))
+    enc.oracle_id = "generated-key-cipher-output-width"
     try:
         ciphertext = encrypt_single(
             s.raw,
@@ -298,12 +333,23 @@ def _cipher(objects: OwnedObjects, parent: CryptoObservation, key: int, mechanis
         if not enc.refusal_if_measured(int(exc.rv), exc.operation or "C_Encrypt"):
             raise
         return
-    enc.complete(comparison="not_applicable", facts={"returned_length": len(ciphertext)})
+    facts: PublicFields = {"returned_length": len(ciphertext)}
     if len(ciphertext) != len(_MESSAGE):
+        enc.complete(
+            comparison="mismatch",
+            facts={**facts, "effect": "C_Decrypt-unattempted-width-mismatch"},
+        )
+        return
+    if not _record_success_before_followup(
+        objects,
+        enc,
+        mechanism,
+        "C_Decrypt",
+        comparison="match",
+        facts=facts,
+    ):
         return
     dec = _effect_observation(parent, mechanism, "C_Decrypt", check=True)
-    if not _available(objects, dec, int(ck.CKF_DECRYPT), "C_DecryptInit", "C_Decrypt"):
-        return
     try:
         plaintext = decrypt_single(
             s.raw,
@@ -340,8 +386,6 @@ def _signature_use(
     sign.oracle_id = "generated-signature-length"
     if packed is not None:
         sign.parameters["mechanism_parameters"] = "explicit"
-    if not _available(objects, sign, int(ck.CKF_SIGN), "C_SignInit", "C_Sign"):
-        return
     try:
         tag = sign_single(
             s.raw, s.sh, signing, mechanism, _MESSAGE, mech_param=packed, output_size_hint=width
@@ -350,17 +394,25 @@ def _signature_use(
         if not sign.refusal_if_measured(int(exc.rv), exc.operation or "C_Sign"):
             raise
         return
-    valid_width = len(tag) == width
-    sign.complete(
-        comparison="match" if valid_width else "mismatch", facts={"returned_length": len(tag)}
-    )
-    if not valid_width:
+    facts: PublicFields = {"returned_length": len(tag)}
+    if len(tag) != width:
+        sign.complete(
+            comparison="mismatch",
+            facts={**facts, "effect": "C_Verify-unattempted-width-mismatch"},
+        )
+        return
+    if not _record_success_before_followup(
+        objects,
+        sign,
+        mechanism,
+        "C_Verify",
+        comparison="match",
+        facts=facts,
+    ):
         return
     verify = _effect_observation(parent, mechanism, "C_Verify", check=True)
     if packed is not None:
         verify.parameters["mechanism_parameters"] = "explicit"
-    if not _available(objects, verify, int(ck.CKF_VERIFY), "C_VerifyInit", "C_Verify"):
-        return
     mechanism_args = packed if packed is not None else mech_simple(mechanism)
     rv = int(s.raw.C_VerifyInit(s.sh, mechanism_args.byref(), verifying))
     if rv != ck.CKR_OK:
@@ -384,8 +436,6 @@ def _hkdf(objects: OwnedObjects, parent: CryptoObservation, base: int) -> None:
     # Fresh generated base bytes are deliberately unknown to the host. A
     # successful independent invocation is observable, not an HKDF KAT.
     derive = _effect_observation(parent, ck.CKM_HKDF_DERIVE, "C_DeriveKey")
-    if not _available(objects, derive, int(ck.CKF_DERIVE), "C_DeriveKey"):
-        return
     params = mech_hkdf(
         derive.mechanism, hash_mech=ck.CKM_SHA256, salt=bytes(range(13)), info=_MESSAGE
     )
@@ -407,8 +457,8 @@ def _hkdf(objects: OwnedObjects, parent: CryptoObservation, base: int) -> None:
         if not derive.refusal_if_measured(int(exc.rv), "C_DeriveKey"):
             raise
         return
-    derive.complete(comparison="not_applicable")
-    _cipher(objects, derive, derived, ck.CKM_AES_ECB)
+    if _record_success_before_followup(objects, derive, ck.CKM_AES_ECB, "C_Encrypt"):
+        _cipher(objects, derive, derived, ck.CKM_AES_ECB)
 
 
 @pytest.mark.parametrize("name", tuple(_RECIPES))
@@ -431,7 +481,21 @@ def test_generated_secret_key_workflow(
     key = _generate(disposable_objects, obs, recipe)
     if key is None:
         return
-    _metadata(disposable_objects, obs, key, recipe.key_type, recipe.key_bytes)
+    operation = {"mac": "C_Sign", "cipher": "C_Encrypt", "hkdf": "C_DeriveKey"}[recipe.use]
+    has_metadata = (
+        "C_GetAttributeValue" in disposable_objects.session.raw.available_function_names()
+    )
+    effect_ready = _record_success_before_followup(
+        disposable_objects,
+        obs,
+        recipe.operation_mechanism,
+        operation,
+        missing_metadata=not has_metadata,
+    )
+    if has_metadata:
+        _metadata(disposable_objects, obs, key, recipe.key_type, recipe.key_bytes)
+    if not effect_ready:
+        return
     if recipe.use == "mac":
         _signature_use(
             disposable_objects, obs, key, key, recipe.operation_mechanism, recipe.tag_bytes
@@ -544,10 +608,16 @@ def test_generated_signing_pair_workflow(
         ):
             raise
         return
-    obs.complete(comparison="not_applicable")
-    _signature_use(
-        disposable_objects, obs, sign, verify, recipe.effect, recipe.signature_bytes, packed=packed
-    )
+    if _record_success_before_followup(disposable_objects, obs, recipe.effect, "C_Sign"):
+        _signature_use(
+            disposable_objects,
+            obs,
+            sign,
+            verify,
+            recipe.effect,
+            recipe.signature_bytes,
+            packed=packed,
+        )
 
 
 # Fixed published/test-only inputs, not production password parameters.
@@ -637,5 +707,10 @@ def test_generated_hotp_key_public_metadata(
         mech_simple(mechanism),
     )
     if key is not None:
-        obs.complete(comparison="not_applicable")
-        _metadata(disposable_objects, obs, key, ck.CKK_HOTP, width)
+        if "C_GetAttributeValue" not in disposable_objects.session.raw.available_function_names():
+            obs.complete(
+                comparison="not_applicable", facts={"effect": "metadata-entry-unavailable"}
+            )
+        else:
+            obs.complete(comparison="not_applicable")
+            _metadata(disposable_objects, obs, key, ck.CKK_HOTP, width)
