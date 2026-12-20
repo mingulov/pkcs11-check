@@ -318,16 +318,16 @@ def _hmac(
     key: int,
     expected: bytes | None = None,
 ) -> bytes | None:
-    result = _sign(objects, obs, key, mech_simple(obs.mechanism), MESSAGE, 32)
-    if result is None:
-        return None
-    facts: PublicFields = {"returned_length": len(result)}
     if expected is not None:
         obs.parameters["check_method"] = (
             "same_provider_round_trip"
             if obs.oracle_id == _KEM_EFFECT
             else "independent_implementation"
         )
+    result = _sign(objects, obs, key, mech_simple(obs.mechanism), MESSAGE, 32)
+    if result is None:
+        return None
+    facts: PublicFields = {"returned_length": len(result)}
     if len(result) != 32:
         obs.complete(comparison="mismatch", facts=facts)
         return None

@@ -214,6 +214,7 @@ def test_owned_session_aes_lifecycle(
                 "key_encoding": "aes",
                 "output_capacity": len(expected),
                 "input_form": "owned-session-object-lifecycle",
+                "check_method": "independent_implementation",
             },
             oracle_id="owned-lifecycle-host-aes-known-answer",
             record_property=record_property,

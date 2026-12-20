@@ -145,6 +145,10 @@ def _exercise(mode="ok"):
 def test_lifecycle_separates_original_copy_and_effect():
     raw, rows = _exercise()
     assert raw.updated
+    assert [row["parameters"]["check_method"] for row in rows[-2:]] == [
+        "independent_implementation",
+        "independent_implementation",
+    ]
     by_operation = [row["operation"] for row in rows]
     assert by_operation == [
         "C_CreateObject",
