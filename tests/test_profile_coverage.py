@@ -178,6 +178,68 @@ def test_cli_summary_and_json_keep_real_parameter_differences(tmp_path: Path, ca
     assert "Exact observed parameter tuples" not in text
 
 
+def test_snapshot_coverage_requires_a_completed_receipt_in_its_own_segment(tmp_path, capsys):
+    from pkcs11_check.raw.types_std import CKF_DIGEST
+    from pkcs11_check.report.profile import main
+
+    class DigestModule(Module):
+        def C_GetMechanismInfo(self, slot, mechanism, ptr):  # noqa: N802
+            rv = super().C_GetMechanismInfo(slot, mechanism, ptr)
+            ptr._obj.flags = CKF_DIGEST
+            return rv
+
+    def collect_with_receipt(entries, receipt, *, final="passed"):
+        # Build a real emitted inventory, then keep the adjacent synthetic call
+        # in that native segment so the reader, rather than a mock, binds it.
+        collect(DigestModule(*listing(SHA)), entries)
+        finished = entries.pop()
+        entries.extend([phase("setup"), phase("call", facts=[receipt]), phase("teardown", final)])
+        entries.append(finished)
+
+    raw = []
+    match = _receipt(SHA, "CKM_SHA256")
+    refusal = _receipt(SHA, "CKM_SHA256", kind="rejected", stage="C_DigestInit")
+    collect(DigestModule(*listing(SHA)), raw)
+    collect_with_receipt(raw, refusal)
+    collect_with_receipt(raw, match, final="failed")
+    collect_with_receipt(raw, match)
+    raw.extend(session(phase("setup"), phase("call", facts=[match]), phase("teardown")))
+    native = capture(tmp_path / "saved.jsonl", raw)
+    args = ["--report", str(native)]
+
+    assert main([*args, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    [mechanism] = data["mechanism_matrix"]
+    inventories = mechanism["profiles"]["profile"]["inventories"]
+    assert [row["metadata"]["unmeasured_flags"] for row in inventories] == [[], [], [], []]
+    assert [row["metadata"]["native_segment_unmeasured_flags"] for row in inventories] == [
+        ["CKF_DIGEST"],
+        [],
+        ["CKF_DIGEST"],
+        [],
+    ]
+    summaries = data["coverage"]["profile"]["inventories"]
+    assert [row["measured_ids"] for row in summaries] == [1, 1, 1, 1]  # report-wide overlap
+    segment_summaries = [row["native_segment_coverage"] for row in summaries]
+    assert [item["measured_ids"] for item in segment_summaries] == [0, 1, 0, 1]
+    assert [item["matched_ids"] for item in segment_summaries] == [0, 0, 0, 1]
+    assert [item["unmeasured_flags"] for item in segment_summaries] == [1, 0, 1, 0]
+
+    assert main([*args, "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert "report-wide overlap" in text and "same native segment" in text
+    assert main([*args, "--json", "--merged"]) == 0
+    unbound = json.loads(capsys.readouterr().out)
+    assert [
+        row["native_segment_coverage"] for row in unbound["coverage"]["profile"]["inventories"]
+    ] == [None] * 4
+    [mechanism] = unbound["mechanism_matrix"]
+    assert [
+        row["metadata"]["native_segment_unmeasured_flags"]
+        for row in mechanism["profiles"]["profile"]["inventories"]
+    ] == [None] * 4
+
+
 def test_summary_groups_sixty_labels_by_public_values_even_with_equal_ckrs(tmp_path, capsys):
     from pkcs11_check.report.profile import main
 

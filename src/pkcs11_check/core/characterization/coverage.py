@@ -21,11 +21,14 @@ from pkcs11_check.raw.types_std import CKM_VENDOR_DEFINED
 
 type Profiles = Mapping[str, dict[str, Any] | None]
 type Records = list[dict[str, Any]]
+type SegmentEvidence = dict[int, dict[int, dict[str, set[str]]]]
 
 
-def _operations(profile: dict[str, Any]) -> dict[int, dict[str, Any]]:
+def _operations(profile: dict[str, Any]) -> tuple[dict[int, dict[str, Any]], SegmentEvidence]:
     """Count only literal operation receipts. A refusal is still an observation."""
     operations: dict[int, dict[str, Any]] = defaultdict(dict)
+    segments: SegmentEvidence = {}
+    bound = profile["source"]["phase_binding"] == "recorded-segment"
     for attempt in profile["attempts"]:
         for item in attempt["observations"]:
             flag = OPERATIONS.get(item["operation"])
@@ -52,6 +55,9 @@ def _operations(profile: dict[str, Any]) -> dict[int, dict[str, Any]]:
             op["recorded"][label] += 1
             if attempt["collection"] == "passed":
                 op["passed"][label] += 1
+                if bound:
+                    by_id = segments.setdefault(attempt["segment"], {})
+                    by_id.setdefault(mid, {}).setdefault(flag, set()).add(label)
                 if label == "match":
                     method = item["parameters"].get("check_method", "unspecified")
                     op["passed_matches_by_method"][method] += 1
@@ -64,19 +70,21 @@ def _operations(profile: dict[str, Any]) -> dict[int, dict[str, Any]]:
         for op in by_flag.values():
             for key in ("stages", "call_shapes"):
                 op[key] = sorted(op[key])
-    return dict(operations)
+    return dict(operations), segments
 
 
-def _index_inventory(profile: dict[str, Any]) -> Records:
+def _index_inventory(profile: dict[str, Any], segments: SegmentEvidence) -> Records:
     indexes = []
     for index, entry in enumerate(profile.get("inventories", [])):
         snapshot = entry["snapshot"]
         ids = snapshot["mechanism_ids"]
+        scoped = entry["binding"] == "recorded-segment" and entry["collection"] == "passed"
         indexes.append(
             {
                 "index": index,
                 "ids": None if ids is None else set(ids),
                 "metadata": {row["id"]: row for row in snapshot["metadata"]},
+                "segment_operations": segments.get(entry["segment"], {}) if scoped else None,
             }
         )
     return indexes
@@ -90,11 +98,23 @@ def _cell(mid: int, inventories: Records, operations: dict[str, Any]) -> dict[st
     for entry in inventories:
         listed = None if entry["ids"] is None else mid in entry["ids"]
         info = entry["metadata"].get(mid)
+        segment = entry["segment_operations"]
+        local = None if segment is None else segment.get(mid, {})
+        decoded = None if info is None else decoded_info(info, measured)
+        if decoded is not None and "operation_flags" in decoded:
+            decoded["native_segment_unmeasured_flags"] = (
+                None if local is None else sorted(set(decoded["operation_flags"]) - local.keys())
+            )
         facts.append(
             {
                 "index": entry["index"],
                 "listed": listed,
-                "metadata": None if info is None else decoded_info(info, measured),
+                "metadata": decoded,
+                "native_segment_operations": (
+                    None
+                    if local is None
+                    else {flag: sorted(outcomes) for flag, outcomes in local.items()}
+                ),
             }
         )
     known = {s["listed"] for s in facts if s["listed"] is not None}
@@ -114,7 +134,8 @@ def mechanism_matrix(profiles: Profiles) -> Records:
     for label, profile in profiles.items():
         if profile is None:
             continue
-        inventories, operations = _index_inventory(profile), _operations(profile)
+        operations, segments = _operations(profile)
+        inventories = _index_inventory(profile, segments)
         indexes[label] = (inventories, operations)
         ids = set(operations)
         for entry in inventories:
@@ -211,6 +232,7 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
             "known_operation_flags": 0,
             "unmeasured_flags": 0,
             "unknown_flag_sets": 0,
+            "native_segment_coverage": None,
         }
         if ids is not None:
             distinct = set(ids)
@@ -222,13 +244,26 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
                 matched_ids=len(distinct & matched),
                 without_operation=len(distinct - measured),
             )
+            scoped = item["binding"] == "recorded-segment" and item["collection"] == "passed"
+            segment_measured = segment_matched = segment_unmeasured = 0
             for mid in distinct:
-                meta = cells[mid]["inventories"][index]["metadata"]
+                inventory = cells[mid]["inventories"][index]
+                meta = inventory["metadata"]
                 if meta is None or "operation_flags" not in meta:
                     info["unknown_flag_sets"] += 1
                 else:
                     info["known_operation_flags"] += len(meta["operation_flags"])
                     info["unmeasured_flags"] += len(meta["unmeasured_flags"])
+                    segment_unmeasured += len(meta["native_segment_unmeasured_flags"] or ())
+                if operations := inventory["native_segment_operations"]:
+                    segment_measured += 1
+                    segment_matched += any("match" in outcomes for outcomes in operations.values())
+            if scoped:
+                info["native_segment_coverage"] = {
+                    "measured_ids": segment_measured,
+                    "matched_ids": segment_matched,
+                    "unmeasured_flags": segment_unmeasured,
+                }
         inventories.append(info)
     return {
         "operation_pairs": _operation_pairs(cells),

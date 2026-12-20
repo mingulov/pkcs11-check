@@ -119,9 +119,15 @@ Missing shards and unstarted cases are not provider refusals.
   while leaving the effect unchecked.
 - `coverage[LABEL]` juxtaposes the IDs and flags in each snapshot with the
   completed operation measurements in the same supplied report. This is
-  a navigation aid across isolated sessions. It cannot certify what a
-  different worker or slot advertised. Missing metadata leaves its flags
-  unknown. Legacy names and native counters never supply numeric inventory.
+  report-wide overlap, a navigation aid across isolated sessions, not proof
+  that any particular snapshot's worker or slot ran an operation. The
+  separate `native_segment_coverage` counts completed operations recorded
+  in the same native log segment as a complete, bound snapshot. Per-ID
+  `native_segment_operations` and `native_segment_unmeasured_flags` follow
+  that boundary. In a call-only merge or incomplete inventory those scoped
+  fields are unknown (`null`), not zero. Even a matching segment does not
+  identify a physical token. Missing metadata leaves flags unknown.
+  Legacy names and native counters never supply numeric inventory.
 - `coverage[LABEL].operation_pairs` counts distinct (numeric mechanism ID,
   operation flag) pairs represented in the supplied report, including operations
   outside the earlier advertised flags. It is not a count of retries or
