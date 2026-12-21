@@ -835,8 +835,8 @@ def test_mech_chacha20_poly1305_sets_nonce_and_no_aad() -> None:
     assert m.ck.mechanism == CKM_CHACHA20_POLY1305
     params = m.params
     assert isinstance(params, CK_SALSA20_CHACHA20_POLY1305_PARAMS)
-    assert params.ulNonceLen == 12
-    assert params.pNonce is not None
+    assert params.ulNonceLen == 96
+    assert ctypes.string_at(params.pNonce, len(nonce)) == nonce
     assert params.ulAADLen == 0
     assert params.pAAD is None
 
@@ -865,8 +865,8 @@ def test_mech_salsa20_poly1305_sets_nonce_and_aad() -> None:
     assert mech.ck.mechanism == CKM_SALSA20_POLY1305
     params = mech.params
     assert isinstance(params, CK_SALSA20_CHACHA20_POLY1305_PARAMS)
-    assert params.ulNonceLen == len(nonce)
-    assert params.pNonce is not None
+    assert params.ulNonceLen == 64
+    assert ctypes.string_at(params.pNonce, len(nonce)) == nonce
     assert params.ulAADLen == len(aad)
     assert params.pAAD is not None
 
@@ -1547,19 +1547,23 @@ def test_mech_ccm_message_rejects_negative_lengths() -> None:
         mech_ccm_message(CKM_AES_CCM, b"\x00" * 12, mac_len=-1)
 
 
-def test_mech_chacha20_poly1305_message_packs_caller_nonce_and_tag_buffer() -> None:
+@pytest.mark.parametrize(("nonce_size", "nonce_bits"), [(8, 64), (12, 96), (24, 192)])
+def test_mech_chacha20_poly1305_message_packs_caller_nonce_and_tag_buffer(
+    nonce_size: int, nonce_bits: int
+) -> None:
     from pkcs11_check.raw.pack import mech_chacha20_poly1305_message
     from pkcs11_check.raw.types_std import (
         CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS,
         CKM_CHACHA20_POLY1305,
     )
 
-    nonce = bytes(range(12))
+    nonce = bytes(range(nonce_size))
     mech = mech_chacha20_poly1305_message(CKM_CHACHA20_POLY1305, nonce)
 
     params = mech.params
     assert isinstance(params, CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS)
-    assert params.ulNonceLen == 12
+    assert params.ulNonceLen == nonce_bits
+    assert ctypes.string_at(params.pNonce, nonce_size) == nonce
     assert mech.buffer_bytes("tag") == b"\x00" * 16
 
 
@@ -1585,37 +1589,40 @@ def test_mech_chacha20_poly1305_message_rejects_negative_tag_len() -> None:
         mech_chacha20_poly1305_message(CKM_CHACHA20_POLY1305, b"\x00" * 12, tag_len=-1)
 
 
-def test_chacha_nonce_len_is_bytes_not_bits() -> None:
-    """ulNonceLen is bytes in both AEAD packers (v3.0 section 2.28 classic,
-    section 2.61.2 message); only the ulNonceBits stream-cipher fields are bits."""
+@pytest.mark.parametrize(("nonce_size", "nonce_bits"), [(8, 64), (12, 96), (24, 192)])
+def test_chacha_classic_and_message_pack_nonce_bit_lengths(
+    nonce_size: int, nonce_bits: int
+) -> None:
     from pkcs11_check.raw.pack import (
         mech_chacha20_poly1305,
         mech_chacha20_poly1305_message,
     )
     from pkcs11_check.raw.types_std import CKM_CHACHA20_POLY1305
 
-    nonce = b"\x11" * 12
+    nonce = bytes(range(nonce_size))
     classic = mech_chacha20_poly1305(CKM_CHACHA20_POLY1305, nonce)
     message = mech_chacha20_poly1305_message(CKM_CHACHA20_POLY1305, nonce)
-    assert classic.params.ulNonceLen == 12
-    assert message.params.ulNonceLen == 12
+    assert classic.params.ulNonceLen == message.params.ulNonceLen == nonce_bits
+    assert ctypes.string_at(classic.params.pNonce, nonce_size) == nonce
+    assert ctypes.string_at(message.params.pNonce, nonce_size) == nonce
 
 
-def test_mech_salsa20_poly1305_message_packs_msg_struct() -> None:
+@pytest.mark.parametrize(("nonce_size", "nonce_bits"), [(8, 64), (24, 192)])
+def test_mech_salsa20_poly1305_message_packs_msg_struct(nonce_size: int, nonce_bits: int) -> None:
     from pkcs11_check.raw.pack import mech_salsa20_poly1305_message
     from pkcs11_check.raw.types_std import (
         CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS,
         CKM_SALSA20_POLY1305,
     )
 
-    nonce = b"\x22" * 8
+    nonce = bytes(range(nonce_size))
     m = mech_salsa20_poly1305_message(CKM_SALSA20_POLY1305, nonce)
 
     assert m.ck.mechanism == CKM_SALSA20_POLY1305
     params = m.params
     assert isinstance(params, CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS)
-    assert params.ulNonceLen == 8
-    assert params.pNonce is not None
+    assert params.ulNonceLen == nonce_bits
+    assert ctypes.string_at(params.pNonce, nonce_size) == nonce
     assert m.buffer_bytes("tag") == b"\x00" * 16
 
 

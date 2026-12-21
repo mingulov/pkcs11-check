@@ -1144,14 +1144,16 @@ def _normal_cipher(mech: Any, key: bytes, data: bytes, encrypt: bool) -> bytes:
         p = ctypes.cast(mech.pParameter, ctypes.POINTER(ck.CK_CCM_PARAMS)).contents
         assert p.ulDataLen == len(data) - (0 if encrypt else p.ulMACLen)
         aead = AESCCM(key, tag_length=p.ulMACLen)
+        nonce_size = p.ulNonceLen
     else:
         assert mechanism == ck.CKM_CHACHA20_POLY1305
         p = ctypes.cast(
             mech.pParameter, ctypes.POINTER(ck.CK_SALSA20_CHACHA20_POLY1305_PARAMS)
         ).contents
-        assert p.ulNonceLen == 12
+        assert p.ulNonceLen == 96
         aead = ChaCha20Poly1305(key)
-    nonce = ctypes.string_at(p.pNonce, p.ulNonceLen)
+        nonce_size = p.ulNonceLen // 8
+    nonce = ctypes.string_at(p.pNonce, nonce_size)
     aad = ctypes.string_at(p.pAAD, p.ulAADLen) if p.pAAD else None
     return aead.encrypt(nonce, data, aad) if encrypt else aead.decrypt(nonce, data, aad)
 
