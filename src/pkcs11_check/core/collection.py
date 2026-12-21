@@ -1215,7 +1215,10 @@ def load_collection_completed(path: Path) -> CollectionCompletion | None:
     reads -- it bypasses the cache and the current helper always
     writes the signal.
     """
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    return _parse_collection_completed(json.loads(path.read_text(encoding="utf-8")), path)
+
+
+def _parse_collection_completed(raw: object, path: Path) -> CollectionCompletion | None:
     if not isinstance(raw, dict):
         raise ValueError(f"invalid collection manifest: {path}")
     signal = raw.get("completion")
@@ -1282,7 +1285,12 @@ def load_collection_manifest_with_skips(
     loudly when malformed, but a missing ``collection_skips`` key (old
     manifests and cache entries) simply means no skips.
     """
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    return _parse_collection_rows(json.loads(path.read_text(encoding="utf-8")), path)
+
+
+def _parse_collection_rows(
+    raw: object, path: Path
+) -> tuple[list[CollectedPytestItem], list[CollectedSkip]]:
     raw_items = raw.get("items", raw) if isinstance(raw, dict) else raw
     if not isinstance(raw_items, list):
         msg = f"invalid collection manifest: {path}"
@@ -1599,8 +1607,12 @@ def _run_collection_helper(
         if not output_path.exists():
             return [], [], _synthetic_incomplete_completion(completed.returncode)
 
-        items, skips = load_collection_manifest_with_skips(output_path)
-        signal = load_collection_completed(output_path)
+        # Keep the rows and their completion signal on the same decoded
+        # output. A second parse would read and decode the entire roster
+        # again, just to retrieve the small completion object.
+        raw = json.loads(output_path.read_text(encoding="utf-8"))
+        items, skips = _parse_collection_rows(raw, output_path)
+        signal = _parse_collection_completed(raw, output_path)
         if signal is None:
             signal = _synthetic_incomplete_completion(completed.returncode)
         return items, skips, signal
