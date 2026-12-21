@@ -150,7 +150,26 @@ class _Attempt:
         statuses = {signature_cancel_status(row) for row in self.observations}
         if statuses.intersection({"failed", "interrupted"}):
             return False
-        if "unavailable" in statuses:
+        needs_close = "unavailable" in statuses
+        case = testcases_tail(self.node).removeprefix("testcases/").split("[", 1)[0]
+        if case in {
+            "characterization_disposable/probe_aead_message.py::test_aead_message_public_answer",
+            "characterization_disposable/probe_dual_operations.py::test_dual_operation_known_answer",
+        }:
+            for row in self.observations:
+                context = row["context"]
+                stage = context.get("cleanup_stage")
+                rv = context.get("cleanup_cancel_ckr")
+                if context.get("cleanup_deferred_to_session_close"):
+                    if stage is not None or rv is not None:
+                        return False
+                    needs_close = True
+                elif (stage is not None or rv is not None) and (stage, rv) != (
+                    "C_SessionCancel",
+                    0,
+                ):
+                    return False
+        if needs_close:
             close = [row for row in self.cleanup if row["operation"] == "close_session"]
             return close == [{"operation": "close_session", "ckr": 0, "outcome": "ok"}]
         return True

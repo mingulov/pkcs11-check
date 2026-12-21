@@ -1,16 +1,19 @@
 """Provider-free AEAD message calls through the owned session and native reporter."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core.characterization.coverage import _operations
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.report.profile import main as report_main
+from tests.test_characterization_native_profile import capture, phase, session
 from tests.test_profile_disposable_admission import _native_child
 
 _LEAF = "probe_aead_message.py::test_aead_message_public_answer"
@@ -18,7 +21,7 @@ _LEAF = "probe_aead_message.py::test_aead_message_public_answer"
 
 def _receipt(tmp_path: Path, mode: str) -> tuple[dict[str, Any], list[str]]:
     result, _, _, traces = _native_child(tmp_path, f"aead-forms-{mode}")
-    assert result.returncode == int(mode in ("cancel-interrupted", "cancel-refused")), (
+    assert result.returncode == int(mode.startswith(("cancel-", "device-"))), (
         result.stdout,
         result.stderr,
     )
@@ -45,6 +48,8 @@ def test_message_aead_matrix_uses_both_directions_and_owned_objects(tmp_path: Pa
         assert params["tag_layout"] == "separate"
         assert ctx["returned_length"] == params["message_length"]
         assert ctx["returned_stage"] == f"C_Message{action}Final"
+        assert ctx["aead_data_comparison"] == "match" and ctx["aead_final_ckr"] == ck.CKR_OK
+        assert ctx["reported_length"] == ctx["returned_length"]
         if params["iv_form"] == "generated":
             assert params["check_method"] == "independent_implementation"
             assert ctx["iv_changed_after_data"] is True
@@ -140,7 +145,7 @@ def test_message_aead_refusal_and_cleanup_are_retained(
         ("no-output-zero-length", "mismatch", 0, "no-output"),
         ("no-output-generated", "mismatch", 0, "no-output"),
         ("no-output-generated-zero-length", "mismatch", 0, "no-output"),
-        ("partial-output", "mismatch", 13, "incomplete-output"),
+        ("partial-output", "not_applicable", 13, "incomplete-output"),
         ("nonce-unchanged", "not_applicable", None, None),
         ("nonce-length-only", "not_applicable", None, None),
     ],
@@ -188,3 +193,141 @@ def test_new_aead_message_forms_are_full_disposable_only() -> None:
     for flags in (["--quick", "--disposable"], ["--full"]):
         result = runner.invoke(app, ["profile", "--list", *flags])
         assert result.exit_code == 0 and _LEAF not in result.stdout
+
+
+@pytest.mark.parametrize("direction", ["encrypt", "decrypt"])
+@pytest.mark.parametrize("form", ["single", "multipart"])
+@pytest.mark.parametrize("delivery", ["correct", "mutated"])
+def test_aead_data_receipt_survives_final_refusal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], direction: str, form: str, delivery: str
+) -> None:
+    attempt, _ = _receipt(tmp_path, f"final-refused-{delivery}-{form}-{direction}")
+    (row,) = attempt["observations"]
+    expected = "match" if delivery == "correct" else "mismatch"
+    context = row["context"]
+    action = direction.title()
+    assert context["aead_data_stage"] == f"C_{action}Message" + (
+        "Next" if form == "multipart" else ""
+    )
+    assert context["aead_data_ckr"] == ck.CKR_OK
+    assert context["aead_data_comparison"] == expected
+    assert context["aead_data_length"] == row["parameters"]["message_length"]
+    assert context["aead_final_ckr"] == ck.CKR_FUNCTION_NOT_SUPPORTED
+    assert row["oracle"]["comparison"] == "not_applicable"
+    report = tmp_path / "report.jsonl"
+    operations, _, _ = _operations(profile_report(report))
+    evidence = operations[int(ck.CKM_AES_CCM)][f"CKF_MESSAGE_{direction.upper()}"]
+    assert evidence["aead_message_data"] == {expected: 1}
+    assert evidence["passed"] == {"refused": 1}
+    assert not evidence["passed_matches_by_method"]
+    args = ["--report", str(report)]
+    assert report_main([*args, "--json"]) == 0
+    document = json.loads(capsys.readouterr().out)
+    (parsed,) = document["profiles"]["profile"]["attempts"]
+    assert parsed["observations"] == [row]
+    cell = next(item for item in document["mechanism_matrix"] if item["hex"] == "0x00001088")
+    op = cell["profiles"]["profile"]["operations"][f"CKF_MESSAGE_{direction.upper()}"]
+    assert op["aead_message_data"] == {expected: 1}
+    assert report_main(args) == 0
+    rendered = capsys.readouterr().out
+    assert f'"aead_data_comparison": "{expected}"' in rendered
+    assert f"AEAD message data {expected}=1" in rendered
+
+
+@pytest.mark.parametrize(("mode", "length"), [("prefix", 7), ("interior", -1), ("one", 1)])
+def test_aead_sparse_output_is_not_established(tmp_path: Path, mode: str, length: int) -> None:
+    attempt, _ = _receipt(tmp_path, f"sparse-{mode}")
+    (row,) = attempt["observations"]
+    context = row["context"]
+    reported = row["parameters"]["message_length"]
+    assert context["reported_length"] == reported
+    assert context["returned_length"] == (reported - 1 if length == -1 else length)
+    assert context["effect"] == "incomplete-output"
+    assert row["oracle"]["comparison"] == "not_applicable"
+
+
+@pytest.mark.parametrize(
+    ("mode", "steps", "index"),
+    [
+        ("device-first", 2, 0),
+        ("device-terminal", 3, 1),
+        ("device-final", 4, 1),
+    ],
+)
+def test_aead_device_error_keeps_stage_progress(
+    tmp_path: Path, mode: str, steps: int, index: int
+) -> None:
+    attempt, _ = _receipt(tmp_path, mode)
+    assert attempt["collection"] == "failed"
+    error = attempt["measurement_error"]
+    assert error["ckr"] == ck.CKR_DEVICE_ERROR
+    ctx = error["context"]
+    assert ctx["aead_next_index"] == index and ctx["completed_steps"] == steps
+    assert ctx["cleanup_cancel_ckr"] == ck.CKR_OK
+    if mode == "device-final":
+        assert (
+            ctx["aead_data_comparison"] == "match" and ctx["aead_final_ckr"] == ck.CKR_DEVICE_ERROR
+        )
+    else:
+        assert error["stage"] == "C_EncryptMessageNext"
+        if mode == "device-terminal":
+            assert ctx["reported_length"] == ctx["returned_length"] == 13
+    operations, _, _ = _operations(profile_report(tmp_path / "report.jsonl"))
+    evidence = operations[int(ck.CKM_AES_CCM)]["CKF_MESSAGE_ENCRYPT"]
+    assert evidence["partial"] == 1 and not evidence["passed"] and not evidence["recorded"]
+
+
+@pytest.mark.parametrize("close", ["missing", "ok", "failed", "contradictory"])
+def test_aead_deferred_cleanup_requires_bound_clean_close(tmp_path: Path, close: str) -> None:
+    node = f"testcases/characterization_disposable/{_LEAF}"
+    obs: dict[str, Any] = {
+        "operation": "C_EncryptMessage",
+        "mechanism": "CKM_AES_CCM",
+        "parameters": {},
+        "ckr": int(ck.CKR_FUNCTION_NOT_SUPPORTED),
+        "behavior": "refused",
+        "oracle": {"id": "public-case", "comparison": "not_applicable"},
+        "context": {
+            "call_shape": "message",
+            "returned_stage": "C_EncryptMessage",
+            "cleanup_deferred_to_session_close": True,
+        },
+    }
+    receipt = {
+        "kind": "fixture_cleanup",
+        "phase": "teardown",
+        "fixture": "p11_characterization_disposable_session",
+        "parent_nodeid": node,
+        "operation": "close_session",
+        "rv": 0,
+        "outcome": "ok",
+    }
+    if close == "failed":
+        receipt.update(rv=int(ck.CKR_DEVICE_ERROR), outcome="error")
+    if close == "contradictory":
+        obs["context"]["cleanup_cancel_ckr"] = int(ck.CKR_OK)
+    make_phase = cast(Callable[..., dict[str, Any]], phase)
+    make_session = cast(Callable[..., list[dict[str, Any]]], session)
+    teardown = make_phase("teardown", node=node)
+    if close != "missing":
+        teardown["user_properties"].append(("pkcs11_process_observations", [receipt]))
+    path = capture(
+        tmp_path / "cleanup.jsonl",
+        make_session(
+            make_phase("setup", node=node), make_phase("call", node=node, facts=[obs]), teardown
+        ),
+    )
+    profile = profile_report(path)
+    (attempt,) = profile["attempts"]
+    assert attempt["collection"] == ("passed" if close == "ok" else "inconclusive")
+    operations, _, _ = _operations(profile)
+    evidence = operations[int(ck.CKM_AES_CCM)]["CKF_MESSAGE_ENCRYPT"]
+    assert evidence["passed"] == ({"refused": 1} if close == "ok" else {})
+
+
+def test_aead_independent_match_establishes_seed_coincidence(tmp_path: Path) -> None:
+    attempt, _ = _receipt(tmp_path, "generated-seed-coincidence")
+    (row,) = attempt["observations"]
+    assert row["parameters"]["check_method"] == "independent_implementation"
+    assert row["oracle"]["comparison"] == "match"
+    assert row["context"]["returned_length"] == row["parameters"]["message_length"]

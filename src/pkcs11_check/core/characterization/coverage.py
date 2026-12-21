@@ -66,11 +66,13 @@ def _operations(
         if error is not None and "context" in error:
             receipts.append(error)
         for item in receipts:
-            flag = OPERATIONS.get(item["operation"])
-            if flag is None:
-                continue
             context = item["context"]
             unexpected = item is error
+            flag = OPERATIONS.get(item["operation"])
+            if unexpected and "dual_peer_init_ckr" in context and flag is None:
+                flag = _FLAG_BY_STAGE.get(item["operation"])
+            if flag is None:
+                continue
             mid = item["mechanism_id"] if unexpected else context.get("mechanism_id")
             if mid is None and not unexpected:
                 mid = mechanism_id(item["mechanism"])
@@ -95,6 +97,8 @@ def _operations(
             if "data_comparison" in context:
                 data_label = "rejected" if context["data_ckr"] else context["data_comparison"]
                 op.setdefault("message_data", Counter())[data_label] += 1
+            if "aead_data_comparison" in context:
+                op.setdefault("aead_message_data", Counter())[context["aead_data_comparison"]] += 1
             if stage is not None:
                 op["stages"].add(stage)
             if "call_shape" in context:
