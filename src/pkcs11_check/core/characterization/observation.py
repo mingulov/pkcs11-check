@@ -421,6 +421,25 @@ def aead_data_comparison(
                 or established > capacity
             ):
                 return None
+
+            # The probe checks geometry at Begin and at each data call. It reads
+            # the final nonce after the last geometry check without another
+            # provider call. Thus a match retains the declared lengths and the
+            # final nonce is unchanged for caller input or changed for generation.
+            for field in ("iv_length", "iv_bits"):
+                observed = f"{field}_after_data"
+                if (
+                    field in parameters
+                    and observed in context
+                    and context[observed] != parameters[field]
+                ):
+                    return None
+            nonce_form = parameters.get("iv_form")
+            nonce_changed = context.get("iv_changed_after_data")
+            if (nonce_form == "caller" and nonce_changed is True) or (
+                nonce_form == "generated" and nonce_changed is False
+            ):
+                return None
     return comparison
 
 
