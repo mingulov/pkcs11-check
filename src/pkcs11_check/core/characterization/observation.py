@@ -384,6 +384,20 @@ def _consistent_aead_receipt(
     )
 
 
+def dual_cipher_direction(operation: str, stage: str | None) -> str | None:
+    """Bind the literal dual update or its cipher component to a same-direction stage."""
+    if action := _DUAL_CIPHER_BY_OPERATION.get(operation):
+        if stage in (operation, f"C_{action}Init", f"C_{action}Final"):
+            return action
+    elif operation in ("C_Encrypt", "C_Decrypt"):
+        action = operation.removeprefix("C_")
+        if stage in (operation + "Init", operation + "Final") or (
+            stage is not None and _DUAL_CIPHER_BY_OPERATION.get(stage) == action
+        ):
+            return action
+    return None
+
+
 def valid_error_progress(value: object, operation: str, stage: str | None, ckr: int) -> bool:
     """Optional closed-vocabulary progress on a stage-bound measurement error."""
     if not isinstance(value, dict) or stage is None:
@@ -413,13 +427,10 @@ def valid_error_progress(value: object, operation: str, stage: str | None, ckr: 
         )
 
     if shape == "sequence":
-        cipher = _DUAL_CIPHER_BY_OPERATION.get(operation)
-        if cipher:
-            stages = {operation, f"C_{cipher}Init", f"C_{cipher}Final"}
-        else:
-            stages = {operation} if operation in _DUAL_COMPANION_STAGES else set()
+        cipher = dual_cipher_direction(operation, stage)
+        companion = operation in _DUAL_COMPANION_STAGES and stage == operation
         return (
-            stage in stages
+            (cipher is not None or companion)
             and value.keys() <= _DUAL_PROGRESS_FIELDS
             and _public_metadata(value, limit=len(_DUAL_PROGRESS_FIELDS))
         )

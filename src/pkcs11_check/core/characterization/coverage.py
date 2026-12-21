@@ -16,7 +16,7 @@ from pkcs11_check.core.characterization.mechanisms import (
     size_unit,
     standard_names,
 )
-from pkcs11_check.core.characterization.observation import observed_label
+from pkcs11_check.core.characterization.observation import dual_cipher_direction, observed_label
 from pkcs11_check.raw.api import OPTIONAL_XOF_EXPORTS
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
 from pkcs11_check.raw.types_std import CKM_VENDOR_DEFINED
@@ -68,8 +68,14 @@ def _operations(
         for item in receipts:
             context = item["context"]
             unexpected = item is error
+            stage = item["stage"] if unexpected else context.get("returned_stage")
+            dual_cipher = None
+            if unexpected and context.get("call_shape") == "sequence":
+                dual_cipher = dual_cipher_direction(item["operation"], stage)
             flag = OPERATIONS.get(item["operation"])
-            if unexpected and "dual_peer_init_ckr" in context and flag is None:
+            if dual_cipher is not None:
+                flag = OPERATIONS[f"C_{dual_cipher}"]
+            elif unexpected and "dual_peer_init_ckr" in context and flag is None:
                 flag = _FLAG_BY_STAGE.get(item["operation"])
             if flag is None:
                 continue
@@ -78,8 +84,7 @@ def _operations(
                 mid = mechanism_id(item["mechanism"])
             if mid is None:
                 continue
-            stage = item["stage"] if unexpected else context.get("returned_stage")
-            if stage is not None and _FLAG_BY_STAGE.get(stage) != flag:
+            if stage is not None and dual_cipher is None and _FLAG_BY_STAGE.get(stage) != flag:
                 if not unexpected:
                     follow_ups[mid][f"{item['operation']} -> {stage}"] += 1
                 continue
