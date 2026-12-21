@@ -23,9 +23,11 @@ from pkcs11_check.raw.types_std import (
     CKR_RANDOM_NO_RNG,
     CKR_SEED_RANDOM_REQUIRED,
 )
+from pkcs11_check.testcases import test_token_flags as token_flags
 from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
 from pkcs11_check.testcases.test_buffers import TestRandomBufferSizes
 from pkcs11_check.testcases.test_slot import TestSessionManagement
+from pkcs11_check.testcases.test_stateful import test_stateful_session_random as _stateful_random
 from tests._hermetic_env import hermetic_subprocess_env
 from tests.test_input_random_bytes import _ScriptedRaw
 
@@ -195,13 +197,15 @@ def test_missing_flag_but_success_still_a_finding() -> None:
 def test_unwritten_rng_flag_cannot_justify_an_absence_skip(refusal: int) -> None:
     raw = _ScriptedRaw(flags=None, rng_rv=int(refusal))
     try:
-        with pytest.raises(CkrAssertionError, match=ckr_name(refusal)):
+        with pytest.raises(pytest.xfail.Exception, match="CKF_RNG could not be established"):
             skip_unless_generate_random_supported(SimpleNamespace(raw=raw, sh=1, slot_id=7))
-    except pytest.skip.Exception as exc:
-        pytest.fail(f"Unproved RNG availability caused an absence skip: {exc}")
+    except (pytest.skip.Exception, pytest.fail.Exception, CkrAssertionError) as exc:
+        pytest.fail(f"Unproved RNG availability got a conclusive verdict: {exc}")
     assert raw.token_info_calls == 2
     assert raw.generate_calls == 1
-    assert get_records() == []
+    (record,) = get_records()
+    assert record.reason == "honest_deviation" and record.label == "CKF_RNG"
+    assert record.actual_ckr == ckr_name(refusal)
 
 
 def test_unwritten_rng_flag_cannot_invalidate_real_output() -> None:
@@ -211,6 +215,32 @@ def test_unwritten_rng_flag_cannot_invalidate_real_output() -> None:
     assert raw.token_info_calls == 2
     assert raw.generate_calls == 1
     assert get_records() == []
+
+
+def test_stateful_optional_draw_does_not_skip_on_unproved_absence() -> None:
+    raw = _ScriptedRaw(flags=None, rng_rv=int(CKR_RANDOM_NO_RNG))
+    try:
+        with pytest.raises(pytest.xfail.Exception, match="CKF_RNG could not be established"):
+            _stateful_random(SimpleNamespace(raw=raw, sh=1, slot_id=7))
+    except (pytest.skip.Exception, pytest.fail.Exception, CkrAssertionError) as exc:
+        pytest.fail(f"Unproved RNG availability got a conclusive verdict: {exc}")
+    (record,) = get_records()
+    assert record.reason == "honest_deviation" and record.label == "CKF_RNG"
+    assert record.actual_ckr == "CKR_RANDOM_NO_RNG"
+
+
+@pytest.mark.parametrize("rv", [CKR_OK, CKR_RANDOM_NO_RNG])
+def test_metadata_consistency_requires_a_proven_advertisement(rv: int) -> None:
+    raw = _ScriptedRaw(flags=None, rng_rv=int(rv))
+    case = token_flags.TestTokenFlags()
+    try:
+        with pytest.raises(pytest.xfail.Exception, match="CKF_RNG could not be established"):
+            case.test_rng_flag_matches_capability(SimpleNamespace(raw=raw, sh=1, slot_id=7))
+    except pytest.fail.Exception as exc:
+        pytest.fail(f"Unproved RNG availability caused a contradiction verdict: {exc}")
+    (record,) = get_records()
+    assert record.reason == "honest_deviation" and record.label == "CKF_RNG"
+    assert record.actual_ckr == ckr_name(rv)
 
 
 def test_device_error_is_not_clean_absence() -> None:
