@@ -27,6 +27,7 @@ from pkcs11_check.core.characterization.codec import (
     decode,
     open_regular,
 )
+from pkcs11_check.core.characterization.discovery import DISCOVERY_RECORD, valid_discovery_record
 from pkcs11_check.core.characterization.fields import (
     FIELD_PROPERTY,
     describe_fields,
@@ -49,6 +50,7 @@ from pkcs11_check.core.characterization.observation import (
     signature_cancel_status,
     valid_observation,
 )
+from pkcs11_check.core.characterization.profile_selection import profile_node
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
@@ -60,6 +62,7 @@ from pkcs11_check.core.report_log import (
 PROFILE_SCHEMA = "pkcs11-check/native-characterization-profile/1"
 # Bound one pathological JSON record, not the evidence stream or case count.
 MAX_RECORD_BYTES = 16 * 1024**2
+_MAX_DISCOVERY_RECORDS = 128
 _LIFECYCLE = frozenset({"TimeoutExpired", "HarnessError", "ProcessReport", "TeardownFinalize"})
 _DEDICATED_DIRECTORIES = frozenset({"characterization", "characterization_disposable"})
 
@@ -294,6 +297,8 @@ def profile_report(
     """
     planned = {normalize_nodeid(node) for node in selected}
     seen: set[str] = set()
+    planned_discovery = {profile_node(node) for node in planned}
+    discovery: list[dict[str, Any]] = []
     reader = _Read()
     completion = SessionCompletionTracker()
     lifecycle: Counter[str] = Counter()
@@ -327,6 +332,27 @@ def profile_report(
                 continue
             completion.observe(row)
             kind = row.get("$report_type")
+            if kind == DISCOVERY_RECORD:
+                if not valid_discovery_record(row):
+                    invalid_observations += 1
+                elif not planned or row["nodeid"] in planned_discovery:
+                    if len(discovery) >= _MAX_DISCOVERY_RECORDS:
+                        invalid_observations += 1
+                        continue
+                    entry = {
+                        **row,
+                        "line": number,
+                        "binding": "unbound-discovery-record"
+                        if merged_unbound
+                        else "preflight-record",
+                    }
+                    if (fields := entry.get("field_evidence")) is not None:
+                        entry["field_evidence"] = {
+                            **fields,
+                            "field_status": describe_fields(fields),
+                        }
+                    discovery.append(entry)
+                continue
             if kind == "IsolatedUnitReport":
                 boundary()
                 target, attempt = marker_attempt_scope(row)
@@ -604,6 +630,7 @@ def profile_report(
     return {
         "schema": PROFILE_SCHEMA,
         "inventories": inventories,
+        "discovery": discovery,
         "source": {
             "sha256": reader.sha.hexdigest(),
             "bytes": reader.size,

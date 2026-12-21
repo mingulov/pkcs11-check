@@ -17,6 +17,7 @@ from pydantic import SecretStr
 
 from pkcs11_check.cli._choices import InterfaceChoice
 from pkcs11_check.config import P11TestConfig
+from pkcs11_check.core.characterization.discovery import profile_discovery_scope
 from pkcs11_check.core.characterization.disposable_admission import create_disposable_receipt
 from pkcs11_check.core.characterization.profile_auth import profile_user_credentials
 from pkcs11_check.core.characterization.profile_selection import (
@@ -402,6 +403,7 @@ def profile_command(
                 profile_user_credentials(user_pin),
                 profile_pytest_root(root, Path.cwd()),
                 profile_slot_scope(all_slots),
+                profile_discovery_scope(out, (case.nodeid for case in cases)) as early,
             ):
                 if (remaining := seconds_remaining()) is not None and remaining <= 0:
                     raise ValueError(
@@ -448,6 +450,14 @@ def profile_command(
                     receipt.unlink(missing_ok=True)
                 except OSError:
                     typer.echo("Could not remove the private admission receipt.", err=True)
+        if early is not None:
+            try:
+                if kept := early.fold_if_no_attempts(report):
+                    typer.echo(
+                        f"Retained {kept} preflight discovery receipt(s), not executed tests."
+                    )
+            except (OSError, ValueError):
+                typer.echo("Could not fold the private preflight discovery receipt.", err=True)
         selection_bound = False
         if report.is_file():
             try:

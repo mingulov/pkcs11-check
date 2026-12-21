@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable
+from ctypes import Structure, sizeof
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.struct_evidence import observe_structure
 
 FIELD_PROPERTY = "pkcs11_profile_fields_v1"
 type Value = int | bool | list[int] | str
@@ -238,3 +242,41 @@ def describe_fields(receipt: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if name in _FLAG_NAMES and values:
             descriptions[name]["decoded_flags"] = _flags(name, values)
     return descriptions
+
+
+def _clock_format(raw: bytes) -> str:
+    # Field is exactly 16 ASCII digits, the final two reserved zero.
+    return "valid_format" if raw.isdigit() and raw[-2:] == b"00" else "invalid_format"
+
+
+def read_fields(
+    operation: str,
+    struct: type[Structure],
+    invoke: Callable[[Any], int],
+) -> dict[str, Any]:
+    """Collect at most two read-only samples; omit identifying fields before decoding."""
+    specs = {
+        spec.member: (name, spec)
+        for name, spec in FIELDS[operation].items()
+        if spec.kind != "omitted"
+    }
+    raw = observe_structure(struct, invoke, specs)
+    samples = []
+    for rv, sample in zip(raw.ckrs, raw.samples, strict=True):
+        fields = {specs[name][0]: _decode(value, specs[name][1]) for name, value in sample.items()}
+        if operation == "C_GetTokenInfo":
+            flags = fields.get("token_flags")
+            if not isinstance(flags, int):
+                fields.pop("clock_format", None)
+            elif not flags & ck.CKF_CLOCK_ON_TOKEN:
+                fields["clock_format"] = "clock_not_advertised"
+        samples.append({"ckr": rv, "fields": fields})
+    return {"operation": operation, "word_bits": sizeof(ck.CK_ULONG) * 8, "samples": samples}
+
+
+def _decode(raw: bytes, spec: Field) -> Value:
+    if spec.kind == "version":
+        return list(raw)
+    if spec.kind == "clock":
+        return _clock_format(raw)
+    return int.from_bytes(raw, sys.byteorder)
