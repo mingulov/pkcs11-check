@@ -331,3 +331,42 @@ def test_aead_independent_match_establishes_seed_coincidence(tmp_path: Path) -> 
     assert row["parameters"]["check_method"] == "independent_implementation"
     assert row["oracle"]["comparison"] == "match"
     assert row["context"]["returned_length"] == row["parameters"]["message_length"]
+
+
+def test_aead_probe_defers_cleanup_when_cancel_is_unavailable(tmp_path: Path) -> None:
+    child, events, _, traces = _native_child(tmp_path, "aead-forms-no-cancel")
+    assert child.returncode == 0, (child.stdout, child.stderr)
+    ((node, trace),) = traces.items()
+    assert _LEAF in node
+    assert trace[-2:] == ["C_EncryptMessageNext", "C_CloseSession"]
+    assert set(trace).isdisjoint({"C_SessionCancel", "C_DestroyObject"})
+    (bound,) = profile_report(tmp_path / "report.jsonl")["attempts"]
+    assert bound["cleanup"] == [{"operation": "close_session", "ckr": 0, "outcome": "ok"}]
+    (row,) = bound["observations"]
+    assert row["ckr"] == ck.CKR_BUFFER_TOO_SMALL
+    ctx = row["context"]
+    assert ctx["returned_stage"] == "C_EncryptMessageNext"
+    assert ctx["cleanup_deferred_to_session_close"] is True
+    assert {"cleanup_stage", "cleanup_cancel_ckr"}.isdisjoint(ctx)
+
+    # Keep the actual probe's receipt and native phase binding, withholding only the close proof.
+    removed = []
+    for event in events:
+        if event.get("when") != "teardown" or event.get("nodeid") != node:
+            continue
+        for kind, properties in event["user_properties"]:
+            if kind == "pkcs11_process_observations":
+                closes = [
+                    entry for entry in properties if entry.get("operation") == "close_session"
+                ]
+                removed.extend(closes)
+                properties[:] = [entry for entry in properties if entry not in closes]
+    assert len(removed) == 1
+    unbound = profile_report(capture(tmp_path / "no-close.jsonl", events))
+    (deferred,) = unbound["attempts"]
+    assert deferred["observations"] == [row] and deferred["cleanup"] == []
+    assert deferred["collection"] == "inconclusive"
+    assert bound["collection"] == "passed"
+    operations, _, _ = _operations(unbound)
+    cipher = operations[int(ck.CKM_AES_CCM)]["CKF_MESSAGE_ENCRYPT"]
+    assert cipher["partial"] == 1 and not cipher["passed"]

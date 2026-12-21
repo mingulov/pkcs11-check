@@ -702,6 +702,8 @@ class InertRaw(RawPKCS11):
             names.update(_MESSAGE_AEAD_CALLS)
             if _AEAD_FORMS == "missing-next":
                 names.remove("C_EncryptMessageNext")
+            if _AEAD_FORMS == "no-cancel":
+                names.remove("C_SessionCancel")
         if _MODE.startswith("keypair-"):
             names.add("C_GenerateKeyPair")
         if _SIGNATURE_MODE:
@@ -1237,7 +1239,7 @@ def _message_aead_call(name: str, args: tuple[Any, ...]) -> int:
     assert output_args[-2] is not None
     if next_part and not data:
         assert args[-1] == 0 and len(part) == 13
-        if _AEAD_FORMS in ("next-refused", "cancel-interrupted", "cancel-refused"):
+        if _AEAD_FORMS in ("next-refused", "cancel-interrupted", "cancel-refused", "no-cancel"):
             return int(ck.CKR_BUFFER_TOO_SMALL)
         if _AEAD_FORMS == "device-first":
             return int(ck.CKR_DEVICE_ERROR)

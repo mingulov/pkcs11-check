@@ -16,6 +16,7 @@ from pkcs11_check.cli.app import app
 from pkcs11_check.core.characterization.coverage import _operations
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.core.characterization.native_profile import profile_report
+from pkcs11_check.core.characterization.observation import valid_error_progress
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
@@ -96,6 +97,8 @@ class _Native:
                 assert role not in self.active
                 self.keys.pop(args[1])
             elif name == f"C_{self.cipher}Init":
+                if self.mode == "device-cipher-init":
+                    return int(ck.CKR_DEVICE_ERROR)
                 mechanism = args[1]._obj
                 assert mechanism.mechanism == ck.CKM_AES_CBC and mechanism.ulParameterLen == 16
                 self.iv = ctypes.string_at(mechanism.pParameter, 16)
@@ -111,6 +114,8 @@ class _Native:
                 self.active.add(self.auth)
             elif name == self.operation:
                 assert self.active == {self.cipher, self.auth}
+                if self.mode == "device-cipher-update":
+                    return int(ck.CKR_DEVICE_ERROR)
                 if self.mode in ("refused", "cancel-interrupted", "cancel-refused", "no-cancel"):
                     return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
                 if self.mode == "no-output":
@@ -127,6 +132,8 @@ class _Native:
                     self.auth_data.extend(part)
                 self.write(args, bytes(len(output)) if self.mode == "wrong-cipher" else output)
             elif name == f"C_{self.cipher}Final":
+                if self.mode == "device-cipher-final":
+                    return int(ck.CKR_DEVICE_ERROR)
                 self.active.remove(self.cipher)
                 if self.mode == "partial-dual":
                     assert self.tail
@@ -434,3 +441,48 @@ def test_dual_companion_error_retains_progress(tmp_path: Path, cancel: str) -> N
 def test_dual_deferred_cleanup_requires_bound_clean_close(tmp_path: Path, close: str) -> None:
     attempt, _, _ = _run(tmp_path, "C_DecryptVerifyUpdate", "no-cancel", close)
     assert attempt["collection"] == ("passed" if close == "ok" else "inconclusive")
+
+
+@pytest.mark.parametrize("operation", tuple(_OPERATIONS))
+@pytest.mark.parametrize("failure", ["init", "update", "final"])
+def test_dual_cipher_error_retains_progress(tmp_path: Path, operation: str, failure: str) -> None:
+    attempt, native, path = _run(tmp_path, operation, f"device-cipher-{failure}")
+    assert attempt["collection"] == "failed"
+    assert attempt["observations"] == []
+    error = attempt["measurement_error"]
+    stage = operation if failure == "update" else f"C_{native.cipher}{failure.title()}"
+    assert (error["operation"], error["stage"], error["ckr"]) == (
+        operation,
+        stage,
+        ck.CKR_DEVICE_ERROR,
+    )
+    ctx = error["context"]
+    assert ctx["init_ckr"] == (ck.CKR_DEVICE_ERROR if failure == "init" else ck.CKR_OK)
+    if failure != "init":
+        assert ctx["dual_peer_init_ckr"] == ctx["cleanup_cancel_ckr"] == ck.CKR_OK
+    else:
+        assert "dual_peer_init_ckr" not in ctx and "C_SessionCancel" not in native.calls
+    if failure == "final":
+        assert (
+            ctx["returned_length"]
+            == ctx["reported_length"]
+            == (16 if native.cipher == "Decrypt" else 32)
+        )
+    operations, segments, _ = _operations(profile_report(path))
+    cipher = operations[int(ck.CKM_AES_CBC)][f"CKF_{native.cipher.upper()}"]
+    assert cipher["partial"] == 1 and cipher["unexpected_errors"] == 1
+    assert cipher["stages"] == [stage]
+    assert not cipher["passed"] and not cipher["recorded"] and not segments
+
+
+@pytest.mark.parametrize("operation", tuple(_OPERATIONS))
+def test_normalized_dual_cipher_progress_is_direction_bound(operation: str) -> None:
+    action = _OPERATIONS[operation][0]
+    opposite = "Decrypt" if action == "Encrypt" else "Encrypt"
+    ctx = {"call_shape": "sequence", "init_ckr": int(ck.CKR_OK)}
+    for stage in (operation, f"C_{action}Init", f"C_{action}Final"):
+        assert valid_error_progress(ctx, f"C_{action}", stage, int(ck.CKR_DEVICE_ERROR))
+        assert not valid_error_progress(ctx, f"C_{opposite}", stage, int(ck.CKR_DEVICE_ERROR))
+    assert not valid_error_progress(
+        ctx, f"C_{action}", f"C_{action}Update", int(ck.CKR_DEVICE_ERROR)
+    )
