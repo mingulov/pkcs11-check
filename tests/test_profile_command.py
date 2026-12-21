@@ -291,3 +291,60 @@ def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_pat
     assert not unintended.exists()
     report = (run / "report.jsonl").read_text(encoding="utf-8")
     assert "::test_selected" in report and "::test_added_after_planning" not in report
+
+
+def test_phase_hint_normalizes_short_and_installed_nodes(tmp_path, capsys):
+    from pkcs11_check.cli.profile_cmd import _Case, _explain_unseen
+
+    report = tmp_path / "report.jsonl"
+    case = _Case(tmp_path / "probe_public_digest.py", _SINGLE.split("::")[-1], _SINGLE)
+    for spelling in (_SINGLE, _SINGLE.removeprefix("testcases/"), "/installed/pkg/" + _SINGLE):
+        report.write_text(
+            json.dumps({"$report_type": "TestReport", "nodeid": spelling}) + "\n",
+            encoding="utf-8",
+        )
+        _explain_unseen(report, [case])
+        assert not capsys.readouterr().out
+    report.write_text(
+        "".join(
+            json.dumps({"$report_type": "TestReport", "nodeid": f"/{root}/{_SINGLE}"}) + "\n"
+            for root in ("checkout", "installed")
+        ),
+        encoding="utf-8",
+    )
+    _explain_unseen(report, [case])
+    assert "ambiguous" in capsys.readouterr().out
+    report.write_bytes(b" " * (1024**2 + 1))
+    _explain_unseen(report, [case])
+    assert "truncated" in capsys.readouterr().out
+
+
+def test_binding_failure_preserves_raw_report_and_fails_successful_native_run(tmp_path):
+    run = tmp_path / "run"
+    raw = b'{"$report_type":"SessionStart"}\n'
+
+    def fake_native(args):
+        (run / "report.jsonl").write_bytes(raw)
+        (run / "results.json").write_text("{}", encoding="utf-8")
+        return 0
+
+    with (
+        patch("pkcs11_check.cli.profile_cmd._native", side_effect=fake_native),
+        patch("pkcs11_check.cli.profile_cmd.bind_selection", side_effect=OSError("write failed")),
+    ):
+        result = CliRunner().invoke(
+            app,
+            [
+                "profile",
+                "--module",
+                "inert-unused.so",
+                "--run-dir",
+                str(run),
+                "--target",
+                _SINGLE,
+            ],
+        )
+    assert result.exit_code == 2, (result.output, result.exception)
+    assert "unbound" in result.output
+    assert (run / "report.jsonl").read_bytes() == raw
+    assert "report" not in json.loads((run / "profile-selection.json").read_text())

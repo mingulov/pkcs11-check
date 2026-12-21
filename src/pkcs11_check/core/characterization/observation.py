@@ -180,6 +180,7 @@ _BOOLEAN_FIELDS = {
     "observed_serial",
     "observed_rw",
     "slot_consistent",
+    "session_handle_confirmed",
     "user_authenticated",
 }
 _SYMBOL_FIELDS = {
@@ -218,6 +219,7 @@ _UINT64_FIELDS = {
     *_MESSAGE_LENGTH_FACTS,
     "mechanism_id",
     "mechanism_count",
+    "metadata_confirmation_ckr",
     "flags",
     "min_key_size",
     "max_key_size",
@@ -231,6 +233,13 @@ _UINT64_FIELDS = {
     "firmware_minor",
     "slot_flags",
     "token_flags",
+    "library_flags",
+    "max_pin_length",
+    "min_pin_length",
+    "total_public_memory",
+    "free_public_memory",
+    "total_private_memory",
+    "free_private_memory",
     "session_flags",
     "max_session_count",
     "session_count",
@@ -252,6 +261,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "observed_serial",
         "observed_rw",
         "slot_consistent",
+        "session_handle_confirmed",
         "session_state",  # Preserve the legacy 53-bit enum bound alongside uint64 flag bitmasks.
         "expected_session_state",
         "cts_variant",

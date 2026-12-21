@@ -2,18 +2,20 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.inventory import INVENTORY_PROPERTY, valid_inventory
+from pkcs11_check.core.loader import InterfaceDiscovery
 from pkcs11_check.raw.api import OPTIONAL_XOF_EXPORTS
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES, FUNCTION_SIGNATURES
 from pkcs11_check.raw.types_std import CK_FUNCTION_LIST_3_2
 from pkcs11_check.report.profile import main
 from pkcs11_check.testcases.characterization import probe_inventory
-from tests.test_characterization_digest_admission import Scripted, listing, session
+from tests.test_characterization_digest_admission import Scripted, listing
 from tests.test_characterization_native_profile import capture
 
 _NODE = "testcases/characterization/probe_inventory.py::test_selected_slot_inventory"
@@ -45,6 +47,13 @@ def test_inventory_retains_interface_provenance_and_independent_availability(
         interface_version = "3.2"
         function_table_source = source
 
+        def C_GetSlotList(self, present, out, count):  # noqa: N802
+            assert present
+            count._obj.value = 3
+            if out is not None:
+                out[:3] = [17, 0, 7]
+            return 0
+
         def selected_function_list_names(self) -> set[str]:
             return {name for name, index in FUNCTION_INDICES.items() if index < inspected_count}
 
@@ -58,7 +67,21 @@ def test_inventory_retains_interface_provenance_and_independent_availability(
     raw = InventoryModule(*listing())
     cfg = P11TestConfig(module=tmp_path / "inert.so", interface="auto", slot=2)
     probe_inventory.test_selected_slot_inventory(
-        session(raw), cfg, request, lambda name, value: properties.append([name, value])
+        SimpleNamespace(
+            raw=raw,
+            check_selected_slot=lambda *a: None,
+            inspect_interfaces=lambda: InterfaceDiscovery(
+                "returned",
+                (0, 0),
+                2,
+                2,
+                (("PKCS 11", 3, 2), ("Vendor secret-person", 9, 0)),
+                (0, None),
+            ),
+        ),
+        cfg,
+        request,
+        lambda name, value: properties.append([name, value]),
     )
     phases = [
         {
@@ -87,6 +110,11 @@ def test_inventory_retains_interface_provenance_and_independent_availability(
     assert snapshot == dict(properties)[INVENTORY_PROPERTY]
     assert ("function_table_source" in snapshot) == (source is not None)
     assert snapshot.get("function_table_source") == source
+    assert "secret-person" not in repr(snapshot)
+    assert snapshot["interface_discovery"]["entries"] == [
+        {"kind": "standard", "version": [3, 2], "flags": 0},
+        {"kind": "vendor", "version": [9, 0], "flags": None},
+    ]
     assert not valid_inventory({**snapshot, "function_table_source": "unrecognized"})
 
     [summary] = document["coverage"]["fixture"]["inventories"]

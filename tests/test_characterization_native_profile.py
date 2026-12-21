@@ -13,6 +13,7 @@ from pkcs11_check.core.characterization.native_profile import (
     format_profile,
     profile_report,
 )
+from pkcs11_check.core.characterization.observation import valid_observation
 
 PROPERTY = "pkcs11_characterization_v2"
 CASE = "testcases/characterization/probe_public_digest.py::test_sha256_abc_single"
@@ -1322,3 +1323,56 @@ def test_owned_cleanup_keeps_each_destroy_and_failure_on_its_teardown(tmp_path: 
     assert profile_report(public)["attempts"][0]["cleanup"] == [
         {"operation": "logout", "ckr": 0, "outcome": "ok"}
     ]
+
+
+@pytest.mark.parametrize(
+    ("closes", "state"), [(0, "inconclusive"), (1, "passed"), (2, "inconclusive")]
+)
+@pytest.mark.parametrize(
+    ("case", "operation"),
+    [
+        ("probe_classical_roundtrip.py::test_eddsa_generated_context_roundtrip", "C_Sign"),
+        ("probe_rsa.py::test_rsa_recover", "C_SignRecover"),
+    ],
+)
+def test_deferred_close_is_proved_on_the_same_attempt(tmp_path, closes, state, case, operation):
+    node = "testcases/characterization_disposable/" + case
+    receipt = {
+        **observation("not_applicable", ckr=0x150, behavior="refused"),
+        "operation": operation,
+        "context": {
+            "fixture": "disposable_serial_session",
+            "call_shape": "single",
+            "profile": "disposable",
+            "returned_stage": operation,
+            "cleanup_deferred_to_session_close": True,
+        },
+    }
+    assert valid_observation(receipt)
+    end = phase("teardown", node=node)
+    end["user_properties"].append(
+        [
+            "pkcs11_process_observations",
+            [
+                {
+                    "kind": "fixture_cleanup",
+                    "fixture": "p11_characterization_disposable_session",
+                    "operation": "close_session",
+                    "phase": "teardown",
+                    "parent_nodeid": node,
+                    "rv": 0,
+                    "outcome": "ok",
+                }
+            ]
+            * closes,
+        ]
+    )
+    doc = profile_report(
+        capture(
+            tmp_path / "report.jsonl",
+            session(phase("setup", node=node), phase("call", node=node, facts=[receipt]), end),
+        )
+    )
+    [attempt] = doc["attempts"]
+    assert attempt["observations"] == [receipt]
+    assert attempt["collection"] == state

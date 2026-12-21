@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, valid_fields
 from pkcs11_check.core.characterization.observation import valid_observation
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_OK, CKR_SESSION_COUNT
@@ -15,8 +16,11 @@ class Properties:
         self.items = []
 
     def __call__(self, key, value):
-        assert valid_observation(value), value
-        self.items.append((key, value))
+        if key == FIELD_PROPERTY:
+            assert valid_fields(value), value
+        else:
+            assert valid_observation(value), value
+            self.items.append((key, value))
 
 
 def test_library_version_records_public_fields_without_identifiers():
@@ -40,15 +44,21 @@ def test_slot_info_refusal_is_collected(monkeypatch):
     props = Properties()
 
     def refused(*args):
-        raise CkrAssertionError("synthetic", CKR_FUNCTION_NOT_SUPPORTED, "C_GetSlotInfo")
+        return CKR_FUNCTION_NOT_SUPPORTED
 
-    monkeypatch.setattr(p, "get_slot_info", refused)
-    p.test_slot_metadata(SimpleNamespace(raw=object(), slot_id=17), props)
+    monkeypatch.setattr(p, "slot_positions", lambda raw: [17])
+    p.test_slot_metadata(
+        SimpleNamespace(
+            raw=SimpleNamespace(C_GetSlotInfo=refused), check_selected_slot=lambda *a: None
+        ),
+        SimpleNamespace(slot=0),
+        props,
+    )
     assert props.items[0][1]["behavior"] == "refused"
     assert props.items[0][1]["ckr"] == int(CKR_FUNCTION_NOT_SUPPORTED)
 
 
-def test_token_counts_are_exact_and_do_not_leak_identifiers():
+def test_token_counts_are_exact_and_do_not_leak_identifiers(monkeypatch):
     props = Properties()
 
     def token_info(slot, pointer):
@@ -60,8 +70,13 @@ def test_token_counts_are_exact_and_do_not_leak_identifiers():
         i.ulRwSessionCount = 1
         return int(CKR_OK)
 
+    monkeypatch.setattr(p, "slot_positions", lambda raw: [17])
     p.test_token_metadata(
-        SimpleNamespace(raw=SimpleNamespace(C_GetTokenInfo=token_info), slot_id=17), props
+        SimpleNamespace(
+            raw=SimpleNamespace(C_GetTokenInfo=token_info), check_selected_slot=lambda *a: None
+        ),
+        SimpleNamespace(slot=0),
+        props,
     )
     v = props.items[0][1]
     assert v["context"]["max_session_count"] == 0
@@ -77,7 +92,7 @@ def test_session_limit_is_observed_rejection_not_pytest_failure(monkeypatch):
         raise CkrAssertionError("synthetic", CKR_SESSION_COUNT, "C_OpenSession")
 
     monkeypatch.setattr(p, "open_session", reject)
-    p.test_second_public_session(SimpleNamespace(raw=object(), slot_id=17), props)
+    p.test_second_public_session(SimpleNamespace(raw=object(), slot_id=17, sh=5), props)
     assert props.items[0][1]["behavior"] == "rejected"
     assert props.items[0][1]["ckr"] == int(CKR_SESSION_COUNT)
 
@@ -87,7 +102,7 @@ def test_successful_session_is_closed_and_handle_not_emitted(monkeypatch):
     closed = []
     monkeypatch.setattr(p, "open_session", lambda *args: 456)
     monkeypatch.setattr(p, "close_session_quietly", lambda raw, h: closed.append(h) or int(CKR_OK))
-    p.test_second_public_session(SimpleNamespace(raw=object(), slot_id=17), props)
+    p.test_second_public_session(SimpleNamespace(raw=object(), slot_id=17, sh=5), props)
     assert closed == [456]
     assert [v["operation"] for _, v in props.items] == ["C_OpenSession", "C_CloseSession"]
     assert "456" not in repr(props.items)
@@ -97,7 +112,7 @@ def test_uncertain_or_failed_close_is_measurement_failure(monkeypatch):
     monkeypatch.setattr(p, "open_session", lambda *args: 456)
     monkeypatch.setattr(p, "close_session_quietly", lambda *args: None)
     with pytest.raises(RuntimeError, match="close"):
-        p.test_second_public_session(SimpleNamespace(raw=object(), slot_id=17), Properties())
+        p.test_second_public_session(SimpleNamespace(raw=object(), slot_id=17, sh=5), Properties())
 
 
 def test_session_closed_if_property_recording_fails(monkeypatch):
@@ -109,7 +124,7 @@ def test_session_closed_if_property_recording_fails(monkeypatch):
         raise ValueError("record failure")
 
     with pytest.raises(ValueError, match="record failure"):
-        p.test_second_public_session(SimpleNamespace(raw=object(), slot_id=17), fail)
+        p.test_second_public_session(SimpleNamespace(raw=object(), slot_id=17, sh=5), fail)
     assert closed == [456]
 
 
@@ -169,6 +184,7 @@ def p11_public_raw_session(monkeypatch):
         monkeypatch.setattr(p, 'close_session_quietly', lambda *args: None)
     return SimpleNamespace(raw=raw, slot_id=17, sh=5)
 plugin.p11_public_raw_session = p11_public_raw_session
+plugin.p11_module = p11_public_raw_session
 suffix = '::test_library_version' if scenario == 'version' else '::test_second_public_session'
 node = str(Path(p.__file__)) + suffix
 raise SystemExit(pytest.main([

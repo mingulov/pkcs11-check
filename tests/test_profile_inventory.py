@@ -12,6 +12,7 @@ import pytest
 
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.core.characterization.observation import valid_observation
+from pkcs11_check.core.loader import InterfaceDiscovery
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKM_SHA256
 from tests.test_characterization_digest_admission import Scripted, Step, listing, session
@@ -41,6 +42,13 @@ class Module(Scripted):
 
     def missing_function_list_names(self):
         return {"C_Sign"}
+
+    def C_GetSlotList(self, present, out, count):  # noqa: N802
+        assert present
+        count._obj.value = 3
+        if out is not None:
+            out[:3] = [17, 0, 7]
+        return 0
 
     def C_GetMechanismInfo(self, slot, mechanism, ptr):  # noqa: N802
         assert slot == 7
@@ -73,7 +81,14 @@ def collect(raw: Module, log: list[dict[str, Any]], *, file: Path | None = None)
     log.extend([special("SessionStart"), phase("setup", node=NODE)])
     try:
         probe_inventory.test_selected_slot_inventory(
-            session(raw), config, request, lambda name, value: properties.append([name, value])
+            SimpleNamespace(
+                raw=raw,
+                check_selected_slot=lambda *a: None,
+                inspect_interfaces=lambda: InterfaceDiscovery("not_available"),
+            ),
+            config,
+            request,
+            lambda name, value: properties.append([name, value]),
         )
     except CkrAssertionError:
         log.extend(
@@ -138,7 +153,7 @@ def test_numeric_inventory_is_one_scoped_receipt_with_exact_raw_fields(tmp_path:
     ]
     assert snapshot["mechanism_ids"] == [SHA, ALIAS, ALIAS, VENDOR]
     sha, alias, vendor = snapshot["metadata"]
-    assert sha == {
+    assert {k: v for k, v in sha.items() if k != "evidence"} == {
         "id": SHA,
         "ckrs": [0, 0],
         "status": "returned",
@@ -147,7 +162,12 @@ def test_numeric_inventory_is_one_scoped_receipt_with_exact_raw_fields(tmp_path:
         "flags": 0x40000800,
     }
     assert alias["status"] == "unproven" and "max_key_size" not in alias
-    assert vendor == {"id": VENDOR, "ckrs": [0x70], "status": "rejected"}
+    assert vendor["evidence"]["samples"] == [{"ckr": 0x70, "fields": {}}]
+    assert {k: v for k, v in vendor.items() if k != "evidence"} == {
+        "id": VENDOR,
+        "ckrs": [0x70],
+        "status": "rejected",
+    }
     assert raw.info_calls == [SHA, SHA, ALIAS, ALIAS, VENDOR]
     path = capture(tmp_path / "native", log)
     profile = profile_report(path)
@@ -201,7 +221,9 @@ def test_metadata_infrastructure_error_remains_failed_and_other_ids_survive(tmp_
     }
     [entry] = profile_report(path)["inventories"]
     assert entry["collection"] == "failed"
-    assert entry["snapshot"]["metadata"] == [
+    assert [
+        {k: v for k, v in r.items() if k != "evidence"} for r in entry["snapshot"]["metadata"]
+    ] == [
         {"id": SHA, "ckrs": [0x30], "status": "error"},
         {"id": VENDOR, "ckrs": [0x70], "status": "rejected"},
     ]
@@ -381,6 +403,7 @@ def test_native_child_exit_during_metadata_preserves_flushed_list_and_prefix(tmp
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 import pytest
 from pkcs11_check import plugin
 from pkcs11_check.testcases.characterization import probe_inventory
@@ -393,10 +416,12 @@ class Interrupt(Module):
         return super().C_GetMechanismInfo(slot, mechanism, ptr)
 
 @pytest.fixture
-def p11_public_raw_session():
-    return session(Interrupt(*listing(SHA, ALIAS, VENDOR)))
+def p11_module():
+    return SimpleNamespace(
+        raw=Interrupt(*listing(SHA, ALIAS, VENDOR)), check_selected_slot=lambda *a: None
+    )
 
-plugin.p11_public_raw_session = p11_public_raw_session
+plugin.p11_module = p11_module
 file = Path(probe_inventory.__file__)
 config, log = sys.argv[1:]
 raise SystemExit(pytest.main([
@@ -404,7 +429,7 @@ raise SystemExit(pytest.main([
     "-p", "no:cacheprovider", "-p", "pytest_timeout",
     "-p", "pkcs11_check.plugin", "-p", "pytest_reportlog.plugin",
     "--p11-module", str(Path(config).parent / "never-loaded.so"),
-    "--report-log", log, str(file) + "::test_selected_slot_inventory",
+    "--p11-slot=2", "--report-log", log, str(file) + "::test_selected_slot_inventory",
 ]))
 """
     config = tmp_path / "pytest.ini"
@@ -446,3 +471,24 @@ def test_standalone_export_is_not_an_indexed_table_slot():
     assert valid_inventory(snapshot)  # NULL in a table and callable elsewhere can coexist.
     table["selected"] = sorted([*table["selected"], "C_DigestXof"])
     assert not valid_inventory(snapshot)
+
+
+def test_inventory_keeps_function_table_without_a_present_token(tmp_path):
+    class Empty(Module):
+        def C_GetSlotList(self, present, out, count):  # noqa: N802
+            assert present and out is None
+            count._obj.value = 0
+            return 0
+
+    records = []
+    raw = Empty()
+    snapshot = collect(raw, records)
+    assert raw.info_calls == []
+    assert snapshot["list_state"] == "not_attempted" and snapshot["list_ckr"] is None
+    assert snapshot["discovery"]["slot_count"] == 0
+    assert snapshot["discovery"]["selected_position_verified"] is False
+    report = profile_report(capture(tmp_path / "report", records))
+    [entry] = report["inventories"]
+    assert entry["snapshot"] == snapshot
+    assert entry["snapshot"]["functions"]["available"]
+    assert report["attempts"][0]["observations"] == []

@@ -135,8 +135,9 @@ def test_session_receipt_separates_expected_state_from_returned_flags_and_state(
             )
         )
     else:
-        get_info = Mock(return_value={"slot_id": 17, "flags": flags, "state": state})
-    monkeypatch.setattr(probe_public_session, "get_session_info", get_info)
+        fields = {"slot_id": 17, "flags": flags, "state": state}
+        get_info = Mock(return_value=SimpleNamespace(fields=fields, samples=(fields,), ckrs=(0,)))
+    monkeypatch.setattr(probe_public_session, "read_session_samples", get_info)
     properties: list[tuple[str, object]] = []
     with profile_user_measurement(authenticated):
         probe_public_session.test_public_session_info(
@@ -297,3 +298,93 @@ def test_random_callable_request_keeps_exact_return_without_comparison(
     assert fact["parameters"] == {"requested_bytes": 16}
     assert fact["oracle"] is None
     assert f"CKR=0x{rv:x}" in rendered and '"requested_bytes": 16' in rendered
+
+
+@pytest.mark.parametrize("authenticated", [False, True])
+@pytest.mark.parametrize("out_handle", [None, 0, 3, 32])
+def test_additional_open_never_closes_unconfirmed_or_borrowed_handles(
+    authenticated,
+    out_handle,
+    tmp_path,
+    capsys,
+):
+    def open_session(slot, flags, application, notify, output):
+        assert (slot, flags, application, bool(notify)) == (17, CKF_SERIAL_SESSION, None, False)
+        if out_handle is not None:
+            output._obj.value = out_handle
+        return 0
+
+    closed = Mock(return_value=0)
+    raw = cast(RawPKCS11, SimpleNamespace(C_OpenSession=open_session, C_CloseSession=closed))
+    properties = []
+    with profile_user_measurement(authenticated):
+        probe_public_platform.test_second_public_session(
+            RawSession(raw, 3, 17), lambda k, v: properties.append((k, v))
+        )
+    owned = out_handle == 32
+    assert closed.call_args_list == ([((32,), {})] if owned else [])
+    attempt, _ = _report_attempt(
+        tmp_path,
+        capsys,
+        "probe_public_platform.py::test_second_public_session",
+        properties,
+    )
+    opened = attempt["observations"][0]
+    assert opened["ckr"] == 0
+    assert opened["context"]["session_handle_confirmed"] is owned
+    assert len(attempt["observations"]) == (2 if owned else 1)
+    assert attempt["collection"] == ("passed" if owned else "inconclusive")
+
+
+@pytest.mark.parametrize(
+    ("expected_slot", "slot", "state", "device_error", "comparison"),
+    [
+        (17, 17, None, 29, "not_applicable"),
+        (0, None, 0, 29, "not_applicable"),
+        (0, 0, 0, 0, "match"),
+        (17, 17, 0, 29, "match"),
+        (17, 17, 1, None, "mismatch"),
+    ],
+)
+def test_session_uses_written_fields_only(
+    expected_slot,
+    slot,
+    state,
+    device_error,
+    comparison,
+    tmp_path,
+    capsys,
+):
+    def get_info(handle, out):
+        assert handle == 3
+        assert type(out._obj).__name__ == "CK_SESSION_INFO"
+        for field, value in {
+            "slotID": slot,
+            "state": state,
+            "flags": CKF_SERIAL_SESSION,
+            "ulDeviceError": device_error,
+        }.items():
+            if value is not None:
+                setattr(out._obj, field, value)
+        return 0
+
+    raw = cast(RawPKCS11, SimpleNamespace(C_GetSessionInfo=get_info))
+    properties = []
+    probe_public_session.test_public_session_info(
+        RawSession(raw, 3, expected_slot), lambda k, v: properties.append((k, v))
+    )
+    attempt, _ = _report_attempt(
+        tmp_path,
+        capsys,
+        "probe_public_session.py::test_public_session_info",
+        properties,
+    )
+    [fact] = attempt["observations"]
+    assert fact["ckr"] == 0
+    assert fact["oracle"]["comparison"] == comparison
+    assert fact["context"].get("session_state") == state
+    assert fact["context"].get("device_error") == device_error
+    assert fact["context"].get("slot_consistent") is (
+        None if slot is None else slot == expected_slot
+    )
+    assert fact["context"]["observed_serial"] is True

@@ -14,16 +14,24 @@ from pkcs11_check.core.characterization.admission import (
     ADMISSION_PROPERTY,
     ERROR_PROPERTY,
     PREREQUISITE_PROPERTY,
+    PRODUCER_DIAGNOSTIC_PROPERTY,
     contradicts_inventory,
     valid_admission,
     valid_error,
     valid_prerequisite,
+    valid_producer_diagnostic,
 )
 from pkcs11_check.core.characterization.codec import (
     ProfileError,
     canonical,
     decode,
     open_regular,
+)
+from pkcs11_check.core.characterization.fields import (
+    FIELD_PROPERTY,
+    describe_fields,
+    field_node,
+    valid_fields,
 )
 from pkcs11_check.core.characterization.inventory import (
     CHECKPOINT,
@@ -145,12 +153,22 @@ class _Attempt:
     measurement_error: dict[str, Any] | None = None
     cleanup: list[dict[str, Any]] = field(default_factory=list)
     inventory: InventoryTrace = field(default_factory=InventoryTrace)
+    setup_fields: set[bytes] = field(default_factory=set)
+    field_evidence: dict[str, Any] | None = None
+    setup_producer_diagnostics: set[bytes] = field(default_factory=set)
+    producer_diagnostics: list[dict[str, Any]] = field(default_factory=list)
 
     def _cleanup_resolved(self) -> bool:
         statuses = {signature_cancel_status(row) for row in self.observations}
         if statuses.intersection({"failed", "interrupted"}):
             return False
-        needs_close = "unavailable" in statuses
+        # A deferred object/operation belongs to this attempt, regardless of
+        # which probe recorded it. Do not treat a receipt as a completed
+        # measurement on the strength of the terminal call alone.
+        needs_close = "unavailable" in statuses or any(
+            row["context"].get("cleanup_deferred_to_session_close") is True
+            for row in self.observations
+        )
         case = testcases_tail(self.node).removeprefix("testcases/").split("[", 1)[0]
         if case in {
             "characterization_disposable/probe_aead_message.py::test_aead_message_public_answer",
@@ -163,7 +181,6 @@ class _Attempt:
                 if context.get("cleanup_deferred_to_session_close"):
                     if stage is not None or rv is not None:
                         return False
-                    needs_close = True
                 elif (stage is not None or rv is not None) and (stage, rv) != (
                     "C_SessionCancel",
                     0,
@@ -187,7 +204,21 @@ class _Attempt:
         ):
             state = "skipped"
         elif self.phases == {"setup": "passed", "call": "passed", "teardown": "passed"}:
-            state = "passed" if self.observations and self._cleanup_resolved() else "inconclusive"
+            unproven_open = any(
+                row["operation"] == "C_OpenSession"
+                and row["context"].get("session_handle_confirmed") is False
+                for row in self.observations
+            )
+            state = (
+                "passed"
+                if (
+                    self.observations
+                    and self._cleanup_resolved()
+                    and not unproven_open
+                    and not self.producer_diagnostics
+                )
+                else "inconclusive"
+            )
         else:
             state = "inconclusive"
         return {
@@ -201,6 +232,22 @@ class _Attempt:
             "admission": self.admission,
             **({"measurement_error": self.measurement_error} if self.measurement_error else {}),
             "cleanup": self.cleanup,
+            **(
+                {"producer_diagnostics": self.producer_diagnostics}
+                if self.producer_diagnostics
+                else {}
+            ),
+            **(
+                {
+                    "field_evidence": {
+                        **self.field_evidence,
+                        "field_status": describe_fields(self.field_evidence),
+                        "binding": "recorded-segment" if "setup" in self.phases else "call-only",
+                    }
+                }
+                if self.field_evidence is not None
+                else {}
+            ),
             "_inventories": self.inventory.retained(),
         }
 
@@ -364,6 +411,16 @@ def profile_report(
             # doesn't establish where the measurement was made. Teardown can
             # never contribute a new characterization property.
             if phase == "setup":
+                current.setup_producer_diagnostics.update(
+                    canonical(v)
+                    for v in user_property_values(row, PRODUCER_DIAGNOSTIC_PROPERTY)
+                    if valid_producer_diagnostic(v)
+                )
+                current.setup_fields.update(
+                    canonical(v)
+                    for v in user_property_values(row, FIELD_PROPERTY)
+                    if valid_fields(v)
+                )
                 current.inventory.setup.update(
                     canonical(v)
                     for v in user_property_values(row, INVENTORY_PROPERTY)
@@ -384,6 +441,42 @@ def profile_report(
                 )
             same_setup = bind_phases and current.phases.get("setup") == "passed"
             if phase == "call":
+                diagnostics = user_property_values(row, PRODUCER_DIAGNOSTIC_PROPERTY)
+                seen_diagnostics: set[bytes] = set()
+                for diagnostic in diagnostics:
+                    if not valid_producer_diagnostic(diagnostic):
+                        invalid_observations += 1
+                        continue
+                    identity = canonical(diagnostic)
+                    if identity in current.setup_producer_diagnostics:
+                        setup_echoes += 1
+                    elif identity in seen_diagnostics:
+                        duplicate_observations += 1
+                    else:
+                        seen_diagnostics.add(identity)
+                        current.producer_diagnostics.append(diagnostic)
+                fields = user_property_values(row, FIELD_PROPERTY)
+                if fields:
+                    kept, bad, dupes, echoes = _unique_claim(
+                        [
+                            v if valid_fields(v) and field_node(node, v["operation"]) else None
+                            for v in fields
+                        ],
+                        current.setup_fields,
+                        accept=(
+                            row.get("wasxfail") is None
+                            and status in {"passed", "failed"}
+                            and (
+                                same_setup
+                                or merged_unbound
+                                or (status == "passed" and not bind_phases)
+                            )
+                        ),
+                    )
+                    invalid_observations += bad
+                    duplicate_observations += dupes
+                    setup_echoes += echoes
+                    current.field_evidence = kept
                 errors = user_property_values(row, ERROR_PROPERTY)
                 if errors:
                     kept, bad, dupes, echoes = _unique_claim(
@@ -587,6 +680,21 @@ def _matrix_cell(cell: dict[str, Any] | None) -> dict[str, Any] | None:
     return {**cell, "outcomes": [val for _, val in sorted(cell["outcomes"].items())]}
 
 
+# These are snapshots of a potentially changing native state, not regressions
+# by themselves. The exact values remain in observations and field evidence.
+_VOLATILE_OUTCOME_FACTS = {
+    "C_GetTokenInfo": frozenset(
+        {
+            "session_count",
+            "rw_session_count",
+            "free_public_memory",
+            "free_private_memory",
+        }
+    ),
+    "C_GetSessionInfo": frozenset({"device_error"}),
+}
+
+
 def compare_profiles(profiles: Mapping[str, dict[str, Any] | None]) -> list[dict[str, Any]]:
     """Compare exactly matching observed tuples; no interpolation or union of support."""
     data: dict[bytes, dict[str, Any]] = {}
@@ -616,6 +724,7 @@ def compare_profiles(profiles: Mapping[str, dict[str, Any] | None]) -> list[dict
                         k: v
                         for k, v in observation["context"].items()
                         if k in OBSERVED_CONTEXT_FIELDS
+                        and k not in _VOLATILE_OUTCOME_FACTS.get(observation["operation"], ())
                     },
                 }
                 outcome = cell["outcomes"].setdefault(canonical(facts), {**facts, "count": 0})
@@ -660,6 +769,9 @@ def format_profile(profile: Mapping[str, Any]) -> Iterator[str]:
             f"Excluded {source['malformed_records']} malformed record(s) and "
             f"{source['invalid_observations']} invalid observation property value(s)."
         )
+    diagnostics = sum(len(attempt.get("producer_diagnostics", [])) for attempt in attempts)
+    if diagnostics:
+        yield f"{diagnostics} Profile producer diagnostic(s); inspect the native report."
     cleanup_alerts = sum(item["outcome"] != "ok" for row in attempts for item in row["cleanup"])
     if cleanup_alerts:
         yield f"{cleanup_alerts} recorded cleanup alert(s); call observations remain separate."

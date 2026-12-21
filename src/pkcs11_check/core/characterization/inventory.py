@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pkcs11_check.core.characterization.codec import HEX, canonical
+from pkcs11_check.core.characterization.fields import stable_fields, valid_fields
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES, FUNCTION_SIGNATURES
 from pkcs11_check.raw.types_std import (
@@ -64,6 +65,27 @@ def _valid_metadata(row: Any, expected: int) -> bool:
     ):
         return False
     keys = {"id", "status", "ckrs"}
+    if "evidence" in row:
+        evidence = row["evidence"]
+        if (
+            not valid_fields(evidence)
+            or evidence["operation"] != "C_GetMechanismInfo"
+            or values != [sample["ckr"] for sample in evidence["samples"]]
+        ):
+            return False
+        if not values[-1]:
+            if values != [0, 0]:
+                return False
+            confirmed = stable_fields(evidence)
+            status = "returned" if confirmed.keys() == _FIELDS else "unproven"
+        else:
+            confirmed = {}
+            status = failure_kind(values[-1], info=True)
+        return bool(
+            row["status"] == status
+            and row.keys() == keys | confirmed.keys() | {"evidence"}
+            and all(_unsigned(row[k]) and row[k] == v for k, v in confirmed.items())
+        )
     if values[-1] != 0:
         return bool(set(row) == keys and row["status"] == failure_kind(values[-1], info=True))
     if values != [0, 0] or not keys <= row.keys() <= keys | _FIELDS:
@@ -93,8 +115,141 @@ def _valid_functions(data: object) -> bool:
     )
 
 
+def _list_valid(value: Any, terminal: int) -> bool:
+    if not isinstance(value, dict) or set(value) != {
+        "status",
+        "ckrs",
+        "announced_count",
+        "returned_counts",
+        "samples",
+    }:
+        return False
+    status, ckrs, announced, counts, samples = (
+        value["status"],
+        value["ckrs"],
+        value["announced_count"],
+        value["returned_counts"],
+        value["samples"],
+    )
+    if (
+        not isinstance(ckrs, list)
+        or not 1 <= len(ckrs) <= 3
+        or not all(_unsigned(rv) for rv in ckrs)
+        or any(ckrs[:-1])
+        or ckrs[-1] != terminal
+        or not isinstance(counts, list)
+        or not all(_unsigned(c) for c in counts)
+        or not isinstance(samples, list)
+        or len(samples) > len(counts)
+        or any(
+            not isinstance(sample, list)
+            or len(sample) != min(count, 64)
+            or any(v is not None and not _unsigned(v) for v in sample)
+            for sample, count in zip(samples, counts)
+        )
+    ):
+        return False
+    if status in ("count_refused", "unconfirmed_count"):
+        return bool(
+            len(ckrs) == 1
+            and not counts
+            and not samples
+            and announced is None
+            and bool(terminal) == (status == "count_refused")
+        )
+    if not _unsigned(announced) or announced > _MAX_IDS:
+        return False
+    n = len(ckrs) - 1
+    if status == "fill_refused":
+        return bool(terminal and n in (1, 2) and len(counts) == len(samples) == n - 1)
+    if terminal or len(counts) != n:
+        return False
+    if status == "invalid_fill":
+        return n in (1, 2) and len(samples) == n - 1
+    if status == "returned":
+        return bool(
+            n == 2
+            and counts == [announced, announced]
+            and len(samples) == 2
+            and all(None not in sample for sample in samples)
+        )
+    return status == "partial" and n == len(samples) == 2
+
+
+def _interface_valid(value: Any) -> bool:
+    if not isinstance(value, dict) or set(value) != {
+        "status",
+        "ckrs",
+        "announced",
+        "returned",
+        "entries",
+    }:
+        return False
+    status, ckrs, announced, returned, entries = (
+        value["status"],
+        value["ckrs"],
+        value["announced"],
+        value["returned"],
+        value["entries"],
+    )
+    if (
+        not isinstance(ckrs, list)
+        or len(ckrs) > 2
+        or not all(_unsigned(rv) for rv in ckrs)
+        or not isinstance(entries, list)
+        or len(entries) > 4096
+        or (announced is not None and (not _unsigned(announced) or announced > 4096))
+        or (returned is not None and (not _unsigned(returned) or returned > 4096))
+    ):
+        return False
+    for row in entries:
+        if not isinstance(row, dict) or set(row) != {"kind", "version", "flags"}:
+            return False
+        version, flags = row["version"], row["flags"]
+        if (
+            row["kind"] not in ("standard", "vendor", "other")
+            or not isinstance(version, list)
+            or len(version) != 2
+            or not all(_unsigned(v) and v <= 255 for v in version)
+            or (flags is not None and not _unsigned(flags))
+        ):
+            return False
+    if status == "not_available":
+        return not ckrs and announced is returned is None and not entries
+    if status == "count_refused":
+        return len(ckrs) == 1 and ckrs[0] != 0 and announced is returned is None and not entries
+    if status == "fill_refused":
+        return (
+            len(ckrs) == 2
+            and ckrs[0] == 0
+            and ckrs[1] != 0
+            and bool(announced)
+            and returned is None
+            and not entries
+        )
+    if status == "unconfirmed_count":
+        return (
+            returned is None
+            and not entries
+            and ((ckrs == [0] and announced is None) or (ckrs == [0, 0] and bool(announced)))
+        )
+    if status == "returned" and announced == returned == 0:
+        return ckrs == [0] and not entries
+    if status not in ("returned", "partial") or ckrs != [0, 0]:
+        return False
+    if returned is None or announced is None or len(entries) > returned or returned > announced:
+        return False
+    return bool((len(entries) == returned == announced) == (status == "returned"))
+
+
 def _valid_header(value: dict[str, Any]) -> bool:
-    if not _HEADER <= value.keys() <= _HEADER | {"function_table_source"}:
+    if (
+        not _HEADER
+        <= value.keys()
+        <= _HEADER | {"function_table_source", "discovery", "list_evidence", "interface_discovery"}
+    ):
+        return False
+    if "interface_discovery" in value and not _interface_valid(value["interface_discovery"]):
         return False
     if not _unsigned(value["slot_index"]):
         return False
@@ -121,7 +276,43 @@ def _valid_header(value: dict[str, Any]) -> bool:
     ):
         return False
     ids, rv, state = value["mechanism_ids"], value["list_ckr"], value["list_state"]
+    if "discovery" in value:
+        discovery = value["discovery"]
+        if not isinstance(discovery, dict) or set(discovery) != {
+            "scope",
+            "slot_count",
+            "slot_ckr",
+            "selected_position_verified",
+            "word_bits",
+            "pointer_bits",
+        }:
+            return False
+        slot_count, slot_ckr = discovery["slot_count"], discovery["slot_ckr"]
+        selected = discovery["selected_position_verified"]
+        if (
+            discovery["scope"] != "present_token"
+            or discovery["word_bits"] not in (32, 64)
+            or discovery["pointer_bits"] not in (32, 64)
+            or type(selected) is not bool
+            or (slot_count is not None and (not _unsigned(slot_count) or slot_count > _MAX_IDS))
+            or (slot_ckr is not None and not _unsigned(slot_ckr))
+            or (slot_count is not None and slot_ckr != 0)
+            or (selected and (slot_count is None or value["slot_index"] >= slot_count))
+        ):
+            return False
+        if not selected:
+            return bool(
+                rv is None
+                and state == "not_attempted"
+                and ids is None
+                and "list_evidence" not in value
+            )
     if not _unsigned(rv):
+        return False
+    if "list_evidence" in value and (
+        not _list_valid(value["list_evidence"], rv)
+        or (state == "stable" and value["list_evidence"]["status"] != "returned")
+    ):
         return False
     if ids is None:
         return bool(state == (failure_kind(rv, info=False) if rv else "unproven"))
@@ -149,8 +340,11 @@ def valid_inventory(value: object) -> bool:
 
 
 def inventory_failed(snapshot: dict[str, Any]) -> bool:
-    return snapshot["list_state"] == "error" or any(
-        item["status"] == "error" for item in snapshot["metadata"]
+    status = snapshot.get("list_evidence", {}).get("status")
+    return (
+        snapshot["list_state"] == "error"
+        or status in ("unconfirmed_count", "invalid_fill")
+        or any(item["status"] == "error" for item in snapshot["metadata"])
     )
 
 
@@ -210,7 +404,12 @@ class InventoryTrace:
     def retained(self) -> list[dict[str, Any]]:
         # A completed call normally repeats the flushed checkpoint rows. If the
         # two disagree, keep both literal sets of evidence without filling gaps.
-        if self._prefix is None or any(s["snapshot"] == self._prefix for s in self.snapshots):
+        if self._prefix is None or any(
+            s["snapshot"] == self._prefix
+            or {k: v for k, v in s["snapshot"].items() if k != "interface_discovery"}
+            == self._prefix
+            for s in self.snapshots
+        ):
             return self.snapshots
         return [
             {

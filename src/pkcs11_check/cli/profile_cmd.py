@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import tempfile
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
@@ -24,10 +24,11 @@ from pkcs11_check.core.characterization.profile_selection import (
     SELECTION_FILE,
     SELECTION_SCHEMA,
     bind_selection,
+    profile_node,
     profile_pytest_root,
 )
 from pkcs11_check.core.collection import collect_pytest_items_authoritative
-from pkcs11_check.core.nodeids import testcases_tail
+from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.profile_budget import budget_deadline, profile_deadline, seconds_remaining
 from pkcs11_check.core.test_selection import get_testcases_root
 from pkcs11_check.testcases.characterization import probe_files
@@ -205,7 +206,8 @@ def _select(
 
 def _explain_unseen(report: Path, cases: list[_Case]) -> None:
     """Compare native phase identities to the plan, without altering artifacts."""
-    remaining = {case.nodeid for case in cases}
+    planned = {case.nodeid for case in cases}
+    seen: dict[str, set[str]] = defaultdict(set)
     byte_limit = 16 * 1024**2
     consumed = 0
     try:
@@ -213,15 +215,21 @@ def _explain_unseen(report: Path, cases: list[_Case]) -> None:
             while line := stream.readline(1024**2 + 1):
                 consumed += len(line)
                 if consumed > byte_limit or len(line) > 1024**2:
-                    raise ValueError("native report exceeds comparison limit")
+                    typer.echo("Planned-vs-recorded coverage check truncated at its read limit.")
+                    return
                 value = json.loads(line)
                 if isinstance(value, dict) and value.get("$report_type") == "TestReport":
                     nodeid = value.get("nodeid")
                     if isinstance(nodeid, str):
-                        remaining.discard(testcases_tail(nodeid))
+                        if (roster_node := profile_node(nodeid)) in planned:
+                            seen[roster_node].add(normalize_nodeid(nodeid))
     except (OSError, ValueError, UnicodeError, RecursionError):
         typer.echo("Planned-vs-recorded coverage could not be checked; inspect the native report.")
         return
+    ambiguous = sum(len(matches) > 1 for matches in seen.values())
+    if ambiguous:
+        typer.echo(f"{ambiguous} planned case(s) have ambiguous recorded source paths.")
+    remaining = planned - seen.keys()
     if remaining:
         typer.echo(
             f"{len(remaining)} of {len(cases)} planned cases have no matching native phase record. "
@@ -422,16 +430,21 @@ def profile_command(
                     receipt.unlink(missing_ok=True)
                 except OSError:
                     typer.echo("Could not remove the private admission receipt.", err=True)
+        selection_bound = False
         if report.is_file():
             try:
                 bind_selection(selection, planned, report)
+                selection_bound = True
             except (OSError, ValueError):
-                typer.echo("Could not bind the planned selection to exact report bytes.", err=True)
+                typer.echo(
+                    "Planned selection is unbound; inspect the retained native report directly.",
+                    err=True,
+                )
             typer.echo(f"Provider Behavior Profile report input: {report}")
             _explain_unseen(report, cases)
         else:
             typer.echo("No native report was recorded; behavior remains unknown.")
-        raise typer.Exit(code=rc or (0 if report.is_file() and results.is_file() else 2))
+        raise typer.Exit(code=rc or (0 if selection_bound and results.is_file() else 2))
     except (OSError, ValueError) as exc:
         typer.echo(f"Profiling stopped: {exc}", err=True)
         raise typer.Exit(code=2) from exc

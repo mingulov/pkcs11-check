@@ -108,6 +108,19 @@ def contradicts_inventory(value: Mapping[str, Any], advertised: set[str] | None)
 PREREQUISITE_PROPERTY = "pkcs11_admission_v2"
 ERROR_PROPERTY = "pkcs11_profile_error_v1"
 
+PRODUCER_DIAGNOSTIC_PROPERTY = "pkcs11_profile_producer_diagnostic_v1"
+
+
+def valid_producer_diagnostic(value: object) -> bool:
+    """A malformed producer record must not smuggle in its untrusted fields."""
+    return bool(
+        isinstance(value, dict)
+        and set(value) == {"reason", "ckr"}
+        and value["reason"] == "invalid_error_receipt"
+        and (value["ckr"] is None or (type(value["ckr"]) is int and 0 <= value["ckr"] < 2**64))
+    )
+
+
 _SOURCES = {
     REASON_NOT_ADVERTISED: "mechanism_list",
     "prerequisite_not_advertised": "mechanism_list",
@@ -118,6 +131,7 @@ _SOURCES = {
     "vector_unavailable": "package",
     "host_oracle_unavailable": "host",
     "parameter_abi_unconfirmed": "function_table",
+    "slot_selection_unproven": "slot_list",
 }
 _SHAPES = {"single", "sequence", "multipart", "message", "message_multipart", "query"}
 _COPY_WORKFLOW_ENTRIES = frozenset(
@@ -193,6 +207,12 @@ def valid_prerequisite(value: object) -> bool:
     if name is None:
         if mid is not None:
             return False
+        if reason == "slot_selection_unproven":
+            return bool(
+                operation in {"C_GetSlotInfo", "C_GetTokenInfo", "C_GetMechanismList"}
+                and shape == "single"
+                and value["prerequisite"] is None
+            )
         if reason == "token_flag_not_advertised":
             return bool(operation == "C_GenerateRandom" and value["prerequisite"] == "CKF_RNG")
         if reason == "token_flag_unproven":

@@ -114,6 +114,49 @@ reports without a provider; see the [reporter guide](characterization-reporter.m
 A measured mismatch or refusal is distinct from whether the test collected
 its evidence successfully. Missing or partial evidence is unknown.
 
+## Public discovery and field evidence
+
+The library, slot, token and mechanism inventory cases do not open a
+session or log in. Slot and token reads use only a confirmed position in
+the ordered **present-token** list. The numeric provider ID is never
+interchangeable with `--slot`. If that position cannot be established or
+has changed, the dependent reads do not retarget another token. The
+session-info case still needs a verified session and records slot
+consistency rather than the numeric slot ID. An extra-session close
+requires a distinct, established handle.
+
+Saved field receipts distinguish an unwritten value from an observed
+zero, a value that varies, an unexpected fixed-field difference, and a
+refused read. There are at most two read-only requests per metadata case.
+The second request cannot retry authentication or an operation that changes
+state. Two agreeing reads qualify a field for the stable legacy projection.
+A refusal on the second request does not erase the first sample. Session
+maximum zero (effectively infinite), an active count of zero, and an
+unavailable count are separate observations. Clock data is reported only
+as a format result where the clock flag is known, never as the token time.
+Counts and free memory are readable but are not changes in behavior by
+themselves.
+
+```sh
+pkcs11-check-report profile --report new-profile-run/report.jsonl --summary
+pkcs11-check-report profile --report new-profile-run/report.jsonl --metadata-details
+pkcs11-check-report profile --report new-profile-run/report.jsonl --json
+```
+
+Per-field evidence is under `profiles[LABEL].attempts[*].field_evidence`.
+Each valid sample has an exact CKR and an allowlisted set of proven or
+cross-confirmed values. Availability and compatibility summaries are not
+provider certification or operation support. Earlier artifacts cannot
+establish field-level write provenance and are displayed without this
+section. Standalone call receipts in an unbound merge cannot establish an
+attempt or correlated cleanup.
+
+Portable field receipts omit manufacturer and model strings, token labels,
+serials, pointer and handle values, raw slot IDs, provider paths, and
+credentials. The module file digest in the inventory identifies code, not
+a token. Share the offline projection after reviewing it, not the native
+working directory as a redaction guarantee.
+
 ## What the selected slot advertises
 
 Both the default and quick selections include
@@ -126,7 +169,7 @@ The inventory probe checks the numeric list twice after the count query.
 A stable list includes every reported ID, even duplicates, aliases and
 unknown vendor mechanisms. The probe calls `C_GetMechanismInfo` up to twice
 per distinct ID and retains the CKRs, stable flags and unconverted key size
-fields. A changing or unwritten field stays unknown. The probe never invokes
+fields. Changing or unwritten fields are separate from stable facts; a bounded sample may still be useful. The probe never invokes
 a vendor operation based on its ID. It records the selected slot index,
 requested and negotiated interface, inspected function table entries, NULL
 slots, available functions and a file digest and size where available.
