@@ -87,8 +87,9 @@ Two non-obvious rules:
 - **`--slot` is a 0-based index** into the token-present slots, **not** the
   provider's slot ID. Run `pkcs11-check info --module <lib>` (or
   `pkcs11-check doctor`) to list them. (NSS, for example, uses index 1.)
-- **`fetch-data` is optional** - only the KAT / Wycheproof / ACVP suites need
-  it; without it those are skipped and the rest still runs.
+- **`fetch-data` is optional.** The package already includes some known-answer
+  vectors. Downloaded suites such as Wycheproof and ACVP need their own data;
+  without it, those cases are skipped and the bundled checks still run.
 
 If anything fails, run **`pkcs11-check doctor`** first - it checks the module,
 slot, PIN, token, and data, and prints the exact next step for each problem.
