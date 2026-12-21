@@ -69,9 +69,9 @@ Note: `--slot` is a **0-based index** into the token-present slots, *not* the
 provider's internal slot ID. A freshly initialised SoftHSM2 token is index `0`.
 Run `pkcs11-check info --module <lib>` to list them.
 
-`doctor`'s vector-data check is presence-only (the Wycheproof/ACVP
-directories exist); run `pkcs11-check fetch-data --status` to validate
-what is actually fetched.
+`doctor` reports bundled KAT data separately from the presence of downloaded
+Wycheproof and ACVP directories. Run `pkcs11-check fetch-data --status` to
+check the downloaded sources.
 
 ## 4. Run and see results
 
@@ -92,18 +92,20 @@ pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 \
 
 # read the results
 cat ./pk-demo/reports/results.json            # consolidated summary (counts, env)
-head ./pk-demo/reports/report.jsonl           # one JSON record per test
+head ./pk-demo/reports/report.jsonl           # raw phase and framework records
 ```
 
 `./pk-demo/reports/` then contains `results.json` (summary), `report.jsonl`
-(per-test records) and `quality.json` (per-outcome classification), plus
+(setup, call and teardown phases plus framework events) and `quality.json`
+(per-outcome classification), plus
 `coverage.json` (mechanism coverage) only when the run collected coverage
 data -- otherwise that file is absent, not empty.
 
 ## 5. Run the full suite
 
 Drop the `--match` filter to run everything (downloads ~800 MB of test vectors
-once; without them the vector-driven suites are skipped and the rest still runs):
+once; without them cases that require downloaded data are skipped, but tests
+with packaged vectors still run):
 
 ```bash
 pkcs11-check fetch-data all
