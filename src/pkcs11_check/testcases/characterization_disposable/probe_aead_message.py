@@ -454,8 +454,10 @@ def _check_message(
 
         final_nonce = ctypes.string_at(geometry[0], nonce_size)
         returned_tag = packed.buffer_bytes(params.storage_name)
+        missing_tag = encrypt and returned_tag == initial_tag
         generated_match = (
-            generated_check is not None
+            not missing_tag
+            and generated_check is not None
             and final_nonce != initial_nonce
             and generated_check(final_nonce, bytes(reported) + returned_tag)
         )
@@ -470,14 +472,14 @@ def _check_message(
         elif established < capacity:
             facts["effect"] = "incomplete-output"
             comparison = "mismatch"
-        elif not encrypt or returned_tag != initial_tag:
-            if generated_check is None:
-                matches = (
-                    final_nonce == initial_nonce and reported == expected and returned_tag == tag
-                )
-                comparison = "match" if matches else "mismatch"
-            elif final_nonce != initial_nonce:
-                comparison = "mismatch"
+        elif missing_tag:
+            facts["effect"] = "incomplete-output"
+            comparison = "mismatch"
+        elif generated_check is None:
+            matches = final_nonce == initial_nonce and reported == expected and returned_tag == tag
+            comparison = "match" if matches else "mismatch"
+        elif final_nonce != initial_nonce:
+            comparison = "mismatch"
         facts.update(
             aead_data_stage=stage,
             aead_data_ckr=rv,

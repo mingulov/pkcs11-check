@@ -370,3 +370,26 @@ def test_aead_probe_defers_cleanup_when_cancel_is_unavailable(tmp_path: Path) ->
     operations, _, _ = _operations(unbound)
     cipher = operations[int(ck.CKM_AES_CCM)]["CKF_MESSAGE_ENCRYPT"]
     assert cipher["partial"] == 1 and not cipher["passed"]
+
+
+@pytest.mark.parametrize(
+    ("iv_form", "direction", "comparison", "effect"),
+    [
+        ("caller", "encrypt", "mismatch", "incomplete-output"),
+        ("generated", "encrypt", "mismatch", "incomplete-output"),
+        ("caller", "decrypt", "match", None),
+    ],
+)
+def test_aead_unchanged_tag_distinguishes_output_from_input(
+    tmp_path: Path, iv_form: str, direction: str, comparison: str, effect: str | None
+) -> None:
+    attempt, _ = _receipt(tmp_path, f"tag-unwritten-single-{iv_form}-{direction}")
+    assert attempt["collection"] == "passed"
+    (row,) = attempt["observations"]
+    assert row["parameters"]["iv_form"] == iv_form
+    ctx = row["context"]
+    assert ctx["returned_stage"] == f"C_Message{direction.title()}Final"
+    assert ctx["reported_length"] == ctx["returned_length"] == row["parameters"]["message_length"]
+    assert ctx["iv_changed_after_data"] is (iv_form == "generated")
+    assert row["oracle"]["comparison"] == ctx["aead_data_comparison"] == comparison
+    assert ctx.get("effect") == effect

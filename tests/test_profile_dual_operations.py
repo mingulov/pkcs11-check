@@ -125,7 +125,13 @@ class _Native:
                 cipher = crypto.encryptor() if self.cipher == "Encrypt" else crypto.decryptor()
                 answer = cipher.update(part) + cipher.finalize()
                 if self.cipher == "Decrypt":
-                    output, self.tail = answer[:16], answer[16:]
+                    if self.mode == "full-update":
+                        output = answer
+                    else:
+                        tail_end = {"short-empty-final": 16, "short-final": 24}.get(
+                            self.mode, len(answer)
+                        )
+                        output, self.tail = answer[:16], answer[16:tail_end]
                     self.auth_data.extend(output)
                 else:
                     output = answer
@@ -486,3 +492,37 @@ def test_normalized_dual_cipher_progress_is_direction_bound(operation: str) -> N
     assert not valid_error_progress(
         ctx, f"C_{action}", f"C_{action}Update", int(ck.CKR_DEVICE_ERROR)
     )
+
+
+@pytest.mark.parametrize("operation", ("C_DecryptDigestUpdate", "C_DecryptVerifyUpdate"))
+@pytest.mark.parametrize(("mode", "tail_length"), [("short-empty-final", 0), ("short-final", 8)])
+def test_dual_decrypt_short_final_leaves_companion_unmeasured(
+    tmp_path: Path, operation: str, mode: str, tail_length: int
+) -> None:
+    attempt, native, _ = _run(tmp_path, operation, mode)
+    assert attempt["collection"] == "passed"
+    cipher, *companions = attempt["observations"]
+    ctx = cipher["context"]
+    assert ctx["returned_stage"] == "C_DecryptFinal"
+    assert cipher["operation"] == operation and cipher["ckr"] == ck.CKR_OK
+    assert cipher["oracle"]["comparison"] == "mismatch"
+    assert ctx["reported_length"] == ctx["returned_length"] == 16 + tail_length
+    assert "effect" not in ctx
+    assert companions == []
+    assert set(native.calls).isdisjoint({f"C_{native.auth}Update", f"C_{native.auth}Final"})
+    assert ctx["dual_cipher_length"] == 16 + tail_length
+    assert ctx["dual_tail_length"] == tail_length
+
+
+@pytest.mark.parametrize("operation", tuple(_OPERATIONS))
+def test_dual_empty_final_after_full_update_keeps_both_matches(
+    tmp_path: Path, operation: str
+) -> None:
+    attempt, native, _ = _run(tmp_path, operation, "full-update")
+    assert attempt["collection"] == "passed"
+    cipher, auth = attempt["observations"]
+    assert cipher["oracle"]["comparison"] == auth["oracle"]["comparison"] == "match"
+    assert cipher["context"]["returned_stage"] == f"C_{native.cipher}Final"
+    assert cipher["context"]["returned_length"] == 32
+    assert auth["context"]["dual_tail_length"] == 0
+    assert auth["operation"] == f"C_{native.auth}Final" and auth["operation"] in native.calls
