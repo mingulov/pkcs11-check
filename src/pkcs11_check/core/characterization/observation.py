@@ -53,26 +53,32 @@ _PROGRESS_FIELDS = _SIGNATURE_FIELDS | {
     "cleanup_cancel_ckr",
     "cleanup_deferred_to_session_close",
 }
-_AEAD_PROGRESS_FIELDS = _AEAD_RECEIPT_FIELDS | {
+_CIPHER_PROGRESS_FIELDS = {
     "call_shape",
     "completed_steps",
     "init_ckr",
-    "aead_next_index",
     "reported_length",
     "returned_length",
-    "aead_required_length",
     "effect",
-    "iv_pointer_same",
-    "iv_changed_at_init",
-    "iv_changed_after_data",
-    "iv_changed_on_data",
-    "iv_length_after_data",
-    "iv_bits_after_data",
-    "iv_check",
     "cleanup_stage",
     "cleanup_cancel_ckr",
     "cleanup_deferred_to_session_close",
 }
+_AEAD_PROGRESS_FIELDS = (
+    _CIPHER_PROGRESS_FIELDS
+    | _AEAD_RECEIPT_FIELDS
+    | {
+        "aead_next_index",
+        "aead_required_length",
+        "iv_pointer_same",
+        "iv_changed_at_init",
+        "iv_changed_after_data",
+        "iv_changed_on_data",
+        "iv_length_after_data",
+        "iv_bits_after_data",
+        "iv_check",
+    }
+)
 _DUAL_CIPHER_BY_OPERATION = {
     "C_DigestEncryptUpdate": "Encrypt",
     "C_DecryptDigestUpdate": "Decrypt",
@@ -365,14 +371,17 @@ def _consistent_signature_progress(
     return stage == "C_SessionCancel" and (rv is None if status == "interrupted" else bool(rv))
 
 
-def _consistent_aead_receipt(
-    context: dict[str, Any], operation: str, stage: str | None, ckr: int
-) -> bool:
-    if not _AEAD_RECEIPT_FIELDS.intersection(context):
-        return True
+def aead_data_comparison(
+    context: Mapping[str, Any],
+    operation: str,
+    stage: str | None,
+    ckr: int,
+    parameters: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Read a coherent AEAD message data receipt bound to its later Final."""
     shape = context.get("call_shape")
-    return bool(
-        (_AEAD_DATA_FIELDS | _AEAD_FINAL_FIELDS) <= context.keys()
+    if not (
+        _AEAD_RECEIPT_FIELDS <= context.keys()
         and shape in ("message", "message_multipart")
         and operation in _AEAD_FINAL_BY_MESSAGE
         and stage == context["aead_final_stage"] == _AEAD_FINAL_BY_MESSAGE[operation]
@@ -380,8 +389,39 @@ def _consistent_aead_receipt(
         and context["aead_data_stage"]
         == (operation + "Next" if shape == "message_multipart" else operation)
         and context["aead_data_ckr"] == 0
-        and context["aead_data_length"] == context.get("returned_length")
-    )
+    ):
+        return None
+
+    comparison = context["aead_data_comparison"]
+    established = context["aead_data_length"]
+    reported = context.get("reported_length")
+    if not (
+        isinstance(comparison, str)
+        and comparison in _COMPARISONS
+        and _integer(established, 2**64 - 1)
+        and established == context.get("returned_length")
+        and (reported is None or (_integer(reported, 2**64 - 1) and established <= reported))
+    ):
+        return None
+    if comparison == "match":
+        if (
+            established != reported
+            or "aead_required_length" in context
+            or context.get("effect")
+            in ("no-output", "incomplete-output", "output-delivery-unproven")
+            or context.get("iv_check") == "unresolved"
+            or context.get("iv_pointer_same") is False
+        ):
+            return None
+        if parameters is not None:
+            capacity = parameters.get("output_capacity", established)
+            if (
+                established != parameters.get("message_length", established)
+                or not _integer(capacity, 2**64 - 1)
+                or established > capacity
+            ):
+                return None
+    return comparison
 
 
 def dual_cipher_direction(operation: str, stage: str | None) -> str | None:
@@ -414,7 +454,10 @@ def valid_error_progress(value: object, operation: str, stage: str | None, ckr: 
             and stage in allowed
             and value.keys() <= _AEAD_PROGRESS_FIELDS
             and _public_metadata(value, limit=len(_AEAD_PROGRESS_FIELDS))
-            and _consistent_aead_receipt(value, operation, stage, ckr)
+            and (
+                _AEAD_RECEIPT_FIELDS.isdisjoint(value)
+                or aead_data_comparison(value, operation, stage, ckr) is not None
+            )
             and ("aead_next_index" not in value or shape == "message_multipart")
         )
     if shape == "multipart" and (operation, stage) in {
@@ -422,8 +465,8 @@ def valid_error_progress(value: object, operation: str, stage: str | None, ckr: 
         for action in ("Encrypt", "Decrypt")
         for step in ("Init", "Update", "Final")
     }:
-        return value.keys() <= _AEAD_PROGRESS_FIELDS and _public_metadata(
-            value, limit=len(_AEAD_PROGRESS_FIELDS)
+        return value.keys() <= _CIPHER_PROGRESS_FIELDS and _public_metadata(
+            value, limit=len(_CIPHER_PROGRESS_FIELDS)
         )
 
     if shape == "sequence":
@@ -508,8 +551,16 @@ def valid_observation(value: object) -> bool:
         value["context"], value["operation"], value["context"].get("returned_stage"), ckr
     ):
         return False
-    if not _consistent_aead_receipt(
-        value["context"], value["operation"], value["context"].get("returned_stage"), ckr
+    if (
+        not _AEAD_RECEIPT_FIELDS.isdisjoint(value["context"])
+        and aead_data_comparison(
+            value["context"],
+            value["operation"],
+            value["context"].get("returned_stage"),
+            ckr,
+            value["parameters"],
+        )
+        is None
     ):
         return False
     if "mechanism_id" in value["context"]:
