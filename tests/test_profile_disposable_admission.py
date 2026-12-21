@@ -456,6 +456,7 @@ def test_shake_profile_derives_and_checks_nonextractable_aes_effect(tmp_path: Pa
         assert valid_observation(obs)
         assert obs["operation"] == "C_DeriveKey" and obs["oracle"]["comparison"] == "match"
         assert obs["context"]["returned_stage"] == "C_Encrypt"
+        assert obs["parameters"]["check_method"] == "independent_implementation"
         tested.add((obs["mechanism"], obs["parameters"]["target_key_bits"]))
         trace = traces[call["nodeid"]]
         assert (
@@ -468,6 +469,7 @@ def test_shake_profile_derives_and_checks_nonextractable_aes_effect(tmp_path: Pa
     }
     assert counts["C_DestroyObject"] == 8 and counts["C_CloseSession"] == 4
     assert "C_GetAttributeValue" not in counts
+    assert not any(name.startswith("C_DigestXof") for name in counts)
 
 
 @pytest.mark.parametrize(

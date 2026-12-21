@@ -111,6 +111,11 @@ Missing shards and unstarted cases are not provider refusals.
   has no slot index in the binding at all. These overlapping lists must not
   be added to the total. The version label alone does not determine the table
   length: a legacy `C_GetFunctionList` fallback reads only its legacy prefix.
+  `optional_xof_exports` records whether each of the six `C_DigestXof*`
+  entry points was resolved in that snapshot. A resolved symbol establishes
+  availability only. A digest measurement requires a confirmed mechanism
+  selector and a compatible calling convention. The SHAKE derivation receipts
+  describe the separate `C_DeriveKey` and AES effect workflow.
 - Each cell preserves all snapshots by index, marks contradictory list
   membership as `conflict`, and shows unknown flag bits. `operations`
   summarizes receipts by operation flag, call shape and returned stage.
