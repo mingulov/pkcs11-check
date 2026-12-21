@@ -145,7 +145,7 @@ def test_message_aead_refusal_and_cleanup_are_retained(
         ("no-output-zero-length", "mismatch", 0, "no-output"),
         ("no-output-generated", "mismatch", 0, "no-output"),
         ("no-output-generated-zero-length", "mismatch", 0, "no-output"),
-        ("partial-output", "not_applicable", 13, "incomplete-output"),
+        ("partial-output", "mismatch", 13, "incomplete-output"),  # The tag stays unwritten.
         ("nonce-unchanged", "not_applicable", None, None),
         ("nonce-length-only", "not_applicable", None, None),
     ],
@@ -393,3 +393,23 @@ def test_aead_unchanged_tag_distinguishes_output_from_input(
     assert ctx["iv_changed_after_data"] is (iv_form == "generated")
     assert row["oracle"]["comparison"] == ctx["aead_data_comparison"] == comparison
     assert ctx.get("effect") == effect
+
+
+@pytest.mark.parametrize(
+    ("form", "shape"), [("single", "message"), ("multipart", "message_multipart")]
+)
+def test_aead_untouched_tag_is_mismatch_despite_seed_coincidence(
+    tmp_path: Path, form: str, shape: str
+) -> None:
+    attempt, _ = _receipt(tmp_path, f"tag-unwritten-generated-{form}-seed-coincidence")
+    assert attempt["collection"] == "passed"
+    (row,) = attempt["observations"]
+    assert row["operation"] == "C_EncryptMessage" and row["ckr"] == ck.CKR_OK
+    assert row["parameters"]["iv_form"] == "generated"
+    ctx = row["context"]
+    assert ctx["call_shape"] == shape
+    assert ctx["iv_changed_after_data"] is True
+    assert ctx["reported_length"] == row["parameters"]["message_length"] == 32
+    assert ctx["returned_length"] == ctx["aead_data_length"] == 31
+    assert ctx["effect"] == "incomplete-output"
+    assert row["oracle"]["comparison"] == ctx["aead_data_comparison"] == "mismatch"

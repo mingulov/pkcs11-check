@@ -467,12 +467,13 @@ def _check_message(
         elif not established and capacity:
             facts["effect"] = "no-output"
             comparison = "mismatch"
+        elif missing_tag:
+            # The unwritten tag proves a defect even if a ciphertext byte matches its seed.
+            facts["effect"] = "incomplete-output"
+            comparison = "mismatch"
         elif established != len(reported):
             facts["effect"] = "incomplete-output"
         elif established < capacity:
-            facts["effect"] = "incomplete-output"
-            comparison = "mismatch"
-        elif missing_tag:
             facts["effect"] = "incomplete-output"
             comparison = "mismatch"
         elif generated_check is None:

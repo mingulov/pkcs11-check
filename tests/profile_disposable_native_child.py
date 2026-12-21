@@ -1264,12 +1264,13 @@ def _message_aead_call(name: str, args: tuple[Any, ...]) -> int:
         return int(ck.CKR_OK)
     nonce = ctypes.string_at(nonce_ptr, nonce_size)
     if encrypt:
-        if _AEAD_FORMS == "generated-seed-coincidence":
+        seed_coincidence = _AEAD_FORMS.endswith("-seed-coincidence")
+        if seed_coincidence:
             # This fixed test nonce makes the first correct byte equal the seed.
             nonce = (144).to_bytes(nonce_size, "big")
             ctypes.memmove(nonce_ptr, nonce, nonce_size)
         answer = cipher.encrypt(nonce, bytes(data), aad)
-        if _AEAD_FORMS == "generated-seed-coincidence":
+        if seed_coincidence:
             assert answer[0] == output_args[-2][0]
         if not _AEAD_FORMS.startswith("tag-unwritten-"):
             tag = bytes(tag_len) if _AEAD_FORMS == "wrong-tag" else answer[-tag_len:]
@@ -1372,6 +1373,8 @@ elif _MODE.startswith("aead-"):
             direction = "decrypt" if _AEAD_FORMS.endswith("-decrypt") else "encrypt"
             if "-single-" in _AEAD_FORMS:
                 shape = "message"
+            elif "-multipart-" in _AEAD_FORMS:
+                shape = "message_multipart"
             aead += f"[{shape}-{direction}-aes_ccm_128_with_aad-{nonce}]"
     else:
         aead += "::test_aes_gcm_public_answer_by_call_shape"
