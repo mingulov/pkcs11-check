@@ -1,12 +1,11 @@
 """Pointer-level controls for portable, bounded public Profile metadata."""
 
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
-from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.core.characterization.fields import DIGEST_METADATA_MECHANISMS
 from pkcs11_check.raw.types_std import CKF_DIGEST, CKM_SHA256, CKR_FUNCTION_NOT_SUPPORTED
 from pkcs11_check.testcases.characterization import probe_mechanism_metadata
 
@@ -21,27 +20,37 @@ from pkcs11_check.testcases.characterization import probe_mechanism_metadata
         (({"flags": CKF_DIGEST}, {}), CKR_FUNCTION_NOT_SUPPORTED, None),
     ],
 )
-def test_digest_metadata_does_not_invent_zero_flags_and_keeps_followup_ckr(writes, rv, flags):
+@pytest.mark.parametrize("mech", DIGEST_METADATA_MECHANISMS, ids=str)
+def test_digest_metadata_does_not_invent_zero_flags_and_keeps_followup_ckr(writes, rv, flags, mech):
     calls: list[int] = []
 
     def info(slot: int, mechanism: int, out: Any) -> int:
-        assert (slot, mechanism) == (7, CKM_SHA256)
+        assert (slot, mechanism) == (7, mech)
         index = len(calls)
         calls.append(index)
         for key, value in writes[index].items():
             setattr(out._obj, key, value)
         return int(rv) if index else 0
 
-    raw = SimpleNamespace(C_GetMechanismInfo=info)
-    s = RawSession(
-        cast(RawPKCS11, raw),
-        3,
-        7,
-        _mechanisms=frozenset({str(CKM_SHA256)}),
-        _mechanism_ids=frozenset({int(CKM_SHA256)}),
+    def count_one(id_value: int, output: Any, count: Any) -> int:
+        count._obj.value = 1
+        if output is not None:
+            output[0] = id_value
+        return 0
+
+    raw = SimpleNamespace(
+        C_GetMechanismInfo=info,
+        C_GetSlotList=lambda present, out, count: count_one(7, out, count),
+        C_GetMechanismList=lambda slot, out, count: count_one(mech, out, count),
+        available_function_names=lambda: {"C_GetMechanismInfo", "C_GetMechanismList"},
     )
     props = {}
-    probe_mechanism_metadata.test_advertised_digest_metadata(s, props.__setitem__, CKM_SHA256)
+    probe_mechanism_metadata.test_advertised_digest_metadata(
+        SimpleNamespace(raw=raw, check_selected_slot=lambda *a: None),
+        SimpleNamespace(slot=0),
+        props.__setitem__,
+        mech,
+    )
     observation = props["pkcs11_characterization_v2"]
     assert observation["context"].get("flags") == flags
     assert observation["ckr"] == 0

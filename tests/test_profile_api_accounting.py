@@ -72,7 +72,7 @@ def test_inventory_retains_interface_provenance_and_independent_availability(
             check_selected_slot=lambda *a: None,
             inspect_interfaces=lambda: InterfaceDiscovery(
                 "returned",
-                (0, 0),
+                (0, 0, 0),
                 2,
                 2,
                 (("PKCS 11", 3, 2), ("Vendor secret-person", 9, 0)),
@@ -141,3 +141,28 @@ def test_inventory_retains_interface_provenance_and_independent_availability(
         rendered = capsys.readouterr().out
         assert f"interface 3.2 (requested auto, table source {source or 'unknown'})" in rendered
         assert "unindexed exports: C_DigestXof" in rendered
+
+
+@pytest.mark.parametrize(
+    ("status", "ckrs", "announced", "returned", "expected"),
+    [
+        ("not_available", [], None, None, True),
+        ("returned", [0], 0, 0, True),
+        ("fill_refused", [0, 0, 6], 1, None, True),
+        ("fill_refused", [0, 6, 0], 1, None, False),
+        ("unconfirmed_count", [0, 0, 0], 1, None, True),
+    ],
+)
+def test_interface_records_keep_count_and_both_fill_occurrences(
+    status, ckrs, announced, returned, expected
+):
+    from pkcs11_check.core.characterization.inventory import _interface_valid
+
+    result = {
+        "status": status,
+        "ckrs": ckrs,
+        "announced": announced,
+        "returned": returned,
+        "entries": [],
+    }
+    assert _interface_valid(result) is expected

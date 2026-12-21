@@ -125,6 +125,13 @@ session-info case still needs a verified session and records slot
 consistency rather than the numeric slot ID. An extra-session close
 requires a distinct, established handle.
 
+Add `--all-slots` to an inventory run to include a separate list of all
+slot positions and the positions that could be matched to the observed
+present-token list. The default examines only the present-token scope.
+Extra positions are read-only aliases (bounded in the report); they never
+cause a token selection, login, mechanism call, or object access on another
+token. The two lists are sampled separately, not atomically.
+
 Saved field receipts distinguish an unwritten value from an observed
 zero, a value that varies, an unexpected fixed-field difference, and a
 refused read. There are at most two read-only requests per metadata case.

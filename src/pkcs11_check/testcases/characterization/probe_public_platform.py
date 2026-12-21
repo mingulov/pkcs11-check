@@ -12,8 +12,6 @@ from pkcs11_check.raw.bootstrap import (
     UnconfirmedSessionHandleError,
     close_session_quietly,
     open_session,
-    resolve_slot_id,
-    slot_positions,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -29,7 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_NOT_PRESENT,
     CKR_TOKEN_NOT_RECOGNIZED,
 )
-from pkcs11_check.testcases.characterization._field_reads import read_fields
+from pkcs11_check.testcases.characterization._field_reads import read_fields, selected_slot
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     Behavior,
@@ -115,30 +113,12 @@ def test_library_version(p11_module: P11Module, record_property: RecordProperty)
     _metadata(record_property, "C_GetInfo", CK_INFO, p11_module.raw.C_GetInfo)
 
 
-def _selected_slot(
-    p11_module: P11Module,
-    p11_config: P11TestConfig,
-    record_property: RecordProperty,
-    operation: str,
-) -> int:
-    try:
-        position = resolve_slot_id(slot_positions(p11_module.raw), p11_config.slot)
-        assert position is not None
-        p11_module.check_selected_slot(p11_config.slot, position)
-    except CkrAssertionError as exc:
-        record_error(record_property, "C_GetSlotList", "C_GetSlotList", None, int(exc.rv))
-        raise
-    except (ValueError, IndexError):
-        not_attempted(record_property, operation, None, "single", "slot_selection_unproven")
-    return position
-
-
 def test_slot_metadata(
     p11_module: P11Module, p11_config: P11TestConfig, record_property: RecordProperty
 ) -> None:
     """Observe metadata only for the confirmed present-token index."""
     operation = "C_GetSlotInfo"
-    slot = _selected_slot(p11_module, p11_config, record_property, operation)
+    slot = selected_slot(p11_module, p11_config, record_property, operation)
     _metadata(
         record_property,
         operation,
@@ -152,7 +132,7 @@ def test_token_metadata(
 ) -> None:
     """Observe token metadata without opening a session or authenticating."""
     operation = "C_GetTokenInfo"
-    slot = _selected_slot(p11_module, p11_config, record_property, operation)
+    slot = selected_slot(p11_module, p11_config, record_property, operation)
     _metadata(
         record_property,
         operation,

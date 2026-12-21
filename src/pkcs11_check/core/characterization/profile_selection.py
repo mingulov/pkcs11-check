@@ -24,6 +24,7 @@ from pkcs11_check.core.characterization.codec import (
     read_file,
     require,
 )
+from pkcs11_check.core.characterization.fields import DIGEST_METADATA_MECHANISMS
 from pkcs11_check.core.nodeids import testcases_tail
 
 SELECTION_SCHEMA = "pkcs11-check/profile-selection/1"
@@ -63,11 +64,42 @@ def native_profile_pytest_root_args() -> tuple[str, ...]:
     return _NATIVE_PYTEST_ROOT_ARGS.get()
 
 
+_WIDE_SLOT_SCOPE_ENV = "PKCS11_CHECK_PROFILE_ALL_SLOTS"
+
+
+@contextmanager
+def profile_slot_scope(all_slots: bool) -> Iterator[None]:
+    """Pass only this invocation's explicit all-slot inventory opt-in to children."""
+    previous = os.environ.pop(_WIDE_SLOT_SCOPE_ENV, None)
+    if all_slots:
+        os.environ[_WIDE_SLOT_SCOPE_ENV] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(_WIDE_SLOT_SCOPE_ENV, None)
+        else:
+            os.environ[_WIDE_SLOT_SCOPE_ENV] = previous
+
+
+def wider_slot_inventory_requested() -> bool:
+    return os.environ.get(_WIDE_SLOT_SCOPE_ENV) == "1"
+
+
+_DIGEST_METADATA_NODE = (
+    "testcases/characterization/probe_mechanism_metadata.py::test_advertised_digest_metadata"
+)
+
+
 SESSION_INDEPENDENT_NODES: dict[str, Literal["module", "verified_slot"]] = {
     "testcases/characterization/probe_public_platform.py::test_library_version": "module",
     "testcases/characterization/probe_public_platform.py::test_slot_metadata": "verified_slot",
     "testcases/characterization/probe_public_platform.py::test_token_metadata": "verified_slot",
     "testcases/characterization/probe_inventory.py::test_selected_slot_inventory": "module",
+    **{
+        f"{_DIGEST_METADATA_NODE}[{mechanism}]": "verified_slot"
+        for mechanism in DIGEST_METADATA_MECHANISMS
+    },
 }
 
 

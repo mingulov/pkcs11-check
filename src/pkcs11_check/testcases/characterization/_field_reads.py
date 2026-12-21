@@ -1,13 +1,22 @@
-"""Bounded pointer-level reads for allowlisted, portable Profile metadata."""
+"""Project bounded native field evidence into allowlisted Profile values."""
 
+import sys
 from collections.abc import Callable
-from ctypes import Structure, addressof, byref, memmove, memset, sizeof, string_at
+from ctypes import Structure, sizeof
 from typing import Any
 
+from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.fields import FIELDS, Field, Value
-from pkcs11_check.raw.types_std import CK_ULONG, CKF_CLOCK_ON_TOKEN
-
-_MARKER = 0xA5
+from pkcs11_check.core.loader import P11Module
+from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.struct_evidence import observe_structure
+from pkcs11_check.raw.types_std import CK_ULONG, CKF_CLOCK_ON_TOKEN, CKM
+from pkcs11_check.testcases.characterization._measure import (
+    RecordProperty,
+    not_attempted,
+    record_error,
+)
 
 
 def _clock_format(raw: bytes) -> str:
@@ -20,56 +29,48 @@ def read_fields(
     struct: type[Structure],
     invoke: Callable[[Any], int],
 ) -> dict[str, Any]:
-    """Observe at most two read-only calls, without escaping our own fill bytes."""
-    specs = {k: v for k, v in FIELDS[operation].items() if v.kind != "omitted"}
-    snapshots: list[dict[str, tuple[bytes, Value]]] = []
-    prefills: list[dict[str, bytes]] = []
-    samples: list[dict[str, Any]] = []
-    for i in range(2):
-        output = struct()
-        memset(addressof(output), _MARKER, sizeof(output))
-        seeded = {}
-        for name, spec in specs.items():
-            member = getattr(struct, spec.member)
-            fill = (
-                bytes(x ^ 0xFF for x in snapshots[0][name][0])
-                if i
-                else bytes([_MARKER]) * member.size
-            )
-            seeded[name] = fill
-            memmove(addressof(output) + member.offset, fill, member.size)
-        rv = int(invoke(byref(output)))
-        samples.append({"ckr": rv, "fields": {}})
-        if rv:
-            break
-        prefills.append(seeded)
-        snapshots.append({name: _member(output, spec) for name, spec in specs.items()})
-    for i, snapshot in enumerate(snapshots):
-        fields = {}
-        for name, (raw, value) in snapshot.items():
-            if all(a != b for a, b in zip(raw, prefills[i][name], strict=True)):
-                fields[name] = value
-            elif not i and len(snapshots) == 2 and raw == snapshots[1][name][0]:
-                # A matching second sample changed every byte of the complement
-                # of the first candidate. Cross-confirm that candidate, without
-                # requiring a separate whole-value write in the first read.
-                fields[name] = value
+    """Collect at most two read-only samples; omit identifying fields before decoding."""
+    specs = {
+        spec.member: (name, spec)
+        for name, spec in FIELDS[operation].items()
+        if spec.kind != "omitted"
+    }
+    raw = observe_structure(struct, invoke, specs)
+    samples = []
+    for rv, sample in zip(raw.ckrs, raw.samples, strict=True):
+        fields = {specs[name][0]: _decode(value, specs[name][1]) for name, value in sample.items()}
         if operation == "C_GetTokenInfo":
             flags = fields.get("token_flags")
             if not isinstance(flags, int):
                 fields.pop("clock_format", None)
             elif not flags & CKF_CLOCK_ON_TOKEN:
                 fields["clock_format"] = "clock_not_advertised"
-        samples[i]["fields"] = fields
+        samples.append({"ckr": rv, "fields": fields})
     return {"operation": operation, "word_bits": sizeof(CK_ULONG) * 8, "samples": samples}
 
 
-def _member(output: Structure, spec: Field) -> tuple[bytes, Value]:
-    descriptor = getattr(type(output), spec.member)
-    raw = string_at(addressof(output) + descriptor.offset, descriptor.size)
-    value = getattr(output, spec.member)
+def _decode(raw: bytes, spec: Field) -> Value:
     if spec.kind == "version":
-        return raw, [int(value.major), int(value.minor)]
+        return list(raw)
     if spec.kind == "clock":
-        return raw, _clock_format(raw)
-    return raw, int(value)
+        return _clock_format(raw)
+    return int.from_bytes(raw, sys.byteorder)
+
+
+def selected_slot(
+    p11_module: P11Module,
+    p11_config: P11TestConfig,
+    record_property: RecordProperty,
+    operation: str,
+    mechanism: CKM | None = None,
+) -> int:
+    try:
+        position = resolve_slot_id(slot_positions(p11_module.raw), p11_config.slot)
+        assert position is not None
+        p11_module.check_selected_slot(p11_config.slot, position)
+    except CkrAssertionError as exc:
+        record_error(record_property, "C_GetSlotList", "C_GetSlotList", None, int(exc.rv))
+        raise
+    except (ValueError, IndexError):
+        not_attempted(record_property, operation, mechanism, "single", "slot_selection_unproven")
+    return position

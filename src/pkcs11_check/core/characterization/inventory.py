@@ -194,7 +194,7 @@ def _interface_valid(value: Any) -> bool:
     )
     if (
         not isinstance(ckrs, list)
-        or len(ckrs) > 2
+        or len(ckrs) > 3
         or not all(_unsigned(rv) for rv in ckrs)
         or not isinstance(entries, list)
         or len(entries) > 4096
@@ -220,9 +220,9 @@ def _interface_valid(value: Any) -> bool:
         return len(ckrs) == 1 and ckrs[0] != 0 and announced is returned is None and not entries
     if status == "fill_refused":
         return (
-            len(ckrs) == 2
-            and ckrs[0] == 0
-            and ckrs[1] != 0
+            len(ckrs) in (2, 3)
+            and not any(ckrs[:-1])
+            and ckrs[-1] != 0
             and bool(announced)
             and returned is None
             and not entries
@@ -231,22 +231,83 @@ def _interface_valid(value: Any) -> bool:
         return (
             returned is None
             and not entries
-            and ((ckrs == [0] and announced is None) or (ckrs == [0, 0] and bool(announced)))
+            and (
+                (ckrs == [0] and announced is None)
+                or (ckrs in ([0, 0], [0, 0, 0]) and bool(announced))
+            )
         )
     if status == "returned" and announced == returned == 0:
         return ckrs == [0] and not entries
-    if status not in ("returned", "partial") or ckrs != [0, 0]:
+    if status not in ("returned", "partial") or ckrs not in ([0, 0], [0, 0, 0]):
         return False
     if returned is None or announced is None or len(entries) > returned or returned > announced:
         return False
     return bool((len(entries) == returned == announced) == (status == "returned"))
 
 
+def _wider_slots_valid(value: Any, present_count: Any) -> bool:
+    if not isinstance(value, dict) or set(value) != {
+        "scope",
+        "slot_count",
+        "slot_ckr",
+        "positions",
+    }:
+        return False
+    count, rv, positions = value["slot_count"], value["slot_ckr"], value["positions"]
+    if (
+        value["scope"] != "all"
+        or not isinstance(positions, list)
+        or (rv is not None and not _unsigned(rv))
+    ):
+        return False
+    if count is None:
+        return not positions and rv != 0
+    if not _unsigned(count) or count > _MAX_IDS or rv != 0 or len(positions) != min(64, count):
+        return False
+    seen: set[int] = set()
+    for row in positions:
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"position_verified", "present_token_index", "token_present"}
+            or type(row["position_verified"]) is not bool
+        ):
+            return False
+        index = row["present_token_index"]
+        presence = row["token_present"]
+        if not row["position_verified"] and (index is not None or presence is not None):
+            return False
+        if index is not None:
+            if (
+                not _unsigned(index)
+                or not _unsigned(present_count)
+                or index >= present_count
+                or index in seen
+                or presence is not True
+            ):
+                return False
+            seen.add(index)
+        elif presence is not None and presence is not False:
+            return False
+    return True
+
+
 def _valid_header(value: dict[str, Any]) -> bool:
     if (
         not _HEADER
         <= value.keys()
-        <= _HEADER | {"function_table_source", "discovery", "list_evidence", "interface_discovery"}
+        <= _HEADER
+        | {
+            "function_table_source",
+            "discovery",
+            "list_evidence",
+            "interface_discovery",
+            "all_slots",
+        }
+    ):
+        return False
+    if "all_slots" in value and not _wider_slots_valid(
+        value["all_slots"],
+        value["discovery"].get("slot_count") if isinstance(value.get("discovery"), dict) else None,
     ):
         return False
     if "interface_discovery" in value and not _interface_valid(value["interface_discovery"]):
@@ -278,13 +339,16 @@ def _valid_header(value: dict[str, Any]) -> bool:
     ids, rv, state = value["mechanism_ids"], value["list_ckr"], value["list_state"]
     if "discovery" in value:
         discovery = value["discovery"]
-        if not isinstance(discovery, dict) or set(discovery) != {
+        required = {
             "scope",
             "slot_count",
             "slot_ckr",
             "selected_position_verified",
             "word_bits",
             "pointer_bits",
+        }
+        if not isinstance(discovery, dict) or not required <= discovery.keys() <= required | {
+            "positions_verified",
         }:
             return False
         slot_count, slot_ckr = discovery["slot_count"], discovery["slot_ckr"]
@@ -300,6 +364,19 @@ def _valid_header(value: dict[str, Any]) -> bool:
             or (selected and (slot_count is None or value["slot_index"] >= slot_count))
         ):
             return False
+        if "positions_verified" in discovery:
+            positions = discovery["positions_verified"]
+            if (
+                not isinstance(positions, list)
+                or len(positions) != min(64, slot_count or 0)
+                or any(type(p) is not bool for p in positions)
+                or (
+                    selected
+                    and value["slot_index"] < len(positions)
+                    and not positions[value["slot_index"]]
+                )
+            ):
+                return False
         if not selected:
             return bool(
                 rv is None
@@ -372,6 +449,12 @@ class InventoryTrace:
             return True
         rows = self._prefix["metadata"]
         index = len(rows)
+        if self._pending is None and index == len(self._ids) and isinstance(value, dict):
+            if set(value) in ({"interface_discovery"}, {"all_slots"}):
+                key = next(iter(value))
+                if key not in self._prefix and _valid_header({**self._prefix, **value}):
+                    self._prefix.update(value)
+                    return True
         if index >= len(self._ids):
             return False
         if self._pending is None:

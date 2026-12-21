@@ -301,7 +301,7 @@ def test_random_callable_request_keeps_exact_return_without_comparison(
 
 
 @pytest.mark.parametrize("authenticated", [False, True])
-@pytest.mark.parametrize("out_handle", [None, 0, 3, 32])
+@pytest.mark.parametrize("out_handle", [None, 0, 3, 32, 0x1FF, "partial"])
 def test_additional_open_never_closes_unconfirmed_or_borrowed_handles(
     authenticated,
     out_handle,
@@ -310,7 +310,11 @@ def test_additional_open_never_closes_unconfirmed_or_borrowed_handles(
 ):
     def open_session(slot, flags, application, notify, output):
         assert (slot, flags, application, bool(notify)) == (17, CKF_SERIAL_SESSION, None, False)
-        if out_handle is not None:
+        if out_handle == "partial":
+            from ctypes import memmove
+
+            memmove(output, b"\x20", 1)
+        elif out_handle is not None:
             output._obj.value = out_handle
         return 0
 
