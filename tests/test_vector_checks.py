@@ -71,7 +71,9 @@ def _reference(root: Path, *, absent: tuple[int, ...] = (1, 8)) -> Path:
 
 
 @pytest.mark.parametrize("absent", [(1, 8), (1,), (3, 7), tuple(range(11))])
-def test_preserve_positive_set_across_layouts(tmp_path: Path, absent: tuple[int, ...]) -> None:
+def test_preserve_positive_set_across_worker_counts(
+    tmp_path: Path, absent: tuple[int, ...]
+) -> None:
     ref = _reference(tmp_path / "base")
     before = tree(ref.parent)
     plan = vector_plan(tmp_path / "plan", 3, 11, extra=2)

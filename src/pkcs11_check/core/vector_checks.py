@@ -11,7 +11,6 @@ import hashlib
 import json
 import re
 from bisect import bisect_left
-from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +21,7 @@ from pkcs11_check.core.shard_plan import (
     _read_bundle_file,
     _strict_parse_json,
 )
+from pkcs11_check.core.vector_workload import vector_workload
 
 _FILENAME = "vector-checks.json"
 _LIMIT = 1024 * 1024
@@ -31,15 +31,7 @@ _COLUMNS = {"schema", "admitted", "positive", "mask", *_DIGESTS}
 
 def _scope(plan: ShardPlan) -> str:
     """Bind the verified execution domain, not how its plan was laid out."""
-    # A verified vector plan never consumes file durations. An absent or
-    # explicitly ignored timing receipt remains transport provenance; its
-    # presence cannot change vector admission, execution or applicability.
-    placement = {"plan_id", "transport_id", "shards", "vector_algorithm", "duration_history"}
-    data = {f.name: getattr(plan, f.name) for f in fields(plan) if f.name not in placement}
-    data.update(
-        selection=plan.selection.to_dict(),
-        capability_identity=plan.capability_identity.to_dict(),
-    )
+    data = vector_workload(plan)
     # In particular, do not flatten the three rosters into a second large string.
     encoder = json.JSONEncoder(
         sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False

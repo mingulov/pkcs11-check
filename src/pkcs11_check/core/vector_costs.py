@@ -7,12 +7,13 @@ selection, placement, support classification or the merge verdict.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core.shard_plan import ShardPlan, load_shard_plan
 from pkcs11_check.core.vector_receipts import COVERAGE_FILE, _records, accepted_vector_measurement
+from pkcs11_check.core.vector_workload import vector_workload
 
 
 def _ignored(reason: str) -> dict[str, Any]:
@@ -71,17 +72,9 @@ def project_vector_costs_v1(
         target = load_shard_plan(target_path)
     except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError, OverflowError):
         return _ignored("invalid-target")
-    # Compare every semantic field by default, including future additions.
-    if (
-        replace(
-            source,
-            plan_id=target.plan_id,
-            transport_id=target.transport_id,
-            shards=target.shards,
-            vector_algorithm=target.vector_algorithm,
-        )
-        != target
-    ):
+    # Same execution scope as --preserve-vector-checks. Structural comparison
+    # avoids hashing the full rosters solely to decide advisory compatibility.
+    if vector_workload(source) != vector_workload(target):
         return _ignored("incompatible-workload")
 
     declared = set(source.vector_files)
