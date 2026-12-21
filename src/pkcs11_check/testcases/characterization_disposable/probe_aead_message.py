@@ -307,9 +307,6 @@ def _pack_message(
             ("ulMACLen", "ulDataLen", "ulNonceFixedBits", "nonceGenerator"),
         )
     chacha = mech_chacha20_poly1305_message(mechanism, nonce, tag_len=tag_size)
-    # §6.61.3 specifies a bit count for this message ABI. The shared packer
-    # uses byte lengths for its existing callers.
-    chacha.params.ulNonceLen = len(nonce) * 8
     return _MessageParameters(chacha, "pNonce", "ulNonceLen", "pTag", "tag")
 
 

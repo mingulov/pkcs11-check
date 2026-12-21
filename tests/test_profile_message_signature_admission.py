@@ -30,17 +30,16 @@ _CONTINUATIONS = (
     "C_VerifySignatureUpdate",
     "C_VerifySignatureFinal",
 )
-# Calls still excluded after admitting the message signature and AEAD continuations.
+# Calls excluded by the current disposable guard.
 _EXCLUDED = """
 C_AsyncComplete C_AsyncGetID C_AsyncJoin C_CancelFunction C_CloseAllSessions C_CloseSession
-C_DecryptDigestUpdate C_DecryptVerifyUpdate
-C_Digest C_DigestEncryptUpdate C_DigestXof C_DigestXofExtract C_DigestXofFinal C_DigestXofInit
+C_Digest C_DigestXof C_DigestXofExtract C_DigestXofFinal C_DigestXofInit
 C_DigestXofKeyValue C_DigestXofUpdate C_Finalize
 C_FindObjects C_FindObjectsFinal C_FindObjectsInit C_GenerateRandom C_GetFunctionList
 C_GetFunctionStatus C_GetInfo C_GetInterface C_GetInterfaceList C_GetOperationState
 C_GetSessionValidationFlags C_GetSlotInfo C_GetSlotList C_GetTokenInfo C_InitPIN C_InitToken
 C_Initialize C_Login C_LoginUser C_Logout C_OpenSession C_SeedRandom C_SetOperationState
-C_SetPIN C_SignEncryptUpdate C_WaitForSlotEvent
+C_SetPIN C_WaitForSlotEvent
 """.split()
 
 
