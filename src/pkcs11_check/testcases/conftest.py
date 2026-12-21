@@ -281,22 +281,16 @@ def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> bytes:
     token defective only on the first draw must not pass by discarding the
     evidence. Callers that only need the capability verdict ignore it.
     """
-    from ctypes import byref
+    from pkcs11_check.raw.rng_evidence import observe_rng_flag
+    from pkcs11_check.raw.types_std import CK_BYTE, CKR_RANDOM_NO_RNG
 
-    from pkcs11_check.raw.types_std import (
-        CK_BYTE,
-        CK_TOKEN_INFO,
-        CKF_RNG,
-        CKR_RANDOM_NO_RNG,
-    )
-
-    info = CK_TOKEN_INFO()
-    expect_rv(rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)), CKR_OK)
+    observed = observe_rng_flag(rs.raw, rs.slot_id)
+    expect_rv(observed.return_codes[-1], CKR_OK, operation="C_GetTokenInfo")
 
     probe = (CK_BYTE * length)()
     rv = rs.raw.C_GenerateRandom(rs.sh, probe, length)
     if rv == int(CKR_OK):
-        if not (info.flags & CKF_RNG):
+        if observed.advertised is False:
             _classification.classify(
                 "self_contradiction",
                 kind="metadata",
@@ -307,7 +301,7 @@ def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> bytes:
             )
         return bytes(probe)
 
-    if info.flags & CKF_RNG:
+    if observed.advertised is True:
         reason = (
             "not_operational"
             if is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
@@ -323,7 +317,11 @@ def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> bytes:
         )
 
     if rv in (int(CKR_RANDOM_NO_RNG), int(CKR_FUNCTION_NOT_SUPPORTED)):
-        pytest.skip(f"Module does not advertise an RNG: {ckr_name(rv)}")
+        if observed.advertised is False:
+            pytest.skip(f"Module does not advertise an RNG: {ckr_name(rv)}")
+        expect_rv(
+            rv, CKR_OK, context="CKF_RNG could not be established", operation="C_GenerateRandom"
+        )
     expect_rv(rv, CKR_OK)
     return bytes(probe)  # unreachable unless expect_rv passes on an OK rv (handled above)
 

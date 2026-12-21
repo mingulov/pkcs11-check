@@ -30,6 +30,7 @@ from .pack import (
     template,
     template_ptr_count,
 )
+from .rng_evidence import observe_rng_flag
 from .rv import CkrAssertionError, ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
 from .types_std import (
     CK_ATTRIBUTE,
@@ -38,7 +39,6 @@ from .types_std import (
     CK_OBJECT_HANDLE,
     CK_SESSION_INFO,
     CK_SLOT_INFO,
-    CK_TOKEN_INFO,
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
@@ -80,7 +80,6 @@ from .types_std import (
     CKF_ENCRYPT,
     CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
-    CKF_RNG,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKF_SIGN,
@@ -2835,20 +2834,19 @@ _HOST_RANDOM_NOTE = (
 )
 
 
-def _token_advertises_rng(raw: RawPKCS11, slot_id: int) -> bool:
-    """Read the CKF_RNG flag; a failed read stays loud (fail-closed, no fallback)."""
-    info = CK_TOKEN_INFO()
-    expect_rv(raw.C_GetTokenInfo(slot_id, byref(info)), CKR_OK)
-    return bool(info.flags & CKF_RNG)
-
-
-def _record_host_random_note() -> None:
-    """Record the host-input note once per test (the plugin clears notes per test)."""
+def _record_host_random_note(*, advertised: bool | None, rv: int) -> None:
+    """Record each distinct host-input reason once per test."""
     from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 
-    if any(n.description == _HOST_RANDOM_NOTE for n in get_notes()):
+    description = _HOST_RANDOM_NOTE
+    if advertised is None:
+        description = (
+            f"Random test input came from the host (os.urandom): C_GenerateRandom returned "
+            f"{ckr_name(rv)} and CKF_RNG could not be established"
+        )
+    if any(n.description == description for n in get_notes()):
         return
-    note(_HOST_RANDOM_NOTE, ComplianceLevel.STANDARD, reference="pkcs11-check#126")
+    note(description, ComplianceLevel.STANDARD, reference="pkcs11-check#126")
 
 
 def input_random_bytes(
@@ -2859,11 +2857,12 @@ def input_random_bytes(
     Calls C_GenerateRandom first, so a capable token sees byte-identical
     behavior (no extra calls). Only a clean RNG-absence refusal
     (CKR_RANDOM_NO_RNG, or CKR_FUNCTION_NOT_SUPPORTED as in
-    ``skip_unless_generate_random_supported``) consults CKF_RNG: flag
-    absent means a legitimate RNG-less token, so host bytes
-    (``os.urandom``) are returned with ``from_host=True`` plus a run
-    note; flag present means the token contradicts its advertisement,
-    recorded as a finding with no fallback. Any other RV raises exactly
+    ``skip_unless_generate_random_supported``) consults CKF_RNG. Host
+    bytes (``os.urandom``) are appropriate for unrelated inputs when the
+    flag is proved absent or a successful metadata lookup leaves it
+    unknown; the run note distinguishes those outcomes. A set flag and a
+    refusal are a finding without fallback. A metadata error stays loud.
+    Any other generator RV raises exactly
     as `generate_random` does. Tests of the generator itself
     (C_GenerateRandom/C_SeedRandom behavior, CKF_RNG consistency,
     randomness checks) must keep calling the module directly.
@@ -2871,7 +2870,9 @@ def input_random_bytes(
     buf = (ctypes.c_ubyte * length)()
     rv = raw.C_GenerateRandom(session, buf, length)
     if int(rv) in _RNG_ABSENCE_RVS:
-        if _token_advertises_rng(raw, context.slot_id):
+        observed = observe_rng_flag(raw, context.slot_id)
+        expect_rv(observed.return_codes[-1], CKR_OK, operation="C_GetTokenInfo")
+        if observed.advertised is True:
             from pkcs11_check.classification import xfail_as
 
             xfail_as(
@@ -2882,7 +2883,7 @@ def input_random_bytes(
                 actual=int(rv),
                 summary=f"CKF_RNG is set but C_GenerateRandom returned {ckr_name(rv)}",
             )
-        _record_host_random_note()
+        _record_host_random_note(advertised=observed.advertised, rv=int(rv))
         return os.urandom(length), True
     expect_rv(rv, CKR_OK)
     return bytes(buf), False

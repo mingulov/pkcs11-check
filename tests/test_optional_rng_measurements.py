@@ -13,7 +13,7 @@ import pytest
 
 from pkcs11_check.classification import get_records
 from pkcs11_check.raw.recipes import generate_random
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKF_RNG,
     CKF_SEED_RANDOM_REQUIRED,
@@ -189,6 +189,28 @@ def test_missing_flag_but_success_still_a_finding() -> None:
         skip_unless_generate_random_supported(SimpleNamespace(raw=raw, sh=1, slot_id=7))
     (record,) = get_records()
     assert record.reason == "self_contradiction"
+
+
+@pytest.mark.parametrize("refusal", [CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED])
+def test_unwritten_rng_flag_cannot_justify_an_absence_skip(refusal: int) -> None:
+    raw = _ScriptedRaw(flags=None, rng_rv=int(refusal))
+    try:
+        with pytest.raises(CkrAssertionError, match=ckr_name(refusal)):
+            skip_unless_generate_random_supported(SimpleNamespace(raw=raw, sh=1, slot_id=7))
+    except pytest.skip.Exception as exc:
+        pytest.fail(f"Unproved RNG availability caused an absence skip: {exc}")
+    assert raw.token_info_calls == 2
+    assert raw.generate_calls == 1
+    assert get_records() == []
+
+
+def test_unwritten_rng_flag_cannot_invalidate_real_output() -> None:
+    raw = _ScriptedRaw(flags=None, rng_rv=int(CKR_OK), fill=b"\xab")
+    data = skip_unless_generate_random_supported(SimpleNamespace(raw=raw, sh=1, slot_id=7), 8)
+    assert data == b"\xab" * 8
+    assert raw.token_info_calls == 2
+    assert raw.generate_calls == 1
+    assert get_records() == []
 
 
 def test_device_error_is_not_clean_absence() -> None:
