@@ -376,3 +376,74 @@ def test_aead_match_accepts_spare_or_unspecified_iv_capacity(
     operations, _, _ = _operations(profile)
     evidence = operations[int(mechanism)]["CKF_MESSAGE_ENCRYPT"]
     assert evidence["passed_matches_by_method"] == {"known_answer": 3}
+
+
+@pytest.mark.parametrize("action", ("Encrypt", "Decrypt"))
+@pytest.mark.parametrize("shape", ("message", "message_multipart"))
+@pytest.mark.parametrize(
+    ("byte_side", "bit_side"),
+    [
+        ("parameters", "parameters"),
+        ("context", "context"),
+        ("parameters", "context"),
+        ("context", "parameters"),
+    ],
+    ids=("declared-pair", "observed-pair", "declared-bytes", "declared-bits"),
+)
+def test_aead_supplied_match_requires_consistent_iv_units(
+    tmp_path: Path, action: str, shape: str, byte_side: str, bit_side: str
+) -> None:
+    byte_field = "iv_length" if byte_side == "parameters" else "iv_length_after_data"
+    bit_field = "iv_bits" if bit_side == "parameters" else "iv_bits_after_data"
+    normal = _message_match(action, shape)
+    normal["mechanism"] = str(ck.CKM_CHACHA20_POLY1305)
+    normal["parameters"]["iv_capacity"] = 13
+    normal[byte_side][byte_field] = 12
+    normal[bit_side][bit_field] = 96
+    contradictory = {**normal, byte_side: {**normal[byte_side], byte_field: 13}}
+
+    profile = _read(
+        tmp_path / "iv-units.jsonl",
+        (OBSERVATION_PROPERTY, contradictory),
+        (OBSERVATION_PROPERTY, normal),
+    )
+    operations, _, _ = _operations(profile)
+    evidence = operations[int(ck.CKM_CHACHA20_POLY1305)][f"CKF_MESSAGE_{action.upper()}"]
+    assert evidence["aead_message_data"] == {"match": 1}
+    assert evidence["passed_matches_by_method"] == {"known_answer": 1}
+    assert evidence["passed"] == {"match": 1}
+    invalid, accepted = profile["attempts"]
+    assert invalid["collection"] == "inconclusive" and invalid["observations"] == []
+    assert accepted["collection"] == "passed" and accepted["observations"] == [normal]
+    assert not valid_observation(contradictory) and valid_observation(normal)
+
+
+@pytest.mark.parametrize(
+    ("iv_parameters", "iv_facts"),
+    [
+        (
+            {"iv_capacity": 12, "iv_length": 12, "iv_bits": 96},
+            {"iv_length_after_data": 12, "iv_bits_after_data": 96},
+        ),
+        (
+            {"iv_capacity": 13, "iv_length": 12, "iv_bits": 96},
+            {"iv_length_after_data": 12, "iv_bits_after_data": 96},
+        ),
+        ({"iv_bits": 96}, {"iv_bits_after_data": 96}),
+    ],
+    ids=("consistent", "spare-capacity", "bits-only"),
+)
+def test_aead_match_accepts_coherent_or_single_unit_iv_facts(
+    tmp_path: Path, iv_parameters: dict[str, int], iv_facts: dict[str, int]
+) -> None:
+    receipt = _message_match("Encrypt", "message")
+    receipt["mechanism"] = str(ck.CKM_CHACHA20_POLY1305)
+    receipt["parameters"].update(iv_parameters)
+    receipt["context"].update(iv_facts)
+    profile = _read(tmp_path / "iv-unit-controls.jsonl", (OBSERVATION_PROPERTY, receipt))
+    (attempt,) = profile["attempts"]
+    assert valid_observation(receipt) and attempt["observations"] == [receipt]
+    operations, _, _ = _operations(profile)
+    assert operations[int(ck.CKM_CHACHA20_POLY1305)]["CKF_MESSAGE_ENCRYPT"][
+        "passed_matches_by_method"
+    ] == {"known_answer": 1}
