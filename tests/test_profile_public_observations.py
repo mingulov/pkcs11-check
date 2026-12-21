@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from pkcs11_check.core.characterization.observation import OBSERVATION_PROPERTY, valid_observation
 from pkcs11_check.core.characterization.profile_auth import profile_user_measurement
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import RawPKCS11
@@ -18,8 +19,12 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_RANDOM_NO_RNG,
     CKR_SESSION_COUNT,
+    CKS_LAST_VALIDATION_OK,
     CKS_RO_PUBLIC_SESSION,
     CKS_RO_USER_FUNCTIONS,
+    CKS_RW_PUBLIC_SESSION,
+    CKS_RW_SO_FUNCTIONS,
+    CKS_RW_USER_FUNCTIONS,
 )
 from pkcs11_check.report.profile import main
 from pkcs11_check.testcases.characterization import (
@@ -28,6 +33,7 @@ from pkcs11_check.testcases.characterization import (
     probe_public_session,
 )
 from tests.test_characterization_native_profile import capture
+from tests.test_provider_profile_smoke_gate import _session_info
 
 
 def _report_attempt(
@@ -61,6 +67,47 @@ def _report_attempt(
     [attempt] = profile["attempts"]
     assert main(args) == 0
     return attempt, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("location", ["parameters", "context"])
+def test_session_state_retains_legacy_integer_bound(location: str) -> None:
+    observation = _session_info(int(CKS_RO_PUBLIC_SESSION))
+    observation[location]["session_state"] = 2**53 - 1
+    assert valid_observation(observation)
+    observation[location]["session_state"] = 2**53
+    assert not valid_observation(observation)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        CKS_RO_PUBLIC_SESSION,
+        CKS_RO_USER_FUNCTIONS,
+        CKS_RW_PUBLIC_SESSION,
+        CKS_RW_USER_FUNCTIONS,
+        CKS_RW_SO_FUNCTIONS,
+        CKS_LAST_VALIDATION_OK,
+    ],
+)
+def test_defined_session_states_are_accepted_in_both_metadata_locations(state: int) -> None:
+    observation = _session_info(int(state))
+    assert valid_observation(observation)
+    observation["parameters"]["session_state"] = observation["context"].pop("session_state")
+    assert valid_observation(observation)
+
+
+def test_legacy_session_state_receipt_still_replays(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    observation = _session_info(int(CKS_RO_PUBLIC_SESSION))
+    attempt, rendered = _report_attempt(
+        tmp_path,
+        capsys,
+        "probe_public_session.py::test_public_session_info",
+        [(OBSERVATION_PROPERTY, observation)],
+    )
+    assert attempt["observations"] == [observation]
+    assert '"session_state": 0' in rendered.split("recorded facts=", 1)[1]
 
 
 @pytest.mark.parametrize(

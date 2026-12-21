@@ -136,6 +136,7 @@ _INTEGER_FIELDS = {
     "tag_bits",
     "aad_length",
     "label_length",
+    "session_state",
     "expected_session_state",
 }
 _KEY_READBACK_UINT64_FIELDS = {"observed_key_bits", "observed_key_type"}
@@ -231,7 +232,6 @@ _UINT64_FIELDS = {
     "slot_flags",
     "token_flags",
     "session_flags",
-    "session_state",
     "max_session_count",
     "session_count",
     "max_rw_session_count",
@@ -252,6 +252,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "observed_serial",
         "observed_rw",
         "slot_consistent",
+        "session_state",  # Preserve the legacy 53-bit enum bound alongside uint64 flag bitmasks.
         "expected_session_state",
         "cts_variant",
         "completed_steps",
