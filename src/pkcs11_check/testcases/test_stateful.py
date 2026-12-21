@@ -7,7 +7,6 @@ testing that any sequence of valid operations maintains consistency.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from ctypes import byref
 from typing import Any
 
 import pytest
@@ -23,13 +22,12 @@ from pkcs11_check.raw.recipes import (
     generate_random,
     read_attributes,
 )
+from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_TOKEN_INFO,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_TOKEN,
-    CKF_RNG,
     CKM_AES_ECB,
     CKM_SHA256,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -41,6 +39,7 @@ from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     require_operational_aes_keygen,
     xfail_if_known_ckr,
+    xfail_unproved_rng_capability,
 )
 
 pytestmark = [pytest.mark.stateful, pytest.mark.fuzz]
@@ -158,11 +157,11 @@ def test_stateful_session_random(p11_raw_session: Any) -> None:
     except CkrAssertionError as exc:
         if exc.rv not in (CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED):
             raise
-        info = CK_TOKEN_INFO()
-        expect_rv(
-            rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)), CKR_OK, operation="C_GetTokenInfo"
-        )
-        if info.flags & CKF_RNG:
+        flag = observe_rng_flag(rs.raw, rs.slot_id)
+        expect_rv(flag.return_codes[-1], CKR_OK, operation="C_GetTokenInfo")
+        if flag.advertised is None:
+            xfail_unproved_rng_capability(exc.rv)
+        if flag.advertised is True:
             raise
         pytest.skip(f"Optional C_GenerateRandom not applicable: CKF_RNG clear; {ckr_name(exc.rv)}")
     assert len(data) == 32

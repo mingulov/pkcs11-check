@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
 
@@ -269,6 +269,18 @@ def skip_unless_create_object_supported(
         pytest.skip("Module does not implement C_CreateObject")
 
 
+def xfail_unproved_rng_capability(rv: int) -> NoReturn:
+    """Record an inconclusive RNG advertisement check without claiming absence."""
+    _classification.xfail_as(
+        "honest_deviation",
+        kind="metadata",
+        label="CKF_RNG",
+        operation="C_GenerateRandom",
+        actual=rv,
+        summary=f"CKF_RNG could not be established; C_GenerateRandom returned {ckr_name(rv)}",
+    )
+
+
 def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> bytes:
     """Skip an absent RNG; expose contradictions from an advertised RNG.
 
@@ -319,9 +331,7 @@ def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> bytes:
     if rv in (int(CKR_RANDOM_NO_RNG), int(CKR_FUNCTION_NOT_SUPPORTED)):
         if observed.advertised is False:
             pytest.skip(f"Module does not advertise an RNG: {ckr_name(rv)}")
-        expect_rv(
-            rv, CKR_OK, context="CKF_RNG could not be established", operation="C_GenerateRandom"
-        )
+        xfail_unproved_rng_capability(int(rv))
     expect_rv(rv, CKR_OK)
     return bytes(probe)  # unreachable unless expect_rv passes on an OK rv (handled above)
 

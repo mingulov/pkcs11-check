@@ -14,6 +14,7 @@ import pytest
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.bootstrap import get_slot_ids
 from pkcs11_check.raw.recipes import generate_random, get_slot_info
+from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     expect_rv,
@@ -22,7 +23,6 @@ from pkcs11_check.raw.rv import (
 )
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
-    CKF_RNG,
     CKF_TOKEN_INITIALIZED,
     CKF_TOKEN_PRESENT,
     CKF_USER_PIN_FINAL_TRY,
@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_RANDOM_NO_RNG,
 )
+from pkcs11_check.testcases.conftest import xfail_unproved_rng_capability
 
 pytestmark = pytest.mark.access
 
@@ -94,12 +95,13 @@ class TestTokenFlags:
     def test_rng_flag_matches_capability(self, p11_raw_session: Any) -> None:
         """CKF_RNG must agree with C_GenerateRandom behavior."""
         rs = p11_raw_session
-        info = CK_TOKEN_INFO()
-        expect_rv(rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)), CKR_OK)
+        flag = observe_rng_flag(rs.raw, rs.slot_id)
+        expect_rv(flag.return_codes[-1], CKR_OK, operation="C_GetTokenInfo")
+
         try:
             data = generate_random(rs.raw, rs.sh, 32)
         except CkrAssertionError as exc:
-            if info.flags & CKF_RNG:
+            if flag.advertised is True:
                 reason = (
                     "not_operational"
                     if is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)
@@ -116,20 +118,22 @@ class TestTokenFlags:
                     ),
                 )
             if exc.rv in (int(CKR_RANDOM_NO_RNG), int(CKR_FUNCTION_NOT_SUPPORTED)):
+                if flag.advertised is None:
+                    xfail_unproved_rng_capability(exc.rv)
                 return
             raise
 
         assert len(data) == 32
-        if not (info.flags & CKF_RNG):
+        if flag.advertised is None:
+            xfail_unproved_rng_capability(int(CKR_OK))
+        if flag.advertised is False:
             classify(
                 "self_contradiction",
                 kind="metadata",
                 label="CKF_RNG",
                 operation="C_GenerateRandom",
                 actual=CKR_OK,
-                summary=(
-                    f"C_GenerateRandom succeeded but CKF_RNG is not set; flags=0x{info.flags:08x}"
-                ),
+                summary="C_GenerateRandom succeeded but CKF_RNG is not set",
             )
 
     def test_token_initialized(self, p11_raw_session: Any) -> None:
