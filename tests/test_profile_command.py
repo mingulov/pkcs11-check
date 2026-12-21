@@ -348,3 +348,58 @@ def test_binding_failure_preserves_raw_report_and_fails_successful_native_run(tm
     assert "unbound" in result.output
     assert (run / "report.jsonl").read_bytes() == raw
     assert "report" not in json.loads((run / "profile-selection.json").read_text())
+
+
+def test_explicit_all_slots_scope_is_read_only_scoped(tmp_path, monkeypatch):
+    import os
+
+    name = "PKCS11_CHECK_PROFILE_ALL_SLOTS"
+    monkeypatch.setenv(name, "parent-inherited")
+    for option in ([], ["--all-slots"]):
+        run = tmp_path / ("all" if option else "default")
+
+        def fake_native(args):
+            assert os.environ.get(name) == ("1" if option else None)
+            assert args[args.index("--slot") + 1] == "0"
+            assert args[args.index("--pin") + 1] == ""
+            assert len(args[args.index("--") + 1 :]) == 1
+            (run / "report.jsonl").write_text('{"$report_type":"SessionStart"}\n')
+            (run / "results.json").write_text("{}")
+            return 0
+
+        with patch("pkcs11_check.cli.profile_cmd._native", side_effect=fake_native):
+            result = CliRunner().invoke(
+                app,
+                [
+                    "profile",
+                    "--module",
+                    "inert-unused.so",
+                    *option,
+                    "--pin",
+                    "",
+                    "--run-dir",
+                    str(run),
+                    "--target",
+                    "testcases/characterization/probe_inventory.py::test_selected_slot_inventory",
+                ],
+            )
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert os.environ.get(name) == "parent-inherited"
+        planned = json.loads((run / "profile-selection.json").read_text())
+        assert (planned.get("slot_inventory_scope") == "all") is bool(option)
+
+
+def test_discovery_only_roster_counts_exact_cases_and_never_admits_session_actions():
+    from pkcs11_check.core.characterization.profile_selection import SESSION_INDEPENDENT_NODES
+
+    listed = CliRunner().invoke(app, ["profile", "--list"])
+    assert listed.exit_code == 0
+    assert len(SESSION_INDEPENDENT_NODES) == 12
+    assert SESSION_INDEPENDENT_NODES.keys() <= set(listed.output.splitlines())
+    assert sum("test_advertised_digest_metadata[CKM_" in n for n in SESSION_INDEPENDENT_NODES) == 8
+    for sensitive in (
+        "test_second_public_session",
+        "test_public_session_info",
+        "test_sha256_abc_single",
+    ):
+        assert not any(n.endswith("::" + sensitive) for n in SESSION_INDEPENDENT_NODES)

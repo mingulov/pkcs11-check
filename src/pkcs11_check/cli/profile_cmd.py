@@ -26,6 +26,7 @@ from pkcs11_check.core.characterization.profile_selection import (
     bind_selection,
     profile_node,
     profile_pytest_root,
+    profile_slot_scope,
 )
 from pkcs11_check.core.collection import collect_pytest_items_authoritative
 from pkcs11_check.core.nodeids import normalize_nodeid
@@ -258,6 +259,13 @@ def profile_command(
             "--disposable", help="Opt in to session objects on an authorized disposable target."
         ),
     ] = False,
+    all_slots: Annotated[
+        bool,
+        typer.Option(
+            "--all-slots",
+            help="Include read-only all-slot positions in the selected-slot inventory.",
+        ),
+    ] = False,
     target: Annotated[
         list[str] | None, typer.Option("--target", help="Exact suite file or node ID; repeatable.")
     ] = None,
@@ -289,6 +297,8 @@ def profile_command(
     deadline = budget_deadline(budget) if budget is not None else None
     if quick and full:
         raise typer.BadParameter("--quick and --full are mutually exclusive.")
+    if list_only and all_slots:
+        raise typer.BadParameter("--all-slots applies to inventory in a run, not to --list.")
     if list_only and budget is not None:
         raise typer.BadParameter("--budget applies to a profile run, not to --list.")
     if list_only and (module is not None or run_dir is not None or pin is not None):
@@ -310,6 +320,12 @@ def profile_command(
         cases, native = _select(
             root, sorted({*read_only, *candidates}), target or [], ignore or [], match, quick_cases
         )
+        if all_slots and not any(
+            case.nodeid
+            == "testcases/characterization/probe_inventory.py::test_selected_slot_inventory"
+            for case in cases
+        ):
+            raise typer.BadParameter("--all-slots requires the selected-slot inventory case.")
         object_count = sum(case.file in candidates for case in cases)
         public_count = len(cases) - object_count
         if list_only:
@@ -370,6 +386,7 @@ def profile_command(
             "read_only_selected": public_count,
             "session_object_selected": object_count,
             "credential_scope": "user" if user_pin else "public",
+            **({"slot_inventory_scope": "all"} if all_slots else {}),
             **({"worker_budget_seconds": budget} if budget is not None else {}),
             "roster_sha256": hashlib.sha256(roster).hexdigest(),
         }
@@ -384,6 +401,7 @@ def profile_command(
                 profile_deadline(deadline),
                 profile_user_credentials(user_pin),
                 profile_pytest_root(root, Path.cwd()),
+                profile_slot_scope(all_slots),
             ):
                 if (remaining := seconds_remaining()) is not None and remaining <= 0:
                     raise ValueError(

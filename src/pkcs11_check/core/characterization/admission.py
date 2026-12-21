@@ -132,6 +132,7 @@ _SOURCES = {
     "host_oracle_unavailable": "host",
     "parameter_abi_unconfirmed": "function_table",
     "slot_selection_unproven": "slot_list",
+    "mechanism_inventory_unproven": "inventory_evidence",
 }
 _SHAPES = {"single", "sequence", "multipart", "message", "message_multipart", "query"}
 _COPY_WORKFLOW_ENTRIES = frozenset(
@@ -246,6 +247,11 @@ def valid_prerequisite(value: object) -> bool:
         or mechanism_id(name) != mid
     ):
         return False
+    if name is not None and operation == "C_GetMechanismInfo" and shape == "single":
+        if reason in {"slot_selection_unproven", "mechanism_inventory_unproven"}:
+            return value["prerequisite"] is None
+        if reason == REASON_ENTRY_POINT:
+            return bool(value["prerequisite"] in (operation, "C_GetMechanismList"))
     item = value["prerequisite"]
     if reason == "parameter_abi_unconfirmed":
         return shape == "sequence" and (

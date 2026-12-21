@@ -492,3 +492,27 @@ def test_inventory_keeps_function_table_without_a_present_token(tmp_path):
     assert entry["snapshot"] == snapshot
     assert entry["snapshot"]["functions"]["available"]
     assert report["attempts"][0]["observations"] == []
+
+
+def test_wider_slots_are_aliases_and_never_change_selected_mechanism_slot(tmp_path, monkeypatch):
+    class Wider(Module):
+        def C_GetSlotList(self, present, out, count):  # noqa: N802
+            slots = [17, 0, 7] if present else [3819, 17, 0, 7]
+            count._obj.value = len(slots)
+            if out is not None:
+                out[: len(slots)] = slots
+            return 0
+
+    records = []
+    raw = Wider(*listing(SHA))
+    monkeypatch.setenv("PKCS11_CHECK_PROFILE_ALL_SLOTS", "1")
+    snapshot = collect(raw, records)
+    assert raw.info_calls == [SHA, SHA]  # Module checks these were only on selected slot 7.
+    leaf = snapshot["all_slots"]
+    assert leaf["scope"] == "all" and leaf["slot_count"] == 4
+    assert [row["present_token_index"] for row in leaf["positions"]] == [None, 0, 1, 2]
+    assert [row["token_present"] for row in leaf["positions"]] == [False, True, True, True]
+    assert "3819" not in repr(snapshot) and "3819" not in repr(records)
+    doc = profile_report(capture(tmp_path / "report", records))
+    [entry] = doc["inventories"]
+    assert entry["snapshot"] == snapshot and doc["source"]["invalid_observations"] == 0

@@ -8,6 +8,7 @@ from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, valid_fiel
 from pkcs11_check.core.characterization.observation import valid_observation
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_OK, CKR_SESSION_COUNT
+from pkcs11_check.testcases.characterization import _field_reads
 from pkcs11_check.testcases.characterization import probe_public_platform as p
 
 
@@ -46,7 +47,7 @@ def test_slot_info_refusal_is_collected(monkeypatch):
     def refused(*args):
         return CKR_FUNCTION_NOT_SUPPORTED
 
-    monkeypatch.setattr(p, "slot_positions", lambda raw: [17])
+    monkeypatch.setattr(_field_reads, "slot_positions", lambda raw: [17])
     p.test_slot_metadata(
         SimpleNamespace(
             raw=SimpleNamespace(C_GetSlotInfo=refused), check_selected_slot=lambda *a: None
@@ -70,7 +71,7 @@ def test_token_counts_are_exact_and_do_not_leak_identifiers(monkeypatch):
         i.ulRwSessionCount = 1
         return int(CKR_OK)
 
-    monkeypatch.setattr(p, "slot_positions", lambda raw: [17])
+    monkeypatch.setattr(_field_reads, "slot_positions", lambda raw: [17])
     p.test_token_metadata(
         SimpleNamespace(
             raw=SimpleNamespace(C_GetTokenInfo=token_info), check_selected_slot=lambda *a: None
@@ -164,6 +165,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import pytest
 from pkcs11_check import plugin
+from pkcs11_check.testcases.characterization import _field_reads
 from pkcs11_check.testcases.characterization import probe_public_platform as p
 
 scenario, log, ini = sys.argv[1:]

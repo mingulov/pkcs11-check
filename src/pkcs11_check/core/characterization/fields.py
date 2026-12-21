@@ -114,6 +114,18 @@ def _flags(field: str, values: list[int]) -> list[dict[str, Any]]:
     ]
 
 
+DIGEST_METADATA_MECHANISMS = (
+    ck.CKM_SHA224,
+    ck.CKM_SHA256,
+    ck.CKM_SHA384,
+    ck.CKM_SHA512,
+    ck.CKM_SHA3_224,
+    ck.CKM_SHA3_256,
+    ck.CKM_SHA3_384,
+    ck.CKM_SHA3_512,
+)
+
+
 _NODES = {
     "C_GetInfo": "probe_public_platform.py::test_library_version",
     "C_GetSlotInfo": "probe_public_platform.py::test_slot_metadata",

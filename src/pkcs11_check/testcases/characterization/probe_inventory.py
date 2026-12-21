@@ -1,5 +1,6 @@
 """Observe the full numeric mechanism list, metadata and selected function table."""
 
+from collections.abc import Sequence
 from ctypes import c_void_p, sizeof
 from typing import Any
 
@@ -10,8 +11,10 @@ from pkcs11_check.core.characterization.inventory import (
     INVENTORY_PROPERTY,
     failure_kind,
 )
+from pkcs11_check.core.characterization.profile_selection import wider_slot_inventory_requested
 from pkcs11_check.core.loader import P11Module
 from pkcs11_check.provenance import module_file_identity
+from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CK_ULONG, CKR_OK
@@ -30,6 +33,39 @@ from pkcs11_check.testcases.characterization._measure import (
     inventory_checkpoint,
 )
 
+_SAMPLE_POSITIONS = 64
+
+
+def _all_slots(raw: RawPKCS11, present: Sequence[int | None] | None) -> dict[str, Any]:
+    """Alias positions only; never use the wider inventory to pick a target."""
+    result: dict[str, Any] = {"scope": "all", "slot_count": None, "slot_ckr": None, "positions": []}
+    try:
+        all_positions = slot_positions(raw, token_present=False)
+    except CkrAssertionError as exc:
+        result["slot_ckr"] = int(exc.rv)
+    except ValueError:
+        pass
+    else:
+        result.update(slot_count=len(all_positions), slot_ckr=int(CKR_OK))
+        present_by_id = {value: i for i, value in enumerate(present or ()) if value is not None}
+        full_present = present is not None and None not in present
+        for slot_id in all_positions[:_SAMPLE_POSITIONS]:
+            position = present_by_id.get(slot_id) if slot_id is not None else None
+            result["positions"].append(
+                {
+                    "position_verified": slot_id is not None,
+                    "present_token_index": position,
+                    "token_present": (
+                        True
+                        if position is not None
+                        else False
+                        if slot_id is not None and full_present
+                        else None
+                    ),
+                }
+            )
+    return result
+
 
 def test_selected_slot_inventory(
     p11_module: P11Module,
@@ -47,6 +83,7 @@ def test_selected_slot_inventory(
     verified = False
     slot_id: int | None = None
     slot_ckr: int | None = None
+    positions: Sequence[int | None] | None = None
     try:
         positions = slot_positions(raw)
         slot_count = len(positions)
@@ -80,6 +117,7 @@ def test_selected_slot_inventory(
             "selected_position_verified": verified,
             "word_bits": sizeof(CK_ULONG) * 8,
             "pointer_bits": sizeof(c_void_p) * 8,
+            "positions_verified": [n is not None for n in (positions or ())[:_SAMPLE_POSITIONS]],
         },
         "module_file": module,
         "functions": {
@@ -140,6 +178,10 @@ def test_selected_slot_inventory(
             )
         ],
     }
+    inventory_checkpoint(request, {"interface_discovery": snapshot["interface_discovery"]})
+    if wider_slot_inventory_requested():
+        snapshot["all_slots"] = _all_slots(raw, positions)
+        inventory_checkpoint(request, {"all_slots": snapshot["all_slots"]})
     record_property(INVENTORY_PROPERTY, snapshot)
     if rv is None:
         return

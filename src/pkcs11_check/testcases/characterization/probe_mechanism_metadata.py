@@ -2,22 +2,21 @@
 
 import pytest
 
-from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, stable_fields
-from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.types_std import (
-    CKM,
-    CKM_SHA3_224,
-    CKM_SHA3_256,
-    CKM_SHA3_384,
-    CKM_SHA3_512,
-    CKM_SHA224,
-    CKM_SHA256,
-    CKM_SHA384,
-    CKM_SHA512,
-    CKR_MECHANISM_INVALID,
-    CKR_OK,
+from pkcs11_check.config import P11TestConfig
+from pkcs11_check.core.characterization.fields import (
+    DIGEST_METADATA_MECHANISMS,
+    FIELD_PROPERTY,
+    stable_fields,
 )
-from pkcs11_check.testcases.characterization._inventory import read_metadata, require_advertisement
+from pkcs11_check.core.loader import P11Module
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import CKM, CKR_MECHANISM_INVALID, CKR_OK
+from pkcs11_check.testcases.characterization._field_reads import selected_slot
+from pkcs11_check.testcases.characterization._inventory import (
+    InventoryTarget,
+    read_inventory,
+    read_metadata,
+)
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     Behavior,
@@ -25,31 +24,64 @@ from pkcs11_check.testcases.characterization._measure import (
     RecordProperty,
     emit,
     fail_measurement,
-)
-
-_MECHANISMS = (
-    CKM_SHA224,
-    CKM_SHA256,
-    CKM_SHA384,
-    CKM_SHA512,
-    CKM_SHA3_224,
-    CKM_SHA3_256,
-    CKM_SHA3_384,
-    CKM_SHA3_512,
+    not_attempted,
+    record_error,
 )
 
 
-@pytest.mark.parametrize("mechanism", _MECHANISMS, ids=[str(m) for m in _MECHANISMS])
+@pytest.mark.parametrize(
+    "mechanism", DIGEST_METADATA_MECHANISMS, ids=[str(m) for m in DIGEST_METADATA_MECHANISMS]
+)
 def test_advertised_digest_metadata(
-    p11_public_raw_session: RawSession, record_property: RecordProperty, mechanism: CKM
+    p11_module: P11Module,
+    p11_config: P11TestConfig,
+    record_property: RecordProperty,
+    mechanism: CKM,
 ) -> None:
-    """Get exact unconverted numeric flags/range fields for one named mechanism."""
-    s = p11_public_raw_session
+    """Get exact unconverted numeric flags/range fields without opening a session."""
     operation = "C_GetMechanismInfo"
-    require_advertisement(s, record_property, operation, mechanism, "single", mechanism)
+    slot = selected_slot(p11_module, p11_config, record_property, operation, mechanism)
+    s = InventoryTarget(p11_module.raw, slot)
+    available = s.raw.available_function_names()
+    if "C_GetMechanismList" not in available:
+        not_attempted(
+            record_property,
+            operation,
+            mechanism,
+            "single",
+            "function_entry_point_unavailable",
+            "C_GetMechanismList",
+        )
+    try:
+        ids = read_inventory(s)
+    except CkrAssertionError as exc:
+        record_error(record_property, "C_GetMechanismList", "C_GetMechanismList", None, int(exc.rv))
+        raise
+    if ids is None:
+        not_attempted(
+            record_property, operation, mechanism, "single", "mechanism_inventory_unproven"
+        )
+    if int(mechanism) not in ids:
+        not_attempted(
+            record_property,
+            operation,
+            mechanism,
+            "single",
+            "mechanism_not_advertised",
+            str(mechanism),
+        )
+    if operation not in available:
+        not_attempted(
+            record_property,
+            operation,
+            mechanism,
+            "single",
+            "function_entry_point_unavailable",
+            operation,
+        )
     context: PublicFields = {
         "profile": "common",
-        "fixture": "public_serial_session",
+        "fixture": "public_discovery",
         "call_shape": "single",
         "returned_stage": operation,
         "advertised": True,

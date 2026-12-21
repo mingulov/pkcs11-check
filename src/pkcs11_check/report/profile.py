@@ -334,6 +334,20 @@ def _render_text(
                         f"  Slot scope {item['scope']}: count={count}, CKR={ck}, "
                         f"selected index verified={item['selected_position_verified']}"
                     )
+                if (all_slots := snap.get("all_slots")) is not None:
+                    count = (
+                        all_slots["slot_count"]
+                        if all_slots["slot_count"] is not None
+                        else "unknown"
+                    )
+                    ck = (
+                        hex(all_slots["slot_ckr"])
+                        if all_slots["slot_ckr"] is not None
+                        else "unknown"
+                    )
+                    print(f"  Slot scope all: count={count}, CKR={ck}")
+                    if metadata_details:
+                        print("  All-slot aliases in order: " + json.dumps(all_slots["positions"]))
                 if (evidence := snap.get("list_evidence")) is not None:
                     ckrs = ", ".join(hex(rv) for rv in evidence["ckrs"])
                     print(

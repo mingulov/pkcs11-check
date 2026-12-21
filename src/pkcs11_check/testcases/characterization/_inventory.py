@@ -1,22 +1,22 @@
 """The selected slot's public membership, metadata and prerequisite checks."""
 
+from ctypes import sizeof
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
 
-from pkcs11_check.core.characterization.fields import stable_fields
 from pkcs11_check.core.characterization.inventory import failure_kind
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.mechanism_evidence import MechanismListEvidence, observe_mechanism_list
+from pkcs11_check.raw.mechanism_info_evidence import observe_mechanism_info
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_MECHANISM_INFO,
+    CK_ULONG,
     CKM,
     CKR_OK,
 )
-from pkcs11_check.testcases.characterization._field_reads import read_fields
 from pkcs11_check.testcases.characterization._measure import (
     RecordProperty,
     not_attempted,
@@ -76,16 +76,19 @@ def read_inventory(session: RawSession | InventoryTarget) -> list[int] | None:
 
 def read_metadata(session: RawSession | InventoryTarget, mechanism: int) -> dict[str, Any]:
     """Share exact per-call evidence between inventory and dedicated mechanism probes."""
-    evidence = read_fields(
-        "C_GetMechanismInfo",
-        CK_MECHANISM_INFO,
-        lambda pointer: session.raw.C_GetMechanismInfo(session.slot_id, mechanism, pointer),
-    )
-    ckrs = [sample["ckr"] for sample in evidence["samples"]]
+    observed = observe_mechanism_info(session.raw, session.slot_id, mechanism)
+    ckrs = list(observed.ckrs)
+    evidence = {
+        "operation": "C_GetMechanismInfo",
+        "word_bits": sizeof(CK_ULONG) * 8,
+        "samples": [
+            {"ckr": rv, "fields": fields} for rv, fields in zip(ckrs, observed.samples, strict=True)
+        ],
+    }
     row: dict[str, Any] = {"id": mechanism, "ckrs": ckrs, "evidence": evidence}
     if ckrs[-1]:
         return {**row, "status": failure_kind(ckrs[-1], info=True)}
-    confirmed = stable_fields(evidence)
+    confirmed = observed.fields
     row["status"] = "returned" if len(confirmed) == 3 else "unproven"
     return {**row, **confirmed}
 
