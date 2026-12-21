@@ -311,7 +311,14 @@ def test_random_return_omits_output_and_uses_no_host_fallback(advertised: bool) 
         out[:] = b"private-test-rng"
         return 0
 
-    raw = cast(RawPKCS11, SimpleNamespace(C_GetTokenInfo=info, C_GenerateRandom=random))
+    raw = cast(
+        RawPKCS11,
+        SimpleNamespace(
+            C_GetTokenInfo=info,
+            C_GenerateRandom=random,
+            available_function_names=lambda: {"C_GetTokenInfo", "C_GenerateRandom"},
+        ),
+    )
     s = RawSession(raw, 3, 17)
     observations = []
 

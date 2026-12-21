@@ -26,12 +26,16 @@ def test_public_session_info(
     """Are the returned slot, flags and state consistent with the requested session?"""
     s = p11_public_raw_session
     operation = "C_GetSessionInfo"
+    expected_state = (
+        CKS_RO_USER_FUNCTIONS if profile_user_authenticated() else CKS_RO_PUBLIC_SESSION
+    )
     parameters: PublicFields = {"requested_serial": True, "requested_rw": False}
     context: PublicFields = {
         "profile": "common",
         "fixture": "public_serial_session",
         "call_shape": "single",
         "returned_stage": operation,
+        "expected_session_state": int(expected_state),
     }
     oracle = "pkcs11-ro-session-slot-flags-state-v2"
     try:
@@ -56,9 +60,6 @@ def test_public_session_info(
     serial = bool(info["flags"] & CKF_SERIAL_SESSION)
     rw = bool(info["flags"] & CKF_RW_SESSION)
     same_slot = info["slot_id"] == s.slot_id
-    expected_state = (
-        CKS_RO_USER_FUNCTIONS if profile_user_authenticated() else CKS_RO_PUBLIC_SESSION
-    )
     state_matches = info["state"] == expected_state
     emit(
         record_property,
@@ -70,6 +71,7 @@ def test_public_session_info(
             "observed_serial": serial,
             "observed_rw": rw,
             "slot_consistent": same_slot,
+            "session_flags": info["flags"],
             "session_state": info["state"],
         },
         ckr=int(CKR_OK),

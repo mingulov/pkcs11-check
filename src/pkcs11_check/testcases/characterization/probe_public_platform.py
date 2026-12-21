@@ -36,13 +36,19 @@ def _context(operation: str) -> PublicFields:
 
 
 def _record(
-    record_property: RecordProperty, operation: str, rv: int, behavior: Behavior, **fields: int
+    record_property: RecordProperty,
+    operation: str,
+    rv: int,
+    behavior: Behavior,
+    *,
+    parameters: PublicFields | None = None,
+    **fields: int,
 ) -> None:
     emit(
         record_property,
         operation=operation,
         mechanism=None,
-        parameters={},
+        parameters=parameters or {},
         context={**_context(operation), **fields},
         ckr=rv,
         behavior=behavior,
@@ -136,20 +142,22 @@ def test_second_public_session(
 ) -> None:
     """Attempt exactly one extra RO session; close it, never log in or persist handles."""
     s = p11_public_raw_session
+    operation = "C_OpenSession"
+    parameters: PublicFields = {"requested_serial": True, "requested_rw": False}
     try:
         session = open_session(s.raw, s.slot_id, CKF_SERIAL_SESSION)
     except CkrAssertionError as exc:
         rv = int(exc.rv)
         if rv in EXPLICIT_REFUSALS:
-            _record(record_property, "C_OpenSession", rv, "refused")
+            _record(record_property, operation, rv, "refused", parameters=parameters)
             return
         if rv == int(CKR_SESSION_COUNT):
-            _record(record_property, "C_OpenSession", rv, "rejected")
+            _record(record_property, operation, rv, "rejected", parameters=parameters)
             return
-        record_error(record_property, "C_OpenSession", "C_OpenSession", None, rv)
+        record_error(record_property, operation, operation, None, rv)
         raise
     try:
-        _record(record_property, "C_OpenSession", int(CKR_OK), "returned")
+        _record(record_property, operation, int(CKR_OK), "returned", parameters=parameters)
     finally:
         close_rv = close_session_quietly(s.raw, session)
         if close_rv is None:
