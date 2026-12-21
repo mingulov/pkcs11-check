@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from pkcs11_check.core.characterization.coverage import Profiles, Records
+from pkcs11_check.core.characterization.fields import describe_fields
 from pkcs11_check.core.nodeids import testcases_tail
 
 
@@ -239,6 +240,15 @@ def _metadata_text(item: dict[str, Any], unit: str) -> str:
             result += " same-segment coverage=unknown"
         elif scoped_flags:
             result += " same-segment unmeasured=" + ",".join(scoped_flags)
+    if "evidence" in info:
+        fields = describe_fields(info["evidence"])
+        pending = [
+            f"{name}={row['status']}"
+            for name, row in fields.items()
+            if row["status"] != "confirmed"
+        ]
+        if pending:
+            result += " ; " + ", ".join(pending)
     if "min_key_size" in info or "max_key_size" in info:
         result += f" range={info.get('min_key_size', '?')}..{info.get('max_key_size', '?')} {unit}"
     return result

@@ -1,11 +1,10 @@
 """Observe a bounded RNG call's CKR; do not record output or infer quality."""
 
-from ctypes import byref
-
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import generate_random
+from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CK_TOKEN_INFO, CKF_RNG, CKR_OK, CKR_RANDOM_NO_RNG
+from pkcs11_check.raw.types_std import CKR_OK, CKR_RANDOM_NO_RNG
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     PublicFields,
@@ -25,22 +24,14 @@ def test_advertised_random_return(
     """A single 16-byte request only on a token that reports CKF_RNG."""
     s = p11_public_raw_session
     operation = "C_GenerateRandom"
-    info = CK_TOKEN_INFO()
-    for initial in (0, CKF_RNG):
-        info.flags = initial
-        rv = int(s.raw.C_GetTokenInfo(s.slot_id, byref(info)))
-        if rv != CKR_OK:
-            fail_measurement(record_property, "C_GetTokenInfo", rv)
-        if info.flags & CKF_RNG:
-            if initial:
-                not_attempted(
-                    record_property, operation, None, "single", "token_flag_unproven", "CKF_RNG"
-                )
-            break
-    else:
-        not_attempted(
-            record_property, operation, None, "single", "token_flag_not_advertised", "CKF_RNG"
+    observed = observe_rng_flag(s.raw, s.slot_id)
+    if observed.return_codes[-1] != CKR_OK:
+        fail_measurement(record_property, "C_GetTokenInfo", observed.return_codes[-1])
+    if observed.advertised is not True:
+        reason = (
+            "token_flag_unproven" if observed.advertised is None else "token_flag_not_advertised"
         )
+        not_attempted(record_property, operation, None, "single", reason, "CKF_RNG")
     if operation not in s.raw.available_function_names():
         not_attempted(
             record_property,

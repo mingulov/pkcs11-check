@@ -12,7 +12,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path, PurePath
-from typing import Any
+from typing import Any, Literal
 
 from pkcs11_check.core.characterization.codec import (
     HEX,
@@ -63,7 +63,16 @@ def native_profile_pytest_root_args() -> tuple[str, ...]:
     return _NATIVE_PYTEST_ROOT_ARGS.get()
 
 
-def _profile_node(node: str) -> str:
+SESSION_INDEPENDENT_NODES: dict[str, Literal["module", "verified_slot"]] = {
+    "testcases/characterization/probe_public_platform.py::test_library_version": "module",
+    "testcases/characterization/probe_public_platform.py::test_slot_metadata": "verified_slot",
+    "testcases/characterization/probe_public_platform.py::test_token_metadata": "verified_slot",
+    "testcases/characterization/probe_inventory.py::test_selected_slot_inventory": "module",
+}
+
+
+def profile_node(node: str) -> str:
+    """Normalize native/installed Profile node spellings to the selection roster."""
     normalized = testcases_tail(node)
     if normalized.startswith(("characterization/", "characterization_disposable/")):
         return f"testcases/{normalized}"
@@ -186,7 +195,7 @@ def compare_selections(
         view = views[label]
         assert view is not None
         for attempt in view["attempts"]:
-            node = _profile_node(attempt["node"])
+            node = profile_node(attempt["node"])
             if node in plan:
                 attempts[node].append(attempt)
         cases: dict[str, dict[str, Any]] = {}

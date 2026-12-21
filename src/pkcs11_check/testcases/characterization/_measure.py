@@ -8,6 +8,7 @@ import pytest
 from pkcs11_check.core.characterization.admission import (
     ERROR_PROPERTY,
     PREREQUISITE_PROPERTY,
+    PRODUCER_DIAGNOSTIC_PROPERTY,
     prerequisite_record,
     valid_error,
     valid_prerequisite,
@@ -99,6 +100,17 @@ def record_error(
     }
     if valid_error(evidence):
         record_property(ERROR_PROPERTY, evidence)
+    else:
+        # Keep a closed-vocabulary harness diagnostic without serializing an
+        # unexpected stage/name or arbitrary context. The caller still raises
+        # the original failure instead of replacing its CKR with this diagnostic.
+        record_property(
+            PRODUCER_DIAGNOSTIC_PROPERTY,
+            {
+                "reason": "invalid_error_receipt",
+                "ckr": int(rv) if 0 <= int(rv) < 2**64 else None,
+            },
+        )
 
 
 def unexpected_return(stage: str, rv: int) -> CkrAssertionError:

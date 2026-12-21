@@ -1,104 +1,93 @@
 """The selected slot's public membership, metadata and prerequisite checks."""
 
-from ctypes import byref
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 
+from pkcs11_check.core.characterization.fields import stable_fields
 from pkcs11_check.core.characterization.inventory import failure_kind
 from pkcs11_check.fixtures import RawSession
+from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.mechanism_evidence import MechanismListEvidence, observe_mechanism_list
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM_INFO,
-    CK_MECHANISM_TYPE,
-    CK_ULONG,
-    CK_UNAVAILABLE_INFORMATION,
     CKM,
     CKR_OK,
 )
+from pkcs11_check.testcases.characterization._field_reads import read_fields
 from pkcs11_check.testcases.characterization._measure import (
     RecordProperty,
     not_attempted,
     record_error,
 )
 
-# Bound one untrusted announced count before allocating for it.
-_MAX_INVENTORY = 100_000
-# Prefill sentinels: below CKM_VENDOR_DEFINED (0x80000000) and assigned by no table in
-# this repository, so a conformant list for the supported specification versions cannot
-# contain them. An entry that still holds a sentinel after a fill was never written.
-# Two distinct values make an unwritten position differ between the fills; rejecting a
-# reported sentinel is what stops two partial fills that cross-write each other's
-# sentinel from agreeing as multisets.
+# Unassigned standard IDs retained as exclusions under the original Profile
+# admission contract, even though the current reader no longer uses them as fill.
 _UNWRITTEN_A = 0x7FFFFFF1
 _UNWRITTEN_B = 0x7FFFFFF2
 
 
-def read_inventory(session: RawSession) -> list[int] | None:
-    """Read the slot's mechanism list into two differently prefilled buffers.
+@dataclass(frozen=True)
+class InventoryTarget:
+    """A verified slot for read-only collection, deliberately without a session handle."""
 
-    A refused call (including ``CKR_BUFFER_TOO_SMALL``) raises the exact CKR; a missing
-    slot identity or a reply that cannot be a list (absurd announcement, more entries
-    than the announced capacity) raises. Each buffer holds one guard element beyond the
-    announced capacity; a guard that changed means the module wrote outside the declared
-    capacity and raises. The list is proven only when no reported entry still holds a
-    sentinel, both fills report the announced count and the entries are the same
-    multiset (PKCS #11 does not promise an order). Anything else is ``unproven`` and says
-    nothing about presence or absence.
-    """
+    raw: RawPKCS11
+    slot_id: int
+
+
+def read_inventory_evidence(session: RawSession | InventoryTarget) -> MechanismListEvidence:
+    """Bind the bounded shared reader to exactly the selected slot."""
     slot_id = getattr(session, "slot_id", None)
     if type(slot_id) is not int:
         raise AssertionError("mechanism inventory needs the selected slot identity")
-    raw = session.raw
-    count = CK_ULONG(_UNWRITTEN_A)
-    expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)
-    announced = count.value
-    if announced > _MAX_INVENTORY:
-        raise AssertionError(f"mechanism inventory announced an implausible count ({announced})")
-    reads: list[tuple[int, list[int]]] = []
-    for sentinel in (_UNWRITTEN_A, _UNWRITTEN_B):
-        # announced + 1: the last element is a guard outside the declared capacity.
-        buffer = (CK_MECHANISM_TYPE * (announced + 1))(*([sentinel] * (announced + 1)))
-        count = CK_ULONG(announced)
-        expect_rv(raw.C_GetMechanismList(slot_id, buffer, byref(count)), CKR_OK)
-        if buffer[announced] != sentinel:
-            raise AssertionError("mechanism inventory write outside the declared capacity")
-        if count.value > announced:
-            raise AssertionError(
-                f"mechanism inventory returned {count.value} entries, "
-                f"more than the {announced} announced"
-            )
-        reads.append((count.value, sorted(int(buffer[i]) for i in range(count.value))))
-    (first_count, first), (second_count, second) = reads
-    if first_count != announced or second_count != announced or first != second:
-        return None
-    if _UNWRITTEN_A in first or _UNWRITTEN_B in first:
-        return None
-    return first
+    return observe_mechanism_list(session.raw, slot_id)
 
 
-def read_metadata(session: RawSession, mechanism: int) -> dict[str, Any]:
-    """Only report fields stable across two differently initialized outputs."""
-    reads = []
-    ckrs: list[int] = []
-    row: dict[str, Any] = {"id": mechanism, "ckrs": ckrs}
-    for fill in (0, int(CK_UNAVAILABLE_INFORMATION)):
-        info = CK_MECHANISM_INFO(fill, fill, fill)
-        rv = int(session.raw.C_GetMechanismInfo(session.slot_id, mechanism, byref(info)))
-        ckrs.append(rv)
-        if rv != CKR_OK:
-            return {**row, "status": failure_kind(rv, info=True)}
-        reads.append(
-            {
-                "min_key_size": int(info.ulMinKeySize),
-                "max_key_size": int(info.ulMaxKeySize),
-                "flags": int(info.flags),
-            }
-        )
-    first, second = reads
-    row.update({name: value for name, value in first.items() if value == second[name]})
-    row["status"] = "returned" if first == second else "unproven"
-    return row
+def proven_ids(evidence: MechanismListEvidence) -> list[int] | None:
+    if evidence.status != "returned":
+        return None
+    ids = sorted(value for value in evidence.entries if value is not None)
+    if _UNWRITTEN_A in ids or _UNWRITTEN_B in ids:
+        return None
+    return ids
+
+
+def invalid_inventory(evidence: MechanismListEvidence) -> None:
+    if evidence.status == "unconfirmed_count":
+        raise AssertionError("mechanism inventory announced an implausible or unwritten count")
+    if evidence.status == "invalid_fill":
+        if (
+            evidence.announced_count is not None
+            and evidence.returned_counts[-1] > evidence.announced_count
+        ):
+            raise AssertionError("mechanism inventory returned more than the announced count")
+        raise AssertionError("mechanism inventory write outside the declared capacity")
+
+
+def read_inventory(session: RawSession | InventoryTarget) -> list[int] | None:
+    """Prove complete membership or preserve the strict caller's exact error."""
+    evidence = read_inventory_evidence(session)
+    expect_rv(evidence.ckrs[-1], CKR_OK, operation="C_GetMechanismList")
+    invalid_inventory(evidence)
+    return proven_ids(evidence)
+
+
+def read_metadata(session: RawSession | InventoryTarget, mechanism: int) -> dict[str, Any]:
+    """Share exact per-call evidence between inventory and dedicated mechanism probes."""
+    evidence = read_fields(
+        "C_GetMechanismInfo",
+        CK_MECHANISM_INFO,
+        lambda pointer: session.raw.C_GetMechanismInfo(session.slot_id, mechanism, pointer),
+    )
+    ckrs = [sample["ckr"] for sample in evidence["samples"]]
+    row: dict[str, Any] = {"id": mechanism, "ckrs": ckrs, "evidence": evidence}
+    if ckrs[-1]:
+        return {**row, "status": failure_kind(ckrs[-1], info=True)}
+    confirmed = stable_fields(evidence)
+    row["status"] = "returned" if len(confirmed) == 3 else "unproven"
+    return {**row, **confirmed}
 
 
 def require_advertisement(

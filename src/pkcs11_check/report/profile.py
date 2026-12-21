@@ -232,6 +232,37 @@ def _completion_diagnostics(diagnostic: dict[str, Any]) -> Iterator[str]:
         )
 
 
+def _field_lines(view: dict[str, Any], *, compact: bool) -> Iterator[str]:
+    measured = [a["field_evidence"] for a in view["attempts"] if a.get("field_evidence")]
+    if not measured:
+        return
+    statuses = Counter(
+        row["status"] for receipt in measured for row in receipt["field_status"].values()
+    )
+    counts = ", ".join(f"{name}={n}" for name, n in sorted(statuses.items()))
+    yield f"Public metadata: {len(measured)} field receipt(s); {counts}."
+    if compact:
+        return
+    for attempt in view["attempts"]:
+        receipt = attempt.get("field_evidence")
+        if not receipt:
+            continue
+        ckrs = ", ".join(hex(sample["ckr"]) for sample in receipt["samples"])
+        yield (
+            f"  {receipt['operation']} ({receipt['binding']}, "
+            f"CK_ULONG {receipt['word_bits']} bits, CKRs {ckrs})"
+        )
+        for field, info in receipt["field_status"].items():
+            values = f" {json.dumps(info['values'], ensure_ascii=True)}" if info["values"] else ""
+            unit = f" {info['unit']}" if info["unit"] and values else ""
+            meaning = [name for name in info["meanings"] if name != "value"]
+            decoded = ""
+            if "decoded_flags" in info:
+                decoded = "; " + json.dumps(info["decoded_flags"], ensure_ascii=True)
+            reason = f" ({', '.join(meaning)})" if meaning else ""
+            yield f"    {field}: {info['status']}{values}{unit}{reason}{decoded}"
+
+
 def _render_text(
     profiles: dict[str, dict[str, Any] | None],
     matrix: list[dict[str, Any]],
@@ -241,6 +272,7 @@ def _render_text(
     comparisons: dict[str, list[int]],
     *,
     compact: bool,
+    metadata_details: bool = False,
 ) -> None:
     print("Provider Behavior Profile")
     print("Saved native evidence only. Collection status is not a behavior result.")
@@ -253,9 +285,12 @@ def _render_text(
         print(line)
     if compact:
         for label, view in profiles.items():
-            if view is not None and (diagnostic := view.get("diagnostic_summary")) is not None:
-                for line in _completion_diagnostics(diagnostic):
+            if view is not None:
+                for line in _field_lines(view, compact=not metadata_details):
                     print(f"{label}  {line}")
+                if (diagnostic := view.get("diagnostic_summary")) is not None:
+                    for line in _completion_diagnostics(diagnostic):
+                        print(f"{label}  {line}")
         for line in membership_lines(mechanisms):
             print(line)
         return
@@ -270,6 +305,8 @@ def _render_text(
             print("Native report unavailable; behavior unknown.")
             continue
         print(*format_profile(view), sep="\n")
+        for line in _field_lines(view, compact=not metadata_details):
+            print(line)
         for line in _admission_summary(view):
             print(line)
         count_without = sum(not attempt["observations"] for attempt in view["attempts"])
@@ -290,6 +327,31 @@ def _render_text(
                     f"requested {snap['requested_interface']}  selected {snap['interface']}  "
                     f"USER={snap['user_authenticated']}"
                 )
+                if (item := snap.get("discovery")) is not None:
+                    count = item["slot_count"] if item["slot_count"] is not None else "unknown"
+                    ck = hex(item["slot_ckr"]) if item["slot_ckr"] is not None else "unknown"
+                    print(
+                        f"  Slot scope {item['scope']}: count={count}, CKR={ck}, "
+                        f"selected index verified={item['selected_position_verified']}"
+                    )
+                if (evidence := snap.get("list_evidence")) is not None:
+                    ckrs = ", ".join(hex(rv) for rv in evidence["ckrs"])
+                    print(
+                        f"  Mechanism list {evidence['status']}: "
+                        f"count={evidence['announced_count']}, "
+                        f"fill counts={evidence['returned_counts']}, CKRs={ckrs}"
+                    )
+                    if metadata_details:
+                        print("  Bounded numeric list samples: " + json.dumps(evidence["samples"]))
+                if (interfaces := snap.get("interface_discovery")) is not None:
+                    ckrs = ", ".join(hex(rv) for rv in interfaces["ckrs"]) or "none"
+                    print(
+                        f"  Interface enumeration {interfaces['status']}: "
+                        f"count={interfaces['announced']}, returned={interfaces['returned']}, "
+                        f"CKRs={ckrs}"
+                    )
+                    if metadata_details:
+                        print("  Interface records: " + json.dumps(interfaces["entries"]))
                 if snap["module_file"] is not None:
                     print(f"  Module file SHA-256 {snap['module_file']['sha256']}")
                 print("  NULL table slots  " + (", ".join(table["null"]) or "none"))
@@ -371,6 +433,11 @@ def main(args: list[str]) -> int:
         "--merged",
         action="store_true",
         help="Treat all supplied reports as merged without verified shard offsets; calls only",
+    )
+    parser.add_argument(
+        "--metadata-details",
+        action="store_true",
+        help="Show per-field public metadata, samples and availability in the text view",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--json", action="store_true", help="Emit complete machine-readable output")
@@ -465,6 +532,13 @@ def main(args: list[str]) -> int:
         print()
     else:
         _render_text(
-            profiles, matrix, coverage, mechanisms, summary, comparisons, compact=parsed.summary
+            profiles,
+            matrix,
+            coverage,
+            mechanisms,
+            summary,
+            comparisons,
+            compact=parsed.summary,
+            metadata_details=parsed.metadata_details,
         )
     return 2 if input_errors else 0

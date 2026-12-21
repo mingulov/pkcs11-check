@@ -1,10 +1,14 @@
 """Observe the negotiated read-only session without inspecting objects."""
 
+from ctypes import sizeof
+
+from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, Value
 from pkcs11_check.core.characterization.profile_auth import profile_user_authenticated
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.recipes import get_session_info
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.session_evidence import read_session_samples
 from pkcs11_check.raw.types_std import (
+    CK_ULONG,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKR_OK,
@@ -13,6 +17,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
+    Comparison,
     PublicFields,
     RecordProperty,
     emit,
@@ -39,9 +44,17 @@ def test_public_session_info(
     }
     oracle = "pkcs11-ro-session-slot-flags-state-v2"
     try:
-        info = get_session_info(s.raw, s.sh)
+        fields = read_session_samples(s.raw, s.sh)
     except CkrAssertionError as exc:
         rv = int(exc.rv)
+        record_property(
+            FIELD_PROPERTY,
+            {
+                "operation": operation,
+                "word_bits": sizeof(CK_ULONG) * 8,
+                "samples": [{"ckr": rv, "fields": {}}],
+            },
+        )
         if rv not in EXPLICIT_REFUSALS:
             record_error(record_property, operation, operation, None, rv)
             raise
@@ -57,25 +70,64 @@ def test_public_session_info(
         )
         return
 
-    serial = bool(info["flags"] & CKF_SERIAL_SESSION)
-    rw = bool(info["flags"] & CKF_RW_SESSION)
-    same_slot = info["slot_id"] == s.slot_id
-    state_matches = info["state"] == expected_state
+    info = fields.fields
+    samples = []
+    for index, rv in enumerate(fields.ckrs):
+        sample: dict[str, Value] = {}
+        if rv == CKR_OK:
+            returned = fields.samples[index]
+            for member, visible in (
+                ("state", "session_state"),
+                ("flags", "session_flags"),
+                ("device_error", "device_error"),
+                ("slot_id", "slot_consistent"),
+            ):
+                value = returned.get(member)
+                # The shared helper can also prove an identical value across
+                # complementary prefills after an individual sample collided.
+                if value is None and fields.ckrs == (0, 0):
+                    value = info.get(member)
+                if value is not None:
+                    sample[visible] = value == s.slot_id if member == "slot_id" else value
+        samples.append({"ckr": rv, "fields": sample})
+    record_property(
+        FIELD_PROPERTY,
+        {
+            "operation": operation,
+            "word_bits": sizeof(CK_ULONG) * 8,
+            "samples": samples,
+        },
+    )
+    if fields.ckrs[-1]:
+        context["metadata_confirmation_ckr"] = fields.ckrs[-1]
+
+    comparisons: list[bool | None] = [None, None, None]
+    if (flags := info.get("flags")) is not None:
+        serial = bool(flags & CKF_SERIAL_SESSION)
+        rw = bool(flags & CKF_RW_SESSION)
+        context.update(session_flags=flags, observed_serial=serial, observed_rw=rw)
+        comparisons[0] = serial and not rw
+    if (slot := info.get("slot_id")) is not None:
+        context["slot_consistent"] = comparisons[1] = slot == s.slot_id
+    if (state := info.get("state")) is not None:
+        # Keep the old v2 state field bound. An observed uint of a different
+        # size may fail the state comparison but cannot widen that schema.
+        if state < 2**53:
+            context["session_state"] = state
+        comparisons[2] = state == expected_state
+    if (device_error := info.get("device_error")) is not None:
+        context["device_error"] = device_error
+    comparison: Comparison = (
+        "mismatch" if False in comparisons else "match" if all(comparisons) else "not_applicable"
+    )
     emit(
         record_property,
         operation=operation,
         mechanism=None,
         parameters=parameters,
-        context={
-            **context,
-            "observed_serial": serial,
-            "observed_rw": rw,
-            "slot_consistent": same_slot,
-            "session_flags": info["flags"],
-            "session_state": info["state"],
-        },
+        context=context,
         ckr=int(CKR_OK),
         behavior="returned",
         oracle_id=oracle,
-        comparison="match" if serial and not rw and same_slot and state_matches else "mismatch",
+        comparison=comparison,
     )

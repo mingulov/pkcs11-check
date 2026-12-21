@@ -2,9 +2,8 @@
 
 import pytest
 
+from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, stable_fields
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.recipes import get_mechanism_info
-from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKM,
     CKM_SHA3_224,
@@ -18,14 +17,14 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
-from pkcs11_check.testcases.characterization._inventory import require_advertisement
+from pkcs11_check.testcases.characterization._inventory import read_metadata, require_advertisement
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     Behavior,
     PublicFields,
     RecordProperty,
     emit,
-    record_error,
+    fail_measurement,
 )
 
 _MECHANISMS = (
@@ -55,42 +54,33 @@ def test_advertised_digest_metadata(
         "returned_stage": operation,
         "advertised": True,
     }
-    try:
-        info = get_mechanism_info(s.raw, s.slot_id, mechanism)
-    except CkrAssertionError as exc:
-        rv = int(exc.rv)
-        behavior: Behavior
-        if rv in EXPLICIT_REFUSALS:
-            behavior = "refused"
-        elif rv == CKR_MECHANISM_INVALID:
+    row = read_metadata(s, mechanism)
+    evidence = row["evidence"]
+    record_property(FIELD_PROPERTY, evidence)
+    first, *confirmation = row["ckrs"]
+    if first != CKR_OK:
+        if first in EXPLICIT_REFUSALS:
+            behavior: Behavior = "refused"
+        elif first == CKR_MECHANISM_INVALID:
             behavior = "rejected"
         else:
-            record_error(record_property, operation, operation, mechanism, rv)
-            raise
-        emit(
-            record_property,
-            operation=operation,
-            mechanism=mechanism,
-            parameters={},
-            context=context,
-            ckr=rv,
-            behavior=behavior,
-            oracle_id=None,
-        )
-        return
-
+            fail_measurement(record_property, operation, first, mechanism)
+    else:
+        behavior = "returned"
+        if confirmation and confirmation[0]:
+            context["metadata_confirmation_ckr"] = confirmation[0]
+        for name, value in stable_fields(evidence).items():
+            if type(value) is int:
+                context[name] = value
     emit(
         record_property,
         operation=operation,
         mechanism=mechanism,
         parameters={},
-        context={
-            **context,
-            "flags": info["flags"],
-            "min_key_size": info["min_key_size"],
-            "max_key_size": info["max_key_size"],
-        },
-        ckr=int(CKR_OK),
-        behavior="returned",
+        context=context,
+        ckr=first,
+        behavior=behavior,
         oracle_id=None,
     )
+    if confirmation and row["status"] == "error":
+        fail_measurement(record_property, operation, confirmation[0], mechanism)
