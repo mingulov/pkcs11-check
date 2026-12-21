@@ -59,6 +59,8 @@ def test_selected_slot_inventory(
         "mechanism_ids": ids,
         "metadata": [],
     }
+    if (source := getattr(raw, "function_table_source", None)) is not None:
+        snapshot["function_table_source"] = source
 
     inventory_checkpoint(request, {**snapshot, "metadata": []})
     first_error = None

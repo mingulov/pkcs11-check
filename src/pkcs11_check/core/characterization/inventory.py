@@ -94,7 +94,14 @@ def _valid_functions(data: object) -> bool:
 
 
 def _valid_header(value: dict[str, Any]) -> bool:
-    if set(value) != _HEADER or not _unsigned(value["slot_index"]):
+    if not _HEADER <= value.keys() <= _HEADER | {"function_table_source"}:
+        return False
+    if not _unsigned(value["slot_index"]):
+        return False
+    if "function_table_source" in value and value["function_table_source"] not in (
+        "C_GetInterface",
+        "C_GetFunctionList",
+    ):
         return False
     if (
         value["requested_interface"] not in ("auto", "2.40", "3.0", "3.1", "3.2")
