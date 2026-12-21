@@ -1257,6 +1257,16 @@ def _real_scan(
     return _find_in_snapshot(_real_family, _real_trees)
 
 
+@pytest.fixture(scope="module")
+def _real_site_walks(
+    _real_trees: list[tuple[str, str]],
+    _real_family: fakes.DurabilityFamily,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Share the three immutable site lists from one walk of the same snapshot."""
+    platform, delenv, bare = _site_walks(_real_trees, _real_family)
+    return tuple(platform), tuple(delenv), tuple(bare)
+
+
 @pytest.mark.timeout(300)  # whole-tree scan: ~32s Linux, over CI's 60s cliff on Windows
 def test_synthetic_name_no_false_positive_on_real_tree(
     _real_trees: list[tuple[str, str]], _real_scan: list[Violation], tmp_path: Path
@@ -1351,12 +1361,11 @@ def test_helper_body_clean(_real_scan: list[Violation]) -> None:
 
 @pytest.mark.timeout(300)  # whole-tree walk: ~11s Linux, near the 60s cliff on Windows
 def test_sys_platform_sites_pass(
-    _real_trees: list[tuple[str, str]],
-    _real_family: fakes.DurabilityFamily,
+    _real_site_walks: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]],
     _real_scan: list[Violation],
 ) -> None:
     """The 8 durability.sys platform patches (raising=True) are not flagged."""
-    sites = _site_walks(_real_trees, _real_family)[0]
+    sites = _real_site_walks[0]
     assert len(sites) == 8
     flagged = {f"{v.file}:{v.lineno}" for v in _real_scan}
     assert not (set(sites) & flagged)
@@ -1364,12 +1373,11 @@ def test_sys_platform_sites_pass(
 
 @pytest.mark.timeout(300)  # whole-tree walk: ~10s Linux, same flake class as its siblings
 def test_delenv_sites_pass(
-    _real_trees: list[tuple[str, str]],
-    _real_family: fakes.DurabilityFamily,
+    _real_site_walks: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]],
     _real_scan: list[Violation],
 ) -> None:
     """delenv sites pass (8 alias-rooted + 3 bare from-imported = 11)."""
-    _platform, sites, bare = _site_walks(_real_trees, _real_family)
+    _platform, sites, bare = _real_site_walks
     assert len(sites) == 8
     assert len(bare) == 3
     flagged = {f"{v.file}:{v.lineno}" for v in _real_scan}
