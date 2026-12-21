@@ -232,6 +232,29 @@ def _completion_diagnostics(diagnostic: dict[str, Any]) -> Iterator[str]:
         )
 
 
+def _discovery_lines(view: dict[str, Any], *, compact: bool) -> Iterator[str]:
+    early = view.get("discovery", [])
+    if not early:
+        return
+    yield f"Preflight discovery: {len(early)} receipt(s), not executed test cases."
+    if compact:
+        return
+    for row in early:
+        if (fields := row.get("field_evidence")) is not None:
+            ckrs = ", ".join(hex(sample["ckr"]) for sample in fields["samples"])
+            yield f"  {fields['operation']} ({row['binding']}, CKRs {ckrs})"
+            for name, info in fields["field_status"].items():
+                values = (
+                    f" {json.dumps(info['values'], ensure_ascii=True)}" if info["values"] else ""
+                )
+                yield f"    {name}: {info['status']}{values}"
+        elif (inventory := row.get("inventory")) is not None:
+            yield (
+                f"  Slot index {inventory['slot_index']} ({row['binding']}), interface "
+                f"{inventory['interface']}, mechanism list {inventory['list_state']}"
+            )
+
+
 def _field_lines(view: dict[str, Any], *, compact: bool) -> Iterator[str]:
     measured = [a["field_evidence"] for a in view["attempts"] if a.get("field_evidence")]
     if not measured:
@@ -286,6 +309,8 @@ def _render_text(
     if compact:
         for label, view in profiles.items():
             if view is not None:
+                for line in _discovery_lines(view, compact=not metadata_details):
+                    print(f"{label}  {line}")
                 for line in _field_lines(view, compact=not metadata_details):
                     print(f"{label}  {line}")
                 if (diagnostic := view.get("diagnostic_summary")) is not None:
@@ -305,6 +330,8 @@ def _render_text(
             print("Native report unavailable; behavior unknown.")
             continue
         print(*format_profile(view), sep="\n")
+        for line in _discovery_lines(view, compact=not metadata_details):
+            print(line)
         for line in _field_lines(view, compact=not metadata_details):
             print(line)
         for line in _admission_summary(view):

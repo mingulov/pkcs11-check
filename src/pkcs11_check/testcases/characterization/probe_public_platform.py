@@ -5,7 +5,7 @@ from ctypes import Structure
 from typing import Any
 
 from pkcs11_check.config import P11TestConfig
-from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, stable_fields
+from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, read_fields, stable_fields
 from pkcs11_check.core.loader import P11Module
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.bootstrap import (
@@ -27,7 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_NOT_PRESENT,
     CKR_TOKEN_NOT_RECOGNIZED,
 )
-from pkcs11_check.testcases.characterization._field_reads import read_fields, selected_slot
+from pkcs11_check.testcases.characterization._field_reads import selected_slot
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     Behavior,
