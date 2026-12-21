@@ -21,8 +21,10 @@ def _groups(entries: dict[str, str]) -> Iterator[str]:
 
 def _inventory_text(item: dict[str, Any]) -> str:
     location = f"inventory {item['index']} ({item['binding']}, {item['collection']})"
+    source = item["function_table_source"] or "unknown"
     table = (
-        f"interface {item['interface']}, {item['function_table_entries']} table entries, "
+        f"interface {item['interface']} (requested {item['requested_interface']}, "
+        f"table source {source}), {item['function_table_entries']} table entries, "
         f"{item['null_entries']} NULL, {item['available_functions']} callable"
     )
     for field, title in (
