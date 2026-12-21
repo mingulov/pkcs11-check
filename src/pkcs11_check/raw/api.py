@@ -162,7 +162,7 @@ _V32_FUNCTION_NAMES = tuple(
     for name, index in sorted(metadata_std.FUNCTION_INDICES.items(), key=lambda item: item[1])
     if index >= _V32_START
 )
-_OPTIONAL_EXPORTED_FUNCTION_NAMES = (
+OPTIONAL_XOF_EXPORTS = (
     "C_DigestXofInit",
     "C_DigestXof",
     "C_DigestXofUpdate",
@@ -177,6 +177,7 @@ _MECHANISM_ARG_FUNCS = frozenset(
         "C_EncryptInit",
         "C_DecryptInit",
         "C_DigestInit",
+        "C_DigestXofInit",
         "C_SignInit",
         "C_VerifyInit",
         "C_VerifySignatureInit",
@@ -504,7 +505,7 @@ class RawPKCS11:
         """Load draft/extension C_* exports without changing function-list ABI."""
         if self._lib is None:
             return
-        for name in _OPTIONAL_EXPORTED_FUNCTION_NAMES:
+        for name in OPTIONAL_XOF_EXPORTS:
             if name in self._funcs:
                 continue
             try:

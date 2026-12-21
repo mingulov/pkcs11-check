@@ -132,6 +132,10 @@ def overview(
             yield "  No numeric inventory snapshot. Advertisement unknown."
         for item in data["inventories"]:
             yield f"  {_inventory_text(item)}"
+            yield "    Optional XOF export availability in this snapshot"
+            for name, available in item["optional_xof_exports"].items():
+                state = "resolved" if available else "unavailable"
+                yield f"      {name}={state}"
         if compact:
             source = view["source"]
             if source["phase_binding"] == "call-only":

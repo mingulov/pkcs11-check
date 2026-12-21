@@ -66,6 +66,7 @@ def test_shake_derivation_with_independent_aes_effect(
         operation="C_DeriveKey",
         mechanism=mechanism,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": 8 * len(_PUBLIC_INPUT),
             "key_usage": "derive",
             "key_encoding": "generic-secret",

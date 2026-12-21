@@ -17,6 +17,7 @@ from pkcs11_check.core.characterization.mechanisms import (
     standard_names,
 )
 from pkcs11_check.core.characterization.observation import observed_label
+from pkcs11_check.raw.api import OPTIONAL_XOF_EXPORTS
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
 from pkcs11_check.raw.types_std import CKM_VENDOR_DEFINED
 
@@ -282,6 +283,7 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
             "callable_with_null_slot": sorted(available.intersection(table["null"])),
             "callable_outside_selected_table": sorted(available.difference(table["selected"])),
             "callable_unindexed_exports": sorted(available.difference(FUNCTION_INDICES)),
+            "optional_xof_exports": {name: name in available for name in OPTIONAL_XOF_EXPORTS},
             "listed_ids": None,
             "vendor_ids": None,
             "without_operation": None,
