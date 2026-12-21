@@ -111,16 +111,23 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # the AEAD probe move 15 lines, three in the session guard move four lines, and
 # two in the SHAKE derivation probe move one line. Direct emitter counts
 # and unsafe-state identities are unchanged.
+# The dual-operation probe copies observations to name the ordinary cipher flag
+# prerequisite and to retain the literal stage of a companion refusal. The
+# scanner retains two unresolved sites and two unresolved states in one new
+# candidate file. Totals move from 2595 to 2597, candidates from 2049 to 2051,
+# and unresolved states from 2651 to 2653. There are no removals. The guard
+# moves three existing sites four lines, and the AEAD nonce cleanup moves five
+# sites three lines. Direct emitter counts and unsafe-state identities are unchanged.
 _PINNED = CensusDigest(
-    total=2595,
-    candidate_total=2049,
-    file_total=301,
+    total=2597,
+    candidate_total=2051,
+    file_total=302,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 546),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 883),
+        ("unresolved", 885),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -128,12 +135,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1767),
         ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2651),
+        ("unresolved", 2653),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="132c157b38cf19516524de206d3100de5937e7a71d4eab07a8cae394a82337f4",
-    candidate_digest="b51aedd9526562f6f380152159c9c9433ef888ba9fed5e99414a6f04222e1f2d",
+    digest="fd740c556301d2ab70cffdb72813936488a015ce72953b3da7525c9f963baec7",
+    candidate_digest="0b1f4ff1f3125976dff8b5b77ddeb1e16da0c431c5993b9f6c7fa614bed47022",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),
