@@ -51,6 +51,22 @@ pkcs11-check-report profile --report new-profile-run/report.jsonl \
   --selection new-profile-run/profile-selection.json
 ```
 
+If the capability census cannot establish the selected token, Profile may retain
+explicitly selected public metadata in a separate, credential-free process.
+After a confirmed USER refusal it may inspect only that same selected slot.
+It does not retry the PIN, open a session or run a test case on that path.
+This fallback does not run after a crash, timeout or unknown process failure.
+The offline report labels these records as discovery, not passed cases; the
+original failure and exit status remain authoritative.
+
+If no results summary exists, read the retained stream and its selection:
+
+```sh
+pkcs11-check-report profile --report new-profile-run/report.jsonl \
+  --selection new-profile-run/profile-selection.json
+```
+
+
 Omit `--quick` to select the full eligible read-only roster. Keep the report
 and summary from the same run; the reporter displays a supplied summary as
 an independent diagnostic, not as proof that it is bound to the raw log.

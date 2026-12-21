@@ -5935,6 +5935,14 @@ def test_command(
                 # C7: a refused state is foreign evidence; it must not
                 # upgrade this run's exit code.
                 preflight_exit_code = _resume_exit_code(state_file, preflight_exit_code)
+            if (
+                not prior_refused
+                and manifest.status == "error"
+                and manifest.profile_discovery_blocked
+            ):
+                from pkcs11_check.core.profile_preflight import run_blocked_discovery
+
+                run_blocked_discovery(module, interface, slot, manifest.selected_slot_id, timeout)
             raise typer.Exit(code=preflight_exit_code)
 
         # U1: fail fast on a wrong PIN (one login probe, one message) instead
@@ -6099,6 +6107,12 @@ def test_command(
                 # In Profile, do not begin any worker after denied or unknown
                 # authentication. Do not retry the configured credential.
                 known_refusals = {"pin_incorrect", "pin_locked", "token_not_recognized"}
+                if login_probe.returncode == 0 and login_probe.status in known_refusals:
+                    from pkcs11_check.core.profile_preflight import run_blocked_discovery
+
+                    run_blocked_discovery(
+                        module, interface, slot, manifest.selected_slot_id, timeout
+                    )
                 label = login_probe.status if login_probe.status in known_refusals else "unverified"
                 console.print(
                     f"[red]Profile USER login refused ({label}) for slot {slot}.[/red] "
