@@ -526,6 +526,11 @@ controls. No cache service is necessary.
 
 ### Bind a distributed run to issued attempts
 
+Planned merges validate an internal snapshot of each report and ledger so
+all readers see the same received bytes. Allow temporary disk space for
+these streams next to the merged destination, in addition to the merged
+output itself. The snapshots are not part of the published result.
+
 Typically the original strict merge is enough. An executor with an
 independent record of the issued tickets and received artifacts can add
 `--expect-receipts FILE` to `merge-shards --plan …`. The external controller
