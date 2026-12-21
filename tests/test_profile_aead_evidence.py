@@ -213,3 +213,96 @@ def test_coverage_requires_message_family_and_coherent_data_receipt(
     message_view["measurement_error"]["context"]["aead_data_stage"] = final["stage"]
     operations, _, _ = _operations(profile)
     assert all("aead_message_data" not in op for op in operations[_MECHANISM].values())
+
+
+@pytest.mark.parametrize("action", ("Encrypt", "Decrypt"))
+@pytest.mark.parametrize("shape", ("message", "message_multipart"))
+@pytest.mark.parametrize(
+    ("mechanism", "parameters", "observed", "change"),
+    [
+        (
+            ck.CKM_AES_CCM,
+            {"iv_length": 12},
+            {"iv_length_after_data": 12},
+            {"iv_length_after_data": 13},
+        ),
+        (
+            ck.CKM_CHACHA20_POLY1305,
+            {"iv_bits": 96},
+            {"iv_bits_after_data": 96},
+            {"iv_bits_after_data": 104},
+        ),
+        (
+            ck.CKM_AES_CCM,
+            {"iv_form": "caller"},
+            {"iv_changed_after_data": False, "iv_changed_on_data": True},
+            {"iv_changed_after_data": True},
+        ),
+        (
+            ck.CKM_AES_CCM,
+            {"iv_form": "generated", "check_method": "independent_implementation"},
+            {"iv_changed_after_data": True, "iv_changed_on_data": False},
+            {"iv_changed_after_data": False},
+        ),
+    ],
+    ids=("ccm-bytes", "chacha-bits", "caller-changed", "generated-unchanged"),
+)
+def test_aead_supplied_match_requires_coherent_iv_facts(
+    tmp_path: Path,
+    action: str,
+    shape: str,
+    mechanism: ck.CKM,
+    parameters: dict[str, Any],
+    observed: dict[str, Any],
+    change: dict[str, Any],
+) -> None:
+    normal = _message_match(action, shape)
+    normal["mechanism"] = str(mechanism)
+    normal["parameters"].update(parameters)
+    normal["context"].update(observed)
+    contradictory = {**normal, "context": {**normal["context"], **change}}
+    mismatch = {
+        **contradictory,
+        "oracle": {**normal["oracle"], "comparison": "mismatch"},
+        "context": {**contradictory["context"], "aead_data_comparison": "mismatch"},
+    }
+    profile = _read(
+        tmp_path / "iv-facts.jsonl",
+        (OBSERVATION_PROPERTY, contradictory),
+        (OBSERVATION_PROPERTY, normal),
+        (OBSERVATION_PROPERTY, mismatch),
+    )
+    operations, _, _ = _operations(profile)
+    evidence = operations[int(mechanism)][f"CKF_MESSAGE_{action.upper()}"]
+    assert evidence["aead_message_data"] == {"match": 1, "mismatch": 1}
+    assert evidence["passed_matches_by_method"] == {normal["parameters"]["check_method"]: 1}
+    assert evidence["passed"] == {"match": 1, "mismatch": 1}
+    assert [attempt["observations"] for attempt in profile["attempts"]] == [
+        [],
+        [normal],
+        [mismatch],
+    ]
+    assert not valid_observation(contradictory)
+    assert valid_observation(normal) and valid_observation(mismatch)
+
+
+def test_aead_generated_match_accepts_missing_iv_facts(tmp_path: Path) -> None:
+    declared_only = _message_match("Encrypt", "message")
+    declared_only["parameters"].update(iv_form="generated", iv_length=12)
+    observed_only = {
+        **declared_only,
+        "parameters": {"iv_form": "generated", "check_method": "known_answer"},
+        "context": {**declared_only["context"], "iv_length_after_data": 13},
+    }
+    profile = _read(
+        tmp_path / "optional-iv-facts.jsonl",
+        (OBSERVATION_PROPERTY, declared_only),
+        (OBSERVATION_PROPERTY, observed_only),
+    )
+    assert [attempt["observations"] for attempt in profile["attempts"]] == [
+        [declared_only],
+        [observed_only],
+    ]
+    operations, _, _ = _operations(profile)
+    evidence = operations[_MECHANISM]["CKF_MESSAGE_ENCRYPT"]
+    assert evidence["passed_matches_by_method"] == {"known_answer": 2}
