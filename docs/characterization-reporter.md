@@ -19,6 +19,12 @@ deployment identity. The same exact raw report bytes cannot supply two profiles.
 Supply one original artifact per label, not a combination of an original and an
 aggregate that already includes it.
 
+`--report`, `--results-json`, and `--selection` accept absolute paths that
+contain `=`. If a relative path contains `=` before its first directory
+separator, prefix it with `./` (`.\` on Windows) or give it an explicit label.
+For example, use `--report ./archive=math/report.jsonl` or
+`--report profile=archive=math/report.jsonl`.
+
 For a native merged report, supply the matching native results summary, or use
 `--merged` when you only have the merged raw log. Today's native merge does not
 persist independently verifiable shard boundaries in the raw log. Therefore the

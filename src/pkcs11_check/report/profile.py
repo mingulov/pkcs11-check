@@ -48,13 +48,15 @@ _EXECUTION_LIMIT_LABELS = {
     "profile_authentication": "authentication",
 }
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+_WINDOWS_DRIVE_PREFIX = re.compile(r"[A-Za-z]:")
 
 
 def _paths(values: list[str], flag: str) -> dict[str, Path]:
     inputs: dict[str, Path] = {}
     for value in values:
         label, sep, path = value.partition("=")
-        if not sep:
+        # A directory separator or drive prefix cannot be part of an explicit label.
+        if not sep or "/" in label or "\\" in label or _WINDOWS_DRIVE_PREFIX.match(label):
             label, path = "profile", value
         require(_LABEL.fullmatch(label) and path, f"Use {flag} PATH or LABEL=PATH.")
         require(label not in inputs, f"Repeated label in {flag}.")
