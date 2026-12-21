@@ -60,6 +60,7 @@ from pkcs11_check.core.file_runner import (
     postprocess_jsonl_to_unified,
     write_quality_json_report,
 )
+from pkcs11_check.core.merge_input import snapshot_stream
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.plan_shape import expected_pool
 from pkcs11_check.core.report_log import (
@@ -91,7 +92,6 @@ from pkcs11_check.core.shard_execution import (
     ShardReceiptV2,
     adapt_receipt,
     load_shard_receipt_with_digest,
-    shard_file_sha256,
 )
 from pkcs11_check.core.shard_plan import (
     ShardAssignment,
@@ -1168,6 +1168,7 @@ def _load_shard_payload(
     *,
     testcases_root: Path | None = None,
     planned_payload: dict[str, Any] | None = None,
+    planned_report: Path | None = None,
 ) -> dict[str, Any] | None:
     """Load a shard's ``results.json``, salvaging it from ``report.jsonl`` if needed.
 
@@ -1193,7 +1194,7 @@ def _load_shard_payload(
     Any abnormality is appended to ``warnings`` for the caller to surface.
     """
     results_path = shard_dir / "results.json"
-    report_path = shard_dir / "report.jsonl"
+    report_path = planned_report if planned_report is not None else shard_dir / "report.jsonl"
     selection_path = shard_dir / "selection.json"
 
     sidecar_selection: CaseSelection | None = None
@@ -1490,7 +1491,7 @@ def _merge_shard_bundle(
     output_dir: Path,
     *,
     testcases_root: Path | None,
-    planned_payloads: Mapping[Path, tuple[int, dict[str, Any]]] | None,
+    planned_payloads: Mapping[Path, tuple[int, dict[str, Any], Path]] | None,
     expected_count: int | None = None,
 ) -> dict[str, Any]:
     """Merge legacy inputs or the exact payloads accepted by planned reconciliation."""
@@ -1504,7 +1505,7 @@ def _merge_shard_bundle(
                     "use merge-shards --plan instead"
                 )
     payloads: list[dict[str, Any]] = []
-    payload_dirs: list[Path] = []
+    coverage_dirs: list[Path] = []
     payload_sources: list[dict[str, int]] = []
     files_per_shard: list[int] = []
     warnings: list[str] = []
@@ -1519,12 +1520,13 @@ def _merge_shard_bundle(
             warnings,
             testcases_root=testcases_root,
             planned_payload=None if planned is None else planned[1],
+            planned_report=None if planned is None else planned[2] / "report.jsonl",
         )
         if payload is None:
             files_per_shard.append(0)
             continue
         payloads.append(payload)
-        payload_dirs.append(d)
+        coverage_dirs.append(d if planned is None else planned[2])
         # This is the position in shards.dirs, not a basename (which
         # can repeat), a compressed run index, or the original CLI order
         # in a planned merge. Preserve the independently verified ID.
@@ -1550,7 +1552,7 @@ def _merge_shard_bundle(
     # Cross-shard validation BEFORE any output writes or concatenation:
     # (contract gate first: same helper and verdict as merge_results_payloads.)
     provenance_mod.check_contract_versions(payloads)
-    _validate_selection_payloads(payloads, testcases_root=testcases_root, shard_dirs=payload_dirs)
+    _validate_selection_payloads(payloads, testcases_root=testcases_root, shard_dirs=coverage_dirs)
 
     # Same gate as merge_results_payloads (shared helper, same verdict), run
     # before any output writes; a mixed merge also warns loudly here.
@@ -1563,7 +1565,10 @@ def _merge_shard_bundle(
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    report_paths = [d / "report.jsonl" for d in shard_dirs]
+    report_paths = [
+        (d if planned_payloads is None else planned_payloads[d][2]) / "report.jsonl"
+        for d in shard_dirs
+    ]
     merged_report = output_dir / "report.jsonl"
     # Classification observability is read from these per-shard raw sources -- each one
     # declared separately (not the single concatenated `merged_report`) for two reasons:
@@ -1608,8 +1613,8 @@ def _merge_shard_bundle(
     # pid must not collide across shards (C3). Shards without counters data
     # (old artifacts) contribute nothing.
     shard_blocks: list[tuple[Path, dict[str, Any]]] = []
-    for shard_dir in shard_dirs:
-        block = extract_call_counters_from_jsonl(shard_dir / "report.jsonl")
+    for shard_dir, report_path in zip(shard_dirs, report_paths, strict=True):
+        block = extract_call_counters_from_jsonl(report_path)
         if block is not None:
             shard_blocks.append((shard_dir, block))
     call_counters = _merge_call_counter_blocks(shard_blocks)
@@ -1649,7 +1654,7 @@ def _merge_shard_bundle(
         shard_meta=shard_meta,
         incomplete_evidence=bool(warnings),
         testcases_root=testcases_root,
-        shard_dirs=payload_dirs,
+        shard_dirs=coverage_dirs,
     )
     (output_dir / "results.json").write_text(
         json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
@@ -1728,7 +1733,7 @@ def _parse_planned_object(path: Path, line: str) -> dict[str, Any]:
     return row
 
 
-def _planned_lines(path: Path, *, report: bool = False) -> Iterator[str]:
+def _planned_lines(path: Path, source: Path, *, report: bool = False) -> Iterator[str]:
     """Decode bound evidence with absolute byte offsets, including CRLF.
 
     Ledgers retain splitlines semantics. Ordinary reports use physical
@@ -1744,7 +1749,7 @@ def _planned_lines(path: Path, *, report: bool = False) -> Iterator[str]:
                 except UnicodeDecodeError as exc:
                     bad = raw[exc.start : exc.end].hex()
                     raise PlannedMergeRefusedError(
-                        f"cannot read {path}: invalid UTF-8 at byte {offset + exc.start} "
+                        f"cannot read {source}: invalid UTF-8 at byte {offset + exc.start} "
                         f"(0x{bad}): {exc.reason}"
                     ) from exc
                 offset += len(raw)
@@ -1754,20 +1759,24 @@ def _planned_lines(path: Path, *, report: bool = False) -> Iterator[str]:
                 else:
                     yield from physical.splitlines()
     except OSError as exc:
-        raise PlannedMergeRefusedError(f"cannot read {path}: {exc}") from exc
+        raise PlannedMergeRefusedError(
+            f"cannot read {source}: {exc.strerror or type(exc).__name__}"
+        ) from exc
 
 
-def _planned_reports(path: Path, *, completed: bool) -> Iterator[dict[str, Any]]:
+def _planned_reports(path: Path, source: Path, *, completed: bool) -> Iterator[dict[str, Any]]:
     if not completed:
         # A terminated attempt can leave a torn tail. Keep evidence on
         # either side and preserve the original incomplete disposition.
         yield from _iter_report_log_records(path)
         return
-    for line in _planned_lines(path, report=True):
-        yield _parse_planned_object(path, line)
+    for line in _planned_lines(path, source, report=True):
+        yield _parse_planned_object(source, line)
 
 
-def _consume_planned_rows(path: Path, accept: Callable[[dict[str, Any]], None]) -> None:
+def _consume_planned_rows(
+    path: Path, source: Path, accept: Callable[[dict[str, Any]], None]
+) -> None:
     """Visit one strict ledger without retaining its text, lines and every row.
 
     Preserve the old error precedence: reading/decoding the file, parsing
@@ -1776,11 +1785,11 @@ def _consume_planned_rows(path: Path, accept: Callable[[dict[str, Any]], None]) 
     """
     parse_error: str | None = None
     content_error: str | None = None
-    for line in _planned_lines(path):
+    for line in _planned_lines(path, source):
         if parse_error is not None:
             continue  # Still detect a later I/O or UTF-8 failure.
         try:
-            row = _parse_planned_object(path, line)
+            row = _parse_planned_object(source, line)
         except PlannedMergeRefusedError as exc:
             parse_error = str(exc)
             continue
@@ -1794,7 +1803,7 @@ def _consume_planned_rows(path: Path, accept: Callable[[dict[str, Any]], None]) 
 
 
 def _planned_outcomes(
-    path: Path, receipt: ShardReceiptV2, assignment: ShardAssignment
+    path: Path, source: Path, receipt: ShardReceiptV2, assignment: ShardAssignment
 ) -> tuple[dict[str, str], dict[str, int]]:
     by_node: dict[str, str] = {}
     outcome_counts: dict[str, int] = {}
@@ -1817,7 +1826,7 @@ def _planned_outcomes(
         by_node[nodeid] = outcome
         outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
 
-    _consume_planned_rows(path, record)
+    _consume_planned_rows(path, source, record)
     expected = set(assignment.nodeids)
     expected.difference_update(receipt.unaccounted_nodeids)
     if by_node.keys() != expected or len(by_node) != receipt.outcome_count:
@@ -1829,7 +1838,7 @@ def _planned_outcomes(
 
 
 def _planned_diagnostics(
-    path: Path, receipt: ShardReceiptV2, assignment: ShardAssignment
+    path: Path, source: Path, receipt: ShardReceiptV2, assignment: ShardAssignment
 ) -> dict[str, int]:
     diag_counts: dict[str, int] = {}
 
@@ -1857,12 +1866,16 @@ def _planned_diagnostics(
                 )
         diag_counts[outcome] = diag_counts.get(outcome, 0) + count
 
-    _consume_planned_rows(path, record)
+    _consume_planned_rows(path, source, record)
     return diag_counts
 
 
 def _validate_planned_artifacts(
-    plan: ShardPlan, shard_dir: Path, receipt: ShardReceiptV2, cases: CaseReport | None
+    plan: ShardPlan,
+    shard_dir: Path,
+    receipt: ShardReceiptV2,
+    cases: CaseReport | None,
+    snapshots: Path,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Hash-bind and recompute one accepted shard.
 
@@ -1871,6 +1884,7 @@ def _validate_planned_artifacts(
     exclude-and-name for incomplete/worker-2-3 receipts (tier-2 R19
     I1); any None-bound artifact makes the shard disposition-only."""
     hashes = receipt.artifact_sha256
+    snapshots.mkdir()
     present: dict[str, Path] = {}
     results: bytes | None = None
     for key, filename in _PLANNED_ARTIFACT_FILES:
@@ -1887,9 +1901,9 @@ def _validate_planned_artifacts(
                 results = candidate.read_bytes()
                 digest = hashlib.sha256(results).hexdigest()
             else:
-                # A raw report can be far larger than the parsed results.
-                # Hash streams in bounded chunks, including blank lines.
-                digest = shard_file_sha256(candidate)
+                # The origin is not read again. Hash and capture the same
+                # bounded chunks for recomputation and every later consumer.
+                digest = snapshot_stream(candidate, snapshots / filename)
         except OSError as exc:
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: cannot read {filename}: {exc}"
@@ -1899,8 +1913,9 @@ def _validate_planned_artifacts(
                 f"shard {receipt.shard_id}: artifact {filename} hash mismatch "
                 "(tampered after receipt)"
             )
-        present[key] = candidate
-    if results is None or len(present) != len(_PLANNED_ARTIFACT_FILES):
+        if key != "results":
+            present[key] = snapshots / filename
+    if results is None or len(present) + 1 != len(_PLANNED_ARTIFACT_FILES):
         # Any None-bound artifact (pre-dispatch terminal, resume-stale
         # files): the shard is disposition-only -- NONE of its files
         # may enter the merged payloads, including report.jsonl which
@@ -1923,7 +1938,7 @@ def _validate_planned_artifacts(
         ):
             return None, "roster-different"
     try:
-        return _recompute_planned_shard(plan, present, receipt, results, cases), None
+        return _recompute_planned_shard(plan, present, shard_dir, receipt, results, cases), None
     except (PlannedMergeRefusedError, UnicodeDecodeError, RecursionError) as exc:
         if receipt.state == "completed":
             # Completed inconsistencies refuse -- as the planned invalid
@@ -1969,6 +1984,7 @@ def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str])
 def _recompute_planned_shard(
     plan: ShardPlan,
     present: dict[str, Path],
+    source: Path,
     receipt: ShardReceiptV2,
     results: bytes,
     cases: CaseReport | None,
@@ -2034,9 +2050,11 @@ def _recompute_planned_shard(
                         f"shard {receipt.shard_id}: summary {field} disagrees with retained units"
                     )
     _ledger_outcome_by_node, outcome_counts = _planned_outcomes(
-        present["outcomes"], receipt, assignment
+        present["outcomes"], source / "outcomes.jsonl", receipt, assignment
     )
-    diag_counts = _planned_diagnostics(present["diagnostics"], receipt, assignment)
+    diag_counts = _planned_diagnostics(
+        present["diagnostics"], source / "diagnostics.jsonl", receipt, assignment
+    )
     # Lower floor (tier-1 CI5 critical 1 + delta-2 + tier-2 R19 I3):
     # the published summary is a RECORD projection. Segv units
     # legitimately emit complete-claiming summaries whose projection
@@ -2064,7 +2082,9 @@ def _recompute_planned_shard(
     # winning outcome per nodeid by builder precedence. Only partial
     # receipts may salvage readable records around a torn line.
     _winning: dict[str, str] = {}
-    for row in _planned_reports(present["report"], completed=receipt.state == "completed"):
+    for row in _planned_reports(
+        present["report"], source / "report.jsonl", completed=receipt.state == "completed"
+    ):
         kind = row.get("$report_type")
         if kind != "TestReport":
             # Lifecycle diagnostics are not case outcomes. Like a
@@ -2322,160 +2342,175 @@ def merge_planned_shard_dirs(
     accepted_ids = set(reconciliation.accepted_shard_ids)
     expected_ids = {a.shard_id for a in plan.shards}
     missing_ids = sorted(expected_ids - accepted_ids)
-    cases = CaseReport() if case_junit else None
-    included_payloads: dict[Path, tuple[int, dict[str, Any]]] = {}
-    dispositions: list[dict[str, Any]] = []
-    for shard_id in sorted(by_shard):
-        shard_dir, receipt = by_shard[shard_id]
-        disposition: dict[str, Any] = {
-            "shard_id": shard_id,
-            "state": receipt.state,
-            "receipt_sha256": receipt_digests[shard_id],
-            "attempt_id": receipt.attempt_id,
-            "resource_id": receipt.resource_id,
-            "observed_module_sha256": receipt.observed_module_sha256,
-            "observed_count": receipt.observed_count,
-            "observed_digest": receipt.observed_digest,
-            "terminal_reason": receipt.terminal_reason,
-            "public_exit_class": receipt.public_exit_class,
-            "worker_exit_code": receipt.worker_exit_code,
-            "outcome_count": receipt.outcome_count,
-            "unaccounted_count": receipt.unaccounted_count,
-            # Truncated-prefix nodes named in the bundle (tier-2 R19
-            # I2), not just counted.
-            "unaccounted_nodeids": sorted(receipt.unaccounted_nodeids),
-        }
-        if shard_id in accepted_ids:
-            payload, reason = _validate_planned_artifacts(plan, shard_dir, receipt, cases)
-            disposition["included"] = payload is not None
-            if payload is None:
-                disposition["exclusion_reason"] = reason
-            else:
-                included_payloads[shard_dir] = (shard_id, payload)
-        else:
-            disposition["included"] = False
-        dispositions.append(disposition)
-    missing_nodeids = sorted(
-        nodeid for shard_id in missing_ids for nodeid in plan.shards[shard_id].nodeids
-    )
-    excluded_ids = sorted(
-        d["shard_id"] for d in dispositions if not d["included"] and d["state"] != "started"
-    )
-    excluded_nodeids = sorted(
-        nodeid for shard_id in excluded_ids for nodeid in plan.shards[shard_id].nodeids
-    )
     output_dir.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{output_dir.name}.staging-", dir=output_dir.parent))
-    staging.chmod(0o755)
-    try:
+    # Keep a private, bounded-memory snapshot of receipt-bound input streams.
+    # It is never a published artifact and does not change origin labels.
+    snapshots = tempfile.TemporaryDirectory(prefix=".p11-merge-inputs-", dir=output_dir.parent)
+    with snapshots as tmp:
+        input_root = Path(tmp)
+        cases = CaseReport() if case_junit else None
+        included_payloads: dict[Path, tuple[int, dict[str, Any], Path]] = {}
+        dispositions: list[dict[str, Any]] = []
+        for shard_id in sorted(by_shard):
+            shard_dir, receipt = by_shard[shard_id]
+            disposition: dict[str, Any] = {
+                "shard_id": shard_id,
+                "state": receipt.state,
+                "receipt_sha256": receipt_digests[shard_id],
+                "attempt_id": receipt.attempt_id,
+                "resource_id": receipt.resource_id,
+                "observed_module_sha256": receipt.observed_module_sha256,
+                "observed_count": receipt.observed_count,
+                "observed_digest": receipt.observed_digest,
+                "terminal_reason": receipt.terminal_reason,
+                "public_exit_class": receipt.public_exit_class,
+                "worker_exit_code": receipt.worker_exit_code,
+                "outcome_count": receipt.outcome_count,
+                "unaccounted_count": receipt.unaccounted_count,
+                # Truncated-prefix nodes named in the bundle (tier-2 R19
+                # I2), not just counted.
+                "unaccounted_nodeids": sorted(receipt.unaccounted_nodeids),
+            }
+            if shard_id in accepted_ids:
+                captured = input_root / str(shard_id)
+                payload, reason = _validate_planned_artifacts(
+                    plan, shard_dir, receipt, cases, captured
+                )
+                disposition["included"] = payload is not None
+                if payload is None:
+                    disposition["exclusion_reason"] = reason
+                else:
+                    included_payloads[shard_dir] = (shard_id, payload, captured)
+            else:
+                disposition["included"] = False
+            dispositions.append(disposition)
+        missing_nodeids = sorted(
+            nodeid for shard_id in missing_ids for nodeid in plan.shards[shard_id].nodeids
+        )
+        excluded_ids = sorted(
+            d["shard_id"] for d in dispositions if not d["included"] and d["state"] != "started"
+        )
+        excluded_nodeids = sorted(
+            nodeid for shard_id in excluded_ids for nodeid in plan.shards[shard_id].nodeids
+        )
+        staging = Path(
+            tempfile.mkdtemp(prefix=f".{output_dir.name}.staging-", dir=output_dir.parent)
+        )
         try:
-            merged = _merge_shard_bundle(
-                list(included_payloads),
-                staging,
-                testcases_root=testcases_root,
-                planned_payloads=included_payloads,
-            )
-        except (
-            ValueError,
-            OSError,
-            TypeError,
-            AttributeError,
-            KeyError,
-            IndexError,
-            RecursionError,
-        ) as exc:
-            # Malformed hash-bound payloads must surface as the planned
-            # invalid arm, never as a traceback (tier-1 CI5 important 6).
-            raise PlannedMergeRefusedError(
-                f"hash-bound payload failed strict merge: {exc}"
-            ) from exc
-        plan_block: dict[str, Any] = {
-            "plan_id": plan.plan_id,
-            "receipt_set": dispatch,
-            "expected_pool": expected_pool(plan),
-            "missing_shard_ids": missing_ids,
-            "nonterminal_shard_ids": sorted(nonterminal_ids),
-            "missing_nodeids": missing_nodeids,
-            "excluded_shard_ids": excluded_ids,
-            "excluded_nodeids": excluded_nodeids,
-            "unaccounted_nodeids": sorted(
-                nodeid for d in dispositions for nodeid in d["unaccounted_nodeids"]
-            ),
-            "shards": dispositions,
-        }
-        shards_block = merged.get("shards")
-        if not isinstance(shards_block, dict):
-            shards_block = {}
-            merged["shards"] = shards_block
-        shards_block["plan"] = plan_block
-        incomplete = bool(missing_ids) or any(d["state"] == "incomplete" for d in dispositions)
-        if plan.vector_files:
-            from pkcs11_check.core.vector_receipts import vector_requirement, write_vector_coverage
-
+            staging.chmod(0o755)
             try:
-                coverage = write_vector_coverage(
+                merged = _merge_shard_bundle(
+                    list(included_payloads),
                     staging,
-                    plan,
-                    by_shard,
-                    dispositions,
-                    checks=checks,
-                    observe=cases.observe_vector if cases is not None else None,
+                    testcases_root=testcases_root,
+                    planned_payloads=included_payloads,
                 )
             except (
                 ValueError,
                 OSError,
                 TypeError,
-                KeyError,
                 AttributeError,
+                KeyError,
+                IndexError,
                 RecursionError,
             ) as exc:
-                raise PlannedMergeRefusedError(f"vector evidence refused: {exc}") from exc
-            plan_block["vector_coverage"] = coverage
-            if require_vectors is not None:
-                plan_block["vector_requirement"] = vector_requirement(coverage, require_vectors)
-            incomplete = incomplete or not coverage["accounting_complete"]
-        if incomplete:
-            summary = merged.get("summary")
-            if isinstance(summary, dict):
-                summary["incomplete"] = True
-        if expected_policy is not None:
-            merged["expected_failures"] = review_report(
-                expected_policy, staging / "report.jsonl", merged["summary"]
-            )
-        review_error: str | None = None
-        if expected_policy is not None and (checks is not None or cases is not None):
-            review_error = review_problem(
-                merged["expected_failures"], fail_on_now_passing=fail_on_now_passing
-            )
-        if checks is not None:
-            from pkcs11_check.core.vector_receipts import accepted_vector_measurement
+                # Malformed hash-bound payloads must surface as the planned
+                # invalid arm, never as a traceback (tier-1 CI5 important 6).
+                raise PlannedMergeRefusedError(
+                    f"hash-bound payload failed strict merge: {exc}"
+                ) from exc
+            plan_block: dict[str, Any] = {
+                "plan_id": plan.plan_id,
+                "receipt_set": dispatch,
+                "expected_pool": expected_pool(plan),
+                "missing_shard_ids": missing_ids,
+                "nonterminal_shard_ids": sorted(nonterminal_ids),
+                "missing_nodeids": missing_nodeids,
+                "excluded_shard_ids": excluded_ids,
+                "excluded_nodeids": excluded_nodeids,
+                "unaccounted_nodeids": sorted(
+                    nodeid for d in dispositions for nodeid in d["unaccounted_nodeids"]
+                ),
+                "shards": dispositions,
+            }
+            shards_block = merged.get("shards")
+            if not isinstance(shards_block, dict):
+                shards_block = {}
+                merged["shards"] = shards_block
+            shards_block["plan"] = plan_block
+            incomplete = bool(missing_ids) or any(d["state"] == "incomplete" for d in dispositions)
+            if plan.vector_files:
+                from pkcs11_check.core.vector_receipts import (
+                    vector_requirement,
+                    write_vector_coverage,
+                )
 
-            plan_block["vector_checks"] = checks.finish(
-                staging,
-                plan_block["vector_coverage"],
-                accepted=review_error is None
-                and accepted_vector_measurement(plan, plan_block, merged["summary"]),
-            )
-        # A failed explicit positive-retention gate cannot seed cost evidence.
-        if project_vector_costs is not None:
-            from pkcs11_check.core.vector_costs import project_vector_costs_v1
+                try:
+                    coverage = write_vector_coverage(
+                        staging,
+                        plan,
+                        {i: (input_root / str(i), receipt) for i, (_, receipt) in by_shard.items()},
+                        dispositions,
+                        checks=checks,
+                        observe=cases.observe_vector if cases is not None else None,
+                    )
+                except (
+                    ValueError,
+                    OSError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                    RecursionError,
+                ) as exc:
+                    raise PlannedMergeRefusedError(f"vector evidence refused: {exc}") from exc
+                plan_block["vector_coverage"] = coverage
+                if require_vectors is not None:
+                    plan_block["vector_requirement"] = vector_requirement(coverage, require_vectors)
+                incomplete = incomplete or not coverage["accounting_complete"]
+            if incomplete:
+                summary = merged.get("summary")
+                if isinstance(summary, dict):
+                    summary["incomplete"] = True
+            if expected_policy is not None:
+                merged["expected_failures"] = review_report(
+                    expected_policy, staging / "report.jsonl", merged["summary"]
+                )
+            review_error: str | None = None
+            if expected_policy is not None and (checks is not None or cases is not None):
+                review_error = review_problem(
+                    merged["expected_failures"], fail_on_now_passing=fail_on_now_passing
+                )
+            if checks is not None:
+                from pkcs11_check.core.vector_receipts import accepted_vector_measurement
 
-            plan_block["vector_cost_projection"] = project_vector_costs_v1(
-                staging, plan, project_vector_costs, plan_block, merged.get("summary")
+                plan_block["vector_checks"] = checks.finish(
+                    staging,
+                    plan_block["vector_coverage"],
+                    accepted=review_error is None
+                    and accepted_vector_measurement(plan, plan_block, merged["summary"]),
+                )
+            # A failed explicit positive-retention gate cannot seed cost evidence.
+            if project_vector_costs is not None:
+                from pkcs11_check.core.vector_costs import project_vector_costs_v1
+
+                plan_block["vector_cost_projection"] = project_vector_costs_v1(
+                    staging, plan, project_vector_costs, plan_block, merged.get("summary")
+                )
+            (staging / "results.json").write_text(
+                json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
             )
-        (staging / "results.json").write_text(
-            json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-        if cases is not None:
-            cases.write(
-                staging / "junit.xml",
-                plan,
-                merged["summary"],
-                plan_block,
-                review_error=review_error,
-            )
-        publish_bundle(staging, output_dir)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-    return merged
+            if cases is not None:
+                cases.write(
+                    staging / "junit.xml",
+                    plan,
+                    merged["summary"],
+                    plan_block,
+                    review_error=review_error,
+                )
+            # A local staging cleanup failure must not publish a new bundle.
+            snapshots.cleanup()
+            publish_bundle(staging, output_dir)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        return merged
