@@ -69,6 +69,7 @@ from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
+from pkcs11_check.raw.rv import CkrAssertionError
 
 #: Env key carrying the retained preflight evidence path (parent-side only;
 #: never forwarded to the child). Set by the ``test`` CLI; recovery probes
@@ -628,6 +629,8 @@ class CapabilityManifest:
     process_observation: dict[str, Any] | None = None
     # Local process binding only, never provider identity or portable report data.
     selected_slot_id: int | None = None
+    # True only for a cooperative read/selection failure, not a process failure.
+    profile_discovery_blocked: bool = False
 
 
 def _mechanism_name(value: object) -> str:
@@ -644,19 +647,27 @@ def _mechanism_name(value: object) -> str:
 def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityManifest:
     """Probe module capabilities inside a short-lived helper process."""
     load_failure = False
+    selection_blocked = False
+    established_slot: int | None = None
     try:
         try:
             p11 = load_module(module, interface=interface)
         except Exception:
             load_failure = True
             raise
-        slots = positioned_slots(p11, token_present=True)
-        # Single slot resolver (H-9): the old `slot >= len(slots)` guard let a
-        # negative index wrap to the last slot. Out-of-range now raises
-        # IndexError, caught below as an error manifest -- never a wrong slot.
-        slot_obj = resolve_slot_id(slots, slot)
-        assert slot_obj is not None  # The positional resolver rejects holes.
-        raw_mechs = slot_obj.get_mechanisms()
+        try:
+            slots = positioned_slots(p11, token_present=True)
+            # Single slot resolver (H-9): the old `slot >= len(slots)` guard let a
+            # negative index wrap to the last slot. Out-of-range now raises
+            # IndexError, caught below as an error manifest -- never a wrong slot.
+            slot_obj = resolve_slot_id(slots, slot)
+            assert slot_obj is not None  # The positional resolver rejects holes.
+            candidate_slot = getattr(slot_obj, "slot_id", None)
+            established_slot = candidate_slot if type(candidate_slot) is int else None
+            raw_mechs = slot_obj.get_mechanisms()
+        except (ValueError, IndexError, CkrAssertionError):
+            selection_blocked = True
+            raise
         mechanisms = sorted(_mechanism_name(mech) for mech in raw_mechs)
         mech_info: dict[str, dict[str, Any]] = {}
         for mech in raw_mechs:
@@ -735,6 +746,8 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
                 else f"{type(exc).__name__}: {exc}"
             ),
             reason="module_unloadable" if load_failure else None,
+            profile_discovery_blocked=selection_blocked and windows_status is None,
+            selected_slot_id=established_slot,
         )
 
 
@@ -1031,7 +1044,12 @@ def run_preflight_subprocess(
         "--output",
         str(output_path),
     ]
-    process = subprocess.Popen(cmd, env=preflight_child_env(counters))
+    from pkcs11_check.core.characterization.discovery import discovery_request_args
+
+    env = preflight_child_env(counters)
+    if discovery_request_args():
+        env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
+    process = subprocess.Popen(cmd, env=env)
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None
     observed_exit = False
