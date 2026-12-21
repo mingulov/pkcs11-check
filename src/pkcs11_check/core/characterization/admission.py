@@ -134,7 +134,12 @@ _COPY_WORKFLOW_ENTRIES = frozenset(
 def mechanism_prerequisite_flags(operation: str, shape: str) -> tuple[str, ...]:
     """Return the advertised bits required by the operation and call form."""
     flag = OPERATIONS[operation]
-    if shape == "message_multipart" and operation in {"C_SignMessage", "C_VerifyMessage"}:
+    if shape == "message_multipart" and operation in {
+        "C_EncryptMessage",
+        "C_DecryptMessage",
+        "C_SignMessage",
+        "C_VerifyMessage",
+    }:
         return (flag, "CKF_MULTI_MESSAGE")
     return (flag,)
 

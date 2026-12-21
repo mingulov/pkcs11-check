@@ -104,16 +104,23 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # (three states) for Init and dynamically selected operation steps. Signature
 # admission shifts three existing guard coordinates. Direct emitter counts and
 # unsafe-state identities are preserved.
+# The AEAD message driver adds five unresolved expect_rv sites (one state each)
+# for cancellation, Init, Begin, data, and Final. Total findings 2590 -> 2595,
+# candidates 2044 -> 2049, unresolved findings 878 -> 883, unresolved states
+# 2646 -> 2651. The coordinate-free diff has no removals. Four existing sites in
+# the AEAD probe move 15 lines, three in the session guard move four lines, and
+# two in the SHAKE derivation probe move one line. Direct emitter counts
+# and unsafe-state identities are unchanged.
 _PINNED = CensusDigest(
-    total=2590,
-    candidate_total=2044,
+    total=2595,
+    candidate_total=2049,
     file_total=301,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 546),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 878),
+        ("unresolved", 883),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -121,12 +128,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1767),
         ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2646),
+        ("unresolved", 2651),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="a09405c486b0049bb56f764cf7ebf54829331fb3b633c5822da824b6b189909e",
-    candidate_digest="8ad4d04e40319d840199b7146523855d3232d31e714f75e6fa348aac1924549b",
+    digest="132c157b38cf19516524de206d3100de5937e7a71d4eab07a8cae394a82337f4",
+    candidate_digest="b51aedd9526562f6f380152159c9c9433ef888ba9fed5e99414a6f04222e1f2d",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),

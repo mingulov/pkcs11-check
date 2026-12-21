@@ -28,6 +28,7 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 _ROOT, _MODULE, _RECEIPT, _LOG, _ATTEMPTS = map(Path, sys.argv[1:6])
 _MODE = sys.argv[6]
 _INTERFACE = "3.0" if _MODE.startswith(("aead-", "message-", "hotp-")) else "2.40"
+_AEAD_FORMS = _MODE.removeprefix("aead-forms-") if _MODE.startswith("aead-forms-") else ""
 if _MODE.startswith(("message-pq-", "verify-signature-")):
     _INTERFACE = "3.2"
 _CLASSICAL = _MODE.startswith("message-signature-")
@@ -49,6 +50,18 @@ _HANDLES: dict[int, int] = {}
 _VALUES: dict[int, bytes] = {}
 _DIGESTS: dict[int, Any] = {}
 _AEAD: dict[int, Any] = {}
+_MESSAGE_AEAD: dict[int, tuple[int, int, bool, bytearray, bytes | None]] = {}
+_MESSAGE_AEAD_CALLS = {"C_SessionCancel"} | {
+    name
+    for action in ("Encrypt", "Decrypt")
+    for name in (
+        f"C_Message{action}Init",
+        f"C_{action}Message",
+        f"C_{action}MessageBegin",
+        f"C_{action}MessageNext",
+        f"C_Message{action}Final",
+    )
+}
 _XOF_AES: dict[int, int] = {}
 _EC_PAIRS: dict[int, tuple[ec.EllipticCurvePrivateKey, bool]] = {}
 _EC_SIGN: dict[int, int] = {}
@@ -685,6 +698,10 @@ class InertRaw(RawPKCS11):
             )
             if _MODE == "aead-missing":
                 names.remove("C_EncryptMessage")
+        if _AEAD_FORMS:
+            names.update(_MESSAGE_AEAD_CALLS)
+            if _AEAD_FORMS == "missing-next":
+                names.remove("C_EncryptMessageNext")
         if _MODE.startswith("keypair-"):
             names.add("C_GenerateKeyPair")
         if _SIGNATURE_MODE:
@@ -726,6 +743,8 @@ class InertRaw(RawPKCS11):
                 return _signature_first_call(name, args)
             if _HOTP and name in _HOTP_OPERATIONS:
                 return _hotp_call(name, args)
+            if _AEAD_FORMS and name in _MESSAGE_AEAD_CALLS:
+                return _message_aead_call(name, args)
             if name in {"C_Login", "C_Logout", "C_InitToken", "C_CloseAllSessions"}:
                 assert False, f"Unexpected call: {name}"
             if name == "C_GetSlotList":
@@ -750,6 +769,10 @@ class InertRaw(RawPKCS11):
                 _OPEN.remove(args[0])
                 _DIGESTS.pop(args[0], None)
                 _AEAD.pop(args[0], None)
+                if message := _MESSAGE_AEAD.pop(args[0], None):
+                    key = message[0]
+                    assert _HANDLES.pop(key) == args[0]
+                    _VALUES.pop(key)
                 _XOF_AES.pop(args[0], None)
                 _EC_SIGN.pop(args[0], None)
                 _CIPHER.pop(args[0], None)
@@ -781,8 +804,14 @@ class InertRaw(RawPKCS11):
                     args[1][: len(supported)] = supported
                 args[2]._obj.value = len(supported)
             elif name == "C_GetMechanismInfo" and _MODE.startswith("aead-"):
-                assert args[:2] == (27, ck.CKM_AES_GCM)
+                assert args[0] == 27 and args[1] in (
+                    (ck.CKM_AES_GCM, ck.CKM_AES_CCM, ck.CKM_CHACHA20_POLY1305)
+                    if _AEAD_FORMS
+                    else (ck.CKM_AES_GCM,)
+                )
                 args[2]._obj.flags = ck.CKF_MESSAGE_ENCRYPT | ck.CKF_MESSAGE_DECRYPT
+                if _AEAD_FORMS and _AEAD_FORMS != "no-multi":
+                    args[2]._obj.flags |= ck.CKF_MULTI_MESSAGE
             elif name == "C_GetMechanismInfo" and _SIGNATURE_FIRST:
                 assert args[0] == 27 and args[1] in _SIGNATURE_FIRST_WIDTHS
                 info = args[2]._obj
@@ -918,6 +947,8 @@ class InertRaw(RawPKCS11):
                         _VALUES[handle] = bytes(width)
 
             elif name == "C_DestroyObject":
+                if message := _MESSAGE_AEAD.get(args[0]):
+                    assert args[1] != message[0], "Destroyed a key before message cleanup"
                 assert _HANDLES.pop(args[1]) == args[0]
                 _VALUES.pop(args[1], None)
                 _AES_KEY_METADATA.pop(args[1], None)
@@ -1132,6 +1163,109 @@ def _attributes(ptr: Any, count: int) -> dict[int, bytes]:
     return result
 
 
+def _message_aead_call(name: str, args: tuple[Any, ...]) -> int:
+    session = args[0]
+    if name.endswith("Init"):
+        mechanism, key = args[1]._obj, args[2]
+        assert (
+            _HANDLES[key] == session and not mechanism.pParameter and not mechanism.ulParameterLen
+        )
+        _MESSAGE_AEAD[session] = (key, mechanism.mechanism, "Encrypt" in name, bytearray(), None)
+        return int(ck.CKR_OK)
+    key, mechanism, encrypt, data, aad = _MESSAGE_AEAD[session]
+    action = "Encrypt" if encrypt else "Decrypt"
+    if name == "C_SessionCancel":
+        assert args[1] == (ck.CKF_MESSAGE_ENCRYPT if encrypt else ck.CKF_MESSAGE_DECRYPT)
+        if _AEAD_FORMS == "cancel-interrupted":
+            raise TimeoutError("synthetic interruption during message cancellation")
+        if _AEAD_FORMS == "cancel-refused":
+            return int(ck.CKR_OPERATION_CANCEL_FAILED)
+        del _MESSAGE_AEAD[session]
+        return int(ck.CKR_OK)
+    if name == f"C_Message{action}Final":
+        assert len(args) == 1
+        if _AEAD_FORMS == "final-refused":
+            return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
+        del _MESSAGE_AEAD[session]
+        return int(ck.CKR_OK)
+
+    begin = name == f"C_{action}MessageBegin"
+    next_part = name == f"C_{action}MessageNext"
+    assert begin or next_part or name == f"C_{action}Message"
+    generated = False
+    if mechanism == ck.CKM_AES_GCM:
+        p = ctypes.cast(args[1], ctypes.POINTER(ck.CK_GCM_MESSAGE_PARAMS)).contents
+        assert p.ulIvLen == 12 and p.ulTagBits == 128 and p.ivGenerator == ck.CKG_NO_GENERATE
+        nonce_ptr, nonce_size, tag_ptr, tag_len = p.pIv, p.ulIvLen, p.pTag, p.ulTagBits // 8
+        cipher = AESGCM(_VALUES[key])
+    elif mechanism == ck.CKM_AES_CCM:
+        p = ctypes.cast(args[1], ctypes.POINTER(ck.CK_CCM_MESSAGE_PARAMS)).contents
+        nonce_ptr, nonce_size, tag_ptr, tag_len = p.pNonce, p.ulNonceLen, p.pMAC, p.ulMACLen
+        assert p.ulNonceFixedBits == 0 and p.nonceGenerator in (ck.CKG_NO_GENERATE, ck.CKG_GENERATE)
+        generated = p.nonceGenerator == ck.CKG_GENERATE
+        cipher = AESCCM(_VALUES[key], tag_length=tag_len)
+    else:
+        assert mechanism == ck.CKM_CHACHA20_POLY1305
+        p = ctypes.cast(
+            args[1], ctypes.POINTER(ck.CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS)
+        ).contents
+        assert p.ulNonceLen == 96
+        nonce_ptr, nonce_size, tag_ptr, tag_len = p.pNonce, p.ulNonceLen // 8, p.pTag, 16
+        cipher = ChaCha20Poly1305(_VALUES[key])
+    assert args[2] == ctypes.sizeof(p) and nonce_ptr and tag_ptr
+    if not next_part:
+        assert bool(args[3]) == bool(args[4])
+        aad = ctypes.string_at(args[3], args[4]) if args[3] else None
+        if generated and _AEAD_FORMS not in ("nonce-unchanged", "nonce-length-only"):
+            assert ctypes.string_at(nonce_ptr, nonce_size) == bytes(nonce_size)
+            ctypes.memmove(nonce_ptr, bytes(range(1, nonce_size + 1)), nonce_size)
+    if begin:
+        assert len(args) == 5
+        if _AEAD_FORMS == "begin-refused":
+            return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
+        _MESSAGE_AEAD[session] = (key, mechanism, encrypt, data, aad)
+        return int(ck.CKR_OK)
+
+    assert len(args) == 8 + (not next_part)
+    offset = 3 if next_part else 5
+    part = ctypes.string_at(args[offset], args[offset + 1])
+    output_args = args[:-1] if next_part else args
+    assert output_args[-2] is not None
+    if next_part and not data:
+        assert args[-1] == 0 and len(part) == 13
+        if _AEAD_FORMS in ("next-refused", "cancel-interrupted", "cancel-refused"):
+            return int(ck.CKR_BUFFER_TOO_SMALL)
+        data.extend(part)
+        prefix = b""
+        if _AEAD_FORMS == "partial-output":
+            nonce = ctypes.string_at(nonce_ptr, nonce_size)
+            prefix = cipher.encrypt(nonce, part, aad)[: len(part)]
+        _write_output(output_args, prefix)
+        return int(ck.CKR_OK)
+    if next_part:
+        assert args[-1] == ck.CKF_END_OF_MESSAGE
+    data.extend(part)
+    if mechanism == ck.CKM_AES_CCM:
+        assert p.ulDataLen == len(data), "CCM length excludes the separate MAC"
+    assert output_args[-1]._obj.value == len(data)
+    if _AEAD_FORMS.startswith("no-output") or _AEAD_FORMS == "partial-output":
+        if _AEAD_FORMS.endswith("zero-length"):
+            output_args[-1]._obj.value = 0
+        return int(ck.CKR_OK)
+    nonce = ctypes.string_at(nonce_ptr, nonce_size)
+    if encrypt:
+        answer = cipher.encrypt(nonce, bytes(data), aad)
+        tag = bytes(tag_len) if _AEAD_FORMS == "wrong-tag" else answer[-tag_len:]
+        ctypes.memmove(tag_ptr, tag, len(tag))
+        _write_output(output_args, answer[:-tag_len])
+    else:
+        tag = ctypes.string_at(tag_ptr, tag_len)
+        _write_output(output_args, cipher.decrypt(nonce, bytes(data) + tag, aad))
+    if _AEAD_FORMS == "nonce-length-only":
+        p.ulNonceLen = nonce_size - 1
+    return int(ck.CKR_OK)
+
+
 def _write_output(args: tuple[Any, ...], data: bytes) -> None:
     size = args[-1]._obj
     assert size.value >= len(data)
@@ -1199,8 +1333,17 @@ elif _MODE.startswith("import-"):
     )
 elif _MODE.startswith("aead-"):
     aead = str(_ROOT / "probe_aead_message.py")
-    if _MODE != "aead-match":
-        aead += "::test_aes_gcm_public_answer_by_call_shape[message-encrypt-aes_gcm_128_with_aad]"
+    if _AEAD_FORMS:
+        aead += "::test_aead_message_public_answer"
+        if _AEAD_FORMS != "match":
+            generated = _AEAD_FORMS.startswith("nonce-") or "generated" in _AEAD_FORMS
+            nonce = "generated" if generated else "caller"
+            shape = "message" if "generated" in _AEAD_FORMS else "message_multipart"
+            aead += f"[{shape}-encrypt-aes_ccm_128_with_aad-{nonce}]"
+    else:
+        aead += "::test_aes_gcm_public_answer_by_call_shape"
+        if _MODE != "aead-match":
+            aead += "[message-encrypt-aes_gcm_128_with_aad]"
     argv.append(aead)
 elif _MODE.startswith("message-mac-"):
     mac = str(_ROOT / "probe_message_mac.py")
@@ -1286,6 +1429,7 @@ assert not any(
         _VALUES,
         _DIGESTS,
         _AEAD,
+        _MESSAGE_AEAD,
         _XOF_AES,
         _EC_PAIRS,
         _EC_SIGN,
