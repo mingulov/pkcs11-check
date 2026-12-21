@@ -163,9 +163,24 @@ def p11_config(request: pytest.FixtureRequest) -> P11TestConfig:
 
 
 @pytest.fixture(scope="session")
-def p11_module(p11_config: P11TestConfig) -> P11Module:
+def p11_module(p11_config: P11TestConfig, request: pytest.FixtureRequest) -> P11Module:
     """Loaded and negotiated PKCS#11 module."""
-    return load_module(p11_config.module, interface=p11_config.interface)
+    module = load_module(p11_config.module, interface=p11_config.interface)
+    manifest_path = request.config.getoption("p11_manifest", default=None)
+    if manifest_path:
+        from pkcs11_check.core.preflight import load_manifest
+
+        manifest = load_manifest(Path(manifest_path))
+        if manifest.selected_slot_id is not None:
+            if (
+                Path(manifest.module_path).resolve() != p11_config.module.resolve()
+                or manifest.slot_index != p11_config.slot
+                or manifest.requested_interface != p11_config.interface
+                or type(manifest.selected_slot_id) is not int
+            ):
+                raise ValueError("Selected slot discovery belongs to a different configuration")
+            module.bound_slot = (manifest.slot_index, manifest.selected_slot_id)
+    return module
 
 
 @pytest.fixture(scope="session")
@@ -185,16 +200,18 @@ def _open_raw_session(
     Returns (raw, session_handle, slot_id, logged_in).
     Caller is responsible for logout and close.
     """
-    from pkcs11_check.raw.bootstrap import get_slot_ids, login_user, resolve_slot_id
+    from pkcs11_check.raw.bootstrap import login_user, resolve_slot_id, slot_positions
     from pkcs11_check.raw.bootstrap import open_session as raw_open_session
     from pkcs11_check.raw.types_std import CKF_RW_SESSION, CKF_SERIAL_SESSION, CKU_USER
 
     raw = p11_module.raw
     _apply_rv_trace(raw, p11_config)
-    slots = get_slot_ids(raw)
     # config.slot is an index into the present-token slots (shared resolver: the probe harness
     # uses the same one, so parent and probe subprocess always pick the same slot).
-    slot_id = resolve_slot_id(slots, p11_config.slot)
+    slot_id = resolve_slot_id(slot_positions(raw), p11_config.slot)
+    assert slot_id is not None  # The resolver rejects an unconfirmed position.
+    if isinstance(p11_module, P11Module):
+        p11_module.check_selected_slot(p11_config.slot, slot_id)
 
     flags = CKF_SERIAL_SESSION if public_only else CKF_SERIAL_SESSION | CKF_RW_SESSION
     sh = raw_open_session(raw, slot_id, flags)

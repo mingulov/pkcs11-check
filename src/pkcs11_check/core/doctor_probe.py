@@ -47,7 +47,9 @@ class LoginProbe:
     returncode: int | None = None
 
 
-def _probe_profile_login(raw: RawPKCS11, slot: int, pin: bytes) -> LoginProbe:
+def _probe_profile_login(
+    raw: RawPKCS11, slot: int, pin: bytes, expected_slot_id: int | None = None
+) -> LoginProbe:
     """One strict login on verified public RO state; owned cleanup only."""
     from pkcs11_check.core.characterization.profile_auth import (
         ProfileAuthenticationError,
@@ -55,7 +57,13 @@ def _probe_profile_login(raw: RawPKCS11, slot: int, pin: bytes) -> LoginProbe:
         cleanup_profile_session,
         require_profile_ro_state,
     )
-    from pkcs11_check.raw.bootstrap import get_slot_ids
+    from pkcs11_check.raw.bootstrap import (
+        UnconfirmedSessionHandleError,
+        confirmed_session_handle,
+        resolve_slot_id,
+        session_handle_output,
+        slot_positions,
+    )
     from pkcs11_check.raw.types_std import (
         CK_NOTIFY,
         CKF_SERIAL_SESSION,
@@ -65,17 +73,27 @@ def _probe_profile_login(raw: RawPKCS11, slot: int, pin: bytes) -> LoginProbe:
         CKR_TOKEN_NOT_RECOGNIZED,
     )
 
-    slot_ids = get_slot_ids(raw, token_present=True)
+    slot_ids = slot_positions(raw, token_present=True)
     if not 0 <= slot < len(slot_ids):
         return LoginProbe("error", "Profile slot no longer has a present token.")
-    slot_id = slot_ids[slot]
-    sess = ctypes.c_ulong(0)
+    try:
+        slot_id = resolve_slot_id(slot_ids, slot)
+    except ValueError:
+        return LoginProbe("error", "Selected slot not confirmed; reselect the intended token.")
+    assert slot_id is not None
+    if expected_slot_id is not None and slot_id != expected_slot_id:
+        return LoginProbe("error", "Selected slot changed since discovery; reselect the token.")
+    sess = session_handle_output()
     rv = raw.C_OpenSession(slot_id, int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess))
     if rv == CKR_TOKEN_NOT_RECOGNIZED:
         return LoginProbe("token_not_recognized", "C_OpenSession returned CKR_TOKEN_NOT_RECOGNIZED")
     if rv != CKR_OK:
         return LoginProbe("error", f"C_OpenSession returned 0x{rv:08x}")
 
+    try:
+        confirmed_session_handle(sess.value)
+    except UnconfirmedSessionHandleError as exc:
+        return LoginProbe("error", str(exc))
     owns_login = False
     result = LoginProbe("error", "Profile USER state was not verified.")
     try:
@@ -107,11 +125,23 @@ def _probe_profile_login(raw: RawPKCS11, slot: int, pin: bytes) -> LoginProbe:
 
 
 def probe_login(
-    module: Path, interface: str, slot: int, pin: bytes, *, fresh_public_session: bool = False
+    module: Path,
+    interface: str,
+    slot: int,
+    pin: bytes,
+    *,
+    fresh_public_session: bool = False,
+    expected_slot_id: int | None = None,
 ) -> LoginProbe:
     """Open a session and attempt a single C_Login, mapping the result."""
     from pkcs11_check.raw.api import RawPKCS11
-    from pkcs11_check.raw.bootstrap import get_slot_ids
+    from pkcs11_check.raw.bootstrap import (
+        UnconfirmedSessionHandleError,
+        confirmed_session_handle,
+        resolve_slot_id,
+        session_handle_output,
+        slot_positions,
+    )
     from pkcs11_check.raw.types_std import (
         CK_NOTIFY,
         CKF_SERIAL_SESSION,
@@ -128,22 +158,29 @@ def probe_login(
         if initialized != CKR_OK:
             return LoginProbe("error", f"Fresh C_Initialize returned 0x{initialized:08x}")
         try:
-            result = _probe_profile_login(raw, slot, pin)
+            result = _probe_profile_login(raw, slot, pin, expected_slot_id)
         finally:
             finalized = raw.C_Finalize(None)
         if finalized != CKR_OK and result.status == "ok":
             return LoginProbe("error", f"Profile C_Finalize returned 0x{finalized:08x}")
         return result
     try:
-        slot_ids = get_slot_ids(raw, token_present=True)
-        if slot >= len(slot_ids):
+        slot_ids = slot_positions(raw, token_present=True)
+        if not 0 <= slot < len(slot_ids):
             return LoginProbe(
                 "error",
                 f"slot index {slot} out of range ({len(slot_ids)} token-present slots)",
             )
-        sess = ctypes.c_ulong(0)
+        try:
+            slot_id = resolve_slot_id(slot_ids, slot)
+        except ValueError:
+            return LoginProbe("error", "Selected slot not confirmed; reselect the intended token.")
+        assert slot_id is not None
+        if expected_slot_id is not None and slot_id != expected_slot_id:
+            return LoginProbe("error", "Selected slot changed since discovery; reselect the token.")
+        sess = session_handle_output()
         rv = raw.C_OpenSession(
-            slot_ids[slot], int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
+            slot_id, int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
         )
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
             return LoginProbe(
@@ -151,10 +188,15 @@ def probe_login(
             )
         if rv != int(CKR_OK):
             return LoginProbe("error", f"C_OpenSession returned 0x{rv:08x}")
+        try:
+            confirmed_session_handle(sess.value)
+        except UnconfirmedSessionHandleError as exc:
+            return LoginProbe("error", str(exc))
         pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
         rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
         try:
-            raw.C_Logout(sess.value)
+            if rv == int(CKR_OK):
+                raw.C_Logout(sess.value)
             raw.C_CloseSession(sess.value)
         except (AttributeError, OSError, ctypes.ArgumentError) as exc:
             if ctypes_access_violation_code(exc) is not None:
@@ -229,6 +271,7 @@ def run_login_probe_subprocess(
     timeout: int,
     counters: PreflightCounters | None = None,
     fresh_public_session: bool = False,
+    expected_slot_id: int | None = None,
 ) -> LoginProbe:
     """Run the login probe in a fresh subprocess (crash survival).
 
@@ -251,6 +294,8 @@ def run_login_probe_subprocess(
         "--slot",
         str(slot),
     ]
+    if expected_slot_id is not None:
+        cmd.extend(["--expected-slot-id", str(expected_slot_id)])
     if fresh_public_session:
         cmd.append("--fresh-public-session")
     process = subprocess.Popen(
@@ -356,6 +401,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--interface", default="auto")
     parser.add_argument("--slot", type=int, default=0)
     parser.add_argument("--fresh-public-session", action="store_true")
+    parser.add_argument("--expected-slot-id", type=int)
     return parser.parse_args()
 
 
@@ -369,6 +415,7 @@ def main() -> None:
         slot=args.slot,
         pin=pin,
         fresh_public_session=args.fresh_public_session,
+        expected_slot_id=args.expected_slot_id,
     )
     sys.stdout.write(json.dumps(asdict(result)) + "\n")
 

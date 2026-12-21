@@ -3,7 +3,7 @@ from __future__ import annotations
 import ctypes
 
 
-def test_get_slot_ids_uses_explicit_token_present_and_two_call_pattern() -> None:
+def test_get_slot_ids_uses_explicit_token_present_and_confirms_ordered_fills() -> None:
     from pkcs11_check.raw.bootstrap import get_slot_ids
     from pkcs11_check.raw.types_std import CK_SLOT_ID, CK_SLOT_ID_PTR, CK_ULONG_PTR, CKR_OK
 
@@ -26,7 +26,7 @@ def test_get_slot_ids_uses_explicit_token_present_and_two_call_pattern() -> None
             return CKR_OK
 
     assert get_slot_ids(FakeRaw(), token_present=False) == [7, 9]
-    assert calls == [0, 0]
+    assert calls == [0, 0, 0]
 
 
 def test_open_session_returns_handle_and_passes_explicit_flags() -> None:

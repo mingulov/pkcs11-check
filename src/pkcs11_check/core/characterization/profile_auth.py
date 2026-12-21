@@ -14,8 +14,8 @@ from pkcs11_check.core.characterization.shard_scope import public_profile_creden
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import iter_report_log_records
 from pkcs11_check.raw.bootstrap import close_session_quietly, logout_quietly
-from pkcs11_check.raw.recipes import get_session_info
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.session_evidence import read_session_samples
 from pkcs11_check.raw.types_std import (
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
@@ -104,17 +104,19 @@ def profile_user_authenticated() -> bool:
 
 def require_profile_ro_state(raw: RawPKCS11, sh: int, slot_id: int, *, authenticated: bool) -> None:
     try:
-        observed = get_session_info(raw, sh)
+        observed = read_session_samples(raw, sh, required=("slot_id", "state", "flags")).fields
     except CkrAssertionError as exc:
         raise ProfileAuthenticationError(
             f"Cannot verify profile RO session: C_GetSessionInfo returned 0x{exc.rv:08x}."
         ) from None
     state = CKS_RO_USER_FUNCTIONS if authenticated else CKS_RO_PUBLIC_SESSION
+    flags = observed["flags"]
     if (
-        observed["slot_id"] != slot_id
+        flags is None
+        or observed["slot_id"] != slot_id
         or observed["state"] != state
-        or bool(observed["flags"] & CKF_RW_SESSION)
-        or not observed["flags"] & CKF_SERIAL_SESSION
+        or bool(flags & CKF_RW_SESSION)
+        or not flags & CKF_SERIAL_SESSION
     ):
         kind = "USER-authenticated" if authenticated else "public"
         raise ProfileAuthenticationError(

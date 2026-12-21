@@ -5961,6 +5961,11 @@ def test_command(
                     timeout=max(10, min(timeout, 60)),
                     counters=probe_counters,
                     fresh_public_session=profile_user,
+                    **(
+                        {"expected_slot_id": manifest.selected_slot_id}
+                        if manifest.selected_slot_id is not None
+                        else {}
+                    ),
                 )
             except KeyboardInterrupt:
                 # B6: same incomplete-run contract as the preflight arm above.

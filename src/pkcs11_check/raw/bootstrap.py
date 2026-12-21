@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from collections import Counter
 from collections.abc import Sequence
 from ctypes import byref
 
@@ -12,6 +13,7 @@ from .api import _PTR_SIZE, RawPKCS11, function_list_header_size
 from .metadata_std import FUNCTION_INDICES
 from .rv import expect_rv
 from .types_std import (
+    CK_INVALID_HANDLE,
     CK_NOTIFY,
     CK_SESSION_HANDLE,
     CK_SLOT_ID,
@@ -24,16 +26,68 @@ from .types_std import (
 )
 
 
-def get_slot_ids(raw: RawPKCS11, token_present: bool = True, label: str | None = None) -> list[int]:
-    count = CK_ULONG()
-    present = 1 if token_present else 0
-    expect_rv(raw.C_GetSlotList(present, None, byref(count)), CKR_OK)
-    if count.value == 0:
-        return []
-    slots = (CK_SLOT_ID * count.value)()
-    expect_rv(raw.C_GetSlotList(present, slots, byref(count)), CKR_OK)
+class UnconfirmedSlotListError(ValueError):
+    """The module did not establish all positions of its ordered slot list."""
 
-    found_slots = [slots[index] for index in range(count.value)]
+    def __init__(self, message: str, entries: tuple[int | None, ...] = ()) -> None:
+        super().__init__(message)
+        self.entries = entries
+
+
+class UnconfirmedSessionHandleError(RuntimeError):
+    """An open returned CKR_OK without a usable session handle."""
+
+
+def get_slot_ids(raw: RawPKCS11, token_present: bool = True, label: str | None = None) -> list[int]:
+    """Read an ordered slot inventory; never substitute an unwritten array entry."""
+    # Slot IDs span the entire unsigned domain *including zero*. No magic ID
+    # means "missing". Compare two ordered replies with different initial bytes.
+    present = int(token_present)
+    count = CK_ULONG(-1)
+    expect_rv(
+        raw.C_GetSlotList(present, None, byref(count)),
+        CKR_OK,
+        context="C_GetSlotList count",
+        operation="C_GetSlotList",
+    )
+    capacity = count.value
+    if capacity > 100_000:
+        raise UnconfirmedSlotListError("slot count unconfirmed or exceeds the bounded inventory")
+    if capacity == 0:
+        return []
+    reads: list[list[int]] = []
+    mask = CK_SLOT_ID(-1).value
+    for attempt in range(2):
+        slots = (CK_SLOT_ID * capacity)()
+        ctypes.memset(byref(slots), 0xA5, ctypes.sizeof(slots))
+        if attempt:
+            # Every byte in each confirm buffer differs from that position's
+            # first candidate. Equality now proves a whole second write even
+            # if the first value happened to include initialization bytes.
+            for i, candidate in enumerate(reads[0]):
+                slots[i] = mask ^ candidate
+        count = CK_ULONG(capacity)
+        expect_rv(
+            raw.C_GetSlotList(present, slots, byref(count)),
+            CKR_OK,
+            context="C_GetSlotList fill",
+            operation="C_GetSlotList",
+        )
+        if count.value > capacity:
+            raise UnconfirmedSlotListError("slot count grew beyond the supplied capacity; reselect")
+        reads.append(list(slots[: count.value]))
+    first, second = reads
+    a, b = Counter(first), Counter(second)
+    entries = tuple(
+        x if i < len(second) and second[i] == x and a[x] == b[x] == 1 else None
+        for i, x in enumerate(first)
+    )
+    if len(first) != capacity or len(second) != capacity or None in entries:
+        raise UnconfirmedSlotListError(
+            "slot inventory changed or contains unconfirmed entries; reselect the token",
+            entries,
+        )
+    found_slots = first
     if label is None:
         return found_slots
 
@@ -89,11 +143,40 @@ def resolve_slot_id[T](slots: Sequence[T], slot_index: int | None) -> T:
     idx = slot_index if slot_index is not None else 0
     if not 0 <= idx < len(slots):
         raise IndexError(f"slot {idx} not found (token-present slots: {len(slots)})")
-    return slots[idx]
+    selected = slots[idx]
+    if selected is None:
+        raise UnconfirmedSlotListError(f"slot index {idx} was not confirmed; reselect the token")
+    return selected
+
+
+def slot_positions(raw: RawPKCS11, token_present: bool = True) -> Sequence[int | None]:
+    """Preserve ordinal positions, including holes; do not shift later healthy slots."""
+    try:
+        return get_slot_ids(raw, token_present=token_present)
+    except UnconfirmedSlotListError as exc:
+        if not exc.entries:
+            raise
+        return exc.entries
+
+
+def session_handle_output() -> CK_SESSION_HANDLE:
+    # CK_INVALID_HANDLE catches only a completely unwritten zero output. A
+    # nonzero prefill also makes a short write observable. Do not retry opens.
+    return CK_SESSION_HANDLE(-1)
+
+
+def confirmed_session_handle(value: int) -> int:
+    if value == CK_INVALID_HANDLE or 0xFF in value.to_bytes(ctypes.sizeof(CK_SESSION_HANDLE)):
+        # Legitimate handles can collide with an initialization byte. No
+        # state-changing confirmation, login or close on an ambiguous handle.
+        raise UnconfirmedSessionHandleError(
+            "C_OpenSession returned CKR_OK without a confirmed handle"
+        )
+    return value
 
 
 def open_session(raw: RawPKCS11, slot_id: int, flags: int) -> int:
-    session = CK_SESSION_HANDLE()
+    session = session_handle_output()
     expect_rv(
         raw.C_OpenSession(
             slot_id,
@@ -104,7 +187,7 @@ def open_session(raw: RawPKCS11, slot_id: int, flags: int) -> int:
         ),
         CKR_OK,
     )
-    return session.value
+    return confirmed_session_handle(session.value)
 
 
 def login_user(
