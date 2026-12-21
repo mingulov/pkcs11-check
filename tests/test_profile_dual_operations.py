@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core.characterization.coverage import _operations
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.fixtures import RawSession
@@ -91,7 +92,8 @@ class _Native:
                 self.keys[handle] = ctypes.string_at(attr.pValue, attr.ulValueLen)
                 args[3]._obj.value = handle
             elif name == "C_DestroyObject":
-                assert not self.active
+                role = self.cipher if args[1] == 40 else self.auth
+                assert role not in self.active
                 self.keys.pop(args[1])
             elif name == f"C_{self.cipher}Init":
                 mechanism = args[1]._obj
@@ -129,11 +131,22 @@ class _Native:
                 if self.mode == "partial-dual":
                     assert self.tail
                     args[-1]._obj.value = len(self.tail)
+                elif self.mode.startswith("sparse-"):
+                    indexes = {
+                        "sparse-prefix": range(7),
+                        "sparse-interior": [i for i in range(len(self.tail)) if i != 5],
+                        "sparse-one": [0],
+                    }[self.mode]
+                    for i in indexes:
+                        args[-2][i] = self.tail[i]
+                    args[-1]._obj.value = len(self.tail)
                 else:
                     self.write(args, self.tail)
             elif name == f"C_{self.auth}Update":
                 assert self.cipher == "Decrypt" and self.active == {self.auth}
                 assert ctypes.string_at(args[1], args[2]) == self.tail
+                if self.mode.startswith("device-"):
+                    return int(ck.CKR_DEVICE_ERROR)
                 self.auth_data.extend(self.tail)
             elif name == f"C_{self.auth}Final":
                 self.active.remove(self.auth)
@@ -157,9 +170,9 @@ class _Native:
                     "Verify": ck.CKF_VERIFY,
                 }
                 assert args[1] == sum(expected_flags[role] for role in self.active)
-                if self.mode == "cancel-interrupted":
+                if self.mode in ("cancel-interrupted", "device-interrupted"):
                     raise TimeoutError("synthetic cancellation interruption")
-                if self.mode == "cancel-refused":
+                if self.mode in ("cancel-refused", "device-refused"):
                     return int(ck.CKR_OPERATION_CANCEL_FAILED)
                 self.active.clear()
             else:
@@ -175,7 +188,9 @@ class _Native:
         args[-1]._obj.value = len(data)
 
 
-def _run(tmp_path: Path, operation: str, mode: str) -> tuple[dict[str, Any], _Native, Path]:
+def _run(
+    tmp_path: Path, operation: str, mode: str, close: str = "missing"
+) -> tuple[dict[str, Any], _Native, Path]:
     from pkcs11_check.testcases.characterization_disposable import probe_dual_operations
 
     native = _Native(operation, mode)
@@ -192,23 +207,44 @@ def _run(tmp_path: Path, operation: str, mode: str) -> tuple[dict[str, Any], _Na
         assert mode in ("missing", "no-flag", "second-import-refused")
         outcome = "skipped"
     except TimeoutError:
-        assert mode == "cancel-interrupted"
+        assert mode in ("cancel-interrupted", "device-interrupted")
         outcome = "failed"
     except CkrAssertionError as exc:
-        assert mode == "cancel-refused" and exc.operation == "C_SessionCancel"
-        assert exc.rv == ck.CKR_OPERATION_CANCEL_FAILED
+        if mode.startswith("device-"):
+            assert exc.rv in (ck.CKR_DEVICE_ERROR, ck.CKR_OPERATION_CANCEL_FAILED)
+        else:
+            assert mode == "cancel-refused" and exc.operation == "C_SessionCancel"
+            assert exc.rv == ck.CKR_OPERATION_CANCEL_FAILED
         outcome = "failed"
     finally:
         objects.close()
     node = f"testcases/{_LEAF}[{operation}]"
     make_phase = cast(Callable[..., dict[str, Any]], phase)
     framed_session = cast(Callable[..., list[dict[str, Any]]], session)
+    cleanup = {
+        "kind": "fixture_cleanup",
+        "phase": "teardown",
+        "fixture": "p11_characterization_disposable_session",
+        "parent_nodeid": node,
+        "operation": "close_session",
+        "rv": 0,
+        "outcome": "ok",
+    }
+    closes = {
+        "missing": [],
+        "ok": [cleanup],
+        "failed": [{**cleanup, "rv": int(ck.CKR_DEVICE_ERROR), "outcome": "error"}],
+        "duplicate": [cleanup, cleanup],
+        "foreign": [{**cleanup, "parent_nodeid": node + "foreign"}],
+    }[close]
     path = capture(
         tmp_path / "native.jsonl",
         framed_session(
             make_phase("setup", node=node),
             make_phase("call", outcome, node=node, user_properties=facts),
-            make_phase("teardown", node=node),
+            make_phase(
+                "teardown", node=node, user_properties=[("pkcs11_process_observations", closes)]
+            ),
         ),
     )
     (attempt,) = profile_report(path)["attempts"]
@@ -259,7 +295,9 @@ def test_dual_update_retains_refusal_and_cleans_up_only_active_roles(
     (row,) = attempt["observations"]
     ctx = row["context"]
     failed_cleanup = mode in ("cancel-interrupted", "cancel-refused")
-    assert attempt["collection"] == ("failed" if failed_cleanup else "passed")
+    assert attempt["collection"] == (
+        "failed" if failed_cleanup else "inconclusive" if mode == "no-cancel" else "passed"
+    )
     assert row["oracle"]["comparison"] == "not_applicable"
     assert ctx["returned_stage"] == ("C_VerifyInit" if mode == "init-refused" else operation)
     assert row["operation"] == ctx["returned_stage"]
@@ -347,3 +385,52 @@ def test_dual_updates_are_full_disposable_only() -> None:
     for flags in (["--full"], ["--quick", "--disposable"]):
         result = runner.invoke(app, ["profile", "--list", *flags])
         assert result.exit_code == 0 and _LEAF not in result.stdout
+
+
+@pytest.mark.parametrize(("mode", "length"), [("prefix", 7), ("interior", 15), ("one", 1)])
+@pytest.mark.parametrize("operation", ["C_DecryptDigestUpdate", "C_DecryptVerifyUpdate"])
+def test_dual_sparse_tail_is_never_fed_to_companion(
+    tmp_path: Path, operation: str, mode: str, length: int
+) -> None:
+    attempt, native, _ = _run(tmp_path, operation, f"sparse-{mode}")
+    (cipher,) = attempt["observations"]
+    assert cipher["context"]["reported_length"] == 32
+    assert cipher["context"]["returned_length"] == 16 + length
+    assert cipher["context"]["effect"] == "incomplete-output"
+    assert cipher["oracle"]["comparison"] == "not_applicable"
+    assert f"C_{native.auth}Update" not in native.calls
+    assert f"C_{native.auth}Final" not in native.calls
+
+
+@pytest.mark.parametrize("cancel", ["ok", "refused", "interrupted"])
+def test_dual_companion_error_retains_progress(tmp_path: Path, cancel: str) -> None:
+    attempt, _, path = _run(tmp_path, "C_DecryptVerifyUpdate", f"device-{cancel}")
+    assert attempt["collection"] == "failed"
+    (cipher,) = attempt["observations"]
+    assert cipher["oracle"]["comparison"] == "match"
+    error = attempt["measurement_error"]
+    assert error["operation"] == error["stage"] == "C_VerifyUpdate"
+    assert error["ckr"] == ck.CKR_DEVICE_ERROR
+    ctx = error["context"]
+    assert ctx["dual_update_ckr"] == ck.CKR_OK
+    assert ctx["dual_cipher_length"] == 32
+    assert ctx["dual_tail_length"] == 16
+    assert ctx["cleanup_stage"] == "C_SessionCancel"
+    assert (
+        ctx.get("cleanup_cancel_ckr")
+        == {
+            "ok": ck.CKR_OK,
+            "refused": ck.CKR_OPERATION_CANCEL_FAILED,
+            "interrupted": None,
+        }[cancel]
+    )
+    assert ctx.get("cleanup_deferred_to_session_close", False) is (cancel != "ok")
+    operations, _, _ = _operations(profile_report(path))
+    verify = operations[int(ck.CKM_SHA256_HMAC)]["CKF_VERIFY"]
+    assert verify["partial"] == 1 and not verify["passed"] and not verify["recorded"]
+
+
+@pytest.mark.parametrize("close", ["missing", "ok", "failed", "duplicate", "foreign"])
+def test_dual_deferred_cleanup_requires_bound_clean_close(tmp_path: Path, close: str) -> None:
+    attempt, _, _ = _run(tmp_path, "C_DecryptVerifyUpdate", "no-cancel", close)
+    assert attempt["collection"] == ("passed" if close == "ok" else "inconclusive")

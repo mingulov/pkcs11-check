@@ -35,6 +35,14 @@ _SIGNATURE_OPERATIONS = {
 _CANCEL_STATES = {"succeeded", "failed", "unavailable", "interrupted"}
 _DATA_FIELDS = {"data_stage", "data_ckr", "data_comparison"}
 _FINAL_FIELDS = {"final_stage", "final_ckr"}
+_AEAD_FINAL_BY_MESSAGE = {
+    "C_EncryptMessage": "C_MessageEncryptFinal",
+    "C_DecryptMessage": "C_MessageDecryptFinal",
+}
+_AEAD_DATA_STAGES = {*_AEAD_FINAL_BY_MESSAGE, *(op + "Next" for op in _AEAD_FINAL_BY_MESSAGE)}
+_AEAD_DATA_FIELDS = {"aead_data_stage", "aead_data_ckr", "aead_data_comparison", "aead_data_length"}
+_AEAD_FINAL_FIELDS = {"aead_final_ckr", "aead_final_stage"}
+_AEAD_RECEIPT_FIELDS = _AEAD_DATA_FIELDS | _AEAD_FINAL_FIELDS
 _SIGNATURE_FIELDS = _DATA_FIELDS | _FINAL_FIELDS | {"cleanup_cancel_status"}
 _PROGRESS_FIELDS = _SIGNATURE_FIELDS | {
     "call_shape",
@@ -44,6 +52,60 @@ _PROGRESS_FIELDS = _SIGNATURE_FIELDS | {
     "cleanup_stage",
     "cleanup_cancel_ckr",
     "cleanup_deferred_to_session_close",
+}
+_AEAD_PROGRESS_FIELDS = _AEAD_RECEIPT_FIELDS | {
+    "call_shape",
+    "completed_steps",
+    "init_ckr",
+    "aead_next_index",
+    "reported_length",
+    "returned_length",
+    "aead_required_length",
+    "effect",
+    "iv_pointer_same",
+    "iv_changed_at_init",
+    "iv_changed_after_data",
+    "iv_changed_on_data",
+    "iv_length_after_data",
+    "iv_bits_after_data",
+    "iv_check",
+    "cleanup_stage",
+    "cleanup_cancel_ckr",
+    "cleanup_deferred_to_session_close",
+}
+_DUAL_CIPHER_BY_OPERATION = {
+    "C_DigestEncryptUpdate": "Encrypt",
+    "C_DecryptDigestUpdate": "Decrypt",
+    "C_SignEncryptUpdate": "Encrypt",
+    "C_DecryptVerifyUpdate": "Decrypt",
+}
+_DUAL_COMPANION_STAGES = {
+    f"C_{action}{stage}"
+    for action in ("Digest", "Sign", "Verify")
+    for stage in ("Init", "Update", "Final")
+}
+_DUAL_PROGRESS_FIELDS = {
+    "call_shape",
+    "init_ckr",
+    "dual_update_ckr",
+    "dual_peer_init_ckr",
+    "dual_cipher_length",
+    "dual_tail_length",
+    "dual_required_length",
+    "effect",
+    "reported_length",
+    "returned_length",
+    "cleanup_stage",
+    "cleanup_cancel_ckr",
+    "cleanup_deferred_to_session_close",
+}
+_MESSAGE_LENGTH_FACTS = {
+    "aead_next_index",
+    "dual_update_ckr",
+    "dual_peer_init_ckr",
+    "dual_cipher_length",
+    "dual_tail_length",
+    "dual_required_length",
 }
 CHECK_METHODS = frozenset(
     {"known_answer", "independent_implementation", "same_provider_round_trip", "public_invariant"}
@@ -90,6 +152,8 @@ _BUFFER_UINT_FIELDS = {
     "query_ckr",
     "query_length",
     "returned_length",
+    "reported_length",
+    "aead_required_length",
     "iv_length_at_init",
     "iv_bits_at_init",
     "iv_length_at_query",
@@ -141,6 +205,10 @@ _UINT64_FIELDS = {
     *_KEY_READBACK_UINT64_FIELDS,
     "data_ckr",
     "final_ckr",
+    "aead_data_ckr",
+    "aead_data_length",
+    "aead_final_ckr",
+    *_MESSAGE_LENGTH_FACTS,
     "mechanism_id",
     "mechanism_count",
     "flags",
@@ -169,6 +237,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "returned_stage",
         "cleanup_stage",
         *_SIGNATURE_FIELDS,
+        *_AEAD_RECEIPT_FIELDS,
         # A requested effect belongs in parameters; the context value records
         # what actually blocked or qualified the planned consuming operation.
         "effect",
@@ -217,6 +286,12 @@ def _public_metadata(value: object, *, limit: int) -> bool:
             continue
         if key == "data_comparison" and isinstance(item, str) and item in _COMPARISONS:
             continue
+        if key == "aead_data_stage" and isinstance(item, str) and item in _AEAD_DATA_STAGES:
+            continue
+        if key == "aead_final_stage" and item in _AEAD_FINAL_BY_MESSAGE.values():
+            continue
+        if key == "aead_data_comparison" and isinstance(item, str) and item in _COMPARISONS:
+            continue
         if key == "cleanup_cancel_status" and isinstance(item, str) and item in _CANCEL_STATES:
             continue
         if key == "completed_steps" and _integer(item, 64):
@@ -237,6 +312,8 @@ def _public_metadata(value: object, *, limit: int) -> bool:
         ):
             continue
         return False
+    if "reported_length" in value and "returned_length" in value:
+        return bool(value["returned_length"] <= value["reported_length"])
     return True
 
 
@@ -288,8 +365,64 @@ def _consistent_signature_progress(
     return stage == "C_SessionCancel" and (rv is None if status == "interrupted" else bool(rv))
 
 
+def _consistent_aead_receipt(
+    context: dict[str, Any], operation: str, stage: str | None, ckr: int
+) -> bool:
+    if not _AEAD_RECEIPT_FIELDS.intersection(context):
+        return True
+    shape = context.get("call_shape")
+    return bool(
+        (_AEAD_DATA_FIELDS | _AEAD_FINAL_FIELDS) <= context.keys()
+        and shape in ("message", "message_multipart")
+        and operation in _AEAD_FINAL_BY_MESSAGE
+        and stage == context["aead_final_stage"] == _AEAD_FINAL_BY_MESSAGE[operation]
+        and ckr == context["aead_final_ckr"]
+        and context["aead_data_stage"]
+        == (operation + "Next" if shape == "message_multipart" else operation)
+        and context["aead_data_ckr"] == 0
+        and context["aead_data_length"] == context.get("returned_length")
+    )
+
+
 def valid_error_progress(value: object, operation: str, stage: str | None, ckr: int) -> bool:
-    """Optional closed-vocabulary context on a stage-bound signature error."""
+    """Optional closed-vocabulary progress on a stage-bound measurement error."""
+    if not isinstance(value, dict) or stage is None:
+        return False
+
+    shape = value.get("call_shape")
+    if operation in _AEAD_FINAL_BY_MESSAGE:
+        final = _AEAD_FINAL_BY_MESSAGE[operation]
+        allowed = {final, final.removesuffix("Final") + "Init", operation}
+        if shape == "message_multipart":
+            allowed.update({operation + "Begin", operation + "Next"})
+        return bool(
+            shape in ("message", "message_multipart")
+            and stage in allowed
+            and value.keys() <= _AEAD_PROGRESS_FIELDS
+            and _public_metadata(value, limit=len(_AEAD_PROGRESS_FIELDS))
+            and _consistent_aead_receipt(value, operation, stage, ckr)
+            and ("aead_next_index" not in value or shape == "message_multipart")
+        )
+    if shape == "multipart" and (operation, stage) in {
+        (f"C_{action}", f"C_{action}{step}")
+        for action in ("Encrypt", "Decrypt")
+        for step in ("Init", "Update", "Final")
+    }:
+        return value.keys() <= _AEAD_PROGRESS_FIELDS and _public_metadata(
+            value, limit=len(_AEAD_PROGRESS_FIELDS)
+        )
+
+    if shape == "sequence":
+        cipher = _DUAL_CIPHER_BY_OPERATION.get(operation)
+        if cipher:
+            stages = {operation, f"C_{cipher}Init", f"C_{cipher}Final"}
+        else:
+            stages = {operation} if operation in _DUAL_COMPANION_STAGES else set()
+        return (
+            stage in stages
+            and value.keys() <= _DUAL_PROGRESS_FIELDS
+            and _public_metadata(value, limit=len(_DUAL_PROGRESS_FIELDS))
+        )
     return (
         operation in _SIGNATURE_OPERATIONS
         and stage is not None
@@ -355,10 +488,16 @@ def valid_observation(value: object) -> bool:
         | _BUFFER_BOOL_FIELDS
         | _BUFFER_UINT_FIELDS
         | _SIGNATURE_FIELDS
+        | _AEAD_RECEIPT_FIELDS
+        | _MESSAGE_LENGTH_FACTS
     )
     if observed_only.intersection(value["parameters"]):
         return False
     if not _consistent_signature_progress(
+        value["context"], value["operation"], value["context"].get("returned_stage"), ckr
+    ):
+        return False
+    if not _consistent_aead_receipt(
         value["context"], value["operation"], value["context"].get("returned_stage"), ckr
     ):
         return False
@@ -380,7 +519,7 @@ def valid_observation(value: object) -> bool:
         return False
     context = value["context"]
     if oracle is None:
-        return "data_ckr" not in context
+        return "data_ckr" not in context and "aead_data_ckr" not in context
     if not isinstance(oracle, dict) or set(oracle) != {"id", "comparison"}:
         return False
     comparison = oracle["comparison"]
@@ -391,6 +530,10 @@ def valid_observation(value: object) -> bool:
         and (ckr == 0 or comparison == "not_applicable")
     ):
         return False
+    if "aead_data_ckr" in context:
+        return bool(
+            comparison == (context["aead_data_comparison"] if ckr == 0 else "not_applicable")
+        )
     if "data_ckr" not in context:
         return True
     if "final_ckr" not in context:

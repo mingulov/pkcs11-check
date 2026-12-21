@@ -230,6 +230,7 @@ def test_aes_gcm_public_answer_by_call_shape(
             int(exc.rv),
             stage,
             extra_rejections=_AUTH_REJECT if not enc and stage != stages[0] else (),
+            error_context={"call_shape": obs.call_shape},
         ):
             raise
         # Own fixture closes rather than borrowing or recovering another session.
@@ -341,6 +342,7 @@ def _check_message(
     encrypt: bool,
     generated_check: Callable[[bytes, bytes], bool] | None,
 ) -> None:
+    """Count each byte that differs from its seed, or the full independently matching output."""
     s = objects.session
     capacity = len(expected)
     action = "Encrypt" if encrypt else "Decrypt"
@@ -362,7 +364,7 @@ def _check_message(
     aad_args = (to_ubyte_buf(aad) if aad else None, len(aad))
     mech = mech_simple(obs.mechanism)
     facts: PublicFields = {"completed_steps": 0}
-    actual = bytearray()
+    established = 0
     reported = bytearray()
     active = False
     result_ready = False
@@ -409,6 +411,8 @@ def _check_message(
         for index, part in enumerate(parts):
             terminal = index == len(parts) - 1
             stage = next_part if multipart else obs.operation
+            if multipart:
+                facts["aead_next_index"] = index
             prefix = parameter_args if multipart else (*parameter_args, *aad_args)
             suffix = (int(ck.CKF_END_OF_MESSAGE) if terminal else 0,) if multipart else ()
             rest = expected[len(reported) :]
@@ -428,50 +432,62 @@ def _check_message(
             )
             length = defined_output_length(rv, size, capacity)
             if rv != CKR_OK and length is not None:
-                facts["returned_length"] = length
+                facts["aead_required_length"] = length
             geometry_unverified = parameter_geometry_unverified()
             expect_rv(rv, CKR_OK, operation=stage)
             facts["completed_steps"] = index + (3 if multipart else 2)
             if size.value > capacity:
-                facts["returned_length"] = size.value
+                facts.update(
+                    reported_length=len(reported) + size.value, returned_length=established
+                )
                 if not geometry_unverified:
                     comparison = "mismatch"
                 result_ready = True
                 return
             chunk = bytes(output[: size.value])
             reported.extend(chunk)
-            if chunk != seed[: size.value]:
-                actual.extend(chunk)
-            facts["returned_length"] = len(actual)
+            established += sum(a != b for a, b in zip(chunk, seed, strict=False))
+            facts.update(reported_length=len(reported), returned_length=established)
             if geometry_unverified:
                 result_ready = True
                 return
 
         final_nonce = ctypes.string_at(geometry[0], nonce_size)
         returned_tag = packed.buffer_bytes(params.storage_name)
-        if len(actual) < capacity or len(actual) != len(reported):
-            # A generated nonce can make the correct output coincide with the
-            # seed based on the fixed vector. In that case delivery is unproved.
-            if (
-                generated_check is not None
-                and final_nonce != initial_nonce
-                and generated_check(final_nonce, bytes(reported) + returned_tag)
-            ):
-                facts["effect"] = "output-delivery-unproven"
-            else:
-                facts["effect"] = "incomplete-output" if actual else "no-output"
-                comparison = "mismatch"
+        generated_match = (
+            generated_check is not None
+            and final_nonce != initial_nonce
+            and generated_check(final_nonce, bytes(reported) + returned_tag)
+        )
+        if generated_match:
+            facts["returned_length"] = len(reported)
+            comparison = "match"
+        elif not established and capacity:
+            facts["effect"] = "no-output"
+            comparison = "mismatch"
+        elif established != len(reported):
+            facts["effect"] = "incomplete-output"
+        elif established < capacity:
+            facts["effect"] = "incomplete-output"
+            comparison = "mismatch"
         elif not encrypt or returned_tag != initial_tag:
             if generated_check is None:
                 matches = (
-                    final_nonce == initial_nonce and actual == expected and returned_tag == tag
+                    final_nonce == initial_nonce and reported == expected and returned_tag == tag
                 )
                 comparison = "match" if matches else "mismatch"
             elif final_nonce != initial_nonce:
-                matches = generated_check(final_nonce, bytes(actual) + returned_tag)
-                comparison = "match" if matches else "mismatch"
+                comparison = "mismatch"
+        facts.update(
+            aead_data_stage=stage,
+            aead_data_ckr=rv,
+            aead_data_comparison=comparison,
+            aead_data_length=facts["returned_length"],
+        )
         stage = final
-        expect_rv(int(getattr(s.raw, final)(s.sh)), CKR_OK, operation=stage)
+        rv = int(getattr(s.raw, final)(s.sh))
+        facts.update(aead_final_stage=final, aead_final_ckr=rv)
+        expect_rv(rv, CKR_OK, operation=stage)
         facts["completed_steps"] = len(parts) + (3 if multipart else 2)
         active = False
         result_ready = True
@@ -491,7 +507,11 @@ def _check_message(
                     else ()
                 )
                 if not obs.refusal_if_measured(
-                    error.rv, stage, facts=facts, extra_rejections=rejects
+                    error.rv,
+                    stage,
+                    facts=facts,
+                    extra_rejections=rejects,
+                    error_context={"call_shape": obs.call_shape, **facts},
                 ):
                     raise error
 

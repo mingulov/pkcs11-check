@@ -1186,8 +1186,10 @@ def _message_aead_call(name: str, args: tuple[Any, ...]) -> int:
         return int(ck.CKR_OK)
     if name == f"C_Message{action}Final":
         assert len(args) == 1
-        if _AEAD_FORMS == "final-refused":
+        if _AEAD_FORMS.startswith("final-refused"):
             return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
+        if _AEAD_FORMS == "device-final":
+            return int(ck.CKR_DEVICE_ERROR)
         del _MESSAGE_AEAD[session]
         return int(ck.CKR_OK)
 
@@ -1237,15 +1239,19 @@ def _message_aead_call(name: str, args: tuple[Any, ...]) -> int:
         assert args[-1] == 0 and len(part) == 13
         if _AEAD_FORMS in ("next-refused", "cancel-interrupted", "cancel-refused"):
             return int(ck.CKR_BUFFER_TOO_SMALL)
+        if _AEAD_FORMS == "device-first":
+            return int(ck.CKR_DEVICE_ERROR)
         data.extend(part)
         prefix = b""
-        if _AEAD_FORMS == "partial-output":
+        if _AEAD_FORMS in ("partial-output", "device-terminal"):
             nonce = ctypes.string_at(nonce_ptr, nonce_size)
             prefix = cipher.encrypt(nonce, part, aad)[: len(part)]
         _write_output(output_args, prefix)
         return int(ck.CKR_OK)
     if next_part:
         assert args[-1] == ck.CKF_END_OF_MESSAGE
+    if _AEAD_FORMS == "device-terminal":
+        return int(ck.CKR_DEVICE_ERROR)
     data.extend(part)
     if mechanism == ck.CKM_AES_CCM:
         assert p.ulDataLen == len(data), "CCM length excludes the separate MAC"
@@ -1256,13 +1262,32 @@ def _message_aead_call(name: str, args: tuple[Any, ...]) -> int:
         return int(ck.CKR_OK)
     nonce = ctypes.string_at(nonce_ptr, nonce_size)
     if encrypt:
+        if _AEAD_FORMS == "generated-seed-coincidence":
+            # This fixed test nonce makes the first correct byte equal the seed.
+            nonce = (144).to_bytes(nonce_size, "big")
+            ctypes.memmove(nonce_ptr, nonce, nonce_size)
         answer = cipher.encrypt(nonce, bytes(data), aad)
+        if _AEAD_FORMS == "generated-seed-coincidence":
+            assert answer[0] == output_args[-2][0]
         tag = bytes(tag_len) if _AEAD_FORMS == "wrong-tag" else answer[-tag_len:]
         ctypes.memmove(tag_ptr, tag, len(tag))
-        _write_output(output_args, answer[:-tag_len])
+        answer = answer[:-tag_len]
     else:
         tag = ctypes.string_at(tag_ptr, tag_len)
-        _write_output(output_args, cipher.decrypt(nonce, bytes(data) + tag, aad))
+        answer = cipher.decrypt(nonce, bytes(data) + tag, aad)
+    if "-mutated-" in _AEAD_FORMS:
+        answer = bytes([answer[0] ^ 1]) + answer[1:]
+    if _AEAD_FORMS.startswith("sparse-"):
+        indexes = {
+            "sparse-prefix": range(7),
+            "sparse-interior": [i for i in range(len(answer)) if i != 5],
+            "sparse-one": [0],
+        }[_AEAD_FORMS]
+        for i in indexes:
+            output_args[-2][i] = answer[i]
+        output_args[-1]._obj.value = len(answer)
+    else:
+        _write_output(output_args, answer)
     if _AEAD_FORMS == "nonce-length-only":
         p.ulNonceLen = nonce_size - 1
     return int(ck.CKR_OK)
@@ -1341,7 +1366,10 @@ elif _MODE.startswith("aead-"):
             generated = _AEAD_FORMS.startswith("nonce-") or "generated" in _AEAD_FORMS
             nonce = "generated" if generated else "caller"
             shape = "message" if "generated" in _AEAD_FORMS else "message_multipart"
-            aead += f"[{shape}-encrypt-aes_ccm_128_with_aad-{nonce}]"
+            direction = "decrypt" if _AEAD_FORMS.endswith("-decrypt") else "encrypt"
+            if "-single-" in _AEAD_FORMS:
+                shape = "message"
+            aead += f"[{shape}-{direction}-aes_ccm_128_with_aad-{nonce}]"
     else:
         aead += "::test_aes_gcm_public_answer_by_call_shape"
         if _MODE != "aead-match":

@@ -50,6 +50,8 @@ class _Component:
     stage: str | None = None
     rv: int = 0
     comparison: Comparison = "not_applicable"
+    reported: int = 0
+    established: int = 0
     facts: PublicFields = field(default_factory=dict)
 
     @property
@@ -73,18 +75,26 @@ class _Component:
     def output(
         self, session: RawSession, stage: str, capacity: int, expected: bytes, *args: Any
     ) -> bytes | None:
+        """Establish bytes individually against the seed; never return a sparse range."""
         seed = bytes(value ^ 0xFF for value in expected).ljust(capacity, b"\xa5")
         output = (ck.CK_BYTE * capacity).from_buffer_copy(seed)
         size = ck.CK_ULONG(capacity)
         rv = self.call(session, stage, *args, output, byref(size))
         length = defined_output_length(rv, size, capacity)
         if length is not None:
-            self.facts["returned_length"] = length
+            if rv == ck.CKR_OK:
+                self.reported += length
+                self.facts["reported_length"] = self.reported
+            else:
+                self.facts["dual_required_length"] = length
         if rv != ck.CKR_OK or size.value > capacity:
             return None
         result = bytes(output[: size.value])
-        if result and result == seed[: size.value]:
-            self.facts.update(returned_length=0, effect="no-output")
+        delivered = sum(a != b for a, b in zip(result, seed, strict=False))
+        self.established += delivered
+        self.facts["returned_length"] = self.established
+        if delivered != len(result):
+            self.facts["effect"] = "incomplete-output" if self.established else "no-output"
             return None
         return result
 
@@ -105,7 +115,11 @@ class _Component:
         elif self.stage == "C_VerifyFinal":
             rejections = _VERIFY_REJECTIONS
         if not obs.refusal_if_measured(
-            self.rv, self.stage, facts=facts, extra_rejections=rejections
+            self.rv,
+            self.stage,
+            facts=facts,
+            extra_rejections=rejections,
+            error_context={"call_shape": obs.call_shape, **facts},
         ):
             raise unexpected_return(self.stage, self.rv)
 
@@ -151,29 +165,35 @@ def _measure_pair(
     capacity = len(expected_cipher)
     if cipher.init(session, mech_bytes(ck.CKM_AES_CBC, iv)) != ck.CKR_OK:
         return
-    if auth.init(session, mech_simple(auth.observation.mechanism)) != ck.CKR_OK:
+    auth.facts["dual_peer_init_ckr"] = int(ck.CKR_OK)
+    rv = auth.init(session, mech_simple(auth.observation.mechanism))
+    cipher.facts["dual_peer_init_ckr"] = rv
+    if rv != ck.CKR_OK:
         return
 
     part = cipher.output(
         session, operation, capacity, expected_cipher, to_ubyte_buf(data), len(data)
     )
+    auth.facts["dual_update_ckr"] = cipher.rv
     if part is None:
         if cipher.rv == ck.CKR_OK:
-            cipher.stage, cipher.comparison = operation, "mismatch"
+            cipher.stage = operation
+            if cipher.facts.get("effect") != "incomplete-output":
+                cipher.comparison = "mismatch"
         return
     tail = cipher.output(session, cipher_final, capacity, expected_cipher[len(part) :])
     if cipher.rv != ck.CKR_OK:
         return
     cipher.active = False
     if tail is None:
-        cipher.stage, cipher.comparison = cipher_final, "mismatch"
-        if part and cipher.facts.get("effect") == "no-output":
-            cipher.facts.update(returned_length=len(part), effect="incomplete-output")
+        cipher.stage = cipher_final
+        if cipher.established == len(part):
+            cipher.comparison = "mismatch"
         return
     actual = part + tail
     cipher.stage = cipher_final if tail else operation
     cipher.comparison = "match" if actual == expected_cipher else "mismatch"
-    cipher.facts["returned_length"] = len(actual)
+    auth.facts.update(dual_cipher_length=len(actual), dual_tail_length=len(tail))
 
     # DecryptFinal returns any buffered plaintext to the caller. Only the
     # dual Update itself feeds plaintext directly into the companion operation.
@@ -191,7 +211,8 @@ def _measure_pair(
         if auth.rv == ck.CKR_OK:
             auth.active = False
             auth.stage = auth_final
-            auth.comparison = "match" if result == expected_auth else "mismatch"
+            if auth.facts.get("effect") != "incomplete-output":
+                auth.comparison = "match" if result == expected_auth else "mismatch"
 
 
 def _import_key(
@@ -220,6 +241,7 @@ def _import_key(
 def test_dual_operation_known_answer(
     disposable_objects: OwnedObjects, record_property: RecordProperty, operation: str
 ) -> None:
+    """Feed confirmed bytes only; seed-equal positions cannot prove delivery."""
     cipher_action, auth_action = _ACTIONS[operation]
     encrypt = cipher_action == "Encrypt"
     digest = auth_action == "Digest"

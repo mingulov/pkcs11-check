@@ -271,6 +271,9 @@ def mechanism_lines(rows: Records) -> Iterator[str]:
                 if data := op.get("message_data"):
                     data_results = ",".join(f"{k}={v}" for k, v in sorted(data.items()))
                     parts.append(f"{flag} message data {data_results}")
+                if aead_data := op.get("aead_message_data"):
+                    data_results = ",".join(f"{k}={v}" for k, v in sorted(aead_data.items()))
+                    parts.append(f"{flag} AEAD message data {data_results}")
                 if errors := op.get("unexpected_errors"):
                     parts.append(f"{flag} unexpected errors={errors}")
             for stage, count in cell["workflow_follow_ups"].items():
