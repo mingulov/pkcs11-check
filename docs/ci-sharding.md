@@ -742,9 +742,12 @@ Read `shards.plan.vector_cost_projection` in the resulting
   identify the exact inputs. The shard count and placement can differ;
   the declared families, product tree, package, module, runtime,
   capabilities, selected and admitted rosters, exclusions and policy
-  must match. In particular, include provider build, platform and
-  meaningful configuration in runtime-equivalence evidence. Never
-  combine one provider's execution history with another's coverage.
+  must match. As with positive-check preservation, absent or ignored
+  file-duration history is not part of this workload; its receipt still
+  contributes to the plan's exact transport identity. Include provider
+  build, platform and meaningful configuration in runtime-equivalence
+  evidence. Never combine one provider's execution history with another's
+  coverage.
 - Each proposed shard reports past checked-call and unsupported-call
   counts and known microseconds **separately**. A refusal measures
   classification time, not operation throughput or future support.
