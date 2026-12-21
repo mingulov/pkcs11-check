@@ -32,7 +32,8 @@ def _extract_nonce_and_aad(pm: object) -> tuple[bytes, bytes | None]:
     params = pm.params  # type: ignore[attr-defined]
     assert params is not None, "params must not be None for chacha20_poly1305"
 
-    nonce_len = int(params.ulNonceLen)
+    assert params.ulNonceLen == 96
+    nonce_len = int(params.ulNonceLen) // 8
     nonce_ptr = params.pNonce
     assert nonce_ptr is not None, "pNonce must not be None"
     nonce = bytes((ctypes.c_uint8 * nonce_len).from_address(nonce_ptr))

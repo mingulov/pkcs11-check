@@ -808,10 +808,11 @@ def mech_chacha20_poly1305(
     nonce: bytes,
     aad: bytes | None = None,
 ) -> PackedMechanism:
-    """Pack CK_SALSA20_CHACHA20_POLY1305_PARAMS with nonce and optional AAD."""
+    """Pack a nonce with its length in bits and optional AAD with its length in bytes."""
     ka: list[Any] = []
     params = CK_SALSA20_CHACHA20_POLY1305_PARAMS()
-    params.pNonce, params.ulNonceLen = _pack_bytes(nonce, ka)
+    params.pNonce, nonce_len = _pack_bytes(nonce, ka)
+    params.ulNonceLen = nonce_len * 8
     params.pAAD, params.ulAADLen = _pack_bytes(aad, ka)
     return _mech_struct(mechanism_type, params, "mech_chacha20_poly1305", ka)
 
@@ -824,6 +825,7 @@ def mech_chacha20_poly1305_message(
 ) -> PackedMechanism:
     """Pack CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS for v3.0 message-based AEAD.
 
+    The nonce buffer holds bytes and ``ulNonceLen`` specifies its bit count.
     The ``pTag`` field is a pre-allocated output buffer (tag_len bytes)
     that the token writes the authentication tag to.
     """
@@ -831,14 +833,15 @@ def mech_chacha20_poly1305_message(
         raise ValueError("tag_len must be non-negative")
     ka: list[Any] = []
     params = CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS()
-    params.pNonce, params.ulNonceLen = _pack_bytes(nonce, ka)
+    params.pNonce, nonce_len = _pack_bytes(nonce, ka)
+    params.ulNonceLen = nonce_len * 8
     tag_buf = _alloc_writable_pointer(params, "pTag", tag_len)
     result = _mech_struct(
         mechanism_type,
         params,
         "mech_chacha20_poly1305_message",
         ka,
-        sub_mechanisms={"tagLen": tag_len, "nonceLen": len(nonce)},
+        sub_mechanisms={"tagLen": tag_len, "nonceLen": nonce_len},
     )
     result.add_buffer("tag", tag_buf, tag_len)
     return result
@@ -849,10 +852,11 @@ def mech_salsa20_poly1305(
     nonce: bytes,
     aad: bytes | None = None,
 ) -> PackedMechanism:
-    """Pack CK_SALSA20_CHACHA20_POLY1305_PARAMS for Salsa20-Poly1305."""
+    """Pack a Salsa20-Poly1305 nonce with its length in bits and optional AAD in bytes."""
     ka: list[Any] = []
     params = CK_SALSA20_CHACHA20_POLY1305_PARAMS()
-    params.pNonce, params.ulNonceLen = _pack_bytes(nonce, ka)
+    params.pNonce, nonce_len = _pack_bytes(nonce, ka)
+    params.ulNonceLen = nonce_len * 8
     params.pAAD, params.ulAADLen = _pack_bytes(aad, ka)
     return _mech_struct(mechanism_type, params, "mech_salsa20_poly1305", ka)
 
@@ -865,6 +869,7 @@ def mech_salsa20_poly1305_message(
 ) -> PackedMechanism:
     """Pack CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS for v3.0 message-based AEAD.
 
+    The nonce buffer holds bytes and ``ulNonceLen`` specifies its bit count.
     The ``pTag`` field is a pre-allocated output buffer (tag_len bytes)
     that the token writes the authentication tag to.
     """
@@ -872,14 +877,15 @@ def mech_salsa20_poly1305_message(
         raise ValueError("tag_len must be non-negative")
     ka: list[Any] = []
     params = CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS()
-    params.pNonce, params.ulNonceLen = _pack_bytes(nonce, ka)
+    params.pNonce, nonce_len = _pack_bytes(nonce, ka)
+    params.ulNonceLen = nonce_len * 8
     tag_buf = _alloc_writable_pointer(params, "pTag", tag_len)
     result = _mech_struct(
         mechanism_type,
         params,
         "mech_salsa20_poly1305_message",
         ka,
-        sub_mechanisms={"tagLen": tag_len, "nonceLen": len(nonce)},
+        sub_mechanisms={"tagLen": tag_len, "nonceLen": nonce_len},
     )
     result.add_buffer("tag", tag_buf, tag_len)
     return result

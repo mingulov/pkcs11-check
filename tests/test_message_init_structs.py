@@ -39,7 +39,7 @@ def test_message_init_chacha_arm_packs_message_struct() -> None:
 
     packed = _message_init_mech_or_skip(_chacha_entry())
     assert isinstance(packed.params, CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS)
-    assert packed.params.ulNonceLen == 12
+    assert packed.params.ulNonceLen == 96
     assert packed.buffer_bytes("tag") == b"\x00" * 16
 
 
@@ -59,5 +59,5 @@ def test_message_init_salsa_arm_packs_message_struct() -> None:
 
     packed = _message_init_mech_or_skip(_salsa_entry())
     assert isinstance(packed.params, CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS)
-    assert packed.params.ulNonceLen == 8
+    assert packed.params.ulNonceLen == 64
     assert packed.buffer_bytes("tag") == b"\x00" * 16
