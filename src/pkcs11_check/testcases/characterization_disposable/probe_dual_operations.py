@@ -191,9 +191,13 @@ def _measure_pair(
             cipher.comparison = "mismatch"
         return
     actual = part + tail
-    cipher.stage = cipher_final if tail else operation
+    cipher.stage = cipher_final
     cipher.comparison = "match" if actual == expected_cipher else "mismatch"
-    auth.facts.update(dual_cipher_length=len(actual), dual_tail_length=len(tail))
+    lengths = {"dual_cipher_length": len(actual), "dual_tail_length": len(tail)}
+    if cipher.action == "Decrypt" and cipher.comparison == "mismatch":
+        cipher.facts.update(lengths)
+        return
+    auth.facts.update(lengths)
 
     # DecryptFinal returns any buffered plaintext to the caller. Only the
     # dual Update itself feeds plaintext directly into the companion operation.

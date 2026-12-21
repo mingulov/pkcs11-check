@@ -1271,8 +1271,9 @@ def _message_aead_call(name: str, args: tuple[Any, ...]) -> int:
         answer = cipher.encrypt(nonce, bytes(data), aad)
         if _AEAD_FORMS == "generated-seed-coincidence":
             assert answer[0] == output_args[-2][0]
-        tag = bytes(tag_len) if _AEAD_FORMS == "wrong-tag" else answer[-tag_len:]
-        ctypes.memmove(tag_ptr, tag, len(tag))
+        if not _AEAD_FORMS.startswith("tag-unwritten-"):
+            tag = bytes(tag_len) if _AEAD_FORMS == "wrong-tag" else answer[-tag_len:]
+            ctypes.memmove(tag_ptr, tag, len(tag))
         answer = answer[:-tag_len]
     else:
         tag = ctypes.string_at(tag_ptr, tag_len)

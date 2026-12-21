@@ -64,8 +64,8 @@ def test_optional_xof_availability_is_reported_per_export(
 
 
 def test_xof_init_trace_keeps_selector_and_refusal_without_output_length() -> None:
-    # A synthetic selector tests tracing only, independently of any provider ABI.
-    selector = ck.CKM_VENDOR_DEFINED + 1
+    # SHA-256 supplies a real mechanism selector to the trace double.
+    selector = ck.CKM_SHA256
     rv = int(ck.CKR_MECHANISM_INVALID)
     raw = object.__new__(RawPKCS11)
     raw._funcs = {"C_DigestXofInit": lambda *_: rv}
