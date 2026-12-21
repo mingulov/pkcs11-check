@@ -21,8 +21,10 @@ import pytest
 
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.types_std import (
+    CK_BYTE,
     CK_MECHANISM,
     CK_ULONG,
+    CKF_END_OF_MESSAGE,
     CKM_AES_CBC,
     CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
@@ -705,6 +707,54 @@ def test_out_len_only_on_ok_or_buffer_too_small() -> None:
     raw2.enable_rv_trace()
     raw2.C_Sign(7, b"x", 1, None, byref(CK_ULONG(256)))
     assert raw2.rv_trace[0]["out_len"] == 256
+
+
+@pytest.mark.parametrize(
+    ("name", "next_part"),
+    [
+        ("C_EncryptMessage", False),
+        ("C_DecryptMessage", False),
+        ("C_EncryptMessageNext", True),
+        ("C_DecryptMessageNext", True),
+    ],
+)
+@pytest.mark.parametrize(
+    ("rv", "written_length", "expected"),
+    [(CKR_OK, 7, 7), (CKR_BUFFER_TOO_SMALL, 29, 29), (CKR_FUNCTION_FAILED, 11, None)],
+)
+def test_message_cipher_out_len_uses_the_returned_pointer_value(
+    name: str, next_part: bool, rv: int, written_length: int, expected: int | None
+) -> None:
+    capacity = CK_ULONG(16)
+
+    def message(*args: Any) -> int:
+        length = args[6 if next_part else 8]._obj
+        assert length is capacity and length.value == 16
+        if next_part:
+            assert args[7] == CKF_END_OF_MESSAGE
+        length.value = written_length
+        return int(rv)
+
+    raw = _stub_raw({name: message})
+    raw.enable_rv_trace()
+    data = (b"payload", 7, (CK_BYTE * 16)(), byref(capacity))
+    args = (*data, CKF_END_OF_MESSAGE) if next_part else (b"aad", 3, *data)
+    assert getattr(raw, name)(7, None, 0, *args) == rv
+    (entry,) = raw.rv_trace
+    assert entry["fn"] == name and entry["rv"] == rv
+    if expected is None:
+        assert "out_len" not in entry
+    else:
+        assert entry["out_len"] == expected
+
+
+@pytest.mark.parametrize("name", ["C_EncryptMessageBegin", "C_DecryptMessageBegin"])
+def test_message_cipher_begin_has_no_output_length(name: str) -> None:
+    raw = _stub_raw({name: lambda *_: CKR_OK})
+    raw.enable_rv_trace()
+    assert getattr(raw, name)(7, None, 0, b"aad", CK_ULONG(3)) == CKR_OK
+    (entry,) = raw.rv_trace
+    assert "out_len" not in entry
 
 
 def test_output_len_funcs_covers_two_call_output_callers() -> None:
