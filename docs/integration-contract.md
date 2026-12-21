@@ -528,6 +528,9 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `incomplete`: whether EITHER side was incomplete (timeout, crash limit,
   unverified completion, summary flags), re-derived per side via the same
   helper the writers use; `incomplete_by_side` carries the per-side booleans.
+  This flag does not change `verdict` or the comparison exit code by itself.
+  A release sign-off should require `incomplete: false`, a clean verdict and
+  accepted original execution and merge outcomes.
 - `tool_version`: `{baseline, current}` from `provenance.framework.version` per
   side, null when unrecorded (legacy payloads, and mixed-provenance merges
   which carry no single version by design).

@@ -327,7 +327,11 @@ uv run pkcs11-check compare-results base.json curr.json --output json # machine-
 
 `compare-results` exits 1 when the candidate regresses (new failures, lost coverage of a
 previously-exercised target, an increase in the failure or crash/timeout count, or an
-unrecognized unit status) - use it for release sign-off and before trusting a refactor.
+unrecognized unit status). For release sign-off, require complete inputs in addition
+to a clean comparison. In JSON, check that `verdict` is `no-regressions` and that
+`incomplete` is `false`: an incomplete input can still yield exit 0. Check the original
+test or merge exit statuses as well. Use strict merge's vector reference to compare
+individual positive vectors; the result comparator compares targets, not vector IDs.
 `--output json` reports the same verdict as machine-readable JSON on stdout (schema, exit
 codes, and error envelope: [integration-contract.md](integration-contract.md), "Results
 comparison"); `--verbose` affects text only. Each side's verdict, tool version and
