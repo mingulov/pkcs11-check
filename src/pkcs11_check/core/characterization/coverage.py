@@ -16,7 +16,11 @@ from pkcs11_check.core.characterization.mechanisms import (
     size_unit,
     standard_names,
 )
-from pkcs11_check.core.characterization.observation import dual_cipher_direction, observed_label
+from pkcs11_check.core.characterization.observation import (
+    aead_data_comparison,
+    dual_cipher_direction,
+    observed_label,
+)
 from pkcs11_check.raw.api import OPTIONAL_XOF_EXPORTS
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
 from pkcs11_check.raw.types_std import CKM_VENDOR_DEFINED
@@ -102,8 +106,16 @@ def _operations(
             if "data_comparison" in context:
                 data_label = "rejected" if context["data_ckr"] else context["data_comparison"]
                 op.setdefault("message_data", Counter())[data_label] += 1
-            if "aead_data_comparison" in context:
-                op.setdefault("aead_message_data", Counter())[context["aead_data_comparison"]] += 1
+            if (
+                "aead_data_comparison" in context
+                and (
+                    aead_comparison := aead_data_comparison(
+                        context, item["operation"], stage, item["ckr"], item.get("parameters")
+                    )
+                )
+                is not None
+            ):
+                op.setdefault("aead_message_data", Counter())[aead_comparison] += 1
             if stage is not None:
                 op["stages"].add(stage)
             if "call_shape" in context:
