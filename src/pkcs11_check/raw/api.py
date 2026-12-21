@@ -200,8 +200,7 @@ _MECHANISM_ARG_FUNCS = frozenset(
     }
 )
 
-# Output-producing C_* functions: those routed through recipes._two_call_output,
-# where the output byte-length is the *last* positional arg as byref(CK_ULONG).
+# Output-producing C_* functions whose last positional arg is byref(CK_ULONG).
 # Gating by name is essential — C_DeriveKey/C_UnwrapKey/C_GenerateKeyPair also
 # have a byref last arg, but it is a key HANDLE, not a length.  Kept honest by
 # the drift-guard meta-test (every _two_call_output caller must be listed).
@@ -209,6 +208,8 @@ _OUTPUT_LEN_FUNCS = frozenset(
     {
         "C_Encrypt",
         "C_Decrypt",
+        "C_EncryptMessage",
+        "C_DecryptMessage",
         "C_Sign",
         "C_Digest",
         "C_SignRecover",
@@ -221,6 +222,11 @@ _OUTPUT_LEN_FUNCS = frozenset(
         "C_GetOperationState",
     }
 )
+# These length pointers precede the trailing CK_FLAGS argument.
+_OUTPUT_LEN_POINTER_ARG = {
+    "C_EncryptMessageNext": 6,
+    "C_DecryptMessageNext": 6,
+}
 _OUTPUT_LEN_VALUE_ARG = {
     "C_DigestXof": 4,
     "C_DigestXofExtract": 2,
@@ -256,16 +262,19 @@ def _coerce_len(value: Any) -> int | None:
 
 
 def _read_out_len(name: str, args: tuple[Any, ...], rv: int) -> int | None:
-    """Output byte-length from the trailing byref(CK_ULONG), best-effort."""
+    """Read an output byte length from its documented argument position."""
     if rv not in _OUT_LEN_OK_RVS or not args:
         return None
     value_idx = _OUTPUT_LEN_VALUE_ARG.get(name)
     if value_idx is not None and value_idx < len(args):
         return _coerce_len(args[value_idx])
-    if name not in _OUTPUT_LEN_FUNCS:
+    pointer_idx = _OUTPUT_LEN_POINTER_ARG.get(name)
+    if pointer_idx is None and name in _OUTPUT_LEN_FUNCS:
+        pointer_idx = -1
+    if pointer_idx is None:
         return None
     try:
-        return _coerce_len(args[-1]._obj)
+        return _coerce_len(args[pointer_idx]._obj)
     except (AttributeError, TypeError, IndexError):
         return None
 
