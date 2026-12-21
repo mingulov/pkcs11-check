@@ -50,13 +50,17 @@ console = Console()
 class InfoQueryError(Exception):
     """The isolated module query failed (child error, timeout, or crash)."""
 
+    def __init__(self, message: str, prefix: ModuleInfo | None = None) -> None:
+        self.prefix = prefix
+        super().__init__(message)
+
 
 class InfoQueryCrashError(InfoQueryError):
     """The isolated query child died (native crash) instead of answering."""
 
-    def __init__(self, exitcode: int | None) -> None:
+    def __init__(self, exitcode: int | None, prefix: ModuleInfo | None = None) -> None:
         self.exitcode = exitcode
-        super().__init__(f"module query child crashed (exit code {exitcode})")
+        super().__init__(f"module query child crashed (exit code {exitcode})", prefix)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -85,19 +89,86 @@ class ModuleInfo:
     interface_discovery: InterfaceDiscovery | None = None
 
 
+# Only armed inside this command's spawned helper. Local labels stay on the
+# operator's console; the stream is not written to a portable Profile report.
+_sender: Callable[[str, Any], None] | None = None
+
+
+def _progress(kind: str, payload: Any) -> None:
+    if _sender is not None:
+        _sender(kind, payload)
+
+
+@dataclasses.dataclass
+class _InfoStream:
+    header: ModuleInfo | None = None
+    finished: list[SlotInfo] = dataclasses.field(default_factory=list)
+    current: SlotInfo | None = None
+    mechanisms: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)
+    errors: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+
+    def slot(self) -> SlotInfo | None:
+        if self.current is None:
+            return None
+        return dataclasses.replace(
+            self.current, mechanisms=tuple(self.mechanisms), errors=tuple(self.errors)
+        )
+
+    def observe(self, kind: str, payload: Any) -> None:
+        if kind == "header":
+            self.header = payload
+        if kind == "slot":
+            if self.current is not None and payload.index != self.current.index:
+                previous = self.slot()
+                assert previous is not None
+                self.finished.append(previous)
+            self.current = payload
+            self.mechanisms = list(payload.mechanisms)
+            self.errors = list(payload.errors)
+        if kind == "names" and self.current is not None:
+            self.mechanisms = [(name, "unknown", "unknown") for name in payload]
+        if kind == "mechanism" and self.current is not None:
+            position, row = payload
+            self.mechanisms[position] = row
+        if kind == "error" and self.current is not None:
+            self.errors.append(payload)
+
+    def snapshot(self) -> ModuleInfo | None:
+        if self.header is None:
+            return None
+        last = self.slot()
+        return dataclasses.replace(self.header, slots=(*self.finished, *((last,) if last else ())))
+
+
 def _collect_module_info(module: str, interface: str) -> ModuleInfo:
     """Query a module and return plain data. Runs in the isolated child."""
     p11 = load_module(Path(module), interface=interface)
+    _progress("header", ModuleInfo(str(p11.path), str(p11.interface_version), (), ()))
     discovery = p11.inspect_interfaces() if isinstance(p11, P11Module) else None
     ifaces = discovery.entries if discovery is not None else p11.get_interface_list()
     iface_strs = tuple(f"{n} v{maj}.{min}" for n, maj, min in ifaces)
+    _progress(
+        "header", ModuleInfo(str(p11.path), str(p11.interface_version), iface_strs, (), discovery)
+    )
     slots: list[SlotInfo] = []
     for i, slot in enumerate(positioned_slots(p11, token_present=True)):
         if slot is None:
             slots.append(SlotInfo(i, "", None, None, None, (), (("C_GetSlotList", "unconfirmed"),)))
+            _progress("slot", slots[-1])
             continue
+        _progress("slot", SlotInfo(i, "", None, None, None, ()))
         mechs: list[tuple[str, str, str]] = []
         errors: list[tuple[str, str]] = []
+
+        def add_mechanism(row: tuple[str, str, str]) -> None:
+            index = len(mechs)
+            mechs.append(row)
+            _progress("mechanism", (index, row))
+
+        def add_error(row: tuple[str, str]) -> None:
+            errors.append(row)
+            _progress("error", row)
+
         initialized = None
         label = ""
         manufacturer = model = None
@@ -112,9 +183,10 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
                 else bool(int(token.flags) & int(CKF_TOKEN_INITIALIZED))
             )
             if initialized is None:
-                errors.append(("C_GetTokenInfo.flags", "unconfirmed"))
+                add_error(("C_GetTokenInfo.flags", "unconfirmed"))
         except CkrAssertionError as exc:
-            errors.append(("C_GetTokenInfo", ckr_name(exc.rv)))
+            add_error(("C_GetTokenInfo", ckr_name(exc.rv)))
+        _progress("slot", SlotInfo(i, label, initialized, manufacturer, model, (), tuple(errors)))
         if initialized is not False and not any(
             stage == "C_GetTokenInfo" and code in {"CKR_TOKEN_NOT_PRESENT", "CKR_DEVICE_REMOVED"}
             for stage, code in errors
@@ -124,14 +196,16 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
                     evidence = slot.inspect_mechanisms()
                     if evidence.status != "returned":
                         detail = f"{evidence.status}: {ckr_name(evidence.ckrs[-1])}"
-                        errors.append(("C_GetMechanismList", detail))
+                        add_error(("C_GetMechanismList", detail))
                     mechanisms = [MechValue(n) for n in evidence.entries if n is not None]
                 else:
                     mechanisms = slot.get_mechanisms()
             except CkrAssertionError as exc:
-                errors.append(("C_GetMechanismList", ckr_name(exc.rv)))
+                add_error(("C_GetMechanismList", ckr_name(exc.rv)))
                 mechanisms = []
-            for mech in sorted(mechanisms, key=_mech_sort_key):
+            ordered = sorted(mechanisms, key=_mech_sort_key)
+            _progress("names", tuple(_mech_sort_key(mech) for mech in ordered))
+            for mech in ordered:
                 name = _mech_sort_key(mech)
                 try:
                     if isinstance(slot, RawSlot):
@@ -143,8 +217,8 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
                                 if observed.ckrs[-1] == 0
                                 else ckr_name(observed.ckrs[-1])
                             )
-                            errors.append((name, detail))
-                        mechs.append(
+                            add_error((name, detail))
+                        add_mechanism(
                             (
                                 name,
                                 str(fields.get("min_key_size", "unknown")),
@@ -158,10 +232,10 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
                     # slot or its readable siblings. Only the typed CKR
                     # refusal is caught here; loading/token failures still
                     # fail the whole query. No retry of the refused row.
-                    errors.append((name, ckr_name(exc.rv)))
-                    mechs.append((name, "unknown", "unknown"))
+                    add_error((name, ckr_name(exc.rv)))
+                    add_mechanism((name, "unknown", "unknown"))
                     continue
-                mechs.append(
+                add_mechanism(
                     (
                         name,
                         str(info.min_key_length) if info else "",
@@ -190,10 +264,18 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
 
 def _isolated_entry(fn: Callable[..., Any], args: tuple[Any, ...], out: Any) -> None:
     """Spawn-child entry: run ``fn`` and report (ok, payload) back."""
+    global _sender
+
+    def send(kind: str, row: Any) -> None:
+        out.put(("prefix", (kind, row)))
+
+    _sender = send
     try:
         out.put((True, fn(*args)))
     except BaseException as exc:  # Child must answer, never hang the parent.
         out.put((False, f"{type(exc).__name__}: {exc}"))
+    finally:
+        _sender = None
 
 
 def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) -> Any:
@@ -214,6 +296,7 @@ def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) ->
     # the join burns the whole timeout. Poll in short slices so a fast child
     # death still surfaces promptly instead of waiting out the timeout.
     deadline = time.monotonic() + timeout
+    progress = _InfoStream()
     answer: Any = None
     while time.monotonic() < deadline:
         try:
@@ -222,27 +305,33 @@ def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) ->
             if not proc.is_alive():
                 break
             continue
+        if answer[0] == "prefix":
+            progress.observe(*answer[1])
+            answer = None
+            continue
         break
     if answer is None:
         if proc.is_alive():
             proc.terminate()
             proc.join(10)
-            raise InfoQueryError(f"module query timed out after {timeout:g}s")
+            raise InfoQueryError(f"module query timed out after {timeout:g}s", progress.snapshot())
         proc.join(10)
-        raise InfoQueryCrashError(proc.exitcode)
+        if proc.exitcode == 0:
+            raise InfoQueryError("module query ended without a final result", progress.snapshot())
+        raise InfoQueryCrashError(proc.exitcode, progress.snapshot())
     ok, payload = answer
     proc.join(10)
     if proc.is_alive():
         proc.terminate()
         proc.join(10)
     if proc.exitcode != 0:
-        raise InfoQueryCrashError(proc.exitcode)
+        raise InfoQueryCrashError(proc.exitcode, progress.snapshot())
     if not ok:
-        raise InfoQueryError(str(payload))
+        raise InfoQueryError(str(payload), progress.snapshot())
     return payload
 
 
-def _render_module_info(info: ModuleInfo) -> None:
+def _render_module_info(info: ModuleInfo, *, partial: bool = False) -> None:
     """Render collected module data as rich tables (parent side)."""
     console.print(f"[bold]Module:[/bold] {info.path}")
     console.print(f"[bold]Interface:[/bold] v{info.interface_version}")
@@ -257,12 +346,11 @@ def _render_module_info(info: ModuleInfo) -> None:
         console.print(f"    Interface enumeration: {seen.status} ({returns})")
 
     initialized = sum(1 for slot in info.slots if slot.initialized)
-    console.print(
-        f"\n[bold]Slots with tokens:[/bold] {len(info.slots)} ({initialized} initialized)"
-    )
+    scope = "Slot positions observed before interruption" if partial else "Slots with tokens"
+    console.print(f"\n[bold]{scope}:[/bold] {len(info.slots)} ({initialized} initialized)")
 
     for slot in info.slots:
-        label = slot.label if slot.label else "(no label)"
+        label = slot.label or ("(no label observed)" if partial else "(no label)")
         console.print(f"\n  [bold]Slot {slot.index}:[/bold] {_local_text(label)}")
         if slot.manufacturer_id is not None:
             console.print(f"    Manufacturer: {_local_text(slot.manufacturer_id)}")
@@ -274,7 +362,8 @@ def _render_module_info(info: ModuleInfo) -> None:
             console.print("    [yellow]token not initialized[/yellow]")
             continue
 
-        table = Table(title=f"Mechanisms ({len(slot.mechanisms)})")
+        kind = "Mechanism rows received" if partial else "Mechanisms"
+        table = Table(title=f"{kind} ({len(slot.mechanisms)})")
         table.add_column("Mechanism", style="cyan")
         table.add_column("Min Key", justify="right")
         table.add_column("Max Key", justify="right")
@@ -301,9 +390,13 @@ def info_command(
     try:
         info = _run_isolated(_collect_module_info, str(module), interface)
     except InfoQueryCrashError as exc:
+        if exc.prefix is not None:
+            _render_module_info(exc.prefix, partial=True)
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=3) from exc
     except InfoQueryError as exc:
+        if exc.prefix is not None:
+            _render_module_info(exc.prefix, partial=True)
         console.print(f"[red]Error loading module:[/red] {exc}")
         raise typer.Exit(code=3) from exc
 
