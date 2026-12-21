@@ -306,3 +306,73 @@ def test_aead_generated_match_accepts_missing_iv_facts(tmp_path: Path) -> None:
     operations, _, _ = _operations(profile)
     evidence = operations[_MECHANISM]["CKF_MESSAGE_ENCRYPT"]
     assert evidence["passed_matches_by_method"] == {"known_answer": 2}
+
+
+_IV_CAPACITY_CASES = (
+    (ck.CKM_AES_CCM, "iv_length", 12),
+    (ck.CKM_CHACHA20_POLY1305, "iv_bits", 96),
+)
+
+
+@pytest.mark.parametrize("action", ("Encrypt", "Decrypt"))
+@pytest.mark.parametrize("shape", ("message", "message_multipart"))
+@pytest.mark.parametrize(
+    ("mechanism", "field", "length"), _IV_CAPACITY_CASES, ids=("bytes", "bits")
+)
+def test_aead_supplied_match_requires_iv_to_fit_backing_capacity(
+    tmp_path: Path, action: str, shape: str, mechanism: ck.CKM, field: str, length: int
+) -> None:
+    observed = f"{field}_after_data"
+    normal = _message_match(action, shape)
+    normal["mechanism"] = str(mechanism)
+    normal["parameters"].update(iv_capacity=12, **{field: length})
+    normal["context"][observed] = length
+    oversized = {
+        **normal,
+        "parameters": {**normal["parameters"], field: length + 1},
+        "context": {**normal["context"], observed: length + 1},
+    }
+    profile = _read(
+        tmp_path / "iv-capacity.jsonl",
+        (OBSERVATION_PROPERTY, oversized),
+        (OBSERVATION_PROPERTY, normal),
+    )
+    operations, _, _ = _operations(profile)
+    evidence = operations[int(mechanism)][f"CKF_MESSAGE_{action.upper()}"]
+    assert evidence["aead_message_data"] == {"match": 1}
+    assert evidence["passed_matches_by_method"] == {"known_answer": 1}
+    assert evidence["passed"] == {"match": 1}
+    invalid, accepted = profile["attempts"]
+    assert invalid["collection"] == "inconclusive" and invalid["observations"] == []
+    assert accepted["collection"] == "passed" and accepted["observations"] == [normal]
+    assert not valid_observation(oversized) and valid_observation(normal)
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "field", "length"), _IV_CAPACITY_CASES, ids=("bytes", "bits")
+)
+def test_aead_match_accepts_spare_or_unspecified_iv_capacity(
+    tmp_path: Path, mechanism: ck.CKM, field: str, length: int
+) -> None:
+    spare = _message_match("Encrypt", "message")
+    spare["mechanism"] = str(mechanism)
+    spare["parameters"].update(iv_capacity=13, **{field: length})
+    spare["context"][f"{field}_after_data"] = length
+    capacity_unknown = {**spare, "parameters": dict(spare["parameters"])}
+    length_unknown = {**spare, "parameters": dict(spare["parameters"])}
+    del capacity_unknown["parameters"]["iv_capacity"]
+    del length_unknown["parameters"][field]
+    profile = _read(
+        tmp_path / "spare-iv-capacity.jsonl",
+        (OBSERVATION_PROPERTY, spare),
+        (OBSERVATION_PROPERTY, capacity_unknown),
+        (OBSERVATION_PROPERTY, length_unknown),
+    )
+    assert [attempt["observations"] for attempt in profile["attempts"]] == [
+        [spare],
+        [capacity_unknown],
+        [length_unknown],
+    ]
+    operations, _, _ = _operations(profile)
+    evidence = operations[int(mechanism)]["CKF_MESSAGE_ENCRYPT"]
+    assert evidence["passed_matches_by_method"] == {"known_answer": 3}

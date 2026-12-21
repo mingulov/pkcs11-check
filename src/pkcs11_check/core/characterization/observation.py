@@ -422,6 +422,15 @@ def aead_data_comparison(
             ):
                 return None
 
+            # The probe allocates exactly the nonce length. A supplied receipt
+            # can describe spare capacity, but the declared IV must fit.
+            iv_capacity = parameters.get("iv_capacity")
+            if iv_capacity is not None and (
+                ("iv_length" in parameters and parameters["iv_length"] > iv_capacity)
+                or ("iv_bits" in parameters and parameters["iv_bits"] > 8 * iv_capacity)
+            ):
+                return None
+
             # The probe checks geometry at Begin and at each data call. It reads
             # the final nonce after the last geometry check without another
             # provider call. Thus a match retains the declared lengths and the
