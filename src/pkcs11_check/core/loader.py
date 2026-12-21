@@ -15,13 +15,14 @@ from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.core.process_observation import record_process_observation
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.bootstrap import get_slot_ids, resolve_slot_id
+from pkcs11_check.raw.bootstrap import UnconfirmedSlotListError, get_slot_ids, resolve_slot_id
+from pkcs11_check.raw.mechanism_evidence import MechanismListEvidence, observe_mechanism_list
+from pkcs11_check.raw.mechanism_info_evidence import MechanismInfoEvidence, observe_mechanism_info
 from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_MECHANISM_INFO,
-    CK_MECHANISM_TYPE,
     CK_TOKEN_INFO,
     CK_ULONG,
+    CKF_TOKEN_INITIALIZED,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
     CKR_OK,
 )
@@ -100,8 +101,7 @@ class RawToken:
         if self._info is None:
             info = CK_TOKEN_INFO()
             rv = self._raw.C_GetTokenInfo(self._slot_id, byref(info))
-            if rv != CKR_OK:
-                raise RuntimeError(f"C_GetTokenInfo failed: 0x{rv:08x}")
+            expect_rv(rv, CKR_OK, operation="C_GetTokenInfo")
             self._info = info
         return self._info
 
@@ -121,6 +121,19 @@ class RawToken:
     def flags(self) -> int:
         """Raw CK_TOKEN_INFO flags (U9: CKF_TOKEN_INITIALIZED et al)."""
         return int(self._get_info().flags)
+
+    def initialization_observed(self) -> bool | None:
+        """A missing output bit must not become advice to initialize the token."""
+        if self.flags & CKF_TOKEN_INITIALIZED:
+            return True  # First buffer was zero-initialized; this bit changed.
+        check = CK_TOKEN_INFO()
+        check.flags = CKF_TOKEN_INITIALIZED
+        expect_rv(
+            self._raw.C_GetTokenInfo(self._slot_id, byref(check)),
+            CKR_OK,
+            operation="C_GetTokenInfo",
+        )
+        return None if check.flags & CKF_TOKEN_INITIALIZED else False
 
     def open(self, rw: bool = False) -> Any:
         """Not implemented in the raw loader -- use fixtures.py raw bootstrap."""
@@ -145,30 +158,35 @@ class RawSlot:
     def slot_id(self) -> int:
         return self._slot_id
 
+    def inspect_mechanisms(self) -> MechanismListEvidence:
+        """Return independent, bounded read evidence for this slot."""
+        return observe_mechanism_list(self._raw, self._slot_id)
+
     def get_mechanisms(self) -> list[MechValue]:
-        """Return mechanism list for this slot."""
-        count = CK_ULONG(0)
-        rv = self._raw.C_GetMechanismList(self._slot_id, None, byref(count))
-        if rv != CKR_OK:
-            raise RuntimeError(f"C_GetMechanismList (count) failed: 0x{rv:08x}")
-        if count.value == 0:
-            return []
-        mechs = (CK_MECHANISM_TYPE * count.value)()
-        rv = self._raw.C_GetMechanismList(self._slot_id, mechs, byref(count))
-        if rv != CKR_OK:
-            raise RuntimeError(f"C_GetMechanismList failed: 0x{rv:08x}")
-        return [MechValue(mechs[i]) for i in range(count.value)]
+        """Only a confirmed inventory can classify a mechanism as absent."""
+        observation = self.inspect_mechanisms()
+        expect_rv(
+            observation.ckrs[-1], CKR_OK, context=observation.status, operation="C_GetMechanismList"
+        )
+        if observation.status != "returned":
+            raise ValueError("C_GetMechanismList returned incomplete or changing output")
+        return [MechValue(n) for n in observation.entries if n is not None]
+
+    def inspect_mechanism_info(self, mech: int) -> MechanismInfoEvidence:
+        return observe_mechanism_info(self._raw, self._slot_id, mech)
 
     def get_mechanism_info(self, mech: Any) -> MechInfo:
-        """Return mechanism info for a single mechanism."""
-        info = CK_MECHANISM_INFO()
-        rv = int(self._raw.C_GetMechanismInfo(self._slot_id, mech, byref(info)))
-        expect_rv(rv, CKR_OK, context=f"C_GetMechanismInfo({mech})")
-        return MechInfo(
-            min_key=info.ulMinKeySize,
-            max_key=info.ulMaxKeySize,
-            flags=info.flags,
+        observation = self.inspect_mechanism_info(mech)
+        expect_rv(
+            observation.ckrs[-1],
+            CKR_OK,
+            context=f"C_GetMechanismInfo({mech})",
+            operation="C_GetMechanismInfo",
         )
+        fields = observation.fields
+        if not {"min_key_size", "max_key_size", "flags"} <= fields.keys():
+            raise ValueError("C_GetMechanismInfo returned incomplete or changing output")
+        return MechInfo(fields["min_key_size"], fields["max_key_size"], fields["flags"])
 
     def get_token(self) -> RawToken:
         """Return token info for this slot."""
@@ -178,6 +196,18 @@ class RawSlot:
 # ---------------------------------------------------------------------------
 # P11Module
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class InterfaceDiscovery:
+    """Literal evidence from the optional enumeration; not an operation support claim."""
+
+    status: str
+    ckrs: tuple[int, ...] = ()
+    announced: int | None = None
+    returned: int | None = None
+    entries: tuple[tuple[str, int, int], ...] = ()
+    flags: tuple[int | None, ...] = ()
 
 
 @dataclass
@@ -194,6 +224,14 @@ class P11Module:
     # proxy restarted, so the client lost its C_Initialize state). ~one per
     # provider restart; surfaced so the recovery is never silent.
     reinit_count: int = 0
+    bound_slot: tuple[int, int] | None = None
+
+    def check_selected_slot(self, index: int, slot_id: int) -> None:
+        """Refuse a change since preflight; never substitute the new occupant."""
+        if self.bound_slot is not None and self.bound_slot != (index, slot_id):
+            raise UnconfirmedSlotListError(
+                "selected slot changed since discovery; reselect the token"
+            )
 
     @property
     def raw(self) -> RawPKCS11:
@@ -357,8 +395,10 @@ class P11Module:
         let a negative index wrap to the last slot. Negative and out-of-range
         indices now raise ``IndexError``.
         """
-        slots = self.get_slots(token_present=True)
-        return resolve_slot_id(slots, slot_index).get_token()
+        slots = positioned_slots(self, token_present=True)
+        slot = resolve_slot_id(slots, slot_index)
+        assert slot is not None  # The positional resolver rejects holes.
+        return slot.get_token()
 
     def get_interface_list(self) -> list[tuple[str, int, int]]:
         """Return supported interfaces when the module exposes C_GetInterfaceList.
@@ -366,51 +406,76 @@ class P11Module:
         Returns list of (name, major, minor) tuples.
         Returns [] for v2.40 modules that lack C_GetInterfaceList.
         """
+        return list(self.inspect_interfaces().entries)
+
+    def inspect_interfaces(self) -> InterfaceDiscovery:
+        """Keep missing export, empty list, both refusal stages and partial rows distinct."""
         if "C_GetInterfaceList" not in self._raw.available_function_names():
-            return []
-        from pkcs11_check.raw.types_std import (
-            CK_INTERFACE,
-        )
+            return InterfaceDiscovery("not_available")
+        from pkcs11_check.raw.types_std import CK_INTERFACE
 
-        # First call: get count
-        count = CK_ULONG(0)
-        rv = self._raw.C_GetInterfaceList(None, byref(count))
-        if rv != CKR_OK or count.value == 0:
-            return []
-
-        # Second call: get list
-        iface_array = (CK_INTERFACE * count.value)()
-        rv = self._raw.C_GetInterfaceList(iface_array, byref(count))
+        count = CK_ULONG(-1)
+        rv = int(self._raw.C_GetInterfaceList(None, byref(count)))
         if rv != CKR_OK:
-            return []
+            return InterfaceDiscovery("count_refused", (rv,))
+        capacity = count.value
+        if capacity > 4096:
+            return InterfaceDiscovery("unconfirmed_count", (rv,))
+        if capacity == 0:
+            return InterfaceDiscovery("returned", (rv,), 0, 0)
+        arrays = [(CK_INTERFACE * capacity)(), (CK_INTERFACE * capacity)()]
+        returns = [rv]
+        sizes: list[int] = []
+        for attempt, arr in enumerate(arrays):
+            if attempt:
+                # The second output differs in every byte from the first
+                # candidate, including both native pointer fields. Never
+                # dereference an initialized or partially written pointer.
+                first_bytes = bytes(arrays[0])
+                complement = bytes(byte ^ 0xFF for byte in first_bytes)
+                ctypes.memmove(byref(arr), complement, len(complement))
+            count = CK_ULONG(capacity)
+            returns.append(int(self._raw.C_GetInterfaceList(arr, byref(count))))
+            if returns[-1] != CKR_OK:
+                return InterfaceDiscovery("fill_refused", tuple(returns), capacity)
+            if count.value > capacity:
+                return InterfaceDiscovery("unconfirmed_count", tuple(returns), capacity)
+            sizes.append(count.value)
+        from pkcs11_check.raw.types_std import CK_VERSION
 
-        result = []
-        for i in range(count.value):
-            iface = iface_array[i]
-            name_ptr = iface.pInterfaceName
-            if name_ptr:
-                try:
-                    name = ctypes.cast(name_ptr, ctypes.c_char_p).value
-                    name_str = name.decode("utf-8") if name else ""
-                except Exception:
-                    name_str = ""
+        result: list[tuple[str, int, int]] = []
+        flags: list[int | None] = []
+        for index in range(min(sizes)):
+            first, second = arrays[0][index], arrays[1][index]
+            address = ctypes.cast(second.pInterfaceName, ctypes.c_void_p).value
+            table = ctypes.cast(second.pFunctionList, ctypes.c_void_p).value
+            if (
+                not address
+                or not table
+                or address != ctypes.cast(first.pInterfaceName, ctypes.c_void_p).value
+                or table != ctypes.cast(first.pFunctionList, ctypes.c_void_p).value
+            ):
+                continue
+            # A returned pointer is module-owned. Bound reads AND stop at
+            # the first NUL, without reading beyond a short valid string.
+            chars = ctypes.cast(address, ctypes.POINTER(ctypes.c_ubyte))
+            name = bytearray()
+            for offset in range(128):
+                ch = chars[offset]
+                if ch == 0:
+                    break
+                name.append(ch)
             else:
-                name_str = ""
-            ver_ptr = iface.pFunctionList
-            # The version is the first field of the function list
-            if ver_ptr:
-                try:
-                    from pkcs11_check.raw.types_std import CK_VERSION
-
-                    ver = ctypes.cast(ver_ptr, ctypes.POINTER(CK_VERSION)).contents
-                    major = ver.major
-                    minor = ver.minor
-                except Exception:
-                    major, minor = 0, 0
-            else:
-                major, minor = 0, 0
-            result.append((name_str, major, minor))
-        return result
+                continue
+            ver = ctypes.cast(table, ctypes.POINTER(CK_VERSION)).contents
+            result.append((decode_token_field(bytes(name)), int(ver.major), int(ver.minor)))
+            flags.append(int(second.flags) if first.flags == second.flags else None)
+        status = (
+            "returned" if len(result) == capacity and sizes == [capacity, capacity] else "partial"
+        )
+        return InterfaceDiscovery(
+            status, tuple(returns), capacity, sizes[-1], tuple(result), tuple(flags)
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -455,3 +520,13 @@ def load_module(
             raise RuntimeError(f"C_Initialize failed: 0x{rv:08x}")
 
         return P11Module(path=path, _raw=raw)
+
+
+def positioned_slots(module: P11Module, *, token_present: bool) -> list[RawSlot | None]:
+    """Expose healthy positions even if other advertised slot IDs were not returned."""
+    try:
+        return list(module.get_slots(token_present=token_present))
+    except UnconfirmedSlotListError as exc:
+        if not exc.entries:
+            raise
+        return [RawSlot(sid, module.raw) if sid is not None else None for sid in exc.entries]

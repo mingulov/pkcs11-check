@@ -12,12 +12,28 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check.cli._choices import InterfaceChoice
-from pkcs11_check.core.loader import load_module
+from pkcs11_check.core.loader import (
+    InterfaceDiscovery,
+    MechValue,
+    P11Module,
+    RawSlot,
+    RawToken,
+    load_module,
+    positioned_slots,
+)
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKF_TOKEN_INITIALIZED
+
+
+def _local_text(value: str) -> str:
+    """Bound untrusted display text and render terminal controls literally."""
+    clipped = value[:128]
+    printable = "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in clipped)
+    return escape(printable + ("…" if len(value) > len(clipped) else ""))
 
 
 def _mech_sort_key(m: object) -> str:
@@ -49,7 +65,7 @@ class SlotInfo:
 
     index: int
     label: str
-    initialized: bool
+    initialized: bool | None
     manufacturer_id: str | None
     model: str | None
     mechanisms: tuple[tuple[str, str, str], ...]
@@ -66,25 +82,76 @@ class ModuleInfo:
     interface_version: str
     interfaces: tuple[str, ...]
     slots: tuple[SlotInfo, ...]
+    interface_discovery: InterfaceDiscovery | None = None
 
 
 def _collect_module_info(module: str, interface: str) -> ModuleInfo:
     """Query a module and return plain data. Runs in the isolated child."""
     p11 = load_module(Path(module), interface=interface)
-    ifaces = p11.get_interface_list()
+    discovery = p11.inspect_interfaces() if isinstance(p11, P11Module) else None
+    ifaces = discovery.entries if discovery is not None else p11.get_interface_list()
     iface_strs = tuple(f"{n} v{maj}.{min}" for n, maj, min in ifaces)
     slots: list[SlotInfo] = []
-    for i, slot in enumerate(p11.get_slots(token_present=True)):
-        token = slot.get_token()
-        initialized = bool(int(token.flags) & int(CKF_TOKEN_INITIALIZED))
+    for i, slot in enumerate(positioned_slots(p11, token_present=True)):
+        if slot is None:
+            slots.append(SlotInfo(i, "", None, None, None, (), (("C_GetSlotList", "unconfirmed"),)))
+            continue
         mechs: list[tuple[str, str, str]] = []
         errors: list[tuple[str, str]] = []
-        # N7: uninitialized tokens render no mechanism table, so skip the
-        # per-mechanism queries (fewer provider calls on unusable slots).
-        if initialized:
-            for mech in sorted(slot.get_mechanisms(), key=_mech_sort_key):
+        initialized = None
+        label = ""
+        manufacturer = model = None
+        try:
+            token = slot.get_token()
+            label = str(token.label)
+            manufacturer = getattr(token, "manufacturer_id", None)
+            model = getattr(token, "model", None)
+            initialized = (
+                token.initialization_observed()
+                if isinstance(token, RawToken)
+                else bool(int(token.flags) & int(CKF_TOKEN_INITIALIZED))
+            )
+            if initialized is None:
+                errors.append(("C_GetTokenInfo.flags", "unconfirmed"))
+        except CkrAssertionError as exc:
+            errors.append(("C_GetTokenInfo", ckr_name(exc.rv)))
+        if initialized is not False and not any(
+            stage == "C_GetTokenInfo" and code in {"CKR_TOKEN_NOT_PRESENT", "CKR_DEVICE_REMOVED"}
+            for stage, code in errors
+        ):
+            try:
+                if isinstance(slot, RawSlot):
+                    evidence = slot.inspect_mechanisms()
+                    if evidence.status != "returned":
+                        detail = f"{evidence.status}: {ckr_name(evidence.ckrs[-1])}"
+                        errors.append(("C_GetMechanismList", detail))
+                    mechanisms = [MechValue(n) for n in evidence.entries if n is not None]
+                else:
+                    mechanisms = slot.get_mechanisms()
+            except CkrAssertionError as exc:
+                errors.append(("C_GetMechanismList", ckr_name(exc.rv)))
+                mechanisms = []
+            for mech in sorted(mechanisms, key=_mech_sort_key):
                 name = _mech_sort_key(mech)
                 try:
+                    if isinstance(slot, RawSlot):
+                        observed = slot.inspect_mechanism_info(mech)
+                        fields = observed.fields
+                        if set(fields) != {"min_key_size", "max_key_size", "flags"}:
+                            detail = (
+                                "partial or changing output"
+                                if observed.ckrs[-1] == 0
+                                else ckr_name(observed.ckrs[-1])
+                            )
+                            errors.append((name, detail))
+                        mechs.append(
+                            (
+                                name,
+                                str(fields.get("min_key_size", "unknown")),
+                                str(fields.get("max_key_size", "unknown")),
+                            )
+                        )
+                        continue
                     info = slot.get_mechanism_info(mech)
                 except CkrAssertionError as exc:
                     # One mechanism's refused metadata must not discard the
@@ -104,10 +171,10 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
         slots.append(
             SlotInfo(
                 index=i,
-                label=str(token.label),
+                label=label,
                 initialized=initialized,
-                manufacturer_id=getattr(token, "manufacturer_id", None),
-                model=getattr(token, "model", None),
+                manufacturer_id=manufacturer,
+                model=model,
                 mechanisms=tuple(mechs),
                 errors=tuple(errors),
             )
@@ -117,6 +184,7 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
         interface_version=str(p11.interface_version),
         interfaces=iface_strs,
         slots=tuple(slots),
+        interface_discovery=discovery,
     )
 
 
@@ -180,7 +248,13 @@ def _render_module_info(info: ModuleInfo) -> None:
     console.print(f"[bold]Interface:[/bold] v{info.interface_version}")
 
     if info.interfaces:
-        console.print(f"[bold]Available interfaces:[/bold] {', '.join(info.interfaces)}")
+        names = ", ".join(_local_text(item) for item in info.interfaces)
+        console.print(f"[bold]Available interfaces:[/bold] {names}")
+
+    if info.interface_discovery is not None:
+        seen = info.interface_discovery
+        returns = ", ".join(ckr_name(rv) for rv in seen.ckrs) or "not called"
+        console.print(f"    Interface enumeration: {seen.status} ({returns})")
 
     initialized = sum(1 for slot in info.slots if slot.initialized)
     console.print(
@@ -189,15 +263,15 @@ def _render_module_info(info: ModuleInfo) -> None:
 
     for slot in info.slots:
         label = slot.label if slot.label else "(no label)"
-        console.print(f"\n  [bold]Slot {slot.index}:[/bold] {label}")
+        console.print(f"\n  [bold]Slot {slot.index}:[/bold] {_local_text(label)}")
         if slot.manufacturer_id is not None:
-            console.print(f"    Manufacturer: {slot.manufacturer_id}")
+            console.print(f"    Manufacturer: {_local_text(slot.manufacturer_id)}")
         if slot.model is not None:
-            console.print(f"    Model: {slot.model}")
-        if not slot.initialized:
-            console.print(
-                "    [yellow]token not initialized[/yellow] — initialize it to use this slot"
-            )
+            console.print(f"    Model: {_local_text(slot.model)}")
+        if slot.initialized is None:
+            console.print("    [yellow]Token initialization state unknown[/yellow]")
+        if slot.initialized is False:
+            console.print("    [yellow]token not initialized[/yellow]")
             continue
 
         table = Table(title=f"Mechanisms ({len(slot.mechanisms)})")
@@ -234,6 +308,9 @@ def info_command(
         raise typer.Exit(code=3) from exc
 
     _render_module_info(info)
-    if any(slot.errors for slot in info.slots):
+    if any(slot.errors for slot in info.slots) or (
+        info.interface_discovery is not None
+        and info.interface_discovery.status not in ("not_available", "returned")
+    ):
         # Partial inventory is shown above but must not pass a gate.
         raise typer.Exit(code=3)

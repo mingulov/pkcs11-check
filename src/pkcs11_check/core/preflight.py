@@ -65,7 +65,7 @@ from pkcs11_check.core.crash_codes import (
     ctypes_access_violation_code,
     is_crash_returncode,
 )
-from pkcs11_check.core.loader import load_module
+from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
@@ -626,6 +626,8 @@ class CapabilityManifest:
     reason: str | None = None
     mechanism_info: dict[str, dict[str, Any]] = field(default_factory=dict)
     process_observation: dict[str, Any] | None = None
+    # Local process binding only, never provider identity or portable report data.
+    selected_slot_id: int | None = None
 
 
 def _mechanism_name(value: object) -> str:
@@ -648,17 +650,26 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
         except Exception:
             load_failure = True
             raise
-        slots = p11.get_slots(token_present=True)
+        slots = positioned_slots(p11, token_present=True)
         # Single slot resolver (H-9): the old `slot >= len(slots)` guard let a
         # negative index wrap to the last slot. Out-of-range now raises
         # IndexError, caught below as an error manifest -- never a wrong slot.
         slot_obj = resolve_slot_id(slots, slot)
+        assert slot_obj is not None  # The positional resolver rejects holes.
         raw_mechs = slot_obj.get_mechanisms()
         mechanisms = sorted(_mechanism_name(mech) for mech in raw_mechs)
         mech_info: dict[str, dict[str, Any]] = {}
         for mech in raw_mechs:
             name = _mechanism_name(mech)
             try:
+                if isinstance(slot_obj, RawSlot):
+                    observed = slot_obj.inspect_mechanism_info(mech)
+                    row: dict[str, Any] = dict(observed.fields)
+                    if len(row) != 3:
+                        row["error"] = "incomplete or changing C_GetMechanismInfo output"
+                        row["ckrs"] = list(observed.ckrs)
+                    mech_info[name] = row
+                    continue
                 info = slot_obj.get_mechanism_info(mech)
             except CounterPersistenceError:
                 # S68: a local accounting failure is a harness error, never a
@@ -688,6 +699,9 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
             mechanisms=mechanisms,
             functions=sorted(p11.raw.available_function_names()),
             mechanism_info=mech_info,
+            selected_slot_id=(
+                slot_obj.slot_id if type(getattr(slot_obj, "slot_id", None)) is int else None
+            ),
         )
     except CounterPersistenceError as exc:
         # Harness-side counting failure (sealed/unwritable dir): the provider

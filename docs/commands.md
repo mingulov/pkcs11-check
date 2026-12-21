@@ -428,3 +428,9 @@ The framework validates the manifest before execution. Any count mismatch, diges
 - **Timeout separation**: The manifest's selected count authoritatively overrides the full-file count for computing the subprocess aggregate file allowance (`_unit_timeout_seconds`), preventing premature aggregate timeouts while keeping the per-test watchdog (`180s`) strictly unchanged.
 - Canonical `selection.json` is materialized beside the output JSON artifacts.
 - `--resume` contract remains continuation-only: state fingerprinting binds `selection_batch_id` and `selection_digest` so changing a selection invalidates resume state, while an identical selection resumes cleanly.
+
+### Incomplete slot or session information
+
+The `--slot` option is a position in the ordered list of slots with a token, not a numeric slot ID. If this position changes between local preflight and session setup, select the intended token again; the harness does not fall back to another slot. A partial reply does not turn an unwritten array entry into slot zero.
+
+On a successful open, the harness checks that the returned session handle is usable and fully observable. If a byte is indistinguishable from an untouched output byte, the handle remains unconfirmed. Even a legitimate handle can be ambiguous in this way. The harness does not repeat the open, log in or close an ambiguous handle. This conservative result is not proof of a provider defect.
