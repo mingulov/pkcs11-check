@@ -17,7 +17,7 @@ import pytest
 from pkcs11_check.classification import get_records
 from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import recipes
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKF_RNG,
     CKR_DEVICE_ERROR,
@@ -40,7 +40,7 @@ class _ScriptedRaw:
     def __init__(
         self,
         *,
-        flags: int,
+        flags: int | None,
         rng_rv: int,
         fill: bytes = b"",
         token_info_rv: int = int(CKR_OK),
@@ -56,7 +56,8 @@ class _ScriptedRaw:
     def C_GetTokenInfo(self, slot_id: int, info: Any) -> int:  # noqa: N802
         self.token_info_calls += 1
         self.token_info_slot = slot_id
-        info._obj.flags = self.flags
+        if self.flags is not None:
+            info._obj.flags = self.flags
         return self.token_info_rv
 
     def C_GenerateRandom(self, _sh: int, buf: Any, length: int) -> int:  # noqa: N802
@@ -84,6 +85,18 @@ def test_no_rng_token_returns_host_bytes_with_note() -> None:
     assert "CKF_RNG" in notes[0].description
     assert notes[0].level.value == "standard"
     assert notes[0].reference == "pkcs11-check#126"
+
+
+@pytest.mark.parametrize("refusal", [CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED])
+def test_unwritten_flag_preserves_uncertainty_and_exact_rng_refusal(refusal: int) -> None:
+    raw = _ScriptedRaw(flags=None, rng_rv=int(refusal))
+    data, from_host = recipes.input_random_bytes(raw, 1, 16, context=_context())
+    assert from_host and len(data) == 16
+    (notice,) = get_notes()
+    assert "CKF_RNG could not be established" in notice.description
+    assert ckr_name(refusal) in notice.description
+    assert raw.token_info_calls == 2
+    assert get_records() == []
 
 
 def test_host_bytes_come_from_os_urandom(monkeypatch: pytest.MonkeyPatch) -> None:
