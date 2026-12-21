@@ -443,6 +443,20 @@ def aead_data_comparison(
                     and context[observed] != parameters[field]
                 ):
                     return None
+            # All IV facts describe one nonce, so each pair must satisfy bits == 8 * bytes.
+            byte_facts = [
+                fields[key]
+                for fields, key in ((parameters, "iv_length"), (context, "iv_length_after_data"))
+                if key in fields
+            ]
+            bit_facts = [
+                fields[key]
+                for fields, key in ((parameters, "iv_bits"), (context, "iv_bits_after_data"))
+                if key in fields
+            ]
+            if any(bits != 8 * length for length in byte_facts for bits in bit_facts):
+                return None
+
             nonce_form = parameters.get("iv_form")
             nonce_changed = context.get("iv_changed_after_data")
             if (nonce_form == "caller" and nonce_changed is True) or (
