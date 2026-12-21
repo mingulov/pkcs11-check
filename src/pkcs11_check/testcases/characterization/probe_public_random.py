@@ -2,8 +2,6 @@
 
 from ctypes import byref
 
-import pytest
-
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import generate_random
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -35,11 +33,22 @@ def test_advertised_random_return(
             fail_measurement(record_property, "C_GetTokenInfo", rv)
         if info.flags & CKF_RNG:
             if initial:
-                pytest.skip("RNG advertisement unproven. Operation not attempted.")
+                not_attempted(
+                    record_property, operation, None, "single", "token_flag_unproven", "CKF_RNG"
+                )
             break
     else:
         not_attempted(
             record_property, operation, None, "single", "token_flag_not_advertised", "CKF_RNG"
+        )
+    if operation not in s.raw.available_function_names():
+        not_attempted(
+            record_property,
+            operation,
+            None,
+            "single",
+            "function_entry_point_unavailable",
+            operation,
         )
     parameters: PublicFields = {"requested_bytes": _REQUESTED_BYTES}
     context: PublicFields = {

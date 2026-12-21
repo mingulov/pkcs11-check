@@ -114,6 +114,7 @@ _SOURCES = {
     REASON_ENTRY_POINT: "function_table",
     "mechanism_flag_not_advertised": "mechanism_info",
     "token_flag_not_advertised": "token_info",
+    "token_flag_unproven": "token_info",
     "vector_unavailable": "package",
     "host_oracle_unavailable": "host",
     "parameter_abi_unconfirmed": "function_table",
@@ -194,10 +195,21 @@ def valid_prerequisite(value: object) -> bool:
             return False
         if reason == "token_flag_not_advertised":
             return bool(operation == "C_GenerateRandom" and value["prerequisite"] == "CKF_RNG")
+        if reason == "token_flag_unproven":
+            return bool(
+                operation == "C_GenerateRandom"
+                and shape == "single"
+                and value["prerequisite"] == "CKF_RNG"
+            )
         if reason == REASON_ENTRY_POINT:
             prerequisite = value["prerequisite"]
             return bool(
                 (operation == "C_GetFunctionStatus" and prerequisite == operation)
+                or (
+                    operation == "C_GenerateRandom"
+                    and shape == "single"
+                    and prerequisite == operation
+                )
                 or (
                     operation == "C_CopyObject"
                     and shape == "sequence"
@@ -245,7 +257,7 @@ def valid_prerequisite(value: object) -> bool:
         return False
     if reason == REASON_ENTRY_POINT:
         return item in FUNCTION_SIGNATURES
-    if reason == "token_flag_not_advertised":
+    if reason in ("token_flag_not_advertised", "token_flag_unproven"):
         return False
     if reason == "mechanism_flag_not_advertised":
         return operation in OPERATIONS and item in mechanism_prerequisite_flags(operation, shape)

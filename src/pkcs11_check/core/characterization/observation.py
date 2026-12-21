@@ -136,7 +136,7 @@ _INTEGER_FIELDS = {
     "tag_bits",
     "aad_length",
     "label_length",
-    "session_state",
+    "expected_session_state",
 }
 _KEY_READBACK_UINT64_FIELDS = {"observed_key_bits", "observed_key_type"}
 _KEY_READBACK_BOOL_FIELDS = {"observed_token", "observed_sensitive", "observed_extractable"}
@@ -230,6 +230,8 @@ _UINT64_FIELDS = {
     "firmware_minor",
     "slot_flags",
     "token_flags",
+    "session_flags",
+    "session_state",
     "max_session_count",
     "session_count",
     "max_rw_session_count",
@@ -250,7 +252,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "observed_serial",
         "observed_rw",
         "slot_consistent",
-        "session_state",
+        "expected_session_state",
         "cts_variant",
         "completed_steps",
         *_CTS_MASK_FIELDS,
@@ -580,7 +582,7 @@ def valid_observation(value: object) -> bool:
     observed_only = (
         _KEY_READBACK_UINT64_FIELDS
         | _KEY_READBACK_BOOL_FIELDS
-        | {"mechanism_id", "iv_check", "cleanup_stage"}
+        | {"mechanism_id", "iv_check", "cleanup_stage", "session_flags"}
         | _BUFFER_BOOL_FIELDS
         | _BUFFER_UINT_FIELDS
         | _SIGNATURE_FIELDS
