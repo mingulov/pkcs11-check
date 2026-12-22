@@ -68,7 +68,7 @@ def scenario(tmp_path: Path) -> _Fixture:
         "    assert left * right == expected\n",
         encoding="utf-8",
     )
-    bundle = tmp_path / "verified-plan"
+    bundle = tmp_path / "plan"
     plan = shard_plan.build_shard_plan(
         bundle,
         eligible=_CANDIDATES,
@@ -247,3 +247,242 @@ def test_legacy_or_forged_external_shard_is_not_local_authority(scenario: _Fixtu
     ):
         with pytest.raises(ValueError, match="assignment|plan"):
             scenario.freeze(binding=replace(scenario.binding, plan=changed))
+
+
+@pytest.mark.parametrize(
+    "mode", ["complete", "partial", "not-started", "swapped", "raw-code", "stale", "duplicate"]
+)
+def test_vector_scope_projects_only_original_issued_worker_receipt(
+    scenario: _Fixture, mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from pkcs11_check.core import independent_vector_evidence as evidence
+    from pkcs11_check.core.file_runner import IndependentUnitDisposition
+    from pkcs11_check.core.independent_receipt_evidence import ReceiptWorkerBinding
+    from pkcs11_check.core.local_workers import Assignment, PreparedTarget, WorkUnit
+    from pkcs11_check.core.vector_coverage import EVIDENCE
+    from pkcs11_check.core.worker_observations import WorkerResourceObservation
+
+    def reject_process(*_args, **_kwargs):
+        pytest.fail("Pure vector receipt test dispatched a subprocess")
+
+    monkeypatch.setattr(subprocess, "Popen", reject_process)
+    started = tuple(ReceiptWorkerBinding(worker, i, None) for i, worker in enumerate(_WORKERS))
+    final = tuple(replace(worker, raw_slot_id=i * 4) for i, worker in enumerate(started))
+    binding = replace(scenario.binding, worker_bindings=started)
+    batches = replace(scenario, binding=binding).freeze()
+    targets = tuple(
+        PreparedTarget(w, f"reservation-{i}", f"generation-{i}") for i, w in enumerate(_WORKERS)
+    )
+    scheduled = tuple(
+        WorkUnit(batch.key, (target.alias,)) for batch, target in zip(batches, targets, strict=True)
+    )
+    assignments = tuple(Assignment(unit, i, targets[i], i) for i, unit in enumerate(scheduled))
+    resources = tuple(
+        WorkerResourceObservation(
+            row.worker_id,
+            binding.attempt_id,
+            slot_index=row.slot_index,
+            raw_slot_id=row.raw_slot_id,
+        )
+        for row in final
+    )
+    dispositions = tuple(
+        IndependentUnitDisposition(a, batches[i].portable_ids, "verified", 0, "d" * 64, None)
+        for i, a in enumerate(assignments)
+    )
+
+    def recorded(i: int) -> evidence.VectorBatchReport:
+        rows = [
+            {
+                "$report_type": "TestReport",
+                "nodeid": node,
+                "when": phase,
+                "outcome": "passed",
+                "duration": 0.001,
+                "user_properties": [
+                    [
+                        EVIDENCE,
+                        {"schema": 1, "id": vector_id(node), "stage": "checked", "reason": None},
+                    ]
+                ]
+                if phase == "call"
+                else [],
+            }
+            for node in batches[i].display_ids
+            for phase in ("setup", "call", "teardown")
+        ]
+        return evidence.VectorBatchReport(
+            assignments[i],
+            0,
+            (
+                {"$report_type": "SessionStart"},
+                *rows,
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ),
+        )
+
+    reports = (recorded(1), recorded(0))
+    if mode in ("partial", "not-started"):
+        reports = reports[:1]
+        dispositions = (
+            replace(
+                dispositions[0],
+                status="unconfirmed" if mode == "partial" else "not-started",
+                target_observation_sha256=None,
+                reason="incomplete",
+                raw_code=2 if mode == "partial" else None,
+            ),
+            dispositions[1],
+        )
+    elif mode == "swapped":
+        reports = replace(reports[0], records=reports[1].records), reports[1]
+    elif mode == "raw-code":
+        dispositions = replace(dispositions[0], raw_code=1), dispositions[1]
+    elif mode == "stale":
+        job = replace(assignments[0], target=replace(targets[0], generation="new-generation"))
+        dispositions = replace(dispositions[0], assignment=job), dispositions[1]
+        reports = reports[0], replace(reports[1], assignment=job)
+    elif mode == "duplicate":
+        reports = reports[0], reports[0]
+
+    def project():
+        return evidence.project_independent_vector_attempt(
+            binding,
+            batches,
+            reports,
+            root=scenario.root,
+            scheduled=scheduled,
+            prepared_targets=targets,
+            worker_bindings=final,
+            local_module=ClientModuleObservation(unavailable_reason="not_available"),
+            resources=resources,
+            dispositions=tuple(reversed(dispositions)),
+        )
+
+    if mode in {"swapped", "raw-code", "stale", "duplicate"}:
+        with pytest.raises(ValueError):
+            project()
+        return
+    result, portable = project()
+    qualified = (
+        set(batches[1].portable_ids) if mode != "complete" else set(binding.assignment.nodeids)
+    )
+    missing = tuple(sorted(set(binding.assignment.nodeids) - qualified))
+    assert result.outcomes == dict.fromkeys(qualified, "passed")
+    assert result.unaccounted_nodeids == portable.unaccounted_nodeids == missing
+    assert {row.ordinal: row.disposition for row in portable.worker_evidence.units} == (
+        {0: "verified", 1: "verified"}
+        if mode == "complete"
+        else {0: "unconfirmed", 1: "verified"}
+        if mode == "partial"
+        else {1: "verified"}
+    )
+    assert [row["worker_id"] for row in portable.independent_worker_units] == (
+        ["two"] if mode == "not-started" else ["one", "two"]
+    )
+    assert all(
+        "generation" not in str(row) and str(scenario.root) not in str(row)
+        for row in portable.independent_worker_units
+    )
+
+    _verify_indexed_vector_projection(tmp_path, binding, batches, reports, result, portable, mode)
+
+
+def _verify_indexed_vector_projection(tmp_path, binding, batches, reports, result, portable, mode):
+    import json
+    from xml.etree import ElementTree
+
+    from pkcs11_check.core import shard_execution
+    from tests.test_receipt_index import invoke, packet, sha
+
+    # The test constructs stock terminal artifacts from inert observations. It
+    # does not act as a product publisher or claim native cleanup evidence.
+    output = tmp_path / "arithmetic-attempt"
+    output.mkdir()
+    snapshot = {
+        "report.jsonl": b"".join(
+            json.dumps(row).encode() + b"\n"
+            for report in sorted(reports, key=lambda report: report.assignment.unit_index)
+            for row in report.records
+        ),
+        "results.json": json.dumps(
+            {
+                "tool": "pkcs11-check",
+                "kind": "test-run",
+                "units": [],
+                "summary": {
+                    "passed": len(result.outcomes),
+                    "total": len(result.outcomes),
+                    "incomplete": mode != "complete",
+                },
+                "independent_worker_units": portable.independent_worker_units,
+            }
+        ).encode(),
+        "outcomes.jsonl": b"".join(
+            json.dumps({"nodeid": node, "outcome": vote}).encode() + b"\n"
+            for node, vote in result.outcomes.items()
+        ),
+        "diagnostics.jsonl": b"",
+    }
+    for leaf, content in snapshot.items():
+        (output / leaf).write_bytes(content)
+    stock = shard_execution.build_terminal_receipt(
+        binding,
+        state="completed" if mode == "complete" else "incomplete",
+        observed_module_sha256=None,
+        observed_count=binding.expected_count,
+        observed_digest=binding.expected_digest,
+        accounted_nodeids=result.outcomes,
+        unaccounted_nodeids=portable.unaccounted_nodeids,
+        artifact_sha256={leaf.partition(".")[0]: sha(output / leaf) for leaf in snapshot},
+        completion_evidence="complete" if mode == "complete" else "prefix",
+        cleanup_evidence="verified" if mode == "complete" else "unknown",
+        terminal_reason=None if mode == "complete" else "interrupted",
+        public_exit_class="clean" if mode == "complete" else "finding_or_incomplete",
+        worker_exit_code=int(mode != "complete"),
+        worker_evidence=portable.worker_evidence,
+    )
+    receipt_path = output / shard_execution.RECEIPT_FILENAME
+    shard_execution.write_shard_receipt(
+        receipt_path, shard_execution.build_started_receipt(binding)
+    )
+    shard_execution.write_shard_receipt(receipt_path, stock)
+    assert shard_execution.load_shard_receipt(receipt_path) == stock
+    receipt_hash = sha(receipt_path)
+    index = packet(binding.plan, [output])
+    index["shards"].append(dict(shard_id=1, attempt_id=None, resource_id=None, receipt_sha256=None))
+    merged = invoke(tmp_path, [output], index=index, code=1, flags=("--case-junit",))
+    shard = merged["shards"]["plan"]
+    assert shard["missing_shard_ids"] == [1] and shard["shards"][0]["included"]
+    assert merged["summary"]["passed"] == len(result.outcomes) and merged["summary"]["incomplete"]
+    assert {
+        row["worker_id"]: row["nodeids"]
+        for row in shard["shards"][0]["worker_units"]
+        if row["disposition"] == "verified"
+    } == {
+        ("one" if i == 0 else "two"): sorted(batches[i].portable_ids)
+        for i in ((0, 1) if mode == "complete" else (1,))
+    }
+    assert all(
+        not row["nodeids"]
+        for row in shard["shards"][0]["worker_units"]
+        if row["disposition"] == "unconfirmed"
+    )
+    coverage = shard["vector_coverage"]
+    assert coverage["positive_checks"] == (len(result.outcomes) if mode == "complete" else 0)
+    assert coverage["resource_attribution"] == "shard-attempt"
+    assert set(coverage["states"]) == (
+        {"checked", "missing"} if mode == "complete" else {"unfinished", "missing"}
+    )
+    cases = {
+        row.attrib["name"]: row
+        for row in ElementTree.parse(tmp_path / "merged/junit.xml").findall(".//testcase")
+        if row.get("classname") == "pkcs11-check.cases"
+    }
+    assert set(cases) == set(binding.plan.admitted)
+    assert {node for node, row in cases.items() if not len(row)} == (
+        set(result.outcomes) if mode == "complete" else set()
+    )
+    assert sha(receipt_path) == receipt_hash

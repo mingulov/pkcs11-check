@@ -133,11 +133,39 @@ def project_independent_attempt(
     """
     if binding.plan.schema != INDEPENDENT_SCHEMA:
         raise ValueError("Independent attempt projection requires a version-3 plan")
+    expected_units = _attempt_roster(
+        units,
+        assigned=frozenset(binding.assignment.nodeids),
+        files=frozenset(binding.assignment.files),
+    )
+    return _project_independent_units(
+        binding,
+        units=units,
+        expected_units=expected_units,
+        prepared_targets=prepared_targets,
+        worker_bindings=worker_bindings,
+        local_module=local_module,
+        resources=resources,
+        dispositions=dispositions,
+        outcome_by_node=outcome_by_node,
+    )
+
+
+def _project_independent_units(
+    binding: ShardBinding,
+    *,
+    units: tuple[IndependentFileUnit | IndependentVectorBatch, ...],
+    expected_units: tuple[WorkUnit, ...],
+    prepared_targets: tuple[PreparedTarget, ...],
+    worker_bindings: tuple[ReceiptWorkerBinding, ...],
+    local_module: ClientModuleObservation | None,
+    resources: tuple[WorkerResourceObservation, ...],
+    dispositions: tuple[IndependentUnitDisposition, ...],
+    outcome_by_node: Mapping[str, str],
+) -> IndependentAttemptProjection:
+    """Share the V3 wire fold only after the caller validates its complete unit roster."""
     workers = _prepared_workers(binding.worker_bindings, worker_bindings, prepared_targets)
     assigned = frozenset(binding.assignment.nodeids)
-    expected_units = _attempt_roster(
-        units, assigned=assigned, files=frozenset(binding.assignment.files)
-    )
     if any(
         not isinstance(node, str) or node not in assigned or outcome not in RESULT_OUTCOME_KEYS
         for node, outcome in outcome_by_node.items()

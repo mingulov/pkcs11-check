@@ -8,7 +8,12 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from pkcs11_check.core.independent_attempt import _case_aliases, _read_verified_sessions
+from pkcs11_check.core.independent_attempt import (
+    IndependentAttemptProjection,
+    _case_aliases,
+    _project_independent_units,
+    _read_verified_sessions,
+)
 from pkcs11_check.core.independent_vector_scope import IndependentVectorBatch, _vector_batch_key
 from pkcs11_check.core.report_log import lifecycle_failed
 from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA
@@ -16,8 +21,14 @@ from pkcs11_check.core.test_selection import compute_collection_sha256
 from pkcs11_check.core.vector_coverage import VectorAudit
 
 if TYPE_CHECKING:
-    from pkcs11_check.core.local_workers import Assignment, PreparedTarget
+    from pkcs11_check.core.file_runner import IndependentUnitDisposition
+    from pkcs11_check.core.independent_receipt_evidence import ReceiptWorkerBinding
+    from pkcs11_check.core.local_workers import Assignment, PreparedTarget, WorkUnit
     from pkcs11_check.core.shard_execution import ShardBinding
+    from pkcs11_check.core.worker_observations import (
+        ClientModuleObservation,
+        WorkerResourceObservation,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,3 +191,58 @@ def reconcile_vector_batches(
         tuple(sorted(checked)),
         tuple(sorted(assigned - outcomes.keys())),
     )
+
+
+def project_independent_vector_attempt(
+    binding: ShardBinding,
+    batches: tuple[IndependentVectorBatch, ...],
+    reports: tuple[VectorBatchReport, ...],
+    *,
+    root: Path,
+    scheduled: tuple[WorkUnit, ...],
+    prepared_targets: tuple[PreparedTarget, ...],
+    worker_bindings: tuple[ReceiptWorkerBinding, ...],
+    local_module: ClientModuleObservation | None,
+    resources: tuple[WorkerResourceObservation, ...],
+    dispositions: tuple[IndependentUnitDisposition, ...],
+) -> tuple[ReconciledVectorBatches, IndependentAttemptProjection]:
+    """Bind vector case/effect evidence to the same V3 receipt units as whole files.
+
+    All arguments are parent-owned snapshots. An unconfirmed or known-unstarted
+    unit can have no report eligible for analysis. This does not discover or
+    launch workers, establish cleanup, or write a terminal receipt.
+    """
+    if tuple(unit.key for unit in scheduled) != tuple(batch.key for batch in batches) or any(
+        type(item.assignment.issue_order) is not int for item in dispositions
+    ):
+        raise ValueError("Invalid independent vector booking roster")
+    ordered = tuple(sorted(dispositions, key=lambda item: item.assignment.issue_order))
+    expected_reports = {
+        item.assignment.unit_index: (item.assignment, item.raw_code)
+        for item in ordered
+        if item.status == "verified"
+    }
+    actual_reports = {
+        report.assignment.unit_index: (report.assignment, report.raw_code) for report in reports
+    }
+    if len(actual_reports) != len(reports) or expected_reports != actual_reports:
+        raise ValueError("Vector reports do not match the verified parent dispositions")
+    reconciled = reconcile_vector_batches(
+        binding,
+        batches,
+        reports,
+        issued=tuple(item.assignment for item in ordered),
+        root=root,
+    )
+    portable = _project_independent_units(
+        binding,
+        units=batches,
+        expected_units=scheduled,
+        prepared_targets=prepared_targets,
+        worker_bindings=worker_bindings,
+        local_module=local_module,
+        resources=resources,
+        dispositions=ordered,
+        outcome_by_node=reconciled.outcomes,
+    )
+    return reconciled, portable
