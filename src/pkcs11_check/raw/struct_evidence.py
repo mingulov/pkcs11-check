@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterable
 from ctypes import Structure, addressof, byref, memmove, memset, sizeof, string_at
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 _MARKER = 0xA5
@@ -12,6 +12,8 @@ _MARKER = 0xA5
 class StructureEvidence:
     ckrs: tuple[int, ...]
     samples: tuple[dict[str, bytes], ...]
+    #: Bits that were 0 before a successful call and 1 after it: certainly the module's.
+    set_bits: dict[str, bytes] = field(default_factory=dict)
 
 
 def observe_structure(
@@ -52,4 +54,11 @@ def observe_structure(
                 # of the first candidate. Cross-confirm the first candidate;
                 # no need to assert the first snapshot was independently whole.
                 samples[i][name] = raw
-    return StructureEvidence(tuple(ckrs), tuple(samples))
+    set_bits = {name: bytes(member.size) for name, member in layout.items()}
+    for snapshot, prefill in zip(snapshots, prefills, strict=True):
+        for name, raw in snapshot.items():
+            set_bits[name] = bytes(
+                bits | (after & ~before)
+                for bits, after, before in zip(set_bits[name], raw, prefill[name], strict=True)
+            )
+    return StructureEvidence(tuple(ckrs), tuple(samples), set_bits)

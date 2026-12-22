@@ -135,6 +135,14 @@ def _unmeasured_info(entry: MechEntry, field: str) -> NoReturn:
     )
 
 
+def _require_flag(entry: MechEntry, flag: int, name: str) -> None:
+    if entry.flags & int(flag):
+        return
+    if entry.info_error is not None:
+        pytest.skip(f"{entry.mech_name}: {name} unknown, C_GetMechanismInfo could not confirm it")
+    pytest.skip(f"{entry.mech_name}: {name} not advertised")
+
+
 class TestMechFlags:
     """Validate mechanism flags reported by C_GetMechanismInfo."""
 
@@ -412,8 +420,7 @@ class TestMechFlagBehavioralConformance:
         self, p11_module_session: RawSession, mech_any_entry: MechEntry
     ) -> None:
         entry = mech_any_entry
-        if not (entry.flags & int(CKF_ENCRYPT)):
-            pytest.skip(f"{entry.mech_name}: CKF_ENCRYPT not advertised")
+        _require_flag(entry, CKF_ENCRYPT, "CKF_ENCRYPT")
         rv = _probe_init_with_key(p11_module_session, "C_EncryptInit", entry.mech_id)
         try:
             _assert_not_lie(
@@ -433,8 +440,7 @@ class TestMechFlagBehavioralConformance:
         self, p11_module_session: RawSession, mech_any_entry: MechEntry
     ) -> None:
         entry = mech_any_entry
-        if not (entry.flags & int(CKF_DECRYPT)):
-            pytest.skip(f"{entry.mech_name}: CKF_DECRYPT not advertised")
+        _require_flag(entry, CKF_DECRYPT, "CKF_DECRYPT")
         rv = _probe_init_with_key(p11_module_session, "C_DecryptInit", entry.mech_id)
         try:
             _assert_not_lie(
@@ -454,8 +460,7 @@ class TestMechFlagBehavioralConformance:
         self, p11_module_session: RawSession, mech_any_entry: MechEntry
     ) -> None:
         entry = mech_any_entry
-        if not (entry.flags & int(CKF_DIGEST)):
-            pytest.skip(f"{entry.mech_name}: CKF_DIGEST not advertised")
+        _require_flag(entry, CKF_DIGEST, "CKF_DIGEST")
         rv = _probe_digest_init(p11_module_session, entry.mech_id)
         try:
             _assert_not_lie(
@@ -475,8 +480,7 @@ class TestMechFlagBehavioralConformance:
         self, p11_module_session: RawSession, mech_any_entry: MechEntry
     ) -> None:
         entry = mech_any_entry
-        if not (entry.flags & int(CKF_SIGN)):
-            pytest.skip(f"{entry.mech_name}: CKF_SIGN not advertised")
+        _require_flag(entry, CKF_SIGN, "CKF_SIGN")
         rv = _probe_init_with_key(p11_module_session, "C_SignInit", entry.mech_id)
         try:
             _assert_not_lie(
@@ -496,8 +500,7 @@ class TestMechFlagBehavioralConformance:
         self, p11_module_session: RawSession, mech_any_entry: MechEntry
     ) -> None:
         entry = mech_any_entry
-        if not (entry.flags & int(CKF_VERIFY)):
-            pytest.skip(f"{entry.mech_name}: CKF_VERIFY not advertised")
+        _require_flag(entry, CKF_VERIFY, "CKF_VERIFY")
         rv = _probe_init_with_key(p11_module_session, "C_VerifyInit", entry.mech_id)
         # C_VerifyFinal needs an input signature; skip cleanup — Final
         # without buffer is best-effort only.  Module may end up in odd
@@ -510,8 +513,7 @@ class TestMechFlagBehavioralConformance:
         self, p11_module_session: RawSession, mech_any_entry: MechEntry
     ) -> None:
         entry = mech_any_entry
-        if not (entry.flags & int(CKF_SIGN_RECOVER)):
-            pytest.skip(f"{entry.mech_name}: CKF_SIGN_RECOVER not advertised")
+        _require_flag(entry, CKF_SIGN_RECOVER, "CKF_SIGN_RECOVER")
         rv = _probe_init_with_key(p11_module_session, "C_SignRecoverInit", entry.mech_id)
         _assert_not_lie(
             p11_module_session, entry, "CKF_SIGN_RECOVER", "C_SignRecoverInit", rv, key_role="sign"
@@ -521,8 +523,7 @@ class TestMechFlagBehavioralConformance:
         self, p11_module_session: RawSession, mech_any_entry: MechEntry
     ) -> None:
         entry = mech_any_entry
-        if not (entry.flags & int(CKF_VERIFY_RECOVER)):
-            pytest.skip(f"{entry.mech_name}: CKF_VERIFY_RECOVER not advertised")
+        _require_flag(entry, CKF_VERIFY_RECOVER, "CKF_VERIFY_RECOVER")
         rv = _probe_init_with_key(p11_module_session, "C_VerifyRecoverInit", entry.mech_id)
         _assert_not_lie(
             p11_module_session,

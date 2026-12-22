@@ -18,6 +18,9 @@ class MechanismInfoEvidence:
     ckrs: tuple[int, ...]
     samples: tuple[dict[str, int], ...]
     fields: dict[str, int]
+    #: Flags the module set itself. Complete also for a module that only ORs its flags into
+    #: the caller's structure, because the second call starts with every unset bit at 0.
+    set_flags: int = 0
 
 
 def observe_mechanism_info(raw: "RawPKCS11", slot_id: int, mechanism: int) -> MechanismInfoEvidence:
@@ -37,4 +40,5 @@ def observe_mechanism_info(raw: "RawPKCS11", slot_id: int, mechanism: int) -> Me
         for key, value in first.items()
         if later and key in later[0] and later[0][key] == value
     }
-    return MechanismInfoEvidence(result.ckrs, samples, fields)
+    set_flags = int.from_bytes(result.set_bits["flags"], sys.byteorder)
+    return MechanismInfoEvidence(result.ckrs, samples, fields, set_flags)
