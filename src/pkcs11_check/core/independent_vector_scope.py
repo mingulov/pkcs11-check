@@ -31,6 +31,25 @@ class IndependentVectorBatch:
     parent_display_ids: tuple[str, ...]
 
 
+def _vector_batch_key(
+    binding: ShardBinding,
+    head: str,
+    members: tuple[str, ...],
+    *,
+    parent_count: int,
+    parent_sha256: str,
+) -> str:
+    identity = compute_batch_id(
+        source=head,
+        source_collection_count=parent_count,
+        source_collection_sha256=parent_sha256,
+        nodeids=members,
+    )
+    plan = binding.plan
+    namespace = f"vector-batch-v1:{plan.plan_id}:{plan.transport_id}:{binding.shard_index}:"
+    return "vector-batch-" + hashlib.sha256((namespace + identity).encode("ascii")).hexdigest()
+
+
 def _confirmed_collection(
     root: Path,
     parents: frozenset[str],
@@ -135,8 +154,8 @@ def freeze_independent_vector_batches(
         parent_display[head].append(display)
     parent_ids = {head: tuple(nodes) for head, nodes in parent_portable.items()}
     parent_displays = {head: tuple(nodes) for head, nodes in parent_display.items()}
-    parent_hashes = {head: compute_collection_sha256(nodes) for head, nodes in parent_ids.items()}
 
+    parent_hashes = {head: compute_collection_sha256(nodes) for head, nodes in parent_ids.items()}
     booked: set[str] = set()
     frozen = []
     for batch in batches:
@@ -152,14 +171,13 @@ def freeze_independent_vector_batches(
             raise ValueError("A local vector batch must be disjoint and within the assignment")
         (head,) = heads
         portable_ids = tuple(sorted(members, key=ordering.__getitem__))
-        identity = compute_batch_id(
-            source=head,
-            source_collection_count=len(parent_ids[head]),
-            source_collection_sha256=parent_hashes[head],
-            nodeids=portable_ids,
+        key = _vector_batch_key(
+            binding,
+            head,
+            portable_ids,
+            parent_count=len(parent_ids[head]),
+            parent_sha256=parent_hashes[head],
         )
-        namespace = f"vector-batch-v1:{plan.plan_id}:{plan.transport_id}:{binding.shard_index}:"
-        key = "vector-batch-" + hashlib.sha256((namespace + identity).encode("ascii")).hexdigest()
         frozen.append(
             IndependentVectorBatch(
                 key,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,11 @@ from pkcs11_check.core.file_runner import (
     _LocalProcess,
     _LocalProcessOutcome,
     _prepare_local_process,
+)
+from pkcs11_check.core.independent_receipt_evidence import ReceiptWorkerBinding
+from pkcs11_check.core.independent_vector_evidence import (
+    VectorBatchReport,
+    reconcile_vector_batches,
 )
 from pkcs11_check.core.independent_vector_scope import freeze_independent_vector_batches
 from pkcs11_check.core.local_workers import (
@@ -42,6 +48,19 @@ _CONTEST = r"""
 from pathlib import Path
 import pytest
 from pkcs11_check.core.vector_dispatch import select_items
+from pkcs11_check.core.vector_coverage import EVIDENCE
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    # This never claims a provider result: only the fixed toy arithmetic body
+    # was run. Emit the real evidence format only on its completed call.
+    if report.when == "call" and report.passed:
+        report.user_properties = [*report.user_properties, (EVIDENCE, {
+            "schema": 1, "id": item.callspec.params["vec_id"],
+            "stage": "checked", "reason": None,
+        })]
+    return report
 
 def pytest_addoption(parser):
     parser.addoption("--arithmetic-scope")
@@ -181,8 +200,15 @@ def test_two_actual_fixture_free_batches_use_one_source_without_case_overlap(
         (node, node, f"{root / filename}::{node.partition('::')[2]}", ("independent_vector",))
         for node in parent
     )
+    binding = ShardBinding(
+        plan,
+        0,
+        "arithmetic-attempt",
+        "arithmetic-host",
+        worker_bindings=tuple(ReceiptWorkerBinding(role, None, None) for role in roles),
+    )
     batches = freeze_independent_vector_batches(
-        ShardBinding(plan, 0, "arithmetic-attempt", "arithmetic-host"),
+        binding,
         root=root,
         worker_ids=roles,
         worker_collections=dict.fromkeys(roles, forms),
@@ -192,8 +218,10 @@ def test_two_actual_fixture_free_batches_use_one_source_without_case_overlap(
     assert batches[0].key != batches[1].key
     temporary: dict[int, _LocalProcess] = {}
     observed: list[UnitOutcome[_LocalProcessOutcome]] = []
+    issued: list[Assignment] = []
 
     def issue(job: Assignment) -> None:
+        issued.append(job)
         i = job.unit_index
         batch = batches[i]
         temporary[job.issue_order] = _command(
@@ -246,6 +274,65 @@ def test_two_actual_fixture_free_batches_use_one_source_without_case_overlap(
         "right-case01",
         "right-case03",
     ]
+    earned: list[VectorBatchReport] = []
+    for unit in observed:
+        assert unit.handback is not None and type(unit.handback.raw_code) is int
+        report = temporary[unit.assignment.issue_order].report
+        rows = tuple(json.loads(line) for line in report.read_bytes().splitlines())
+        earned.append(VectorBatchReport(unit.assignment, unit.handback.raw_code, rows))
+    received = tuple(reversed(earned))  # completion order is not canonical
+    reconciled = reconcile_vector_batches(
+        binding, batches, received, issued=tuple(issued), root=root
+    )
+    assert tuple(reconciled.batch_owners.items()) == tuple(
+        (batch.key, role) for batch, role in zip(batches, roles, strict=True)
+    )
+    assert reconciled.outcomes == dict.fromkeys(parent, "passed")
+    assert reconciled.checked_nodeids == tuple(sorted(parent))
+    assert not reconciled.unaccounted_nodeids
+    partial = reconcile_vector_batches(
+        binding, batches, (earned[1],), issued=tuple(issued), root=root
+    )
+    assert partial.outcomes == dict.fromkeys(batches[1].portable_ids, "passed")
+    assert partial.unaccounted_nodeids == tuple(sorted(batches[0].portable_ids))
+    assert partial.checked_nodeids == tuple(sorted(batches[1].portable_ids))
+    first, second = earned
+    no_effect = tuple(
+        {**row, "user_properties": []} if row.get("when") == "call" else row
+        for row in first.records
+    )
+    for corrupted in (
+        (first, first),
+        (replace(first, records=second.records), second),
+        (replace(first, raw_code=1), second),
+        (
+            replace(first, assignment=replace(first.assignment, target=second.assignment.target)),
+            second,
+        ),
+        (
+            replace(
+                first,
+                assignment=replace(
+                    first.assignment,
+                    target=replace(first.assignment.target, generation="unexpected-generation"),
+                ),
+            ),
+            second,
+        ),
+        (replace(first, records=first.records + ({"$report_type": "TimeoutExpired"},)), second),
+        (
+            replace(
+                first,
+                records=({"$report_type": "TeardownFinalize", "outcome": "failed"},)
+                + first.records,
+            ),
+            second,
+        ),
+        (replace(first, records=first.records[:-1]), second),
+        (replace(first, records=no_effect), second),
+    ):
+        with pytest.raises(ValueError):
+            reconcile_vector_batches(binding, batches, corrupted, issued=tuple(issued), root=root)
 
 
 def test_foreign_arithmetic_case_refuses_before_any_body(tmp_path: Path) -> None:

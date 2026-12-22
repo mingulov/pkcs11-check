@@ -28,6 +28,7 @@ from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA, _node_digest, _stri
 
 if TYPE_CHECKING:
     from pkcs11_check.core.file_runner import IndependentFileUnit, IndependentUnitDisposition
+    from pkcs11_check.core.independent_vector_scope import IndependentVectorBatch
     from pkcs11_check.core.shard_execution import ShardBinding
     from pkcs11_check.core.worker_observations import (
         ClientModuleObservation,
@@ -227,17 +228,16 @@ def _outcome_records(
             yield row
 
 
-def _outcome_authority(
-    units: tuple[IndependentFileUnit, ...],
-    dispositions: tuple[IndependentUnitDisposition, ...],
-) -> tuple[dict[str, tuple[int, str]], dict[int, int]]:
+def _case_aliases(
+    units: tuple[IndependentFileUnit | IndependentVectorBatch, ...], *, distinct_sources: bool
+) -> dict[str, tuple[int, str]]:
     aliases: dict[str, tuple[int, str]] = {}
     files: set[Path] = set()
     seen: set[str] = set()
     for i, unit in enumerate(units):
         if (
             not unit.source.is_absolute()
-            or unit.source in files
+            or (distinct_sources and unit.source in files)
             or not unit.portable_ids
             or len(unit.portable_ids) != len(unit.display_ids)
         ):
@@ -258,6 +258,14 @@ def _outcome_authority(
             for alias in (normalize_nodeid(display), canonical):
                 if aliases.setdefault(alias, identity) != identity:
                     raise ValueError("Ambiguous alias in independent outcome roster")
+    return aliases
+
+
+def _outcome_authority(
+    units: tuple[IndependentFileUnit, ...],
+    dispositions: tuple[IndependentUnitDisposition, ...],
+) -> tuple[dict[str, tuple[int, str]], dict[int, int]]:
+    aliases = _case_aliases(units, distinct_sources=True)
     issued: set[int] = set()
     verified: dict[int, int] = {}
     for item in dispositions:
@@ -297,6 +305,16 @@ def read_independent_outcomes(
     Diagnostics stay in the original snapshot, not in this portable ledger.
     """
     aliases, verified = _outcome_authority(units, dispositions)
+    return _read_verified_sessions(source, units=units, aliases=aliases, verified=verified)
+
+
+def _read_verified_sessions(
+    source: Path | Iterable[Mapping[str, Any]],
+    *,
+    units: tuple[IndependentFileUnit | IndependentVectorBatch, ...],
+    aliases: Mapping[str, tuple[int, str]],
+    verified: Mapping[int, int],
+) -> Mapping[str, str]:
     closed: set[int] = set()
     ledger: dict[str, str] = {}
     active = failed = False
