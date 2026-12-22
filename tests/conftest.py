@@ -97,7 +97,7 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _keep_run_state_out_of_the_checkout(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _keep_run_state_out_of_the_checkout(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     """Fail a test that runs ``pkcs11-check test`` on the checkout's own state files.
 
     The default state and result paths are relative. Two tests that use them from the
@@ -105,7 +105,7 @@ def _keep_run_state_out_of_the_checkout(monkeypatch: pytest.MonkeyPatch) -> Iter
     must be. ``monkeypatch.chdir(tmp_path)`` gives a test its own.
 
     The refusal is repeated at the end: a CLI runner turns the first one into an exit code,
-    and a test may ignore that.
+    and a test may ignore that. A test that expects the refusal takes it from the list.
     """
     from pkcs11_check.core import _run_guard
 
@@ -122,7 +122,7 @@ def _keep_run_state_out_of_the_checkout(monkeypatch: pytest.MonkeyPatch) -> Iter
         return guard
 
     monkeypatch.setattr(_run_guard, "guard_path_for", checked)
-    yield
+    yield refused
     assert not refused, refused[0]
 
 
