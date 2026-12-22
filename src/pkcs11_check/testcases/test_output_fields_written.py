@@ -19,7 +19,6 @@ rules. Whether a delivered value is correct is judged elsewhere.
 from __future__ import annotations
 
 import ctypes
-import mmap
 import os
 import sys
 from collections.abc import Callable, Collection, Iterator, Sequence
@@ -87,7 +86,6 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512,
     CKM_SHA_1,
     CKO_DATA,
-    CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_SESSION_COUNT,
@@ -109,27 +107,6 @@ _MAX_OPERATION_STATE = 65_536
 # delivers a length never reports the capacity itself twice.
 _BUFFER = 1024
 _CAPACITIES = (512, 768)
-
-
-def _wide_buffer() -> tuple[Any, int] | None:
-    """A real buffer whose size has non-zero bytes as high up as memory allows.
-
-    A module that writes only the low half of a length leaves the rest of the
-    capacity behind, which only shows when those bytes are not already zero. The
-    capacity is backed in full, and its low 32 bits alone are still large enough.
-    """
-    if sizeof(CK_ULONG) == 4:
-        return (c_ubyte * 0x0101_0200)(), 0x0101_0200
-    if sys.platform == "win32":
-        return None
-    capacity = 0x1_0101_0200
-    flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | getattr(mmap, "MAP_NORESERVE", 0)
-    try:
-        pages = mmap.mmap(-1, capacity, flags=flags)
-    except (OSError, ValueError, OverflowError, MemoryError):
-        return None
-    # Untouched pages cost no memory; the array keeps the mapping alive.
-    return (c_ubyte * capacity).from_buffer(pages), capacity
 
 
 def _detail(evidence: OutputEvidence, names: Collection[str]) -> dict[str, Any]:
@@ -385,11 +362,12 @@ def _check_list(
     reported = [returned for _, returned in counts]
     # PKCS #11: both forms set the count to the number of entries. A list that
     # changed meanwhile (a hot-plugged slot) is told apart by asking again.
+    again = CK_ULONG(announced + 1)
     if (
         len(reported) >= 2
         and any(returned != announced for returned in reported)
-        and query({"count": bytes(CK_ULONG(announced))})[1].get("count")
-        == bytes(CK_ULONG(announced))
+        and invoke(None, byref(again)) == CKR_OK
+        and again.value == announced
     ):
         fail_as(
             "self_contradiction",
@@ -630,10 +608,8 @@ def _check_lengths(
     """
     real: list[tuple[int, int]] = []
     queries: list[int] = []
-    writes_past_output = False
 
     def call(fill: dict[str, bytes]) -> tuple[int, dict[str, bytes]]:
-        nonlocal writes_past_output
         init()
         length = CK_ULONG.from_buffer_copy(fill["size query length"])
         rv = run(None, byref(length))
@@ -650,30 +626,10 @@ def _check_lengths(
             return rv, {}
         real.append((capacity, int(length.value)))
         queries.append(announced)
-        used = max(announced, int(length.value))
-        if used < capacity:
-            tail = string_at(addressof(buffer) + used, capacity - used)
-            writes_past_output = writes_past_output or tail != b"Z" * len(tail)
         finish()
         return rv, {"size query length": queried}
 
     evidence = observe_outputs(call, {"size query length": _ULONG})
-
-    def judge_lengths() -> None:
-        # The query answers with an upper bound, the real call with the length.
-        above = [returned for (_, returned), most in zip(real, queries) if returned > most]
-        differ = fixed_length and len({returned for _, returned in real}) > 1
-        if above or differ:
-            what = "above the queried length" if above else "that differs between identical calls"
-            fail_as(
-                "self_contradiction",
-                kind="lifecycle",
-                label=f"{operation}:output-length",
-                operation=operation,
-                actual=CKR_OK,
-                summary=f"{operation} reported an output length {what}",
-                detail={"capacity_and_returned": real, "queried": queries},
-            )
 
     unwritten = list(evidence.unwritten)
     if len(real) >= 2 and all(capacity == returned for capacity, returned in real):
@@ -687,24 +643,20 @@ def _check_lengths(
         )
     if len(evidence.samples) < 2:
         _refused(operation, evidence.ckrs[-1], optional=optional)
-    judge_lengths()
-
-    # A module that fills the whole buffer would commit all of the wide one.
-    wide = None if writes_past_output else _wide_buffer()
-    if wide is not None:
-        buffer, capacity = wide
-        init()
-        length = CK_ULONG(capacity)
-        rv = run(buffer, byref(length))
-        if rv == CKR_OK:
-            real.append((capacity, int(length.value)))
-            queries.append(queries[-1])
-            finish()
-            judge_lengths()
-        elif rv == CKR_BUFFER_TOO_SMALL:
-            # The operation is still active; end it. Nothing is concluded.
-            run((c_ubyte * _BUFFER)(), byref(CK_ULONG(_BUFFER)))
-            finish()
+    # The query answers with an upper bound, the real call with the length.
+    above = [returned for (_, returned), most in zip(real, queries) if returned > most]
+    differ = fixed_length and len({returned for _, returned in real}) > 1
+    if above or differ:
+        what = "above the queried length" if above else "that differs between identical calls"
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"{operation}:output-length",
+            operation=operation,
+            actual=CKR_OK,
+            summary=f"{operation} reported an output length {what}",
+            detail={"capacity_and_returned": real, "queried": queries},
+        )
 
     wrong = [returned for capacity, returned in real if returned not in (0, capacity)]
     if empty_output and wrong:

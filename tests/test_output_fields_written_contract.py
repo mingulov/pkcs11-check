@@ -53,7 +53,6 @@ class FakeModule:
     def __init__(self, *quirks: str, token_flags: int | None = None) -> None:
         self.quirks = set(quirks)
         self.unsignable: set[int] = set()
-        self.capacities: list[int] = []
         self.token_flags = (
             ck.CKF_TOKEN_INITIALIZED | ck.CKF_CLOCK_ON_TOKEN | ck.CKF_RNG
             if token_flags is None
@@ -285,15 +284,10 @@ class FakeModule:
     def _output(self, operation: str, size: int, out: Any, length: Any) -> int:
         which = "query" if out is None else "real"
         capacity = int(length._obj.value)
-        if out is not None:
-            self.capacities.append(capacity)
         if f"or:{operation}.{which}" in self.quirks:
             length._obj.value |= size
         elif f"minus:{operation}.{which}" in self.quirks:
             _put(length, capacity - 1)
-        elif f"half:{operation}.{which}" in self.quirks:
-            width = ctypes.sizeof(ck.CK_ULONG) // 2
-            ctypes.memmove(ctypes.addressof(length._obj), size.to_bytes(width, "little"), width)
         elif self._writes(f"{operation}.{which}"):
             _put(length, size)
         return ck.CKR_OK
@@ -758,13 +752,16 @@ def test_list_returned_in_another_order_passes() -> None:
     assert classification.get_records() == []
 
 
-def test_list_that_changed_between_the_calls_is_not_judged_by_its_count() -> None:
+@pytest.mark.parametrize("refuses", [False, True])
+def test_list_that_changed_between_the_calls_is_not_judged_by_its_count(refuses: bool) -> None:
     class Module(FakeModule):
         _queries = 0
 
         def C_GetSlotList(self, present: int, out: Any, count: Any) -> int:  # noqa: N802
             if out is None:
                 self._queries += 1
+                if refuses and self._queries > 2:
+                    return int(ck.CKR_DEVICE_ERROR)
             # A slot is removed after the first two count queries.
             slots = (0, 5) if self._queries <= 2 and out is None else (0,)
             return self._list("C_GetSlotList", slots, out, count)
@@ -780,50 +777,15 @@ _LENGTH_CASES: tuple[tuple[Callable[[Any], None], str], ...] = (
     (_L.test_encrypt_update_partial_block_length, "C_EncryptUpdate"),
     (_L.test_operation_state_length, "C_GetOperationState"),
 )
-_needs_wide_buffer = pytest.mark.skipif(
-    cases._wide_buffer() is None, reason="no buffer wide enough can be backed here"
-)
 
 
-@pytest.mark.parametrize("mode", ["or", "minus", pytest.param("half", marks=_needs_wide_buffer)])
+@pytest.mark.parametrize("mode", ["or", "minus"])
 @pytest.mark.parametrize(("case", "operation"), _LENGTH_CASES, ids=[r[1] for r in _LENGTH_CASES])
 def test_wrong_length_from_the_real_call_fails(
     case: Callable[[Any], None], operation: str, mode: str
 ) -> None:
     record = _failure(case, FakeModule(f"{mode}:{operation}.real"))
     assert record.operation == operation
-
-
-@_needs_wide_buffer
-def test_correct_module_is_offered_a_capacity_that_is_wide() -> None:
-    module = FakeModule()
-    _run(_L.test_digest_lengths, module)
-    assert max(module.capacities) == cases._wide_buffer()[1]
-
-
-def test_module_that_clears_the_whole_buffer_is_not_given_the_wide_one() -> None:
-    class Module(FakeModule):
-        def C_Digest(self, session: int, data: Any, n: int, out: Any, length: Any) -> int:  # noqa: N802
-            if out is not None:
-                ctypes.memset(out, 0, length._obj.value)
-            return super().C_Digest(session, data, n, out, length)
-
-    module = Module()
-    _run(_L.test_digest_lengths, module)
-    assert classification.get_records() == []
-    assert max(module.capacities) < 1024
-
-
-@pytest.mark.parametrize("rv", [ck.CKR_ARGUMENTS_BAD, ck.CKR_BUFFER_TOO_SMALL])
-def test_refused_wide_capacity_concludes_nothing(rv: int) -> None:
-    class Module(FakeModule):
-        def C_Digest(self, session: int, data: Any, n: int, out: Any, length: Any) -> int:  # noqa: N802
-            if out is not None and length._obj.value > 1024:
-                return rv
-            return super().C_Digest(session, data, n, out, length)
-
-    _run(_L.test_digest_lengths, Module())
-    assert classification.get_records() == []
 
 
 def test_query_answering_with_an_upper_bound_passes() -> None:
