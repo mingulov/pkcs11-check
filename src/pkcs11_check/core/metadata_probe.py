@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._durability_io import write_sidecar_atomic
 from pkcs11_check.core.call_counters import (
     CounterPersistenceError,
     counted_bucket,
@@ -47,6 +48,13 @@ from pkcs11_check.core.preflight import (
     collect_preflight_counters,
     preflight_child_env,
     retain_child_snapshot,
+)
+from pkcs11_check.core.probe_cleanup import (
+    ProbeLifetime,
+    checkpoint_id_for_child,
+    pending_cleanup,
+    read_pending_checkpoint,
+    with_cleanup,
 )
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.raw.types_std import CK_INFO, CKR_OK
@@ -105,7 +113,9 @@ def engaged_metadata_counters() -> PreflightCounters | None:
     return PreflightCounters.resolve_from_env(unit=METADATA_UNIT, attempt=_next_metadata_attempt())
 
 
-def collect_library_info(module_path: str | Path, *, interface: str = "auto") -> dict[str, Any]:
+def collect_library_info(
+    module_path: str | Path, *, interface: str = "auto", lifetime: ProbeLifetime | None = None
+) -> dict[str, Any]:
     """Load the module and read ``CK_INFO``; return the raw child payload.
 
     Runs in the metadata child (and in-process in tests). The ``C_GetInfo``
@@ -119,6 +129,8 @@ def collect_library_info(module_path: str | Path, *, interface: str = "auto") ->
     """
     try:
         p11 = load_module(Path(module_path), interface=interface)
+        if lifetime is not None:
+            lifetime.module = p11
     except CounterPersistenceError as exc:
         return {
             "status": "error",
@@ -183,6 +195,7 @@ class MetadataResult:
     # exit without output, nonzero exit). The CLI warns on every error
     # reason except the census-owned load/query pair (CX7a).
     reason: str | None = None
+    helper_cleanup: dict[str, Any] | None = None
 
 
 class _OutputError(ValueError):
@@ -272,7 +285,9 @@ def run_metadata_child(
         "--output",
         str(output_path),
     ]
-    process = subprocess.Popen(cmd, env=preflight_child_env(counters))
+    env = preflight_child_env(counters)
+    checkpoint_id = checkpoint_id_for_child(env)
+    process = subprocess.Popen(cmd, env=env)
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None
     observed_exit = False
@@ -296,6 +311,22 @@ def run_metadata_child(
             exit_observed=observed_exit,
         )
 
+    def _interrupted_fields() -> dict[str, Any]:
+        if not observed_exit:
+            return {}
+        pending = read_pending_checkpoint(output_path, checkpoint_id)
+        if pending is None:
+            return {}
+        rv = pending.get("rv")
+        return {
+            "rv": rv if type(rv) is int else None,
+            "info": {k: pending[k] for k in _INFO_KEYS}
+            if all(k in pending for k in _INFO_KEYS)
+            else None,
+            "helper_cleanup": pending["helper_cleanup"],
+            "reason": "helper_finalize_interrupted",
+        }
+
     try:
         try:
             returncode = process.wait(timeout=timeout)
@@ -306,11 +337,10 @@ def run_metadata_child(
             observation = build_process_observation(
                 str(module), METADATA_PHASE, 0, killed_rc, timed_out=True
             )
-            _retain("timeout", None, returncode=killed_rc, timed_out=True)
+            details = _interrupted_fields()
+            _retain("timeout", details.get("reason"), returncode=killed_rc, timed_out=True)
             return MetadataResult(
-                status="timeout",
-                observation=dict(observation),
-                abandoned=abandoned,
+                status="timeout", observation=dict(observation), abandoned=abandoned, **details
             )
     except BaseException:
         try:
@@ -330,6 +360,12 @@ def run_metadata_child(
             _retain("error", None, returncode=returncode, timed_out=False)
             return MetadataResult(status="error", error=str(exc), reason="metadata_output_unusable")
         child_status = data.get("status")
+        helper = data.get("helper_cleanup")
+        helper = (
+            {k: v for k, v in helper.items() if k != "checkpoint_id"}
+            if isinstance(helper, dict)
+            else None
+        )
         if child_status == "ok":
             try:
                 info = {key: data[key] for key in _INFO_KEYS}
@@ -343,7 +379,7 @@ def run_metadata_child(
             rv = data.get("rv")
             _retain("ok", None, returncode=returncode, timed_out=False)
             ok_rv = rv if isinstance(rv, int) and not isinstance(rv, bool) else None
-            return MetadataResult(status="ok", info=info, rv=ok_rv)
+            return MetadataResult(status="ok", info=info, rv=ok_rv, helper_cleanup=helper)
         if child_status == "non_ok":
             rv = data.get("rv")
             if not isinstance(rv, int) or isinstance(rv, bool):
@@ -354,7 +390,7 @@ def run_metadata_child(
                     reason="metadata_output_unusable",
                 )
             _retain("error", "c_get_info_non_ok", returncode=returncode, timed_out=False)
-            return MetadataResult(status="non_ok", rv=rv)
+            return MetadataResult(status="non_ok", rv=rv, helper_cleanup=helper)
         if child_status == "error":
             reason = data.get("reason")
             _retain(
@@ -364,10 +400,16 @@ def run_metadata_child(
                 timed_out=False,
             )
             error = data.get("error")
+            rv = data.get("rv")
             return MetadataResult(
                 status="error",
+                rv=rv if helper and type(rv) is int else None,
                 error=error if isinstance(error, str) else "metadata child reported an error",
                 reason=reason if isinstance(reason, str) else None,
+                info={k: data[k] for k in _INFO_KEYS}
+                if helper and all(k in data for k in _INFO_KEYS)
+                else None,
+                helper_cleanup=helper,
             )
         _retain("error", None, returncode=returncode, timed_out=False)
         return MetadataResult(
@@ -386,17 +428,20 @@ def run_metadata_child(
         )
 
     if is_crash_returncode(returncode):
-        _retain("crashed", None, returncode=returncode, timed_out=False)
+        details = _interrupted_fields()
+        _retain("crashed", details.get("reason"), returncode=returncode, timed_out=False)
         return MetadataResult(
             status="crashed",
             error=f"metadata child crashed ({crash_detail_name(returncode)})",
             observation=dict(build_process_observation(str(module), METADATA_PHASE, 0, returncode)),
+            **details,
         )
-    _retain("error", None, returncode=returncode, timed_out=False)
+    details = _interrupted_fields()
+    _retain("error", details.get("reason"), returncode=returncode, timed_out=False)
     return MetadataResult(
         status="error",
         error=f"metadata child exited with code {returncode}",
-        reason="metadata_child_exit_nonzero",
+        **({"reason": "metadata_child_exit_nonzero"} | details),
     )
 
 
@@ -411,20 +456,29 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     """CLI entry point for the helper subprocess."""
     args = _parse_args()
-    payload = collect_library_info(Path(args.module), interface=args.interface)
+    output_path = Path(args.output)
+    lifetime = ProbeLifetime()
+    try:
+        payload = collect_library_info(
+            Path(args.module), interface=args.interface, lifetime=lifetime
+        )
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        if lifetime.owns_initialization:
+            write_sidecar_atomic(output_path, with_cleanup(payload, pending_cleanup()))
+    finally:
+        cleanup = lifetime.finish()
+    if cleanup is not None:
+        payload = with_cleanup(payload, cleanup)
     try:
         flush_counters()
     except CounterPersistenceError as exc:
-        # The read ran but its tail cannot be accounted: fail the payload
-        # loud (harness reason) rather than certify an undercounted read.
-        payload = {
-            "status": "error",
-            "error": f"call-counter persistence failed: {exc}",
-            "reason": COUNTER_PERSISTENCE_REASON,
-        }
-    output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        # Do not certify an undercounted read, but retain the observed fields.
+        payload.update(
+            status="error",
+            error=f"call-counter persistence failed: {exc}",
+            reason=COUNTER_PERSISTENCE_REASON,
+        )
+    write_sidecar_atomic(output_path, payload)
 
 
 if __name__ == "__main__":

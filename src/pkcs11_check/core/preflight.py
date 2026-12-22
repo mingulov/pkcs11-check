@@ -22,7 +22,7 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,7 @@ from pkcs11_check.core._counters_durability import (
     read_registry_file,
     reject_reserved_run_id,
 )
+from pkcs11_check.core._durability_io import write_sidecar_atomic
 from pkcs11_check.core.call_counters import (
     RUN_ID_ENV,
     CounterPersistenceError,
@@ -66,6 +67,13 @@ from pkcs11_check.core.crash_codes import (
     is_crash_returncode,
 )
 from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
+from pkcs11_check.core.probe_cleanup import (
+    ProbeLifetime,
+    checkpoint_id_for_child,
+    pending_cleanup,
+    read_pending_checkpoint,
+    with_cleanup,
+)
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
@@ -631,6 +639,7 @@ class CapabilityManifest:
     selected_slot_id: int | None = None
     # True only for a cooperative read/selection failure, not a process failure.
     profile_discovery_blocked: bool = False
+    helper_cleanup: dict[str, Any] | None = None
 
 
 def _mechanism_name(value: object) -> str:
@@ -644,7 +653,9 @@ def _mechanism_name(value: object) -> str:
     return str(value)
 
 
-def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityManifest:
+def probe_capabilities(
+    module: Path, interface: str, slot: int, *, lifetime: ProbeLifetime | None = None
+) -> CapabilityManifest:
     """Probe module capabilities inside a short-lived helper process."""
     load_failure = False
     selection_blocked = False
@@ -652,6 +663,8 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
     try:
         try:
             p11 = load_module(module, interface=interface)
+            if lifetime is not None:
+                lifetime.module = p11
         except Exception:
             load_failure = True
             raise
@@ -760,7 +773,10 @@ def load_manifest(path: Path) -> CapabilityManifest:
 def save_manifest(path: Path, manifest: CapabilityManifest) -> None:
     """Persist a capability manifest as JSON."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(manifest), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = asdict(manifest)
+    if manifest.helper_cleanup is None:
+        payload.pop("helper_cleanup")
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _build_mechanism_name_to_id() -> dict[str, int]:
@@ -1049,6 +1065,7 @@ def run_preflight_subprocess(
     env = preflight_child_env(counters)
     if discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
+    checkpoint_id = checkpoint_id_for_child(env)
     process = subprocess.Popen(cmd, env=env)
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None
@@ -1071,6 +1088,31 @@ def run_preflight_subprocess(
             ),
             lambda records: append_preflight_evidence(counters.evidence_path, records),
             exit_observed=observed_exit,
+        )
+
+    def _retain_observed_fields(result: CapabilityManifest) -> CapabilityManifest:
+        if not observed_exit:
+            return result
+        pending = read_pending_checkpoint(output_path, checkpoint_id)
+        if pending is None:
+            return result
+        try:
+            observed = CapabilityManifest(**pending)
+        except TypeError:
+            return result
+        if (
+            observed.module_path != str(module)
+            or observed.requested_interface != interface
+            or observed.slot_index != slot
+        ):
+            return result
+        return replace(
+            observed,
+            status=result.status,
+            error=result.error,
+            reason=result.reason or "helper_finalize_interrupted",
+            process_observation=result.process_observation,
+            profile_discovery_blocked=False,
         )
 
     try:
@@ -1102,7 +1144,8 @@ def run_preflight_subprocess(
                     str(module), "preflight", 0, returncode, timed_out=True
                 ),
             )
-            _retain("timeout", timeout_reason, returncode=returncode, timed_out=True)
+            manifest = _retain_observed_fields(manifest)
+            _retain("timeout", manifest.reason, returncode=returncode, timed_out=True)
             return manifest
     except BaseException:
         try:
@@ -1127,6 +1170,21 @@ def run_preflight_subprocess(
             # exit-0 collection cannot prove never-entered, so it stays loud.
             _retain("error", None, returncode=returncode, timed_out=False)
             raise
+        cleanup = manifest.helper_cleanup
+        if isinstance(cleanup, dict) and cleanup.get("status") == "pending":
+            # Even a direct exit 0 does not seal a pending observation.
+            unfinished = CapabilityManifest(
+                status="error",
+                module_path=str(module),
+                requested_interface=interface,
+                interface_version=None,
+                slot_index=slot,
+                slot_count=None,
+                mechanisms=[],
+                error="preflight exited without confirming C_Finalize",
+                reason="helper_finalize_interrupted",
+            )
+            manifest = _retain_observed_fields(unfinished)
         _retain(manifest.status, manifest.reason, returncode=returncode, timed_out=False)
         return manifest
 
@@ -1142,7 +1200,8 @@ def run_preflight_subprocess(
             error=f"preflight crashed ({crash_detail_name(returncode)})",
             process_observation=build_process_observation(str(module), "preflight", 0, returncode),
         )
-        _retain("crashed", None, returncode=returncode, timed_out=False)
+        manifest = _retain_observed_fields(manifest)
+        _retain("crashed", manifest.reason, returncode=returncode, timed_out=False)
         return manifest
 
     manifest = CapabilityManifest(
@@ -1155,7 +1214,8 @@ def run_preflight_subprocess(
         mechanisms=[],
         error=f"preflight exited with code {returncode}",
     )
-    _retain("error", None, returncode=returncode, timed_out=False)
+    manifest = _retain_observed_fields(manifest)
+    _retain("error", manifest.reason, returncode=returncode, timed_out=False)
     return manifest
 
 
@@ -1171,28 +1231,34 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     """CLI entry point for the helper subprocess."""
     args = _parse_args()
-    manifest = probe_capabilities(
-        Path(args.module),
-        interface=args.interface,
-        slot=args.slot,
-    )
+    path = Path(args.output)
+    lifetime = ProbeLifetime()
+    try:
+        manifest = probe_capabilities(
+            Path(args.module), interface=args.interface, slot=args.slot, lifetime=lifetime
+        )
+        if lifetime.owns_initialization:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_sidecar_atomic(path, with_cleanup(asdict(manifest), pending_cleanup()))
+    finally:
+        cleanup = lifetime.finish()
+    if cleanup is not None:
+        manifest = CapabilityManifest(**with_cleanup(asdict(manifest), cleanup))
     try:
         flush_counters()
     except CounterPersistenceError as exc:
-        # The census ran but its tail cannot be accounted: fail the manifest
-        # loud (harness reason) rather than certify an undercounted census.
-        manifest = CapabilityManifest(
+        # Retain observed fields without certifying the unaccounted census.
+        manifest = replace(
+            manifest,
             status="error",
-            module_path=str(args.module),
-            requested_interface=args.interface,
-            interface_version=None,
-            slot_index=args.slot,
-            slot_count=None,
-            mechanisms=[],
             error=f"call-counter persistence failed: {exc}",
             reason=COUNTER_PERSISTENCE_REASON,
+            profile_discovery_blocked=False,
         )
-    save_manifest(Path(args.output), manifest)
+    if cleanup is None:
+        save_manifest(path, manifest)
+    else:
+        write_sidecar_atomic(path, asdict(manifest))
 
 
 if __name__ == "__main__":

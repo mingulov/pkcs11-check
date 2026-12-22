@@ -21,6 +21,7 @@ from pkcs11_check.core.characterization.inventory_capture import (
 )
 from pkcs11_check.core.characterization.profile_selection import SESSION_INDEPENDENT_NODES
 from pkcs11_check.core.loader import P11Module, load_module
+from pkcs11_check.core.probe_cleanup import ProbeLifetime
 from pkcs11_check.core.profile_budget import seconds_remaining
 from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -219,17 +220,25 @@ def main() -> None:
     if args.slot < 0 or set(args.profile_discovery_node) - SESSION_INDEPENDENT_NODES.keys():
         parser.error("invalid metadata request")
     mod = load_module(args.module, interface=args.interface)
-    # A missing original selection is represented by -1 (never a CK_SLOT_ID).
-    # If a token appeared meanwhile it is not the selected customer target.
-    mod.bound_slot = (args.slot, args.expected_slot)
-    capture_discovery(
-        mod,
-        args.module,
-        args.interface,
-        args.slot,
-        args.profile_discovery_path,
-        args.profile_discovery_node,
-    )
+    lifetime = ProbeLifetime(mod)
+    try:
+        # A missing original selection is represented by -1 (never a CK_SLOT_ID).
+        # If a token appeared meanwhile it is not the selected customer target.
+        mod.bound_slot = (args.slot, args.expected_slot)
+        capture_discovery(
+            mod,
+            args.module,
+            args.interface,
+            args.slot,
+            args.profile_discovery_path,
+            args.profile_discovery_node,
+        )
+    finally:
+        cleanup = lifetime.finish()
+    if cleanup is not None and cleanup["status"] != "verified":
+        # The parent already refused the run and retains complete flushed rows.
+        # A teardown failure must not look like a completed helper.
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
