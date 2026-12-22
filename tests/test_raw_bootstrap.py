@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import ctypes
 
+import pytest
+
 
 def test_get_slot_ids_uses_explicit_token_present_and_confirms_ordered_fills() -> None:
     from pkcs11_check.raw.bootstrap import get_slot_ids
@@ -310,3 +312,26 @@ def test_get_slot_ids_label_filter_survives_malformed_label_bytes() -> None:
     assert get_slot_ids(_raw_with_label(b"\xff\xfetoken"), label="token") == [7]
     assert get_slot_ids(_raw_with_label(b"\xff\xfetoken"), label="other") == []
     assert get_slot_ids(_raw_with_label(b"\xff\xfetoken"), label="\\xff") == [7]
+
+
+@pytest.mark.parametrize("handle", [1, 0xFF, 0x1FF, 0xFF00, 0xFFFF, 0xFF01])
+def test_a_written_handle_may_contain_the_prefill_byte(handle: int) -> None:
+    from pkcs11_check.raw.bootstrap import confirmed_session_handle
+
+    assert confirmed_session_handle(handle) == handle
+
+
+@pytest.mark.parametrize("written", [0, 1, 2, 4])
+def test_a_short_write_never_confirms_a_handle(written: int) -> None:
+    from pkcs11_check.raw.bootstrap import (
+        UnconfirmedSessionHandleError,
+        confirmed_session_handle,
+        session_handle_output,
+    )
+
+    output = session_handle_output()
+    if written >= ctypes.sizeof(output):
+        pytest.skip("the write fills a CK_SESSION_HANDLE of this size")
+    ctypes.memset(ctypes.byref(output), 0x11, written)
+    with pytest.raises(UnconfirmedSessionHandleError):
+        confirmed_session_handle(output.value)
