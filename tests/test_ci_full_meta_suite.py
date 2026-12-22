@@ -13,8 +13,9 @@ _BROAD_JOBS = {
     "meta-macos": ("macos-latest", "-v"),
     "smoke-windows": ("windows-latest", "-v"),
 }
-#: Whole files per process, in file order; a lost process is never replaced.
-_PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0"
+#: Each file stays whole and in order on one process; a lost process is never replaced.
+#: A test that hangs prints its stack before the 60 s timeout ends its process.
+_PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50"
 _WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
 
 
