@@ -131,35 +131,38 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # (one unresolved site). No unsafe state is added.
 # A list count and an output length that contradict the query each add one
 # fail_as with a named operation; no unsafe state is added.
+# The thread tests run again and judge what their child process saw: six fail_as and two
+# xfail_as in test_threading.py, which had none. They name their operation or a label,
+# not a mechanism (unresolved). No unsafe state is added.
 _PINNED = CensusDigest(
-    total=2611,
-    candidate_total=2055,
+    total=2619,
+    candidate_total=2062,
     file_total=304,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 556),
+        ("non_readback", 557),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 889),
+        ("unresolved", 896),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2154),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1844),
+        ("non_readback", 1845),
         ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2661),
+        ("unresolved", 2669),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="be2fe2dbcb3dca1010c7985183e71e3f90ecdc94bc65565619c5f124c33c5399",
-    candidate_digest="0640cc44f55065c5282b8ea1da212cf1f2d5e80e01174944d1da9e517750da4e",
+    digest="c218d23158347d16665a5f3b7f1aed6ce54b0e3572f75563ad853c4db7fb8445",
+    candidate_digest="56308de11af7ce1a6d920e21c5b32d8fa908731aaa9df5cceb039ae14645e65f",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 587),
-        ("fail_as", 513),
+        ("fail_as", 519),
         ("record_as", 490),
-        ("xfail_as", 416),
+        ("xfail_as", 418),
     ),
 )
 

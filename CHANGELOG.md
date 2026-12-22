@@ -44,6 +44,12 @@ verdicts you may be used to seeing change; see "Changed".
   lists, session and object handles, search counts including the empty
   result, output lengths of size queries and real calls, object size,
   operation state length and `C_GenerateRandom`.
+- Several threads work in the module at the same time again, each with its own
+  session, after `C_Initialize` with `CKF_OS_LOCKING_OK`: digests, encryption, key
+  generation, random numbers and searches. The test was switched off before.
+  Each result is compared with the one that a single thread gets, so mixed-up
+  data, lost objects, equal handles and equal random numbers are found, not only
+  crashes. A module that returns `CKR_CANT_LOCK` is skipped.
 
 ### Changed
 
