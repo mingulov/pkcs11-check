@@ -10,9 +10,11 @@ prepared independent SoftHSM2 test instances.
 
 ## Independent public-file attempts (Linux pilot)
 
-The newer independent format uses the existing plan shards, while a host
-may run one whole file at a time on each of its explicitly reserved
-local targets. There is one attempt receipt per existing shard, not an
+Opt in to the independent format with `plan-shards --independent-workers`
+(or a planner `--uri`). Existing plan commands keep their legacy format.
+The independent format uses the existing plan shards, while a host may
+run one whole file at a time on each of its explicitly reserved local
+targets. There is one attempt receipt per existing shard, not an
 extra shard or receipt for each local worker. See the
 [private worker configuration](commands.md#independent-local-workers-linux-pilot)
 for the operator requirements. Do not mix it with a legacy plan.
@@ -23,7 +25,7 @@ directory, run-by-marker, or vector layout for this pilot):
 
 ```bash
 pkcs11-check plan-shards --module /path/to/module.so --shards 2 \
-  --whole-files --out ./plan \
+  --independent-workers --whole-files --out ./plan \
   --profile-target characterization/probe_public_digest.py \
   --profile-target characterization/probe_sha2.py
 
