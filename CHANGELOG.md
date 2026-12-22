@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `testcases/test_output_fields_written.py`: after `CKR_OK`, every output must
+  really have been written. The cases start from non-zero buffers and cover the
+  members of the library, slot, token, session and mechanism information
+  structures (every advertised mechanism), slot, mechanism and interface
+  lists, session and object handles, search counts including the empty result,
+  output lengths of size queries and real calls, object size, operation state
+  length and `C_GenerateRandom`.
+
+### Changed
+
+- A module that only ORs bits into `CK_MECHANISM_INFO.flags`, or leaves any
+  other listed output alone, now fails. SoftHSM 2.6.1 does this for six
+  mechanisms.
+
 ## [0.4.0] - 2026-12-19
 
 Provider Behavior Profile release. This release adds a way to measure
