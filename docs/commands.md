@@ -63,8 +63,11 @@ The example requires two genuinely independent prepared targets. The
 command will not initialize, reset, or provision them. Use provider settings
 that do not depend on the working directory; paths in those settings
 should be absolute. The current pilot
-only accepts explicit whole files from the built-in public digest checks
-(`probe_public_digest.py`, `probe_sha2.py`, `probe_digest_families.py`).
+only accepts explicit whole files from the built-in public-session checks:
+`probe_public_digest.py`, `probe_sha2.py`, `probe_digest_families.py`,
+`probe_sha3.py`, `probe_public_session.py`, and `probe_public_random.py`.
+The random check only records the return of a bounded ordinary request; it
+does not report random bytes or assess their quality.
 It does not accept a PIN, resume, recovery, a different test selection,
 or plan/attempt options. Use a new run directory. It contains one
 `results.json` and `report.jsonl`; optionally request

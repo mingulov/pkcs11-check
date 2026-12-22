@@ -40,13 +40,17 @@ if TYPE_CHECKING:
     from rich.console import Console
 
 
-# Initial reviewed normal known-answer files only. Do not select by a broad
+# Reviewed ordinary public-session files only. Each uses the existing public
+# read-only fixture and its positive cleanup contract. Do not select by a broad
 # package, name substring, or path supplied by a provider/configuration.
 _FILES = frozenset(
     {
         "characterization/probe_public_digest.py",
         "characterization/probe_sha2.py",
         "characterization/probe_digest_families.py",
+        "characterization/probe_sha3.py",
+        "characterization/probe_public_session.py",
+        "characterization/probe_public_random.py",
     }
 )
 _OPTIONS = frozenset(

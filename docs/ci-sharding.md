@@ -30,7 +30,8 @@ extra shard or receipt for each local worker. See the
 for the operator requirements. Do not mix it with a legacy plan.
 
 The current worker-config route only accepts whole unfiltered files
-from the built-in public digest checks. Plan exact files (do not plan a
+from the [reviewed built-in public-session checks](commands.md#independent-local-workers-linux-pilot).
+Plan exact files (do not plan a
 directory, run-by-marker, or vector layout for this pilot). This example
 keeps two whole files in one shard so two local workers can overlap. A
 shard with one file has only one runnable local unit, regardless of

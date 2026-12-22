@@ -363,3 +363,29 @@ def test_independent_worker_refuses_individual_incompatible_settings(
     assert "private-global-credential" not in result.output
     run.assert_not_called()
     assert not output.parent.exists()
+
+
+def test_worker_config_admits_reviewed_public_session_workloads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.cli import _independent_plan_test, _independent_test
+
+    monkeypatch.chdir(tmp_path)
+    cli, output = _launch(tmp_path)
+    run = Mock(return_value=0)
+    monkeypatch.setattr(_independent_test, "run_ordinary_independent_test", run)
+    added = (
+        "characterization/probe_sha3.py",
+        "characterization/probe_public_session.py",
+        "characterization/probe_public_random.py",
+    )
+    result = CliRunner().invoke(app, [*cli, *added])
+    assert result.exit_code == 0, result.output
+    run.assert_called_once()
+    request = run.call_args.args[0]
+    assert tuple(path.relative_to(request.root).as_posix() for path in request.files) == (
+        "characterization/probe_public_digest.py",
+        *added,
+    )
+    assert set(added) <= _independent_plan_test._FILES  # shared planned admission boundary
+    assert not output.parent.exists()
