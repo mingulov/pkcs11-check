@@ -144,7 +144,27 @@ def _setup(scenario, tmp_path: Path, mode: str):
             report_records[batch.key] = [_harness(batch.key)]
             continue
         records = _records(batch, finding)
-        observations.append(VectorBatchReport(assignment, raw, tuple(records)))
+        unit_dir = private / f"unit-arithmetic-{i}"
+        unit_dir.mkdir(mode=0o700)
+        verified = unit_dir / "verified"
+        verified.mkdir(mode=0o700)
+        retained = verified / "report.jsonl"
+        _write_rows(retained, records)
+        _write_object(
+            unit_dir / "issue.json",
+            {"issue": i, "unit": i, "worker": workers[i].alias, "unit_key": batch.key},
+        )
+        _write_object(
+            unit_dir / "verdict.json",
+            {
+                "status": "verified",
+                "raw_code": raw,
+                "reason": None,
+                "target_observation_sha256": "e" * 64,
+                "report_sha256": sha(retained),
+            },
+        )
+        observations.append(VectorBatchReport(assignment, raw, retained))
         report_records[batch.key] = records
         details[batch.key] = _build_detail_from_report_records(records)
     if mode == "partial":
@@ -205,6 +225,14 @@ def _rows(path):
     return [json.loads(row) for row in path.read_bytes().splitlines()]
 
 
+def _write_rows(path, rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def _write_object(path, row):
+    path.write_text(json.dumps(row, sort_keys=True) + "\n", encoding="utf-8")
+
+
 @pytest.mark.parametrize("mode", ["healthy", "finding", "partial"])
 def test_vector_publication_exact_stock_indexed_merge(scenario, tmp_path, mode):
     binding, paths, facts = _setup(scenario, tmp_path, mode)
@@ -217,22 +245,7 @@ def test_vector_publication_exact_stock_indexed_merge(scenario, tmp_path, mode):
         | ({"<independent-workers>"} if mode == "partial" else set())
     )
     assert all(row["attempt"] == 0 for row in markers)
-    originals = {}
-    if mode == "healthy":
-        reports = []
-        for report in facts["reports"]:
-            verified = (
-                facts["source_dir"].parent
-                / f"unit-arithmetic-{report.assignment.unit_index}"
-                / "verified"
-            )
-            verified.mkdir(mode=0o700, parents=True)
-            retained = verified / "report.jsonl"
-            exact = "".join(json.dumps(row) + "\n" for row in report.records).encode()
-            retained.write_bytes(exact)
-            originals[retained] = exact
-            reports.append(replace(report, records=retained))
-        facts["reports"] = tuple(reports)
+    originals = {report.records: report.records.read_bytes() for report in facts["reports"]}
     with run_artifact_guard(*paths):
         result = pub.finalize_independent_vector_attempt(binding, **facts)
     assert {path: path.read_bytes() for path in originals} == originals
@@ -333,7 +346,7 @@ def test_vector_publication_refuses_before_copying_unreconciled_canonical(
             # Independent, stock-valid witnesses with the same case vote are
             # still different observations (attempted vs actually checked).
             call["user_properties"][0][1]["stage"] = "checked"
-    original_report.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    _write_rows(original_report, rows)
     originals = original_report.read_bytes(), original_results.read_bytes()
     refusal = {
         "swap-marker": "Canonical case does not match the stocked vector batch marker",
@@ -362,3 +375,93 @@ def test_vector_publication_absent_generation_cannot_invent_case_evidence(scenar
     )
     assert not any(path.exists() for path in paths[:4])
     assert se.load_shard_receipt(paths[-1]) == receipt
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "tuple",
+        "foreign",
+        "swapped-paths",
+        "swapped-tickets",
+        "symlink",
+        "sha",
+        "bool-issue",
+        "bool-exit",
+    ],
+)
+def test_vector_publication_rejects_unbound_retained_report_identification(
+    scenario, tmp_path, change
+):
+    binding, paths, facts = _setup(scenario, tmp_path, "healthy")
+    started = paths[-1].read_bytes()
+    reports = facts["reports"]
+    first, second = sorted(reports, key=lambda report: report.assignment.unit_index)
+    first_unit, second_unit = first.records.parent.parent, second.records.parent.parent
+    if change == "tuple":
+        facts["reports"] = (replace(first, records=tuple(_rows(first.records))), second)
+    elif change == "foreign":
+        copy = tmp_path / "elsewhere" / "unit-copy"
+        copy.mkdir(mode=0o700, parents=True)
+        (copy / "verified").mkdir(mode=0o700)
+        retained = copy / "verified" / "report.jsonl"
+        retained.write_bytes(first.records.read_bytes())
+        for leaf in ("issue.json", "verdict.json"):
+            (copy / leaf).write_bytes((first_unit / leaf).read_bytes())
+        facts["reports"] = (replace(first, records=retained), second)
+    elif change == "swapped-paths":
+        facts["reports"] = (
+            replace(first, records=second.records),
+            replace(second, records=first.records),
+        )
+    elif change == "swapped-tickets":
+        for leaf in ("issue.json", "verdict.json"):
+            f, s = first_unit / leaf, second_unit / leaf
+            previous_first, previous_second = f.read_bytes(), s.read_bytes()
+            f.write_bytes(previous_second)
+            s.write_bytes(previous_first)
+    elif change == "symlink":
+        same_bytes = first.records.with_name("same-arithmetic.jsonl")
+        first.records.rename(same_bytes)
+        first.records.symlink_to(same_bytes.name)
+    else:
+        sidecar = first_unit / ("issue.json" if change == "bool-issue" else "verdict.json")
+        data = json.loads(sidecar.read_bytes())
+        if change == "sha":
+            data["report_sha256"] = "0" * 64
+        elif change == "bool-issue":
+            data["issue"] = False  # False must not alias stock issue ordinal zero.
+        else:
+            data["raw_code"] = False
+        _write_object(sidecar, data)
+    with run_artifact_guard(*paths), pytest.raises(ValueError, match="retained vector"):
+        pub.finalize_independent_vector_attempt(binding, **facts)
+    assert paths[-1].read_bytes() == started
+    assert not any(path.exists() for path in paths[:4])
+
+
+def test_vector_publication_rechecks_original_report_after_reconciliation(
+    scenario, tmp_path, monkeypatch
+):
+    from pkcs11_check.core import independent_vector_evidence as evidence
+
+    binding, paths, facts = _setup(scenario, tmp_path, "healthy")
+    started = paths[-1].read_bytes()
+    check = evidence.project_independent_vector_attempt
+
+    def restaged_after_projection(*args, **kwargs):
+        original = check(*args, **kwargs)
+        report = facts["reports"][0].records
+        with report.open("ab") as stream:
+            stream.write(b"\n")  # Same audited votes; different original report generation.
+        verdict = report.parent.parent / "verdict.json"
+        data = json.loads(verdict.read_bytes())
+        data["report_sha256"] = sha(report)
+        _write_object(verdict, data)
+        return original
+
+    monkeypatch.setattr(evidence, "project_independent_vector_attempt", restaged_after_projection)
+    with run_artifact_guard(*paths), pytest.raises(ValueError, match="retained vector"):
+        pub.finalize_independent_vector_attempt(binding, **facts)
+    assert paths[-1].read_bytes() == started
+    assert not any(path.exists() for path in paths[:4])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 from collections import Counter
@@ -62,6 +63,9 @@ _ARTIFACTS = {
     "diagnostics": "diagnostics.jsonl",
 }
 _EXIT_CLASSES = ("clean", "finding_or_incomplete", "harness_or_config", "module_unloadable")
+_HEX = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_BAD_CUSTODY = "Cannot validate retained vector report custody"
+_CUSTODY_JSON_MAX_BYTES = 4096
 
 
 def _regular_exists(path: Path) -> bool:
@@ -86,6 +90,117 @@ def _private_parent(owned_attempt: Path, source: Path) -> None:
             or mode.st_mode & 0o077
         ):
             raise ShardAdmissionError("Independent source directory is not owned and private")
+
+
+def _retained_vector_file(path: Path) -> None:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+        raise ShardAdmissionError(_BAD_CUSTODY)
+
+
+def _retained_vector_json(path: Path) -> dict[str, Any]:
+    _retained_vector_file(path)
+    with path.open("rb") as stream:
+        raw = stream.read(_CUSTODY_JSON_MAX_BYTES + 1)
+    if len(raw) > _CUSTODY_JSON_MAX_BYTES:
+        raise ShardAdmissionError(_BAD_CUSTODY)
+    value = _strict_parse_json(raw, "retained vector ticket")
+    if not isinstance(value, dict):
+        raise ShardAdmissionError(_BAD_CUSTODY)
+    return value
+
+
+def _retained_vector_bookend(
+    private: Path,
+    reports: tuple[VectorBatchReport, ...],
+    dispositions: tuple[IndependentUnitDisposition, ...],
+) -> dict[Path, str]:
+    """Bind each verified report to the owning parent issue and retained byte seal."""
+    booked = [item for item in dispositions if item.status == "verified"]
+    by_issue = {item.assignment.issue_order: item for item in booked}
+    if len(by_issue) != len(booked) or len(reports) != len(booked):
+        raise ShardAdmissionError(_BAD_CUSTODY)
+    sealed: dict[Path, str] = {}
+    seen_issues: set[int] = set()
+    for report in reports:
+        assignment = report.assignment
+        issue_order, unit_index = assignment.issue_order, assignment.unit_index
+        observed = by_issue.get(issue_order)
+        path = report.records
+        if (
+            type(issue_order) is not int
+            or type(unit_index) is not int
+            or issue_order in seen_issues
+            or observed is None
+            or observed.assignment != assignment
+            or type(report.raw_code) is not int
+            or report.raw_code not in (0, 1)
+            or type(observed.raw_code) is not int
+            or observed.raw_code != report.raw_code
+            or not isinstance(path, Path)
+            or not path.is_absolute()
+            or path in sealed
+        ):
+            raise ShardAdmissionError(_BAD_CUSTODY)
+        unit_dir = path.parent.parent
+        if (
+            path.name != "report.jsonl"
+            or path.parent.name != "verified"
+            or unit_dir.parent != private
+            or not unit_dir.name.startswith("unit-")
+            or unit_dir.name == "unit-"
+        ):
+            raise ShardAdmissionError(_BAD_CUSTODY)
+        target_digest = observed.target_observation_sha256
+        if not isinstance(target_digest, str) or _HEX.fullmatch(target_digest) is None:
+            raise ShardAdmissionError(_BAD_CUSTODY)
+        try:
+            for directory in (private, unit_dir, path.parent):
+                info = directory.lstat()
+                if (
+                    not stat.S_ISDIR(info.st_mode)
+                    or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077
+                ):
+                    raise ShardAdmissionError(_BAD_CUSTODY)
+            if path.resolve(strict=True) != path:
+                raise ShardAdmissionError(_BAD_CUSTODY)
+            _retained_vector_file(path)
+            issue = _retained_vector_json(unit_dir / "issue.json")
+            verdict = _retained_vector_json(unit_dir / "verdict.json")
+            if (
+                type(issue.get("issue")) is not int
+                or type(issue.get("unit")) is not int
+                or issue
+                != {
+                    "issue": issue_order,
+                    "unit": unit_index,
+                    "worker": assignment.target.alias,
+                    "unit_key": assignment.unit.key,
+                }
+            ):
+                raise ShardAdmissionError(_BAD_CUSTODY)
+            digest = verdict.get("report_sha256")
+            if (
+                not isinstance(digest, str)
+                or _HEX.fullmatch(digest) is None
+                or type(verdict.get("raw_code")) is not int
+                or verdict
+                != {
+                    "status": "verified",
+                    "raw_code": report.raw_code,
+                    "reason": None,
+                    "target_observation_sha256": target_digest,
+                    "report_sha256": digest,
+                }
+                or shard_file_sha256(path) != digest
+            ):
+                raise ShardAdmissionError(_BAD_CUSTODY)
+        except (OSError, ValueError, RecursionError, RuntimeError):
+            raise ShardAdmissionError(_BAD_CUSTODY) from None
+        seen_issues.add(issue_order)
+        sealed[path] = digest
+    return sealed
 
 
 def _binary_chunks(path: Path) -> Iterator[bytes]:
@@ -272,7 +387,9 @@ def finalize_independent_vector_attempt(
     """Seal one guarded V3 vector attempt from a closed private parent generation.
 
     The caller holds the stock guards and owns the retained private reports,
-    closure evidence, and exact scheduled bindings. Both the original batch
+    closure evidence, and exact scheduled bindings. Only the original owned
+    path with its stock issue, verdict and byte digest can supply a report.
+    Both the original batch
     evidence and the unmodified stock canonical stream must independently
     support the same votes, scopes and typed effects before any publication.
     """
@@ -281,9 +398,13 @@ def finalize_independent_vector_attempt(
         read_independent_vector_canonical,
     )
 
+    retained: dict[Path, str] | None = None
+
     def read_report(
         records: Iterable[Mapping[str, Any]],
     ) -> tuple[Mapping[str, str], ReconciledVectorBatches]:
+        nonlocal retained
+        retained = _retained_vector_bookend(source_dir.parent, reports, dispositions)
         canonical = read_independent_vector_canonical(
             records, binding=binding, batches=batches, root=root, dispositions=dispositions
         )
@@ -292,6 +413,9 @@ def finalize_independent_vector_attempt(
     def project(
         votes: Mapping[str, str], canonical: ReconciledVectorBatches | None
     ) -> IndependentAttemptProjection:
+        before = retained
+        if before is None:
+            before = _retained_vector_bookend(source_dir.parent, reports, dispositions)
         original, projection = project_independent_vector_attempt(
             binding,
             batches,
@@ -304,6 +428,8 @@ def finalize_independent_vector_attempt(
             resources=resources,
             dispositions=dispositions,
         )
+        if _retained_vector_bookend(source_dir.parent, reports, dispositions) != before:
+            raise ShardAdmissionError("The retained vector report changed during reconciliation")
         if original.outcomes != votes or (canonical is not None and canonical != original):
             raise ShardAdmissionError(
                 "Canonical vector evidence disagrees with verified batch reports"
