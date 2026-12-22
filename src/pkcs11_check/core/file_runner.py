@@ -1949,14 +1949,31 @@ def _vector_parent_for_target(binding: Any, target: str) -> tuple[str, ...] | No
     return next((ids for path, ids in parents if normalize_nodeid(path) == owner), None)
 
 
-def _apply_shard_allowlist_env(env: dict[str, str], binding: Any, target: str) -> None:
+def _split_scope_for_target(
+    binding: Any, target: str
+) -> tuple[tuple[str, ...], dict[str, str] | None] | None:
+    """The admitted file and planned streams of a whole split-only file target."""
+    if "::" in target:
+        return None
+    owner = normalize_nodeid(target)
+    for path, ids, streams in getattr(binding, "split_parents", ()):
+        if normalize_nodeid(path) == owner:
+            return ids, None if streams is None else dict(streams)
+    return None
+
+
+def _apply_shard_allowlist_env(
+    env: dict[str, str], binding: Any, target: str, *, whole_file: bool = True
+) -> None:
     """Point ``env`` at the allowlist scope file for one planned child.
 
     Scope resolution: exact unit-target key, else the target's file
     part. An unresolved target gets an empty scope file, which the
     collection hook fails closed on (plans never launch such units).
     A binding without an attempt directory (seam-only doubles) leaves
-    the environment untouched.
+    the environment untouched. A split-only file proves its planned scope
+    in every whole-file launch. A launch of one exact case, such as a crash
+    confirmation, has no file to prove and uses the plain allowlist.
     """
     from pkcs11_check.core.shard_execution import ALLOWED_NODEIDS_ENV
 
@@ -1982,6 +1999,11 @@ def _apply_shard_allowlist_env(env: dict[str, str], binding: Any, target: str) -
             parent = scope
         scope_path = scope_path.with_suffix(SUFFIX)
         write_scope(scope_path, parent, scope)
+    elif whole_file and (split := _split_scope_for_target(binding, target)) is not None:
+        from pkcs11_check.core.vector_dispatch import SPLIT_SUFFIX, write_split_scope
+
+        scope_path = scope_path.with_suffix(SPLIT_SUFFIX)
+        write_split_scope(scope_path, split[0], scope, split[1])
     else:
         scope_path.write_text("".join(f"{nodeid}\n" for nodeid in scope), encoding="utf-8")
     env[ALLOWED_NODEIDS_ENV] = str(scope_path)
@@ -2021,7 +2043,9 @@ def _run_outer_tee(
     # CI4: planned-shard per-child allowlist scope (see ContextVar below).
     _shard_binding_ctx = _SHARD_BINDING_CTX.get()
     if _shard_binding_ctx is not None:
-        _apply_shard_allowlist_env(env, _shard_binding_ctx, target)
+        _apply_shard_allowlist_env(
+            env, _shard_binding_ctx, target, whole_file=role != "confirmation"
+        )
     # FW2: per-attempt cleanup-evidence sidecar next to the report log.
     if "--report-log" in cmd:
         _rl_index = cmd.index("--report-log") + 1

@@ -1119,25 +1119,36 @@ def _plan_shards_inner(
             (file_path, tuple(members)) for file_path, members in sorted(by_file.items())
         )
         admitted_files = {file_path for file_path, _m in affinity_groups}
-        from pkcs11_check.core.vector_dispatch import vector_declarations
+        from pkcs11_check.core.vector_dispatch import split_declarations, vector_declarations
 
         # A family with no collected parameters can produce a NOTSET
         # placeholder. It cannot grant an independent work unit, but
         # must not veto an unrelated selection either. For each file in
         # scope still validate ALL eligible siblings, even those hidden
         # by selectors, before accepting a file-wide declaration.
-        declared = (
-            set()
-            if whole_files
-            else vector_declarations(
-                [row for row in eligible_forms if row[0].partition("::")[0] in selected_files]
-                if has_selectors
-                else eligible_forms
-            )
+        siblings = (
+            [row for row in eligible_forms if row[0].partition("::")[0] in selected_files]
+            if has_selectors
+            else eligible_forms
         )
+        declared = set() if whole_files else vector_declarations(siblings)
         if not whole_files and vector_declarations(selected_forms) != declared:
             _planner_fail("independent vector declaration drift in selection")
         vector_files = tuple(sorted(declared & admitted_files))
+        # Files that only permit splitting. The plan records the streams of
+        # the admitted cases; a selector may leave out whole sources.
+        eligible_split = {} if whole_files else split_declarations(siblings)
+        selected_split = {} if whole_files else split_declarations(selected_forms)
+        if selected_split.keys() != eligible_split.keys() or any(
+            streams is not None and not streams.items() <= (eligible_split[name] or {}).items()
+            for name, streams in selected_split.items()
+        ):
+            _planner_fail("split vector declaration drift in selection")
+        split_files = (
+            {}
+            if whole_files
+            else split_declarations([row for row in selected_forms if row[0] not in exclusions])
+        )
         if not vector_files and vector_algorithm is not None:
             _planner_fail("--vector-layout requires admitted vector files")
 
@@ -1187,13 +1198,14 @@ def _plan_shards_inner(
                 )
                 estimated_costs = None
 
-        guard_single_owner = not whole_files and not vector_files and history.status != "accepted"
+        divisible = bool(vector_files or split_files)
+        guard_single_owner = not whole_files and not divisible and history.status != "accepted"
         spread = False
         # Per-shard recomposition (spec step 6): recollect each shard's scoped
         # targets under the same selection and prove exact recomposition
         # BEFORE anything is published.
         if admitted:
-            if vector_files:
+            if divisible:
                 if history.status == "accepted":
                     history = DurationHistory(
                         status="ignored",
@@ -1201,7 +1213,13 @@ def _plan_shards_inner(
                         ignored_reason="file history is not a vector cost model",
                     )
                     estimated_costs = None
-                slots = partition_cases(by_file, vector_files, shards, algorithm=vector_algorithm)
+                slots = partition_cases(
+                    by_file,
+                    vector_files,
+                    shards,
+                    algorithm=vector_algorithm,
+                    split_files=split_files,
+                )
                 placement = [sorted({n.partition("::")[0] for n in group}) for group in slots]
             else:
                 if shards > len(by_file):
@@ -1238,6 +1256,10 @@ def _plan_shards_inner(
                 # must fail the proof, not slip past the stale exclusion set.
                 if not whole_files and vector_declarations(scoped) != declared & set(shard_files):
                     _planner_fail("independent vector declaration drift in scoped collection")
+                if not whole_files and split_declarations(scoped) != {
+                    name: selected_split[name] for name in shard_files if name in selected_split
+                }:
+                    _planner_fail("split vector declaration drift in scoped collection")
                 scoped_ids = {p for p, _d, _c, _m in scoped}
                 scoped_safety = {
                     portable
@@ -1346,6 +1368,7 @@ def _plan_shards_inner(
             guard_single_owner=guard_single_owner,
             vector_files=vector_files,
             vector_algorithm=vector_algorithm,
+            split_files=split_files,
         )
         console.print(f"plan_id: {plan.plan_id}")
         console.print(f"transport_id: {plan.transport_id}")
@@ -1355,7 +1378,11 @@ def _plan_shards_inner(
                 f"{plan.vector_algorithm}: {len(plan.vector_files)} declared file(s), "
                 "case-count proxy; duration and applicability unknown"
             )
-        else:
+        for name, streams in plan.stream_maps.items():
+            count = 0 if streams is None else len(set(streams.values()))
+            unit = f"{count} streams" if count else "independent cases"
+            console.print(f"split-only: {name} {unit}, no vector evidence", soft_wrap=True)
+        if not plan.vector_files and not plan.split_files:
             status = plan.duration_history.status
             basis = "file-duration-history" if status == "accepted" else "basename-hints"
             layout = "spread-single-owner" if spread else "lpt"

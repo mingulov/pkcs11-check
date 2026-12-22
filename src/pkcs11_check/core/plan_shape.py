@@ -32,7 +32,7 @@ def _review_fields(
     if not all(isinstance(d, dict) for d in (atomic, cases, elapsed)):
         raise ValueError("review entries must be objects")
     present = {name for shard in plan.shards for name in shard.files}
-    vectors = set(plan.vector_files)
+    vectors = {*plan.vector_files, *plan.stream_maps}
     if not set(atomic) <= present - vectors or not set(elapsed) <= present:
         raise ValueError("unknown or conflicting file entry")
     for why in atomic.values():
@@ -84,6 +84,7 @@ def inspect_plan(
             raise ValueError("review and warning thresholds must be positive integers")
     atomic, cases, elapsed = _review_fields(plan, review)
     declared = set(plan.vector_files)
+    split = set(plan.stream_maps)
     known_loop = {node.partition("::")[0] for node in cases}
     node_count: Counter[str] = Counter()
     slots: Counter[str] = Counter()
@@ -122,6 +123,8 @@ def inspect_plan(
         kind = "unknown" if node_count[name] else "not-admitted"
         if name in declared:
             kind = "independent-vector"
+        elif name in split:
+            kind = "split-vectors"
         elif name in atomic:
             kind = "reviewed-atomic"
         elif name in known_loop:
@@ -144,7 +147,7 @@ def inspect_plan(
     history = plan.duration_history.status == "accepted"
     basis = (
         "admitted-node-count"
-        if declared
+        if declared or split
         else "file-history-weight"
         if history
         else "whole-file-policy"

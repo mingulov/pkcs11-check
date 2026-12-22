@@ -1,0 +1,449 @@
+"""Plan, run and merge a file that only permits splitting, against an unsplit run.
+
+``test_verify`` remembers what an earlier case of the same curve found, as the
+packaged ECDSA vectors do. The reason text names the case that found it, so a
+divided or reordered curve cannot give the same result by luck. No provider.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.cli import shard_cmd, test_cmd
+from pkcs11_check.cli.app import app
+from pkcs11_check.core import preflight, vector_partition
+from pkcs11_check.core.shard_plan import load_shard_plan
+from tests._plain_cli_runner import PlainCliRunner
+from tests.test_shard_planner import HEX_RUNTIME, _plan_args
+from tests.test_shard_planner import _planner_env as _planner_env
+
+CLI = PlainCliRunner()
+CURVED = "test_curved.py"
+LONE = "test_lone.py"
+
+CURVED_SOURCE = """import os
+import pytest
+
+SOURCES = [("p256-a", "p256", 5), ("k1-a", "k1", 4), ("p256-b", "p256", 4),
+           ("b512", "b512", 3), ("k1-b", "k1", 2), ("p521", "p521", 1)]
+VECTORS = [(f"{s}.json:tc{i}", {"_curve": c, "n": i}) for s, c, n in SOURCES
+           for i in range(1, n + 1)]
+UNSUPPORTED = {}
+
+@pytest.mark.split_vectors(stream="_curve")
+@pytest.mark.parametrize("vec_id,vec", VECTORS, ids=[v[0] for v in VECTORS])
+def test_verify(vec_id, vec):
+    curve = vec["_curve"]
+    if curve in UNSUPPORTED:
+        pytest.skip(f"{curve} was refused by {UNSUPPORTED[curve]}")
+    if curve in ("k1", "b512") and vec["n"] >= 2:
+        UNSUPPORTED[curve] = vec_id
+        pytest.skip(f"{curve} refused here first")
+    if vec_id == os.environ.get("CRASH_CASE") or (
+        curve == "p256" and os.environ.get("CRASH_CASE") == "all"
+    ):
+        os.kill(os.getpid(), 11)
+    assert vec_id != "p256-b.json:tc3", "wrong result for this vector"
+"""
+LONE_SOURCE = """import pytest
+
+CASES = [f"v{i:02d}" for i in range(11)]
+
+@pytest.mark.split_vectors
+@pytest.mark.parametrize("vec_id", CASES, ids=str)
+def test_value(vec_id):
+    if vec_id in ("v03", "v07"):
+        pytest.xfail(f"known answer differs for {vec_id}")
+    assert vec_id != "v05", "accepted"
+"""
+CURVES = {
+    "b512.json": "b512",
+    "k1-a.json": "k1",
+    "k1-b.json": "k1",
+    "p256-a.json": "p256",
+    "p256-b.json": "p256",
+    "p521.json": "p521",
+}
+CASES = 30
+
+Outcomes = dict[tuple[str, str], tuple[str, str]]
+
+
+@pytest.fixture()
+def curved(_planner_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    tree = _planner_env["tree"]
+    for stub in tree.glob("test_*.py"):
+        stub.unlink()
+    (tree / CURVED).write_text(CURVED_SOURCE, encoding="utf-8")
+    (tree / LONE).write_text(LONE_SOURCE, encoding="utf-8")
+    monkeypatch.delenv("CRASH_CASE", raising=False)
+    monkeypatch.setattr(preflight, "run_preflight_subprocess", shard_cmd.run_preflight_subprocess)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", shard_cmd.run_preflight_subprocess)
+    monkeypatch.setattr(test_cmd, "get_testcases_root", lambda: tree)
+    monkeypatch.setattr(test_cmd, "_TESTCASES_DIR", tree)
+    return _planner_env
+
+
+def isolated(options: tuple[str, ...]) -> tuple[str, ...]:
+    """The planner and the worker have different defaults, so always name it."""
+    return options if "--isolation" in options else ("--isolation", "file", *options)
+
+
+def plan(env: dict[str, Path], label: str, k: int, *options: str) -> Any:
+    args = _plan_args(env, env["root"] / label, "--shards", str(k), *isolated(options))
+    return CLI.invoke(app, args)
+
+
+def work(env: dict[str, Path], label: str, index: int, *options: str) -> Any:
+    root = env["root"]
+    return CLI.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(env["module"]),
+            "--shard-plan",
+            str(root / label),
+            "--shard-index",
+            str(index),
+            "--shard-attempt-id",
+            f"a{index}",
+            "--shard-resource-id",
+            f"r{index}",
+            "--runtime-equivalence-sha256",
+            HEX_RUNTIME,
+            "--output",
+            "json",
+            "--output-file",
+            str(root / f"{label}-{index}" / "results.json"),
+            *isolated(options),
+        ],
+    )
+
+
+def reason(row: dict[str, Any]) -> str:
+    text = row.get("wasxfail") or row.get("longrepr") or ""
+    if isinstance(text, list):
+        return str(text[-1])
+    if isinstance(text, dict):
+        return str(text["reprcrash"]["message"])
+    return str(text)
+
+
+def run(
+    env: dict[str, Path],
+    label: str,
+    k: int,
+    *options: str,
+    planning: tuple[str, ...] = (),
+    merging: tuple[str, ...] = (),
+) -> tuple[Outcomes, dict[str, Any], list[int], Any]:
+    """Every phase outcome with its reason, the merged results and the worker exits."""
+    root = env["root"]
+    planned = plan(env, label, k, *options, *planning)
+    assert planned.exit_code == 0, planned.output
+    exits = [work(env, label, i, *options).exit_code for i in range(k)]
+    attempts = [str(root / f"{label}-{i}") for i in range(k)]
+    out = root / f"{label}-out"
+    merge = CLI.invoke(
+        app, ["merge-shards", "--plan", str(root / label), *attempts, "-o", str(out), *merging]
+    )
+    assert (out / "results.json").is_file(), (merge.exception, merge.output)
+    outcomes: Outcomes = {}
+    for line in (out / "report.jsonl").read_bytes().splitlines():
+        row = json.loads(line)
+        if row.get("$report_type") == "TestReport":
+            key = (row["nodeid"].rpartition("/")[2], row["when"])
+            assert key not in outcomes or "CRASH" in label
+            outcomes[key] = (row["outcome"], reason(row))
+    results = json.loads((out / "results.json").read_bytes())
+    return outcomes, results, exits, merge
+
+
+def comparable(results: dict[str, Any]) -> dict[str, Any]:
+    keys = ("total", "passed", "failed", "skipped", "xfailed", "xpassed", "error", "crashed")
+    return {key: results["summary"].get(key) for key in (*keys, "timeout", "incomplete")}
+
+
+@pytest.mark.parametrize("isolation", ["file", "auto"])
+def test_split_runs_equal_the_unsplit_run_case_by_case(
+    curved: dict[str, Path], isolation: str
+) -> None:
+    options = ("--isolation", isolation)
+    whole, reference, _, _ = run(curved, "whole", 1, *options, planning=("--whole-files",))
+    assert len({node for node, _ in whole}) == CASES
+    # The reference holds a remembered refusal, a failure and an expected failure.
+    text = [why for _, why in whole.values()]
+    assert any("k1 was refused by k1-a.json:tc2" in why for why in text)
+    assert any("wrong result for this vector" in why for why in text)
+    assert any("known answer differs for v07" in why for why in text)
+    for k in (1, 2, 3, 6):
+        split, results, exits, merge = run(curved, f"split{k}", k, *options)
+        assert split == whole
+        assert comparable(results) == comparable(reference)
+        assert merge.exit_code == max(exits) == 1
+        assert "vector_coverage" not in results["shards"]["plan"]
+        bundle = load_shard_plan(curved["root"] / f"split{k}")
+        assert bundle.vector_files == () and bundle.stream_maps == {CURVED: CURVES, LONE: None}
+
+
+def test_one_process_per_case_runs_each_assigned_case(curved: dict[str, Path]) -> None:
+    options = ("--isolation", "test", "--match", "p521 or v03 or v10")
+    whole = run(curved, "whole", 1, *options, planning=("--whole-files",))[0]
+    assert len({node for node, _ in whole}) == 3
+    assert run(curved, "split", 3, *options)[0] == whole
+
+
+def test_an_accepted_duration_history_does_not_place_split_files(curved: dict[str, Path]) -> None:
+    root = curved["root"]
+    first = plan(curved, "whole", 2, "--whole-files")
+    identity = re.search(r"selection_identity_sha256: ([0-9a-f]{64})", first.output)
+    assert identity is not None, first.output
+    history = root / "history.json"
+    files = {CURVED: 1.0, LONE: 900.0}
+    history.write_text(
+        json.dumps({"schema": 1, "selection_identity_sha256": identity[1], "files": files}),
+        encoding="utf-8",
+    )
+    option = ("--duration-history", str(history))
+    # The same receipt is accepted where a file is the unit.
+    assert plan(curved, "timed", 2, "--whole-files", *option).exit_code == 0
+    assert load_shard_plan(root / "timed").duration_history.status == "accepted"
+    assert plan(curved, "plain", 2).exit_code == 0
+    assert plan(curved, "split", 2, *option).exit_code == 0
+    plain, split = load_shard_plan(root / "plain"), load_shard_plan(root / "split")
+    assert split.duration_history.ignored_reason == "file history is not a vector cost model"
+    assert split.shards == plain.shards
+
+
+def test_plain_striping_of_the_same_file_changes_outcomes(
+    curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: the comparison above does see a divided curve."""
+    options = ("--isolation", "file")
+    whole = run(curved, "whole", 1, *options, planning=("--whole-files",))[0]
+
+    def one_case_each(nodes: Any, streams: Any) -> list[list[str]]:
+        return [[node] for node in sorted(nodes)]
+
+    monkeypatch.setattr(vector_partition, "_whole_streams", one_case_each)
+    striped = run(curved, "striped", 3, *options)[0]
+    assert striped.keys() == whole.keys()
+    changed = {node for (node, _), value in whole.items() if striped[node, _] != value}
+    assert changed and all("k1" in node or "b512" in node for node in changed)
+
+
+@pytest.mark.parametrize(
+    "options,kept",
+    [
+        (("--match", "k1 or v0"), {"k1-a.json": "k1", "k1-b.json": "k1"}),
+        (("--match", "tc1 or v10"), CURVES),
+        (("--match", "p521"), {"p521.json": "p521"}),
+        (("--marker", "split_vectors"), CURVES),
+    ],
+)
+def test_selection_records_only_admitted_sources_and_keeps_outcomes(
+    curved: dict[str, Path], options: tuple[str, ...], kept: dict[str, str]
+) -> None:
+    whole = run(curved, "whole", 1, *options, planning=("--whole-files",))[0]
+    split = run(curved, "split", 1, *options)[0]
+    assert split == whole
+    assert load_shard_plan(curved["root"] / "split").stream_maps[CURVED] == kept
+    if "p521" not in options:
+        assert run(curved, "split2", 2, *options)[0] == whole
+
+
+def test_disabled_cases_stay_out_and_the_rest_keeps_outcomes(
+    curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disabled = {
+        f"{CURVED}::test_verify[k1-a.json:tc2]",
+        f"{CURVED}::test_verify[p521.json:tc1]",
+        f"{LONE}::test_value[v05]",
+    }
+    named = {f"{curved['tree']}/{node}" for node in disabled}
+    for command in (shard_cmd, test_cmd):
+        monkeypatch.setattr(command, "resolve_disabled_nodeids", lambda **_kw: (named, "fp"))
+    whole = run(curved, "whole", 1, planning=("--whole-files",))[0]
+    assert not {node for node, _ in whole} & disabled
+    assert any("k1 was refused by k1-a.json:tc3" in why for _, why in whole.values())
+    for k in (1, 3):
+        assert run(curved, f"split{k}", k)[0] == whole
+    streams = load_shard_plan(curved["root"] / "split3").stream_maps[CURVED]
+    assert streams == {s: c for s, c in CURVES.items() if s != "p521.json"}
+
+
+def _altered(change: str) -> Any:
+    """Collected forms as a later, different collection would return them."""
+    from pkcs11_check.core.vector_dispatch import INVALID_SPLIT, SPLIT_STREAM
+
+    def markers(node: str, marks: tuple[str, ...]) -> tuple[str, ...]:
+        if change == "stream" and "p521.json" in node:
+            return tuple(SPLIT_STREAM + "p256" if m.startswith(SPLIT_STREAM) else m for m in marks)
+        if change == "unusable" and "p521.json" in node:
+            return tuple(INVALID_SPLIT if m.startswith(SPLIT_STREAM) else m for m in marks)
+        if change == "withdrawn" and CURVED in node:
+            return tuple(m for m in marks if m != "split_vectors")
+        if change == "partial" and "p521.json" in node:
+            return tuple(m for m in marks if m != "split_vectors")
+        if change == "protected" and "p521.json" in node:
+            return (*marks, "stateful")
+        return marks
+
+    return lambda forms: [(p, d, c, markers(p, m)) for p, d, c, m in forms]
+
+
+@pytest.mark.parametrize("change", ["stream", "unusable", "withdrawn", "partial", "protected"])
+def test_drift_is_refused_by_the_planner_and_before_dispatch(
+    curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from pkcs11_check.core import collection_identity
+
+    real = collection_identity.collect_portable_shard_items
+    alter = _altered(change)
+    calls = []
+
+    def scoped_only(targets: list[str], *args: Any, **kwargs: Any) -> Any:
+        calls.append(targets)
+        forms = real(targets, *args, **kwargs)
+        return forms if len(calls) == 1 else alter(forms)
+
+    monkeypatch.setattr(shard_cmd, "collect_portable_shard_items", scoped_only)
+    refused = plan(curved, "refused", 1)
+    assert refused.exit_code == 2 and "split vector" in refused.output
+    assert len(calls) == 2 and not (curved["root"] / "refused").exists()
+
+    monkeypatch.setattr(shard_cmd, "collect_portable_shard_items", real)
+    assert plan(curved, "plan", 1).exit_code == 0
+    monkeypatch.setattr(
+        collection_identity,
+        "collect_portable_shard_items",
+        lambda *args, **kwargs: alter(real(*args, **kwargs)),
+    )
+    monkeypatch.setattr(
+        test_cmd, "run_isolated_pytest_units", lambda *a, **k: pytest.fail("dispatched")
+    )
+    assert work(curved, "plan", 0).exit_code == 2
+    receipt = json.loads((curved["root"] / "plan-0" / "shard-receipt.json").read_bytes())
+    assert receipt["terminal_reason"] == "drift"
+
+
+def ledger(env: dict[str, Path], label: str, k: int) -> dict[str, str]:
+    return {
+        row["nodeid"]: row["outcome"]
+        for i in range(k)
+        for row in map(
+            json.loads,
+            (env["root"] / f"{label}-{i}" / "outcomes.jsonl").read_bytes().splitlines(),
+        )
+    }
+
+
+posix_crash = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery")
+
+
+GROUPED = """SOURCES = [("b512", "b512", 3), ("k1-a", "k1", 4), ("k1-b", "k1", 2),
+           ("p256-a", "p256", 5), ("p256-b", "p256", 4), ("p521", "p521", 1)]
+"""
+
+
+@posix_crash
+@pytest.mark.parametrize("k", [2, 4])
+def test_a_crash_is_confirmed_and_attributed_like_in_an_unsplit_run(
+    curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch, k: int
+) -> None:
+    """Curves are grouped here, as in the packaged ECDSA file."""
+    head, _, rest = CURVED_SOURCE.partition("SOURCES = ")
+    source = head + GROUPED + rest[rest.index("VECTORS = ") :]
+    (curved["tree"] / CURVED).write_text(source, encoding="utf-8")
+    culprit = f"{CURVED}::test_verify[p256-b.json:tc2]"
+    monkeypatch.setenv("CRASH_CASE", "p256-b.json:tc2")
+    options = ("--isolation", "auto")
+    _, reference, _, merged = run(curved, "wCRASH", 1, *options, planning=("--whole-files",))
+    whole = ledger(curved, "wCRASH", 1)
+    assert whole[culprit] == "crashed" and reference["summary"]["crashed"] == 1
+    _, results, _, merge = run(curved, "sCRASH", k, *options)
+    assert ledger(curved, "sCRASH", k) == whole
+    assert results["summary"]["crashed"] == 1
+    assert merge.exit_code == merged.exit_code == 1
+
+
+@posix_crash
+def test_a_restart_forgets_only_streams_that_continue_after_the_crash(
+    curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interleaved streams: the unsplit file restarts them all, a split only its own."""
+    monkeypatch.setenv("CRASH_CASE", "p256-b.json:tc2")
+    options = ("--isolation", "auto")
+    run(curved, "wCRASH", 1, *options, planning=("--whole-files",))
+    run(curved, "sCRASH", 4, *options)
+    whole, split = ledger(curved, "wCRASH", 1), ledger(curved, "sCRASH", 4)
+    assert whole.keys() == split.keys()
+    again = f"{CURVED}::test_verify[k1-b.json:tc1]"
+    assert {node for node in whole if whole[node] != split[node]} == {again}
+    # The split run still remembers what the unsplit run has to find again.
+    assert (whole[again], split[again]) == ("passed", "skipped")
+
+
+@posix_crash
+def test_crash_without_retry_loses_only_the_rest_of_its_own_shard(
+    curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    culprit = f"{CURVED}::test_verify[p256-b.json:tc2]"
+    monkeypatch.setenv("CRASH_CASE", "p256-b.json:tc2")
+    options = ("--isolation", "file")
+    _, reference, _, _ = run(curved, "wCRASH", 1, *options, planning=("--whole-files",))
+    _, results, _, _ = run(curved, "sCRASH", 4, *options)
+    whole, split = ledger(curved, "wCRASH", 1), ledger(curved, "sCRASH", 4)
+    assert whole[culprit] == split[culprit] == "crashed"
+    # Cases an unsplit run loses may run in another shard. None is lost in addition.
+    assert set(whole) < set(split) and all(split[n] == value for n, value in whole.items())
+    assert reference["summary"]["incomplete"] and results["summary"]["incomplete"]
+
+
+@posix_crash
+def test_the_crash_limit_counts_per_shard_and_never_hides_a_crash(
+    curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = LONE_SOURCE.replace("def test_value(vec_id):", "def test_value(vec_id):\n    die()")
+    source = "import os\n\ndef die():\n    os.kill(os.getpid(), 11)\n\n" + source
+    (curved["tree"] / CURVED).unlink()
+    (curved["tree"] / LONE).write_text(source, encoding="utf-8")
+    options = ("--isolation", "auto")
+    run(curved, "wCRASH", 1, *options, planning=("--whole-files",))
+    run(curved, "oCRASH", 1, *options)
+    run(curved, "sCRASH", 2, *options)
+    whole = ledger(curved, "wCRASH", 1)
+    assert sorted(whole.values()) == ["crash_limited"] + ["crashed"] * 10
+    # One shard has the same limit as the unsplit file. Two shards have five and six.
+    assert ledger(curved, "oCRASH", 1) == whole
+    split = ledger(curved, "sCRASH", 2)
+    assert split.keys() == whole.keys() and set(split.values()) == {"crashed"}
+
+
+@pytest.mark.parametrize(
+    "extra", [("--require-vectors", "all"), ("--record-vector-checks",), ("--case-junit",)]
+)
+def test_merge_options_on_a_plan_without_audited_files(
+    curved: dict[str, Path], extra: tuple[str, ...]
+) -> None:
+    root = curved["root"]
+    assert plan(curved, "plan", 1).exit_code == 0
+    assert work(curved, "plan", 0).exit_code == 1
+    base = ["merge-shards", "--plan", str(root / "plan"), str(root / "plan-0"), "-o"]
+    plain = CLI.invoke(app, [*base, str(root / "plain")])
+    assert plain.exit_code == 1, plain.output
+    result = CLI.invoke(app, [*base, str(root / "out"), *extra])
+    if extra == ("--case-junit",):
+        # The ordinary report still names every admitted case.
+        assert result.exit_code == 1, result.output
+        assert (root / "out" / "junit.xml").read_text(encoding="utf-8").count("<testcase") == CASES
+        return
+    assert result.exit_code == 2, result.output
+    assert "vector" in result.output and not (root / "out" / "vector-checks.json").exists()

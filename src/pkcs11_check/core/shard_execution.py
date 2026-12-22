@@ -88,6 +88,10 @@ class ShardBinding:
     #: For declared files only: reprove the full admitted file before
     #: projecting this worker. Never count sibling cases as disabled.
     vector_parents: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: Split-only files: the admitted file and its planned streams, which a
+    #: whole-file launch proves again. Other shards' cases ride the runner's
+    #: ordinary deselection, so crash handling treats the file as ordinary.
+    split_parents: tuple[tuple[str, tuple[str, ...], tuple[tuple[str, str], ...] | None], ...] = ()
 
     def __post_init__(self) -> None:
         _require_int(self.shard_index, "shard_index")
@@ -128,6 +132,22 @@ class ShardBinding:
             self.vector_parents
         ):
             raise ShardAdmissionError("duplicate vector parent binding")
+        if type(self.split_parents) is not tuple or not all(
+            type(row) is tuple
+            and len(row) == 3
+            and isinstance(row[0], str)
+            and row[0]
+            and type(row[1]) is tuple
+            and row[1]
+            and all(isinstance(n, str) and n for n in row[1])
+            and (row[2] is None or (type(row[2]) is tuple and row[2]))
+            for row in self.split_parents
+        ):
+            raise ShardAdmissionError("invalid split parent binding")
+        owners = [normalize_nodeid(path) for path, _ in self.vector_parents]
+        owners += [normalize_nodeid(path) for path, _, _ in self.split_parents]
+        if len(set(owners)) != len(owners):
+            raise ShardAdmissionError("duplicate split parent binding")
 
     @property
     def assignment(self) -> Any:
