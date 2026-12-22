@@ -195,6 +195,7 @@ def test_info_success_against_softhsm(tmp_path: Path, monkeypatch: pytest.Monkey
         [sys.executable, "-c", _INDEPENDENT_READ, str(module)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,
     )
     assert probe.returncode == 0, probe.stderr
