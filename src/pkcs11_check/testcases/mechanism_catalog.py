@@ -23,7 +23,8 @@ class MechEntry:
     min_key_size: int | None
     max_key_size: int | None
     config: MechConfig | None  # None for unregistered/vendor mechanisms
-    # Missing flags leave a zero mask for selection only. Bounds are
+    # Set when the flags could not be confirmed. ``flags`` then holds the bits the module
+    # certainly set, so its tests still run, or 0 when nothing is known. Bounds are
     # independent observations, including when both were measured as 0.
     info_error: str | None = None
     info_ckrs: tuple[int, ...] = ()
@@ -61,7 +62,7 @@ class MechanismCatalog:
             entries[mech_id] = MechEntry(
                 mech_id=mech_id,
                 mech_name=mname,
-                flags=flags if flags is not None else 0,
+                flags=flags if flags is not None else info.get("set_flags", 0),
                 min_key_size=info.get("min_key_size"),
                 max_key_size=info.get("max_key_size"),
                 config=config,

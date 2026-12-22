@@ -77,6 +77,16 @@ These can move verdicts in an existing report.
 
 ### Fixed
 
+- A module whose `C_GetMechanismInfo` does not write its flags correctly
+  no longer loses tests. SoftHSM 2.6.1 only adds its flags to what was in
+  the caller's structure for six AES and DES3 mechanisms. The suite could not
+  confirm these flags and silently left out 65 tests of the encrypt,
+  multipart and parameter checks. It now uses the flags the module certainly
+  set, runs the tests, and still reports the unreliable answer.
+- `plan-shards` refused such a module with "mechanism sampler error". It now
+  prints a warning that names the mechanisms and makes the plan.
+- A flag check that is skipped because the flags are unknown says so,
+  instead of "not advertised".
 - The check that the suite recovers from a lost initialization stopped
   with a Python error on a module that answers success with no slots
   after `C_Finalize`, as NSS does. It is now an expected failure that

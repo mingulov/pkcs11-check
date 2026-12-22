@@ -119,8 +119,12 @@ def _missing_flag_reason(
 
 
 def _unavailable_info_decision(entry: _EntryLike, scenario: str) -> SelectionDecision | None:
-    """Unmeasured flags rule out the scenario before vector or input checks."""
-    if entry.info_error is None:
+    """Unknown flags rule out the scenario before vector or input checks.
+
+    Flags that the module set in an otherwise unreliable answer are enough to run its
+    tests; the unreliable answer itself is reported by the metadata tests.
+    """
+    if entry.info_error is None or entry.flags:
         return None
     return SelectionDecision(
         scenario=scenario,
