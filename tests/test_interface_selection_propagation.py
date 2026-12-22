@@ -3,6 +3,8 @@ from __future__ import annotations
 import ctypes
 from types import SimpleNamespace
 
+import pytest
+
 from pkcs11_check.testcases import (
     test_interface_negotiation,
     test_reinitialize,
@@ -134,17 +136,19 @@ def test_interface_negotiation_load_only_forwards_config_interface(monkeypatch) 
     assert captured == [("provider.so", "3.1")]
 
 
-def test_threading_workload_transports_interface_in_environment(monkeypatch) -> None:
+def test_threading_workload_transports_interface_to_the_child(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
-    def run(_cmd: object, *, env: dict[str, str], **_kwargs: object) -> SimpleNamespace:
-        captured["env"] = env
-        return SimpleNamespace(returncode=0, stdout="OK", stderr="")
+    def run(_probe: str, _params: object, **options: object) -> SimpleNamespace:
+        captured.update(options)
+        text = 'RESULT:{"cant_lock": true}'
+        return SimpleNamespace(returncode=0, stdout=text, stderr="", observation=None)
 
-    monkeypatch.setattr(test_threading.subprocess, "run", run)
+    monkeypatch.setattr(test_threading, "run_probe", run)
     config = SimpleNamespace(module="provider.so", interface="3.1", slot=0, pin=None)
-
-    result = test_threading._run_threaded_workload(config, workload="digest", threads=1, iters=1)
-
-    assert result == (0, "OK", "")
-    assert captured["env"]["P11_THREAD_INTERFACE"] == "3.1"
+    session = SimpleNamespace(has_mechanism=lambda _name: True)
+    with pytest.raises(pytest.skip.Exception):
+        test_threading.TestConcurrentUnderOSLocking().test_concurrent_workload_os_locking(
+            session, config, "digest"
+        )
+    assert captured["interface"] == "3.1"
