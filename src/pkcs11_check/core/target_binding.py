@@ -233,7 +233,7 @@ def check_bound_target(raw: Any, positions: Sequence[int | None], binding: str) 
 
 @contextmanager
 def without_target_binding() -> Iterator[None]:
-    """Suspend the binding while a sacrificial token is deliberately used instead."""
+    """Suspend the binding where it does not apply, such as for a sacrificial token."""
     previous = os.environ.pop(TARGET_BINDING_ENV, None)
     try:
         yield
