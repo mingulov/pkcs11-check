@@ -19,7 +19,10 @@ from pkcs11_check.raw.types_std import CKA_UNWRAP_TEMPLATE, CKA_WRAP_TEMPLATE
 from pkcs11_check.testcases import test_access_control as access_tests
 from pkcs11_check.testcases import test_attribute_fuzz as fuzz_tests
 from pkcs11_check.testcases import test_nested_template_enforcement_extended as template_tests
+from pkcs11_check.testcases import test_session_state_machine as session_tests
 from pkcs11_check.testcases._probes import ckr_raw_buffer as buffer_probe
+from pkcs11_check.testcases._probes import operation_state_uaf as lifetime_probe
+from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.ckr import test_ckr_object as object_tests
 from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as buffer_tests
 from tests._fake_token import FakeToken
@@ -206,3 +209,39 @@ def test_parameter_key_permission_control_checks_the_derived_value() -> None:
     )
     assert outcome == "fail"
     assert [record.reason for record in C.get_records()] == ["wrong_result"]
+
+
+# --- a session key after its session is closed ---
+
+
+def _closed_session_outcome(monkeypatch: pytest.MonkeyPatch, token: FakeToken, rc: int = 0) -> str:
+    def run_probe(_name: str, params: dict[str, Any], **_kw: Any) -> ProbeResult:
+        _rc, out, err = _run_child(lifetime_probe._main, token, params["probe"])
+        return ProbeResult(rc, out, err)
+
+    monkeypatch.setattr(session_tests, "run_probe", run_probe)
+    test = session_tests.TestSessionCloseEffects().test_closed_session_object_handle_is_refused
+    return _outcome(test, token, _CONFIG)
+
+
+@pytest.mark.parametrize(
+    ("bug", "expected"),
+    [
+        (None, "pass"),
+        ("close_keeps_objects", "fail"),
+        ("close_leaves_usable_key", "fail"),
+        ("close_other_code", "xfail"),
+        ("close_refuses_late", "xfail"),
+        ("close_refused", "xfail"),
+        ("second_session_refused", "xfail"),
+    ],
+)
+def test_closed_session_key_verdicts(
+    monkeypatch: pytest.MonkeyPatch, bug: str | None, expected: str
+) -> None:
+    token = FakeToken(*([bug] if bug else []))
+    assert _closed_session_outcome(monkeypatch, token) == expected
+
+
+def test_closed_session_key_crash_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _closed_session_outcome(monkeypatch, FakeToken(), rc=-11) == "fail"

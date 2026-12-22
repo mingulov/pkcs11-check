@@ -23,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CKA_ALLOWED_MECHANISMS,
+    CKA_CLASS,
     CKA_DECRYPT,
     CKA_DERIVE,
     CKA_ENCRYPT,
@@ -38,6 +39,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CBC,
     CKM_HKDF_DERIVE,
     CKM_SHA256_HMAC_GENERAL,
+    CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
@@ -48,6 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SESSION_COUNT,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -105,6 +108,9 @@ class FakeToken:
         self.objects: dict[int, Attrs] = {}
         self._next_handle = 100
         self._operation: dict[str, Any] | None = None
+        self._sessions = [self.sh]
+        self._owners: dict[int, int] = {}
+        self._closed: Attrs = {}
 
     # -- session wrapper ---------------------------------------------------
     def has_mechanism(self, name: str) -> bool:
@@ -123,7 +129,8 @@ class FakeToken:
 
     def _allows(self, key: int, usage: int, mechanism: int) -> int:
         if key not in self.objects:
-            return int(CKR_KEY_HANDLE_INVALID)
+            other_code = "close_other_code" in self.bugs
+            return int(CKR_FUNCTION_FAILED if other_code else CKR_KEY_HANDLE_INVALID)
         attrs = self.objects[key]
         if attrs.get("unrestricted"):
             return int(CKR_OK)
@@ -132,6 +139,24 @@ class FakeToken:
             return int(CKR_MECHANISM_INVALID)
         if attrs[int(usage)] != _TRUE:
             return int(CKR_KEY_FUNCTION_NOT_PERMITTED)
+        return int(CKR_OK)
+
+    def C_OpenSession(  # noqa: N802
+        self, _slot: int, _flags: int, _app: Any, _notify: Any, out: Any
+    ) -> int:
+        if "second_session_refused" in self.bugs:
+            return int(CKR_SESSION_COUNT)
+        self._sessions.append(max(self._sessions) + 1)
+        out._obj.value = self._sessions[-1]
+        return int(CKR_OK)
+
+    def C_CloseSession(self, sh: int) -> int:  # noqa: N802
+        if "close_refused" in self.bugs:
+            return int(CKR_FUNCTION_FAILED)
+        self._sessions.remove(sh)
+        owned = [key for key, owner in self._owners.items() if owner == sh]
+        if "close_keeps_objects" not in self.bugs:
+            self._closed = {key: self.objects.pop(key) for key in owned if key in self.objects}
         return int(CKR_OK)
 
     def C_CreateObject(self, _sh: int, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
@@ -153,13 +178,16 @@ class FakeToken:
         return self._store(attrs, out)
 
     def C_GenerateKey(  # noqa: N802
-        self, _sh: int, _mech: Any, tmpl: Any, count: int, out: Any
+        self, sh: int, _mech: Any, tmpl: Any, count: int, out: Any
     ) -> int:
         attrs: Attrs = dict(decode_template(tmpl, count))
         attrs[int(CKA_VALUE)] = bytes([len(self.objects) + 1]) * 16
+        attrs[int(CKA_CLASS)] = bytes(CK_ULONG(CKO_SECRET_KEY))
         if "source_not_enforced" in self.bugs:
             attrs["unrestricted"] = True
-        return self._store(attrs, out)
+        rv = self._store(attrs, out)
+        self._owners[self._next_handle] = sh
+        return rv
 
     def C_CopyObject(  # noqa: N802
         self, _sh: int, source: int, tmpl: Any, count: int, out: Any
@@ -187,7 +215,8 @@ class FakeToken:
         self, _sh: int, handle: int, tmpl: Any, count: int
     ) -> int:
         if handle not in self.objects:
-            return int(CKR_OBJECT_HANDLE_INVALID)
+            other_code = "close_other_code" in self.bugs
+            return int(CKR_FUNCTION_FAILED if other_code else CKR_OBJECT_HANDLE_INVALID)
         attrs = self.objects[handle]
         result = int(CKR_OK)
         for i in range(count):
@@ -210,6 +239,12 @@ class FakeToken:
     # -- AES ---------------------------------------------------------------
     def _cipher_init(self, mech: Any, key: int, usage: int) -> int:
         mechanism = int(mech._obj.mechanism)
+        if key in self._closed and "close_leaves_usable_key" in self.bugs:
+            self._operation = {"cipher": Cipher(algorithms.AES(bytes(16)), modes.ECB())}
+            return int(CKR_OK)
+        if key in self._closed and "close_refuses_late" in self.bugs:
+            self._operation = {"refuse": True}
+            return int(CKR_OK)
         rv = self._allows(key, usage, mechanism)
         if rv == CKR_OK:
             iv = ctypes.string_at(mech._obj.pParameter, 16) if mechanism == CKM_AES_CBC else None
@@ -226,6 +261,8 @@ class FakeToken:
 
     def _cipher(self, direction: str, data: Any, length: int, out: Any, out_len: Any) -> int:
         assert self._operation is not None
+        if "refuse" in self._operation:
+            return int(CKR_KEY_HANDLE_INVALID)
         if out:
             context = getattr(self._operation["cipher"], direction)()
             ctypes.memmove(out, context.update(bytes(data)[:length]), length)
