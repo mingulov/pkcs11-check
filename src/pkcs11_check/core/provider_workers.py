@@ -62,8 +62,6 @@ class WorkerLane:
     def __init__(self, pool: WorkerPool, worker: RunWorker) -> None:
         self.worker = worker
         self.units: list[str] = []
-        #: The unit this worker has begun and not finished.
-        self.current: str | None = None
         self._pool = pool
         self._process: subprocess.Popen[bytes] | None = None
         self._output_lock = threading.Lock()
@@ -90,7 +88,6 @@ class WorkerLane:
         The rest of a file the worker already owns comes first, in order.
         """
         self.flush()
-        self.current = None
         pool = self._pool
         if pool.stopping:
             return len(units)
@@ -108,7 +105,6 @@ class WorkerLane:
 
     def _start(self, index: int, unit: str) -> int:
         self._pool.take(self, unit)
-        self.current = unit
         self.units.append(unit)
         self._pool.console.print(f"[dim]worker {self.worker.id}: started {unit}[/dim]")
         self.console.print(f"[dim]worker {self.worker.id}[/dim]")
@@ -218,11 +214,6 @@ class WorkerPool:
         if self._owners.setdefault(self._file_key(unit), lane) is not lane or unit in self.started:
             raise RuntimeError(f"unit {unit!r} was taken twice")
         self.started.add(unit)
-
-    def unfinished(self, units: Sequence[str], pending: Sequence[str]) -> int:
-        """How many units have no result: never started, or cut off while running."""
-        cut_off = {lane.current for lane in self.lanes}
-        return len(set(pending).intersection(units) - (self.started - cut_off))
 
     def stop(self) -> None:
         """Start nothing more and end the running test processes."""
