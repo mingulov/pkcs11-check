@@ -21,6 +21,7 @@ from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
     emit,
+    fail_measurement,
     record_error,
 )
 
@@ -131,3 +132,6 @@ def test_public_session_info(
         oracle_id=oracle,
         comparison=comparison,
     )
+    confirmation = fields.ckrs[-1]
+    if confirmation and confirmation not in EXPLICIT_REFUSALS:
+        fail_measurement(record_property, operation, confirmation)

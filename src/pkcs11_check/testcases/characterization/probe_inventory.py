@@ -10,6 +10,7 @@ from pkcs11_check.core.characterization.inventory_capture import (
 )
 from pkcs11_check.core.loader import P11Module
 from pkcs11_check.testcases.characterization._measure import (
+    EXPLICIT_REFUSALS,
     PublicFields,
     RecordProperty,
     emit,
@@ -35,6 +36,9 @@ def test_selected_slot_inventory(
     rv, ids, state = snapshot["list_ckr"], snapshot["mechanism_ids"], snapshot["list_state"]
     record_property(INVENTORY_PROPERTY, snapshot)
     if rv is None:
+        slot_ckr = snapshot["discovery"]["slot_ckr"]
+        if slot_ckr and slot_ckr not in EXPLICIT_REFUSALS:
+            fail_measurement(record_property, "C_GetSlotList", slot_ckr)
         return
     if state == "error":
         fail_measurement(record_property, "C_GetMechanismList", rv)

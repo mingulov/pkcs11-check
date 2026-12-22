@@ -81,7 +81,7 @@ def get_slot_ids(raw: RawPKCS11, token_present: bool = True, label: str | None =
     entries = tuple(
         x if i < len(second) and second[i] == x and a[x] == b[x] == 1 else None
         for i, x in enumerate(first)
-    )
+    ) + (None,) * (capacity - len(first))
     if len(first) != capacity or len(second) != capacity or None in entries:
         raise UnconfirmedSlotListError(
             "slot inventory changed or contains unconfirmed entries; reselect the token",

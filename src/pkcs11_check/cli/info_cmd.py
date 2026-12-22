@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import multiprocessing
-import queue
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -267,13 +266,13 @@ def _isolated_entry(fn: Callable[..., Any], args: tuple[Any, ...], out: Any) -> 
     global _sender
 
     def send(kind: str, row: Any) -> None:
-        out.put(("prefix", (kind, row)))
+        out.send(("prefix", (kind, row)))
 
     _sender = send
     try:
-        out.put((True, fn(*args)))
+        out.send((True, fn(*args)))
     except BaseException as exc:  # Child must answer, never hang the parent.
-        out.put((False, f"{type(exc).__name__}: {exc}"))
+        out.send((False, f"{type(exc).__name__}: {exc}"))
     finally:
         _sender = None
 
@@ -287,48 +286,53 @@ def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) ->
     without answering, :class:`InfoQueryError` on child errors/timeouts.
     """
     ctx = multiprocessing.get_context("spawn")
-    out: Any = ctx.Queue()
-    proc = ctx.Process(target=_isolated_entry, args=(fn, args, out), daemon=True)
-    proc.start()
-    # Drain-before-join: the parent must read the answer while the child is
-    # alive. Joining first deadlocks payloads larger than the pipe buffer --
-    # the child cannot finish handing over the answer, so it never exits and
-    # the join burns the whole timeout. Poll in short slices so a fast child
-    # death still surfaces promptly instead of waiting out the timeout.
-    deadline = time.monotonic() + timeout
+    # Send progress synchronously. A queue feeder can lose an accepted row
+    # if the next provider call exits the process. The child alone must own
+    # the writer so a torn final frame reaches EOF in the parent.
+    reader, writer = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_isolated_entry, args=(fn, args, writer), daemon=True)
     progress = _InfoStream()
-    answer: Any = None
-    while time.monotonic() < deadline:
+    with reader:
+        with writer:
+            proc.start()
+        deadline = time.monotonic() + timeout
+        answer: Any = None
         try:
-            answer = out.get(timeout=min(0.5, max(deadline - time.monotonic(), 0)))
-        except queue.Empty:
-            if not proc.is_alive():
-                break
-            continue
-        if answer[0] == "prefix":
-            progress.observe(*answer[1])
-            answer = None
-            continue
-        break
-    if answer is None:
-        if proc.is_alive():
-            proc.terminate()
-            proc.join(10)
-            raise InfoQueryError(f"module query timed out after {timeout:g}s", progress.snapshot())
-        proc.join(10)
-        if proc.exitcode == 0:
-            raise InfoQueryError("module query ended without a final result", progress.snapshot())
-        raise InfoQueryCrashError(proc.exitcode, progress.snapshot())
-    ok, payload = answer
-    proc.join(10)
-    if proc.is_alive():
-        proc.terminate()
-        proc.join(10)
-    if proc.exitcode != 0:
-        raise InfoQueryCrashError(proc.exitcode, progress.snapshot())
-    if not ok:
-        raise InfoQueryError(str(payload), progress.snapshot())
-    return payload
+            # Drain before joining. Even a healthy response can exceed the
+            # pipe buffer, in which case the child needs us to read first.
+            while (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    if not reader.poll(remaining):
+                        break
+                    kind, payload = reader.recv()
+                except (EOFError, OSError):
+                    break
+                if kind != "prefix":
+                    answer = kind, payload
+                    break
+                progress.observe(*payload)
+            proc.join(max(0.0, deadline - time.monotonic()))
+            if proc.is_alive():
+                raise InfoQueryError(
+                    f"module query timed out after {timeout:g}s", progress.snapshot()
+                )
+            if proc.exitcode != 0:
+                raise InfoQueryCrashError(proc.exitcode, progress.snapshot())
+            if answer is None:
+                raise InfoQueryError(
+                    "module query ended without a final result", progress.snapshot()
+                )
+            ok, payload = answer
+            if not ok:
+                raise InfoQueryError(str(payload), progress.snapshot())
+            return payload
+        finally:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(10)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(10)
 
 
 def _render_module_info(info: ModuleInfo, *, partial: bool = False) -> None:

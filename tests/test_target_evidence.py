@@ -93,6 +93,17 @@ def test_safe_position_survives_an_unresolved_neighbour():
         bootstrap.resolve_slot_id(positions, 0)
 
 
+@pytest.mark.parametrize("fills", [([0], [0, 23]), ([0, 23], [0]), ([0], [0])])
+def test_short_slot_fills_preserve_the_missing_position(fills):
+    from pkcs11_check.core.characterization.inventory_capture import _all_slots
+
+    positions = bootstrap.slot_positions(SlotList(fills))
+    assert tuple(positions) == (0, None)
+    assert bootstrap.resolve_slot_id(positions, 0) == 0
+    wider = _all_slots(SlotList([[0, 23], [0, 23]]), positions)
+    assert [row["token_present"] for row in wider["positions"]] == [True, None]
+
+
 def test_slot_confirmation_cannot_certify_bytes_left_in_both_samples():
     import ctypes
 
