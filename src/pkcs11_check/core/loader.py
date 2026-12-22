@@ -22,6 +22,7 @@ from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKF_TOKEN_INITIALIZED,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
     CKR_CRYPTOKI_NOT_INITIALIZED,
@@ -434,7 +435,7 @@ class P11Module:
             return InterfaceDiscovery("not_available")
         from pkcs11_check.raw.types_std import CK_INTERFACE
 
-        count = CK_ULONG(-1)
+        count = CK_ULONG(CK_UNAVAILABLE_INFORMATION)
         rv = int(self._raw.C_GetInterfaceList(None, byref(count)))
         if rv != CKR_OK:
             return InterfaceDiscovery("count_refused", (rv,))

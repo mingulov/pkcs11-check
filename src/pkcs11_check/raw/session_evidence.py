@@ -8,7 +8,7 @@ from typing import Final
 
 from .api import RawPKCS11
 from .rv import expect_rv
-from .types_std import CK_SESSION_INFO, CK_ULONG, CKR_OK
+from .types_std import CK_SESSION_INFO, CK_ULONG, CK_UNAVAILABLE_INFORMATION, CKR_OK
 
 _MEMBERS: Final = {
     "slot_id": "slotID",
@@ -39,7 +39,7 @@ def read_session_samples(
     values: list[dict[str, int]] = []
     samples: list[dict[str, int | None]] = []
     width = ctypes.sizeof(CK_ULONG)
-    mask = CK_ULONG(-1).value
+    mask = int(CK_UNAVAILABLE_INFORMATION)
     for attempt in range(2):
         info = CK_SESSION_INFO()
         initial = {

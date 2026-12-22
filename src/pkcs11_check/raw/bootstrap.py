@@ -19,6 +19,7 @@ from .types_std import (
     CK_SLOT_ID,
     CK_TOKEN_INFO,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CK_UTF8CHAR,
     CKR_OK,
     CKR_USER_ALREADY_LOGGED_IN,
@@ -43,7 +44,7 @@ def get_slot_ids(raw: RawPKCS11, token_present: bool = True, label: str | None =
     # Slot IDs span the entire unsigned domain *including zero*. No magic ID
     # means "missing". Compare two ordered replies with different initial bytes.
     present = int(token_present)
-    count = CK_ULONG(-1)
+    count = CK_ULONG(CK_UNAVAILABLE_INFORMATION)
     expect_rv(
         raw.C_GetSlotList(present, None, byref(count)),
         CKR_OK,
@@ -56,7 +57,7 @@ def get_slot_ids(raw: RawPKCS11, token_present: bool = True, label: str | None =
     if capacity == 0:
         return []
     reads: list[list[int]] = []
-    mask = CK_SLOT_ID(-1).value
+    mask = int(CK_UNAVAILABLE_INFORMATION)
     for attempt in range(2):
         slots = (CK_SLOT_ID * capacity)()
         ctypes.memset(byref(slots), 0xA5, ctypes.sizeof(slots))

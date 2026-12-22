@@ -26,8 +26,8 @@ a = sys.argv[1:]
 def arg(name):
     return a[a.index(name) + 1]
 def dump(path, obj):
-    path.write_text(json.dumps(obj) + "\n")
-with (root / "trace").open("a") as f:
+    path.write_text(json.dumps(obj) + "\n", encoding="utf-8")
+with (root / "trace").open("a", encoding="utf-8") as f:
     f.write(a[0] + "\n")
 assert "PYTEST_ADDOPTS" not in os.environ
 assert "P11TEST_SO_PIN" not in os.environ
@@ -55,14 +55,14 @@ elif a[0] == "plan-shards":
                   runtime_equivalence_sha256=arg("--runtime-equivalence-sha256"),
                   corpus_receipt_sha256=CORPUS)))
 elif a[0] == "inspect-plan":
-    obj = json.loads((Path(a[1]) / "fixture.json").read_text())
+    obj = json.loads((Path(a[1]) / "fixture.json").read_text(encoding="utf-8"))
     if mode == "wrong-inspect":
         obj["jobs"][1]["shard_id"] = 0
     print(json.dumps(obj))
 elif a[0] == "test":
     i = int(arg("--shard-index"))
     attempt = Path(arg("--output-file")).parent
-    t = json.loads((attempt.parent / f"ticket-{i}.json").read_text())
+    t = json.loads((attempt.parent / f"ticket-{i}.json").read_text(encoding="utf-8"))
     assert (t["attempt_id"], t["resource_id"]) == (
         arg("--shard-attempt-id"), arg("--shard-resource-id"))
     assert arg("--match") == "test_acvp_hmac"
@@ -115,7 +115,7 @@ elif a[0] == "test":
         "source-failure", "stock-unknown", "stock-failed", "stock-verified", "started-only",
     }))
 elif a[0] == "merge-shards":
-    index = json.loads(Path(arg("--expect-receipts")).read_text())
+    index = json.loads(Path(arg("--expect-receipts")).read_text(encoding="utf-8"))
     dirs = [Path(p) for p in a[1:a.index("--plan")]]
     assert "--case-junit" in a
     assert (index["schema"], index["plan_id"], index["transport_id"]) == (1, "a"*64, "e"*64)
@@ -190,7 +190,9 @@ def fixture(tmp_path: Path, mode: str) -> tuple[list[str], dict[str, str], Path]
         store = tmp_path / f"state-{i}"
         store.mkdir(mode=0o700)
         conf = tmp_path / f"store-{i}.conf"
-        conf.write_text(f"directories.tokendir = {store}\nobjectstore.backend = file\n")
+        conf.write_text(
+            f"directories.tokendir = {store}\nobjectstore.backend = file\n", encoding="utf-8"
+        )
         conf.chmod(0o600)
         argv.extend(("--resource", f"fixture-{i}", str(conf), key))
     env = os.environ | dict(
@@ -204,7 +206,9 @@ def fixture(tmp_path: Path, mode: str) -> tuple[list[str], dict[str, str], Path]
 
 
 def launch(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=20, check=False)
+    return subprocess.run(
+        argv, env=env, capture_output=True, encoding="utf-8", timeout=20, check=False
+    )
 
 
 @pytest.mark.parametrize(
@@ -229,7 +233,7 @@ def test_local_launch_retains_stock_outcomes(
     argv, env, out = fixture(tmp_path, mode)
     result = launch(argv, env)
     assert result.returncode == expected, result.stderr + result.stdout
-    trace = (tmp_path / "trace").read_text().splitlines()
+    trace = (tmp_path / "trace").read_text(encoding="utf-8").splitlines()
     assert trace[:4] == ["--version", "fetch-data", "plan-shards", "inspect-plan"]
     children = (
         1 if mode in {"interrupted", "forced", "all-missing"} else 3 if mode == "concurrent" else 2
@@ -277,7 +281,7 @@ def test_local_launch_rejects_unproven_inputs_before_dispatch(
         store = tmp_path / "store with spaces"
         (tmp_path / "state-1").rename(store)
         (tmp_path / "store-1.conf").write_text(
-            f"directories.tokendir = {store}\nobjectstore.backend = file\n"
+            f"directories.tokendir = {store}\nobjectstore.backend = file\n", encoding="utf-8"
         )
     if mode == "store-hardlink":
         f = tmp_path / "state-0/file"
@@ -296,7 +300,7 @@ def test_local_launch_rejects_unproven_inputs_before_dispatch(
     assert result.returncode == 2
     assert not list(out.glob("ticket-*.json"))
     if mode == "wrong-inspect":
-        assert (tmp_path / "trace").read_text().splitlines() == [
+        assert (tmp_path / "trace").read_text(encoding="utf-8").splitlines() == [
             "--version",
             "fetch-data",
             "plan-shards",
@@ -353,7 +357,7 @@ def test_original_stock_receipt_controls_reuse_and_is_still_salvaged(
     assert worker["resource_cleanup"] == cleanup
     assert worker["cleanup_unknown"] is (cleanup != "verified")
     assert ("do not reuse" in result.stderr) is (cleanup != "verified")
-    trace = (tmp_path / "trace").read_text().splitlines()
+    trace = (tmp_path / "trace").read_text(encoding="utf-8").splitlines()
     assert trace[4:] == ["test"] * dispatch + ["merge-shards"]
     index = json.loads((out / "expected-receipts.json").read_bytes())
     assert index["shards"][0]["receipt_sha256"] is not None

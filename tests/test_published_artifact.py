@@ -531,19 +531,19 @@ def test_installed_shard_plan_run_merge_roundtrip(tmp_path, _journey_so, monkeyp
     assert sum(counters_k1["by_bucket_fn_rv"].values()) > 0, (
         "per-RV counter values must be non-empty"
     )
-    # Exact probed shape: preflight (per worker) + module_init +
-    # test-body C_GetInfo calls (file-isolation window attribution
-    # lands them in session_provisioning). Any drift fails loud.
+    # Each worker preflights the fixture's single slot and empty mechanism
+    # list with a count and two fills per list. File isolation attributes
+    # the test body's C_GetInfo to session_provisioning.
     assert counters_k1["by_bucket_fn_rv"] == {
         "module_init:C_GetFunctionList:0": 2,
         "module_init:C_Initialize:0": 2,
         "preflight:C_GetFunctionList:0": 2,
-        "preflight:C_GetMechanismList:0": 2,
-        "preflight:C_GetSlotList:0": 4,
+        "preflight:C_GetMechanismList:0": 6,
+        "preflight:C_GetSlotList:0": 6,
         "preflight:C_Initialize:0": 2,
         "session_provisioning:C_GetInfo:0": 2,
     }
-    assert counters_k1["total_calls"] == 16
+    assert counters_k1["total_calls"] == 22
     assert any(
         key.startswith("preflight:") and value > 0
         for key, value in counters_k1["by_bucket_fn_rv"].items()

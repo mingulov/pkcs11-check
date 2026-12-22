@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw.bootstrap import UnconfirmedSessionHandleError
 from pkcs11_check.raw.types_std import (
     CKF_RNG,
     CKR_DEVICE_ERROR,
@@ -22,16 +23,22 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_session_state_machine, test_stress
 
+# Keep all 100 handles clear of the 0xff prefill used to detect short writes.
+_FIRST_SESSION = 100
+_SECOND_SESSION = _FIRST_SESSION + 1
+
 
 class _Ledger:
     def __init__(
         self,
         *,
+        first_session: int = _FIRST_SESSION,
         rng: bool = True,
         refuse_close: bool = False,
         limit: int = 102,
         invalidate_survivor: bool = False,
     ) -> None:
+        self.first_session = first_session
         self.rng = rng
         self.refuse_close = refuse_close
         self.limit = limit
@@ -48,7 +55,7 @@ class _Ledger:
         assert slot == 7
         if len(self.live) == self.limit:
             return int(CKR_SESSION_COUNT)
-        handle = 500 + len(self.opened)
+        handle = self.first_session + len(self.opened)
         self.opened.append(handle)
         self.live[handle] = flags
         result._obj.value = handle
@@ -58,7 +65,7 @@ class _Ledger:
         self.attempted.append(handle)
         if handle not in self.live:
             return int(CKR_SESSION_HANDLE_INVALID)
-        if self.refuse_close and handle == 500:
+        if self.refuse_close and handle == self.first_session:
             return int(CKR_DEVICE_ERROR)
         self.closed.append(handle)
         del self.live[handle]
@@ -75,7 +82,9 @@ class _Ledger:
     def _responds(self, handle: int) -> bool:
         self.observed.append((handle, tuple(self.closed)))
         return handle in self.live and not (
-            self.invalidate_survivor and handle == 501 and 500 in self.closed
+            self.invalidate_survivor
+            and handle == self.first_session + 1
+            and self.first_session in self.closed
         )
 
     def C_GetSessionInfo(self, handle: int, info: Any) -> int:  # noqa: N802
@@ -110,7 +119,21 @@ def test_lifecycle_does_not_depend_on_optional_rng(flow: str, rng: bool) -> None
     assert ledger.closed == ledger.opened
     assert ledger.attempted == ledger.opened, "each session must be closed exactly once"
     if flow == "survivor":
-        assert (501, (500,)) in ledger.observed, "Verify the original B after closing A"
+        assert (_SECOND_SESSION, (_FIRST_SESSION,)) in ledger.observed, (
+            "Verify the original B after closing A"
+        )
+
+
+def test_cycles_stop_at_ambiguous_session_handle() -> None:
+    # Even a full write of 511 leaves one byte indistinguishable from the prefill.
+    ledger = _Ledger(first_session=500)
+    with pytest.raises(UnconfirmedSessionHandleError):
+        _check("cycles", ledger)
+
+    confirmed = list(range(500, 0x1FF))
+    assert ledger.opened == [*confirmed, 0x1FF]
+    assert [handle for handle, _ in ledger.observed] == confirmed
+    assert ledger.attempted == ledger.closed == confirmed
 
 
 @pytest.mark.parametrize("flow", ["survivor", "cycles"])
@@ -121,7 +144,11 @@ def test_primary_close_refusal_is_not_success(flow: str) -> None:
     ):
         _check(flow, ledger)
     # The refused primary close is retried once by best-effort cleanup.
-    expected = [500, 501, 500] if flow == "survivor" else [500, 500]
+    expected = (
+        [_FIRST_SESSION, _SECOND_SESSION, _FIRST_SESSION]
+        if flow == "survivor"
+        else [_FIRST_SESSION, _FIRST_SESSION]
+    )
     assert ledger.attempted == expected
 
 
@@ -129,9 +156,9 @@ def test_second_open_capacity_skip_releases_first() -> None:
     ledger = _Ledger(limit=1)
     with pytest.raises(pytest.skip.Exception, match="CKR_SESSION_COUNT"):
         _check("survivor", ledger)
-    assert ledger.opened == [500]
-    assert ledger.closed == [500]
-    assert ledger.attempted == [500]
+    assert ledger.opened == [_FIRST_SESSION]
+    assert ledger.closed == [_FIRST_SESSION]
+    assert ledger.attempted == [_FIRST_SESSION]
 
 
 @pytest.mark.parametrize("rng", [True, False], ids=["with-rng", "without-rng"])
@@ -142,4 +169,4 @@ def test_survivor_is_verified_not_assumed(rng: bool) -> None:
         match="CKR_SESSION_HANDLE_INVALID",
     ):
         _check("survivor", ledger)
-    assert (501, (500,)) in ledger.observed
+    assert (_SECOND_SESSION, (_FIRST_SESSION,)) in ledger.observed

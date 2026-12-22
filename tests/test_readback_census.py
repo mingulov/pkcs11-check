@@ -118,35 +118,42 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # and unresolved states from 2651 to 2653. There are no removals. The guard
 # moves three existing sites four lines, and the AEAD nonce cleanup moves five
 # sites three lines. Direct emitter counts and unsafe-state identities are unchanged.
+# The unproved RNG flag now has one C_GenerateRandom xfail_as with four
+# non-readback caller states. Two expect_rv calls now name C_GetTokenInfo
+# in conftest.py and test_token_flags.py, adding two unresolved sites and
+# making test_token_flags.py a candidate file. For C_GetMechanismInfo,
+# _unmeasured_info replaces classify with xfail_as for the same two callers.
+# Inverted key-size bounds add one unresolved fail_as. All 22 mixed unsafe
+# states retain their identities in the coordinate-free diff.
 _PINNED = CensusDigest(
-    total=2597,
-    candidate_total=2051,
-    file_total=302,
+    total=2601,
+    candidate_total=2054,
+    file_total=303,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 546),
+        ("non_readback", 547),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 885),
+        ("unresolved", 888),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2154),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1767),
+        ("non_readback", 1771),
         ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2653),
+        ("unresolved", 2656),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="fd740c556301d2ab70cffdb72813936488a015ce72953b3da7525c9f963baec7",
-    candidate_digest="0b1f4ff1f3125976dff8b5b77ddeb1e16da0c431c5993b9f6c7fa614bed47022",
+    digest="157a22be710d03301d34db2ac8e7dcd4fe1b675bc381b99e0f609bb32f28e266",
+    candidate_digest="b9d4a6a9ccc56fa3e8b9a1bfcba9b998e5fd53ef4b82f70c73701c6e806ecabc",
     direct_emitter_census=(
         ("assert_correct", 297),
-        ("classify", 588),
-        ("fail_as", 507),
+        ("classify", 587),
+        ("fail_as", 508),
         ("record_as", 490),
-        ("xfail_as", 410),
+        ("xfail_as", 412),
     ),
 )
 

@@ -7,14 +7,14 @@ from ctypes import byref, sizeof
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from .types_std import CK_MECHANISM_TYPE, CK_ULONG, CKR_OK
+from .types_std import CK_MECHANISM_TYPE, CK_ULONG, CK_UNAVAILABLE_INFORMATION, CKR_OK
 
 if TYPE_CHECKING:
     from .api import RawPKCS11
 
 
 _WIDTH = sizeof(CK_MECHANISM_TYPE)
-_MASK = (1 << (_WIDTH * 8)) - 1
+_MASK = int(CK_UNAVAILABLE_INFORMATION)
 _PREFILL = int.from_bytes(b"\xa5" * _WIDTH, "little")
 _GUARD = _PREFILL ^ _MASK
 _MAX_INVENTORY = 100_000
@@ -51,7 +51,7 @@ def _confirmed(value: int, prefill: int) -> bool:
 
 def observe_mechanism_list(raw: RawPKCS11, slot_id: int) -> MechanismListEvidence:
     """Double-read one slot with bounded buffers and no inference from default bytes."""
-    count = CK_ULONG(-1)
+    count = CK_ULONG(CK_UNAVAILABLE_INFORMATION)
     unchanged = count.value
     ckrs = [int(raw.C_GetMechanismList(slot_id, None, byref(count)))]
     if ckrs[-1] != CKR_OK:

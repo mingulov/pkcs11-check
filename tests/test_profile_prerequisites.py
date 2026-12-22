@@ -212,8 +212,11 @@ def test_offline_text_distinguishes_why_an_operation_is_missing(tmp_path, capsys
         "C_GenerateRandom",
     ],
 )
-def test_public_measurement_errors_are_not_accepted_as_refusals(operation):
+def test_public_measurement_errors_are_not_accepted_as_refusals(operation: str) -> None:
+    from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, valid_fields
+    from pkcs11_check.core.loader import P11Module
     from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.raw.types_std import CKM_SHA256
     from pkcs11_check.testcases.characterization import (
         probe_mechanism_metadata as metadata,
     )
@@ -226,27 +229,53 @@ def test_public_measurement_errors_are_not_accepted_as_refusals(operation):
     from pkcs11_check.testcases.characterization import (
         probe_public_session as sessions,
     )
+    from tests.test_profile_inventory import Module
 
     def info(slot, out):
         out._obj.flags = 1
         return 0
 
-    raw = SimpleNamespace(available_function_names=lambda: {operation}, C_GetTokenInfo=info)
-    setattr(raw, operation, lambda *_: 0x30)
-    session = SimpleNamespace(raw=raw, slot_id=7, sh=3, has_mechanism=lambda _: True)
-    cases = {
-        "C_GetInfo": platform.test_library_version,
-        "C_GetSessionInfo": sessions.test_public_session_info,
-        "C_GetMechanismInfo": metadata.test_advertised_digest_metadata,
-        "C_GetFunctionStatus": platform.test_function_status,
-        "C_GenerateRandom": rng.test_advertised_random_return,
-    }
-    args = (CKM_AES_GCM,) if operation == "C_GetMechanismInfo" else ()
     values = []
-    with pytest.raises(CkrAssertionError):
-        cases[operation](session, lambda key, v: values.append((key, v)), *args)
-    [(tag, diagnostic)] = values
-    assert tag == FAILURE and diagnostic["ckr"] == 0x30 and diagnostic["stage"] == operation
+
+    def record(key: str, value: object) -> None:
+        values.append((key, value))
+
+    if operation == "C_GetMechanismInfo":
+        raw = Module(*listing(CKM_SHA256))
+        raw.failure = int(CKM_SHA256)
+    else:
+        raw = SimpleNamespace(available_function_names=lambda: {operation}, C_GetTokenInfo=info)
+        setattr(raw, operation, lambda *_: 0x30)
+    module = P11Module(Path("synthetic"), raw, bound_slot=(2, 7))
+    with pytest.raises(CkrAssertionError) as raised:
+        if operation == "C_GetMechanismInfo":
+            metadata.test_advertised_digest_metadata(
+                module, SimpleNamespace(slot=2), record, CKM_SHA256
+            )
+        elif operation == "C_GetInfo":
+            platform.test_library_version(module, record)
+        else:
+            cases = {
+                "C_GetSessionInfo": sessions.test_public_session_info,
+                "C_GetFunctionStatus": platform.test_function_status,
+                "C_GenerateRandom": rng.test_advertised_random_return,
+            }
+            cases[operation](SimpleNamespace(raw=raw, slot_id=7, sh=3), record)
+    assert raised.value.rv == 0x30
+    if operation in {"C_GetInfo", "C_GetSessionInfo", "C_GetMechanismInfo"}:
+        [(field_name, evidence), (tag, diagnostic)] = values
+        assert field_name == FIELD_PROPERTY and valid_fields(evidence)
+        assert evidence["operation"] == operation
+        assert evidence["samples"] == [{"ckr": 0x30, "fields": {}}]
+    else:
+        [(tag, diagnostic)] = values
+    assert tag == FAILURE
+    assert diagnostic == {
+        "operation": operation,
+        "stage": operation,
+        "ckr": 0x30,
+        "mechanism_id": int(CKM_SHA256) if operation == "C_GetMechanismInfo" else None,
+    }
 
 
 def test_summary_does_not_repeat_install_path_in_failed_call(tmp_path, capsys):

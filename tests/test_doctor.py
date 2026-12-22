@@ -131,19 +131,27 @@ def test_login_probe_subprocess_handles_bad_module(tmp_path: Path) -> None:
 def test_login_probe_cleanup_surfaces_ctypes_access_violation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import ctypes
+
     from pkcs11_check.raw.api import RawPKCS11
+    from pkcs11_check.raw.types_std import CK_SESSION_HANDLE_PTR
 
     class _Raw:
         def C_Initialize(self, _arg: object) -> int:  # noqa: N802
             return 0
 
-        def C_OpenSession(self, *_args: object) -> int:  # noqa: N802
+        def C_OpenSession(  # noqa: N802
+            self, _slot: int, _flags: int, _app: object, _notify: object, session: object
+        ) -> int:
+            ctypes.cast(session, CK_SESSION_HANDLE_PTR)[0] = 41
             return 0
 
-        def C_Login(self, *_args: object) -> int:  # noqa: N802
+        def C_Login(self, session: int, *_args: object) -> int:  # noqa: N802
+            assert session == 41
             return 0
 
-        def C_Logout(self, _session: int) -> int:  # noqa: N802
+        def C_Logout(self, session: int) -> int:  # noqa: N802
+            assert session == 41
             raise OSError("exception: access violation reading 0x0")
 
         def C_CloseSession(self, _session: int) -> int:  # noqa: N802

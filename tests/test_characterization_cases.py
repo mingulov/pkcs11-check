@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, valid_fields
 from pkcs11_check.testcases.characterization import probe_public_digest
 
 _NATIVE_PROPERTY = "pkcs11_characterization_v2"
@@ -158,6 +159,15 @@ def test_product_has_separate_opt_in_digest_groups() -> None:
 
 @pytest.mark.parametrize("match", [True, False])
 def test_readonly_session_metadata_keeps_only_public_relationships(match: bool) -> None:
+    _assert_readonly_session_metadata(match, device_error=0)
+
+
+@pytest.mark.parametrize("match", [True, False])
+def test_readonly_session_metadata_omits_unwritten_device_error(match: bool) -> None:
+    _assert_readonly_session_metadata(match, device_error=None)
+
+
+def _assert_readonly_session_metadata(match: bool, *, device_error: int | None) -> None:
     from types import SimpleNamespace
     from typing import cast
 
@@ -166,13 +176,16 @@ def test_readonly_session_metadata_keeps_only_public_relationships(match: bool) 
     from pkcs11_check.raw.types_std import CKF_RW_SESSION, CKF_SERIAL_SESSION
     from pkcs11_check.testcases.characterization import probe_public_session
 
+    flags = CKF_SERIAL_SESSION if match else CKF_RW_SESSION
+
     def info(session: int, ptr) -> int:
         assert session == 3
         out = ptr._obj
         out.slotID = 17 if match else 23
-        out.flags = CKF_SERIAL_SESSION if match else CKF_RW_SESSION
+        out.flags = flags
         out.state = 0
-        out.ulDeviceError = 0
+        if device_error is not None:
+            out.ulDeviceError = device_error
         return 0
 
     receipts = []
@@ -181,7 +194,15 @@ def test_readonly_session_metadata_keeps_only_public_relationships(match: bool) 
         RawSession(raw, 3, 17),
         lambda name, value: receipts.append((name, value)),
     )
-    [(name, receipt)] = receipts
+    [(field_name, evidence), (name, receipt)] = receipts
+    assert field_name == FIELD_PROPERTY and valid_fields(evidence)
+    assert evidence["operation"] == "C_GetSessionInfo"
+    fields = {"slot_consistent": match, "session_flags": int(flags), "session_state": 0}
+    if device_error is not None:
+        fields["device_error"] = device_error
+    # An unwritten device error prompts a second read and stays absent from both receipts.
+    reads = 2 if device_error is None else 1
+    assert evidence["samples"] == [{"ckr": 0, "fields": fields}] * reads
     assert name == _NATIVE_PROPERTY
     assert receipt["operation"] == "C_GetSessionInfo"
     assert receipt["mechanism"] is None
@@ -189,8 +210,11 @@ def test_readonly_session_metadata_keeps_only_public_relationships(match: bool) 
     assert receipt["context"]["slot_consistent"] == match
     assert receipt["context"]["observed_serial"] == match
     assert receipt["context"]["observed_rw"] != match
-    assert "slot_id" not in repr(receipt)
-    assert "device_error" not in repr(receipt)
+    assert "slot_id" not in repr(receipts)
+    if device_error is None:
+        assert "device_error" not in repr(receipts)
+    else:
+        assert receipt["context"]["device_error"] == device_error
 
 
 def test_native_recipes_preserve_exact_digest_calls_and_parameters() -> None:
@@ -343,14 +367,18 @@ def test_random_return_omits_output_and_uses_no_host_fallback(advertised: bool) 
     assert "private-test-rng" not in repr(value)
 
 
-def test_mechanism_metadata_preserves_raw_key_fields_without_capability_claim() -> None:
+def test_mechanism_metadata_preserves_raw_key_fields_without_capability_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from types import SimpleNamespace
     from typing import cast
 
-    from pkcs11_check.fixtures import RawSession
+    from pkcs11_check.core.loader import P11Module
     from pkcs11_check.raw.api import RawPKCS11
     from pkcs11_check.raw.types_std import CKM_SHA256
     from pkcs11_check.testcases.characterization import probe_mechanism_metadata
+    from tests.test_characterization_digest_admission import listing
+    from tests.test_profile_inventory import Module
 
     def info(slot: int, mechanism: int, ptr) -> int:
         assert slot == 17 and mechanism == CKM_SHA256
@@ -359,17 +387,23 @@ def test_mechanism_metadata_preserves_raw_key_fields_without_capability_claim() 
         ptr._obj.ulMaxKeySize = 256
         return 0
 
-    raw = cast(RawPKCS11, SimpleNamespace(C_GetMechanismInfo=info))
-    s = RawSession(raw, 3, 17, _mechanisms=frozenset(("CKM_SHA256",)))
+    raw = Module(*listing(CKM_SHA256))
+    monkeypatch.setattr(raw, "C_GetMechanismInfo", info)
+    module = P11Module(Path("synthetic"), cast(RawPKCS11, raw), bound_slot=(0, 17))
     observations = []
     probe_mechanism_metadata.test_advertised_digest_metadata(
-        s, lambda name, value: observations.append((name, value)), CKM_SHA256
+        module, SimpleNamespace(slot=0), lambda k, v: observations.append((k, v)), CKM_SHA256
     )
-    [(name, value)] = observations
+    [(field_name, evidence), (name, value)] = observations
+    assert field_name == FIELD_PROPERTY and valid_fields(evidence)
+    assert evidence["operation"] == "C_GetMechanismInfo"
+    fields = {"flags": 0x400, "min_key_size": 128, "max_key_size": 256}
+    assert evidence["samples"] == [{"ckr": 0, "fields": fields}] * 2
     assert name == _NATIVE_PROPERTY
     assert value["operation"] == "C_GetMechanismInfo"
     assert value["mechanism"] == "CKM_SHA256"
     assert value["oracle"] is None
+    assert value["context"]["fixture"] == "public_discovery"
     assert value["context"]["flags"] == 0x400
     assert value["context"]["min_key_size"] == 128
     assert value["context"]["max_key_size"] == 256

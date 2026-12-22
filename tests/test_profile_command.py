@@ -347,7 +347,7 @@ def test_binding_failure_preserves_raw_report_and_fails_successful_native_run(tm
     assert result.exit_code == 2, (result.output, result.exception)
     assert "unbound" in result.output
     assert (run / "report.jsonl").read_bytes() == raw
-    assert "report" not in json.loads((run / "profile-selection.json").read_text())
+    assert "report" not in json.loads((run / "profile-selection.json").read_text(encoding="utf-8"))
 
 
 def test_explicit_all_slots_scope_is_read_only_scoped(tmp_path, monkeypatch):
@@ -363,8 +363,8 @@ def test_explicit_all_slots_scope_is_read_only_scoped(tmp_path, monkeypatch):
             assert args[args.index("--slot") + 1] == "0"
             assert args[args.index("--pin") + 1] == ""
             assert len(args[args.index("--") + 1 :]) == 1
-            (run / "report.jsonl").write_text('{"$report_type":"SessionStart"}\n')
-            (run / "results.json").write_text("{}")
+            (run / "report.jsonl").write_text('{"$report_type":"SessionStart"}\n', encoding="utf-8")
+            (run / "results.json").write_text("{}", encoding="utf-8")
             return 0
 
         with patch("pkcs11_check.cli.profile_cmd._native", side_effect=fake_native):
@@ -385,7 +385,7 @@ def test_explicit_all_slots_scope_is_read_only_scoped(tmp_path, monkeypatch):
             )
         assert result.exit_code == 0, (result.output, result.exception)
         assert os.environ.get(name) == "parent-inherited"
-        planned = json.loads((run / "profile-selection.json").read_text())
+        planned = json.loads((run / "profile-selection.json").read_text(encoding="utf-8"))
         assert (planned.get("slot_inventory_scope") == "all") is bool(option)
 
 
