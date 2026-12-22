@@ -55,7 +55,7 @@ import io
 import os
 import re
 import tokenize
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -104,7 +104,9 @@ def _import_module_member(value: ast.AST | None) -> Any:
     return None
 
 
-def _collect_aliases(tree: ast.Module, family: fakes.DurabilityFamily) -> dict[str, str]:
+def _collect_aliases(
+    tree: ast.Module, family: fakes.DurabilityFamily, nodes: Iterable[ast.AST] | None = None
+) -> dict[str, str]:
     """Alias -> dotted family module (R6 rules, generalized to leaves).
 
     Binds plain and annotated ``import_module`` assigns plus walrus
@@ -113,7 +115,7 @@ def _collect_aliases(tree: ast.Module, family: fakes.DurabilityFamily) -> dict[s
     members = _family_members(family)
     shorts = _family_shorts(family)
     aliases: dict[str, str] = {}
-    for node in ast.walk(tree):
+    for node in ast.walk(tree) if nodes is None else nodes:
         if isinstance(node, ast.Import):
             for a in node.names:
                 if a.name in members and a.asname:
@@ -139,12 +141,12 @@ def _collect_aliases(tree: ast.Module, family: fakes.DurabilityFamily) -> dict[s
     return aliases
 
 
-def _collect_from_imports(tree: ast.Module, family: fakes.DurabilityFamily) -> set[str]:
+def _collect_from_imports(nodes: Iterable[ast.AST], family: fakes.DurabilityFamily) -> set[str]:
     """Names from-imported straight off a family module (name copies)."""
     members = _family_members(family)
     shorts = _family_shorts(family)
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if not isinstance(node, ast.ImportFrom):
             continue
         mod = node.module or ""
@@ -492,13 +494,26 @@ def _mentions_family(target: str, family: fakes.DurabilityFamily) -> bool:
     )
 
 
-def _scan_tree(rel: str, tree: ast.Module, family: fakes.DurabilityFamily) -> list[Violation]:
+def _parents(nodes: Iterable[ast.AST]) -> dict[ast.AST, ast.AST]:
+    return {child: node for node in nodes for child in ast.iter_child_nodes(node)}
+
+
+def _scan_tree(
+    rel: str,
+    tree: ast.Module,
+    family: fakes.DurabilityFamily,
+    *,
+    nodes: tuple[ast.AST, ...] | None = None,
+    aliases: dict[str, str] | None = None,
+    parent: dict[ast.AST, ast.AST] | None = None,
+) -> list[Violation]:
     moved = family.moved
-    aliases = _collect_aliases(tree, family)
-    parent: dict[ast.AST, ast.AST] = {}
-    for node in ast.walk(tree):
-        for child in ast.iter_child_nodes(node):
-            parent[child] = node
+    if nodes is None:
+        nodes = tuple(ast.walk(tree))
+    if aliases is None:
+        aliases = _collect_aliases(tree, family, nodes)
+    if parent is None:
+        parent = _parents(nodes)
     out: list[Violation] = []
 
     def flag_i(lineno: int, detail: str) -> None:
@@ -533,7 +548,7 @@ def _scan_tree(rel: str, tree: ast.Module, family: fakes.DurabilityFamily) -> li
             else:
                 flag_i(lineno, "__dict__ store with unresolvable key (fail closed)")
 
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Call):
             func = ast.unparse(node.func)
             last = _callee_last(func)
@@ -641,7 +656,7 @@ def _scan_tree(rel: str, tree: ast.Module, family: fakes.DurabilityFamily) -> li
                     )
                 )
 
-    for node in ast.walk(tree):
+    for node in nodes:
         if not _is_handle(node, aliases, family):
             continue
         par = parent.get(node)
@@ -750,52 +765,138 @@ def _textual_alias_files(roots: list[Path], family: fakes.DurabilityFamily) -> s
     return found
 
 
-def _site_walks(
-    snapshot: list[tuple[str, str]], family: fakes.DurabilityFamily
+def _site_lists(
+    rel: str,
+    nodes: Iterable[ast.AST],
+    aliases: dict[str, str],
+    froms: set[str],
 ) -> tuple[list[str], list[str], list[str]]:
-    """Fused per-file walk: (platform-subattr, alias-delenv, bare-delenv) sites.
-
-    One parse and one walk per file in sorted relative-path order,
-    yielding exactly the three lists the former separate dict scans
-    produced (8 platform, 8 alias-rooted delenv, 3 bare delenv pinned).
-    """
+    """Preserve the breadth-first order and all repeated site observations."""
     platform_sites: list[str] = []
     delenv_sites: list[str] = []
     bare_sites: list[str] = []
-    for rel, text in sorted(snapshot):
-        tree = ast.parse(text)
-        aliases = _collect_aliases(tree, family)
-        froms = _collect_from_imports(tree, family)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        callee = _callee_last(ast.unparse(node.func))
+        if callee in ("setattr", "delattr"):
+            if not node.args:
                 continue
-            callee = _callee_last(ast.unparse(node.func))
-            if callee in ("setattr", "delattr"):
-                if not node.args:
-                    continue
-                target = node.args[0]
-                if (
-                    isinstance(target, ast.Attribute)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id in aliases
-                    and len(node.args) > 1
-                    and isinstance(node.args[1], ast.Constant)
-                    and node.args[1].value == "platform"
-                ):
-                    platform_sites.append(f"{rel}:{node.lineno}")
-            elif callee == "delenv":
-                if not node.args:
-                    continue
-                target = node.args[0]
-                if (
-                    isinstance(target, ast.Attribute)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id in aliases
-                ):
-                    delenv_sites.append(f"{rel}:{node.lineno}")
-                elif isinstance(target, ast.Name) and target.id in froms:
-                    bare_sites.append(f"{rel}:{node.lineno}")
+            target = node.args[0]
+            if (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id in aliases
+                and len(node.args) > 1
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == "platform"
+            ):
+                platform_sites.append(f"{rel}:{node.lineno}")
+        elif callee == "delenv":
+            if not node.args:
+                continue
+            target = node.args[0]
+            if (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id in aliases
+            ):
+                delenv_sites.append(f"{rel}:{node.lineno}")
+            elif isinstance(target, ast.Name) and target.id in froms:
+                bare_sites.append(f"{rel}:{node.lineno}")
     return platform_sites, delenv_sites, bare_sites
+
+
+class _Findings(NamedTuple):
+    real: tuple[Violation, ...]
+    synthetic: tuple[Violation, ...]
+    aliases: frozenset[str]
+    platform: tuple[str, ...]
+    delenv: tuple[str, ...]
+    bare: tuple[str, ...]
+
+
+def _file_findings(
+    rel: str,
+    text: str,
+    family: fakes.DurabilityFamily,
+    synthetic: fakes.DurabilityFamily | None,
+    *,
+    real_violations: bool,
+    aliases: bool,
+    sites: bool,
+) -> _Findings:
+    tree = ast.parse(text)
+    nodes = tuple(ast.walk(tree))
+    parent = _parents(nodes) if real_violations or synthetic is not None else None
+    local_aliases = (
+        _collect_aliases(tree, family, nodes) if real_violations or aliases or sites else {}
+    )
+    real_hits = (
+        _scan_tree(rel, tree, family, nodes=nodes, aliases=local_aliases, parent=parent)
+        if real_violations
+        else []
+    )
+    synthetic_hits = (
+        _scan_tree(rel, tree, synthetic, nodes=nodes, parent=parent)
+        if synthetic is not None
+        else []
+    )
+    platform, delenv, bare = (
+        _site_lists(rel, nodes, local_aliases, _collect_from_imports(nodes, family))
+        if sites
+        else ([], [], [])
+    )
+    return _Findings(
+        tuple(real_hits),
+        tuple(synthetic_hits),
+        frozenset((rel,)) if aliases and local_aliases else frozenset(),
+        tuple(platform),
+        tuple(delenv),
+        tuple(bare),
+    )
+
+
+def _snapshot_findings(
+    snapshot: list[tuple[str, str]],
+    family: fakes.DurabilityFamily,
+    synthetic: fakes.DurabilityFamily | None,
+    *,
+    real_violations: bool,
+    aliases: bool,
+    sites: bool,
+) -> _Findings:
+    """Reuse syntax only within one file; the returned evidence contains no AST."""
+    real_hits: list[Violation] = []
+    synthetic_hits: list[Violation] = []
+    alias_files: set[str] = set()
+    platform: list[str] = []
+    delenv: list[str] = []
+    bare: list[str] = []
+    for rel, text in sorted(snapshot):
+        observed = _file_findings(
+            rel,
+            text,
+            family,
+            synthetic,
+            real_violations=real_violations,
+            aliases=aliases,
+            sites=sites,
+        )
+        real_hits.extend(observed.real)
+        synthetic_hits.extend(observed.synthetic)
+        alias_files.update(observed.aliases)
+        platform.extend(observed.platform)
+        delenv.extend(observed.delenv)
+        bare.extend(observed.bare)
+    return _Findings(
+        tuple(real_hits),
+        tuple(synthetic_hits),
+        frozenset(alias_files),
+        tuple(platform),
+        tuple(delenv),
+        tuple(bare),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1251,41 +1352,103 @@ def _real_trees() -> list[tuple[str, str]]:
 
 
 @pytest.fixture(scope="module")
-def _real_scan(
-    _real_family: fakes.DurabilityFamily, _real_trees: list[tuple[str, str]]
-) -> list[Violation]:
-    return _find_in_snapshot(_real_family, _real_trees)
-
-
-@pytest.fixture(scope="module")
-def _real_site_walks(
-    _real_trees: list[tuple[str, str]],
+def _real_findings(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
     _real_family: fakes.DurabilityFamily,
+    _real_trees: list[tuple[str, str]],
+) -> Callable[[str, pytest.FixtureRequest], _Findings]:
+    all_consumers = {"_real_scan", "_synthetic_scan", "_real_alias_files", "_real_site_walks"}
+    this_file = Path(__file__).resolve()
+    selected_consumers = {
+        name
+        for item in request.session.items
+        if isinstance(item, pytest.Function)
+        and item.path.name == this_file.name
+        and item.path.resolve() == this_file
+        for name in item.fixturenames
+    } & all_consumers
+    cached: dict[str, _Findings] = {}
+
+    def observe(consumer: str, current_request: pytest.FixtureRequest) -> _Findings:
+        if consumer in cached:
+            return cached[consumer]
+        timeout = current_request.node.get_closest_marker("timeout")
+        # A reordered or individually selected test keeps its original
+        # validation cost and timeout; fuse only under the existing long guard
+        # deadline. Missing collection information must not skip the consumer.
+        batch = {consumer}
+        if timeout and timeout.args and timeout.args[0] == 300:
+            batch.update(selected_consumers - cached.keys())
+        synthetic = None
+        if "_synthetic_scan" in batch:
+            facade = tmp_path_factory.mktemp("durability-synthetic-family") / "facade.py"
+            facade.write_text(
+                FACADE_PATH.read_text(encoding="utf-8") + _SYNTH_LEAF_LINE, encoding="utf-8"
+            )
+            synthetic = fakes.discover_durability_family(facade)
+        observed = _snapshot_findings(
+            _real_trees,
+            _real_family,
+            synthetic,
+            real_violations="_real_scan" in batch,
+            aliases="_real_alias_files" in batch,
+            sites="_real_site_walks" in batch,
+        )
+        cached.update(dict.fromkeys(batch, observed))
+        return observed
+
+    return observe
+
+
+@pytest.fixture
+def _real_scan(
+    _real_findings: Callable[[str, pytest.FixtureRequest], _Findings],
+    request: pytest.FixtureRequest,
+) -> tuple[Violation, ...]:
+    return _real_findings("_real_scan", request).real
+
+
+@pytest.fixture
+def _synthetic_scan(
+    _real_findings: Callable[[str, pytest.FixtureRequest], _Findings],
+    request: pytest.FixtureRequest,
+) -> tuple[Violation, ...]:
+    return _real_findings("_synthetic_scan", request).synthetic
+
+
+@pytest.fixture
+def _real_alias_files(
+    _real_findings: Callable[[str, pytest.FixtureRequest], _Findings],
+    request: pytest.FixtureRequest,
+) -> frozenset[str]:
+    return _real_findings("_real_alias_files", request).aliases
+
+
+@pytest.fixture
+def _real_site_walks(
+    _real_findings: Callable[[str, pytest.FixtureRequest], _Findings],
+    request: pytest.FixtureRequest,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """Share the three immutable site lists from one walk of the same snapshot."""
-    platform, delenv, bare = _site_walks(_real_trees, _real_family)
-    return tuple(platform), tuple(delenv), tuple(bare)
+    observed = _real_findings("_real_site_walks", request)
+    return observed.platform, observed.delenv, observed.bare
 
 
-@pytest.mark.timeout(300)  # whole-tree scan: ~32s Linux, over CI's 60s cliff on Windows
+@pytest.mark.timeout(300)  # whole-tree scan; above CI's 60s ceiling on Windows
 def test_synthetic_name_no_false_positive_on_real_tree(
-    _real_trees: list[tuple[str, str]], _real_scan: list[Violation], tmp_path: Path
+    _real_scan: tuple[Violation, ...], _synthetic_scan: tuple[Violation, ...]
 ) -> None:
     """A synthetic moved name changes nothing on the real tree (real roots)."""
-    facade = tmp_path / "facade.py"
-    facade.write_text(FACADE_PATH.read_text(encoding="utf-8") + _SYNTH_LEAF_LINE, encoding="utf-8")
-    family = fakes.discover_durability_family(facade)
-    assert _find_in_snapshot(family, _real_trees) == _real_scan
+    assert _synthetic_scan == _real_scan
 
 
-@pytest.mark.timeout(300)  # whole-tree scan: ~13s Linux, near the 60s cliff on Windows
+@pytest.mark.timeout(300)  # whole-tree scan; close to CI's 60s ceiling on Windows
 def test_alias_files_ast_equals_textual(
-    _real_family: fakes.DurabilityFamily, _real_trees: list[tuple[str, str]]
+    _real_family: fakes.DurabilityFamily, _real_alias_files: frozenset[str]
 ) -> None:
     """N3: the collector's alias-file set EQUALS an independent text scan."""
     roots = [REPO_ROOT / root for root in SCAN_ROOTS]
-    from_ast = {rel for rel, text in _real_trees if _collect_aliases(ast.parse(text), _real_family)}
-    assert from_ast == _textual_alias_files(roots, _real_family)
+    assert _real_alias_files == _textual_alias_files(roots, _real_family)
 
 
 @pytest.mark.parametrize(
@@ -1349,12 +1512,12 @@ def test_string_contained_imports_ignored(
 
 
 def test_real_tree_clean(
-    _real_scan: list[Violation],
+    _real_scan: tuple[Violation, ...],
 ) -> None:
-    assert _real_scan == []
+    assert _real_scan == ()
 
 
-def test_helper_body_clean(_real_scan: list[Violation]) -> None:
+def test_helper_body_clean(_real_scan: tuple[Violation, ...]) -> None:
     """The helper's own implementation must stay scan-clean (negative)."""
     assert [v for v in _real_scan if v.file == "tests/_durability_fakes.py"] == []
 
@@ -1362,7 +1525,7 @@ def test_helper_body_clean(_real_scan: list[Violation]) -> None:
 @pytest.mark.timeout(300)  # whole-tree walk: ~11s Linux, near the 60s cliff on Windows
 def test_sys_platform_sites_pass(
     _real_site_walks: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]],
-    _real_scan: list[Violation],
+    _real_scan: tuple[Violation, ...],
 ) -> None:
     """The 8 durability.sys platform patches (raising=True) are not flagged."""
     sites = _real_site_walks[0]
@@ -1374,7 +1537,7 @@ def test_sys_platform_sites_pass(
 @pytest.mark.timeout(300)  # whole-tree walk: ~10s Linux, same flake class as its siblings
 def test_delenv_sites_pass(
     _real_site_walks: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]],
-    _real_scan: list[Violation],
+    _real_scan: tuple[Violation, ...],
 ) -> None:
     """delenv sites pass (8 alias-rooted + 3 bare from-imported = 11)."""
     _platform, sites, bare = _real_site_walks
