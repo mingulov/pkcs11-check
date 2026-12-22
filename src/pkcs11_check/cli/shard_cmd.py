@@ -1004,10 +1004,17 @@ def _plan_shards_inner(
             _planner_fail(f"planner preflight refused admission (status={manifest.status})")
         preflight_raw = manifest_path.read_bytes()
         capability = capability_identity_v1(manifest)
-        if manifest.error or any("error" in info for info in manifest.mechanism_info.values()):
+        if manifest.error:
             _planner_fail(
-                "planner preflight reported errors; refusing before collection: "
-                f"{manifest.error or 'mechanism sampler error'}"
+                f"planner preflight reported errors; refusing before collection: {manifest.error}"
+            )
+        if unreliable := [n for n, info in manifest.mechanism_info.items() if "error" in info]:
+            # A finding about the module, not a reason to test nothing. Every shard has to
+            # see the same unreliable entries, or it refuses with a capability drift.
+            typer.echo(
+                "Warning: C_GetMechanismInfo gives no reliable answer for "
+                f"{', '.join(sorted(unreliable))}; the plan keeps their tests",
+                err=True,
             )
 
         with public_profile_credentials() if profile_targets else nullcontext():

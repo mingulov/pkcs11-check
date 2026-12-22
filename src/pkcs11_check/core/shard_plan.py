@@ -875,11 +875,6 @@ def build_shard_plan(
         raise ShardPlanError(
             f"unsupported capability identity schema: {capability_identity.schema!r}"
         )
-    if any(entry.has_error for entry in capability_identity.effective_catalog):
-        raise ShardPlanError(
-            "capability identity carries per-mechanism probe errors; "
-            "planned admission refused (error observation retained in evidence)"
-        )
     eligible_t = _sorted_unique(eligible, "eligible roster")
     selected_t = _sorted_unique(selected, "selected roster")
     admitted_t = _sorted_unique(admitted, "admitted roster")
@@ -1465,8 +1460,6 @@ def _load_shard_plan_verified(
     if corpus["required"] is not True:
         raise ShardPlanError("corpus.required must be true for planned admission")
     capability = _parse_capability(plan_obj["capabilities"])
-    if any(e.has_error for e in capability.effective_catalog):
-        raise ShardPlanError("capability identity carries per-mechanism probe errors")
     selection = _parse_selection(plan_obj["selection"])
     policy = _require_keys(
         plan_obj["execution_policy"],

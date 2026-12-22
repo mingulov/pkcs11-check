@@ -11,7 +11,7 @@ import pytest
 from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.compliance_report import _called_functions_from_payload, _inventory_complete
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 
 _ROOT = "src/pkcs11_check/testcases/"
 _DIGEST = _ROOT + "test_digest.py::TestDigestProperties::test_sha256_empty_data"
@@ -83,7 +83,7 @@ def _read(
         if log != "matching":
             record["wasxfail"] = "expected deviation"
         (tmp_path / "report.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["compliance-report", "--module", str(module), "--results", str(before)]
     )
     assert result.exit_code == 0, result.output
@@ -160,7 +160,7 @@ def _read_records(
     (tmp_path / "report.jsonl").write_text(
         "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
     )
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["compliance-report", "--module", str(module), "--results", str(before)]
     )
     assert result.exit_code == 0, result.output
@@ -686,7 +686,7 @@ def test_merged_disjoint_batches_credit_unrecorded_passing_trace(
     (tmp_path / "report.jsonl").write_text(
         "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
     )
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["compliance-report", "--module", str(module), "--results", str(before)]
     )
     assert result.exit_code == 0, result.output

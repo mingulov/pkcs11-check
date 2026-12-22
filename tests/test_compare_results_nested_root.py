@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 
 
 def _result(
@@ -21,7 +21,7 @@ def _result(
         }
         path.write_text(json.dumps(data), encoding="utf-8")
         files.append(str(path))
-    result = PlainCliRunner().invoke(app, ["compare-results", *files, "--output", "json"])
+    result = PIPED.invoke(app, ["compare-results", *files, "--output", "json"])
     assert result.stderr == ""
     return result.exit_code, json.loads(result.stdout)
 

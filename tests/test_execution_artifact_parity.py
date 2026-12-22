@@ -55,7 +55,7 @@ import pytest
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.preflight import CapabilityManifest, save_manifest
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 runner = PlainCliRunner()
 
@@ -328,7 +328,7 @@ def _run_healthy_results(
 def test_list_tests_output_pin(tmp_path: Path) -> None:
     """Case 1: list-tests stdout on a synthetic three-file tree."""
     tree = _write_stub_tree(tmp_path)
-    result = runner.invoke(app, ["list-tests", str(tree)])
+    result = PIPED.invoke(app, ["list-tests", str(tree)])
     assert result.exit_code == 0, result.output
     # Stdout only, unfiltered: node-ids are the whole stdout contract, so
     # any stray line (or ids leaking to stderr) fails the pin.
@@ -339,7 +339,7 @@ def test_list_tests_output_pin(tmp_path: Path) -> None:
 def test_shard_units_output_pin(tmp_path: Path) -> None:
     """Case 2: shard-units --format json on the same tree."""
     tree = _write_stub_tree(tmp_path)
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         [
             "shard-units",

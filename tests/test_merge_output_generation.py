@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 from tests.test_merge_sharding import _coverage_report, _testreport, _write_shard
 
 
@@ -26,7 +26,7 @@ def _merge(shard: Path, dest: Path, expected: int) -> None:
 
 
 def _compare(baseline: Path, candidate: Path) -> int:
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["compare-coverage", str(baseline), str(candidate), "--fail-on-loss", "-o", "json"]
     )
     if result.exit_code == 2:

@@ -10,11 +10,25 @@ from typing import TYPE_CHECKING
 import pytest
 
 from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
+from tests._lost_worker_guard import (  # noqa: F401 -- pytest finds these hooks by name
+    pytest_configure_node_lost_worker,
+    pytest_sessionfinish_lost_worker,
+    pytest_sessionfinish_worker_error,
+    pytest_terminal_summary_lost_worker,
+    pytest_testnodedown_lost_worker,
+    pytest_testnodeready_lost_worker,
+    pytest_unconfigure_worker_error,
+)
+from tests._worker_temp import use_own_temp_root
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
     from _pytest.terminal import TerminalReporter
+
+_CHECKOUT = Path(__file__).resolve().parents[1]
+
+use_own_temp_root()
 
 # Sentinel-value simulation: inert unless PKCS11_CHECK_SIM_LLP64=1. Applied at
 # conftest load, before any test module is collected, so import-time skipif
@@ -81,6 +95,36 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
     if durability.COUNTERS_FLUSH_K_ENV not in os.environ:
         monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "1")
     call_counters.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _keep_run_state_out_of_the_checkout(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Fail a test that runs ``pkcs11-check test`` on the checkout's own state files.
+
+    The default state and result paths are relative. Two tests that use them from the
+    checkout at the same time contend for one run guard, and the second is refused, as it
+    must be. ``monkeypatch.chdir(tmp_path)`` gives a test its own.
+
+    The refusal is repeated at the end: a CLI runner turns the first one into an exit code,
+    and a test may ignore that. A test that expects the refusal takes it from the list.
+    """
+    from pkcs11_check.core import _run_guard
+
+    guard_path_for = _run_guard.guard_path_for
+    refused: list[str] = []
+
+    def checked(target: Path) -> Path:
+        guard = guard_path_for(target)
+        if guard.parent == _CHECKOUT:
+            refused.append(
+                f"{target} is run state in the checkout; use monkeypatch.chdir(tmp_path)"
+            )
+            raise AssertionError(refused[-1])
+        return guard
+
+    monkeypatch.setattr(_run_guard, "guard_path_for", checked)
+    yield refused
+    assert not refused, refused[0]
 
 
 @pytest.fixture(autouse=True)
