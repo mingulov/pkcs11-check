@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from pkcs11_check.core import independent_attempt as ia
 from pkcs11_check.core import shard_execution as se
 from pkcs11_check.core.file_runner import IndependentFileUnit, IndependentUnitDisposition
 from pkcs11_check.core.independent_attempt import project_independent_attempt
@@ -254,3 +255,264 @@ def test_complete_projection_preserves_declared_order_and_stock_terminal(tmp_pat
     se.write_shard_receipt(path, se.build_started_receipt(binding))
     se.write_shard_receipt(path, receipt)
     assert se.load_shard_receipt(path) == receipt
+
+
+def _phase(node: str, phase: str, result: str, **fields):
+    return {
+        "$report_type": "TestReport",
+        "nodeid": node,
+        "when": phase,
+        "outcome": result,
+        **fields,
+    }
+
+
+def _outcome_fixture(root: Path):
+    display = ("suite/test_sum.py::test_sum[1]", r"suite/test_sum.py::test_sum[2\expected]")
+    portable = ("test_sum.py::test_sum[1]", r"test_sum.py::test_sum[2\expected]")
+    source = root / "suite" / "test_sum.py"
+    units = (
+        IndependentFileUnit(source, display, portable),
+        IndependentFileUnit(
+            root / "test_wait.py", ("test_wait.py::test_wait",), ("test_wait.py::test_wait",)
+        ),
+    )
+    target = PreparedTarget("a", "reservation", "generation")
+    dispositions = (
+        IndependentUnitDisposition(
+            Assignment(WorkUnit(str(source)), 0, target, 0),
+            portable,
+            "verified",
+            1,
+            _HEX,
+            None,
+        ),
+        IndependentUnitDisposition(
+            Assignment(WorkUnit(str(units[1].source)), 1, target, 1),
+            units[1].portable_ids,
+            "unconfirmed",
+            2,
+            None,
+            "not sealed",
+        ),
+    )
+    canonical = f"{source}::test_sum[1]"
+    phases = [
+        _phase(canonical, "setup", "passed"),
+        _phase(canonical, "call", "passed"),
+        _phase(canonical, "teardown", "failed"),
+        _phase(display[1], "setup", "skipped", wasxfail="ordinary expected absence"),
+        _phase(display[1], "teardown", "passed"),
+    ]
+    rows = [
+        {"$report_type": "ProcessReport", "observation": {"outcome": "passed"}},
+        {"$report_type": "IsolatedUnitReport", "target": str(source), "attempt": 0},
+        {"$report_type": "SessionStart"},
+        {"$report_type": "IsolatedUnitReport", "target": str(source), "attempt": 0},
+        *phases,
+        {"$report_type": "SessionFinish", "exitstatus": 1},
+        {"$report_type": "HarnessError", "nodeid": "test_wait.py::test_wait", "outcome": "error"},
+    ]
+    return units, dispositions, rows
+
+
+def test_read_verified_independent_outcomes_changes_neither_snapshot_nor_diagnostics(tmp_path):
+    import json
+
+    units, dispositions, rows = _outcome_fixture(tmp_path)
+    raw = "".join(json.dumps(row) + "\n" for row in rows)
+    snapshot = tmp_path / "report.jsonl"
+    snapshot.write_text(raw)
+    expected = {
+        "test_sum.py::test_sum[1]": "error",
+        r"test_sum.py::test_sum[2\expected]": "xfailed",
+    }
+    ledger = ia.read_independent_outcomes(snapshot, units=units, dispositions=dispositions)
+    assert ledger == expected
+    assert (
+        ia.read_independent_outcomes(iter(rows), units=units, dispositions=dispositions) == expected
+    )
+    with pytest.raises(TypeError):
+        ledger["not-a-case"] = "passed"
+    assert snapshot.read_text() == raw
+    assert "HarnessError" in raw and "ProcessReport" in raw
+
+
+@pytest.mark.parametrize(
+    ("raw", "marker", "expected"),
+    [
+        ("passed", None, "passed"),
+        ("passed", "expected", "xpassed"),
+        ("skipped", "expected", "xfailed"),
+        ("skipped", None, "skipped"),
+        ("failed", "strict xfail", "failed"),
+    ],
+)
+def test_independent_call_outcome_matches_stock_votes(tmp_path, raw, marker, expected):
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    units, dispositions, rows = _outcome_fixture(tmp_path)
+    first, second = units[0].display_ids
+    cases = [
+        _phase(first, "setup", "passed"),
+        _phase(first, "call", raw, wasxfail=marker),
+        _phase(first, "teardown", "passed"),
+        _phase(second, "setup", "passed"),
+        _phase(second, "call", "passed"),
+        _phase(second, "teardown", "passed"),
+    ]
+    rc = 1 if raw == "failed" else 0
+    dispositions = (replace(dispositions[0], raw_code=rc), *dispositions[1:])
+    report = [*rows[:4], *cases, {**rows[-2], "exitstatus": rc}]
+    stock = _build_detail_from_report_records(report)
+    assert stock is not None
+    assert stock["_logical_test_outcomes"] == {first: expected, second: "passed"}
+    assert ia.read_independent_outcomes(report, units=units, dispositions=dispositions) == {
+        units[0].portable_ids[0]: expected,
+        units[0].portable_ids[1]: "passed",
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "unverified",
+        "missing-case",
+        "missing-call",
+        "duplicate",
+        "missing-teardown",
+        "wrong-order",
+        "cross-session",
+        "second-session",
+        "wrong-marker",
+        "wrong-exit",
+        "untyped",
+        "invalid-outcome",
+        "invalid-phase",
+        "unbound-short-name",
+        "nodeid-ambiguous",
+        "missing-finish",
+        "diagnostics-only",
+        "duplicate-ownership",
+        "conflicting-disposition",
+    ],
+)
+def test_independent_outcome_reader_never_invents_or_reassigns_cases(tmp_path, change):
+    units, dispositions, rows = _outcome_fixture(tmp_path)
+    if change == "unverified":
+        rows[4]["nodeid"] = units[1].display_ids[0]
+    elif change == "missing-case":
+        del rows[7:9]
+    elif change == "missing-call":
+        del rows[5]
+    elif change == "duplicate":
+        rows.insert(6, rows[5])
+    elif change == "missing-teardown":
+        del rows[6]
+    elif change == "wrong-order":
+        rows[5], rows[6] = rows[6], rows[5]
+    elif change == "cross-session":
+        rows[6:6] = [rows[-2], rows[2], rows[3]]
+    elif change == "second-session":
+        rows.extend(rows[2:-1])
+    elif change == "wrong-marker":
+        rows[3]["target"] = str(units[1].source)
+    elif change == "wrong-exit":
+        rows[-2]["exitstatus"] = 0
+    elif change == "untyped":
+        del rows[5]["$report_type"]
+    elif change == "invalid-outcome":
+        rows[5]["outcome"] = "timeout"
+    elif change == "invalid-phase":
+        rows[5]["when"] = "ordinary"
+    elif change == "unbound-short-name":
+        rows[5]["nodeid"] = units[0].portable_ids[0]
+    elif change == "nodeid-ambiguous":
+        one = units[0]
+        units = (one, replace(units[1], display_ids=(rows[4]["nodeid"],)))
+    elif change == "missing-finish":
+        del rows[-2]
+    elif change == "diagnostics-only":
+        rows = [rows[0], {**rows[-1], "nodeid": units[0].display_ids[0]}]
+    elif change == "duplicate-ownership":
+        units = (units[0], replace(units[1], portable_ids=(units[0].portable_ids[0],)))
+    elif change == "conflicting-disposition":
+        dispositions = (*dispositions, dispositions[0])
+    else:
+        raise AssertionError(change)
+    with pytest.raises(ValueError):
+        ia.read_independent_outcomes(iter(rows), units=units, dispositions=dispositions)
+
+
+def test_independent_outcome_reader_refuses_invalid_snapshot_tail(tmp_path):
+    import json
+
+    units, dispositions, rows = _outcome_fixture(tmp_path)
+    snapshot = tmp_path / "report.jsonl"
+    snapshot.write_text("".join(json.dumps(row) + "\n" for row in rows) + "{unfinished\n")
+    with pytest.raises(ValueError):
+        ia.read_independent_outcomes(snapshot, units=units, dispositions=dispositions)
+
+
+def test_read_independent_outcomes_uses_actual_stock_parent_serialization(tmp_path):
+    import json
+
+    from pkcs11_check.core._report_records import (
+        _write_report_jsonl_from_record_sources,
+        _write_unit_report_record_cache_from_jsonl_paths,
+    )
+
+    units, dispositions, rows = _outcome_fixture(tmp_path)
+    dispositions = (
+        dispositions[0],
+        replace(
+            dispositions[1],
+            status="verified",
+            raw_code=0,
+            target_observation_sha256=_HEX,
+            reason=None,
+        ),
+    )
+    second = units[1].display_ids[0]
+    state = tmp_path / "manifest.json"
+    scopes = tuple(str(u.source) for u in units)
+    for i, events in enumerate(
+        [
+            [rows[2], *rows[4:10]],
+            [
+                {"$report_type": "SessionStart"},
+                *(_phase(second, p, "passed") for p in ("setup", "call", "teardown")),
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ],
+        ]
+    ):
+        child = tmp_path / f"arithmetic-{i}.jsonl"
+        child.write_text("".join(json.dumps(row) + "\n" for row in events), encoding="utf-8")
+        _write_unit_report_record_cache_from_jsonl_paths(state, scopes[i], (child,))
+    parent = tmp_path / "report.jsonl"
+    assert _write_report_jsonl_from_record_sources(
+        state,
+        units=(*scopes, "<independent-workers>"),
+        inline_records_by_unit={"<independent-workers>": [rows[-1]]},
+        output_path=parent,
+    )
+    before = parent.read_bytes()
+    assert b"HarnessError" in before and b"IsolatedUnitReport" in before
+    assert ia.read_independent_outcomes(parent, units=units, dispositions=dispositions) == {
+        "test_sum.py::test_sum[1]": "error",
+        r"test_sum.py::test_sum[2\expected]": "xfailed",
+        "test_wait.py::test_wait": "passed",
+    }
+    assert parent.read_bytes() == before
+
+
+def test_independent_outcomes_leave_unverified_diagnostics_out_of_empty_ledger(tmp_path):
+    units, dispositions, rows = _outcome_fixture(tmp_path)
+    assert (
+        ia.read_independent_outcomes(
+            iter([rows[0], rows[-1]]),
+            units=units,
+            dispositions=dispositions[1:],
+        )
+        == {}
+    )

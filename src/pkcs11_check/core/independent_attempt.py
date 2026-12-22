@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from pkcs11_check.core.independent_receipt_evidence import (
@@ -13,8 +15,16 @@ from pkcs11_check.core.independent_receipt_evidence import (
     ReceiptWorkerBinding,
 )
 from pkcs11_check.core.local_workers import PreparedTarget, WorkUnit
+from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.report_log import (
+    _ISOLATED_UNIT_REPORT_TYPE,
+    lifecycle_failed,
+    logical_test_vote,
+    map_report_record_outcome,
+    outcome_is_higher,
+)
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
-from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA, _node_digest
+from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA, _node_digest, _strict_parse_json
 
 if TYPE_CHECKING:
     from pkcs11_check.core.file_runner import IndependentFileUnit, IndependentUnitDisposition
@@ -199,3 +209,175 @@ def project_independent_attempt(
         projection.independent_worker_units, assigned=assigned, accounted=accounted
     )
     return projection
+
+
+def _outcome_records(
+    source: Path | Iterable[Mapping[str, Any]],
+) -> Iterator[Mapping[str, Any]]:
+    if not isinstance(source, Path):
+        yield from source
+        return
+    with source.open(encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            row = _strict_parse_json(line, "canonical independent report")
+            if not isinstance(row, dict):
+                raise ValueError("Invalid canonical independent report record")
+            yield row
+
+
+def _outcome_authority(
+    units: tuple[IndependentFileUnit, ...],
+    dispositions: tuple[IndependentUnitDisposition, ...],
+) -> tuple[dict[str, tuple[int, str]], dict[int, int]]:
+    aliases: dict[str, tuple[int, str]] = {}
+    files: set[Path] = set()
+    seen: set[str] = set()
+    for i, unit in enumerate(units):
+        if (
+            not unit.source.is_absolute()
+            or unit.source in files
+            or not unit.portable_ids
+            or len(unit.portable_ids) != len(unit.display_ids)
+        ):
+            raise ValueError("Invalid independent outcome file roster")
+        files.add(unit.source)
+        for display, portable in zip(unit.display_ids, unit.portable_ids, strict=True):
+            head, sep, tail = display.partition("::")
+            portable_head, portable_sep, portable_tail = portable.partition("::")
+            if (
+                not (head and sep and tail and portable_head and portable_sep)
+                or portable_tail != tail
+                or portable in seen
+            ):
+                raise ValueError("Invalid or duplicate independent outcome case roster")
+            seen.add(portable)
+            identity = (i, portable)
+            canonical = normalize_nodeid(f"{unit.source.as_posix()}::{tail}")
+            for alias in (normalize_nodeid(display), canonical):
+                if aliases.setdefault(alias, identity) != identity:
+                    raise ValueError("Ambiguous alias in independent outcome roster")
+    issued: set[int] = set()
+    verified: dict[int, int] = {}
+    for item in dispositions:
+        i = item.assignment.unit_index
+        if (
+            type(i) is not int
+            or not 0 <= i < len(units)
+            or i in issued
+            or item.assignment.unit.key != str(units[i].source)
+            or item.portable_ids != units[i].portable_ids
+        ):
+            raise ValueError("Independent outcome disposition does not match the admitted file")
+        issued.add(i)
+        if item.status == "verified":
+            raw = item.raw_code
+            seal = item.target_observation_sha256
+            if type(raw) is not int or raw not in (0, 1) or not seal or not _HEX.fullmatch(seal):
+                raise ValueError("Independent outcome disposition lacks a verified handback")
+            verified[i] = raw
+        elif item.status not in {"unconfirmed", "not-started"}:
+            raise ValueError("Unknown independent outcome disposition")
+    return aliases, verified
+
+
+def read_independent_outcomes(
+    source: Path | Iterable[Mapping[str, Any]],
+    *,
+    units: tuple[IndependentFileUnit, ...],
+    dispositions: tuple[IndependentUnitDisposition, ...],
+) -> Mapping[str, str]:
+    """Reduce only exact verified case phases from one trusted parent report.
+
+    Supply the whole canonical snapshot or its equivalent ordered records,
+    including pytest session bookends. The parent has already proved the
+    display/portable roots and admitted scopes; no path lookup, basename
+    matching, repair, private child report, or aggregate count is used here.
+    Diagnostics stay in the original snapshot, not in this portable ledger.
+    """
+    aliases, verified = _outcome_authority(units, dispositions)
+    closed: set[int] = set()
+    ledger: dict[str, str] = {}
+    active = failed = False
+    owner: int | None = None
+    target: str | None = None
+    # On a passing setup the call is mandatory. A terminal setup may go
+    # straight to teardown. A completed case cannot be visited again.
+    progress: dict[str, str] = {}
+    for row in _outcome_records(source):
+        if not isinstance(row, Mapping) or not isinstance(kind := row.get("$report_type"), str):
+            raise ValueError("Untyped canonical independent report record")
+        when = row.get("when")
+        if kind == "SessionStart":
+            if active:
+                raise ValueError("Mixed independent report sessions")
+            active, failed, owner, target = True, False, None, None
+            progress.clear()
+        elif kind == "SessionFinish":
+            exitstatus = row.get("exitstatus")
+            if (
+                not active
+                or owner is None
+                or type(exitstatus) is not int
+                or exitstatus != verified[owner]
+                or failed != (exitstatus == 1)
+                or len(progress) != len(units[owner].portable_ids)
+                or any(step != "closed" for step in progress.values())
+            ):
+                raise ValueError("Independent report session did not account for its exact cases")
+            closed.add(owner)
+            active = False
+        elif kind == _ISOLATED_UNIT_REPORT_TYPE and active:
+            marker_target, marker_attempt = row.get("target"), row.get("attempt")
+            if (
+                target is not None
+                or progress
+                or not isinstance(marker_target, str)
+                or type(marker_attempt) is not int
+                or marker_attempt != 0
+                or row.get("supplement") is True
+                or row.get("reason") is not None
+                or row.get("skipped") is not None
+            ):
+                raise ValueError("Unexpected framing inside an independent report session")
+            target = marker_target
+        elif kind == "TestReport":
+            raw_id, outcome = row.get("nodeid"), row.get("outcome")
+            match = aliases.get(normalize_nodeid(raw_id)) if isinstance(raw_id, str) else None
+            if (
+                not active
+                or match is None
+                or match[0] not in verified
+                or match[0] in closed
+                or (owner is not None and owner != match[0])
+                or (target is not None and target != str(units[match[0]].source))
+                or outcome not in ("passed", "failed", "skipped")
+                or row.get("lifecycle") is not None
+            ):
+                raise ValueError("Case phase is not bound to a verified independent report session")
+            owner, node = match
+            failed |= outcome == "failed"
+            step = progress.get(node)
+            if when == "setup" and step is None:
+                progress[node] = "need-call" if outcome == "passed" else "need-teardown"
+            elif when == "call" and step == "need-call":
+                progress[node] = "need-teardown"
+            elif when == "teardown" and step == "need-teardown":
+                progress[node] = "closed"
+            else:
+                raise ValueError("Duplicate, missing or unordered independent case phase")
+            vote = logical_test_vote(when, map_report_record_outcome(row))
+            if vote is not None and outcome_is_higher(vote, ledger.get(node)):
+                ledger[node] = vote
+        elif active and (
+            lifecycle_failed(row)
+            or kind == "TimeoutExpired"
+            or (kind == "CollectReport" and progress)
+            or (kind != "CollectReport" and when is not None)
+        ):
+            raise ValueError("Diagnostic contradicts a verified independent session")
+    expected = {node for i in verified for node in units[i].portable_ids}
+    if active or closed != verified.keys() or ledger.keys() != expected:
+        raise ValueError("Canonical independent report is missing verified case outcomes")
+    return MappingProxyType(dict(sorted(ledger.items())))
