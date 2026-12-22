@@ -7,15 +7,19 @@ worker. The controller then exits 0 where a serial run fails.
 
 So a worker turns an exception in a closing hook into its own abnormal exit, and the
 controller checks the exit status of every worker process once all of them have ended.
-The hooks are inert without xdist.
+The traceback travels in a file, because a worker has no usable stderr on Windows.
+xdist gives a worker 5 seconds to finish and 10 to exit; a slower one counts as lost.
+An error in a ``config.add_cleanup`` callback of a worker stays silent. The hooks are
+inert without xdist.
 """
 
 from __future__ import annotations
 
 import os
-import sys
+import tempfile
 import traceback
 from collections.abc import Generator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -25,11 +29,21 @@ if TYPE_CHECKING:
 
 _LOST: pytest.StashKey[list[str]] = pytest.StashKey()
 _NODES: pytest.StashKey[list[Any]] = pytest.StashKey()
+_REPORTS: pytest.StashKey[tempfile.TemporaryDirectory[str]] = pytest.StashKey()
+_REPORT_FILE = "closing_error_file"
 _CLOSING_HOOK_FAILED = 70
 
 
 def _is_worker(config: pytest.Config) -> bool:
     return hasattr(config, "workerinput")
+
+
+@pytest.hookimpl(optionalhook=True, specname="pytest_configure_node")
+def pytest_configure_node_lost_worker(node: Any) -> None:
+    stash = node.config.stash
+    if _REPORTS not in stash:
+        stash[_REPORTS] = tempfile.TemporaryDirectory(prefix="pkcs11-check-workers-")
+    node.workerinput[_REPORT_FILE] = str(Path(stash[_REPORTS].name) / node.gateway.id)
 
 
 @pytest.hookimpl(optionalhook=True, specname="pytest_testnodeready")
@@ -41,6 +55,11 @@ def pytest_testnodeready_lost_worker(node: Any) -> None:
 def pytest_testnodedown_lost_worker(node: Any, error: object | None) -> None:
     if error:
         node.config.stash.setdefault(_LOST, []).append(f"{node.gateway.id}: {error}")
+
+
+def _closing_error(node: Any) -> str:
+    report = Path(node.workerinput[_REPORT_FILE])
+    return "\n" + report.read_text(encoding="utf-8") if report.exists() else ""
 
 
 def _exit_status(node: Any) -> int | None:
@@ -56,7 +75,10 @@ def pytest_sessionfinish_lost_worker(session: pytest.Session) -> Generator[None,
     for node in session.config.stash.get(_NODES, []):
         status = _exit_status(node)
         if status and not any(entry.startswith(f"{node.gateway.id}:") for entry in lost):
-            lost.append(f"{node.gateway.id}: exit status {status} after its last test")
+            detail = f"exit status {status} after its last test{_closing_error(node)}"
+            lost.append(f"{node.gateway.id}: {detail}")
+    if (reports := session.config.stash.get(_REPORTS, None)) is not None:
+        reports.cleanup()
     if lost and session.exitstatus == pytest.ExitCode.OK:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
     return result
@@ -68,7 +90,7 @@ def pytest_sessionfinish_worker_error(session: pytest.Session) -> Generator[None
         return (yield)
     except BaseException:
         if _is_worker(session.config):
-            _leave_worker()
+            _leave_worker(session.config)
         raise
 
 
@@ -78,15 +100,15 @@ def pytest_unconfigure_worker_error(config: pytest.Config) -> Generator[None, ob
         return (yield)
     except BaseException:
         if _is_worker(config):
-            _leave_worker()
+            _leave_worker(config)
         raise
 
 
-def _leave_worker() -> None:
-    traceback.print_exc(file=sys.__stderr__)
-    if sys.__stderr__ is not None:
-        sys.__stderr__.flush()
-    os._exit(_CLOSING_HOOK_FAILED)
+def _leave_worker(config: Any) -> None:
+    try:
+        Path(config.workerinput[_REPORT_FILE]).write_text(traceback.format_exc(), encoding="utf-8")
+    finally:
+        os._exit(_CLOSING_HOOK_FAILED)
 
 
 @pytest.hookimpl(specname="pytest_terminal_summary")

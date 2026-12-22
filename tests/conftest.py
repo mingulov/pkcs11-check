@@ -11,6 +11,7 @@ import pytest
 
 from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
 from tests._lost_worker_guard import (  # noqa: F401 -- pytest finds these hooks by name
+    pytest_configure_node_lost_worker,
     pytest_sessionfinish_lost_worker,
     pytest_sessionfinish_worker_error,
     pytest_terminal_summary_lost_worker,

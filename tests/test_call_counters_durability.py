@@ -300,6 +300,12 @@ def test_attestation_loader_tolerant(tmp_path: Path, recwarn: pytest.WarningsRec
     assert any("skipped 6 malformed" in text for text in texts), texts
 
 
+def _reach_next_tick(directory: Path, clock: int) -> None:
+    """Move past ``clock``: in memory a whole test can fit into one tick of the directory."""
+    while directory.stat().st_mtime_ns == clock:
+        os.utime(directory)
+
+
 def _plant_probe_orphan_on_new_tick(root: Path, **kwargs: Any) -> Path:
     """Plant a mid-route probe orphan, forcing it onto a new mtime tick.
 
@@ -47541,8 +47547,10 @@ def test_prefix_listing_staleness_reruns(tmp_path: Path) -> None:
         found = real_evidence(directory, prefix, suffix)
         if not planted_late and prefix == f"{solo}-":
             planted_late.append(True)
+            clock = root.stat().st_mtime_ns
             late = root / f"{solo}-n.partial.json.tmp-late"
             late.write_text("{torn", encoding="utf-8")
+            _reach_next_tick(root, clock)
         return found
 
     with patch_durability_object(durability, "_list_evidence_files", _list_then_plant):
@@ -48132,9 +48140,7 @@ def test_adopted_leg_dangling_reruns(tmp_path: Path) -> None:
             clock = root.stat().st_mtime_ns
             journal.unlink()
             os.symlink(root / "gone.windows.jsonl", journal)
-            # In memory all of this can fit into one tick of the directory clock.
-            while root.stat().st_mtime_ns == clock:
-                os.utime(root)
+            _reach_next_tick(root, clock)
         return found
 
     with patch_durability_object(durability, "_list_evidence_files", _list_then_dangle):
@@ -53361,6 +53367,7 @@ def test_nested_redirect_shared_listing_reruns(tmp_path: Path) -> None:
             full_lists.append(True)
             if not swapped:
                 swapped.append(True)
+                clock = adir.parent.stat().st_mtime_ns
                 stash = adir.with_name("b-stash")
                 adir.rename(stash)
                 try:
@@ -53369,6 +53376,7 @@ def test_nested_redirect_shared_listing_reruns(tmp_path: Path) -> None:
                 finally:
                     adir.unlink()
                     stash.rename(adir)
+                    _reach_next_tick(adir.parent, clock)
         return real_list(directory, prefix, suffix)
 
     with patch_durability_object(durability, "_list_evidence_files", _list_then_swap):

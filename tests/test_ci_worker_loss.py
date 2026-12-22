@@ -21,6 +21,7 @@ _CONFTEST = """\
 import atexit
 import os
 
+from tests.conftest import pytest_configure_node_lost_worker  # noqa: F401
 from tests.conftest import pytest_sessionfinish_lost_worker  # noqa: F401
 from tests.conftest import pytest_sessionfinish_worker_error  # noqa: F401
 from tests.conftest import pytest_terminal_summary_lost_worker  # noqa: F401
@@ -70,6 +71,9 @@ def _run(root: Path, lose: str) -> tuple[int, str]:
     (root / "conftest.py").write_text(_CONFTEST, encoding="utf-8")
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
     env |= {"DEMO_LOSE": lose, "PYTHONPATH": str(_REPO), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    temporary = root / "tmp"
+    temporary.mkdir()
+    env |= dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(temporary))
     arguments = ["-q", "-p", "xdist.plugin", "-p", "no:cacheprovider", "--rootdir", str(root)]
     workers = ["-n", "2", "--dist=loadfile", "--max-worker-restart=0"]
     result = subprocess.run(
@@ -105,3 +109,4 @@ def test_lost_worker_fails_the_run(lose: str, expected: int, tmp_path: Path) -> 
         assert "8 passed" in text and "gw1" in text
     if lose.endswith("raises"):
         assert "closing hook failed" in text
+    assert not list((root := tmp_path / "tmp").glob("pkcs11-check-workers-*")), root

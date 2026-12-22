@@ -1413,6 +1413,7 @@ def _child_of_head() -> str:
     return proc.stdout.strip()
 
 
+@requires_git_tracked_files
 def test_temporary_tag_is_invisible_to_the_version_of_the_checkout() -> None:
     describe = ["git", "-C", str(REPO_ROOT), "describe", "--tags", "--always"]
     with _temporary_tag("v9.9.9-probe-describe") as tag:
