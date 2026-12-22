@@ -31,10 +31,13 @@ _ALLOWLIST = {
     },
     # bootstrap.py: crash-code helper (top level) + token-field decode
     # (function-local at :42, explicit cycle-avoidance comment: core/loader.py
-    # imports this module, so a top-level import would cycle).
+    # imports this module, so a top-level import would cycle). target_binding is
+    # imported in the function that needs it, and only for a token selected by URI:
+    # every process confirms its token where it reads the slot list.
     "bootstrap.py": {
         "pkcs11_check.core.crash_codes",  # :9 ctypes_access_violation_code
         "pkcs11_check.core.loader",  # :42 decode_token_field (local import)
+        "pkcs11_check.core.target_binding",  # check_bound_target (local import)
     },
     # recipes.py: crash-code helper.
     "recipes.py": {
