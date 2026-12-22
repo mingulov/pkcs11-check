@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import hashlib
+import json
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -11,11 +13,13 @@ from typing import TYPE_CHECKING, Any
 from pkcs11_check.core.independent_attempt import (
     IndependentAttemptProjection,
     _case_aliases,
+    _outcome_records,
     _project_independent_units,
     _read_verified_sessions,
 )
 from pkcs11_check.core.independent_vector_scope import IndependentVectorBatch, _vector_batch_key
-from pkcs11_check.core.report_log import lifecycle_failed
+from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.report_log import _ISOLATED_UNIT_REPORT_TYPE, lifecycle_failed
 from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA
 from pkcs11_check.core.test_selection import compute_collection_sha256
 from pkcs11_check.core.vector_coverage import VectorAudit
@@ -37,7 +41,7 @@ class VectorBatchReport:
 
     assignment: Assignment
     raw_code: int
-    records: tuple[Mapping[str, Any], ...]
+    records: Path | tuple[Mapping[str, Any], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +50,7 @@ class ReconciledVectorBatches:
     outcomes: Mapping[str, str]
     checked_nodeids: tuple[str, ...]
     unaccounted_nodeids: tuple[str, ...]
+    case_evidence_sha256: str
 
 
 def _validate_batches(
@@ -102,6 +107,66 @@ def _validate_batches(
     return assigned
 
 
+def _proof_digest(proofs: Mapping[str, Any]) -> str:
+    digest = hashlib.sha256()
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False)
+    for chunk in encoder.iterencode(proofs):
+        digest.update(chunk.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _vector_audit(binding: ShardBinding, cases: Iterable[str]) -> VectorAudit:
+    return VectorAudit(
+        assigned=tuple(sorted(cases)),
+        vector_files=binding.plan.vector_files,
+        capability=binding.plan.capability_identity,
+        observed_flags=binding.plan.observed_flags,
+        allow_planner_absence=False,
+    )
+
+
+def _vector_proofs(audit: VectorAudit, votes: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    return {
+        node: {**proof, "stage": audit.effects.get(node, ("idle", None))[0]}
+        for node, proof in audit.finish(votes).items()
+    }
+
+
+def _verified_batch_evidence(
+    binding: ShardBinding,
+    batches: tuple[IndependentVectorBatch, ...],
+    aliases: Mapping[str, tuple[int, str]],
+    report: VectorBatchReport,
+    *,
+    markers: tuple[str, ...],
+) -> tuple[Mapping[str, str], dict[str, dict[str, Any]]]:
+    i = report.assignment.unit_index
+    audit = _vector_audit(binding, batches[i].portable_ids)
+
+    def audited_reports() -> Iterator[Mapping[str, Any]]:
+        for row in _outcome_records(report.records):
+            if not isinstance(row, Mapping):
+                raise ValueError("Invalid vector report record")
+            kind = row.get("$report_type")
+            if (
+                lifecycle_failed(row)
+                or kind == "TimeoutExpired"
+                or (kind == "CollectReport" and row.get("outcome") != "passed")
+            ):
+                raise ValueError("Diagnostic contradicts a verified vector handback")
+            audit.observe(row)
+            yield row
+
+    votes = _read_verified_sessions(
+        audited_reports(),
+        units=batches,
+        aliases=aliases,
+        verified={i: report.raw_code},
+        unit_markers=markers,
+    )
+    return votes, _vector_proofs(audit, votes)
+
+
 def reconcile_vector_batches(
     binding: ShardBinding,
     batches: tuple[IndependentVectorBatch, ...],
@@ -140,7 +205,8 @@ def reconcile_vector_batches(
         expected[i] = issue
     received: dict[int, str] = {}
     outcomes: dict[str, str] = {}
-    checked: set[str] = set()
+    proofs: dict[str, dict[str, Any]] = {}
+    markers = tuple(batch.key for batch in batches)
     for report in reports:
         issue = report.assignment
         i = issue.unit_index
@@ -153,34 +219,10 @@ def reconcile_vector_batches(
             or report.raw_code not in (0, 1)
         ):
             raise ValueError("Vector handback does not match its original issued batch")
-        batch = batches[i]
-        audit = VectorAudit(
-            assigned=batch.portable_ids,
-            vector_files=(batch.portable_ids[0].partition("::")[0],),
-            capability=binding.plan.capability_identity,
-            observed_flags=binding.plan.observed_flags,
-            allow_planner_absence=False,
+        votes, measured = _verified_batch_evidence(
+            binding, batches, aliases, report, markers=markers
         )
-
-        def audited_reports() -> Iterator[Mapping[str, Any]]:
-            for row in report.records:
-                if not isinstance(row, Mapping):
-                    raise ValueError("Invalid vector report record")
-                kind = row.get("$report_type")
-                if (
-                    lifecycle_failed(row)
-                    or kind == "TimeoutExpired"
-                    or (kind == "CollectReport" and row.get("outcome") != "passed")
-                ):
-                    raise ValueError("Diagnostic contradicts a verified vector handback")
-                audit.observe(row)
-                yield row
-
-        votes = _read_verified_sessions(
-            audited_reports(), units=batches, aliases=aliases, verified={i: report.raw_code}
-        )
-        measured = audit.finish(votes)
-        checked.update(node for node, row in measured.items() if row["state"] == "checked")
+        proofs.update(measured)
         outcomes.update(votes)
         received[i] = issue.target.alias
     return ReconciledVectorBatches(
@@ -188,8 +230,9 @@ def reconcile_vector_batches(
             {batch.key: received[i] for i, batch in enumerate(batches) if i in received}
         ),
         MappingProxyType(dict(sorted(outcomes.items()))),
-        tuple(sorted(checked)),
+        tuple(sorted(node for node, row in proofs.items() if row["state"] == "checked")),
         tuple(sorted(assigned - outcomes.keys())),
+        _proof_digest(proofs),
     )
 
 
@@ -246,3 +289,110 @@ def project_independent_vector_attempt(
         outcome_by_node=reconciled.outcomes,
     )
     return reconciled, portable
+
+
+def read_independent_vector_canonical(
+    records: Iterable[Mapping[str, Any]],
+    *,
+    binding: ShardBinding,
+    batches: tuple[IndependentVectorBatch, ...],
+    root: Path,
+    dispositions: tuple[IndependentUnitDisposition, ...],
+) -> ReconciledVectorBatches:
+    """Re-read stock canonical sessions with exact batch markers and effect witnesses."""
+    assigned = _validate_batches(binding, batches, root)
+    aliases = _case_aliases(batches, distinct_sources=False)
+    markers = tuple(b.key for b in batches)
+    marker_indices = {key: i for i, key in enumerate(markers)}
+    seen: set[int] = set()
+    verified: dict[int, int] = {}
+    owners: dict[int, str] = {}
+    for d in dispositions:
+        a = d.assignment
+        i, raw = a.unit_index, d.raw_code
+        if (
+            type(i) is not int
+            or not 0 <= i < len(batches)
+            or i in seen
+            or a.unit.key != markers[i]
+            or d.portable_ids != batches[i].portable_ids
+            or d.status not in ("verified", "unconfirmed", "not-started")
+        ):
+            raise ValueError("Canonical vector disposition does not bind to a unique batch")
+        seen.add(i)
+        if d.status == "verified":
+            if type(raw) is not int or raw not in (0, 1):
+                raise ValueError("Canonical vector session requires the original terminal exit")
+            verified[i] = raw
+            owners[i] = a.target.alias
+    audit = _vector_audit(binding, (node for i in verified for node in batches[i].portable_ids))
+
+    def attributed() -> Iterator[Mapping[str, Any]]:
+        active = saw_case = inner_marker = False
+        pending: int | None = None
+        current: int | None = None
+        for row in records:
+            if not isinstance(row, Mapping):
+                raise ValueError("Invalid canonical vector report record")
+            kind = row.get("$report_type")
+            if (
+                kind == "TimeoutExpired"
+                or (kind == "CollectReport" and row.get("outcome") != "passed")
+                or (kind != "HarnessError" and lifecycle_failed(row))
+            ):
+                raise ValueError("Lifecycle diagnostic is not canonical vector case evidence")
+            if kind == _ISOLATED_UNIT_REPORT_TYPE:
+                target = row.get("target")
+                if (
+                    not isinstance(target, str)
+                    or type(row.get("attempt")) is not int
+                    or row["attempt"] != 0
+                    or row.get("supplement") is True
+                    or row.get("skipped") is not None
+                    or row.get("reason") is not None
+                ):
+                    raise ValueError("Invalid canonical vector batch marker")
+                index = marker_indices.get(target)
+                if index is None and (active or target != "<independent-workers>"):
+                    raise ValueError("Unknown canonical vector report owner")
+                if active:
+                    if inner_marker or saw_case or (current is not None and index != current):
+                        raise ValueError("Conflicting canonical vector batch marker")
+                    inner_marker, current = True, index
+                else:
+                    if pending in verified:
+                        raise ValueError("Verified vector marker has no closing session")
+                    pending = index
+            elif kind == "SessionStart":
+                active, saw_case, inner_marker = True, False, False
+                current, pending = pending, None
+            elif kind == "TestReport":
+                node = row.get("nodeid")
+                match = aliases.get(normalize_nodeid(node)) if isinstance(node, str) else None
+                if not active or match is None or current not in verified or match[0] != current:
+                    raise ValueError(
+                        "Canonical case does not match the stocked vector batch marker"
+                    )
+                saw_case = True
+            elif kind == "SessionFinish":
+                active, current = False, None
+            audit.observe(row)
+            yield row
+        if pending in verified:
+            raise ValueError("Verified vector marker has no closing session")
+
+    votes = _read_verified_sessions(
+        attributed(),
+        units=batches,
+        aliases=aliases,
+        verified=verified,
+        unit_markers=markers,
+    )
+    proofs = _vector_proofs(audit, votes)
+    return ReconciledVectorBatches(
+        MappingProxyType({markers[i]: owners[i] for i in sorted(owners)}),
+        votes,
+        tuple(sorted(node for node, proof in proofs.items() if proof["state"] == "checked")),
+        tuple(sorted(assigned - votes.keys())),
+        _proof_digest(proofs),
+    )

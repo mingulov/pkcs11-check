@@ -343,6 +343,7 @@ def _read_verified_sessions(
     units: tuple[IndependentFileUnit | IndependentVectorBatch, ...],
     aliases: Mapping[str, tuple[int, str]],
     verified: Mapping[int, int],
+    unit_markers: tuple[str, ...] | None = None,
 ) -> Mapping[str, str]:
     closed: set[int] = set()
     ledger: dict[str, str] = {}
@@ -398,7 +399,15 @@ def _read_verified_sessions(
                 or match[0] not in verified
                 or match[0] in closed
                 or (owner is not None and owner != match[0])
-                or (target is not None and target != str(units[match[0]].source))
+                or (
+                    target is not None
+                    and target
+                    != (
+                        unit_markers[match[0]]
+                        if unit_markers is not None
+                        else str(units[match[0]].source)
+                    )
+                )
                 or outcome not in ("passed", "failed", "skipped")
                 or row.get("lifecycle") is not None
             ):

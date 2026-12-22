@@ -387,6 +387,46 @@ def test_vector_scope_projects_only_original_issued_worker_receipt(
         for row in portable.independent_worker_units
     )
 
+    snapshot = []
+    for report in sorted(reports, key=lambda report: report.assignment.unit_index):
+        snapshot.append(
+            {
+                "$report_type": "IsolatedUnitReport",
+                "target": report.assignment.unit.key,
+                "attempt": 0,
+            }
+        )
+        snapshot.extend(report.records)
+
+    def canonical(rows):
+        return evidence.read_independent_vector_canonical(
+            rows,
+            binding=binding,
+            batches=batches,
+            root=scenario.root,
+            dispositions=dispositions,
+        )
+
+    assert canonical(snapshot) == result
+    with pytest.raises(ValueError):
+        canonical([*snapshot, {"$report_type": "TimeoutExpired"}])
+    with pytest.raises(ValueError):
+        canonical(
+            [*snapshot[:2], {"$report_type": "CollectReport", "outcome": "skipped"}, *snapshot[2:]]
+        )
+    with pytest.raises(ValueError):
+        canonical(snapshot[1:])  # Exact case phases are not proof of their issuing batch.
+    wrong_key = batches[0 if mode != "complete" else 1].key
+    with pytest.raises(ValueError):
+        canonical([{**snapshot[0], "target": wrong_key}, *snapshot[1:]])
+    tampered = [
+        ({**row, "duration": 0.002} if row.get("when") == "call" else row) for row in snapshot
+    ]
+    changed = canonical(tampered)
+    assert (
+        changed.outcomes == result.outcomes
+        and changed.case_evidence_sha256 != result.case_evidence_sha256
+    )
     _verify_indexed_vector_projection(tmp_path, binding, batches, reports, result, portable, mode)
 
 
