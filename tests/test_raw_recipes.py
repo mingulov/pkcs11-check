@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from _pytest.outcomes import Failed
 
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
@@ -1114,3 +1116,169 @@ def test_verify_single_reports_returned_refusal_phase(phase: str) -> None:
         if phase == "C_VerifyInit"
         else ["C_VerifyInit", "C_Verify", "C_SessionCancel"]
     )
+
+
+def _write_mechanism_info(info, *, flags: int = 0x01, maximum: bool = True) -> None:
+    info._obj.ulMinKeySize = 16
+    if maximum:
+        info._obj.ulMaxKeySize = 32
+    info._obj.flags |= flags  # ORs into the caller's memory, as SoftHSM 2.6.1 does
+
+
+def test_session_info_member_never_written_is_not_read_as_a_value() -> None:
+    from pkcs11_check import classification
+    from pkcs11_check.raw.recipes import get_session_info
+    from pkcs11_check.raw.types_std import CKR_OK
+
+    class FakeRaw:
+        def C_GetSessionInfo(self, session: int, info) -> int:  # noqa: N802
+            info._obj.slotID = 42
+            info._obj.state = 1
+            info._obj.flags = 0x04
+            return CKR_OK
+
+    classification.clear()
+    result = get_session_info(FakeRaw(), 1)
+    assert (result["slot_id"], result["state"], result["flags"]) == (42, 1, 0x04)
+    with pytest.raises(Failed):
+        result["device_error"]
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("self_contradiction", "C_GetSessionInfo")
+
+
+def test_slot_info_flags_never_written_are_not_read_as_zero() -> None:
+    from pkcs11_check.raw.recipes import get_slot_info
+    from pkcs11_check.raw.types_std import CKR_OK
+
+    class FakeRaw:
+        def C_GetSlotInfo(self, slot_id: int, info) -> int:  # noqa: N802
+            return CKR_OK
+
+    result = get_slot_info(FakeRaw(), 0)
+    with pytest.raises(Failed):
+        result["flags"]
+
+
+def test_verdict_reader_refuses_a_value_that_depends_on_the_callers_memory() -> None:
+    from pkcs11_check.raw.recipes import get_mechanism_info
+    from pkcs11_check.raw.types_std import CKR_OK
+
+    class FakeRaw:
+        def C_GetMechanismInfo(self, slot_id: int, mech: int, info) -> int:  # noqa: N802
+            _write_mechanism_info(info, maximum=False)
+            return CKR_OK
+
+    result = get_mechanism_info(FakeRaw(), 0, 0x01, require_written=True)
+    assert result["min_key_size"] == 16
+    assert result.unwritten == {"max_key_size", "flags"}
+    for key in ("max_key_size", "flags"):
+        with pytest.raises(Failed):
+            result[key]
+
+
+def test_selection_reader_keeps_zero_initialized_flags() -> None:
+    """Capability selection must not invent flags from a prefill."""
+    from pkcs11_check.raw.recipes import get_mechanism_info
+    from pkcs11_check.raw.types_std import CKR_OK
+
+    class FakeRaw:
+        def C_GetMechanismInfo(self, slot_id: int, mech: int, info) -> int:  # noqa: N802
+            _write_mechanism_info(info)
+            return CKR_OK
+
+    assert get_mechanism_info(FakeRaw(), 0, 0x01)["flags"] == 0x01
+
+
+def _listing_module(entries: tuple[int, ...], *, announced: int | None = None, omit: str = ""):
+    from pkcs11_check.raw.types_std import CKR_OK
+
+    class FakeRaw:
+        def C_GetMechanismList(self, slot_id: int, out, count) -> int:  # noqa: N802
+            if out is None:
+                if omit != "count":
+                    count._obj.value = len(entries) if announced is None else announced
+                return CKR_OK
+            for i, value in enumerate(entries):
+                if omit != "entries":
+                    out[i] = value
+            count._obj.value = len(entries)
+            return CKR_OK
+
+    return FakeRaw()
+
+
+@pytest.mark.parametrize("announced", [None, 5], ids=["exact", "upper-bound"])
+def test_mechanism_list_returns_the_delivered_entries(announced: int | None) -> None:
+    from pkcs11_check.raw.recipes import get_mechanism_list
+
+    assert get_mechanism_list(_listing_module((0x250, 0x1085), announced=announced), 0) == [
+        0x250,
+        0x1085,
+    ]
+
+
+def test_mechanism_count_left_unwritten_is_not_an_empty_list() -> None:
+    from pkcs11_check import classification
+    from pkcs11_check.raw.recipes import get_mechanism_list
+
+    classification.clear()
+    with pytest.raises(Failed):
+        get_mechanism_list(_listing_module((0x250, 0x1085), omit="count"), 0)
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("self_contradiction", "C_GetMechanismList")
+
+
+def test_mechanism_entry_left_unwritten_is_not_returned_as_mechanism_zero() -> None:
+    from pkcs11_check.raw.recipes import get_mechanism_list
+
+    assert get_mechanism_list(_listing_module((0x250, 0x1085), omit="entries"), 0) == []
+
+
+def test_delivered_values_need_no_second_call() -> None:
+    from pkcs11_check.raw.recipes import get_mechanism_info
+    from pkcs11_check.raw.types_std import CKR_OK
+
+    calls: list[int] = []
+
+    class FakeRaw:
+        def C_GetMechanismInfo(self, slot_id: int, mech: int, info) -> int:  # noqa: N802
+            calls.append(mech)
+            info._obj.ulMinKeySize = 16
+            info._obj.ulMaxKeySize = 32
+            info._obj.flags = 0
+            return CKR_OK
+
+    result = get_mechanism_info(FakeRaw(), 0, 0x01, require_written=True)
+    assert result == {"min_key_size": 16, "max_key_size": 32, "flags": 0}
+    assert calls == [0x01]
+
+
+def test_key_size_case_checks_every_mechanism_and_names_all_offenders() -> None:
+    from pkcs11_check import classification
+    from pkcs11_check.raw.types_std import CKR_OK
+    from pkcs11_check.testcases.test_mechanism import TestMechanismInfo
+
+    listed = (0x250, 0x1081, 0x1085, 0x1086)
+
+    class FakeRaw:
+        def __init__(self) -> None:
+            self.C_GetMechanismList = _listing_module(listed).C_GetMechanismList
+            self.asked: set[int] = set()
+
+        def C_GetMechanismInfo(self, slot_id: int, mech: int, info) -> int:  # noqa: N802
+            self.asked.add(mech)
+            info._obj.ulMinKeySize = 64 if mech == 0x1085 else 16
+            if mech != 0x1086:
+                info._obj.ulMaxKeySize = 32
+            info._obj.flags = 0
+            return CKR_OK
+
+    raw = FakeRaw()
+    classification.clear()
+    with pytest.raises(Failed):
+        TestMechanismInfo().test_mechanism_info_has_key_sizes(SimpleNamespace(raw=raw, slot_id=0))
+    assert raw.asked == set(listed)
+    summary = classification.get_records()[-1].summary
+    assert "CKM_AES_CBC_PAD: min 64 > max 32" in summary
+    assert "CKM_AES_CTR: max_key_size not written" in summary
+    assert "CKM_SHA256" not in summary and "CKM_AES_ECB" not in summary
