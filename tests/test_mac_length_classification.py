@@ -11,10 +11,13 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import get_records
+from pkcs11_check.raw import types_std
 from pkcs11_check.raw.types_std import (
     CK_ULONG_PTR,
     CKA_KEY_TYPE,
+    CKK_AES,
     CKK_GENERIC_SECRET,
+    CKK_POLY1305,
     CKK_SHA256_HMAC,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -30,6 +33,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.ckr import test_ckr_verify as subject
 
+NO_SKIP_OR_XFAIL = True
 _MACS = {mac.name: mac for mac in subject._MACS}
 
 
@@ -101,7 +105,8 @@ class _Module:
         if self.behaviour == "active, accepts, one session" and len(given) == len(right) - 1:
             return int(CKR_OK)
         if self.behaviour == "invalid, then undefined":
-            return int(CKR_SIGNATURE_INVALID if len(self.tried) == 2 else 0x7777)
+            answers = {1: CKR_OK, 2: CKR_SIGNATURE_INVALID}
+            return int(answers.get(len(self.tried), 0x7777))
         if self.behaviour == "prefix" and given and right.startswith(given):
             return int(CKR_OK)
         if self.behaviour == "empty" and not given:
@@ -127,6 +132,14 @@ def _run(behaviour: str = "", *, name: str = "SHA256_HMAC", multipart: bool = Fa
 
 
 _BOTH = pytest.mark.parametrize("multipart", [False, True])
+
+
+def test_the_key_types_are_those_of_the_standard() -> None:
+    types = {name: mac.key_types for name, mac in _MACS.items()}
+    assert types.pop("AES_CMAC") == (CKK_AES,)
+    assert types.pop("POLY1305") == (CKK_POLY1305,)
+    for name, (own, generic) in types.items():
+        assert (own, generic) == (getattr(types_std, f"CKK_{name}"), CKK_GENERIC_SECRET)
 
 
 @_BOTH
@@ -199,7 +212,7 @@ def test_no_free_session_hides_no_accepted_tag(multipart: bool) -> None:
 
 @_BOTH
 def test_an_undefined_answer_wins_over_a_deviation(multipart: bool) -> None:
-    with pytest.raises(pytest.fail.Exception, match="0x0*7777"):
+    with pytest.raises(pytest.fail.Exception, match="MAC_of_another_length.*0x0*7777"):
         _run("invalid, then undefined", multipart=multipart)
 
 

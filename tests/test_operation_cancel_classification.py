@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_operation_termination as subject
 
+NO_SKIP_OR_XFAIL = True
 _KEY = bytes(range(32))
 _ROUTES = pytest.mark.parametrize("route", ["null-mechanism", "session-cancel"])
 
@@ -38,13 +39,15 @@ class _Module:
     """HMAC-SHA-256 and AES-CBC with one active operation of any kind.
 
     ``stays`` names what a cancel that returns CKR_OK leaves behind: the "operation", its
-    "data", or an operation that the next Init silently "replaced".
+    "data", a "lock" that refuses the next Init, or an operation that the next Init silently
+    "replaced".
     """
 
     def __init__(self, cancel: int = int(CKR_OK), stays: str = "", after: int = 0) -> None:
         self.cancel, self.stays = cancel, stays
         self.after = after or int(CKR_OPERATION_NOT_INITIALIZED)
         self.kind = ""
+        self.locked = False
         self.data: bytes | None = None
         self.kept = b""
 
@@ -63,6 +66,7 @@ class _Module:
         if self.cancel == CKR_OK and self.data is not None:
             if self.stays in ("operation", "replaced"):
                 return self.cancel
+            self.locked = self.stays == "lock"
             self.kept = self.data if self.stays == "data" else b""
             self.data = None
         return self.cancel
@@ -74,7 +78,7 @@ class _Module:
         if mechanism is None:
             # This one only claims to cancel; C_SessionCancel really does.
             return int(CKR_OK) if self.stays == "claim" else self._stop()
-        if self.data is not None and self.stays != "replaced":
+        if self.locked or (self.data is not None and self.stays != "replaced"):
             return int(CKR_OPERATION_ACTIVE)
         self.kind, self.data, self.kept = kind, self.kept, b""
         return int(CKR_OK)
@@ -151,8 +155,7 @@ def _run(module: _Module, operation: str, route: str) -> None:
     try:
         subject._assert_cancel_leaves_nothing(session, operation, route)
     finally:
-        still_active = module.data is not None
-    assert not still_active
+        assert module.data is None  # Later tests can start an operation.
 
 
 _OPERATIONS = pytest.mark.parametrize("operation", list(_FLAGS))
@@ -186,7 +189,13 @@ def test_what_stays_after_a_cancel_fails(
     init = f"C_{operation.capitalize()}Init"
     function = init if route == "null-mechanism" else "C_SessionCancel"
     assert (record.reason, record.operation, record.mechanism) == (reason, function, name)
-    assert module.data is None  # Later tests can start an operation.
+
+
+@_ROUTES
+@_OPERATIONS
+def test_a_next_operation_that_fails_is_a_finding(operation: str, route: str) -> None:
+    with pytest.raises(pytest.fail.Exception, match="the next one.*CKR_OPERATION_ACTIVE"):
+        _run(_Module(stays="lock"), operation, route)
 
 
 @_OPERATIONS
@@ -224,8 +233,8 @@ def test_an_older_interface_has_no_such_rule() -> None:
 class _Digest:
     """SHA-1 with one active operation; its cancel can do nothing."""
 
-    def __init__(self, stays: str = "") -> None:
-        self.stays, self.active = stays, False
+    def __init__(self, stays: str = "", after: int = int(CKR_OPERATION_NOT_INITIALIZED)) -> None:
+        self.stays, self.after, self.active = stays, after, False
 
     def C_DigestInit(self, _session: int, mechanism: Any) -> int:
         if mechanism is None:
@@ -237,7 +246,7 @@ class _Digest:
         return int(CKR_OK)
 
     def C_DigestUpdate(self, *_args: Any) -> int:
-        return int(CKR_OK if self.active else CKR_OPERATION_NOT_INITIALIZED)
+        return int(CKR_OK) if self.active else self.after
 
     def C_DigestFinal(self, *_args: Any) -> int:
         self.active = False
@@ -254,4 +263,7 @@ def test_a_digest_that_stays_after_a_cancel_fails(stays: str) -> None:
         assert get_records()[-1].operation == "C_DigestInit"
     else:
         subject.test_digest_init_null_mechanism_cancels_active_digest(session, "3.0")
+        module.after = int(CKR_ARGUMENTS_BAD)
+        with pytest.raises(pytest.xfail.Exception, match="C_DigestUpdate after it"):
+            subject.test_digest_init_null_mechanism_cancels_active_digest(session, "3.0")
     assert not module.active
