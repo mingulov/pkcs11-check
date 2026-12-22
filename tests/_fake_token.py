@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
 
@@ -69,6 +70,13 @@ def decode_template(tmpl: Any, count: int) -> list[tuple[int, Any]]:
         else:
             pairs.append((kind, ctypes.string_at(address, length)))
     return pairs
+
+
+def _conflicts(pairs: list[tuple[int, Any]], fixed: Mapping[Any, Any]) -> bool:
+    """Whether a template contradicts itself or the values in *fixed*."""
+    return any(dict(pairs)[kind] != value for kind, value in pairs) or any(
+        kind in fixed and fixed[kind] != value for kind, value in pairs
+    )
 
 
 def _wire(value: Any) -> bytes:
@@ -123,7 +131,20 @@ class FakeToken:
         return int(CKR_OK)
 
     def C_CreateObject(self, _sh: int, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
-        return self._store(dict(decode_template(tmpl, count)), out)
+        pairs = decode_template(tmpl, count)
+        attrs: Attrs = dict(pairs)
+        if "create_refused" in self.bugs:
+            return int(CKR_FUNCTION_FAILED)
+        if int(CKA_VALUE) not in attrs:
+            return int(CKR_TEMPLATE_INCOMPLETE)
+        if _conflicts(pairs, {}):
+            if "create_conflict_other_code" in self.bugs:
+                return int(CKR_FUNCTION_FAILED)
+            if "create_says_sensitive_but_leaks" in self.bugs:
+                attrs |= {int(CKA_SENSITIVE): _TRUE, "leaks": True}
+            elif "create_keeps_last_value" not in self.bugs:
+                return int(CKR_TEMPLATE_INCONSISTENT)
+        return self._store(attrs, out)
 
     def C_GenerateKey(  # noqa: N802
         self, _sh: int, _mech: Any, tmpl: Any, count: int, out: Any
@@ -166,6 +187,8 @@ class FakeToken:
         for i in range(count):
             value = attrs.get(int(tmpl[i].type))
             sealed = attrs[int(CKA_SENSITIVE)] == _TRUE or attrs[int(CKA_EXTRACTABLE)] == _FALSE
+            if attrs.get("leaks"):
+                sealed = False
             if value is None or (tmpl[i].type == CKA_VALUE and sealed):
                 tmpl[i].ulValueLen = CK_UNAVAILABLE_INFORMATION
                 result = int(
@@ -239,11 +262,23 @@ class FakeToken:
             return rv
         attrs = self.objects[kek]
         requested = decode_template(tmpl, count)
-        required = [] if attrs.get("unrestricted") else attrs.get(int(CKA_UNWRAP_TEMPLATE), [])
-        if any(kind == k and value != v for kind, value in required for k, v in requested):
+        ignored = attrs.get("unrestricted") or "unwrap_ignores_template" in self.bugs
+        required = {} if ignored else dict(attrs.get(int(CKA_UNWRAP_TEMPLATE), []))
+        checked, stored = requested, dict(requested)
+        if "unwrap_checks_first_keeps_last" in self.bugs:
+            checked = list(dict(reversed(requested)).items())
+        if "unwrap_checks_last_keeps_first" in self.bugs:
+            checked, stored = list(dict(requested).items()), dict(reversed(requested))
+        if "unwrap_wants_template_repeated" in self.bugs and required.keys() - stored.keys():
             return int(CKR_TEMPLATE_INCONSISTENT)
+        if _conflicts(checked, required):
+            if "unwrap_conflict_other_code" in self.bugs:
+                return int(CKR_FUNCTION_FAILED)
+            if "unwrap_template_wins_silently" not in self.bugs:
+                return int(CKR_TEMPLATE_INCONSISTENT)
+            stored |= required
         value = aes_key_unwrap(attrs[int(CKA_VALUE)], bytes(blob)[:size])
-        return self._store({**dict(required), **dict(requested), int(CKA_VALUE): value}, out)
+        return self._store({**required, **stored, int(CKA_VALUE): value}, out)
 
     # -- HMAC --------------------------------------------------------------
     def C_SignInit(self, _sh: int, mech: Any, key: int) -> int:  # noqa: N802

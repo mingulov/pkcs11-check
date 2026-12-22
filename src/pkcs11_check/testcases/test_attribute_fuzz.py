@@ -11,22 +11,34 @@ References: Tookan paper, Mozilla common PKCS#11 problems, rep11.md Iteration 3.
 
 from __future__ import annotations
 
+from ctypes import byref
 from typing import Any
 
 import pytest
 
 from pkcs11_check.classification import classify
+from pkcs11_check.raw.pack import (
+    PackedAttribute,
+    attr_bool,
+    attr_bytes,
+    attr_ulong,
+    template,
+)
 from pkcs11_check.raw.recipes import (
     create_object,
     destroy_quietly,
     gen_aes_key,
     gen_rsa_keypair,
+    read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_OBJECT_HANDLE,
     CKA_CLASS,
+    CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
+    CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_VALUE,
     CKK_AES,
@@ -35,9 +47,12 @@ from pkcs11_check.raw.types_std import (
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_MEMORY,
     CKR_KEY_SIZE_RANGE,
+    CKR_OK,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
 from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
     gen_aes_key_or_xfail,
     is_known_error,
     reject_or_classify,
@@ -284,7 +299,7 @@ class TestLargeAttributes:
 
 
 class TestDuplicateAttributes:
-    """Test behavior with duplicate attributes in template."""
+    """A template that gives one attribute twice, with different values."""
 
     def test_create_key_normal(self, p11_raw_session: Any) -> None:
         """Baseline: normal AES key generation works."""
@@ -292,3 +307,62 @@ class TestDuplicateAttributes:
         key = gen_aes_key_or_xfail(rs, 256, purpose="attribute-fuzz AES-256 baseline")
         assert key != 0
         destroy_quietly(rs.raw, rs.sh, key)
+
+    @pytest.mark.parametrize("last", [False, True], ids=["true-then-false", "false-then-true"])
+    def test_create_object_with_conflicting_values(self, p11_raw_session: Any, last: bool) -> None:
+        """C_CreateObject with two different values for CKA_SENSITIVE.
+
+        PKCS#11 v3.2 section 4.1.1 item 5 calls this template inconsistent and says that the
+        attempt should fail with CKR_TEMPLATE_INCONSISTENT, so accepting it is a deviation.
+        It is a failure only when the new key says that it is sensitive and shows its value.
+        """
+        rs = p11_raw_session
+        skip_unless_create_object_supported(rs)
+        label = "C_CreateObject with two values for CKA_SENSITIVE"
+        base = (
+            attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
+            attr_ulong(CKA_KEY_TYPE, CKK_AES),
+            attr_bytes(CKA_VALUE, bytes(range(16))),
+            attr_bool(CKA_TOKEN, False),
+            attr_bool(CKA_EXTRACTABLE, True),
+        )
+        first_value, last_value = (attr_bool(CKA_SENSITIVE, v) for v in (not last, last))
+
+        def create(*attributes: PackedAttribute) -> tuple[int, int]:
+            tmpl = template(*base, *attributes)
+            handle = CK_OBJECT_HANDLE(0)
+            rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
+            return rv, handle.value
+
+        # Control: each value alone is a valid template.
+        for attribute in (first_value, last_value):
+            rv, key = create(attribute)
+            if rv != CKR_OK:
+                classify(
+                    "not_operational",
+                    label="AES key import",
+                    operation="C_CreateObject",
+                    expected=CKR_OK,
+                    actual=rv,
+                )
+            destroy_quietly(rs.raw, rs.sh, key)
+
+        rv, key = create(first_value, last_value)
+        if rv != CKR_OK:
+            classify_negative_rv(
+                rv, (CKR_TEMPLATE_INCONSISTENT,), label=label, operation="C_CreateObject"
+            )
+            return
+        try:
+            attrs = read_attributes(rs.raw, rs.sh, key, [CKA_SENSITIVE, CKA_VALUE])
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+        contradiction = attrs.get(CKA_SENSITIVE) is True and CKA_VALUE in attrs
+        classify(
+            "self_contradiction" if contradiction else "honest_deviation",
+            kind="policy",
+            label=label,
+            operation="C_CreateObject",
+            expected=CKR_TEMPLATE_INCONSISTENT,
+            actual=rv,
+        )

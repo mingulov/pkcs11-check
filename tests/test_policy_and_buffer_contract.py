@@ -17,6 +17,8 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import CKA_UNWRAP_TEMPLATE, CKA_WRAP_TEMPLATE
 from pkcs11_check.testcases import test_access_control as access_tests
+from pkcs11_check.testcases import test_attribute_fuzz as fuzz_tests
+from pkcs11_check.testcases import test_nested_template_enforcement_extended as template_tests
 from pkcs11_check.testcases._probes import ckr_raw_buffer as buffer_probe
 from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as buffer_tests
 from tests._fake_token import FakeToken
@@ -125,4 +127,48 @@ def test_copied_restriction_verdicts(
     name, extra = _COPY_TESTS[restriction]
     test = getattr(access_tests.TestCopyKeepsRestrictions(), name)
     assert _outcome(test, token, change, *extra) == expected
+    assert not token.objects, "the test left objects behind"
+
+
+# --- one attribute given twice with different values ---
+
+
+@pytest.mark.parametrize(
+    ("bug", "conflict_last", "conflict_first"),
+    [
+        (None, "pass", "pass"),
+        ("unwrap_wants_template_repeated", "pass", "pass"),
+        ("unwrap_checks_first_keeps_last", "fail", "pass"),
+        ("unwrap_checks_last_keeps_first", "pass", "fail"),
+        ("unwrap_ignores_template", "fail", "fail"),
+        ("unwrap_template_wins_silently", "xfail", "xfail"),
+        ("unwrap_conflict_other_code", "xfail", "xfail"),
+    ],
+)
+def test_repeated_attribute_unwrap_verdicts(
+    bug: str | None, conflict_last: str, conflict_first: str
+) -> None:
+    test = template_tests.TestUnwrapTemplateRepeatedAttributes()
+    for conflict, expected in (("last", conflict_last), ("first", conflict_first)):
+        token = FakeToken(*([bug] if bug else []))
+        outcome = _outcome(test.test_unwrap_template_with_repeated_attributes, token, conflict)
+        assert outcome == expected, conflict
+        assert not token.objects, "the test left objects behind"
+
+
+@pytest.mark.parametrize("last", [False, True])
+@pytest.mark.parametrize(
+    ("bug", "expected"),
+    [
+        (None, "pass"),
+        ("create_says_sensitive_but_leaks", "fail"),
+        ("create_keeps_last_value", "xfail"),
+        ("create_conflict_other_code", "xfail"),
+        ("create_refused", "xfail"),
+    ],
+)
+def test_repeated_attribute_create_verdicts(bug: str | None, expected: str, last: bool) -> None:
+    token = FakeToken(*([bug] if bug else []))
+    test = fuzz_tests.TestDuplicateAttributes().test_create_object_with_conflicting_values
+    assert _outcome(test, token, last) == expected
     assert not token.objects, "the test left objects behind"
