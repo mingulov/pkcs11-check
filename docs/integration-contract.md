@@ -58,9 +58,15 @@ the evidence through resume and merge, which exit `1` the same way.
   "recovery_events": [ ... ],  // optional confirmed daemon deaths
   "coverage": { ... },         // optional, == coverage.json
   "run": { ... },              // optional invocation clock; not synthesized by merge
+  "unfinished_units": 2,       // optional, only when units have no result (see below)
   "shards": { ... }            // present only for merged (pooled) runs
 }
 ```
+- `unfinished_units` counts the units of the run that have no result because the run was
+  interrupted, ended with an error, stopped at a failure (`--stop-on-failure`) or refused to
+  rerun a unit on `--resume`. `summary.incomplete` is then `true`, the units are not listed in
+  `units`, and JUnit output has an extra `<run>` case with an `incomplete` error. A merge adds
+  the numbers up. The key is absent when every unit has a result.
 - `status` ∈ `passed | failed | crashed | timeout | empty | escalated | crash_limited`.
   `escalated` means a file-level crash was expanded to per-test isolation;
   `crash_limited` means remaining tests were abandoned after the configured crash budget.

@@ -2718,6 +2718,9 @@ def _exit_code_for_no_pending_units(
         1 if _state_recovery_events(state) or _state_attempt_history(state) else 0,
         1 if collection_failure_present else 0,
     )
+    # Nothing is pending, yet a unit can be without a result: the counter barrier of a
+    # resumed run refuses to rerun a unit whose earlier process may still be alive.
+    unfinished_units = len(units_remaining_for_resume(units, state))
     reports_incomplete = False
     if report_config is not None:
         coverage_data: dict[str, Any] | None = None
@@ -2852,6 +2855,7 @@ def _exit_code_for_no_pending_units(
                     owner_aliases=owner_aliases,
                     selection=report_config.selection if report_config else None,
                     disabled_baseline=report_config.disabled_baseline if report_config else None,
+                    unfinished_units=unfinished_units,
                 )
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
@@ -2881,6 +2885,7 @@ def _exit_code_for_no_pending_units(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
+                _append_unfinished_to_junit(report_config.junit_path, unfinished_units)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
@@ -2889,6 +2894,8 @@ def _exit_code_for_no_pending_units(
                 per_unit_details=merged_details,
                 owner_aliases=owner_aliases,
             )
+            if report_config.output_format == "junit":
+                _append_unfinished_to_junit(report_config.output_path, unfinished_units)
             reports_incomplete = _payload_incomplete_for_details(
                 output_state, merged_details, owner_aliases, console=console
             )
@@ -2925,12 +2932,18 @@ def _exit_code_for_no_pending_units(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
+    reports_incomplete = reports_incomplete or unfinished_units > 0
     if reports_incomplete and resume_exit_code == 0 and report_config is None:
         console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
     if reports_incomplete:
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details, True)
     if units:
-        if resume_exit_code:
+        if unfinished_units:
+            console.print(
+                f"[red]Nothing was run[/red] - {unfinished_units} test unit(s) still have no "
+                "result; see the messages above."
+            )
+        elif resume_exit_code:
             console.print(
                 "[red]Nothing to do[/red] - durable isolated state is not green; "
                 "review the recorded failures before accepting this run."
@@ -3529,6 +3542,7 @@ def _run_isolated_pytest_units_impl(
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget"
     stop_profile_user = False
     authenticated_profile = native_profile_user()
+    cut_off: set[str] = set()
     try:
         while index < len(units) or (recovery_enabled and recovery_assessed < len(state.results)):
             if stop_profile_user:
@@ -4281,7 +4295,6 @@ def _run_isolated_pytest_units_impl(
                             f"[yellow]Stopped[/yellow] at {unit}. Resume with "
                             f"[bold]--resume --state-file {state_file}[/bold]."
                         )
-                        index += 1
                         return _final_state_exit_code(state, exit_code, per_unit_details)
                     index += 1
                     continue
@@ -4364,7 +4377,6 @@ def _run_isolated_pytest_units_impl(
                             f"[yellow]Stopped[/yellow] at {unit}. Resume with "
                             f"[bold]--resume --state-file {state_file}[/bold]."
                         )
-                        index += 1
                         return _final_state_exit_code(state, exit_code, per_unit_details)
                     index += 1
                     continue
@@ -4990,7 +5002,6 @@ def _run_isolated_pytest_units_impl(
                         f"[yellow]Stopped[/yellow] at {unit}. Resume with "
                         f"[bold]--resume --state-file {state_file}[/bold]."
                     )
-                    index += 1
                     return _final_state_exit_code(state, exit_code, per_unit_details)
                 index += 1
             finally:
@@ -5010,7 +5021,13 @@ def _run_isolated_pytest_units_impl(
             f"[yellow]Profile budget exhausted:[/yellow] "
             f"{profile_unstarted} native units were not started; retaining partial artifacts."
         )
+    except BaseException:
+        # A crash is recorded before the rest of its file is retried, so the unit that was
+        # running can have a result and still be cut off.
+        cut_off.update(units[index : index + 1])
+        raise
     finally:
+        unfinished = cut_off.union(units_remaining_for_resume(units, state))
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,
@@ -5025,11 +5042,7 @@ def _run_isolated_pytest_units_impl(
             on_summary_saved=on_summary_saved,
             profile_unstarted_units=profile_unstarted,
             profile_limit_reason=profile_limit_reason,
-            # Interrupted, broken off by an error or stopped at a failure: a unit without
-            # a result has no record of its own that could say so.
-            unfinished_units=0
-            if profile_unstarted
-            else len(set(pending_units).intersection(units[index:])),
+            unfinished_units=0 if profile_unstarted else len(unfinished),
         )
 
     if exit_code == 0 and reports_incomplete and report_config is None:
