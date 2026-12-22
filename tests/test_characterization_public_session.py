@@ -6,6 +6,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from pkcs11_check import fixtures
+from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, valid_fields
 from pkcs11_check.raw import bootstrap
 from pkcs11_check.raw.types_std import CKF_RW_SESSION, CKF_SERIAL_SESSION, CKU_USER
 
@@ -17,7 +18,8 @@ def test_shared_open_owns_only_its_login(monkeypatch, public) -> None:
     pin.get_secret_value.return_value = "inert-example"
     config = SimpleNamespace(rv_trace=False, slot=0, pin=pin)
     module = SimpleNamespace(raw=raw)
-    monkeypatch.setattr(bootstrap, "get_slot_ids", lambda r: [17])
+    slots = Mock(return_value=[17])
+    monkeypatch.setattr(bootstrap, "get_slot_ids", slots)
     opened = Mock(return_value=4)
     logged = Mock()
     monkeypatch.setattr(bootstrap, "open_session", opened)
@@ -26,6 +28,7 @@ def test_shared_open_owns_only_its_login(monkeypatch, public) -> None:
         result = fixtures._open_raw_session(module, config, public_only=True)
     else:
         result = fixtures._open_raw_session(module, config)
+    slots.assert_called_once_with(raw, token_present=True)
     assert (result[1], result[2], result[3]) == (4, 17, not public)
     opened.assert_called_once_with(
         raw, 17, CKF_SERIAL_SESSION if public else CKF_SERIAL_SESSION | CKF_RW_SESSION
@@ -71,26 +74,38 @@ def test_ordinary_public_fixture_closes_without_logging_out(
     ],
 )
 def test_profile_observes_session_state_without_hiding_mismatch(
-    monkeypatch, authenticated, state_name, expected
+    authenticated: bool, state_name: str, expected: str
 ) -> None:
     from pkcs11_check.core.characterization.profile_auth import profile_user_measurement
     from pkcs11_check.raw import types_std
     from pkcs11_check.testcases.characterization import probe_public_session
 
     state = int(getattr(types_std, state_name))
-    monkeypatch.setattr(
-        probe_public_session,
-        "get_session_info",
-        lambda raw, sh: {"flags": CKF_SERIAL_SESSION, "slot_id": 17, "state": state},
-    )
-    target = Mock(slot_id=17)
-    record = Mock()
+
+    def info(handle, out) -> int:
+        assert handle == 4
+        out._obj.slotID = 17
+        out._obj.flags = CKF_SERIAL_SESSION
+        out._obj.state = state
+        out._obj.ulDeviceError = 0
+        return 0
+
+    target = fixtures.RawSession(Mock(C_GetSessionInfo=info), 4, 17)
+    properties = []
     with profile_user_measurement(authenticated):
-        probe_public_session.test_public_session_info(target, record)
-    record.assert_called_once()
-    assert record.call_args.args[0] == "pkcs11_characterization_v2"
-    fact = record.call_args.args[1]
+        probe_public_session.test_public_session_info(
+            target, lambda k, v: properties.append((k, v))
+        )
+    [(field_name, evidence), (name, fact)] = properties
+    assert field_name == FIELD_PROPERTY and valid_fields(evidence)
+    assert evidence["operation"] == "C_GetSessionInfo"
+    [sample] = evidence["samples"]
+    assert sample["ckr"] == 0 and sample["fields"]["session_state"] == state
+    assert name == "pkcs11_characterization_v2"
     assert fact["behavior"] == "returned"
+    assert fact["context"]["expected_session_state"] == (
+        types_std.CKS_RO_USER_FUNCTIONS if authenticated else types_std.CKS_RO_PUBLIC_SESSION
+    )
     assert fact["context"]["session_state"] == state
     assert fact["context"].get("user_authenticated", False) is authenticated
     assert fact["oracle"] == {

@@ -26,7 +26,7 @@ class SlotList:
         return ck.CKR_OK
 
 
-@pytest.mark.parametrize("value", [0, 23, ck.CK_ULONG(-1).value])
+@pytest.mark.parametrize("value", [0, 23, int(ck.CK_UNAVAILABLE_INFORMATION)])
 def test_select_written_slot_in_order_including_zero_and_prefill_collision(value):
     sample = [17, value]
     raw = SlotList([sample, sample])

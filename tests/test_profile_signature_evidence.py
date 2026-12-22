@@ -16,11 +16,19 @@ from pkcs11_check.report.profile import main as report_main
 
 
 def _read(
-    path: Path, capsys: pytest.CaptureFixture[str], *receipts: dict[str, Any]
+    path: Path,
+    capsys: pytest.CaptureFixture[str],
+    *receipts: dict[str, Any],
+    closed: bool = False,
 ) -> dict[str, Any]:
     records: list[dict[str, Any]] = [{"$report_type": "SessionStart"}]
     for index, receipt in enumerate(receipts):
-        node = f"testcases/characterization_disposable/probe_message_mac.py::test_mac[{index}]"
+        case = (
+            "probe_aes.py::test_aes_public_known_answer"
+            if receipt["operation"] == "C_Encrypt"
+            else "probe_message_mac.py::test_mac"
+        )
+        node = f"testcases/characterization_disposable/{case}[{index}]"
         records.extend(
             {
                 "$report_type": "TestReport",
@@ -31,6 +39,17 @@ def _read(
             }
             for phase in ("setup", "call", "teardown")
         )
+        if closed:
+            close = {
+                "kind": "fixture_cleanup",
+                "phase": "teardown",
+                "fixture": "p11_characterization_disposable_session",
+                "parent_nodeid": node,
+                "operation": "close_session",
+                "rv": 0,
+                "outcome": "ok",
+            }
+            records[-1]["user_properties"].append(["pkcs11_process_observations", [close]])
     records.append({"$report_type": "SessionFinish", "exitstatus": 0})
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
     assert report_main(["--report", str(path), "--json"]) == 0
@@ -147,9 +166,25 @@ def test_message_final_refusal_and_legacy_match_are_distinct(
     assert operation["message_data"] == {"match": 1}
 
 
-@pytest.mark.parametrize("status", ("unavailable", "failed", "interrupted", "succeeded"))
+_CANCEL_STATUSES = ("unavailable", "failed", "interrupted", "succeeded")
+
+
+@pytest.mark.parametrize("status", _CANCEL_STATUSES)
 def test_cipher_cleanup_keeps_its_disposition_without_signature_status(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    _assert_cipher_cleanup(tmp_path, capsys, status, closed=True)
+
+
+@pytest.mark.parametrize("status", _CANCEL_STATUSES)
+def test_cipher_cleanup_without_close_keeps_deferred_evidence_partial(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    _assert_cipher_cleanup(tmp_path, capsys, status, closed=False)
+
+
+def _assert_cipher_cleanup(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], status: str, *, closed: bool
 ) -> None:
     context: dict[str, Any] = {
         "call_shape": "single",
@@ -175,12 +210,16 @@ def test_cipher_cleanup_keeps_its_disposition_without_signature_status(
         "context": context,
     }
     incompatible = {**cipher, "context": {**context, "cleanup_cancel_status": status}}
-    report = _read(tmp_path / "cipher.jsonl", capsys, cipher, incompatible)
-    valid, invalid = report["profiles"]["profile"]["attempts"]
-    assert valid["collection"] == "passed" and valid["observations"] == [cipher]
-    assert invalid["collection"] == "inconclusive" and invalid["observations"] == []
     assert valid_observation(cipher) and not valid_observation(incompatible)
     assert signature_cancel_status(cipher) is None and signature_cancel_status(incompatible) is None
+    report = _read(tmp_path / "cipher.jsonl", capsys, cipher, incompatible, closed=closed)
+    valid, invalid = report["profiles"]["profile"]["attempts"]
+    resolved = status == "succeeded" or closed
+    assert valid["collection"] == ("passed" if resolved else "inconclusive")
+    assert valid["observations"] == [cipher]
+    assert invalid["collection"] == "inconclusive" and invalid["observations"] == []
     (row,) = report["mechanism_matrix"]
     operation = row["profiles"]["profile"]["operations"]["CKF_ENCRYPT"]
-    assert operation["passed"] == {"rejected": 1} and operation["partial"] == 0
+    assert operation["recorded"] == {"rejected": 1}
+    assert operation["passed"] == ({"rejected": 1} if resolved else {})
+    assert operation["partial"] == int(not resolved)

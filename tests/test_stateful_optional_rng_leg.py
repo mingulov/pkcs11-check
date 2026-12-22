@@ -58,9 +58,10 @@ class _Ledger:
         return int(self.rv)
 
     def token_info(self, slot: int, out: Any) -> int:
-        self.seen.append(("flags", slot, 0))
+        info = ctypes.cast(out, ctypes.POINTER(CK_TOKEN_INFO)).contents
+        self.seen.append(("flags", slot, info.flags))
         if self.info_rv == CKR_OK:
-            ctypes.cast(out, ctypes.POINTER(CK_TOKEN_INFO)).contents.flags = self.flags
+            info.flags = self.flags
         return int(self.info_rv)
 
 
@@ -129,6 +130,9 @@ def test_stateful_rng_records_its_own_result(monkeypatch: pytest.MonkeyPatch, mo
     expected_calls = [("draw", 29, 32)]
     if rng_rv in (CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED):
         expected_calls.append(("flags", 7, 0))
+    if mode in _ABSENT:
+        # A clear bit only confirms absence when the reply overwrites a set bit.
+        expected_calls.append(("flags", 7, CKF_RNG))
     assert ledger.seen == expected_calls
     assert events == [], "the RNG node must not depend on digest or AES lifecycle"
 

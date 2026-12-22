@@ -556,25 +556,21 @@ def test_previous_item_not_torn_down_setup_uses_last_failed_teardown_trace() -> 
     assert dict(setup_report.user_properties)["pkcs11_rv_trace"] == trace
 
 
-def test_open_raw_session_arms_trace_before_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_open_raw_session_arms_trace_before_bootstrap() -> None:
     from pkcs11_check import fixtures
-    from pkcs11_check.raw import bootstrap
+    from pkcs11_check.raw.rv import CkrAssertionError
 
     raw = _stub_raw({"C_GetSlotList": lambda *a: int(CKR_FUNCTION_FAILED)})
-
-    def fail_get_slot_ids(raw_arg: RawPKCS11) -> list[int]:
-        raw_arg.C_GetSlotList(True, None, _len_ptr())
-        raise RuntimeError("bootstrap failed")
-
-    monkeypatch.setattr(bootstrap, "get_slot_ids", fail_get_slot_ids)
-
     p11_module = SimpleNamespace(raw=raw)
     p11_config = SimpleNamespace(rv_trace=True, rv_trace_compact=None, slot=None, pin=None)
 
-    with pytest.raises(RuntimeError, match="bootstrap failed"):
+    with pytest.raises(CkrAssertionError) as err:
         fixtures._open_raw_session(p11_module, p11_config)
 
+    assert err.value.operation == "C_GetSlotList"
+    assert err.value.rv == CKR_FUNCTION_FAILED
     assert raw.rv_trace[0]["fn"] == "C_GetSlotList"
+    assert raw.rv_trace[0]["rv"] == CKR_FUNCTION_FAILED
 
 
 def test_report_log_failed_call_record_contains_rv_trace(tmp_path: Path) -> None:

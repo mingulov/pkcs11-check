@@ -53,7 +53,7 @@ def test_empty_provider_retains_only_actual_discovery(tmp_path: Path):
     raw = EmptyModule()
     path = tmp_path / "discovery.jsonl"
     capture_discovery(raw, tmp_path / "absent.so", "2.40", 0, path, [TOKEN, INV, LIB])
-    rows = [json.loads(s) for s in path.read_text().splitlines()]
+    rows = [json.loads(s) for s in path.read_text(encoding="utf-8").splitlines()]
     assert sorted(row["nodeid"] for row in rows) == sorted([LIB, INV])
     assert all(valid_discovery_record(r) for r in rows)
     inv = next(r["inventory"] for r in rows if r["nodeid"] == INV)
@@ -68,7 +68,7 @@ def test_library_only_does_not_enumerate_anything(tmp_path: Path):
     p = tmp_path / "receipt.jsonl"
     capture_discovery(raw, tmp_path / "module.so", "auto", 0, p, [LIB])
     assert raw.calls == ["info", "info"]
-    assert json.loads(p.read_text())["nodeid"] == LIB
+    assert json.loads(p.read_text(encoding="utf-8"))["nodeid"] == LIB
 
 
 def test_outside_roster_rejected_without_provider_access(tmp_path: Path):
@@ -82,10 +82,10 @@ def test_outside_roster_rejected_without_provider_access(tmp_path: Path):
 def test_existing_receipt_is_not_reused(tmp_path: Path):
     raw = EmptyModule()
     path = tmp_path / "receipt.jsonl"
-    path.write_text("existing stream\n")
+    path.write_text("existing stream\n", encoding="utf-8")
     with pytest.raises(FileExistsError):
         capture_discovery(raw, tmp_path / "module.so", "auto", 0, path, [LIB])
-    assert path.read_text() == "existing stream\n"
+    assert path.read_text(encoding="utf-8") == "existing stream\n"
     assert not raw.calls
 
 
