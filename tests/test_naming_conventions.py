@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -269,9 +271,21 @@ def _tracked_test_files() -> list[Path]:
     ]
 
 
+# Names come from statements. Apart from statements themselves, only exception
+# handlers and match cases can carry nested statement suites; the test
+# below re-derives that from the running interpreter's grammar.
+_SUITE_NODES = (ast.stmt, ast.ExceptHandler, ast.match_case)
+
+
 def _def_names(tree: ast.AST) -> list[str]:
     names: list[str] = []
-    for node in ast.walk(tree):
+    # Preserve ast.walk's breadth-first order among the nodes we inspect.
+    pending = deque([tree])
+    while pending:
+        node = pending.popleft()
+        pending.extend(
+            child for child in ast.iter_child_nodes(node) if isinstance(child, _SUITE_NODES)
+        )
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.append(node.name)
         elif isinstance(node, ast.Assign):
@@ -439,3 +453,74 @@ def test_guard_patterns_pin_boundaries() -> None:
         if hits:
             failures.append(f"clean filename flagged: {base} by {hits}")
     assert failures == [], "\n".join(sorted(failures))
+
+
+def test_definition_scan_keeps_statement_order_without_visiting_expressions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = ast.parse("""
+TOP = lower(concatenate([1, 2]))
+if condition:
+    def first(): pass
+else:
+    def fallback(): pass
+with example():
+    MARK: int = 2
+try:
+    use(TOP)
+except* ExampleError:
+    RECOVERED = True
+match choice:
+    case 1:
+        class Choice:
+            CLASS_NOTE = 'one'
+async def outer():
+    def nested(): pass
+""")
+    seen: list[ast.AST] = []
+    actual = ast.iter_child_nodes
+
+    def observe(node: ast.AST) -> Iterator[ast.AST]:
+        seen.append(node)
+        return actual(node)
+
+    monkeypatch.setattr(ast, "iter_child_nodes", observe)
+    assert _def_names(tree) == [
+        "TOP",
+        "outer",
+        "first",
+        "fallback",
+        "MARK",
+        "nested",
+        "RECOVERED",
+        "Choice",
+        "CLASS_NOTE",
+    ]
+    assert seen
+    assert not any(isinstance(node, ast.expr) for node in seen)
+
+
+def test_every_node_type_that_can_hold_a_statement_is_walked() -> None:
+    """A new grammar node with a statement suite must not be pruned silently."""
+    # Node docstrings are the grammar: "If(expr test, stmt* body, stmt* orelse)".
+    fields: dict[str, set[str]] = {}
+    for name, node in vars(ast).items():
+        if not (isinstance(node, type) and issubclass(node, ast.AST) and node.__name__ == name):
+            continue
+        signature = re.fullmatch(rf"{name}\((.*)\)", node.__doc__ or "", re.DOTALL)
+        if signature is None:
+            continue
+        kind = node.__mro__[1]
+        owner = name if kind is ast.AST else kind.__name__
+        fields.setdefault(owner, set()).update(
+            field.split()[0].rstrip("*?") for field in signature[1].split(",") if field.strip()
+        )
+    holders = {"stmt"}
+    while grown := {owner for owner, used in fields.items() if used & holders} - holders:
+        holders |= grown
+    # ``mod`` is the root the walk starts from.
+    assert holders == {"mod", "stmt", "excepthandler", "match_case"}
+    for holder in holders - {"mod"}:
+        kind = getattr(ast, holder)
+        members = kind.__subclasses__() or [kind]
+        assert all(issubclass(member, _SUITE_NODES) for member in members), holder
