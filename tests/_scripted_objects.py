@@ -15,6 +15,7 @@ from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
 )
 
 type Attributes = dict[int, bytes]
@@ -47,6 +48,8 @@ class ObjectStore:
         return int(CKR_OK)
 
     def C_CreateObject(self, session: int, template: Any, count: int, out: Any) -> int:  # noqa: N802
+        if not count:
+            return int(CKR_TEMPLATE_INCOMPLETE)
         return self.add(parse(template, count), out, "C_CreateObject")
 
     def C_GenerateKey(  # noqa: N802

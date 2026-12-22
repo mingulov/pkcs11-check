@@ -21,6 +21,8 @@ verdicts you may be used to seeing change; see "Changed".
 - A label search must return the key with exactly this label, once, when
   another key has a label that starts the same way. A certificate whose
   label was changed with CKR_OK must have the new label and be found by it.
+- A normal user must not get a key with `CKA_TRUSTED=CK_TRUE` from
+  `C_CopyObject`, `C_CreateObject`, `C_UnwrapKey` or `C_DeriveKey`.
 - The profile now explains a digest that was not attempted. When the
   slot's mechanism list was read successfully and does not contain the
   mechanism, the report says it is not advertised, the inventory check

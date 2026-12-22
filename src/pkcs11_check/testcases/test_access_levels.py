@@ -8,7 +8,8 @@ enforcement at the access-level boundary.
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from ctypes import byref, c_ubyte
 from typing import Any
 
@@ -24,10 +25,18 @@ from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
 )
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
-from pkcs11_check.raw.pack import mech_bytes, mech_simple, template_from_dict
+from pkcs11_check.raw.pack import (
+    mech_bytes,
+    mech_hkdf,
+    mech_simple,
+    mech_string_data,
+    template_from_dict,
+)
 from pkcs11_check.raw.recipes import (
+    copy_object,
     create_object,
     decrypt_single,
+    derive_key,
     destroy_quietly,
     digest_single,
     encrypt_single,
@@ -38,6 +47,8 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     set_attributes,
     sign_single,
+    unwrap_key,
+    wrap_key,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
@@ -52,20 +63,30 @@ from pkcs11_check.raw.types_std import (
     CKA_ALWAYS_AUTHENTICATE,
     CKA_CLASS,
     CKA_DECRYPT,
+    CKA_DERIVE,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
+    CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_PRIVATE,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_TRUSTED,
+    CKA_UNWRAP,
     CKA_VALUE,
+    CKA_VALUE_LEN,
     CKA_WRAP,
     CKA_WRAP_WITH_TRUSTED,
+    CKF_DERIVE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKF_UNWRAP,
+    CKF_WRAP,
+    CKK_AES,
     CKM_AES_CBC_PAD,
+    CKM_AES_ECB_ENCRYPT_DATA,
     CKM_AES_KEY_WRAP,
+    CKM_HKDF_DERIVE,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
     CKO_DATA,
@@ -984,6 +1005,93 @@ class TestSOSessionCapabilities:
 # ---------------------------------------------------------------------------
 
 
+def _first_mechanism(rs: Any, candidates: dict[str, Any], *flags: int) -> tuple[str, Any]:
+    """Return the first advertised mechanism with all *flags* and its parameters."""
+    for name, mechanism in candidates.items():
+        if all(rs.has_mechanism_flag(name, int(flag)) for flag in flags):
+            return name, mechanism
+    pytest.skip(f"None of {', '.join(candidates)} is supported for this operation")
+
+
+@contextmanager
+def _key_maker(
+    rs: Any, way: str
+) -> Iterator[tuple[Callable[[dict[Any, Any]], int], str, str | None]]:
+    """Yield a function that makes an AES key with extra attributes, and its operation."""
+    attrs: dict[Any, Any] = {
+        CKA_CLASS: CKO_SECRET_KEY,
+        CKA_KEY_TYPE: CKK_AES,
+        CKA_TOKEN: False,
+        CKA_WRAP: True,
+    }
+    with ExitStack() as cleanup:
+
+        def setup_key(*flags: Any) -> int:
+            key = _gen_access_aes_key(
+                rs, rs.sh, attrs={CKA_TOKEN: False, **dict.fromkeys(flags, True)}
+            )
+            cleanup.callback(destroy_quietly, rs.raw, rs.sh, key)
+            return key
+
+        if way == "create":
+            skip_unless_create_object_supported(rs)
+            attrs[CKA_VALUE] = bytes(range(16))
+            yield lambda extra: create_object(rs.raw, rs.sh, attrs | extra), "C_CreateObject", None
+        elif way == "copy":
+            source = setup_key(CKA_WRAP)
+            yield (
+                lambda extra: copy_object(rs.raw, rs.sh, source, {CKA_TOKEN: False} | extra),
+                "C_CopyObject",
+                None,
+            )
+        elif way == "unwrap":
+            name, mechanism = _first_mechanism(
+                rs,
+                {
+                    "AES_KEY_WRAP": mech_simple(CKM_AES_KEY_WRAP),
+                    "AES_CBC_PAD": mech_bytes(CKM_AES_CBC_PAD, bytes(16)),
+                },
+                CKF_WRAP,
+                CKF_UNWRAP,
+            )
+            kek, target = setup_key(CKA_WRAP, CKA_UNWRAP), setup_key(CKA_EXTRACTABLE)
+            try:
+                wrapped = wrap_key(rs.raw, rs.sh, kek, target, 0, mech_param=mechanism)
+            except CkrAssertionError as exc:
+                _classify_operation_unavailable(
+                    exc,
+                    label="wrapping of the key to unwrap",
+                    operation="C_WrapKey",
+                    mechanism=f"CKM_{name}",
+                )
+                raise
+            yield (
+                lambda extra: unwrap_key(
+                    rs.raw, rs.sh, kek, wrapped, 0, attrs | extra, mech_param=mechanism
+                ),
+                "C_UnwrapKey",
+                f"CKM_{name}",
+            )
+        else:
+            name, mechanism = _first_mechanism(
+                rs,
+                {
+                    "AES_ECB_ENCRYPT_DATA": mech_string_data(CKM_AES_ECB_ENCRYPT_DATA, bytes(16)),
+                    "HKDF_DERIVE": mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256, info=b"info"),
+                },
+                CKF_DERIVE,
+            )
+            base = setup_key(CKA_DERIVE)
+            attrs[CKA_VALUE_LEN] = 16
+            yield (
+                lambda extra: derive_key(
+                    rs.raw, rs.sh, base, 0, attrs | extra, mech_param=mechanism
+                ),
+                "C_DeriveKey",
+                f"CKM_{name}",
+            )
+
+
 class TestTrustedAttribute:
     """CKA_TRUSTED enforcement at the access-level boundary."""
 
@@ -1332,6 +1440,77 @@ class TestTrustedAttribute:
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
+
+    @pytest.mark.parametrize("way", ["copy", "create", "unwrap", "derive"])
+    def test_user_cannot_make_trusted_key(self, p11_raw_session: Any, way: str) -> None:
+        """No function that makes a key lets a user set CKA_TRUSTED to CK_TRUE.
+
+        PKCS#11 v3.2, Table 13, footnote 10: CKA_TRUSTED "can only be set to CK_TRUE by the
+        SO user". The same call without the attribute is the control. C_GenerateKey and
+        C_SetAttributeValue have their own tests above.
+        """
+        rs = p11_raw_session
+        with _key_maker(rs, way) as (make, operation, mechanism):
+            label = f"{operation} with CKA_TRUSTED=True from a USER session"
+            try:
+                destroy_quietly(rs.raw, rs.sh, make({}))
+            except CkrAssertionError as exc:
+                if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+                    pytest.skip(f"{operation} is not supported")
+                _classify_operation_unavailable(
+                    exc,
+                    label=f"{operation} without CKA_TRUSTED",
+                    operation=operation,
+                    mechanism=mechanism,
+                )
+            try:
+                key = make({CKA_TRUSTED: True})
+            except CkrAssertionError as exc:
+                _classify_operation_rejection(
+                    exc,
+                    expected_rvs=_TRUSTED_CREATE_REJECT_RVS,
+                    label=label,
+                    operation=operation,
+                    mechanism=mechanism,
+                )
+                return
+            try:
+                trusted = attr_or_record(
+                    read_attributes(rs.raw, rs.sh, key, [CKA_TRUSTED]),
+                    CKA_TRUSTED,
+                    label=f"{label}: readback",
+                    inherit_mechanism=False,
+                )
+            except CkrAssertionError as exc:
+                _classify_post_success_attribute_error(
+                    exc,
+                    attr=CKA_TRUSTED,
+                    label=f"{label}: readback",
+                    producer_operation=operation,
+                    producer_mechanism=mechanism,
+                )
+                return
+            finally:
+                destroy_quietly(rs.raw, rs.sh, key)
+            if trusted is MISSING_ATTRIBUTE:
+                return
+            granted = _require_bool_attribute(
+                trusted, attr=CKA_TRUSTED, label=f"{label}: readback", mechanism=mechanism
+            )
+            classification.classify(
+                "self_contradiction" if granted else "honest_deviation",
+                kind="policy",
+                label=label,
+                operation=operation,
+                mechanism=mechanism,
+                expected=_TRUSTED_CREATE_REJECT_RVS,
+                actual=CKR_OK,
+                summary=(
+                    f"{label}: the user got a trusted key"
+                    if granted
+                    else f"{label}: CKR_OK, but the key is not trusted"
+                ),
+            )
 
     def test_wrap_with_trusted_cannot_be_cleared_once_true(self, p11_raw_session: Any) -> None:
         """CKA_WRAP_WITH_TRUSTED can only move toward stricter wrapping policy."""
