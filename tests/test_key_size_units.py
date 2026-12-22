@@ -115,6 +115,27 @@ def _manifest(monkeypatch: pytest.MonkeyPatch, raw: Any) -> Any:
     return manifest
 
 
+def test_partial_preflight_keeps_the_known_bound_and_other_mechanisms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class PartialInventory(_Inventory):
+        def C_GetMechanismInfo(self, slot: int, mech: int, info: Any) -> int:  # noqa: N802
+            if mech != CBC:
+                return super().C_GetMechanismInfo(slot, mech, info)
+            info._obj.ulMinKeySize = 24
+            info._obj.flags = CKF_ENCRYPT | CKF_DECRYPT
+            return int(CKR_OK)
+
+    manifest = _manifest(monkeypatch, PartialInventory(CBC, 16, 32))
+    catalog = MechanismCatalog.from_manifest(manifest)
+    entry = catalog.get(CBC)
+    assert entry is not None and (entry.min_key_size, entry.max_key_size) == (24, None)
+    assert entry in catalog.filter_by_flag(int(CKF_ENCRYPT))
+    assert mechanism_helpers.pick_key_size(entry, MechConfig(key_sizes=(128, 192, 256))) == 192
+    peer = catalog.get(AES)
+    assert peer is not None and (peer.min_key_size, peer.max_key_size) == (16, 32)
+
+
 def _roundtrip_request(monkeypatch: pytest.MonkeyPatch, raw: _Inventory) -> int:
     manifest = _manifest(monkeypatch, raw)
     entry = MechanismCatalog.from_manifest(manifest).get(CBC)

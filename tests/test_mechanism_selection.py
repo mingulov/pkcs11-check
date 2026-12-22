@@ -283,3 +283,26 @@ def test_refused_info_is_sole_reason_in_every_scenario() -> None:
                 select.__name__,
                 decision.reasons,
             )
+
+
+@pytest.mark.parametrize(
+    ("ckrs", "expected"), [([0, 0], "info_unconfirmed"), ([0, 6], "info_refused")]
+)
+def test_missing_flags_never_invent_selection_reasons(ckrs, expected):
+    from types import SimpleNamespace
+
+    row = {"error": "incomplete or changing output", "ckrs": ckrs}
+    catalog = MechanismCatalog.from_manifest(SimpleNamespace(mechanism_info={"CKM_AES_GCM": row}))
+    [entry] = catalog.all_entries()
+    for select in (
+        selection.wrap_roundtrip,
+        selection.encrypt_roundtrip,
+        selection.encrypt_kat,
+        selection.sign_verify_roundtrip,
+        selection.multipart_encrypt_roundtrip,
+        selection.multipart_sign_verify_roundtrip,
+        selection.mac_kat,
+    ):
+        decision = select(entry)
+        assert not decision.selected
+        assert [reason.code for reason in decision.reasons] == [expected]

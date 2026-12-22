@@ -189,3 +189,17 @@ def test_roundtrip_withholds_request_without_common_size(
     )
     with pytest.raises(pytest.skip.Exception, match="share no registry key size"):
         test_mech_encrypt.TestMechEncryptRoundtrip().test_roundtrip(rs, entry)
+
+
+@pytest.mark.parametrize(
+    ("mech_id", "low", "high", "want"),
+    [
+        (int(CKM_GENERIC_SECRET_KEY_GEN), 257, None, 264),
+        (int(CKM_GENERIC_SECRET_KEY_GEN), None, 40, 40),
+        (int(CKM_SHA256_KEY_GEN), None, 16, 128),
+        (int(CKM_SHA256_KEY_GEN), 40, None, 320),
+    ],
+)
+def test_flexible_generator_respects_a_single_measured_limit(mech_id, low, high, want):
+    entry = _generator_entry(mech_id, low, high)
+    assert mechanism_helpers._fallback_generator_key_size(entry) == want

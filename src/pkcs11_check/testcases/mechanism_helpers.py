@@ -134,15 +134,16 @@ _MECH_INFO_BYTES_UNIT: frozenset[int] = frozenset(
 
 
 def _entry_bit_range(entry: MechEntry) -> tuple[int, int] | None:
-    """Advertised key-size range in bits, or None when the unit is unknown.
+    """Setup search interval in bits, or None when the unit is unknown.
 
     A zero ulMaxKeySize keeps the historical open-ended reading (matching
-    pick_key_size); a zero minimum is kept as zero, also matching it.
+    pick_key_size). A missing bound contributes no constraint to setup.
+    Keep those search defaults out of measured metadata.
     """
     if int(entry.mech_id) not in _MECH_INFO_BYTES_UNIT:
         return None
-    max_bits = entry.max_key_size * 8 if entry.max_key_size != 0 else 0xFFFFFFFF
-    return (entry.min_key_size * 8, max_bits)
+    max_bits = entry.max_key_size * 8 if entry.max_key_size else 0xFFFFFFFF
+    return ((entry.min_key_size or 0) * 8, max_bits)
 
 
 def _generator_bit_range(rs: Any, keygen_mech: int) -> tuple[int, int] | None:
@@ -229,9 +230,8 @@ def _fallback_generator_key_size(entry: MechEntry) -> int:
     SHA256_KEY_GEN limits and length are both bytes (section 6.22.6). For
     these two, convert to bytes (minimum rounded up, maximum down), prefer
     32 bytes inside the interval, else take the nearer bound. A range with
-    no whole-byte length skips as a setup constraint. Missing or inverted
-    bounds keep the legacy floor so uninformative metadata neither invents
-    support nor fails the provider.
+    no whole-byte length skips as a setup constraint. A single measured
+    limit constrains setup independently of the unconfirmed endpoint.
     """
     import pytest
 
@@ -241,9 +241,12 @@ def _fallback_generator_key_size(entry: MechEntry) -> int:
         scale = 8
     else:
         scale = 0
-    if scale and 0 < entry.min_key_size <= entry.max_key_size:
-        min_bytes = -(-entry.min_key_size * scale // 8)
-        max_bytes = entry.max_key_size * scale // 8
+    low, high = entry.min_key_size, entry.max_key_size
+    if scale and high is None and low is not None:
+        return max(32, -(-low * scale // 8)) * 8
+    if scale and high is not None and high > 0 and (low is None or 0 < low <= high):
+        min_bytes = -(-low * scale // 8) if low is not None else 1
+        max_bytes = high * scale // 8
         if min_bytes > max_bytes:
             pytest.skip(
                 f"{entry.mech_name}: no whole-byte CKA_VALUE_LEN within "
@@ -255,7 +258,7 @@ def _fallback_generator_key_size(entry: MechEntry) -> int:
         if max_bytes < 32:
             return max_bytes * 8
         return min_bytes * 8
-    min_bits = entry.min_key_size * 8 if entry.min_key_size > 0 else 0
+    min_bits = (low or 0) * 8
     return max(256, min_bits)
 
 
@@ -780,8 +783,8 @@ def pick_key_size(entry: MechEntry, config: MechConfig) -> int | None:
     if bit_range is not None:
         min_size, max_size = bit_range
     else:
-        min_size = entry.min_key_size
-        max_size = entry.max_key_size if entry.max_key_size != 0 else 0xFFFFFFFF
+        min_size = entry.min_key_size or 0
+        max_size = entry.max_key_size or 0xFFFFFFFF
     for size in sorted(config.key_sizes):
         if min_size <= size <= max_size:
             return size
@@ -1124,7 +1127,7 @@ def generate_key_from_recipe(
                     # Use at least the module's reported minimum key size.
                     # entry.min_key_size is in bytes (from CK_MECHANISM_INFO.ulMinKeySize);
                     # convert to bits and take the max with 256 as a floor.
-                    min_bits = entry.min_key_size * 8 if entry.min_key_size > 0 else 0
+                    min_bits = (entry.min_key_size or 0) * 8
                     key_size = max(256, min_bits)
                 else:
                     pytest.skip(f"{entry.mech_name}: no usable key size in registry")

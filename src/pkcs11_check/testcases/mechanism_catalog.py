@@ -20,13 +20,13 @@ class MechEntry:
     mech_id: int
     mech_name: str
     flags: int
-    min_key_size: int
-    max_key_size: int
+    min_key_size: int | None
+    max_key_size: int | None
     config: MechConfig | None  # None for unregistered/vendor mechanisms
-    # Set only when C_GetMechanismInfo itself was refused: flags/min/max
-    # are then unmeasured placeholders, never evidence. Consumers must
-    # branch on this before reading the numeric fields as measurements.
+    # Missing flags leave a zero mask for selection only. Bounds are
+    # independent observations, including when both were measured as 0.
     info_error: str | None = None
+    info_ckrs: tuple[int, ...] = ()
 
 
 class MechanismCatalog:
@@ -54,20 +54,19 @@ class MechanismCatalog:
             if mech_id is None:
                 continue
             config = MECHANISM_REGISTRY.get(mech_id)
-            # A refused info call arrives as {"error": ...} with no flags:
-            # keep the refusal visible instead of defaulting to measured
-            # zeros. Measured entries (flags present, even 0) are untouched.
-            info_error: str | None = None
-            if "flags" not in info and info.get("error") is not None:
-                info_error = str(info["error"])
+            # A partial read can still establish flags or either bound.
+            # Do not let an unrelated missing field disable a usable flag.
+            flags = info.get("flags")
+            error = info.get("error") or "unconfirmed mechanism flags"
             entries[mech_id] = MechEntry(
                 mech_id=mech_id,
                 mech_name=mname,
-                flags=info.get("flags", 0),
-                min_key_size=info.get("min_key_size", 0),
-                max_key_size=info.get("max_key_size", 0),
+                flags=flags if flags is not None else 0,
+                min_key_size=info.get("min_key_size"),
+                max_key_size=info.get("max_key_size"),
                 config=config,
-                info_error=info_error,
+                info_error=str(error) if flags is None else None,
+                info_ckrs=tuple(info.get("ckrs", ())),
             )
         return cls(entries)
 
