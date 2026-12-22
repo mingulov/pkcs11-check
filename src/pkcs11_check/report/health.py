@@ -154,7 +154,9 @@ def _abandoned_tests(summary: dict[str, Any], units: list[dict[str, Any]]) -> bo
 def lost_target_banners(summary: dict[str, Any]) -> list[str]:
     """Name each token that disappeared and the files whose results it can have changed."""
     return [
-        f"RESULTS CAN BE WRONG: the token of worker {entry.get('id', '?')} was lost"
+        f"RESULTS CAN BE WRONG: the token of worker {entry.get('id', '?')}"
+        + (f" of shard {entry['shard']}" if "shard" in entry else "")
+        + " was lost"
         f" ({entry.get('reason', 'no reason recorded')}). Findings in these files can come"
         " from that and not from the module: "
         + ", ".join(os.path.basename(str(unit)) for unit in entry.get("unconfirmed_units", ()))

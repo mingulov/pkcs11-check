@@ -2903,7 +2903,7 @@ def _exit_code_for_no_pending_units(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
-                _append_unfinished_to_junit(report_config.junit_path, unfinished_units)
+                _append_run_errors_to_junit(report_config.junit_path, unfinished_units, None)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
@@ -2913,7 +2913,7 @@ def _exit_code_for_no_pending_units(
                 owner_aliases=owner_aliases,
             )
             if report_config.output_format == "junit":
-                _append_unfinished_to_junit(report_config.output_path, unfinished_units)
+                _append_run_errors_to_junit(report_config.output_path, unfinished_units, None)
             reports_incomplete = _payload_incomplete_for_details(
                 output_state, merged_details, owner_aliases, console=console
             )
@@ -3213,7 +3213,7 @@ def _write_final_reports(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
-                _append_unfinished_to_junit(report_config.junit_path, unfinished_units)
+                _append_run_errors_to_junit(report_config.junit_path, unfinished_units, workers)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
@@ -3223,7 +3223,7 @@ def _write_final_reports(
                 owner_aliases=owner_aliases,
             )
             if report_config.output_format == "junit":
-                _append_unfinished_to_junit(report_config.output_path, unfinished_units)
+                _append_run_errors_to_junit(report_config.output_path, unfinished_units, workers)
             reports_incomplete = _payload_incomplete_for_details(
                 output_state, merged_details, owner_aliases, console=console
             )
@@ -3263,7 +3263,16 @@ def _write_final_reports(
     return merged_details, reports_incomplete or unfinished_units > 0
 
 
-def _append_unfinished_to_junit(path: Path, unfinished_units: int) -> None:
+def _append_run_errors_to_junit(
+    path: Path, unfinished_units: int, workers: Mapping[str, Any] | None
+) -> None:
+    for target in (workers or {}).get("targets", ()):
+        if lost := target.get("lost"):
+            append_junit_incomplete_case(
+                path,
+                f"the token of worker {target['id']} was lost ({lost['reason']}); results can"
+                f" be wrong in: {', '.join(lost['unconfirmed_units'])}",
+            )
     if unfinished_units:
         append_junit_incomplete_case(
             path, f"the run ended before {unfinished_units} test unit(s) had a result"

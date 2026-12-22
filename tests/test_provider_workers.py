@@ -17,6 +17,7 @@ import sys
 import textwrap
 import threading
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -293,6 +294,10 @@ def test_a_lost_target_gets_no_more_files_and_is_named(tmp_path: Path) -> None:
     assert results["lost_targets"] == [{"id": "w1", **lost["lost"]}]
     merged = merge_results_payloads([results, _run_without_loss(results)], coverage=None)
     assert merged["lost_targets"] == results["lost_targets"]
+    both = [_run_without_loss(results), {**results, "units": []}]
+    shards = [tmp_path / "shard-1", tmp_path / "shard-2"]
+    named = merge_results_payloads(both, coverage=None, shard_dirs=shards)["lost_targets"]
+    assert named == [{**results["lost_targets"][0], "shard": "shard-2"}]
     assert merged["summary"]["incomplete"] is True
     (tmp_path / "merged.json").write_text(json.dumps(merged), encoding="utf-8")
     log, out = next((tmp_path / "out").glob("*.jsonl")), tmp_path / "report"
@@ -314,6 +319,30 @@ def test_a_target_lost_without_a_failure_still_fails_the_run(tmp_path: Path) -> 
     (target,) = results["workers"]["targets"]
     assert code == 1 and target["units"] == units
     assert target["lost"] == {"reason": "gone", "unconfirmed_units": units}
+
+
+@pytest.mark.parametrize("form", ["junit", "json"])
+def test_junit_output_names_a_lost_target(tmp_path: Path, form: Any) -> None:
+    (unit,) = _suite(tmp_path, 1, "def test_it(): pass\n")
+    path, sidecar = tmp_path / "results", tmp_path / "sidecar.xml"
+    code = file_runner.run_isolated_pytest_units(
+        [unit],
+        _args(15),
+        timeout=20,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig(
+            form, path, tmp_path / "report.jsonl", junit_path=sidecar if form == "json" else None
+        ),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=io.StringIO()),
+        workers=[RunWorker("w0", tuple(_args(15)), {}, check=lambda _start: "slot is empty")],
+    )
+    (error,) = ET.parse(path if form == "junit" else sidecar).iter("error")
+    assert code == 1 and error.get("type") == "incomplete"
+    assert "worker w0 was lost (slot is empty)" in str(error.get("message"))
+    assert unit in str(error.get("message"))
 
 
 def _run_without_loss(results: dict[str, Any]) -> dict[str, Any]:
@@ -361,7 +390,7 @@ def test_a_check_that_hangs_ends_with_the_run(tmp_path: Path) -> None:
 
     def hang(on_start: Any) -> str:
         process = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(600)"], start_new_session=True
+            [sys.executable, "-c", "import time; time.sleep(45)"], start_new_session=True
         )
         on_start(process)
         started.set()

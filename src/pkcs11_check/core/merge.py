@@ -1057,7 +1057,14 @@ def merge_results_payloads(
     merged["units"] = units
     if unfinished := sum(int(payload.get("unfinished_units", 0) or 0) for payload in payloads):
         merged["unfinished_units"] = unfinished
-    if lost := [entry for payload in payloads for entry in payload.get("lost_targets", ())]:
+    # Two shards can use the same worker names.
+    names = [path.name for path in shard_dirs or ()]
+    lost = [
+        {**entry, **({"shard": names[index]} if len(names) == len(payloads) else {})}
+        for index, payload in enumerate(payloads)
+        for entry in payload.get("lost_targets", ())
+    ]
+    if lost:
         merged["lost_targets"] = lost
     if merged_provenance:
         merged["provenance"] = merged_provenance
