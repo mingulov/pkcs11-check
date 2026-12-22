@@ -694,7 +694,7 @@ def test_handle_not_fully_written_fails(
 @pytest.mark.parametrize("quirks", [(), ("or:C_CreateObject.handle",)], ids=["written", "ored"])
 def test_wide_handle_is_judged_by_the_bits_it_keeps(quirks: tuple[str, ...]) -> None:
     """With no zero byte in the handle, only the kept prefill bits show an OR."""
-    base = 0x1122334455667788 & ((1 << 8 * ctypes.sizeof(ck.CK_ULONG)) - 1)
+    base = int(ck.CK_ULONG(0x1122334455667788).value)
 
     class Module(FakeModule):
         def __init__(self) -> None:
