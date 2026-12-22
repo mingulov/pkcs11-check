@@ -39,7 +39,7 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
     flags = f"{verbosity} --tb=short --timeout=60 -o addopts="
     assert parallel["run"].strip() == (
         'uv run pytest "@.ci-meta-scope/parallel.args" '
-        f"{flags} -n 3 --dist=loadfile --max-worker-restart=0"
+        f"{flags} -n 2 --dist=loadfile --max-worker-restart=0"
     )
     assert serial["run"].strip() == f'uv run pytest tests/ "@.ci-meta-scope/serial.args" {flags}'
     assert [

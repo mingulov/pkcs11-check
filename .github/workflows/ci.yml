@@ -45,7 +45,7 @@ jobs:
         id: meta_scopes
         run: uv run python scripts/ci_meta_scope.py
       - name: File-affine meta-tests
-        run: uv run pytest "@.ci-meta-scope/parallel.args" -v --tb=short --timeout=60 -o addopts= -n 3 --dist=loadfile --max-worker-restart=0
+        run: uv run pytest "@.ci-meta-scope/parallel.args" -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
       - name: Serial meta-test remainder
         if: ${{ !cancelled() && steps.meta_scopes.outcome == 'success' }}
         run: uv run pytest tests/ "@.ci-meta-scope/serial.args" -v --tb=short --timeout=60 -o addopts=
@@ -127,7 +127,7 @@ jobs:
         id: meta_scopes
         run: uv run python scripts/ci_meta_scope.py
       - name: File-affine meta-tests
-        run: uv run pytest "@.ci-meta-scope/parallel.args" -q --tb=short --timeout=60 -o addopts= -n 3 --dist=loadfile --max-worker-restart=0
+        run: uv run pytest "@.ci-meta-scope/parallel.args" -q --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
       - name: Serial meta-test remainder
         if: ${{ !cancelled() && steps.meta_scopes.outcome == 'success' }}
         run: uv run pytest tests/ "@.ci-meta-scope/serial.args" -q --tb=short --timeout=60 -o addopts=
@@ -298,7 +298,7 @@ jobs:
         env:
           PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
         shell: pwsh
-        run: uv run pytest "@.ci-meta-scope/parallel.args" -v --tb=short --timeout=60 -o addopts= -n 3 --dist=loadfile --max-worker-restart=0
+        run: uv run pytest "@.ci-meta-scope/parallel.args" -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
       - name: Serial meta-test remainder
         if: ${{ !cancelled() && steps.meta_scopes.outcome == 'success' }}
         env:
@@ -360,7 +360,7 @@ jobs:
       - name: File-affine meta-tests
         env:
           PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
-        run: uv run pytest "@.ci-meta-scope/parallel.args" -v --tb=short --timeout=60 -o addopts= -n 3 --dist=loadfile --max-worker-restart=0
+        run: uv run pytest "@.ci-meta-scope/parallel.args" -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
       - name: Serial meta-test remainder
         if: ${{ !cancelled() && steps.meta_scopes.outcome == 'success' }}
         env:
