@@ -476,6 +476,11 @@ match choice:
             CLASS_NOTE = 'one'
 async def outer():
     def nested(): pass
+def plain():
+    def inner(): pass
+    class Local:
+        def method(self):
+            def helper(): pass
 """)
     seen: list[ast.AST] = []
     actual = ast.iter_child_nodes
@@ -488,13 +493,18 @@ async def outer():
     assert _def_names(tree) == [
         "TOP",
         "outer",
+        "plain",
         "first",
         "fallback",
         "MARK",
         "nested",
+        "inner",
+        "Local",
         "RECOVERED",
         "Choice",
+        "method",
         "CLASS_NOTE",
+        "helper",
     ]
     assert seen
     assert not any(isinstance(node, ast.expr) for node in seen)

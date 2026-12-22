@@ -51,6 +51,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -522,8 +523,13 @@ def _s4_from_tree(tree: ast.Module) -> dict[str, int]:
 
 # The S1, S2 and S4 guards read largely the same files. Each guard still lists
 # and reads its own files; only the findings are shared, keyed by label and
-# content, so a file that was added or edited since is parsed again.
-type _WidthFindings = tuple[list[str], list[tuple[str, str, int]], list[str]]
+# content, so a file that was added or edited since is parsed again. A detector
+# also runs on files its own guard never reads, so what it raises is handed to
+# that guard alone.
+type _Outcome[T] = T | Exception
+type _WidthFindings = tuple[
+    _Outcome[list[str]], _Outcome[list[tuple[str, str, int]]], _Outcome[list[str]]
+]
 type _WidthScans = dict[tuple[str, bytes], _WidthFindings]
 
 
@@ -532,21 +538,37 @@ def width_scans() -> _WidthScans:
     return {}
 
 
+def _attempt[T](detect: Callable[[], T]) -> _Outcome[T]:
+    try:
+        return detect()
+    except Exception as error:
+        return error
+
+
+def _result[T](outcome: _Outcome[T]) -> T:
+    if isinstance(outcome, Exception):
+        raise outcome
+    return outcome
+
+
 def _scan_width(scans: _WidthScans, path: Path) -> _WidthFindings:
     """(S1 offenders, S2 sites, S4 names) for the current content of ``path``."""
     label = path.relative_to(_ROOT).as_posix()
     source = path.read_text(encoding="utf-8")
     key = (label, hashlib.sha256(source.encode("utf-8")).digest())
-    if key not in scans:
-        # Read and parse failures are never stored: every guard that reads
-        # the file raises them itself.
-        tree = ast.parse(source, filename=label)
-        scans[key] = (
-            _s1_from_tree(source, label, tree),
-            _s2_from_tree(label, tree),
-            list(_s4_from_tree(tree)),
-        )
-    return scans[key]
+    if key in scans:
+        return scans[key]
+    # Failures are never stored: every guard that reads the file raises them
+    # itself.
+    tree = ast.parse(source, filename=label)
+    findings: _WidthFindings = (
+        _attempt(lambda: _s1_from_tree(source, label, tree)),
+        _attempt(lambda: _s2_from_tree(label, tree)),
+        _attempt(lambda: list(_s4_from_tree(tree))),
+    )
+    if not any(isinstance(outcome, Exception) for outcome in findings):
+        scans[key] = findings
+    return findings
 
 
 def s4_census(scans: _WidthScans) -> list[tuple[str, str]]:
@@ -555,7 +577,7 @@ def s4_census(scans: _WidthScans) -> list[tuple[str, str]]:
     for tree in (_ROOT / "src", _ROOT / "tests"):
         for path in sorted(tree.rglob("*.py")):
             rel = path.relative_to(_ROOT).as_posix()
-            out.extend((rel, name) for name in _scan_width(scans, path)[2])
+            out.extend((rel, name) for name in _result(_scan_width(scans, path)[2]))
     return sorted(out)
 
 
@@ -728,7 +750,7 @@ def test_s1_sentinel_distinctness_premises_are_gated(width_scans: _WidthScans) -
     for tree in _S1_TREES:
         pattern = "test_*.py" if tree.name == "tests" else "*.py"
         for path in sorted(tree.rglob(pattern)):
-            offenders.extend(_scan_width(width_scans, path)[0])
+            offenders.extend(_result(_scan_width(width_scans, path)[0]))
     assert offenders == [], (
         "test(s) pin a 32-bit-vs-platform sentinel distinction without a width gate -- "
         "they invert on 4-byte CK_ULONG. Gate with requires_64bit_ck_ulong or a skipif "
@@ -745,7 +767,7 @@ def test_s2_no_local_sentinel_recompute(width_scans: _WidthScans) -> None:
             rel = path.relative_to(_ROOT).as_posix()
             if rel in _S2_EXEMPT_FILES:
                 continue
-            for label, name, lineno in _scan_width(width_scans, path)[1]:
+            for label, name, lineno in _result(_scan_width(width_scans, path)[1]):
                 if (label, name) in _S2_ALLOWLIST:
                     found.add((label, name))
                 else:
@@ -890,3 +912,46 @@ def test_unreadable_file_fails_only_the_guards_that_read_it(
 
     broken.write_bytes(b"done = True\n")
     test_s2_no_local_sentinel_recompute(scans)
+
+
+def test_identical_files_are_each_reported_under_their_own_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shared findings must not carry an allowlisted path over to a copy."""
+    _use_synthetic_tree(monkeypatch, tmp_path)
+    allowed = tmp_path / "src" / "probes" / "pad.py"  # scanned before both copies
+    other_name = tmp_path / "src" / "probes" / "pad_copy.py"
+    same_name = tmp_path / "scripts" / "pad.py"
+    allowed.parent.mkdir()
+    for path in (allowed, other_name, same_name):
+        path.write_bytes(b"_X = c_ulong(-1).value\n")
+    monkeypatch.setattr(
+        sys.modules[__name__], "_S2_ALLOWLIST", {("src/probes/pad.py", "_X"): "reviewed site"}
+    )
+
+    with pytest.raises(AssertionError) as caught:
+        test_s2_no_local_sentinel_recompute({})
+
+    message = str(caught.value)
+    assert "src/probes/pad_copy.py:1 (_X)" in message
+    assert "scripts/pad.py:1 (_X)" in message
+
+
+def test_a_detector_failure_reaches_only_the_guard_that_reads_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S4 folds constants recursively; S1 and S2 share its parse, not its errors."""
+    _use_synthetic_tree(monkeypatch, tmp_path)
+    terms = sys.getrecursionlimit() + 200
+    deep = b"_TOTAL = " + b"+".join([b"1"] * terms) + b"\n"
+    (tmp_path / "scripts" / "generated.py").write_bytes(deep)  # only S2 reads scripts/
+    scans: _WidthScans = {}
+    test_s2_no_local_sentinel_recompute(scans)
+    test_s4_width_literal_census_is_pinned(scans)
+
+    (tmp_path / "tests" / "test_generated.py").write_bytes(deep)  # all three read it
+    test_s1_sentinel_distinctness_premises_are_gated(scans)
+    test_s2_no_local_sentinel_recompute(scans)
+    for _ in range(2):
+        with pytest.raises(RecursionError):
+            test_s4_width_literal_census_is_pinned(scans)
