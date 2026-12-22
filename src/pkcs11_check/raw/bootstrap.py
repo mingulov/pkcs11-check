@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 from collections import Counter
 from collections.abc import Sequence
 from ctypes import byref
@@ -167,9 +168,15 @@ def session_handle_output() -> CK_SESSION_HANDLE:
 
 
 def confirmed_session_handle(value: int) -> int:
-    if value == CK_INVALID_HANDLE or 0xFF in value.to_bytes(ctypes.sizeof(CK_SESSION_HANDLE)):
-        # Legitimate handles can collide with an initialization byte. No
-        # state-changing confirmation, login or close on an ambiguous handle.
+    """Refuse a handle that ``C_OpenSession`` did not write, or wrote only in part.
+
+    A write that is too short leaves the end of the output untouched. One byte with the
+    value of the prefill proves nothing: 255 is an ordinary handle.
+    """
+    size = ctypes.sizeof(CK_SESSION_HANDLE)
+    unwritten = value.to_bytes(size, sys.byteorder)[size // 2 :]
+    if value == CK_INVALID_HANDLE or unwritten == b"\xff" * len(unwritten):
+        # No state-changing confirmation, login or close on an ambiguous handle.
         raise UnconfirmedSessionHandleError(
             "C_OpenSession returned CKR_OK without a confirmed handle"
         )
