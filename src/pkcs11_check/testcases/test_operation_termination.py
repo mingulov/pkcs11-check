@@ -86,6 +86,8 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_ACTIVE,
     CKR_OPERATION_CANCEL_FAILED,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -401,6 +403,30 @@ def _start_and_abandon(rs: Any, operation: str, key: int, mech: Any) -> None:
     expect_rv(rv, CKR_OK)
 
 
+def _next_operation(rs: Any, operation: str, key: int, mech: Any, data: bytes) -> bytes | bool:
+    """Start the next operation and finish it with raw calls.
+
+    The usual helpers end a stale operation with C_SessionCancel and start again. Here that
+    would hide the defect: a cancel that returned CKR_OK and did nothing.
+    """
+    init, _update, _flag = _CANCELLED[operation]
+    expect_rv(getattr(rs.raw, init)(rs.sh, mech.byref(), key), CKR_OK)
+    if operation == "verify":
+        text = to_ubyte_buf(_NEXT)
+        rv = int(rs.raw.C_Verify(rs.sh, text, len(_NEXT), to_ubyte_buf(data), len(data)))
+        if rv in (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE):
+            return False
+        expect_rv(rv, CKR_OK)
+        return True
+    finish = {"encrypt": "C_Encrypt", "decrypt": "C_Decrypt", "sign": "C_Sign"}[operation]
+    given = data if operation == "decrypt" else _NEXT
+    # Room for the abandoned data too, so that a leak shows as a wrong result.
+    out, out_len = (ctypes.c_ubyte * 256)(), ctypes.c_ulong(256)
+    rv = getattr(rs.raw, finish)(rs.sh, to_ubyte_buf(given), len(given), out, ctypes.byref(out_len))
+    expect_rv(rv, CKR_OK)
+    return bytes(out[: out_len.value])
+
+
 def _assert_cancel_leaves_nothing(rs: Any, operation: str, route: str) -> None:
     """Abandon an operation after some data, cancel it, and do the next one.
 
@@ -456,7 +482,7 @@ def _assert_cancel_leaves_nothing(rs: Any, operation: str, route: str) -> None:
             return
 
         try:
-            result = _whole_operation(rs, operation, key, tag)
+            result = _next_operation(rs, operation, key, mech, tag)
         except CkrAssertionError as exc:
             classify_lifecycle_effect(
                 claimed_success=True,

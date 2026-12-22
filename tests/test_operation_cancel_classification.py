@@ -48,7 +48,8 @@ class _Module:
 
     def C_SignInit(self, session: int, mechanism: Any, _key: int) -> int:
         if mechanism is None:
-            return self.C_SessionCancel(session, 0)
+            # This one only claims to cancel; C_SessionCancel really does.
+            return int(CKR_OK) if self.stays == "claim" else self.C_SessionCancel(session, 0)
         if self.data is not None:
             return int(CKR_OPERATION_ACTIVE)
         self.data, self.kept = self.kept, b""
@@ -107,6 +108,12 @@ def test_what_stays_after_a_cancel_fails(
     with pytest.raises(pytest.fail.Exception, match=text):
         _run(_Module(stays=stays), operation, route)
     assert get_records()[-1].reason == reason
+
+
+@pytest.mark.parametrize("operation", ["sign", "verify"])
+def test_a_cancel_that_only_claims_success_is_not_repaired_by_a_helper(operation: str) -> None:
+    with pytest.raises(pytest.fail.Exception, match="CKR_OPERATION_ACTIVE"):
+        _run(_Module(stays="claim"), operation, "null-mechanism")
 
 
 @_ROUTES
