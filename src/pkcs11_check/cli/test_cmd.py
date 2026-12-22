@@ -1362,6 +1362,7 @@ def _write_early_failure_results(
     junit_file: str | None = None,
     on_summary_saved: Callable[[], None] | None = None,
     rollback: PriorShardRollback | None = None,
+    reason: str | None = None,
 ) -> Path | None:
     """Write results.json for a JSON run dead on arrival (exit 1), else nothing.
 
@@ -1415,6 +1416,9 @@ def _write_early_failure_results(
         status=status,
         returncode=legacy_returncode,
         duration_s=0.0,
+        stderr=reason or "",
+        # A stated reason means no unit ran: the report shows it with the exit code.
+        completion_verified=reason is None,
     )
     if prior_state is None:
         state = FileRunState(
@@ -6276,6 +6280,9 @@ def test_command(
                     ),
                     legacy_returncode=probe_returncode,
                     observation=None,
+                    reason=(
+                        login_probe.detail if login_probe.status == "target_unconfirmed" else None
+                    ),
                     case_selection=case_selection,
                     preflight_evidence_path=preflight_evidence_path,
                     state_file=state_file,

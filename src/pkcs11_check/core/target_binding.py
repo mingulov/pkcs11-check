@@ -24,7 +24,7 @@ from typing import Any
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.pkcs11_uri import Pkcs11URI, URIError, parse_pkcs11_uri
 from pkcs11_check.core.target_selection import SlotObservation, TargetSelectionError, resolve_uri
-from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, target_not_confirmed
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.struct_evidence import observe_structure
 from pkcs11_check.raw.types_std import CK_SLOT_INFO, CK_TOKEN_INFO, CKR_OK
@@ -168,7 +168,7 @@ def _decode_binding(binding: str) -> tuple[str, Pkcs11URI, int, int, str]:
         if not (type(slot_index) is int and slot_index >= 0 and type(raw_id) is int):
             raise TypeError
     except (ValueError, TypeError, KeyError, AttributeError, URIError):
-        raise TargetNotConfirmedError("The inherited token selection is damaged") from None
+        raise target_not_confirmed("The inherited token selection is damaged") from None
     return module, uri, slot_index, raw_id, identity
 
 
@@ -193,7 +193,7 @@ def check_bound_target(raw: Any, positions: Sequence[int | None], binding: str) 
     module, uri, slot_index, raw_id, identity = _decode_binding(binding)
     if _is_other_module(raw, module):
         return
-    changed = TargetNotConfirmedError(
+    changed = target_not_confirmed(
         "The token selected by --uri changed, moved or can no longer be confirmed; select it again"
     )
     if slot_index >= len(positions):
@@ -208,7 +208,7 @@ def check_bound_target(raw: Any, positions: Sequence[int | None], binding: str) 
             read = read_token(raw, raw_id, with_slot_info=_needs_slot_info(uri))
     except AttributeError:
         # Left alone, a missing function would be reported as a skipped test.
-        raise TargetNotConfirmedError(
+        raise target_not_confirmed(
             "The token selected by --uri cannot be confirmed: the module lacks a function "
             "that reads its identity"
         ) from None
@@ -218,7 +218,7 @@ def check_bound_target(raw: Any, positions: Sequence[int | None], binding: str) 
     ):
         for rv in ckrs:
             if rv != CKR_OK:
-                raise TargetNotConfirmedError(
+                raise target_not_confirmed(
                     f"The token selected by --uri cannot be confirmed: {operation} "
                     f"returned {ckr_name(rv)}",
                     rv,
@@ -233,7 +233,7 @@ def check_bound_target(raw: Any, positions: Sequence[int | None], binding: str) 
 
 @contextmanager
 def without_target_binding() -> Iterator[None]:
-    """Suspend the binding while a sacrificial token is deliberately used instead."""
+    """Suspend the binding where it does not apply, such as for a sacrificial token."""
     previous = os.environ.pop(TARGET_BINDING_ENV, None)
     try:
         yield

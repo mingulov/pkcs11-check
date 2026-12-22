@@ -101,6 +101,7 @@ _SCRUBBED_CHILD_ENV_KEYS = frozenset(
         PREFLIGHT_EVIDENCE_ENV,
         TARGET_REQUEST_ENV,
         TARGET_IDENTIFY_ENV,
+        TARGET_BINDING_ENV,  # A caller that wants a selection confirmed passes it.
         PROBE_SEQ_ENV,
         PROBE_SIDECAR_ENV,
         PROBE_PARENT_ENV,
@@ -1093,7 +1094,6 @@ def run_preflight_subprocess(
     if target_binding is not None:
         env[TARGET_BINDING_ENV] = target_binding
     if target_uri is not None:
-        env.pop(TARGET_BINDING_ENV, None)  # The selection is being made afresh.
         env[TARGET_REQUEST_ENV] = target_uri
     if identify:
         env[TARGET_IDENTIFY_ENV] = "1"

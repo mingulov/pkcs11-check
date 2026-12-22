@@ -63,6 +63,25 @@ class TargetNotConfirmedError(BaseException):
         self.rv = rv
 
 
+_target_error_type: type[TargetNotConfirmedError] = TargetNotConfirmedError
+
+
+def set_target_error_type(error_type: type[TargetNotConfirmedError]) -> None:
+    """Choose the subclass raised in this process.
+
+    The pytest plugin supplies one that pytest treats as a test outcome: pytest does not
+    cache any other BaseException raised by a fixture, and then fails later tests with an
+    internal assertion. This layer stays independent of pytest.
+    """
+    global _target_error_type
+    _target_error_type = error_type
+
+
+def target_not_confirmed(message: str, rv: int | None = None) -> TargetNotConfirmedError:
+    """Build the refusal to raise for a target that cannot be confirmed."""
+    return _target_error_type(message, rv)
+
+
 class UnconfirmedSessionHandleError(RuntimeError):
     """An open returned CKR_OK without a usable session handle."""
 

@@ -26,7 +26,7 @@ from pkcs11_check.core.loader import (
     positioned_slots,
 )
 from pkcs11_check.core.pkcs11_uri import format_pkcs11_uri
-from pkcs11_check.core.target_binding import TokenRead, read_token
+from pkcs11_check.core.target_binding import TokenRead, read_token, without_target_binding
 from pkcs11_check.core.target_selection import CopyableURI, SlotObservation, copyable_uri
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKF_TOKEN_INITIALIZED
@@ -343,7 +343,8 @@ def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) ->
     progress = _InfoStream()
     with reader:
         with writer:
-            proc.start()
+            with without_target_binding():  # One left in the environment is not ours.
+                proc.start()
         deadline = time.monotonic() + timeout
         answer: Any = None
         try:

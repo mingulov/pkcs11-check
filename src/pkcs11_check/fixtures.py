@@ -159,7 +159,11 @@ def p11_config(request: pytest.FixtureRequest) -> P11TestConfig:
     module_path = request.config.getoption("p11_module")
     if module_path is None:
         pytest.skip("No --p11-module specified")
-    return resolve_cli_settings(module_path, request.config.getoption)
+    settings = resolve_cli_settings(module_path, request.config.getoption)
+    from pkcs11_check.testcases._probes.runner import set_selected_slot
+
+    set_selected_slot(settings.slot)
+    return settings
 
 
 @pytest.fixture(scope="session")

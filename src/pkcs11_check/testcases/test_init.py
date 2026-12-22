@@ -12,6 +12,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.bootstrap import resolve_slot_id
 
 pytestmark = pytest.mark.access
 
@@ -32,12 +33,12 @@ class TestLibraryInit:
         ver = p11_module.interface_version
         assert ver in ("2.40", "3.0", "3.1", "3.2")
 
-    def test_library_description_available(self, p11_module: Any) -> None:
-        """Library has readable token info (label/model) for the first slot."""
+    def test_library_description_available(self, p11_module: Any, p11_config: Any) -> None:
+        """Library has readable token info (label/model) for the selected slot."""
         slots = p11_module.get_slots(token_present=True)
         if not slots:
             pytest.skip("No token-present slots")
-        token = slots[0].get_token()
+        token = resolve_slot_id(slots, p11_config.slot).get_token()
         # Label is space-padded to 32 bytes per spec; strip and check type
         assert isinstance(token.label, str)
 
@@ -105,9 +106,9 @@ class TestRepeatedInit:
         slots2 = p11_module.get_slots(token_present=True)
         assert len(slots1) == len(slots2)
 
-    def test_repeated_mechanism_queries(self, p11_module: Any) -> None:
+    def test_repeated_mechanism_queries(self, p11_module: Any, p11_config: Any) -> None:
         """Querying mechanisms repeatedly should give consistent results."""
-        slot = p11_module.get_slots(token_present=True)[0]
+        slot = resolve_slot_id(p11_module.get_slots(token_present=True), p11_config.slot)
         mechs1 = slot.get_mechanisms()
         mechs2 = slot.get_mechanisms()
         assert len(mechs1) == len(mechs2)
