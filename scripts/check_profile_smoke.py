@@ -19,6 +19,7 @@ _MEASURED = {"state": "measured", "collections": ["passed"]}
 class _Expected:
     operation: str
     mechanism: str | None = None
+    fixture: str = "public_serial_session"
     shape: str = "single"
     oracle: str | None = None
     parameters: dict[str, Any] = field(default_factory=dict)
@@ -50,7 +51,9 @@ _EXPECTED = {
         ),
     },
     "nss": {
-        f"{_PREFIX}probe_public_platform.py::test_library_version": _Expected("C_GetInfo"),
+        f"{_PREFIX}probe_public_platform.py::test_library_version": _Expected(
+            "C_GetInfo", fixture="public_discovery"
+        ),
         f"{_PREFIX}probe_public_session.py::test_public_session_info": _Expected(
             "C_GetSessionInfo",
             oracle="pkcs11-ro-session-slot-flags-state-v2",
@@ -81,7 +84,7 @@ def _assert_receipt(fact: dict[str, Any], expected: _Expected) -> None:
         and fact["mechanism"] == expected.mechanism
         and fact["parameters"] == expected.parameters
         and context["profile"] == "common"
-        and context["fixture"] == "public_serial_session"
+        and context["fixture"] == expected.fixture
         and context["call_shape"] == expected.shape
         and context["returned_stage"] == expected.operation,
         "The measured operation or exact public call shape did not match.",
