@@ -22,9 +22,12 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKF_OS_LOCKING_OK,
     CKF_RW_SESSION,
+    CKR_BUFFER_TOO_SMALL,
     CKR_CANT_LOCK,
     CKR_DEVICE_ERROR,
     CKR_GENERAL_ERROR,
+    CKR_MUTEX_BAD,
+    CKR_MUTEX_NOT_LOCKED,
     CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_SESSION_COUNT,
@@ -84,6 +87,10 @@ def _verdict(workload: str, **result: Any) -> str:
             "digest",
             {"refused": [["C_DigestInit", int(CKR_SESSION_HANDLE_INVALID)]]},
             "self_contradiction/lifecycle",
+        ),
+        *(
+            ("digest", {"refused": [["C_DigestFinal", int(rv)]]}, "self_contradiction/lifecycle")
+            for rv in (CKR_BUFFER_TOO_SMALL, CKR_MUTEX_BAD, CKR_MUTEX_NOT_LOCKED)
         ),
         ("digest", {"refused": [["C_DigestInit", 0x7777]]}, "self_contradiction/metadata"),
         (
@@ -315,6 +322,13 @@ def test_the_record_names_the_function(monkeypatch: pytest.MonkeyPatch, capsys: 
         assert get_records()[before].operation == function
 
 
+def test_a_module_that_is_always_wrong_gets_no_threads(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    result = _child(_Module("always wrong"), "digest", monkeypatch, capsys)
+    assert result == {"alone": "wrong result"}
+
+
 def test_every_round_runs_unless_the_module_is_slow(
     monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
@@ -364,7 +378,7 @@ def test_the_child_gets_the_token_and_enough_threads(monkeypatch: pytest.MonkeyP
     started = _start(monkeypatch, "random", missing="")
     assert (started["slot_id"], started["pin"]) == (3, "1234")
     assert started["threads"] >= 4 and started["rounds"] >= 10
-    assert started["timeout"] > 2 * probe._BUDGET_SECONDS
+    assert 20 <= probe._BUDGET_SECONDS <= started["timeout"] / 4
 
 
 @pytest.mark.parametrize(

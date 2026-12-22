@@ -145,7 +145,7 @@ def judge(workload: str, result: dict[str, Any]) -> None:
             "crash",
             kind="lifecycle",
             label=label,
-            summary=f"{label}: access violation in a thread ({', '.join(result['crashed'])})",
+            summary=f"{label}: the module crashed in a thread ({', '.join(result['crashed'])})",
         )
     if result["internal"]:
         fail_as("harness_error", label=label, summary=f"{label}: {result['internal'][0]}")
@@ -229,10 +229,10 @@ class TestConcurrentUnderOSLocking:
 
     @pytest.mark.parametrize("workload", list(_WORKLOADS))
     def test_concurrent_workload_os_locking(
-        self, p11_raw_session: Any, p11_config: Any, workload: str
+        self, p11_public_raw_session: Any, p11_config: Any, workload: str
     ) -> None:
         for mechanism in _WORKLOADS[workload]:
-            if not p11_raw_session.has_mechanism(mechanism):
+            if not p11_public_raw_session.has_mechanism(mechanism):
                 pytest.skip(f"CKM_{mechanism} not supported")
         child = run_probe(
             "concurrent_sessions",
