@@ -447,7 +447,9 @@ def test_collection_args_strips_double_quiet_flag() -> None:
     assert result[-2:] == ["--collect-only", "-q"]
 
 
-def test_collect_pytest_nodeids_lists_live_test_file(tmp_path: Path) -> None:
+def test_collect_pytest_nodeids_lists_live_test_file(
+    tmp_path: Path, isolated_collection_args: list[str]
+) -> None:
     """Live collection through the installed pytest must yield node-ids (GH #143).
 
     RED on pytest 9 before the fix (-qq summaries parse to []), green on 8 and 9 after.
@@ -458,7 +460,7 @@ def test_collect_pytest_nodeids_lists_live_test_file(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    units = collect_pytest_nodeids([str(target)], [])
+    units = collect_pytest_nodeids([str(target)], isolated_collection_args)
 
     # Same drive: pytest anchors at the tmp rootdir and prints the basename.
     # Cross-drive (Windows CI: checkout vs tmp): pytest emits empty-head ids
@@ -11265,6 +11267,7 @@ def test_collection_args_orders_verbosity_reset_overrides_quiet() -> None:
 
 def test_collection_neutralized_spellings_yield_exact_ids(
     tmp_path: Path,
+    isolated_collection_args: list[str],
 ) -> None:
     """Neutralized `-xvs` / `--verbosity=2` still collect exact IDs."""
     target = tmp_path / "test_demo.py"
@@ -11272,8 +11275,11 @@ def test_collection_neutralized_spellings_yield_exact_ids(
     # Cross-drive rule (tier-2 R8: P): absolute repair spelling there.
     head = target.name if Path.cwd().drive.lower() == target.drive.lower() else target.as_posix()
     expected = [f"{head}::test_case"]
-    assert collect_pytest_nodeids([str(target)], ["-xvs"]) == expected
-    assert collect_pytest_nodeids([str(target)], ["--verbosity=2"]) == expected
+    assert collect_pytest_nodeids([str(target)], [*isolated_collection_args, "-xvs"]) == expected
+    assert (
+        collect_pytest_nodeids([str(target)], [*isolated_collection_args, "--verbosity=2"])
+        == expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -11339,15 +11345,16 @@ def test_collection_junitxml_spelling_leaves_no_output_file(
 
 def test_collection_o_verbosity_spellings_neutralized(
     tmp_path: Path,
+    isolated_collection_args: list[str],
 ) -> None:
     """CLI `-o verbosity_test_cases=` cannot override the renderer."""
     target = tmp_path / "test_demo.py"
     target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
     # Cross-drive rule (tier-2 R8: P): absolute repair spelling there.
     head = target.name if Path.cwd().drive.lower() == target.drive.lower() else target.as_posix()
-    assert collect_pytest_nodeids([str(target)], ["-o", "verbosity_test_cases=5"]) == [
-        f"{head}::test_case"
-    ]
+    assert collect_pytest_nodeids(
+        [str(target)], [*isolated_collection_args, "-o", "verbosity_test_cases=5"]
+    ) == [f"{head}::test_case"]
 
 
 def test_collection_config_verbosity_spellings_neutralized(
