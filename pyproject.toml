@@ -1,6 +1,6 @@
 [project]
 name = "pkcs11-check"
-description = "Broad, vendor-neutral PKCS#11 behavior & conformance test client (software tokens, HSMs, smart cards, cloud KMS)"
+description = "Independent API conformance, interoperability and regression testing for PKCS#11 providers"
 readme = "README.md"
 authors = [
     { name = "Denis Mingulov", email = "denis@mingulov.com" }
@@ -46,6 +46,7 @@ dev = [
 ]
 
 [project.urls]
+"Developer Guide" = "https://github.com/mingulov/pkcs11-check/blob/main/docs/developer-guide.md"
 Homepage = "https://github.com/mingulov/pkcs11-check"
 Repository = "https://github.com/mingulov/pkcs11-check"
 Documentation = "https://github.com/mingulov/pkcs11-check/tree/main/docs"

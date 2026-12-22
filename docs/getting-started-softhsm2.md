@@ -5,8 +5,9 @@ config and token from scratch, run the suite, and read the results. SoftHSM2 is 
 pure-software PKCS#11 provider, so it needs no hardware and is the easiest way to
 try the tool.
 
-Everything below is self-contained in a single working directory (`./pk-demo`);
-nothing touches your system configuration.
+The token store, configuration and saved reports go under `./pk-demo`.
+Use a fresh directory and demo credentials. For your own provider,
+follow the [Developer Guide](developer-guide.md).
 
 ## 1. Install
 
@@ -66,7 +67,7 @@ pkcs11-check doctor --module /usr/lib/softhsm/libsofthsm2.so --slot 0 --pin 1234
 ```
 
 Note: `--slot` is a **0-based index** into the token-present slots, *not* the
-provider's internal slot ID. A freshly initialised SoftHSM2 token is index `0`.
+provider's internal slot ID. The example uses index `0` in the fresh store.
 Run `pkcs11-check info --module <lib>` to list them.
 
 `doctor` reports bundled KAT data separately from the presence of downloaded
@@ -86,8 +87,10 @@ To **save** a machine-readable report, add `--output json --output-file`; the
 files land in the directory of the path you give:
 
 ```bash
+mkdir ./pk-demo/reports && \
 pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 \
     --match "test_encrypt or test_sign or test_digest" \
+    --state-file ./pk-demo/reports/state.json --policy-file ./pk-demo/reports/policy.json \
     --output json --output-file ./pk-demo/reports/results.json
 
 # read the results
@@ -97,20 +100,23 @@ head ./pk-demo/reports/report.jsonl           # raw phase and framework records
 
 `./pk-demo/reports/` then contains `results.json` (summary), `report.jsonl`
 (setup, call and teardown phases plus framework events) and `quality.json`
-(per-outcome classification), plus
+(run quality findings and warnings), plus
 `coverage.json` (mechanism coverage) only when the run collected coverage
 data -- otherwise that file is absent, not empty.
 
 ## 5. Run the full suite
 
-Drop the `--match` filter to run everything (downloads ~800 MB of test vectors
-once; without them cases that require downloaded data are skipped, but tests
-with packaged vectors still run):
+Keep the first report. Use a separate output directory for the wider run
+on the demo token. The optional download supplies external test vectors.
+Without them the corresponding cases are skipped. Bundled vectors still
+work, and any tests that require separate permission keep that requirement.
 
 ```bash
 pkcs11-check fetch-data all
+mkdir ./pk-demo/full && \
 pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 \
-    --output json --output-file ./pk-demo/reports/results.json
+    --state-file ./pk-demo/full/state.json --policy-file ./pk-demo/full/policy.json \
+    --output json --output-file ./pk-demo/full/results.json
 ```
 
 ## 6. Run it in Docker (optional)
