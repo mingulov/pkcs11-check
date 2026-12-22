@@ -82,7 +82,7 @@ class TestVendorMechanismEnumeration:
             pytest.skip("No vendor mechanisms advertised")
 
         for mech in vendor_mechs:
-            info = get_mechanism_info(rs.raw, rs.slot_id, mech)
+            info = get_mechanism_info(rs.raw, rs.slot_id, mech, require_written=True)
             assert info["min_key_size"] >= 0
             assert info["max_key_size"] >= info["min_key_size"]
             assert info["flags"] >= 0

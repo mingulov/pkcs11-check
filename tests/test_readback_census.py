@@ -125,38 +125,44 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # _unmeasured_info replaces classify with xfail_as for the same two callers.
 # Inverted key-size bounds add one unresolved fail_as. All 22 mixed unsafe
 # states retain their identities in the coordinate-free diff.
+# Output-written checks add one candidate file with its verdict sites, and the
+# key-size case one fail_as and one xfail_as, all naming their operation
+# (non-readback). Its search helper's expect_rv names C_FindObjectsFinal
+# (one unresolved site). No unsafe state is added.
+# A list count and an output length that contradict the query each add one
+# fail_as with a named operation; no unsafe state is added.
 # The DSA termination probe is one more caller of xfail_if_known_ckr. It adds
 # one unresolved state to that finding; no finding is added or removed, and all
 # 22 mixed unsafe states keep their identities.
 _PINNED = CensusDigest(
-    total=2601,
-    candidate_total=2054,
-    file_total=303,
+    total=2611,
+    candidate_total=2055,
+    file_total=304,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 547),
+        ("non_readback", 556),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 888),
+        ("unresolved", 889),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2154),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1771),
+        ("non_readback", 1844),
         ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2657),
+        ("unresolved", 2662),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="ad963afbfac195aa5cb574012549cf30a3a358042e525088617f0fd9122359ee",
-    candidate_digest="9a5760cd4938d3d4f6dae29d1adeb80d89159a1c33ea559187888037e107bf1e",
+    digest="82d94c880b30b1383b2bf9623bfc221fe1defb731c5e41ceddee94f83b2bb900",
+    candidate_digest="9baecdc47f816bfab2309a55e11708922b085427087b6128ef45a94645c08c70",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 587),
-        ("fail_as", 508),
+        ("fail_as", 513),
         ("record_as", 490),
-        ("xfail_as", 412),
+        ("xfail_as", 416),
     ),
 )
 

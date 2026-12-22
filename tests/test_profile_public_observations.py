@@ -301,7 +301,7 @@ def test_random_callable_request_keeps_exact_return_without_comparison(
 
 
 @pytest.mark.parametrize("authenticated", [False, True])
-@pytest.mark.parametrize("out_handle", [None, 0, 3, 32, 0x1FF, "partial"])
+@pytest.mark.parametrize("out_handle", [None, 0, 3, 32, 0x1FF, "partial", "half"])
 def test_additional_open_never_closes_unconfirmed_or_borrowed_handles(
     authenticated,
     out_handle,
@@ -310,10 +310,11 @@ def test_additional_open_never_closes_unconfirmed_or_borrowed_handles(
 ):
     def open_session(slot, flags, application, notify, output):
         assert (slot, flags, application, bool(notify)) == (17, CKF_SERIAL_SESSION, None, False)
-        if out_handle == "partial":
-            from ctypes import memmove
+        if isinstance(out_handle, str):
+            from ctypes import memmove, sizeof
 
-            memmove(output, b"\x20", 1)
+            written = 1 if out_handle == "partial" else sizeof(output._obj) // 2
+            memmove(output, bytes([0x20]) + bytes(written - 1), written)
         elif out_handle is not None:
             output._obj.value = out_handle
         return 0
@@ -325,8 +326,8 @@ def test_additional_open_never_closes_unconfirmed_or_borrowed_handles(
         probe_public_platform.test_second_public_session(
             RawSession(raw, 3, 17), lambda k, v: properties.append((k, v))
         )
-    owned = out_handle == 32
-    assert closed.call_args_list == ([((32,), {})] if owned else [])
+    owned = out_handle in (32, 0x1FF)
+    assert closed.call_args_list == ([((out_handle,), {})] if owned else [])
     attempt, _ = _report_attempt(
         tmp_path,
         capsys,
