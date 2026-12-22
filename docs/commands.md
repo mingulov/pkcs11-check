@@ -28,6 +28,31 @@ broken local test code from being counted as provider evidence.
 uv run pkcs11-check test --module /path/to/module.so --pin 1234
 ```
 
+### Selecting a token
+
+A run targets one token. `--slot N` is its position, counted from 0, in the ordered list of slots that hold a token; it is not the module's slot ID. `--uri` is the alternative: a [PKCS#11 URI](https://www.rfc-editor.org/rfc/rfc7512.html) that names the token by its own fields. `test`, `profile` and `doctor` accept it.
+
+```bash
+uv run pkcs11-check info --module /path/to/module.so --show-uri
+uv run pkcs11-check test --module /path/to/module.so --uri 'pkcs11:token=Lab%20A;serial=000731' --pin 1234
+```
+
+`info --show-uri` prints, for every token, a URI that matches only that token in the same inventory. It uses as few token fields as it can, so a serial number appears only when it is needed to tell tokens apart; `info` without the option prints no serial numbers. A URI marked as transient relies on the slot ID, which a module may assign differently next time. When no URI can be given, `info` says why, for example because the token information changed between two reads.
+
+| Attribute | Matches |
+|---|---|
+| `token`, `serial`, `manufacturer`, `model` | The token's label, serial number, manufacturer and model |
+| `slot-description`, `slot-manufacturer` | The description and manufacturer of the slot that holds the token |
+| `slot-id` | The module's numeric `CK_SLOT_ID`, in decimal; not a position |
+
+Every attribute given must match exactly. Values keep their case and their leading zeros, only the standard blank padding is ignored, `+` is a literal plus sign, and reserved or non-ASCII characters are percent-encoded. Other attributes and every query part (`pin-value`, `pin-source`, `module-path` and the rest) are refused: pass the module with `--module` and the PIN as usual. Error messages never repeat the URI.
+
+A URI cannot be combined with a slot given in any other way: `--slot` (including `--slot 0`), `P11TEST_SLOT`, or `slot` in `pkcs11_check.toml`. The run stops before the module is loaded.
+
+The URI must match exactly one token whose fields the module reports consistently; no match, several matches or an unreadable field stop the run. The URI is resolved once, and each process that later uses the token first confirms that it is still the same token in the same position. If it cannot, for example because the token was swapped or `C_GetTokenInfo` now fails, the affected tests end as errors; they are not skipped and no other token is used. A test that re-initializes the selected token changes what identifies it, so later tests then fail in the same way. `--resume` needs the same selection as the run it continues.
+
+With `--uri` the confirmation makes additional `C_GetTokenInfo` calls (and `C_GetSlotInfo` calls for the slot attributes). They are counted as session provisioning, not as calls made by a test. Planned shard runs, disposable profile runs and session-object profiling do not accept `--uri`; use `--slot` there.
+
 ### Shared or network HSMs
 
 Run against a **dedicated, disposable test token or partition**. Use one
