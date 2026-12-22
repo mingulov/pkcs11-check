@@ -11,29 +11,74 @@ import hmac
 from collections.abc import Mapping
 from typing import Any
 
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.keywrap import aes_key_unwrap, aes_key_wrap
+
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
+    CKA_ALLOWED_MECHANISMS,
+    CKA_DECRYPT,
+    CKA_DERIVE,
+    CKA_ENCRYPT,
+    CKA_EXTRACTABLE,
+    CKA_SENSITIVE,
     CKA_SIGN,
+    CKA_UNWRAP,
+    CKA_UNWRAP_TEMPLATE,
     CKA_VALUE,
+    CKA_VERIFY,
+    CKA_WRAP,
+    CKA_WRAP_TEMPLATE,
+    CKM_AES_CBC,
     CKM_SHA256_HMAC_GENERAL,
+    CKR_ATTRIBUTE_SENSITIVE,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_FAILED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
+    CKR_MECHANISM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 
-Attrs = dict[int, Any]
+Attrs = dict[Any, Any]
+_TRUE, _FALSE = b"\x01", b"\x00"
+_USAGE = (CKA_ENCRYPT, CKA_DECRYPT, CKA_SIGN, CKA_VERIFY, CKA_WRAP, CKA_UNWRAP, CKA_DERIVE)
+_NESTED = (CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE)
+_DEFAULTS: Attrs = {
+    **{int(flag): _FALSE for flag in _USAGE},
+    int(CKA_SENSITIVE): _FALSE,
+    int(CKA_EXTRACTABLE): _TRUE,
+}
 
 
-def decode_template(tmpl: Any, count: int) -> list[tuple[int, bytes]]:
-    """Return the (type, value bytes) pairs of a template, in order."""
-    return [
-        (int(tmpl[i].type), ctypes.string_at(tmpl[i].pValue, tmpl[i].ulValueLen))
-        for i in range(count)
-    ]
+def decode_template(tmpl: Any, count: int) -> list[tuple[int, Any]]:
+    """Return the (type, value) pairs of a template in order; a nested value is such a list."""
+    pairs: list[tuple[int, Any]] = []
+    for i in range(count):
+        kind, address, length = int(tmpl[i].type), tmpl[i].pValue, tmpl[i].ulValueLen
+        if kind in _NESTED:
+            inner = ctypes.cast(address, ctypes.POINTER(CK_ATTRIBUTE))
+            pairs.append((kind, decode_template(inner, length // ctypes.sizeof(CK_ATTRIBUTE))))
+        else:
+            pairs.append((kind, ctypes.string_at(address, length)))
+    return pairs
+
+
+def _wire(value: Any) -> bytes:
+    """Encode a stored value as C_GetAttributeValue returns it."""
+    if isinstance(value, bytes):
+        return value
+    entries = (CK_ATTRIBUTE * len(value))()
+    for entry, (kind, inner) in zip(entries, value, strict=True):
+        entry.type, entry.ulValueLen = kind, len(inner)
+    return bytes(entries)
 
 
 class FakeToken:
@@ -60,23 +105,149 @@ class FakeToken:
     # -- objects -----------------------------------------------------------
     def _store(self, attrs: Mapping[int, Any], out: Any) -> int:
         self._next_handle += 1
-        self.objects[self._next_handle] = dict(attrs)
+        self.objects[self._next_handle] = {**_DEFAULTS, **attrs}
         out._obj.value = self._next_handle
         return int(CKR_OK)
 
-    def _allows(self, key: int, usage: int) -> int:
+    def _allows(self, key: int, usage: int, mechanism: int) -> int:
         if key not in self.objects:
             return int(CKR_KEY_HANDLE_INVALID)
-        if self.objects[key].get(int(usage)) != b"\x01":
+        attrs = self.objects[key]
+        if attrs.get("unrestricted"):
+            return int(CKR_OK)
+        allowed = attrs.get(int(CKA_ALLOWED_MECHANISMS))
+        if allowed is not None and bytes(CK_ULONG(mechanism)) not in allowed:
+            return int(CKR_MECHANISM_INVALID)
+        if attrs[int(usage)] != _TRUE:
             return int(CKR_KEY_FUNCTION_NOT_PERMITTED)
         return int(CKR_OK)
 
     def C_CreateObject(self, _sh: int, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
         return self._store(dict(decode_template(tmpl, count)), out)
 
+    def C_GenerateKey(  # noqa: N802
+        self, _sh: int, _mech: Any, tmpl: Any, count: int, out: Any
+    ) -> int:
+        attrs: Attrs = dict(decode_template(tmpl, count))
+        attrs[int(CKA_VALUE)] = bytes([len(self.objects) + 1]) * 16
+        if "source_not_enforced" in self.bugs:
+            attrs["unrestricted"] = True
+        return self._store(attrs, out)
+
+    def C_CopyObject(  # noqa: N802
+        self, _sh: int, source: int, tmpl: Any, count: int, out: Any
+    ) -> int:
+        if "copy_refused" in self.bugs:
+            return int(CKR_TEMPLATE_INCONSISTENT)
+        attrs = self.objects[source] | dict(decode_template(tmpl, count))
+        if "copy_resets_flags" in self.bugs:
+            attrs |= {int(flag): _TRUE for flag in _USAGE}
+        if "copy_loses_a_permission" in self.bugs:
+            attrs |= {int(flag): _FALSE for flag in _USAGE}
+        if "copy_drops_lists" in self.bugs:
+            for attribute in (CKA_ALLOWED_MECHANISMS, *_NESTED):
+                attrs.pop(int(attribute), None)
+        if "copy_not_enforced" in self.bugs:
+            attrs["unrestricted"] = True
+        if "copy_changes_value" in self.bugs:
+            attrs[int(CKA_VALUE)] = bytes(16)
+        return self._store(attrs, out)
+
+    def C_DestroyObject(self, _sh: int, handle: int) -> int:  # noqa: N802
+        return int(CKR_OK if self.objects.pop(handle, None) else CKR_OBJECT_HANDLE_INVALID)
+
+    def C_GetAttributeValue(  # noqa: N802
+        self, _sh: int, handle: int, tmpl: Any, count: int
+    ) -> int:
+        if handle not in self.objects:
+            return int(CKR_OBJECT_HANDLE_INVALID)
+        attrs = self.objects[handle]
+        result = int(CKR_OK)
+        for i in range(count):
+            value = attrs.get(int(tmpl[i].type))
+            sealed = attrs[int(CKA_SENSITIVE)] == _TRUE or attrs[int(CKA_EXTRACTABLE)] == _FALSE
+            if value is None or (tmpl[i].type == CKA_VALUE and sealed):
+                tmpl[i].ulValueLen = CK_UNAVAILABLE_INFORMATION
+                result = int(
+                    CKR_ATTRIBUTE_TYPE_INVALID if value is None else CKR_ATTRIBUTE_SENSITIVE
+                )
+                continue
+            encoded = _wire(value)
+            if tmpl[i].pValue:
+                ctypes.memmove(tmpl[i].pValue, encoded, len(encoded))
+            tmpl[i].ulValueLen = len(encoded)
+        return result
+
+    # -- AES ---------------------------------------------------------------
+    def _cipher_init(self, mech: Any, key: int, usage: int) -> int:
+        mechanism = int(mech._obj.mechanism)
+        rv = self._allows(key, usage, mechanism)
+        if rv == CKR_OK:
+            iv = ctypes.string_at(mech._obj.pParameter, 16) if mechanism == CKM_AES_CBC else None
+            mode = modes.CBC(iv) if iv is not None else modes.ECB()
+            value = self.objects[key][int(CKA_VALUE)]
+            self._operation = {"cipher": Cipher(algorithms.AES(value), mode)}
+        return rv
+
+    def C_EncryptInit(self, _sh: int, mech: Any, key: int) -> int:  # noqa: N802
+        return self._cipher_init(mech, key, CKA_ENCRYPT)
+
+    def C_DecryptInit(self, _sh: int, mech: Any, key: int) -> int:  # noqa: N802
+        return self._cipher_init(mech, key, CKA_DECRYPT)
+
+    def _cipher(self, direction: str, data: Any, length: int, out: Any, out_len: Any) -> int:
+        assert self._operation is not None
+        if out:
+            context = getattr(self._operation["cipher"], direction)()
+            ctypes.memmove(out, context.update(bytes(data)[:length]), length)
+        out_len._obj.value = length
+        return int(CKR_OK)
+
+    def C_Encrypt(  # noqa: N802
+        self, _sh: int, data: Any, length: int, out: Any, out_len: Any
+    ) -> int:
+        return self._cipher("encryptor", data, length, out, out_len)
+
+    def C_Decrypt(  # noqa: N802
+        self, _sh: int, data: Any, length: int, out: Any, out_len: Any
+    ) -> int:
+        return self._cipher("decryptor", data, length, out, out_len)
+
+    def C_WrapKey(  # noqa: N802
+        self, _sh: int, mech: Any, kek: int, target: int, out: Any, out_len: Any
+    ) -> int:
+        rv = self._allows(kek, CKA_WRAP, mech._obj.mechanism)
+        if rv != CKR_OK:
+            return rv
+        attrs = self.objects[kek]
+        required = attrs.get(int(CKA_WRAP_TEMPLATE), [])
+        if not attrs.get("unrestricted") and any(
+            self.objects[target].get(kind) != value for kind, value in required
+        ):
+            return int(CKR_KEY_HANDLE_INVALID)
+        blob = aes_key_wrap(attrs[int(CKA_VALUE)], self.objects[target][int(CKA_VALUE)])
+        if out:
+            ctypes.memmove(out, blob, len(blob))
+        out_len._obj.value = len(blob)
+        return int(CKR_OK)
+
+    def C_UnwrapKey(  # noqa: N802
+        self, _sh: int, mech: Any, kek: int, blob: Any, size: int, tmpl: Any, count: int, out: Any
+    ) -> int:
+        rv = self._allows(kek, CKA_UNWRAP, mech._obj.mechanism)
+        if rv != CKR_OK:
+            return rv
+        attrs = self.objects[kek]
+        requested = decode_template(tmpl, count)
+        required = [] if attrs.get("unrestricted") else attrs.get(int(CKA_UNWRAP_TEMPLATE), [])
+        if any(kind == k and value != v for kind, value in required for k, v in requested):
+            return int(CKR_TEMPLATE_INCONSISTENT)
+        value = aes_key_unwrap(attrs[int(CKA_VALUE)], bytes(blob)[:size])
+        return self._store({**dict(required), **dict(requested), int(CKA_VALUE): value}, out)
+
     # -- HMAC --------------------------------------------------------------
     def C_SignInit(self, _sh: int, mech: Any, key: int) -> int:  # noqa: N802
-        rv = self._allows(key, CKA_SIGN)
+        rv = self._allows(key, CKA_SIGN, mech._obj.mechanism)
         if "hmac_refused" in self.bugs:
             rv = int(CKR_FUNCTION_FAILED)
         if rv == CKR_OK:

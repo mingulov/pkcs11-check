@@ -8,47 +8,97 @@ These catch real access control bugs in PKCS#11 modules.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from ctypes import byref, sizeof
 from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.classification import (
+    classify,
+    fail_as,
+    get_records,
+    raise_strongest,
+    record_as,
+    xfail_as,
+)
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
 )
-from pkcs11_check.raw.pack import template_from_dict
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
+from pkcs11_check.raw.pack import (
+    PackedAttribute,
+    attr_array,
+    attr_bool,
+    attr_template,
+    attr_ulong,
+    mech_bytes,
+    mech_simple,
+    template,
+    template_from_dict,
+)
 from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
+    decrypt_single,
     destroy_quietly,
+    encrypt_single,
     find_objects,
     gen_aes_key,
     read_attributes,
     set_attributes,
+    unwrap_key,
+    wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
+    CK_OBJECT_HANDLE,
+    CKA_ALLOWED_MECHANISMS,
     CKA_CLASS,
     CKA_COPYABLE,
+    CKA_DECRYPT,
+    CKA_DERIVE,
+    CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODIFIABLE,
     CKA_PRIVATE,
     CKA_SENSITIVE,
+    CKA_SIGN,
     CKA_TOKEN,
+    CKA_UNWRAP,
+    CKA_UNWRAP_TEMPLATE,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKA_VERIFY,
+    CKA_WRAP,
+    CKA_WRAP_TEMPLATE,
+    CKF_DECRYPT,
+    CKF_ENCRYPT,
     CKF_SERIAL_SESSION,
+    CKF_UNWRAP,
+    CKF_WRAP,
+    CKK_AES,
+    CKM_AES_CBC,
+    CKM_AES_ECB,
+    CKM_AES_KEY_GEN,
+    CKM_AES_KEY_WRAP,
     CKO_DATA,
+    CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_MECHANISM_INVALID,
+    CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import (
@@ -62,9 +112,11 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     get_pin_bytes,
     is_known_error,
+    negative_rv_record,
     require_operational_aes_keygen,
     skip_if_data_objects_unsupported,
     skip_if_token_write_protected,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -953,3 +1005,281 @@ class TestCopyObject:
                     destroy_quietly(rs.raw, rs.sh, copied_h)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
+
+
+_COPY_CHANGES: dict[str, dict[int, Any]] = {
+    "label": {CKA_LABEL: "copy-keeps-restrictions"},
+    "session-object": {CKA_TOKEN: False},
+}
+_COPIED_USAGE_FLAGS = (
+    CKA_ENCRYPT,
+    CKA_DECRYPT,
+    CKA_SIGN,
+    CKA_VERIFY,
+    CKA_WRAP,
+    CKA_UNWRAP,
+    CKA_DERIVE,
+)
+_COPY_BLOCK = bytes(range(16))
+
+
+def _comparable(value: Any) -> Any:
+    """Make two reads of an attribute comparable across objects.
+
+    A nested template contains pointers that differ per object, so only the type and length
+    of its entries are compared. The order inside a list has no meaning.
+    """
+    if isinstance(value, bytes):
+        count = len(value) // sizeof(CK_ATTRIBUTE)
+        entries = (CK_ATTRIBUTE * count).from_buffer_copy(value[: count * sizeof(CK_ATTRIBUTE)])
+        return sorted((int(entry.type), int(entry.ulValueLen)) for entry in entries)
+    return sorted(value) if isinstance(value, list) else value
+
+
+def _gen_restricted_aes_key(rs: Any, *attributes: PackedAttribute) -> int:
+    """Generate a session AES key; a refused attribute is a missing capability, not a verdict."""
+    _require_aes_keygen(rs)
+    tmpl = template(attr_ulong(CKA_VALUE_LEN, 16), attr_bool(CKA_TOKEN, False), *attributes)
+    handle = CK_OBJECT_HANDLE(0)
+    rv = rs.raw.C_GenerateKey(
+        rs.sh, mech_simple(CKM_AES_KEY_GEN).byref(), tmpl.ptr, tmpl.count, byref(handle)
+    )
+    if rv == CKR_ATTRIBUTE_TYPE_INVALID:
+        pytest.skip("The module does not know the restricting attribute of the source key")
+    if rv != CKR_OK:
+        xfail_as(
+            "not_operational",
+            label="restricted source key",
+            operation="C_GenerateKey",
+            mechanism="CKM_AES_KEY_GEN",
+            expected=CKR_OK,
+            actual=rv,
+        )
+    return handle.value
+
+
+def _refusal(operation: Callable[[int], bytes], key: int) -> CkrAssertionError | None:
+    """Return the refusal of *operation*, or None when it completed."""
+    try:
+        operation(key)
+    except CkrAssertionError as exc:
+        return exc
+    return None
+
+
+def _check_copy_keeps_restriction(
+    rs: Any,
+    source: int,
+    change: str,
+    *,
+    attributes: tuple[int, ...],
+    permitted: Callable[[int], bytes],
+    forbidden: Callable[[int], bytes],
+    refusals: tuple[int, ...],
+    operation: str,
+    mechanism: str,
+) -> None:
+    """Compare the attributes and the effect of a restriction on a key and on its copy.
+
+    PKCS#11 v3.2 sections 4.1.3 and 5.7.2: C_CopyObject changes the attributes that the
+    template names, so every other attribute carries over.
+    """
+    label = f"C_CopyObject ({change}) of a restricted key"
+    context: dict[str, Any] = {"operation": operation, "mechanism": mechanism, "kind": "policy"}
+    try:
+        expected_output = permitted(source)
+    except CkrAssertionError as exc:
+        xfail_as("not_operational", label=f"{label}: permitted use", actual=exc.rv, **context)
+    enforced = _refusal(forbidden, source) is not None
+    if not enforced:
+        record_as(
+            "honest_deviation",
+            label=f"{label}: source is not restricted",
+            summary=f"{label}: the source itself allows the use, so the copy proves nothing",
+            **context,
+        )
+
+    try:
+        copy = copy_object(rs.raw, rs.sh, source, _COPY_CHANGES[change])
+    except CkrAssertionError as exc:
+        _handle_copy_reject(exc, label)
+        return
+    try:
+        before = read_attributes(rs.raw, rs.sh, source, attributes)
+        after = read_attributes(rs.raw, rs.sh, copy, attributes)
+        for attribute in attributes:
+            name = ATTR_NAMES[int(attribute)]
+            wanted, copied = (
+                attr_or_record(
+                    values,
+                    attribute,
+                    inherit_mechanism=False,
+                    label=f"{name} on the {owner}",
+                    strict_delivery=True,
+                )
+                for owner, values in (("source", before), ("copy", after))
+            )
+            if MISSING_ATTRIBUTE in (wanted, copied):
+                continue
+            if _comparable(wanted) != _comparable(copied):
+                record_as(
+                    "self_contradiction",
+                    kind="metadata",
+                    label=f"{label}: {name}",
+                    operation="C_CopyObject",
+                    inherit_mechanism=False,
+                    summary=f"{label}: {name} differs from the source although not in the template",
+                    detail={"source": _comparable(wanted), "copy": _comparable(copied)},
+                )
+        try:
+            output = permitted(copy)
+        except CkrAssertionError as exc:
+            record_as(
+                "not_operational", label=f"{label}: permitted use of copy", actual=exc.rv, **context
+            )
+        else:
+            if output != expected_output:
+                record_as(
+                    "wrong_result",
+                    label=f"{label}: output of the copy",
+                    **{**context, "kind": "crypto"},
+                )
+        if enforced:
+            refused = _refusal(forbidden, copy)
+            negative_rv_record(
+                CKR_OK if refused is None else refused.rv,
+                refusals,
+                label=f"{label}: use that the source refuses",
+                **context,
+            )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, copy)
+    raise_strongest(get_records())
+
+
+@pytest.mark.parametrize("change", list(_COPY_CHANGES))
+class TestCopyKeepsRestrictions:
+    """An ordinary copy must not lose a restriction that its template does not name."""
+
+    def test_copy_keeps_usage_flags(self, p11_raw_session: Any, change: str) -> None:
+        """The copy of an encrypt-only key has the same usage flags and cannot decrypt."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_ENCRYPT))
+        skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_DECRYPT))
+        source = _gen_restricted_aes_key(
+            rs, *(attr_bool(flag, flag == CKA_ENCRYPT) for flag in _COPIED_USAGE_FLAGS)
+        )
+        try:
+            _check_copy_keeps_restriction(
+                rs,
+                source,
+                change,
+                attributes=_COPIED_USAGE_FLAGS,
+                permitted=lambda key: encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
+                forbidden=lambda key: decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
+                refusals=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                operation="C_DecryptInit",
+                mechanism="CKM_AES_ECB",
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, source)
+
+    def test_copy_keeps_allowed_mechanisms(self, p11_raw_session: Any, change: str) -> None:
+        """The copy of an ECB-only key has the same mechanism list and refuses CBC."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_ENCRYPT))
+        skip_unless_mechanism_flag(rs, int(CKM_AES_CBC), int(CKF_ENCRYPT))
+        source = _gen_restricted_aes_key(
+            rs,
+            attr_bool(CKA_ENCRYPT, True),
+            attr_array(CKA_ALLOWED_MECHANISMS, [int(CKM_AES_ECB)]),
+        )
+        try:
+            _check_copy_keeps_restriction(
+                rs,
+                source,
+                change,
+                attributes=(CKA_ALLOWED_MECHANISMS,),
+                permitted=lambda key: encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
+                forbidden=lambda key: encrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_CBC,
+                    _COPY_BLOCK,
+                    mech_param=mech_bytes(CKM_AES_CBC, bytes(16)),
+                ),
+                refusals=(CKR_MECHANISM_INVALID, CKR_KEY_FUNCTION_NOT_PERMITTED),
+                operation="C_EncryptInit",
+                mechanism="CKM_AES_CBC",
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, source)
+
+    @pytest.mark.parametrize(
+        "attribute", [CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE], ids=["wrap", "unwrap"]
+    )
+    def test_copy_keeps_nested_template(
+        self, p11_raw_session: Any, change: str, attribute: int
+    ) -> None:
+        """The copy of a wrapping key applies the same CKA_WRAP_TEMPLATE / CKA_UNWRAP_TEMPLATE."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_WRAP), int(CKF_WRAP))
+        skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_WRAP), int(CKF_UNWRAP))
+        source = _gen_restricted_aes_key(
+            rs,
+            attr_bool(CKA_WRAP, True),
+            attr_bool(CKA_UNWRAP, True),
+            attr_template(attribute, template(attr_bool(CKA_ENCRYPT, True))),
+        )
+        targets: dict[bool, int] = {}
+
+        def wrap(key: int, matching: bool) -> bytes:
+            return wrap_key(rs.raw, rs.sh, key, targets[matching], CKM_AES_KEY_WRAP)
+
+        def unwrap(key: int, matching: bool) -> bytes:
+            attrs = {
+                CKA_CLASS: CKO_SECRET_KEY,
+                CKA_KEY_TYPE: CKK_AES,
+                CKA_TOKEN: False,
+                CKA_ENCRYPT: matching,
+            }
+            handle = unwrap_key(rs.raw, rs.sh, key, wrapped, CKM_AES_KEY_WRAP, attrs)
+            destroy_quietly(rs.raw, rs.sh, handle)
+            return b""
+
+        try:
+            for matching in (True, False):
+                targets[matching] = _gen_restricted_aes_key(
+                    rs,
+                    attr_bool(CKA_ENCRYPT, matching),
+                    attr_bool(CKA_EXTRACTABLE, True),
+                    attr_bool(CKA_SENSITIVE, False),
+                )
+            use, refusals = wrap, (CKR_KEY_HANDLE_INVALID,)
+            if attribute == CKA_UNWRAP_TEMPLATE:
+                use, refusals = unwrap, (CKR_TEMPLATE_INCONSISTENT,)
+                try:
+                    wrapped = wrap(source, True)
+                except CkrAssertionError as exc:
+                    xfail_as(
+                        "not_operational",
+                        label="wrapped key for the unwrap template",
+                        operation="C_WrapKey",
+                        mechanism="CKM_AES_KEY_WRAP",
+                        actual=exc.rv,
+                    )
+            _check_copy_keeps_restriction(
+                rs,
+                source,
+                change,
+                attributes=(attribute,),
+                permitted=lambda key: use(key, True),
+                forbidden=lambda key: use(key, False),
+                refusals=refusals,
+                operation="C_UnwrapKey" if use is unwrap else "C_WrapKey",
+                mechanism="CKM_AES_KEY_WRAP",
+            )
+        finally:
+            for handle in (*targets.values(), source):
+                destroy_quietly(rs.raw, rs.sh, handle)

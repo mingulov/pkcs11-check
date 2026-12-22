@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.raw.types_std import CKA_UNWRAP_TEMPLATE, CKA_WRAP_TEMPLATE
+from pkcs11_check.testcases import test_access_control as access_tests
 from pkcs11_check.testcases._probes import ckr_raw_buffer as buffer_probe
 from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as buffer_tests
 from tests._fake_token import FakeToken
@@ -88,3 +90,39 @@ def test_hmac_short_buffer_skips_only_without_the_mechanism() -> None:
     token = FakeToken(absent=("SHA256_HMAC",))
     test = buffer_tests.TestBufferTooSmall().test_hmac_buffer_too_small
     assert_skips(test, token, _CONFIG, buffer_tests.CKM_SHA256_HMAC, "C_Sign", match="CKF_SIGN")
+
+
+# --- a copied key keeps the restrictions of its source ---
+
+_COPY_TESTS: dict[str, tuple[str, tuple[Any, ...]]] = {
+    "flags": ("test_copy_keeps_usage_flags", ()),
+    "mechanisms": ("test_copy_keeps_allowed_mechanisms", ()),
+    "wrap_template": ("test_copy_keeps_nested_template", (CKA_WRAP_TEMPLATE,)),
+    "unwrap_template": ("test_copy_keeps_nested_template", (CKA_UNWRAP_TEMPLATE,)),
+}
+
+
+@pytest.mark.parametrize("change", ["label", "session-object"])
+@pytest.mark.parametrize(
+    ("restriction", "bug", "expected"),
+    [
+        *((name, None, "pass") for name in _COPY_TESTS),
+        *((name, "copy_not_enforced", "fail") for name in _COPY_TESTS),
+        *((name, "copy_refused", "xfail") for name in _COPY_TESTS),
+        *((name, "source_not_enforced", "xfail") for name in _COPY_TESTS),
+        ("flags", "copy_resets_flags", "fail"),
+        ("flags", "copy_loses_a_permission", "fail"),
+        ("flags", "copy_changes_value", "fail"),
+        ("mechanisms", "copy_drops_lists", "fail"),
+        ("wrap_template", "copy_drops_lists", "fail"),
+        ("unwrap_template", "copy_drops_lists", "fail"),
+    ],
+)
+def test_copied_restriction_verdicts(
+    restriction: str, bug: str | None, expected: str, change: str
+) -> None:
+    token = FakeToken(*([bug] if bug else []))
+    name, extra = _COPY_TESTS[restriction]
+    test = getattr(access_tests.TestCopyKeepsRestrictions(), name)
+    assert _outcome(test, token, change, *extra) == expected
+    assert not token.objects, "the test left objects behind"
