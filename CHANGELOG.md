@@ -15,6 +15,9 @@ verdicts you may be used to seeing change; see "Changed".
   `pkcs11-check-report profile` reads the saved evidence offline into a
   profile that separates what was measured from what was only
   advertised or not measured. See `docs/profile.md`.
+- AES-GCM and ChaCha20-Poly1305 are tested on an empty message without an
+  Update call: `C_EncryptFinal` must deliver the tag, the tag alone must
+  decrypt to nothing, and a changed or missing tag must be refused.
 - The profile now explains a digest that was not attempted. When the
   slot's mechanism list was read successfully and does not contain the
   mechanism, the report says it is not advertised, the inventory check
