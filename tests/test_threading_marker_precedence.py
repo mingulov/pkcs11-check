@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -24,7 +25,9 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_threading as tests
 from pkcs11_check.testcases._probes import concurrent_sessions as probe
-from tests._child_crash import CRASH
+
+#: How a child ends after an access violation.
+CRASH = 0xC0000005 if sys.platform == "win32" else -11
 
 _CLEAN: dict[str, Any] = {
     "threads": 8,
@@ -46,7 +49,7 @@ def _verdict(workload: str, **result: Any) -> str:
         return "skip"
     except (pytest.fail.Exception, pytest.xfail.Exception):
         record = get_records()[before]
-        return f"{record.category}/{record.kind}"
+        return f"{record.reason}/{record.kind}"
     assert len(get_records()) == before
     return "pass"
 
@@ -104,7 +107,7 @@ def test_crash_after_a_good_result_is_a_crash() -> None:
     tests_result = "RESULT:" + json.dumps(_CLEAN)
     with pytest.raises(pytest.fail.Exception):
         tests._result(_child(CRASH, tests_result), "threading:digest")
-    assert get_records()[before].category == "crash"
+    assert get_records()[before].reason == "crash"
 
 
 @pytest.mark.parametrize("stdout", ["", "NO RESULT:{}", "RESULT:{}\nRESULT:{}"])
@@ -112,7 +115,7 @@ def test_no_single_result_is_not_a_pass(stdout: str) -> None:
     before = len(get_records())
     with pytest.raises(pytest.fail.Exception):
         tests._result(_child(0, stdout), "threading:digest")
-    assert get_records()[before].category == "harness_error"
+    assert get_records()[before].reason == "harness_error"
 
 
 class _Module:
