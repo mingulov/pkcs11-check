@@ -3,11 +3,13 @@
 The real test functions, import negotiation and verify recovery run against a
 fake provider that lacks curves, rebinds one, wants a label on every object and
 answers some vectors wrongly. Each shard starts with the empty process memory of
-a new worker. Results compare by case ID: outcome, reason and all records.
+a new worker. Results compare by case ID: outcome, reason and all records. The
+report of a leaked operation is kept apart, because it names a neighbour.
 """
 
 from __future__ import annotations
 
+import functools
 import itertools
 from collections.abc import Iterator, Sequence
 from types import ModuleType, SimpleNamespace
@@ -16,6 +18,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check._blocked_case import evaluate_case
 from pkcs11_check.core.vector_dispatch import split_declarations, split_token
 from pkcs11_check.core.vector_partition import VECTOR_MARK, partition_cases
 from pkcs11_check.raw import recipes
@@ -44,6 +47,8 @@ REBOUND = ("secp256k1", "secp160r2")
 
 Case = tuple[str, dict[str, Any]]
 Result = tuple[str, str, str]
+#: Case ID to the detail of the leak that blocked its first attempt.
+Leaks = dict[str, dict[str, Any]]
 
 
 def _params(curves: Sequence[str]) -> set[bytes]:
@@ -131,22 +136,34 @@ def _forget() -> None:
 
 
 def execute(
-    test: Any, cases: Sequence[Case], provider: Provider, monkeypatch: pytest.MonkeyPatch
+    test: Any,
+    cases: Sequence[Case],
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+    leaks: Leaks | None = None,
 ) -> dict[str, Result]:
     """One worker process: its cases in collection order on one module session."""
     _forget()
     provider.active = False
     monkeypatch.setattr(recipes, "create_object", provider.create_object)
     monkeypatch.setattr(recipes, "read_attributes", provider.read_attributes)
-    rs = SimpleNamespace(has_mechanism=lambda _n: True, raw=provider, sh=1, discovery_epoch=1)
+    rs: Any = SimpleNamespace(has_mechanism=lambda _n: True, raw=provider, sh=1, discovery_epoch=1)
+
+    def reopen() -> None:
+        recipes.consume_session_reopen_request()
+        provider.active = False
+        rs.sh += 1
+
+    rs.reopen = reopen
     results = {}
     for vec_id, vec in cases:
         # The module session holder reopens before the next case is handed out.
         if recipes.consume_session_reopen_request():
             provider.active = False
         classification.clear()
+        monkeypatch.setenv("PYTEST_CURRENT_TEST", f"{vec_id} (call)")
         try:
-            test(rs, vec_id, vec)
+            evaluate_case(rs, functools.partial(test, rs, vec_id, vec))
             outcome, reason = "passed", ""
         except pytest.skip.Exception as exc:
             outcome, reason = "skipped", str(exc)
@@ -154,8 +171,14 @@ def execute(
             outcome, reason = "xfailed", str(exc)
         except (AssertionError, pytest.fail.Exception) as exc:
             outcome, reason = "failed", str(exc)
-        records = repr(classification.serialize(classification.get_records()))
-        results[vec_id] = (outcome, reason, records)
+        records = classification.get_records()
+        leaked = [record for record in records if record.label == "leaked operation"]
+        if leaked:
+            (leak,) = leaked
+            assert leaks is not None and (leak.outcome, leak.kind) == ("fail", "lifecycle")
+            leaks[vec_id] = leak.detail or {}
+        own = classification.serialize([r for r in records if r not in leaked])
+        results[vec_id] = (outcome, reason, repr(own))
     return results
 
 
@@ -189,6 +212,13 @@ def split(
     return [[case for case in cases if owner[case[0]] == i] for i in range(k)]
 
 
+def shard_counts(module: ModuleType, test: Any, cases: Sequence[Case]) -> list[int]:
+    """Every count up to one shard for each stream; no shard may be empty."""
+    streams = declared_streams(module, test, cases)[module.__name__]
+    most = len(set(streams.values()))
+    return sorted({min(k, most) for k in SHARDS})
+
+
 def changed(whole: dict[str, Result], parts: Sequence[dict[str, Result]]) -> set[str]:
     merged = {vec_id: result for part in parts for vec_id, result in part.items()}
     assert merged.keys() == whole.keys() and sum(map(len, parts)) == len(whole)
@@ -207,15 +237,14 @@ def test_packaged_file_permits_splitting_and_nothing_more(
 ) -> None:
     streams = declared_streams(module, test, cases)[module.__name__]
     assert not any(m.name == VECTOR_MARK for m in module.pytestmark)
-    if module is dsa:
-        assert streams is None
-        return
     # Compact and exact: one entry per vector file, one curve per file.
-    assert streams == {vec["_file"]: vec["_curve"] for _, vec in cases}
-    assert sorted(set(streams.values())) == sorted({row[1] for row in ecdsa._ECDSA_CONFIGS})
-    # Each curve is one unbroken run of cases. A restart after a crash therefore
+    key = "_file" if module is dsa else "_curve"
+    assert streams == {vec["_file"]: vec[key] for _, vec in cases}
+    if module is ecdsa:
+        assert sorted(set(streams.values())) == sorted({row[1] for row in ecdsa._ECDSA_CONFIGS})
+    # Each stream is one unbroken run of cases. A restart after a crash therefore
     # interrupts only the stream that crashed, which one shard owns as a whole.
-    runs = [curve for curve, _ in itertools.groupby(vec["_curve"] for _, vec in cases)]
+    runs = [stream for stream, _ in itertools.groupby(vec[key] for _, vec in cases)]
     assert len(runs) == len(set(runs))
 
 
@@ -227,7 +256,7 @@ def test_every_split_gives_each_case_its_unsplit_result(
     whole = execute(test, cases, provider, monkeypatch)
     kinds = {outcome for outcome, _, _ in whole.values()}
     assert kinds == {"passed", "failed", "skipped", "xfailed"}
-    for k in SHARDS:
+    for k in shard_counts(module, test, cases):
         parts = [
             execute(test, shard, provider, monkeypatch) for shard in split(module, test, cases, k)
         ]
@@ -235,12 +264,16 @@ def test_every_split_gives_each_case_its_unsplit_result(
 
 
 def test_striping_the_curves_does_change_results(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Control: each curve's first case differs from its later ones."""
+    """Control: each curve's first case differs from its later ones.
+
+    The vector files of one curve go to different shards here.
+    """
     module, test, cases = ecdsa, ecdsa.test_ecdsa_wycheproof, ecdsa._ALL_ECDSA
     provider = Provider(cases)
     whole = execute(test, cases, provider, monkeypatch)
     for k in SHARDS:
-        shards = split(module, test, cases, k, streams={module.__name__: None})
+        files = {vec["_file"]: vec["_file"] for _, vec in cases}
+        shards = split(module, test, cases, k, streams={module.__name__: files})
         different = changed(whole, [execute(test, s, provider, monkeypatch) for s in shards])
         assert bool(different) == (k > 1)
         curves = {vec["_curve"] for vec_id, vec in cases if vec_id in different}
@@ -248,23 +281,52 @@ def test_striping_the_curves_does_change_results(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.parametrize("module,test,cases", SUITES)
-def test_a_provider_that_keeps_a_rejected_verification_active_moves_only_its_collateral(
+def test_a_provider_that_keeps_a_rejected_verification_active_changes_only_the_leak_report(
     module: ModuleType, test: Any, cases: list[Case], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The known limit: the shared session is a link that no stream describes.
+    """The shared session links cases that no stream describes.
 
-    Such a provider makes the next verification in the same process fail with
-    CKR_OPERATION_ACTIVE, so another split hits another case. The defect itself
-    has its own test. Nothing else may differ.
+    Such a provider blocks the next verification in the same process, so another
+    split blocks another case. Each blocked case is judged on a new session: its
+    own result is the one that a provider without the leak gives in every split.
     """
+    honest = execute(test, cases, Provider(cases), monkeypatch)
+    forged = {vec_id for vec_id, (_, _, own) in honest.items() if "accepted_invalid" in own}
     provider = Provider(cases, leaks=True)
-    whole = execute(test, cases, provider, monkeypatch)
-    assert any("CKR_OPERATION_ACTIVE" in reason for _, reason, _ in whole.values())
-    for k in SHARDS[1:]:
-        parts = [
-            execute(test, shard, provider, monkeypatch) for shard in split(module, test, cases, k)
-        ]
-        merged = {vec_id: result for part in parts for vec_id, result in part.items()}
-        assert any("CKR_OPERATION_ACTIVE" in reason for _, reason, _ in merged.values())
-        for vec_id in changed(whole, parts):
-            assert "CKR_OPERATION_ACTIVE" in whole[vec_id][1] + merged[vec_id][1]
+    order = [vec_id for vec_id, _ in cases]
+    reported = set()
+    for k in shard_counts(module, test, cases):
+        parts = []
+        behind_a_leak = set()
+        for shard in split(module, test, cases, k):
+            leaks: Leaks = {}
+            parts.append(execute(test, shard, provider, monkeypatch, leaks))
+            mine = [vec_id for vec_id, _ in shard]
+            for vec_id, detail in leaks.items():
+                # The report names the verification of this process that was left active.
+                assert detail["previous_operation"] == "C_VerifyInit"
+                assert detail["previous_result"] == "CKR_SIGNATURE_INVALID"
+                assert detail["previous_test"] in mine[: mine.index(vec_id)]
+            behind_a_leak |= leaks.keys()
+        assert not changed(honest, parts), k
+        # The case that matters most: an accepted forgery directly behind a leak.
+        assert forged & behind_a_leak, k
+        reported.add(tuple(vec_id for vec_id in order if vec_id in behind_a_leak))
+    # The leak reports do move. Otherwise this comparison would prove nothing.
+    assert len(reported) > 1
+
+
+@pytest.mark.parametrize("module,test,cases", SUITES)
+def test_without_the_second_attempt_a_leak_hides_forgeries(
+    module: ModuleType, test: Any, cases: list[Case], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: the comparison above does see a verdict that a leak replaced."""
+    honest = execute(test, cases, Provider(cases), monkeypatch)
+    monkeypatch.setitem(execute.__globals__, "evaluate_case", lambda _rs, run: run())
+    hidden = execute(test, cases, Provider(cases, leaks=True), monkeypatch)
+    lost = {
+        vec_id
+        for vec_id in changed(honest, [hidden])
+        if "accepted_invalid" in honest[vec_id][2] and "accepted_invalid" not in hidden[vec_id][2]
+    }
+    assert lost

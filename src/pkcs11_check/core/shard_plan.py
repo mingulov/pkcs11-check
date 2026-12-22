@@ -665,21 +665,18 @@ class ShardPlan:
     vector_algorithm: str | None = None
     observed_flags: tuple[tuple[int, int], ...] = ()
     #: Files that may be split but keep ordinary evidence: (file, case source
-    #: to stream), or None when no case depends on another. Never audited.
-    split_files: tuple[tuple[str, tuple[tuple[str, str], ...] | None], ...] = ()
+    #: to stream). Never audited.
+    split_files: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
 
     @property
-    def stream_maps(self) -> dict[str, dict[str, str] | None]:
-        return {name: None if m is None else dict(m) for name, m in self.split_files}
+    def stream_maps(self) -> dict[str, dict[str, str]]:
+        return {name: dict(m) for name, m in self.split_files}
 
 
 def _frozen_streams(
-    split_files: Mapping[str, Mapping[str, str] | None],
-) -> tuple[tuple[str, tuple[tuple[str, str], ...] | None], ...]:
-    return tuple(
-        (name, None if (m := split_files[name]) is None else tuple(sorted(m.items())))
-        for name in sorted(split_files)
-    )
+    split_files: Mapping[str, Mapping[str, str]],
+) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+    return tuple((name, tuple(sorted(split_files[name].items()))) for name in sorted(split_files))
 
 
 def _vector_flag_observations(
@@ -806,7 +803,7 @@ def _vector_partition(
     files: tuple[str, ...],
     num_shards: int,
     algorithm: str | None,
-    split_files: Mapping[str, Mapping[str, str] | None],
+    split_files: Mapping[str, Mapping[str, str]],
 ) -> tuple[tuple[str, ...], ...]:
     from pkcs11_check.core.vector_partition import partition_cases
 
@@ -842,7 +839,7 @@ def build_shard_plan(
     guard_single_owner: bool = False,
     vector_files: tuple[str, ...] = (),
     vector_algorithm: str | None = None,
-    split_files: Mapping[str, Mapping[str, str] | None] | None = None,
+    split_files: Mapping[str, Mapping[str, str]] | None = None,
 ) -> ShardPlan:
     """Validate inputs and materialize a complete plan bundle at ``out_dir``.
 
@@ -1025,7 +1022,7 @@ def build_shard_plan(
         semantic["assignment"]["split"] = {
             "algorithm": WHOLE_STREAMS,
             "cost": "case-count",
-            "files": {name: None if m is None else dict(m) for name, m in split.items()},
+            "files": {name: dict(m) for name, m in split.items()},
         }
     # Every semantic sidecar enters the plan id by digest ref.
     for rel_path, blob in shard_blobs.items():
@@ -1321,7 +1318,7 @@ def _parse_sidecar_ref(data: Any, path: str, label: str) -> dict[str, Any]:
     return obj
 
 
-def _parse_split_policy(data: Any) -> dict[str, dict[str, str] | None]:
+def _parse_split_policy(data: Any) -> dict[str, dict[str, str]]:
     """The recorded streams. The partition check proves they fit the roster."""
     obj = _require_keys(data, {"algorithm", "cost", "files"}, "split")
     files = obj["files"]
@@ -1330,7 +1327,7 @@ def _parse_split_policy(data: Any) -> dict[str, dict[str, str] | None]:
         or obj["cost"] != "case-count"
         or not isinstance(files, dict)
         or not files
-        or not all(m is None or isinstance(m, dict) for m in files.values())
+        or not all(isinstance(m, dict) for m in files.values())
     ):
         raise ShardPlanError("unsupported split policy")
     return files

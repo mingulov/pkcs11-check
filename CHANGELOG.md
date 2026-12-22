@@ -25,6 +25,18 @@ verdicts you may be used to seeing change; see "Changed".
   and SLH-DSA ACVP, and the AES CFB8, CFB128 and OFB cases) across
   workers using case counts, with `--vector-layout` to choose the
   placement.
+- `plan-shards` also splits the Wycheproof DSA and ECDSA files. All
+  vectors of one ECDSA curve, and each DSA vector file, stay together
+  and in order. These files keep their ordinary reports and give no
+  vector evidence. Such a plan uses schema 3, which older versions
+  refuse to read. `--whole-files` turns all splitting off. See
+  `docs/ci-sharding.md`.
+- A test that a rejected DSA verification ends the operation, next to
+  the existing RSA and ECDSA tests. It uses a published key, so it also
+  covers modules that only verify DSA.
+- `plan-shards` prints why it does not use a `--duration-history` file,
+  and `merge-shards --require-vectors` prints how many split-only cases
+  the requirement does not cover.
 - `merge-shards --case-junit` writes a case-level JUnit file for a
   planned merge.
 - Reviewing known classified cases: `--expected-failures` checks a short
@@ -74,9 +86,16 @@ These can move verdicts in an existing report.
   from pass to skip on every provider tried: ECDSA, which has no vectors
   in this check, and, where the module offers them, ECDSA with a hash and
   EdDSA, which sign their inputs but have no reference comparison.
+- A known-answer case that is blocked because the module left an earlier
+  operation active, and cannot cancel it, now fails with a finding that
+  names that operation. The case then runs again on a new session and its
+  own result is recorded too.
 
 ### Fixed
 
+- An invalid signature that a module accepts is no longer reported only as
+  a low-severity expected failure when an earlier operation, left active
+  by the module, blocked the first attempt at that case.
 - The check that the suite recovers from a lost initialization stopped
   with a Python error on a module that answers success with no slots
   after `C_Finalize`, as NSS does. It is now an expected failure that

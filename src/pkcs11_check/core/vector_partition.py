@@ -133,7 +133,7 @@ def partition_cases(
     workers: int,
     *,
     algorithm: str | None = None,
-    split_files: Mapping[str, Mapping[str, str] | None] | None = None,
+    split_files: Mapping[str, Mapping[str, str]] | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     """Assign one file, stream or vector exactly once. Return sorted portable IDs.
 
@@ -146,9 +146,8 @@ def partition_cases(
     These are *case* counts, not seconds. Each file is opened at most once
     per assigned slot. This does not claim optimal placement or speedup.
 
-    A split-only file maps each case source to a stream, or to None when no
-    case depends on another. Its whole streams go to the least occupied slot,
-    largest first. Without streams it is striped over all slots, like wide.
+    A split-only file maps each case source to a stream. Its whole streams go
+    to the least occupied slot, largest first.
     """
     split = dict(split_files or {})
     if algorithm is not None and algorithm not in PARTITIONS:
@@ -172,13 +171,9 @@ def partition_cases(
         raise ValueError("an empty file cannot be a work unit")
     vectors = set(vector_files)
     total = sum(len(groups[f]) for f in vectors)
-    for f in split:
-        for node in groups[f]:
-            vector_id(node)
-    streams = {f: _whole_streams(groups[f], m) for f, m in split.items() if m is not None}
-    alone = [f for f, m in split.items() if m is None]
+    streams = {f: _whole_streams(groups[f], m) for f, m in split.items()}
     # Units a split-only file adds beyond the one that every file provides.
-    extra = sum(len(s) - 1 for s in streams.values()) + sum(len(groups[f]) - 1 for f in alone)
+    extra = sum(len(s) - 1 for s in streams.values())
     capacity = len(groups) - len(vectors) + total + extra
     if workers > capacity:
         raise ValueError(f"shard count {workers} exceeds nonempty work units {capacity}")
@@ -211,10 +206,10 @@ def partition_cases(
     for f in sorted(streams, key=order):
         for members in streams[f]:
             min(buckets, key=len).extend(members)
-    for f in sorted(striped.union(alone), key=order):
+    for f in sorted(striped, key=order):
         slots = sorted(range(workers), key=lambda j: (len(buckets[j]), j))
         ordered = sorted(groups[f])
-        if f in split or algorithm != DIGITAL or workers == 1:
+        if algorithm != DIGITAL or workers == 1:
             for i, node in enumerate(ordered):
                 buckets[slots[i % workers]].append(node)
             continue

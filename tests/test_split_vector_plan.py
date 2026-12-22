@@ -1,7 +1,8 @@
 """Files that only permit splitting: whole streams per shard, and a plan that proves it.
 
 No provider and no vectors on disk. ``STREAMED`` depends on earlier cases of the
-same stream, as the ECDSA vectors do per curve. ``ALONE`` has no such dependency.
+same stream, as the ECDSA vectors do per curve. ``PER_FILE`` keeps each source
+whole, as the DSA vectors do.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from pkcs11_check.core.vector_workload import vector_workload
 from tests.test_shard_plan import _build, _reseal_plan_and_transport, _reseal_transport
 
 STREAMED = "kat/test_curves.py"
-ALONE = "kat/test_alone.py"
+PER_FILE = "kat/test_per_file.py"
 AUDITED = "kat/test_audited.py"
 ORDINARY = "kat/test_whole.py"
 
@@ -67,25 +68,39 @@ def numbered(name: str, n: int) -> tuple[str, ...]:
     return tuple(f"{name}::test_value[v{i:04d}]" for i in range(n))
 
 
+def per_file(n: int) -> tuple[str, ...]:
+    """``n`` cases from up to three interleaved source files."""
+    return tuple(f"{PER_FILE}::test_value[f{i % 3}.json:tc{i}]" for i in range(n))
+
+
+def source_of(node: str) -> str:
+    return node.partition("[")[2].partition(":")[0]
+
+
+def own_streams(nodes: tuple[str, ...]) -> dict[str, str]:
+    """Each source file is a stream of its own."""
+    return {source: source for source in map(source_of, nodes)}
+
+
 def stream_of(node: str) -> str:
-    return CURVES[node.partition("[")[2].partition(":")[0]]
+    return CURVES[source_of(node)]
 
 
 def split_plan(
     root: Path,
     k: int,
     *,
-    alone: int = 0,
+    files: int = 0,
     audited: int = 0,
     ordinary: int = 0,
-    curves: dict[str, str] | None = CURVES,
+    curves: dict[str, str] = CURVES,
     **options: Any,
 ) -> sp.ShardPlan:
     groups: dict[str, tuple[str, ...]] = {STREAMED: streamed()}
-    split: dict[str, dict[str, str] | None] = {STREAMED: curves}
-    if alone:
-        groups[ALONE] = numbered(ALONE, alone)
-        split[ALONE] = None
+    split: dict[str, dict[str, str]] = {STREAMED: curves}
+    if files:
+        groups[PER_FILE] = per_file(files)
+        split[PER_FILE] = own_streams(groups[PER_FILE])
     if audited:
         groups[AUDITED] = numbered(AUDITED, audited)
     if ordinary:
@@ -105,19 +120,19 @@ def split_plan(
     return _build(root, **kw)
 
 
-@pytest.mark.parametrize("extra", [{}, {"alone": 13}, {"alone": 5, "audited": 8, "ordinary": 21}])
+@pytest.mark.parametrize("extra", [{}, {"files": 13}, {"files": 2, "audited": 8, "ordinary": 21}])
 def test_every_shard_count_keeps_streams_whole_and_each_case_once(extra: dict[str, int]) -> None:
     groups: dict[str, tuple[str, ...]] = {STREAMED: streamed()}
-    split: dict[str, dict[str, str] | None] = {STREAMED: CURVES}
+    split: dict[str, dict[str, str]] = {STREAMED: CURVES}
     if extra:
-        groups[ALONE] = numbered(ALONE, extra["alone"])
-        split[ALONE] = None
+        groups[PER_FILE] = per_file(extra["files"])
+        split[PER_FILE] = own_streams(groups[PER_FILE])
     if "audited" in extra:
         groups[AUDITED] = numbered(AUDITED, extra["audited"])
         groups[ORDINARY] = numbered(ORDINARY, extra["ordinary"])
     declared = (AUDITED,) if "audited" in extra else ()
     streams = len(set(CURVES.values()))
-    most = streams + extra.get("alone", 0) + extra.get("audited", 0) + ("ordinary" in extra)
+    most = streams + min(extra.get("files", 0), 3) + extra.get("audited", 0) + ("ordinary" in extra)
     whole = sorted(itertools.chain.from_iterable(groups.values()))
     for k in range(1, most + 1):
         shards = partition_cases(groups, declared, k, split_files=split)
@@ -127,9 +142,8 @@ def test_every_shard_count_keeps_streams_whole_and_each_case_once(extra: dict[st
         owner = {node: i for i, nodes in enumerate(shards) for node in nodes}
         for name in set(CURVES.values()):
             assert len({owner[n] for n in groups[STREAMED] if stream_of(n) == name}) == 1
-        if ALONE in groups:
-            per_shard = [sum(n in set(groups[ALONE]) for n in nodes) for nodes in shards]
-            assert max(per_shard) - min(per_shard) <= 1
+        for source in split.get(PER_FILE, {}):
+            assert len({owner[n] for n in groups[PER_FILE] if source_of(n) == source}) == 1
         if ORDINARY in groups:
             assert len({owner[n] for n in groups[ORDINARY]}) == 1
     with pytest.raises(ValueError, match="exceeds nonempty work units"):
@@ -149,16 +163,19 @@ def test_largest_stream_goes_first_to_the_least_occupied_shard() -> None:
 
 def test_layout_does_not_depend_on_input_order() -> None:
     first = partition_cases(
-        {STREAMED: streamed(), ALONE: numbered(ALONE, 7)},
+        {STREAMED: streamed(), PER_FILE: per_file(7)},
         (),
         3,
-        split_files={STREAMED: CURVES, ALONE: None},
+        split_files={STREAMED: CURVES, PER_FILE: own_streams(per_file(7))},
     )
     second = partition_cases(
-        {ALONE: numbered(ALONE, 7)[::-1], STREAMED: streamed()[::-1]},
+        {PER_FILE: per_file(7)[::-1], STREAMED: streamed()[::-1]},
         (),
         3,
-        split_files={ALONE: None, STREAMED: dict(reversed(list(CURVES.items())))},
+        split_files={
+            PER_FILE: own_streams(per_file(7)[::-1]),
+            STREAMED: dict(reversed(list(CURVES.items()))),
+        },
     )
     assert first == second
 
@@ -190,10 +207,10 @@ def test_partition_refuses_a_streamed_case_without_a_source() -> None:
 @pytest.mark.parametrize("k", [1, 2, 3, 4])
 def test_plan_round_trip_records_the_compact_map(tmp_path: Path, k: int) -> None:
     bundle = tmp_path / "plan"
-    plan = split_plan(bundle, k, alone=9)
+    plan = split_plan(bundle, k, files=9)
     assert plan == sp.load_shard_plan(bundle)
     assert plan.vector_files == () and plan.vector_algorithm is None
-    assert plan.stream_maps == {ALONE: None, STREAMED: CURVES}
+    assert plan.stream_maps == {PER_FILE: own_streams(per_file(9)), STREAMED: CURVES}
     for name in ("plan.json", "transport.json"):
         assert json.loads((bundle / name).read_bytes())["schema"] == 3
     recorded = json.loads((bundle / "plan.json").read_bytes())["assignment"]
@@ -201,13 +218,13 @@ def test_plan_round_trip_records_the_compact_map(tmp_path: Path, k: int) -> None
     assert recorded["split"] == {
         "algorithm": "whole-streams-v1",
         "cost": "case-count",
-        "files": {ALONE: None, STREAMED: CURVES},
+        "files": {PER_FILE: own_streams(per_file(9)), STREAMED: CURVES},
     }
     assert all(s.estimated_cost == len(s.nodeids) for s in plan.shards)
 
 
 def test_audited_and_split_files_share_one_plan(tmp_path: Path) -> None:
-    plan = split_plan(tmp_path / "plan", 4, alone=9, audited=6, ordinary=3)
+    plan = split_plan(tmp_path / "plan", 4, files=9, audited=6, ordinary=3)
     assert plan == sp.load_shard_plan(tmp_path / "plan")
     assert plan.vector_files == (AUDITED,)
     assert plan.vector_algorithm == "spread-vectors-v1"
@@ -275,17 +292,18 @@ def _policy(change: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any
         lambda a: a["split"].update(extra=1),
         lambda a: a.pop("split"),
         lambda a: a.pop("partition"),
-        lambda a: a["split"]["files"].pop(ALONE),
-        lambda a: a["split"]["files"].update({"kat/absent.py": None}),
-        lambda a: a["split"]["files"].update({ALONE: {"v0001": "one"}}),
-        lambda a: a["split"]["files"].update({ALONE: []}),
+        lambda a: a["split"]["files"].pop(PER_FILE),
+        lambda a: a["split"]["files"].update({"kat/absent.py": {"a.json": "a"}}),
+        lambda a: a["split"]["files"].update({PER_FILE: {"v0001": "one"}}),
+        lambda a: a["split"]["files"].update({PER_FILE: []}),
         lambda a: a["split"]["files"].update({STREAMED: None}),
+        lambda a: a["split"]["files"].update({STREAMED: {}}),
         lambda a: a["split"]["files"][STREAMED].pop("p521.json"),
         lambda a: a["split"]["files"][STREAMED].update({"unused.json": "p521"}),
         lambda a: a["split"]["files"][STREAMED].update({"p521.json": 521}),
         lambda a: a["split"]["files"][STREAMED].update({"k1-sha512.json": "p256"}),
         lambda a: a.update(
-            partition={"algorithm": "spread-vectors-v1", "cost": "case-count", "files": [ALONE]}
+            partition={"algorithm": "spread-vectors-v1", "cost": "case-count", "files": [PER_FILE]}
         ),
         lambda a: a.update(partition={"algorithm": None, "cost": "case-count", "files": []}),
     ],
@@ -294,7 +312,7 @@ def test_reader_refuses_resealed_split_policy_drift(
     tmp_path: Path, change: Callable[[dict[str, Any]], None]
 ) -> None:
     root = tmp_path / "plan"
-    split_plan(root, 3, alone=9)
+    split_plan(root, 3, files=9)
     _reseal_plan_and_transport(root, _policy(change))
     with pytest.raises(sp.ShardPlanError):
         sp.load_shard_plan(root)
@@ -303,7 +321,7 @@ def test_reader_refuses_resealed_split_policy_drift(
 @pytest.mark.parametrize(
     "options",
     [
-        {"split_files": {STREAMED: CURVES, "missing.py": None}},
+        {"split_files": {STREAMED: CURVES, "missing.py": {"a.json": "a"}}},
         {"split_files": {STREAMED: {**CURVES, "unused.json": "p521"}}},
         {"vector_files": (STREAMED,)},
         {"vector_algorithm": "wide-stripe-v1"},
@@ -364,7 +382,7 @@ def test_split_files_belong_to_the_workload_identity(tmp_path: Path) -> None:
 
 
 def test_inspection_reports_a_split_file_without_calling_it_audited(tmp_path: Path) -> None:
-    plan = split_plan(tmp_path / "plan", 3, alone=9, ordinary=4)
+    plan = split_plan(tmp_path / "plan", 3, files=9, ordinary=4)
     report = inspect_plan(plan, review_above=20)
     assert report["basis"] == "admitted-node-count"
     assert report["vector_algorithm"] is None
@@ -372,12 +390,12 @@ def test_inspection_reports_a_split_file_without_calling_it_audited(tmp_path: Pa
     assert all(job["vector_nodes"] == 0 for job in report["jobs"])
     assert {n: f["disposition"] for n, f in report["files"].items()} == {
         STREAMED: "split-vectors",
-        ALONE: "split-vectors",
+        PER_FILE: "split-vectors",
         ORDINARY: "unknown",
     }
     # The largest stream has 20 cases, but one shard may hold several streams.
     assert report["files"][STREAMED]["assigned_slots"] == 3
-    assert report["files"][ALONE]["assigned_slots"] == 3
+    assert report["files"][PER_FILE]["assigned_slots"] == 2
 
 
 @pytest.mark.parametrize(
@@ -400,3 +418,18 @@ def test_vector_evidence_consumers_ignore_split_files(tmp_path: Path) -> None:
     mixed = split_plan(tmp_path / "mixed", 2, audited=4)
     checks = VectorChecks(mixed, preserve=None, record=True)
     assert checks.observed == 0
+
+
+def test_reader_refuses_a_split_plan_that_claims_file_durations(tmp_path: Path) -> None:
+    root = tmp_path / "plan"
+    split_plan(root, 3)
+    path = root / "plan.json"
+    recorded = json.loads(path.read_bytes())["history"]
+    assert recorded["status"] == "absent"
+
+    def accept(plan: dict[str, Any]) -> None:
+        plan["history"].update(status="accepted", receipt_sha256="b" * 64)
+
+    _reseal_plan_and_transport(root, accept)
+    with pytest.raises(sp.ShardPlanError, match="file durations cannot be used"):
+        sp.load_shard_plan(root)

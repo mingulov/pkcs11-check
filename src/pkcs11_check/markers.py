@@ -68,7 +68,8 @@ MARKER_DEFINITIONS: list[MarkerDef] = [
     MarkerDef("slow", "Long-running test"),
     MarkerDef(
         "split_vectors",
-        "Allow planned partitioning of exact vec_id cases; stream= names what stays together",
+        "Allow planned partitioning of exact vec_id cases; stream= names the vec key whose "
+        "equal values stay together",
     ),
     MarkerDef("needs_mechanism", "Test needs a specific PKCS#11 mechanism"),
     MarkerDef("needs_function", "Test needs a specific PKCS#11 C_* function to be present"),

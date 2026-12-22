@@ -340,6 +340,14 @@ def _merge_planned_command(
             f"vector-requirement: {requirement['policy']} satisfied={satisfied} "
             f"files-without-checks={len(requirement['without_checks'])}"
         )
+        split_only = expected_plan.stream_maps
+        uncovered = sum(n.partition("::")[0] in split_only for n in expected_plan.admitted)
+        if uncovered:
+            console.print(
+                f"vector-requirement does not cover {uncovered} split-only case(s) in "
+                f"{len(split_only)} file(s): they have no vector evidence",
+                soft_wrap=True,
+            )
     checks = plan_block.get("vector_checks") if isinstance(plan_block, dict) else None
     if isinstance(checks, dict):
         satisfied = satisfied and checks["satisfied"] is True
@@ -1147,7 +1155,7 @@ def _plan_shards_inner(
         eligible_split = {} if whole_files else split_declarations(siblings)
         selected_split = {} if whole_files else split_declarations(selected_forms)
         if selected_split.keys() != eligible_split.keys() or any(
-            streams is not None and not streams.items() <= (eligible_split[name] or {}).items()
+            not streams.items() <= eligible_split[name].items()
             for name, streams in selected_split.items()
         ):
             _planner_fail("split vector declaration drift in selection")
@@ -1385,10 +1393,16 @@ def _plan_shards_inner(
                 f"{plan.vector_algorithm}: {len(plan.vector_files)} declared file(s), "
                 "case-count proxy; duration and applicability unknown"
             )
+        if plan.duration_history.status == "ignored":
+            console.print(
+                f"duration history not used: {plan.duration_history.ignored_reason}",
+                soft_wrap=True,
+            )
         for name, streams in plan.stream_maps.items():
-            count = 0 if streams is None else len(set(streams.values()))
-            unit = f"{count} streams" if count else "independent cases"
-            console.print(f"split-only: {name} {unit}, no vector evidence", soft_wrap=True)
+            count = len(set(streams.values()))
+            console.print(
+                f"split-only: {name} {count} stream(s), no vector evidence", soft_wrap=True
+            )
         if not plan.vector_files and not plan.split_files:
             status = plan.duration_history.status
             basis = "file-duration-history" if status == "accepted" else "basename-hints"

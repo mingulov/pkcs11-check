@@ -19,7 +19,7 @@ SUFFIX = ".vectors.json"
 INVALID_VECTOR = "_invalid_independent_vector_id"
 SPLIT_SUFFIX = ".split.json"
 INVALID_SPLIT = "_invalid_split_vector"
-#: Collected with every split-only case. The bare form: it depends on no other case.
+#: Collected with every split-only case, followed by the name of its stream.
 SPLIT_STREAM = "_split_vector_stream:"
 _PROTECTED = frozenset(
     {
@@ -75,8 +75,6 @@ def split_token(item: Any, nodeid: str) -> str:
     marks = list(item.iter_markers(SPLIT_MARK))
     if len(marks) != 1 or marks[0].args or not valid_vector_item(item, nodeid):
         return INVALID_SPLIT
-    if not marks[0].kwargs:
-        return SPLIT_STREAM
     key = marks[0].kwargs.get("stream")
     vec = item.callspec.params.get("vec")
     if set(marks[0].kwargs) != {"stream"} or type(key) is not str or not isinstance(vec, Mapping):
@@ -87,14 +85,14 @@ def split_token(item: Any, nodeid: str) -> str:
 
 def split_declarations(
     forms: Sequence[tuple[str, str, str, tuple[str, ...]]],
-) -> dict[str, dict[str, str] | None]:
-    """Files that only permit splitting: case source to stream, or None.
+) -> dict[str, dict[str, str]]:
+    """Files that only permit splitting: case source to stream.
 
     The same admission as an independent vector file: the entire file opts
     in, IDs are exact and protected contracts stay atomic. One source with
     two streams could not be recorded compactly, so it is refused.
     """
-    declared: dict[str, dict[str, str] | None] = {}
+    declared: dict[str, dict[str, str]] = {}
     ordinary = set()
     for nodeid, _, _, markers in forms:
         file = nodeid.partition("::")[0]
@@ -110,10 +108,10 @@ def split_declarations(
         ):
             raise ValueError(f"invalid or protected split vector: {nodeid!r}")
         stream = tokens[0].removeprefix(SPLIT_STREAM)
-        streams = declared.setdefault(file, {} if stream else None)
-        if (streams is None) == bool(stream):
-            raise ValueError(f"split vector file mixes streams and lone cases: {nodeid!r}")
-        if streams is not None and streams.setdefault(vector_source(nodeid), stream) != stream:
+        if not stream:
+            raise ValueError(f"invalid or protected split vector: {nodeid!r}")
+        streams = declared.setdefault(file, {})
+        if streams.setdefault(vector_source(nodeid), stream) != stream:
             raise ValueError(f"vector source belongs to two streams: {nodeid!r}")
     if not ordinary.isdisjoint(declared):
         raise ValueError("partial split vector file declaration")
@@ -124,7 +122,7 @@ def write_split_scope(
     path: Path,
     parent: tuple[str, ...],
     assigned: tuple[str, ...],
-    streams: Mapping[str, str] | None,
+    streams: Mapping[str, str],
 ) -> None:
     """One whole-file launch: the admitted file, this shard's part and the planned streams."""
     path.write_text(

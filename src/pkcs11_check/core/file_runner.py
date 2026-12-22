@@ -1951,14 +1951,14 @@ def _vector_parent_for_target(binding: Any, target: str) -> tuple[str, ...] | No
 
 def _split_scope_for_target(
     binding: Any, target: str
-) -> tuple[tuple[str, ...], dict[str, str] | None] | None:
+) -> tuple[tuple[str, ...], dict[str, str]] | None:
     """The admitted file and planned streams of a whole split-only file target."""
     if "::" in target:
         return None
     owner = normalize_nodeid(target)
     for path, ids, streams in getattr(binding, "split_parents", ()):
         if normalize_nodeid(path) == owner:
-            return ids, None if streams is None else dict(streams)
+            return ids, dict(streams)
     return None
 
 

@@ -49,15 +49,15 @@ def test_the_marker_is_registered_for_every_run() -> None:
     assert SPLIT_MARK in {m.name for m in MARKER_DEFINITIONS}
 
 
-def test_token_names_the_stream_or_states_that_the_case_stands_alone() -> None:
+def test_token_names_the_stream_of_the_case() -> None:
     assert token(item("a.json:tc1", {"_curve": "k1"})) == SPLIT_STREAM + "k1"
-    assert token(item("a.json:tc1", {"_curve": "k1"}, pytest.mark.split_vectors)) == SPLIT_STREAM
-    assert token(item("v1", None, pytest.mark.split_vectors)) == SPLIT_STREAM
 
 
 @pytest.mark.parametrize(
     "bad",
     [
+        item("a.json:tc1", {"_curve": "k1"}, pytest.mark.split_vectors),
+        item("v1", None, pytest.mark.split_vectors),
         item("a.json:tc1", {}),
         item("a.json:tc1", {"_curve": ""}),
         item("a.json:tc1", {"_curve": None}),
@@ -95,14 +95,14 @@ def test_declarations_give_one_compact_map_per_file() -> None:
         form("b.json:tc1", *of("k1")),
         form("a.json:tc2", *of("k1")),
         form("c.json:tc1", *of("p521")),
-        form("v1", *of(""), file="kat/test_alone.py"),
-        form("v2", *of(""), file="kat/test_alone.py"),
+        form("a.json:tc1", *of("a.json"), file="kat/test_per_file.py"),
+        form("b.json:tc1", *of("b.json"), file="kat/test_per_file.py"),
         form("v1", VECTOR_MARK, file="kat/test_audited.py"),
         form("v1", file="kat/test_whole.py"),
     ]
     assert split_declarations(forms) == {
         FILE: {"a.json": "k1", "b.json": "k1", "c.json": "p521"},
-        "kat/test_alone.py": None,
+        "kat/test_per_file.py": {"a.json": "a.json", "b.json": "b.json"},
     }
     # The permission to split never enters the audited set.
     assert vector_declarations(forms) == {"kat/test_audited.py"}
@@ -112,8 +112,8 @@ def test_declarations_give_one_compact_map_per_file() -> None:
     "forms,reason",
     [
         ([form("a.json:tc1", *of("k1")), form("a.json:tc2", *of("p521"))], "two streams"),
-        ([form("a.json:tc1", *of("k1")), form("b.json:tc1", *of(""))], "mixes"),
-        ([form("b.json:tc1", *of("")), form("a.json:tc1", *of("k1"))], "mixes"),
+        ([form("a.json:tc1", *of("k1")), form("b.json:tc1", *of(""))], "invalid"),
+        ([form("b.json:tc1", *of(""))], "invalid"),
         ([form("a.json:tc1", *of("k1")), form("a.json:tc2")], "partial"),
         ([form("tc1", *of("k1"))], "source"),
         ([form("a.json:tc1", SPLIT_MARK)], "invalid"),
@@ -174,7 +174,7 @@ def test_child_accepts_its_stream_and_a_retry_of_the_rest(tmp_path: Path) -> Non
         "file-no-longer-whole",
         "plan-names-another-stream",
         "plan-names-an-absent-source",
-        "plan-says-independent",
+        "plan-names-no-stream",
     ],
 )
 def test_child_refuses_drift_before_filters(tmp_path: Path, items: list[Any], streams: Any) -> None:
@@ -247,12 +247,16 @@ def test_only_a_whole_file_launch_proves_the_planned_file(tmp_path: Path, root: 
     assert Path(env[ALLOWED_NODEIDS_ENV]).read_text(encoding="utf-8") == unit + "\n"
 
 
+S = (("a.json", "k1"),)
+
+
 @pytest.mark.parametrize(
     "parents,vectors",
     [
-        ((("a/test_x.py", ("one",), None), ("a/test_x.py", ("two",), None)), ()),
-        ((("a/test_x.py", ("one",), None),), (("a/test_x.py", ("one",)),)),
-        ((("a/test_x.py", (), None),), ()),
+        ((("a/test_x.py", ("one",), S), ("a/test_x.py", ("two",), S)), ()),
+        ((("a/test_x.py", ("one",), S),), (("a/test_x.py", ("one",)),)),
+        ((("a/test_x.py", (), S),), ()),
+        ((("a/test_x.py", ("one",), None),), ()),
         ((("a/test_x.py", ("one",), ()),), ()),
         ((("a/test_x.py", ("one",)),), ()),
     ],

@@ -169,8 +169,8 @@ def _load_dsa_vectors() -> list[tuple[str, dict[str, Any]]]:
 
 _ALL_DSA_VECTORS = _load_dsa_vectors()
 if _ALL_DSA_VECTORS:
-    # The cases share a session but no result, so each may run in any shard.
-    pytestmark.append(pytest.mark.split_vectors)
+    # One vector file stays whole and in order; different files may run in any shard.
+    pytestmark.append(pytest.mark.split_vectors(stream="_file"))
 
 
 def _xfail_if_dsa_runtime_reject(exc: AssertionError, label: str) -> NoReturn:

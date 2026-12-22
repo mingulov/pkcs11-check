@@ -91,7 +91,7 @@ class ShardBinding:
     #: Split-only files: the admitted file and its planned streams, which a
     #: whole-file launch proves again. Other shards' cases ride the runner's
     #: ordinary deselection, so crash handling treats the file as ordinary.
-    split_parents: tuple[tuple[str, tuple[str, ...], tuple[tuple[str, str], ...] | None], ...] = ()
+    split_parents: tuple[tuple[str, tuple[str, ...], tuple[tuple[str, str], ...]], ...] = ()
 
     def __post_init__(self) -> None:
         _require_int(self.shard_index, "shard_index")
@@ -140,7 +140,8 @@ class ShardBinding:
             and type(row[1]) is tuple
             and row[1]
             and all(isinstance(n, str) and n for n in row[1])
-            and (row[2] is None or (type(row[2]) is tuple and row[2]))
+            and type(row[2]) is tuple
+            and row[2]
             for row in self.split_parents
         ):
             raise ShardAdmissionError("invalid split parent binding")
