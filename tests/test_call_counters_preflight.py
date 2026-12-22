@@ -650,6 +650,7 @@ class TestHarnessErrorBlocksProvider:
             )
 
         monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _counter_failure)
+        monkeypatch.chdir(tmp_path)
         result = PlainCliRunner().invoke(
             app, ["test", "--module", str(module), "--ignore-disabled-tests"]
         )

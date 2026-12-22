@@ -842,7 +842,21 @@ def generate_raw_standard(*, header: Path, out_types: Path, out_metadata: Path) 
 
 
 def main() -> None:
-    generate_raw_standard(header=HEADER, out_types=OUT_TYPES, out_metadata=OUT_METADATA)
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Generate the PKCS#11 types and metadata modules.")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=OUT_TYPES.parent,
+        help="folder for types_std.py and metadata_std.py (default: the package itself)",
+    )
+    folder: Path = parser.parse_args().output_dir
+    generate_raw_standard(
+        header=HEADER,
+        out_types=folder / OUT_TYPES.name,
+        out_metadata=folder / OUT_METADATA.name,
+    )
 
 
 if __name__ == "__main__":

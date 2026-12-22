@@ -6,11 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from typer.testing import CliRunner
-
 from pkcs11_check.cli.app import app
+from tests._plain_cli_runner import PlainCliRunner
 
-runner = CliRunner()
+runner = PlainCliRunner()
 
 
 def _report(nodeid: str, when: str, outcome: str, **extra: Any) -> dict[str, Any]:

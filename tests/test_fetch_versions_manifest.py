@@ -28,7 +28,7 @@ from pkcs11_check.cli.fetch_cmd import (
     _read_fetched_versions,
     _record_fetched_version,
 )
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 runner = PlainCliRunner()
 
@@ -531,7 +531,7 @@ def test_status_reports_squat_as_missing_control(tmp_path: Path) -> None:
     manifest = _load_manifest()
     name = next(iter(manifest))
     (tmp_path / name).write_text("squatter", encoding="utf-8")
-    shown = runner.invoke(
+    shown = PIPED.invoke(
         app, ["fetch-data", "--status", "--output", "json", "--data-dir", str(tmp_path)]
     )
     assert shown.exit_code == 0, shown.output

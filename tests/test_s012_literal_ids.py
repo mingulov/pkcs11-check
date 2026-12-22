@@ -1,11 +1,10 @@
 import json
 from pathlib import Path
 
-from typer.testing import CliRunner
-
 from pkcs11_check.cli.app import app
+from tests._plain_cli_runner import PlainCliRunner
 
-runner = CliRunner()
+runner = PlainCliRunner()
 
 
 def _results(path: Path, target: str, status: str) -> None:

@@ -1394,6 +1394,37 @@ def _unique_probe_name(prefix: str) -> str:
     return f"{prefix}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
 
+def _child_of_head() -> str:
+    """A commit with HEAD's content that no ref and no `git describe` of HEAD reaches."""
+    author = {
+        f"GIT_{role}_{field}": value
+        for role in ("AUTHOR", "COMMITTER")
+        for field, value in (("NAME", "probe"), ("EMAIL", "probe@example.invalid"))
+    }
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "probe"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        env={**os.environ, **author},
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+@requires_git_tracked_files
+def test_temporary_tag_is_invisible_to_the_version_of_the_checkout() -> None:
+    describe = ["git", "-C", str(REPO_ROOT), "describe", "--tags", "--always"]
+    with _temporary_tag("v9.9.9-probe-describe") as tag:
+        seen = subprocess.run(describe, capture_output=True, encoding="utf-8", timeout=30)
+        diff = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "diff", "--quiet", "HEAD", tag], timeout=30
+        )
+    assert seen.returncode == 0 and tag not in seen.stdout
+    assert diff.returncode == 0
+
+
 @contextlib.contextmanager
 def _temporary_tag(prefix: str, target: str = "HEAD") -> Iterator[str]:
     """Ephemeral `v9.9.9-probe-*` tag for tag-bound regen tests (deleted after).
@@ -1402,8 +1433,14 @@ def _temporary_tag(prefix: str, target: str = "HEAD") -> Iterator[str]:
     name is unique per run, created at test start and deleted in
     `finally`. No delete-first sweep: unique names cannot poison a
     retry, and sweeping a pattern would endanger concurrent runs.
+
+    HEAD is tagged through a throwaway child commit with the same tree. A tag on
+    HEAD itself would be the version `git describe` reports to every other test
+    process that uses this checkout meanwhile.
     """
     name = _unique_probe_name(prefix)
+    if target == "HEAD":
+        target = _child_of_head()
     proc = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "tag", name, target],
         capture_output=True,
@@ -2232,7 +2269,7 @@ def test_regen_roundtrip_at_head_tag(tmp_path: Path) -> None:
     and relative --out resolution against the caller's cwd.
     """
     with _temporary_tag("v9.9.9-probe-roundtrip") as tag:
-        head = _rev_parse("HEAD")
+        tagged = _rev_parse(f"{tag}^{{commit}}")
         first = _run_regen("--tag", tag, "--out", "regen-r1.json", cwd=tmp_path)
         assert first.returncode == 0, first.stderr
         assert "guard test passed" in first.stdout, first.stdout
@@ -2265,7 +2302,7 @@ def test_regen_roundtrip_at_head_tag(tmp_path: Path) -> None:
     assert data["inputs"]["include_disabled"] is True
     assert data["inputs"]["collector"] == "pytest --collect-only"
     assert data["inputs"]["pytest"] == pytest.__version__
-    assert data["inputs"]["source_commit"] == head
+    assert data["inputs"]["source_commit"] == tagged
     # New rosters store test-level ids (no selector brackets survive).
     assert data["nodeids"] == sorted(set(data["nodeids"]))
     assert all(n == nodeids.test_level(n) for n in data["nodeids"])

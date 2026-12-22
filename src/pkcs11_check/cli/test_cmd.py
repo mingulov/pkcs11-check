@@ -3028,11 +3028,8 @@ def _run_planned_shard(
                     counters=census_counters,
                     **identify,
                 )
-                preflight_ok = (
-                    manifest.status == "ok"
-                    and not manifest.error
-                    and not any("error" in info for info in manifest.mechanism_info.values())
-                )
+                # Entries without a reliable answer are part of the identity compared below.
+                preflight_ok = manifest.status == "ok" and not manifest.error
             except Exception:  # noqa: BLE001 - any probe fault is a refusal
                 preflight_ok = False
                 manifest = None

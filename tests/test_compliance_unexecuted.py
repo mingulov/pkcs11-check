@@ -10,7 +10,7 @@ import pytest
 
 from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 
 _ROOT = "src/pkcs11_check/testcases/"
 _KAT = _ROOT + "test_hkdf_data_kat.py"
@@ -41,7 +41,7 @@ def _report(
         "units": [{"returncode": 0, "duration_s": 0.0, **unit}],
     }
     results.write_text(json.dumps(payload), encoding="utf-8")
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["compliance-report", "--module", str(module), "--results", str(results)]
     )
     assert result.exit_code == 0, result.output

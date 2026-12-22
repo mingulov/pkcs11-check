@@ -14,7 +14,7 @@ from pkcs11_check.cli import profile_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import file_runner
 from pkcs11_check.raw.api import RawPKCS11
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 from tests._profile_provider_audit import PROFILE_PROVIDER_AUDIT
 from tests.test_profile_command import _inert_preflight
 from tests.test_provider_profile_report import _cli
@@ -244,11 +244,10 @@ def test_implicit_breadth_order_reaches_two_families_before_budget_stops_real_wo
         "unstarted_units": 2,
     }
 
-    runner = PlainCliRunner()
-    preview = runner.invoke(app, ["profile", "--list", "--full", "--ignore", planned[2]])
+    preview = PIPED.invoke(app, ["profile", "--list", "--full", "--ignore", planned[2]])
     assert preview.exit_code == 0, (preview.output, preview.exception)
     assert preview.stdout.splitlines() == [planned[0], planned[1], planned[3]]
-    explicit = runner.invoke(
+    explicit = PIPED.invoke(
         app,
         [
             "profile",
