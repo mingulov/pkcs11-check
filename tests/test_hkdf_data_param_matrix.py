@@ -402,3 +402,31 @@ def test_salt_key_mismatched_readback_caught_by_consistency_check(
     assert rec.outcome == "fail"
     assert rec.label == "CKM_HKDF_DATA matrix salt-key readback"
     assert rec.mechanism is None
+
+
+@pytest.mark.parametrize(
+    ("case_id", "refused_call", "outcome"),
+    [
+        ("salt-key", 1, "skip"),  # The module does not support a salt given as a key.
+        ("salt-key", 2, "xfail"),  # It does: the first derivation worked.
+        ("salt-null", 1, "xfail"),  # Any other parameter shape is a deviation.
+    ],
+)
+def test_matrix_parameter_refusal_skips_only_the_unsupported_salt_key(
+    monkeypatch: pytest.MonkeyPatch, case_id: str, refused_call: int, outcome: str
+) -> None:
+    calls = 0
+
+    def _derive(*args: Any, **kwargs: Any) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == refused_call:
+            raise CkrAssertionError("refused", int(CKR_MECHANISM_PARAM_INVALID))
+        return 40 + calls
+
+    _stub_harness(monkeypatch, _derive, output=_expected_output(case_id))
+    expected = pytest.skip.Exception if outcome == "skip" else pytest.xfail.Exception
+    with pytest.raises(expected):
+        hkdf.TestHKDFData().test_hkdf_data_param_matrix(
+            _rs(), dict(hkdf._HKDF_DATA_MATRIX[case_id])
+        )

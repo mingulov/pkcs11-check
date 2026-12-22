@@ -1037,25 +1037,33 @@ def _comparable(value: Any) -> Any:
 
 
 def _gen_restricted_aes_key(rs: Any, *attributes: PackedAttribute) -> int:
-    """Generate a session AES key; a refused attribute is a missing capability, not a verdict."""
+    """Generate a session AES key; only a restricting list or template may be unknown (skip)."""
     _require_aes_keygen(rs)
     tmpl = template(attr_ulong(CKA_VALUE_LEN, 16), attr_bool(CKA_TOKEN, False), *attributes)
     handle = CK_OBJECT_HANDLE(0)
     rv = rs.raw.C_GenerateKey(
         rs.sh, mech_simple(CKM_AES_KEY_GEN).byref(), tmpl.ptr, tmpl.count, byref(handle)
     )
-    if rv == CKR_ATTRIBUTE_TYPE_INVALID:
+    optional = (CKA_ALLOWED_MECHANISMS, CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE)
+    if rv == CKR_ATTRIBUTE_TYPE_INVALID and any(
+        item.attribute.type in optional for item in attributes
+    ):
         pytest.skip("The module does not know the restricting attribute of the source key")
     if rv != CKR_OK:
         xfail_as(
             "not_operational",
-            label="restricted source key",
+            label="AES key for the copy test",
             operation="C_GenerateKey",
             mechanism="CKM_AES_KEY_GEN",
             expected=CKR_OK,
             actual=rv,
         )
     return handle.value
+
+
+def _destroy_all(rs: Any, *handles: int) -> None:
+    for handle in filter(None, handles):
+        destroy_quietly(rs.raw, rs.sh, handle)
 
 
 def _refusal(operation: Callable[[int], bytes], key: int) -> CkrAssertionError | None:
@@ -1070,6 +1078,7 @@ def _refusal(operation: Callable[[int], bytes], key: int) -> CkrAssertionError |
 def _check_copy_keeps_restriction(
     rs: Any,
     source: int,
+    unrestricted: int,
     change: str,
     *,
     attributes: tuple[int, ...],
@@ -1082,7 +1091,9 @@ def _check_copy_keeps_restriction(
     """Compare the attributes and the effect of a restriction on a key and on its copy.
 
     PKCS#11 v3.2 sections 4.1.3 and 5.7.2: C_CopyObject changes the attributes that the
-    template names, so every other attribute carries over.
+    template names, so every other attribute carries over. The key *unrestricted* shows that
+    the forbidden use works without the restriction, so that its refusal means something. The
+    copy may refuse with the code of the source: whether that code is right is not at stake.
     """
     label = f"C_CopyObject ({change}) of a restricted key"
     context: dict[str, Any] = {"operation": operation, "mechanism": mechanism, "kind": "policy"}
@@ -1090,12 +1101,21 @@ def _check_copy_keeps_restriction(
         expected_output = permitted(source)
     except CkrAssertionError as exc:
         xfail_as("not_operational", label=f"{label}: permitted use", actual=exc.rv, **context)
-    enforced = _refusal(forbidden, source) is not None
-    if not enforced:
+    refused = _refusal(forbidden, source)
+    unusable = _refusal(forbidden, unrestricted)
+    if refused is None:
         record_as(
             "honest_deviation",
             label=f"{label}: source is not restricted",
             summary=f"{label}: the source itself allows the use, so the copy proves nothing",
+            **context,
+        )
+    elif unusable is not None:
+        record_as(
+            "not_operational",
+            label=f"{label}: forbidden use with an unrestricted key",
+            summary=f"{label}: unproven, a key without the restriction refuses the use too",
+            actual=unusable.rv,
             **context,
         )
 
@@ -1144,11 +1164,11 @@ def _check_copy_keeps_restriction(
                     label=f"{label}: output of the copy",
                     **{**context, "kind": "crypto"},
                 )
-        if enforced:
-            refused = _refusal(forbidden, copy)
+        if refused is not None and unusable is None:
+            copy_refused = _refusal(forbidden, copy)
             negative_rv_record(
-                CKR_OK if refused is None else refused.rv,
-                refusals,
+                CKR_OK if copy_refused is None else copy_refused.rv,
+                (*refusals, refused.rv),
                 label=f"{label}: use that the source refuses",
                 **context,
             )
@@ -1169,10 +1189,15 @@ class TestCopyKeepsRestrictions:
         source = _gen_restricted_aes_key(
             rs, *(attr_bool(flag, flag == CKA_ENCRYPT) for flag in _COPIED_USAGE_FLAGS)
         )
+        unrestricted = 0
         try:
+            unrestricted = _gen_restricted_aes_key(
+                rs, attr_bool(CKA_ENCRYPT, True), attr_bool(CKA_DECRYPT, True)
+            )
             _check_copy_keeps_restriction(
                 rs,
                 source,
+                unrestricted,
                 change,
                 attributes=_COPIED_USAGE_FLAGS,
                 permitted=lambda key: encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
@@ -1182,7 +1207,7 @@ class TestCopyKeepsRestrictions:
                 mechanism="CKM_AES_ECB",
             )
         finally:
-            destroy_quietly(rs.raw, rs.sh, source)
+            _destroy_all(rs, source, unrestricted)
 
     def test_copy_keeps_allowed_mechanisms(self, p11_raw_session: Any, change: str) -> None:
         """The copy of an ECB-only key has the same mechanism list and refuses CBC."""
@@ -1194,10 +1219,13 @@ class TestCopyKeepsRestrictions:
             attr_bool(CKA_ENCRYPT, True),
             attr_array(CKA_ALLOWED_MECHANISMS, [int(CKM_AES_ECB)]),
         )
+        unrestricted = 0
         try:
+            unrestricted = _gen_restricted_aes_key(rs, attr_bool(CKA_ENCRYPT, True))
             _check_copy_keeps_restriction(
                 rs,
                 source,
+                unrestricted,
                 change,
                 attributes=(CKA_ALLOWED_MECHANISMS,),
                 permitted=lambda key: encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
@@ -1214,7 +1242,7 @@ class TestCopyKeepsRestrictions:
                 mechanism="CKM_AES_CBC",
             )
         finally:
-            destroy_quietly(rs.raw, rs.sh, source)
+            _destroy_all(rs, source, unrestricted)
 
     @pytest.mark.parametrize(
         "attribute", [CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE], ids=["wrap", "unwrap"]
@@ -1226,13 +1254,13 @@ class TestCopyKeepsRestrictions:
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_WRAP), int(CKF_WRAP))
         skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_WRAP), int(CKF_UNWRAP))
+        usage = (attr_bool(CKA_WRAP, True), attr_bool(CKA_UNWRAP, True))
         source = _gen_restricted_aes_key(
-            rs,
-            attr_bool(CKA_WRAP, True),
-            attr_bool(CKA_UNWRAP, True),
-            attr_template(attribute, template(attr_bool(CKA_ENCRYPT, True))),
+            rs, *usage, attr_template(attribute, template(attr_bool(CKA_ENCRYPT, True)))
         )
+        unrestricted = 0
         targets: dict[bool, int] = {}
+        blobs: dict[int, bytes] = {}
 
         def wrap(key: int, matching: bool) -> bytes:
             return wrap_key(rs.raw, rs.sh, key, targets[matching], CKM_AES_KEY_WRAP)
@@ -1244,11 +1272,13 @@ class TestCopyKeepsRestrictions:
                 CKA_TOKEN: False,
                 CKA_ENCRYPT: matching,
             }
-            handle = unwrap_key(rs.raw, rs.sh, key, wrapped, CKM_AES_KEY_WRAP, attrs)
+            blob = blobs.get(key, blobs[source])  # The copy has the value of the source.
+            handle = unwrap_key(rs.raw, rs.sh, key, blob, CKM_AES_KEY_WRAP, attrs)
             destroy_quietly(rs.raw, rs.sh, handle)
             return b""
 
         try:
+            unrestricted = _gen_restricted_aes_key(rs, *usage)
             for matching in (True, False):
                 targets[matching] = _gen_restricted_aes_key(
                     rs,
@@ -1260,7 +1290,7 @@ class TestCopyKeepsRestrictions:
             if attribute == CKA_UNWRAP_TEMPLATE:
                 use, refusals = unwrap, (CKR_TEMPLATE_INCONSISTENT,)
                 try:
-                    wrapped = wrap(source, True)
+                    blobs = {key: wrap(key, True) for key in (source, unrestricted)}
                 except CkrAssertionError as exc:
                     xfail_as(
                         "not_operational",
@@ -1272,6 +1302,7 @@ class TestCopyKeepsRestrictions:
             _check_copy_keeps_restriction(
                 rs,
                 source,
+                unrestricted,
                 change,
                 attributes=(attribute,),
                 permitted=lambda key: use(key, True),
@@ -1281,5 +1312,4 @@ class TestCopyKeepsRestrictions:
                 mechanism="CKM_AES_KEY_WRAP",
             )
         finally:
-            for handle in (*targets.values(), source):
-                destroy_quietly(rs.raw, rs.sh, handle)
+            _destroy_all(rs, *targets.values(), source, unrestricted)

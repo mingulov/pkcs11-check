@@ -20,8 +20,9 @@ self-contradiction → ``fail``).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from ctypes import byref, c_ubyte, c_ulong, sizeof
-from typing import Any, NoReturn
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -815,16 +816,14 @@ class TestHkdfDeriveTemplateEnforcement:
 class TestUnwrapTemplateRepeatedAttributes:
     """A repeated attribute must not bypass the CKA_UNWRAP_TEMPLATE of the unwrapping key."""
 
-    @pytest.mark.parametrize("conflict", ["last", "first"])
-    def test_unwrap_template_with_repeated_attributes(
-        self, p11_raw_session: Any, conflict: str
-    ) -> None:
+    def test_unwrap_template_with_repeated_attributes(self, p11_raw_session: Any) -> None:
         """Unwrap with two values for CKA_SENSITIVE and CKA_EXTRACTABLE, one of them forbidden.
 
-        PKCS#11 v3.2 section 5.18.3: a conflict with CKA_UNWRAP_TEMPLATE SHALL give
+        PKCS#11 v3.2 section 5.18.4: a conflict with CKA_UNWRAP_TEMPLATE SHALL give
         CKR_TEMPLATE_INCONSISTENT; section 4.1.1 item 5 names two different values for one
-        attribute as an inconsistent template. A readable key is a bypass (fail); an accepted
-        request that still gives a sealed key is a deviation (xfail).
+        attribute as an inconsistent template. A key without the protection is a bypass (fail);
+        an accepted request that still gives a protected key is a deviation (xfail). Both
+        orders are tested, because a module may keep the first value or the last.
         """
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_WRAP), int(CKF_WRAP))
@@ -838,6 +837,16 @@ class TestUnwrapTemplateRepeatedAttributes:
             purpose="unwrap-template target key",
         )
         kek = CK_OBJECT_HANDLE(0)
+
+        def read_value(attrs: Mapping[Any, Any], label: str) -> Any:
+            return attr_or_record(
+                attrs,
+                CKA_VALUE,
+                label=label,
+                inherit_mechanism=False,
+                strict_delivery=True,
+                sensitive_is_conformant=True,
+            )
 
         def unwrap(*attributes: PackedAttribute) -> tuple[int, bool]:
             """Return the CKR and whether the created key lacks the required protection."""
@@ -873,15 +882,16 @@ class TestUnwrapTemplateRepeatedAttributes:
             extractable = attr_or_record(
                 attrs, CKA_EXTRACTABLE, label=label, inherit_mechanism=False, strict_delivery=True
             )
+            value = read_value(attrs, label)
             unprotected = (
-                CKA_VALUE in attrs
+                (value is not MISSING_ATTRIBUTE and value == secret)
                 or (sensitive is not MISSING_ATTRIBUTE and sensitive is False)
                 or (extractable is not MISSING_ATTRIBUTE and extractable is True)
             )
             return rv, unprotected
 
-        def fail_unprotected(case: str) -> NoReturn:
-            C.fail_as(
+        def record_unprotected(case: str) -> None:
+            C.record_as(
                 "self_contradiction",
                 kind="policy",
                 label=f"CKA_UNWRAP_TEMPLATE, {case}",
@@ -896,6 +906,9 @@ class TestUnwrapTemplateRepeatedAttributes:
             )
 
         try:
+            secret = read_value(
+                read_attributes(rs.raw, rs.sh, target, [CKA_VALUE]), "value of the target key"
+            )
             kek_tmpl = template(
                 attr_ulong(CKA_VALUE_LEN, 16),
                 attr_bool(CKA_TOKEN, False),
@@ -944,17 +957,19 @@ class TestUnwrapTemplateRepeatedAttributes:
                     actual=rv,
                 )
             if unprotected:
-                fail_unprotected("request without a conflict")
+                # The template has no effect at all, so the other requests add nothing.
+                record_unprotected("request without a conflict")
+                C.raise_strongest(C.get_records())
 
-            repeated = sealed + opened if conflict == "last" else opened + sealed
             for case, attributes in (
                 ("conflicting values alone", opened),
-                (f"repeated attributes with the conflict {conflict}", repeated),
+                ("repeated attributes, conflict last", sealed + opened),
+                ("repeated attributes, conflict first", opened + sealed),
             ):
                 rv, unprotected = unwrap(*attributes)
                 if unprotected:
-                    fail_unprotected(case)
-                if rv == CKR_OK:
+                    record_unprotected(case)
+                elif rv == CKR_OK:
                     C.record_as(
                         "honest_deviation",
                         kind="policy",

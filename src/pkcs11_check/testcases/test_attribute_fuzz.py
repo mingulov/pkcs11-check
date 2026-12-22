@@ -320,10 +320,11 @@ class TestDuplicateAttributes:
         rs = p11_raw_session
         skip_unless_create_object_supported(rs)
         label = "C_CreateObject with two values for CKA_SENSITIVE"
+        secret = bytes(range(16))
         base = (
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
-            attr_bytes(CKA_VALUE, bytes(range(16))),
+            attr_bytes(CKA_VALUE, secret),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_EXTRACTABLE, True),
         )
@@ -361,8 +362,16 @@ class TestDuplicateAttributes:
         sensitive = attr_or_record(
             attrs, CKA_SENSITIVE, label=label, inherit_mechanism=False, strict_delivery=True
         )
+        value = attr_or_record(
+            attrs,
+            CKA_VALUE,
+            label=label,
+            inherit_mechanism=False,
+            strict_delivery=True,
+            sensitive_is_conformant=True,
+        )
         claimed = sensitive is not MISSING_ATTRIBUTE and sensitive is True
-        contradiction = claimed and CKA_VALUE in attrs
+        contradiction = claimed and value is not MISSING_ATTRIBUTE and value == secret
         classify(
             "self_contradiction" if contradiction else "honest_deviation",
             kind="policy",

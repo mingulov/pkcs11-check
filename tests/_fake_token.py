@@ -36,7 +36,9 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKA_WRAP,
     CKA_WRAP_TEMPLATE,
+    CKF_HKDF_SALT_KEY,
     CKM_AES_CBC,
+    CKM_AES_ECB,
     CKM_HKDF_DERIVE,
     CKM_SHA256_HMAC_GENERAL,
     CKO_SECRET_KEY,
@@ -46,7 +48,9 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
@@ -59,6 +63,7 @@ Attrs = dict[Any, Any]
 _TRUE, _FALSE = b"\x01", b"\x00"
 _USAGE = (CKA_ENCRYPT, CKA_DECRYPT, CKA_SIGN, CKA_VERIFY, CKA_WRAP, CKA_UNWRAP, CKA_DERIVE)
 _NESTED = (CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE)
+_FORBIDDEN_USES = ((CKA_DECRYPT, CKM_AES_ECB), (CKA_ENCRYPT, CKM_AES_CBC))
 _DEFAULTS: Attrs = {
     **{int(flag): _FALSE for flag in _USAGE},
     int(CKA_SENSITIVE): _FALSE,
@@ -111,6 +116,7 @@ class FakeToken:
         self._sessions = [self.sh]
         self._owners: dict[int, int] = {}
         self._closed: Attrs = {}
+        self._macs = 0
 
     # -- session wrapper ---------------------------------------------------
     def has_mechanism(self, name: str) -> bool:
@@ -132,13 +138,16 @@ class FakeToken:
             other_code = "close_other_code" in self.bugs
             return int(CKR_FUNCTION_FAILED if other_code else CKR_KEY_HANDLE_INVALID)
         attrs = self.objects[key]
+        if "use_never_works" in self.bugs and (usage, mechanism) in _FORBIDDEN_USES:
+            return int(CKR_FUNCTION_FAILED)
         if attrs.get("unrestricted"):
             return int(CKR_OK)
         allowed = attrs.get(int(CKA_ALLOWED_MECHANISMS))
         if allowed is not None and bytes(CK_ULONG(mechanism)) not in allowed:
             return int(CKR_MECHANISM_INVALID)
         if attrs[int(usage)] != _TRUE:
-            return int(CKR_KEY_FUNCTION_NOT_PERMITTED)
+            other_code = "flags_other_code" in self.bugs
+            return int(CKR_KEY_TYPE_INCONSISTENT if other_code else CKR_KEY_FUNCTION_NOT_PERMITTED)
         return int(CKR_OK)
 
     def C_OpenSession(  # noqa: N802
@@ -171,6 +180,8 @@ class FakeToken:
                 return int(CKR_FUNCTION_FAILED)
             if "create_says_sensitive_but_leaks" in self.bugs:
                 attrs |= {int(CKA_SENSITIVE): _TRUE, "leaks": True}
+            elif "create_says_sensitive_and_reads_empty" in self.bugs:
+                attrs |= {int(CKA_SENSITIVE): _TRUE, int(CKA_VALUE): b"", "leaks": True}
             elif "create_keeps_last_value" not in self.bugs:
                 return int(CKR_TEMPLATE_INCONSISTENT)
         if "derive_flag_not_kept" in self.bugs:
@@ -181,6 +192,12 @@ class FakeToken:
         self, sh: int, _mech: Any, tmpl: Any, count: int, out: Any
     ) -> int:
         attrs: Attrs = dict(decode_template(tmpl, count))
+        restricting = attrs.keys() & {int(CKA_ALLOWED_MECHANISMS), *map(int, _NESTED)}
+        if "lists_unknown" in self.bugs and restricting:
+            return int(CKR_ATTRIBUTE_TYPE_INVALID)
+        ordinary = attrs.keys() & {int(CKA_SIGN), int(CKA_EXTRACTABLE)}
+        if "ordinary_attribute_refused" in self.bugs and ordinary:
+            return int(CKR_ATTRIBUTE_TYPE_INVALID)
         attrs[int(CKA_VALUE)] = bytes([len(self.objects) + 1]) * 16
         attrs[int(CKA_CLASS)] = bytes(CK_ULONG(CKO_SECRET_KEY))
         if "source_not_enforced" in self.bugs:
@@ -204,6 +221,9 @@ class FakeToken:
                 attrs.pop(int(attribute), None)
         if "copy_not_enforced" in self.bugs:
             attrs["unrestricted"] = True
+        if "copy_inverts_template" in self.bugs:
+            for attribute in map(int, attrs.keys() & {int(kind) for kind in _NESTED}):
+                attrs[attribute] = [(kind, _FALSE) for kind, _value in attrs[attribute]]
         if "copy_changes_value" in self.bugs:
             attrs[int(CKA_VALUE)] = bytes(16)
         return self._store(attrs, out)
@@ -214,16 +234,20 @@ class FakeToken:
     def C_GetAttributeValue(  # noqa: N802
         self, _sh: int, handle: int, tmpl: Any, count: int
     ) -> int:
-        if handle not in self.objects:
+        attrs = self.objects.get(handle)
+        if attrs is None and "close_keeps_attributes" in self.bugs:
+            attrs = self._closed.get(handle)
+        if attrs is None:
             other_code = "close_other_code" in self.bugs
             return int(CKR_FUNCTION_FAILED if other_code else CKR_OBJECT_HANDLE_INVALID)
-        attrs = self.objects[handle]
         result = int(CKR_OK)
         for i in range(count):
             value = attrs.get(int(tmpl[i].type))
             sealed = attrs[int(CKA_SENSITIVE)] == _TRUE or attrs[int(CKA_EXTRACTABLE)] == _FALSE
             if attrs.get("leaks"):
                 sealed = False
+            if tmpl[i].type == CKA_VALUE and sealed and "sealed_value_reads_empty" in self.bugs:
+                value, sealed = b"", False
             if value is None or (tmpl[i].type == CKA_VALUE and sealed):
                 tmpl[i].ulValueLen = CK_UNAVAILABLE_INFORMATION
                 result = int(
@@ -317,9 +341,14 @@ class FakeToken:
         if _conflicts(checked, required):
             if "unwrap_conflict_other_code" in self.bugs:
                 return int(CKR_FUNCTION_FAILED)
-            if "unwrap_template_wins_silently" not in self.bugs:
+            if "unwrap_conflict_opens_extractable" in self.bugs:
+                stored = required | {int(CKA_EXTRACTABLE): _TRUE}
+            elif "unwrap_conflict_opens_sensitive" in self.bugs:
+                stored = required | {int(CKA_SENSITIVE): _FALSE}
+            elif "unwrap_template_wins_silently" in self.bugs:
+                stored |= required
+            else:
                 return int(CKR_TEMPLATE_INCONSISTENT)
-            stored |= required
         value = aes_key_unwrap(attrs[int(CKA_VALUE)], bytes(blob)[:size])
         return self._store({**required, **stored, int(CKA_VALUE): value}, out)
 
@@ -328,21 +357,32 @@ class FakeToken:
     ) -> int:
         mechanism = int(mech._obj.mechanism)
         hkdf = None
+        other = 0
         if mechanism == CKM_HKDF_DERIVE:
             hkdf = ctypes.cast(mech._obj.pParameter, ctypes.POINTER(CK_HKDF_PARAMS)).contents
-            other = hkdf.hSaltKey
+            if hkdf.ulSaltType == CKF_HKDF_SALT_KEY:
+                other = hkdf.hSaltKey
+                if "salt_key_unsupported" in self.bugs:
+                    return int(CKR_MECHANISM_PARAM_INVALID)
         else:
             other = ctypes.cast(mech._obj.pParameter, ctypes.POINTER(CK_ULONG)).contents.value
         if "derive_refused" in self.bugs:
             return int(CKR_FUNCTION_FAILED)
-        rv = self._allows(base, CKA_DERIVE, mechanism)
-        if rv == CKR_OK and "derive_ignores_parameter_permission" not in self.bugs:
-            rv = self._allows(other, CKA_DERIVE, mechanism)
-            if rv != CKR_OK and "derive_parameter_other_code" in self.bugs:
-                rv = int(CKR_FUNCTION_FAILED)
-        if rv != CKR_OK:
-            return rv
-        value, other_value = (self.objects[key][int(CKA_VALUE)] for key in (base, other))
+        checked = () if "derive_ignores_permission" in self.bugs else filter(None, (base, other))
+        for key in checked:
+            rv = self._allows(key, CKA_DERIVE, mechanism)
+            if rv != CKR_OK and "derive_permission_other_code" in self.bugs:
+                return int(CKR_FUNCTION_FAILED)
+            if rv != CKR_OK and "derive_calls_it_a_bad_parameter" in self.bugs:
+                return int(CKR_MECHANISM_PARAM_INVALID)
+            if rv != CKR_OK:
+                return rv
+        value = self.objects[base][int(CKA_VALUE)]
+        if other:
+            other_value = self.objects[other][int(CKA_VALUE)]
+        else:
+            assert hkdf is not None
+            other_value = ctypes.string_at(hkdf.pSalt, hkdf.ulSaltLen)
         if hkdf is not None:
             info = ctypes.string_at(hkdf.pInfo, hkdf.ulInfoLen)
             value = HKDF(hashes.SHA256(), 32, salt=other_value, info=info).derive(value)
@@ -380,7 +420,7 @@ class FakeToken:
         if operation is None:
             return int(CKR_OPERATION_NOT_INITIALIZED)
         mac = hmac.digest(operation["key"], operation["data"], "sha256")[: operation["size"]]
-        if "wrong_mac" in self.bugs:
+        if ("wrong_control_mac" if self._macs == 0 else "wrong_retry_mac") in self.bugs:
             mac = bytes(len(mac))
         room = out_len._obj.value
         if room < len(mac):
@@ -402,4 +442,5 @@ class FakeToken:
         ctypes.memmove(out, mac, len(mac))
         out_len._obj.value = len(mac)
         self._operation = None
+        self._macs += 1
         return int(CKR_OK)
