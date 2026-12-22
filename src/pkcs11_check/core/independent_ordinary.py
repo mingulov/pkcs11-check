@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
+from typing import Protocol
 
-from pkcs11_check.core.collection import CollectedPytestItem
+from pkcs11_check.core.collection import (
+    CollectedPytestItem,
+    CollectedSkip,
+    CollectionCompletion,
+    collect_pytest_items_authoritative,
+)
 from pkcs11_check.core.file_runner import IndependentFileUnit, IndependentFileWorker
 from pkcs11_check.core.local_workers import PreparedTarget
 from pkcs11_check.core.nodeids import normalize_nodeid
@@ -138,3 +144,105 @@ def bind_independent_file_workers(
             )
         )
     return tuple(workers)
+
+
+class _IndependentCollection(Protocol):
+    def __call__(
+        self, targets: list[str], pytest_args: list[str], *, env: dict[str, str]
+    ) -> tuple[list[CollectedPytestItem], list[CollectedSkip], CollectionCompletion]: ...
+
+
+def confirm_independent_file_collection[Binding](
+    root: Path,
+    files: tuple[Path, ...],
+    workers: tuple[IndependentFileWorker[Binding], ...],
+    *,
+    collection: _IndependentCollection = collect_pytest_items_authoritative,
+    bind_environment: Callable[[Mapping[str, str], Binding], Mapping[str, str]] | None = None,
+    portable_root: Path | None = None,
+) -> tuple[IndependentFileUnit, ...]:
+    """Book a common exact roster; equal client files are not collection proof.
+
+    The caller has already selected trusted whole files and prepared the worker
+    pool. Collection gets each target environment without session credentials.
+    It cannot add work, accept a partial selection, or choose a fallback target.
+    """
+    if not workers or len({row.target.alias.lower() for row in workers}) != len(workers):
+        raise ValueError("Authoritative collection requires distinct prepared workers")
+    logical_root = root if portable_root is None else portable_root
+    if (
+        not files
+        or len(set(files)) != len(files)
+        or any(
+            not path.is_absolute() or path.resolve(strict=True) != path or not path.is_dir()
+            for path in (root, logical_root)
+        )
+        or any(
+            not filename.is_absolute()
+            or filename.resolve(strict=True) != filename
+            or not filename.is_file()
+            or not filename.is_relative_to(root)
+            or not filename.is_relative_to(logical_root)
+            for filename in files
+        )
+    ):
+        raise ValueError("Authoritative collection requires exact approved files and roots")
+    targets = [str(file) for file in files]
+    pinned = f"--rootdir={root}"
+    restricted = {"P11TEST_PIN", "P11TEST_SO_PIN", "P11TEST_WRAP_KEY_VALUE"}
+    first: tuple[IndependentFileUnit, ...] | None = None
+    original_markers: tuple[tuple[str, tuple[str, ...]], ...] | None = None
+    for index, worker in enumerate(workers, start=1):
+        try:
+            args = list(worker.pytest_args)
+            if (
+                any(
+                    flag in {"--", "--rootdir"} or flag.startswith("--rootdir=") and flag != pinned
+                    for flag in args
+                )
+                or args.count(pinned) > 1
+            ):
+                raise ValueError
+            if pinned not in args:
+                args.append(pinned)
+            env = {k: v for k, v in worker.environment.items() if k.upper() not in restricted}
+            if bind_environment is not None:
+                env = dict(bind_environment(env, worker.binding))
+            if any(key.upper() in restricted | {"PYTEST_ADDOPTS", "PYTEST_PLUGINS"} for key in env):
+                raise ValueError
+            rows, skips, ended = collection(targets.copy(), args, env=env)
+            if (
+                ended.completed is not True
+                or ended.collect_failed is not False
+                or ended.exit_code != 0
+                or type(ended.count) is not int
+                or ended.raw != len(rows)
+                or ended.pre != len(rows)
+                or ended.final != len(rows)
+                or ended.count != len(rows)
+                or ended.deselected != 0
+                or skips
+            ):
+                raise ValueError
+            by_display: dict[str, str] = {}
+            marks = []
+            for item in rows:
+                source = Path(item.file_path).relative_to(logical_root).as_posix()
+                suffix = item.nodeid.partition("::")[2]
+                if not suffix or any(
+                    mark in {"destructive", "thread_safe"} for mark in item.markers
+                ):
+                    raise ValueError
+                by_display[item.nodeid] = f"{source}::{suffix}"
+                marks.append((item.nodeid, tuple(sorted(item.markers))))
+            current = freeze_independent_file_scope(
+                root, files, rows, portable=by_display, portable_root=logical_root
+            )
+            marker_contract = tuple(marks)
+            if first is not None and (current != first or marker_contract != original_markers):
+                raise ValueError
+            first, original_markers = current, marker_contract
+        except (OSError, RuntimeError, TypeError, ValueError):
+            raise ValueError(f"Worker {index} collection was not confirmed") from None
+    assert first is not None
+    return first
