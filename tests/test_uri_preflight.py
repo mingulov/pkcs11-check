@@ -87,7 +87,9 @@ def test_a_provider_refusal_on_the_selected_token_stays_as_with_slot(
 def test_a_manifest_without_a_uri_is_written_as_before(tmp_path: Path) -> None:
     manifest = CapabilityManifest("ok", "m", "auto", "2.40", 0, 1, [])
     save_manifest(tmp_path / "manifest.json", manifest)
-    assert "target_identity" not in json.loads((tmp_path / "manifest.json").read_text())
+    assert "target_identity" not in json.loads(
+        (tmp_path / "manifest.json").read_text(encoding="utf-8")
+    )
 
 
 def _run(
@@ -114,7 +116,7 @@ def _run(
     manifest = run_preflight_subprocess(
         Path("m"), interface="auto", slot=0, timeout=5, output_path=output, **kwargs
     )
-    return seen, manifest, output.read_text()
+    return seen, manifest, output.read_text(encoding="utf-8")
 
 
 def test_the_request_and_the_binding_travel_only_when_asked(
@@ -149,4 +151,4 @@ def test_the_child_entry_point_reads_the_request(
         preflight.sys, "argv", ["preflight", "--module", "m", "--output", str(output)]
     )
     preflight.main()
-    assert json.loads(output.read_text())["slot_index"] == 1
+    assert json.loads(output.read_text(encoding="utf-8"))["slot_index"] == 1

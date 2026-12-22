@@ -210,7 +210,7 @@ def _report(tmp_path: Path, module: Path, name: str, *args: str) -> tuple[int, A
         str(directory / "state.json"),
         *args,
     )
-    data = json.loads((directory / "results.json").read_text())
+    data = json.loads((directory / "results.json").read_text(encoding="utf-8"))
     return result.exit_code, data
 
 
@@ -325,7 +325,7 @@ def test_unit_processes_get_the_binding_and_resume_refuses_another(tmp_path: Pat
         run_isolated_pytest_units([str(unit)], [], resume=False, target_binding="first", **kwargs)
         == 0
     )
-    assert seen.read_text() == "first"
+    assert seen.read_text(encoding="utf-8") == "first"
     with pytest.raises(ValueError, match="(?i)fingerprint|different"):
         run_isolated_pytest_units([str(unit)], [], resume=True, target_binding="second", **kwargs)
 
