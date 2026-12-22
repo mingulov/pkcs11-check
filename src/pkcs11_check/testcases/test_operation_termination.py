@@ -45,17 +45,21 @@ from pkcs11_check.raw.recipes import (
     _cancel_operation,
     destroy_quietly,
     encrypt_multipart,
+    import_dsa_public_key,
     sign_single,
     to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CKA_VERIFY,
     CKF_DECRYPT,
     CKF_DIGEST,
     CKF_ENCRYPT,
     CKF_VERIFY,
     CKM,
     CKM_AES_CBC,
+    CKM_DSA,
+    CKM_DSA_SHA256,
     CKM_ECDSA,
     CKM_SHA224,
     CKM_SHA256,
@@ -65,7 +69,9 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
@@ -74,12 +80,15 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_CANCEL_FAILED,
     CKR_OPERATION_NOT_INITIALIZED,
 )
+from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
+    reject_or_classify,
+    skip_unless_create_object_supported,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -102,6 +111,15 @@ _ENCRYPT_RUNTIME_REJECT_RVS = (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OPERATION_NOT_INITIALIZED,
 )
+
+_DSA_RUNTIME_REJECT_RVS = (
+    *_ENCRYPT_RUNTIME_REJECT_RVS,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_SIZE_RANGE,
+)
+
+# The published RFC 6979 A.2.2 example key. It protects nothing.
+_DSA_PROBE_X = 0x69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC
 
 # AES-XTS does not support multipart on most implementations.
 _CKK_AES_XTS_ID = 0
@@ -206,6 +224,57 @@ def test_c_verify_terminates_after_rejected_ecdsa_signature(p11_raw_session: Any
     finally:
         destroy_quietly(rs.raw, rs.sh, pub)
         destroy_quietly(rs.raw, rs.sh, priv)
+
+
+def _dsa_probe_signature() -> bytes:
+    """RFC 6979 A.2.2: DSA 2048/256, SHA-256, message "sample"."""
+    return bytes.fromhex(
+        "eace8bdbbe353c432a795d9ec556c6d021f7a03f42c36e9bc87e4ac7932cc809"
+        "7081e175455f9247b812b74583e9e94f9ea79bd640dc962533b0680793a38d53"
+    )
+
+
+def test_c_verify_terminates_after_rejected_dsa_signature(p11_raw_session: Any) -> None:
+    """DSA 2048/256: a rejected C_Verify must leave no active operation.
+
+    Uses the published RFC 6979 key and signature, so a module that only
+    verifies DSA is probed too.
+    """
+    rs = p11_raw_session
+    msg = b"sample"
+    if rs.has_mechanism("DSA_SHA256"):
+        mechanism = CKM_DSA_SHA256
+    elif rs.has_mechanism("DSA"):
+        # CKM_DSA takes the message hash directly.
+        mechanism, msg = CKM_DSA, hashlib.sha256(msg).digest()
+    else:
+        pytest.skip("DSA not supported by module")
+    skip_unless_create_object_supported(rs)
+    p, g = int.from_bytes(DSA_2048_P, "big"), int.from_bytes(DSA_2048_G, "big")
+    try:
+        pub = import_dsa_public_key(
+            rs.raw,
+            rs.sh,
+            prime=DSA_2048_P,
+            subprime=DSA_2048_Q,
+            base_g=DSA_2048_G,
+            value=pow(g, _DSA_PROBE_X, p).to_bytes(len(DSA_2048_P), "big"),
+            attrs={CKA_VERIFY: True},
+        )
+    except CkrAssertionError as exc:
+        reject_or_classify(exc, (), label="DSA:key-import (termination probe)", kind="lifecycle")
+        return
+    try:
+        good_sig = _dsa_probe_signature()
+        wrong = good_sig[:-1] + bytes([good_sig[-1] ^ 1])
+        _assert_verify_terminates(rs, pub, mechanism, msg, good_sig, wrong, "DSA")
+    except CkrAssertionError as exc:
+        xfail_if_known_ckr(
+            exc, _DSA_RUNTIME_REJECT_RVS, "DSA: advertised verification is not operational"
+        )
+        raise
+    finally:
+        destroy_quietly(rs.raw, rs.sh, pub)
 
 
 def _assert_verify_final_terminates(

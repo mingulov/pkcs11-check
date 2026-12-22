@@ -106,6 +106,7 @@ _RSA_PSS_RUNTIME_REJECT_CKRS = (
     # reject (spec violation, reported as a FAIL by
     # test_operation_termination.py): the poisoned C_*Init never evaluated
     # THIS vector's signature, so it is a clean non-evaluating reject.
+    # _blocked_case.py then judges the vector again on a new session.
     CKR_OPERATION_ACTIVE,
 )
 

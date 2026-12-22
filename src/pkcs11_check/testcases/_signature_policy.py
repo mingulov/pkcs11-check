@@ -61,9 +61,10 @@ NON_CLEAN_SIGNATURE_REJECT_RVS = (
     CKR_MECHANISM_PARAM_INVALID,
     # Collateral of a stale verify operation the provider leaked after a prior
     # reject (spec violation; reported as a FAIL by test_operation_termination.py):
-    # the poisoned C_*Init never evaluated this vector's signature, so the invalid
-    # vector was not accepted -- xfail evidence attributed to the leak, not a
-    # finding on the innocent vector.
+    # the poisoned C_*Init never evaluated this vector's signature. On the shared
+    # session this is only a first attempt: _blocked_case.py reports the leak and
+    # judges the vector again on a new session. It remains xfail evidence where
+    # that second attempt is blocked too, never a clean reject.
     CKR_OPERATION_ACTIVE,
 )
 

@@ -125,6 +125,9 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # _unmeasured_info replaces classify with xfail_as for the same two callers.
 # Inverted key-size bounds add one unresolved fail_as. All 22 mixed unsafe
 # states retain their identities in the coordinate-free diff.
+# The DSA termination probe is one more caller of xfail_if_known_ckr. It adds
+# one unresolved state to that finding; no finding is added or removed, and all
+# 22 mixed unsafe states keep their identities.
 _PINNED = CensusDigest(
     total=2601,
     candidate_total=2054,
@@ -142,12 +145,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1771),
         ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2656),
+        ("unresolved", 2657),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="157a22be710d03301d34db2ac8e7dcd4fe1b675bc381b99e0f609bb32f28e266",
-    candidate_digest="b9d4a6a9ccc56fa3e8b9a1bfcba9b998e5fd53ef4b82f70c73701c6e806ecabc",
+    digest="ad963afbfac195aa5cb574012549cf30a3a358042e525088617f0fd9122359ee",
+    candidate_digest="9a5760cd4938d3d4f6dae29d1adeb80d89159a1c33ea559187888037e107bf1e",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 587),

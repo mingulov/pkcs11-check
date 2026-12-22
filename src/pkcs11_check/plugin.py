@@ -13,6 +13,9 @@ from typing import Any
 import pytest
 
 from pkcs11_check import _plugin_counters
+from pkcs11_check._blocked_case import (
+    pytest_pyfunc_call_vectors as pytest_pyfunc_call_vectors,
+)
 from pkcs11_check._plugin_finalize import (
     _TEARDOWN_FINALIZE_TIMEOUT_S as _TEARDOWN_FINALIZE_TIMEOUT_S,
 )
