@@ -131,19 +131,21 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # (one unresolved site). No unsafe state is added.
 # A list count and an output length that contradict the query each add one
 # fail_as with a named operation; no unsafe state is added.
+# The check that a token URI still names the opened token adds one fail_as and one
+# unresolved site (three states). Nothing is removed and no unsafe state changes.
 # The buffer, copy, repeated-attribute, derive-permission and closed-session checks
 # add their own findings. Findings of shared helpers only gain the new callers: no
 # earlier state is lost, and the 22 unsafe states keep their identities.
 _PINNED = CensusDigest(
-    total=2638,
-    candidate_total=2076,
+    total=2639,
+    candidate_total=2077,
     file_total=304,
     statuses=(
         ("explicit_mechanism_grouping", 800),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 562),
         ("safe_mechanism_free_readback", 314),
-        ("unresolved", 904),
+        ("unresolved", 905),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -151,16 +153,16 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1863),
         ("safe_mechanism_free_readback", 3426),
-        ("unresolved", 2737),
+        ("unresolved", 2740),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="352a70a53995eaa3d243ef9b4d4e66c91ba8d0cf6704a75f15543169b5668b13",
-    candidate_digest="72669aaebb5e15429ef38a290bdb18a0a3ed44ed2ced3a92847e938622053069",
+    digest="5badc286f175faa7816ef6cf963d36c34ac67256839d07fe3043252b6ce7375b",
+    candidate_digest="823f07603943c192503b7ca823342a4f210078d3f8ab1ee72dd3f7da56db6d80",
     direct_emitter_census=(
         ("assert_correct", 299),
         ("classify", 589),
-        ("fail_as", 515),
+        ("fail_as", 516),
         ("record_as", 499),
         ("xfail_as", 426),
     ),

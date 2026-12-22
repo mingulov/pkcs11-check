@@ -294,6 +294,9 @@ from pkcs11_check.core._run_state import (
 from pkcs11_check.core._run_state import (
     units_remaining_for_resume as units_remaining_for_resume,
 )
+from pkcs11_check.core._run_state import (
+    units_without_final_result as units_without_final_result,
+)
 from pkcs11_check.core._run_units import (
     _DETAIL_COUNT_KEYS as _DETAIL_COUNT_KEYS,
 )
@@ -467,6 +470,7 @@ from pkcs11_check.core.recovery import (
 )
 from pkcs11_check.core.report_log import QualityReportEvidence, iter_report_log_records
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 
 _MAX_TIMEOUT_RETRIES = 3
 # Marker matched against captured output to tell "the module tore the process
@@ -2718,6 +2722,9 @@ def _exit_code_for_no_pending_units(
         1 if _state_recovery_events(state) or _state_attempt_history(state) else 0,
         1 if collection_failure_present else 0,
     )
+    # Nothing is pending, yet a unit can be without a result: the counter barrier of a
+    # resumed run refuses to rerun a unit whose earlier process may still be alive.
+    unfinished_units = len(units_without_final_result(units, state))
     reports_incomplete = False
     if report_config is not None:
         coverage_data: dict[str, Any] | None = None
@@ -2852,6 +2859,7 @@ def _exit_code_for_no_pending_units(
                     owner_aliases=owner_aliases,
                     selection=report_config.selection if report_config else None,
                     disabled_baseline=report_config.disabled_baseline if report_config else None,
+                    unfinished_units=unfinished_units,
                 )
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
@@ -2881,6 +2889,7 @@ def _exit_code_for_no_pending_units(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
+                _append_unfinished_to_junit(report_config.junit_path, unfinished_units)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
@@ -2889,6 +2898,8 @@ def _exit_code_for_no_pending_units(
                 per_unit_details=merged_details,
                 owner_aliases=owner_aliases,
             )
+            if report_config.output_format == "junit":
+                _append_unfinished_to_junit(report_config.output_path, unfinished_units)
             reports_incomplete = _payload_incomplete_for_details(
                 output_state, merged_details, owner_aliases, console=console
             )
@@ -2925,12 +2936,19 @@ def _exit_code_for_no_pending_units(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
+    reports_incomplete = reports_incomplete or unfinished_units > 0
     if reports_incomplete and resume_exit_code == 0 and report_config is None:
         console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
     if reports_incomplete:
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details, True)
     if units:
-        if resume_exit_code:
+        if unfinished_units:
+            console.print(
+                f"[red]Nothing was run[/red] - {unfinished_units} test unit(s) still have no "
+                "final result, because an earlier run was cut off. Run without --resume to test "
+                "them again."
+            )
+        elif resume_exit_code:
             console.print(
                 "[red]Nothing to do[/red] - durable isolated state is not green; "
                 "review the recorded failures before accepting this run."
@@ -2989,6 +3007,7 @@ def _write_final_reports(
     on_summary_saved: Callable[[], None] | None = None,
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
+    unfinished_units: int = 0,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
@@ -3148,6 +3167,7 @@ def _write_final_reports(
                     disabled_baseline=report_config.disabled_baseline if report_config else None,
                     profile_unstarted_units=profile_unstarted_units,
                     profile_limit_reason=profile_limit_reason,
+                    unfinished_units=unfinished_units,
                 )
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
@@ -3177,6 +3197,7 @@ def _write_final_reports(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
+                _append_unfinished_to_junit(report_config.junit_path, unfinished_units)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
@@ -3185,6 +3206,8 @@ def _write_final_reports(
                 per_unit_details=merged_details,
                 owner_aliases=owner_aliases,
             )
+            if report_config.output_format == "junit":
+                _append_unfinished_to_junit(report_config.output_path, unfinished_units)
             reports_incomplete = _payload_incomplete_for_details(
                 output_state, merged_details, owner_aliases, console=console
             )
@@ -3221,7 +3244,14 @@ def _write_final_reports(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
-    return merged_details, reports_incomplete
+    return merged_details, reports_incomplete or unfinished_units > 0
+
+
+def _append_unfinished_to_junit(path: Path, unfinished_units: int) -> None:
+    if unfinished_units:
+        append_junit_incomplete_case(
+            path, f"the run ended before {unfinished_units} test unit(s) had a result"
+        )
 
 
 def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | None) -> bool:
@@ -3268,8 +3298,12 @@ def _run_isolated_pytest_units_impl(
     shard_binding: Any | None = None,
     quiet_unit_display: bool = False,
     on_summary_saved: Callable[[], None] | None = None,
+    target_binding: str | None = None,
 ) -> int:
     """Run pytest units in fresh subprocesses and persist progress.
+
+    ``target_binding`` is a URI selection that every child re-confirms before it
+    uses the selected slot position. It is part of the resume fingerprint.
 
     ``on_summary_saved`` (039) fires once the canonical JSON summary is
     durable at each publication point (no-pending + final-reports arms,
@@ -3291,6 +3325,8 @@ def _run_isolated_pytest_units_impl(
     applied. None runs the barrier in-runner (the programmatic fallback).
     """
     env = os.environ.copy()
+    if target_binding is not None:
+        env[TARGET_BINDING_ENV] = target_binding
     # U6: passed only when set (default False == absent), like the tee layer
     # below, so fixed-signature test doubles of _run_outer_tee keep working.
     outer_tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -3517,8 +3553,19 @@ def _run_isolated_pytest_units_impl(
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget"
     stop_profile_user = False
     authenticated_profile = native_profile_user()
+    retrying: str | None = None
+
+    def settle_retry() -> None:
+        """The retried unit is finished: its result is no longer provisional."""
+        nonlocal retrying
+        for result in [r for r in state.results if r.target == retrying and r.cut_off]:
+            _record_result(state, replace(result, cut_off=False))
+            save_run_state(state_file, state)
+        retrying = None
+
     try:
         while index < len(units) or (recovery_enabled and recovery_assessed < len(state.results)):
+            settle_retry()
             if stop_profile_user:
                 profile_limit_reason = "profile_authentication"
                 profile_unstarted = sum(unit in pending_units for unit in units[index:])
@@ -3777,11 +3824,20 @@ def _run_isolated_pytest_units_impl(
                             unit,
                             _supplemented_cache_paths(state_file, unit, [unit_jsonl_path]),
                         )
+                    if (
+                        granularity == "mixed"
+                        and unit_granularity == "file"
+                        and not stop_profile_user
+                        and not stop_on_failure
+                    ):
+                        retrying = unit
                     result = FileRunResult(
                         target=unit,
                         status="timeout",
                         returncode=_TIMEOUT_RETURN_CODE,
                         duration_s=duration_s,
+                        # Saved before the retry, so it also survives a killed runner.
+                        cut_off=retrying is not None,
                     )
                     _attach_cleanup_evidence(state, state_file, unit, unit_jsonl_path)
                     _record_result(state, result)
@@ -4326,6 +4382,15 @@ def _run_isolated_pytest_units_impl(
                 keep_output = (
                     status not in ("passed",) or has_notable_tests or not completion_verified
                 )
+                if (
+                    status == "crashed"
+                    and completion_verified
+                    and granularity == "mixed"
+                    and unit_granularity == "file"
+                    and not stop_profile_user
+                    and not stop_on_failure
+                ):
+                    retrying = unit
                 result = FileRunResult(
                     target=unit,
                     status=status,
@@ -4334,6 +4399,8 @@ def _run_isolated_pytest_units_impl(
                     stdout=captured_stdout if keep_output else "",
                     stderr=captured_stderr if keep_output else "",
                     completion_verified=completion_verified,
+                    # Saved before the retry, so it also survives a killed runner.
+                    cut_off=retrying is not None,
                 )
                 _record_result(state, result)
                 save_run_state(state_file, state)
@@ -4986,6 +5053,7 @@ def _run_isolated_pytest_units_impl(
                     _unlink_cleanup_sidecar(unit_jsonl_path)
                 if prior_cache_snapshot is not None:
                     prior_cache_snapshot.unlink(missing_ok=True)
+        settle_retry()
     except ProfileBudgetExpiredError:
         # Only exact profile delegation sets the deadline. None of the
         # remaining targets acquires a made-up skip or provider outcome.
@@ -5010,6 +5078,9 @@ def _run_isolated_pytest_units_impl(
             on_summary_saved=on_summary_saved,
             profile_unstarted_units=profile_unstarted,
             profile_limit_reason=profile_limit_reason,
+            unfinished_units=0
+            if profile_unstarted
+            else len(units_without_final_result(units, state)),
         )
 
     if exit_code == 0 and reports_incomplete and report_config is None:

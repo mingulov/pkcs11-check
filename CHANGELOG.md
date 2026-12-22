@@ -50,6 +50,10 @@ verdicts you may be used to seeing change; see "Changed".
 - `merge-shards --record-vector-checks` and `--preserve-vector-checks`
   keep the exact vector cases that were checked, so a later plan with a
   different worker count or layout must still check each of them.
+- `test`, `profile` and `doctor` select the token with a PKCS#11 URI:
+  `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
+  it still has the same token before it uses it. `info --show-uri` prints a
+  URI for each token. See "Selecting a token" in `docs/commands.md`.
 - Profile files can be planned into shards (`plan-shards
   --profile-target`). These shards are whole-file, read-only and use no
   credentials.
@@ -112,6 +116,11 @@ These can move verdicts in an existing report.
 
 ### Fixed
 
+- A run that was interrupted, ended with an error, stopped at a failure
+  or left out a file on `--resume` could still report
+  `"incomplete": false`. It is now incomplete in every report format,
+  and `unfinished_units` in `results.json` says how many files or tests
+  have no final result.
 - The check that the suite recovers from a lost initialization stopped
   with a Python error on a module that answers success with no slots
   after `C_Finalize`, as NSS does. It is now an expected failure that
@@ -120,6 +129,10 @@ These can move verdicts in an existing report.
 - The re-initialize and session-object checks ignored a failed
   `C_Finalize` or `C_CloseSession`, and accepted a session opened before
   `C_Finalize` as still valid. Each is now reported.
+- With `--slot` above 0, tests that run in a child process used the first
+  token: they logged in there with the selected token's PIN and spent its
+  PIN attempts. They now use the selected token, so results for these tests
+  can change.
 - The check that a session object disappears with its session deleted
   every object the module's search returned. It now deletes only
   the object it created.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -27,6 +28,20 @@ from .types_std import (
     CKR_USER_NOT_LOGGED_IN,
 )
 
+#: Set only for a token selected by URI; see core/target_binding.py.
+TARGET_BINDING_ENV = "PKCS11_CHECK_TARGET_BINDING"
+
+
+def _confirm_bound_target(
+    raw: RawPKCS11, positions: Sequence[int | None], token_present: bool
+) -> None:
+    """Re-confirm a URI selection before its position in the list is used."""
+    binding = os.environ.get(TARGET_BINDING_ENV) if token_present else None
+    if binding is not None:
+        from pkcs11_check.core.target_binding import check_bound_target
+
+        check_bound_target(raw, positions, binding)
+
 
 class UnconfirmedSlotListError(ValueError):
     """The module did not establish all positions of its ordered slot list."""
@@ -34,6 +49,38 @@ class UnconfirmedSlotListError(ValueError):
     def __init__(self, message: str, entries: tuple[int | None, ...] = ()) -> None:
         super().__init__(message)
         self.entries = entries
+
+
+class TargetNotConfirmedError(BaseException):
+    """The token selected by --uri can no longer be proven to be at its position.
+
+    Deliberately not an Exception: many checks read a failure to reach the token as a
+    capability gap and then skip or expect a failure. None of them may do that to a
+    target that is not confirmed. ``rv`` is set when the module reported an error.
+    """
+
+    def __init__(self, message: str, rv: int | None = None) -> None:
+        super().__init__(message)
+        self.rv = rv
+
+
+_target_error_type: type[TargetNotConfirmedError] = TargetNotConfirmedError
+
+
+def set_target_error_type(error_type: type[TargetNotConfirmedError]) -> None:
+    """Choose the subclass raised in this process.
+
+    The pytest plugin supplies one that pytest treats as a test outcome: pytest does not
+    cache any other BaseException raised by a fixture, and then fails later tests with an
+    internal assertion. This layer stays independent of pytest.
+    """
+    global _target_error_type
+    _target_error_type = error_type
+
+
+def target_not_confirmed(message: str, rv: int | None = None) -> TargetNotConfirmedError:
+    """Build the refusal to raise for a target that cannot be confirmed."""
+    return _target_error_type(message, rv)
 
 
 class UnconfirmedSessionHandleError(RuntimeError):
@@ -56,6 +103,7 @@ def get_slot_ids(raw: RawPKCS11, token_present: bool = True, label: str | None =
     if capacity > 100_000:
         raise UnconfirmedSlotListError("slot count unconfirmed or exceeds the bounded inventory")
     if capacity == 0:
+        _confirm_bound_target(raw, [], token_present)
         return []
     reads: list[list[int]] = []
     mask = int(CK_UNAVAILABLE_INFORMATION)
@@ -85,11 +133,13 @@ def get_slot_ids(raw: RawPKCS11, token_present: bool = True, label: str | None =
         for i, x in enumerate(first)
     ) + (None,) * (capacity - len(first))
     if len(first) != capacity or len(second) != capacity or None in entries:
+        _confirm_bound_target(raw, entries, token_present)
         raise UnconfirmedSlotListError(
             "slot inventory changed or contains unconfirmed entries; reselect the token",
             entries,
         )
     found_slots = first
+    _confirm_bound_target(raw, found_slots, token_present)
     if label is None:
         return found_slots
 
