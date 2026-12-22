@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly, encrypt_single
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
@@ -47,13 +48,14 @@ class TestSlotEnumeration:
         slots = p11_module.get_slots(token_present=True)
         assert len(slots) > 0
 
-    def test_slot_has_token_info(self, p11_module: Any) -> None:
+    def test_slot_has_token_info(self, p11_module: Any, p11_config: Any) -> None:
         """A token-present slot answers C_GetTokenInfo with well-formed fixed-width fields."""
         slots = p11_module.get_slots(token_present=True)
         if not slots:
             pytest.skip("No token-present slot to read token info from")
         info = CK_TOKEN_INFO()
-        rv = int(p11_module.raw.C_GetTokenInfo(slots[0].slot_id, byref(info)))
+        slot_id = resolve_slot_id(slots, p11_config.slot).slot_id
+        rv = int(p11_module.raw.C_GetTokenInfo(slot_id, byref(info)))
         if rv != int(CKR_OK):
             if is_standard_ckr(rv) or is_vendor_defined_ckr(rv):
                 xfail_as(

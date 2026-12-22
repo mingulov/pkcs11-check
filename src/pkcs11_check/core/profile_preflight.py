@@ -22,7 +22,7 @@ from pkcs11_check.core.characterization.inventory_capture import (
 from pkcs11_check.core.characterization.profile_selection import SESSION_INDEPENDENT_NODES
 from pkcs11_check.core.loader import P11Module, load_module
 from pkcs11_check.core.profile_budget import seconds_remaining
-from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id, slot_positions
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CK_INFO, CK_SLOT_INFO, CK_TOKEN_INFO
 
@@ -152,7 +152,12 @@ def _capture(
 
 
 def run_blocked_discovery(
-    module: Path, interface: str, slot: int, expected_slot: int | None, timeout: int
+    module: Path,
+    interface: str,
+    slot: int,
+    expected_slot: int | None,
+    timeout: int,
+    target_binding: str | None = None,
 ) -> None:
     """Optional independent child after a cooperative refusal. Never retry authentication."""
     from pkcs11_check.core.characterization.discovery import discovery_request_args
@@ -168,6 +173,8 @@ def run_blocked_discovery(
         for k, v in preflight_child_env(None).items()
         if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")
     }
+    if target_binding is not None:
+        env[TARGET_BINDING_ENV] = target_binding
     try:
         # The child's output is not authoritative. Only complete validated JSONL lines
         # can become evidence; the parent gate and exit status have already been decided.

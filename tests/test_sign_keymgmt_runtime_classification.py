@@ -152,7 +152,7 @@ def test_keymgmt_wrong_exported_value_remains_hard_failure(
 def test_sign_recover_missing_result_is_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(test_sign_recover, "_has_rsa_x509", lambda _module: True)
+    monkeypatch.setattr(test_sign_recover, "_has_rsa_x509", lambda *_: True)
     monkeypatch.setattr(
         test_sign_recover,
         "run_probe",
@@ -208,7 +208,7 @@ def test_sign_recover_function_not_supported_is_skip_not_deviation(
     subclasses) through as a silent, green-exit xfail instead of a hard test
     failure -- catch all three explicitly and assert on which one fired.
     """
-    monkeypatch.setattr(test_sign_recover, "_has_rsa_x509", lambda _module: True)
+    monkeypatch.setattr(test_sign_recover, "_has_rsa_x509", lambda *_: True)
     monkeypatch.setattr(
         test_sign_recover,
         "run_probe",
@@ -234,7 +234,7 @@ def test_sign_recover_function_not_supported_is_skip_not_deviation(
 
 
 def _run_sign_recover_length_probe(monkeypatch: pytest.MonkeyPatch, stdout: str) -> None:
-    monkeypatch.setattr(test_sign_recover, "_has_rsa_x509", lambda _module: True)
+    monkeypatch.setattr(test_sign_recover, "_has_rsa_x509", lambda *_: True)
     monkeypatch.setattr(
         test_sign_recover,
         "run_probe",

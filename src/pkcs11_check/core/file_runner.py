@@ -470,6 +470,7 @@ from pkcs11_check.core.recovery import (
 )
 from pkcs11_check.core.report_log import QualityReportEvidence, iter_report_log_records
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 
 _MAX_TIMEOUT_RETRIES = 3
 # Marker matched against captured output to tell "the module tore the process
@@ -3297,8 +3298,12 @@ def _run_isolated_pytest_units_impl(
     shard_binding: Any | None = None,
     quiet_unit_display: bool = False,
     on_summary_saved: Callable[[], None] | None = None,
+    target_binding: str | None = None,
 ) -> int:
     """Run pytest units in fresh subprocesses and persist progress.
+
+    ``target_binding`` is a URI selection that every child re-confirms before it
+    uses the selected slot position. It is part of the resume fingerprint.
 
     ``on_summary_saved`` (039) fires once the canonical JSON summary is
     durable at each publication point (no-pending + final-reports arms,
@@ -3320,6 +3325,8 @@ def _run_isolated_pytest_units_impl(
     applied. None runs the barrier in-runner (the programmatic fallback).
     """
     env = os.environ.copy()
+    if target_binding is not None:
+        env[TARGET_BINDING_ENV] = target_binding
     # U6: passed only when set (default False == absent), like the tee layer
     # below, so fixed-signature test doubles of _run_outer_tee keep working.
     outer_tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
