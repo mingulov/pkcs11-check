@@ -143,6 +143,9 @@ class TestMechProbeNoRegistry:
         entry = mech_any_entry
         if entry.config is not None:
             pytest.skip(f"{entry.mech_name}: registered mechanism -- tested elsewhere")
+        if entry.info_error is not None:
+            # TestMechFlags reports the unreliable answer; unknown flags are not 0.
+            pytest.skip(f"{entry.mech_name}: flags unknown, C_GetMechanismInfo is unreliable")
         if entry.flags == 0:
             # Flags == 0 is a spec violation but not a crash: C_GetMechanismList
             # advertises the mechanism while C_GetMechanismInfo sets no operation

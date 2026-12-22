@@ -118,13 +118,16 @@ def _missing_flag_reason(
     )
 
 
-def _unavailable_info_decision(entry: _EntryLike, scenario: str) -> SelectionDecision | None:
+def _unavailable_info_decision(
+    entry: _EntryLike, scenario: str, required_mask: int = 0
+) -> SelectionDecision | None:
     """Unknown flags rule out the scenario before vector or input checks.
 
     Flags that the module set in an otherwise unreliable answer are enough to run its
     tests; the unreliable answer itself is reported by the metadata tests.
     """
-    if entry.info_error is None or entry.flags:
+    known = entry.flags and not required_mask & ~entry.flags
+    if entry.info_error is None or known:
         return None
     return SelectionDecision(
         scenario=scenario,
@@ -152,7 +155,7 @@ def _select_required_flags(
     entry: _EntryLike, scenario: str, required_mask: int
 ) -> SelectionDecision:
     reasons: list[SelectionReason] = []
-    unavailable = _unavailable_info_decision(entry, scenario)
+    unavailable = _unavailable_info_decision(entry, scenario, required_mask)
     if unavailable is not None:
         return unavailable
     config = entry.config

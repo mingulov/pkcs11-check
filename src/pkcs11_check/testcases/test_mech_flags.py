@@ -139,7 +139,7 @@ def _require_flag(entry: MechEntry, flag: int, name: str) -> None:
     if entry.flags & int(flag):
         return
     if entry.info_error is not None:
-        pytest.skip(f"{entry.mech_name}: {name} unknown, C_GetMechanismInfo gave no usable flags")
+        pytest.skip(f"{entry.mech_name}: {name} unknown, C_GetMechanismInfo could not confirm it")
     pytest.skip(f"{entry.mech_name}: {name} not advertised")
 
 

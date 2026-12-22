@@ -113,6 +113,13 @@ def test_unknown_flags_select_nothing_and_say_why(row: dict[str, Any]) -> None:
     assert [reason.code for reason in decision.reasons] == ["info_unconfirmed"]
 
 
+def test_a_missing_flag_of_an_unreliable_answer_is_unknown_not_absent() -> None:
+    decision = encrypt_roundtrip(_entry(_row(set_flags=int(CKF_ENCRYPT))))
+    assert [reason.code for reason in decision.reasons] == ["info_unconfirmed"]
+    honest = _entry({"flags": int(CKF_ENCRYPT), "min_key_size": 16, "max_key_size": 32})
+    assert [reason.code for reason in encrypt_roundtrip(honest).reasons] == ["missing_flags"]
+
+
 def test_a_skip_does_not_call_an_unknown_flag_not_advertised() -> None:
     with pytest.raises(pytest.skip.Exception, match="unknown"):
         mech_flags._require_flag(_entry(_row(set_flags=BOTH)), int(CKF_DIGEST), "CKF_DIGEST")
