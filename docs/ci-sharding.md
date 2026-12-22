@@ -4,8 +4,9 @@
 merge the results strictly: every shard directory carries an
 execution-bound receipt, and the merge validates receipts against the
 plan before publishing anything. This page is the operator contract;
-`examples/ci/` holds copy-paste pipelines for GitHub Actions and
-GitLab CI.
+[The examples](../examples/ci/README.md) include GitHub Actions and
+GitLab CI pipelines, and a 0.4.0-compatible local launcher for explicitly
+prepared independent SoftHSM2 test instances.
 
 ## Shape
 
