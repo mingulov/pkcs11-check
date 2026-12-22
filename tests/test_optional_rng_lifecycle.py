@@ -13,6 +13,7 @@ import pytest
 
 from pkcs11_check.raw.bootstrap import UnconfirmedSessionHandleError
 from pkcs11_check.raw.types_std import (
+    CK_SESSION_HANDLE,
     CKF_RNG,
     CKR_DEVICE_ERROR,
     CKR_OK,
@@ -124,16 +125,18 @@ def test_lifecycle_does_not_depend_on_optional_rng(flow: str, rng: bool) -> None
         )
 
 
-def test_cycles_stop_at_ambiguous_session_handle() -> None:
-    # Even a full write of 511 leaves one byte indistinguishable from the prefill.
-    ledger = _Ledger(first_session=500)
+def test_cycles_continue_past_a_handle_with_a_prefill_byte() -> None:
+    ledger = _Ledger(first_session=0x1F0)  # reaches 0x1FF
+    _check("cycles", ledger)
+    assert ledger.opened == ledger.closed == list(range(0x1F0, 0x1F0 + 100))
+
+
+def test_cycles_stop_at_an_unwritten_session_handle() -> None:
+    unwritten = int(CK_SESSION_HANDLE(-1).value)
+    ledger = _Ledger(first_session=unwritten - 5)
     with pytest.raises(UnconfirmedSessionHandleError):
         _check("cycles", ledger)
-
-    confirmed = list(range(500, 0x1FF))
-    assert ledger.opened == [*confirmed, 0x1FF]
-    assert [handle for handle, _ in ledger.observed] == confirmed
-    assert ledger.attempted == ledger.closed == confirmed
+    assert ledger.closed == []
 
 
 @pytest.mark.parametrize("flow", ["survivor", "cycles"])
