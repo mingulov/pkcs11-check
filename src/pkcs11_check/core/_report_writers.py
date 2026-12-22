@@ -355,6 +355,7 @@ def write_isolated_json_report(
     run: dict[str, Any] | None = None,
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
+    workers: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write an aggregated JSON report for an isolated run in unified format."""
     payload = _build_isolated_json_payload(
@@ -369,6 +370,7 @@ def write_isolated_json_report(
         run=run,
         profile_unstarted_units=profile_unstarted_units,
         profile_limit_reason=profile_limit_reason,
+        workers=workers,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -393,6 +395,7 @@ def _build_isolated_json_payload(
     run: dict[str, Any] | None = None,
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
+    workers: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     details = per_unit_details or {}
 
@@ -707,6 +710,8 @@ def _build_isolated_json_payload(
         payload["selection"] = selection.to_dict()
     if disabled_baseline is not None:
         payload["disabled_baseline"] = dict(disabled_baseline)
+    if workers is not None:
+        payload["workers"] = dict(workers)
     if coverage:
         payload["coverage"] = coverage
     if call_counters:

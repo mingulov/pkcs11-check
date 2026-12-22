@@ -1,0 +1,343 @@
+"""Workers change how long an isolated run takes, never what it reports.
+
+Every comparison runs the real runner on real pytest child processes: once
+without workers and once with several, over files that pass, fail, skip, crash,
+hang and reach the crash limit.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from pkcs11_check.core import file_runner
+from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.provider_workers import RunWorker, WorkerPool
+from pkcs11_check.core.recovery import build_recovery_config
+
+_CRASH = "os.kill(os.getpid(), signal.SIGKILL)" if sys.platform != "win32" else "os.abort()"
+
+_FILES = {
+    "test_a_mixed.py": """
+        import pytest
+        def test_pass(): print("hello from a")
+        def test_fail(): assert 1 == 2, "real finding"
+        def test_skip(): pytest.skip("absent capability")
+        @pytest.mark.xfail(reason="known deviation", strict=False)
+        def test_xfail(): assert False
+        """,
+    "test_b_crash_once.py": f"""
+        import os, signal
+        def test_before(): pass
+        def test_crash(): {_CRASH}
+        def test_after(): pass
+        """,
+    "test_c_crash_limit.py": f"""
+        import os, signal, pytest
+        @pytest.mark.parametrize("n", range(4))
+        def test_crash(n): {_CRASH}
+        def test_end(): pass
+        """,
+    "test_d_hang.py": """
+        import time
+        def test_quick(): pass
+        def test_hang(): time.sleep(600)
+        def test_later(): pass
+        """,
+    "test_e_plain.py": "def test_one(): pass\ndef test_two(): pass\n",
+    "test_f_broken.py": "raise RuntimeError('cannot be imported')\n",
+}
+
+
+def _files(tmp_path: Path, names: list[str]) -> list[str]:
+    folder = tmp_path / "suite"
+    folder.mkdir()
+    for name in names:
+        (folder / name).write_text(textwrap.dedent(_FILES[name]), encoding="utf-8")
+    return [str(folder / name) for name in names]
+
+
+def _args(slot: int) -> list[str]:
+    del slot
+    return ["-q", "--tb=short", "-p", "no:cacheprovider", "--timeout=2"]
+
+
+def _workers(count: int, **env: str) -> list[RunWorker]:
+    return [
+        RunWorker(id=f"w{n}", pytest_args=tuple(_args(n)), env={"TARGET": f"t{n}", **env})
+        for n in range(count)
+    ]
+
+
+def _run(
+    out: Path, units: list[str], *, workers: int, limit: int = 2, granularity: Any = "mixed"
+) -> tuple[int, dict[str, Any], list[dict[str, Any]], dict[str, Any], str]:
+    out.mkdir()
+    shown = io.StringIO()
+    code = file_runner.run_isolated_pytest_units(
+        list(units),
+        _args(0),
+        timeout=2,
+        state_file=out / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", out / "results.json", out / "report.jsonl"),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=shown, width=10_000),
+        granularity=granularity,
+        max_crashes_per_file=limit,
+        workers=_workers(workers) if workers else (),
+    )
+    records = [json.loads(line) for line in (out / "report.jsonl").read_text("utf-8").splitlines()]
+    return (
+        code,
+        json.loads((out / "results.json").read_text("utf-8")),
+        records,
+        json.loads((out / "state.json").read_text("utf-8")),
+        shown.getvalue(),
+    )
+
+
+_VOLATILE = re.compile(
+    r"(duration|start|stop|created|time|pid|_at$|seconds|mono|fingerprint|run_id|observed_seq)"
+)
+
+
+def _stable(value: Any) -> Any:
+    """Drop clocks, process ids and temporary file names; keep everything else."""
+    if isinstance(value, dict):
+        return {k: _stable(v) for k, v in value.items() if not _VOLATILE.search(k)}
+    if isinstance(value, list):
+        return [_stable(item) for item in value]
+    if isinstance(value, str):
+        value = re.sub(r"in \d+\.\d+s( \(\d+:\d+:\d+\))?", "in Ns", value)
+        return re.sub(r"pkcs11-check-[\w-]+?-\w{8}\.(jsonl|txt)", r"tmp.\1", value)
+    return value
+
+
+@pytest.mark.parametrize(
+    ("workers", "names"),
+    [
+        (1, ["test_a_mixed.py", "test_b_crash_once.py"]),
+        (3, ["test_a_mixed.py", "test_c_crash_limit.py", "test_d_hang.py", "test_f_broken.py"]),
+    ],
+    ids=["one", "three"],
+)
+def test_every_result_and_report_matches_a_run_without_workers(
+    tmp_path: Path, workers: int, names: list[str]
+) -> None:
+    units = _files(tmp_path, names)
+    plain = _run(tmp_path / "plain", units, workers=0)
+    shared = _run(tmp_path / "shared", units, workers=workers)
+
+    assert plain[0] == shared[0] == 1
+    block = shared[1].pop("workers")
+    assert "workers" not in plain[1]
+    assert _stable(shared[1]) == _stable(plain[1])
+    assert _stable(shared[2]) == _stable(plain[2])
+    assert _stable(shared[3]) == _stable(plain[3])
+    summary = plain[1]["summary"]
+    assert summary["crashed"] and bool(summary["timeout"]) is (workers == 3)
+    assert block["count"] == workers
+    ran = [unit for target in block["targets"] for unit in target["units"]]
+    assert len(ran) == len(set(ran))
+    limited = {r["target"] for r in shared[3]["results"] if r["status"] == "crash_limited"}
+    assert set(ran) == set(shared[3]["units"]) - limited
+
+
+@pytest.mark.parametrize("limit", [1, 0], ids=["first-crash", "unlimited"])
+def test_crash_limit_counts_the_same_with_workers(tmp_path: Path, limit: int) -> None:
+    units = _files(tmp_path, ["test_c_crash_limit.py", "test_e_plain.py"])
+    plain = _run(tmp_path / "plain", units, workers=0, limit=limit)
+    shared = _run(tmp_path / "shared", units, workers=2, limit=limit)
+    assert _stable(shared[3]) == _stable(plain[3])
+    assert shared[1]["summary"] == plain[1]["summary"]
+
+
+@pytest.mark.parametrize("granularity", ["file", "test"])
+def test_a_file_stays_on_one_worker_in_order(tmp_path: Path, granularity: str) -> None:
+    folder = tmp_path / "suite"
+    folder.mkdir()
+    log = tmp_path / "order"
+    units = []
+    for name in "abc":
+        path = folder / f"test_{name}.py"
+        path.write_text(
+            "import os, time, pytest\n"
+            "@pytest.mark.parametrize('n', range(3))\n"
+            "def test_step(n):\n"
+            f"    with open({str(log)!r}, 'a') as f:\n"
+            f"        f.write(f'{name} {{n}} ' + os.environ['TARGET'] + '\\n')\n"
+            "    time.sleep(0.05)\n",
+            encoding="utf-8",
+        )
+        units += (
+            [str(path)] if granularity == "file" else [f"{path}::test_step[{n}]" for n in range(3)]
+        )
+    code, *_ = _run(tmp_path / "out", units, workers=2, granularity=granularity)
+    assert code == 0
+    seen = [line.split() for line in log.read_text().splitlines()]
+    assert len({target for _, _, target in seen}) > 1
+    for name in "abc":
+        steps = [(n, target) for file, n, target in seen if file == name]
+        assert [n for n, _ in steps] == ["0", "1", "2"]
+        assert len({target for _, target in steps}) == 1
+
+
+def test_processes_overlap_but_never_on_one_target(tmp_path: Path) -> None:
+    folder = tmp_path / "suite"
+    folder.mkdir()
+    log = tmp_path / "spans"
+    for n in range(4):
+        (folder / f"test_{n}.py").write_text(
+            "import os, time\n"
+            "def test_span():\n"
+            "    begin = time.time(); time.sleep(0.6)\n"
+            f"    with open({str(log)!r}, 'a') as f:\n"
+            "        f.write(f\"{os.environ['TARGET']} {begin} {time.time()}\\n\")\n",
+            encoding="utf-8",
+        )
+    code, *_ = _run(tmp_path / "out", [str(p) for p in sorted(folder.glob("test_*.py"))], workers=2)
+    assert code == 0
+    spans = [(t, float(a), float(b)) for t, a, b in map(str.split, log.read_text().splitlines())]
+    overlaps = {
+        (x[0], y[0]) for x in spans for y in spans if x is not y and x[1] < y[2] and y[1] < x[2]
+    }
+    assert overlaps and all(first != second for first, second in overlaps)
+
+
+def test_output_of_a_unit_is_shown_whole(tmp_path: Path) -> None:
+    folder = tmp_path / "suite"
+    folder.mkdir()
+    units = []
+    for name in "ab":
+        path = folder / f"test_{name}.py"
+        path.write_text(
+            "import time\ndef test_talk(capfd):\n    with capfd.disabled():\n"
+            f"        for n in range(5): print('{name}-line', n, flush=True); time.sleep(0.1)\n",
+            encoding="utf-8",
+        )
+        units.append(str(path))
+    shown = _run(tmp_path / "out", units, workers=2)[4]
+    order = re.findall(r"([ab])-line", shown)
+    assert order in (list("aaaaabbbbb"), list("bbbbbaaaaa"))
+
+
+def test_an_error_in_one_worker_stops_the_run_and_is_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    units = _files(tmp_path, ["test_d_hang.py", "test_e_plain.py"])
+    real = file_runner._status_from_returncode
+
+    def broken(returncode: int) -> Any:
+        if returncode == 0:
+            raise OSError("disk full")
+        return real(returncode)
+
+    monkeypatch.setattr(file_runner, "_status_from_returncode", broken)
+    with pytest.raises(OSError, match="disk full"):
+        _run(tmp_path / "out", units, workers=2)
+    saved = json.loads((tmp_path / "out" / "state.json").read_text("utf-8"))
+    assert saved["results"] == []  # the killed neighbour is not reported as a crash
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_ctrl_c_ends_every_process_and_invents_no_crash(tmp_path: Path) -> None:
+    folder = tmp_path / "suite"
+    folder.mkdir()
+    for n in range(3):
+        (folder / f"test_{n}.py").write_text(
+            "import os, pathlib, time\ndef test_wait():\n"
+            f"    pathlib.Path({str(tmp_path)!r}, 'pid-{n}').write_text(str(os.getpid()))\n"
+            "    time.sleep(600)\n",
+            encoding="utf-8",
+        )
+    script = tmp_path / "run.py"
+    script.write_text(
+        textwrap.dedent(f"""
+        import sys
+        from pathlib import Path
+        from rich.console import Console
+        from pkcs11_check.core import file_runner
+        from pkcs11_check.core._run_units import IsolatedReportConfig
+        from pkcs11_check.core.provider_workers import RunWorker
+        out = Path({str(tmp_path)!r})
+        args = ["-q", "-p", "no:cacheprovider"]
+        try:
+            file_runner.run_isolated_pytest_units(
+                [str(p) for p in sorted((out / "suite").glob("test_*.py"))], args, timeout=600,
+                state_file=out / "state.json", policy_file=None,
+                report_config=IsolatedReportConfig("json", out / "results.json", out / "r.jsonl"),
+                resume=False, stop_on_failure=False, console=Console(), granularity="file",
+                workers=[RunWorker(id=f"w{{n}}", pytest_args=tuple(args), env={{}})
+                         for n in range(2)],
+            )
+        except KeyboardInterrupt:
+            sys.exit(77)
+        """),
+        encoding="utf-8",
+    )
+    run = subprocess.Popen(
+        [sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    )
+    try:
+        deadline = time.monotonic() + 40
+        while len(list(tmp_path.glob("pid-*"))) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        pids = [int(path.read_text() or 0) for path in tmp_path.glob("pid-*")]
+        assert len(pids) == 2
+        run.send_signal(signal.SIGINT)
+        output, _ = run.communicate(timeout=20)
+    finally:
+        run.kill()
+    assert run.returncode == 77, output.decode()
+    for pid in pids:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    assert json.loads((tmp_path / "state.json").read_text("utf-8"))["results"] == []
+    summary = json.loads((tmp_path / "results.json").read_text("utf-8"))["summary"]
+    assert summary["crashed"] == summary["timeout"] == summary["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"resume": True},
+        {"stop_on_failure": True},
+        {"recovery_config": build_recovery_config(mode="wait", recover_cmd=None)},
+    ],
+    ids=["resume", "stop-on-failure", "recovery"],
+)
+def test_unsupported_combinations_are_refused(tmp_path: Path, change: dict[str, Any]) -> None:
+    options: dict[str, Any] = {"resume": False, "stop_on_failure": False, **change}
+    with pytest.raises(ValueError, match="workers cannot"):
+        file_runner.run_isolated_pytest_units(
+            ["test_x.py"],
+            [],
+            timeout=3,
+            state_file=tmp_path / "state.json",
+            policy_file=None,
+            report_config=None,
+            console=Console(file=io.StringIO()),
+            workers=_workers(2),
+            **options,
+        )
+    assert not (tmp_path / "state.json").exists()
+
+
+def test_worker_names_must_be_unique() -> None:
+    worker = _workers(1)[0]
+    with pytest.raises(ValueError, match="unique"):
+        WorkerPool([worker, worker], Console(file=io.StringIO()), kill_tree=lambda _: None)

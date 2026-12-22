@@ -18,6 +18,7 @@ import time
 import warnings
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cache, wraps
 from pathlib import Path
@@ -456,6 +457,7 @@ from pkcs11_check.core.collection_errors import (
 from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
+from pkcs11_check.core.provider_workers import RunWorker, WorkerLane, WorkerPool
 from pkcs11_check.core.recovery import (
     Liveness,
     RecoveryConfig,
@@ -1766,6 +1768,7 @@ def _run_subprocess_tee(
     env: dict[str, str],
     timeout: int,
     quiet_unit_display: bool = False,
+    lane: WorkerLane | None = None,
 ) -> tuple[int, str, str, dict[str, object]]:
     """Run a subprocess with tee-style output: live display AND capture.
 
@@ -1773,6 +1776,7 @@ def _run_subprocess_tee(
     If the process is killed by a signal, returncode is negative.
     With ``quiet_unit_display`` (U6), internal chatter lines are withheld
     from live display; capture stays byte-complete either way.
+    With ``lane`` the output goes to that worker's own display.
     """
     if (remaining := seconds_remaining()) is not None and remaining <= 0:
         raise ProfileBudgetExpiredError
@@ -1785,6 +1789,8 @@ def _run_subprocess_tee(
         # whole tree (Windows walks the tree via taskkill instead).
         start_new_session=sys.platform != "win32",
     )
+    if lane is not None:
+        lane.attach(proc)
     stdout_buf = _BoundedCapture("stdout")
     stderr_buf = _BoundedCapture("stderr")
 
@@ -1803,7 +1809,7 @@ def _run_subprocess_tee(
                 if not chunk:
                     break
                 buf.write(chunk)
-                target = sys.stdout.buffer if is_stdout else sys.stderr.buffer
+                target: Any = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
                 with console_lock:
                     if display_filter is None:
                         target.write(chunk)
@@ -1811,7 +1817,8 @@ def _run_subprocess_tee(
                         shown = display_filter.feed(chunk)
                         if shown:
                             target.write(shown)
-                    target.flush()
+                    if lane is None:
+                        target.flush()
         except (OSError, ValueError):
             # stream closed underneath us (e.g. proc.kill on the timeout path).
             pass
@@ -1820,10 +1827,11 @@ def _run_subprocess_tee(
                 tail = display_filter.finish()
                 if tail:
                     try:
-                        target = sys.stdout.buffer if is_stdout else sys.stderr.buffer
+                        target = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
                         with console_lock:
                             target.write(tail)
-                            target.flush()
+                            if lane is None:
+                                target.flush()
                     except (OSError, ValueError):
                         pass
             try:
@@ -1882,6 +1890,8 @@ def _run_subprocess_tee(
             _kill_process_tree(proc)
 
     proc.wait()
+    if lane is not None:
+        lane.detach()
     returncode = proc.returncode
     stdout = stdout_buf.getvalue().decode("utf-8", errors="replace")
     stderr = stderr_buf.getvalue().decode("utf-8", errors="replace")
@@ -1999,6 +2009,7 @@ def _run_outer_tee(
     role: str,
     timeout_evidence: Callable[[], bool] | None = None,
     quiet_unit_display: bool = False,
+    lane: WorkerLane | None = None,
 ) -> tuple[int, str, str]:
     """Run one outer process, append its evidence, and preserve timeout flow.
 
@@ -2033,8 +2044,11 @@ def _run_outer_tee(
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
+    if lane is not None:
+        tee_kwargs["lane"] = lane
     try:
-        tee_result = _run_subprocess_tee(cmd, env=env, timeout=timeout, **tee_kwargs)
+        with lane.child_running() if lane is not None else nullcontext():
+            tee_result = _run_subprocess_tee(cmd, env=env, timeout=timeout, **tee_kwargs)
     except subprocess.TimeoutExpired:
         _append_process_observation(
             state,
@@ -2990,6 +3004,7 @@ def _write_final_reports(
     on_summary_saved: Callable[[], None] | None = None,
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
+    workers: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
@@ -3149,6 +3164,7 @@ def _write_final_reports(
                     disabled_baseline=report_config.disabled_baseline if report_config else None,
                     profile_unstarted_units=profile_unstarted_units,
                     profile_limit_reason=profile_limit_reason,
+                    workers=workers,
                 )
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
@@ -3244,6 +3260,26 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
     return True
 
 
+def _worker_environment(env: Mapping[str, str], worker: RunWorker) -> dict[str, str]:
+    merged: dict[str, str | None] = {**env, **worker.env}
+    return {name: value for name, value in merged.items() if value is not None}
+
+
+def _order_by_unit(state: FileRunState) -> None:
+    """Put what several workers recorded into the order of the units."""
+    position: dict[str, int] = {}
+    for index, unit in enumerate(state.units):
+        # Tests given up at the crash limit are not units: they follow their file.
+        position[_unit_file_key(unit)] = index
+    position.update({unit: index for index, unit in enumerate(state.units)})
+
+    def place(target: str) -> int:
+        return position.get(target, position.get(_unit_file_key(target), len(state.units)))
+
+    state.results.sort(key=lambda result: place(result.target))
+    state.process_observations.sort(key=lambda seen: place(str(seen.get("target"))))
+
+
 def _run_isolated_pytest_units_impl(
     units: list[str],
     pytest_args: list[str],
@@ -3270,8 +3306,13 @@ def _run_isolated_pytest_units_impl(
     quiet_unit_display: bool = False,
     on_summary_saved: Callable[[], None] | None = None,
     target_binding: str | None = None,
+    workers: Sequence[RunWorker] = (),
 ) -> int:
     """Run pytest units in fresh subprocesses and persist progress.
+
+    ``workers`` are independent targets that share the units (see
+    ``core.provider_workers``). ``pytest_args`` and the environment then describe the
+    first of them. Without workers the units run one after another, as always.
 
     ``target_binding`` is a URI selection that every child re-confirms before it
     uses the selected slot position. It is part of the resume fingerprint.
@@ -3295,6 +3336,13 @@ def _run_isolated_pytest_units_impl(
     plan down, so the in-runner barrier is skipped and the plan is only
     applied. None runs the barrier in-runner (the programmatic fallback).
     """
+    if workers and (
+        resume
+        or stop_on_failure
+        or native_profile_user()
+        or (recovery_config is not None and recovery_config.mode != "off")
+    ):
+        raise ValueError("workers cannot resume, stop at a failure, recover a daemon or profile")
     env = os.environ.copy()
     if target_binding is not None:
         env[TARGET_BINDING_ENV] = target_binding
@@ -3328,6 +3376,9 @@ def _run_isolated_pytest_units_impl(
             file_test_counts[norm_k] = v
             file_test_counts[unit_k] = v
     _shard_identity = shard_binding.fingerprint_payload() if shard_binding is not None else None
+    if workers:
+        # Several targets were used, so no single-target run may continue this one.
+        _shard_identity = {**(_shard_identity or {}), "workers": [w.id for w in workers]}
     fingerprint = (
         build_state_fingerprint(
             units,
@@ -3519,13 +3570,37 @@ def _run_isolated_pytest_units_impl(
         1 if _state_recovery_events(state) or _state_attempt_history(state) else 0,
         1 if collection_failure_present else 0,
     )
-    index = 0
+    unstarted_from = 0
     profile_unstarted = 0
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget"
     stop_profile_user = False
     authenticated_profile = native_profile_user()
-    try:
-        while index < len(units) or (recovery_enabled and recovery_assessed < len(state.results)):
+
+    def drive_units(
+        env: dict[str, str],
+        pytest_args: list[str],
+        console: Console,
+        outer_tee_kwargs: dict[str, Any],
+        lane: WorkerLane | None = None,
+    ) -> int | None:
+        """Run units until none is left; an exit code means the run stops here.
+
+        With workers, every worker runs this loop with its own arguments and holds the
+        run lock except while its test process runs.
+        """
+        nonlocal exit_code, unstarted_from, recovery_assessed
+        nonlocal profile_unstarted, profile_limit_reason, stop_profile_user
+        index = 0
+
+        def here() -> int:
+            # Units inserted by another worker may have moved this one.
+            return index if lane is None else units.index(unit)
+
+        while (
+            lane is not None
+            or index < len(units)
+            or (recovery_enabled and recovery_assessed < len(state.results))
+        ):
             if stop_profile_user:
                 profile_limit_reason = "profile_authentication"
                 profile_unstarted = sum(unit in pending_units for unit in units[index:])
@@ -3592,6 +3667,9 @@ def _run_isolated_pytest_units_impl(
                         index = rewind_to
                         continue
 
+            if lane is not None:
+                index = lane.next_index(units, pending_units)
+            unstarted_from = index
             if index >= len(units):
                 break
             unit = units[index]
@@ -4224,7 +4302,7 @@ def _run_isolated_pytest_units_impl(
                         escalated_units = _escalate_current_file(
                             unit=unit,
                             units=units,
-                            index=index,
+                            index=here(),
                             state=state,
                             pytest_args=pytest_args,
                             env=env,
@@ -4256,7 +4334,7 @@ def _run_isolated_pytest_units_impl(
                         limited_units = _limit_remaining_units_for_file(
                             unit=unit,
                             units=units,
-                            index=index,
+                            index=here(),
                             pending_units=pending_units,
                             state=state,
                             pytest_args=pytest_args,
@@ -4925,7 +5003,7 @@ def _run_isolated_pytest_units_impl(
                         escalated_units = _escalate_current_file(
                             unit=unit,
                             units=units,
-                            index=index,
+                            index=here(),
                             state=state,
                             pytest_args=pytest_args,
                             env=env,
@@ -4961,7 +5039,7 @@ def _run_isolated_pytest_units_impl(
                     limited_units = _limit_remaining_units_for_file(
                         unit=unit,
                         units=units,
-                        index=index,
+                        index=here(),
                         pending_units=pending_units,
                         state=state,
                         pytest_args=pytest_args,
@@ -4993,16 +5071,36 @@ def _run_isolated_pytest_units_impl(
                     _unlink_cleanup_sidecar(unit_jsonl_path)
                 if prior_cache_snapshot is not None:
                     prior_cache_snapshot.unlink(missing_ok=True)
+        return None
+
+    pool: WorkerPool | None = None
+    try:
+        if workers:
+            pool = WorkerPool(workers, console, kill_tree=_kill_process_tree)
+            pool.run(
+                lambda lane: drive_units(
+                    _worker_environment(env, lane.worker),
+                    list(lane.worker.pytest_args),
+                    lane.console,
+                    {**outer_tee_kwargs, "lane": lane},
+                    lane,
+                )
+            )
+        elif (stopped := drive_units(env, pytest_args, console, outer_tee_kwargs)) is not None:
+            return stopped
     except ProfileBudgetExpiredError:
         # Only exact profile delegation sets the deadline. None of the
         # remaining targets acquires a made-up skip or provider outcome.
-        profile_unstarted = sum(unit in pending_units for unit in units[index:])
+        profile_unstarted = sum(unit in pending_units for unit in units[unstarted_from:])
         exit_code = max(exit_code, 1)
         console.print(
             f"[yellow]Profile budget exhausted:[/yellow] "
             f"{profile_unstarted} native units were not started; retaining partial artifacts."
         )
     finally:
+        if pool is not None:
+            _order_by_unit(state)
+            save_run_state(state_file, state)
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,
@@ -5017,6 +5115,7 @@ def _run_isolated_pytest_units_impl(
             on_summary_saved=on_summary_saved,
             profile_unstarted_units=profile_unstarted,
             profile_limit_reason=profile_limit_reason,
+            workers=pool.report() if pool is not None else None,
         )
 
     if exit_code == 0 and reports_incomplete and report_config is None:
