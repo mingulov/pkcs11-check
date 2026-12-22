@@ -103,6 +103,10 @@ from pkcs11_check.core.shard_plan import (
 )
 from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
 from pkcs11_check.core.test_selection import CaseSelection, load_case_selection
+from pkcs11_check.core.worker_observations import (
+    WorkerResourceObservation,
+    summarize_worker_comparison,
+)
 
 _SUMMARY_KEYS = RESULT_OUTCOME_KEYS
 
@@ -2388,6 +2392,7 @@ def merge_planned_shard_dirs(
         cases = CaseReport() if case_junit else None
         included_payloads: dict[Path, tuple[int, dict[str, Any], Path]] = {}
         dispositions: list[dict[str, Any]] = []
+        contributing_workers: list[WorkerResourceObservation] = []
         for shard_id in sorted(by_shard):
             shard_dir, receipt = by_shard[shard_id]
             disposition: dict[str, Any] = {
@@ -2427,6 +2432,16 @@ def merge_planned_shard_dirs(
                 else:
                     included_payloads[shard_dir] = (shard_id, payload, captured)
                     if receipt.worker_evidence is not None:
+                        verified = {
+                            unit.worker_id
+                            for unit in receipt.worker_evidence.units
+                            if unit.disposition == "verified"
+                        }
+                        contributing_workers.extend(
+                            observation
+                            for observation in receipt.worker_evidence.resources
+                            if observation.worker_id in verified
+                        )
                         proved = {
                             row["ordinal"]: row["nodeids"]
                             for row in payload["independent_worker_units"]
@@ -2492,6 +2507,8 @@ def merge_planned_shard_dirs(
                 ),
                 "shards": dispositions,
             }
+            if plan.schema == INDEPENDENT_SCHEMA:
+                plan_block["worker_comparison"] = summarize_worker_comparison(contributing_workers)
             shards_block = merged.get("shards")
             if not isinstance(shards_block, dict):
                 shards_block = {}

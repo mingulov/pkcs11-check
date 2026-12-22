@@ -103,3 +103,18 @@ def test_case_insensitive_duplicate_worker_and_exact_attempt_width():
     for options in ({"attempt_id": "x" * 129}, {"worker_id": "w" * 64}):
         with pytest.raises(WorkerObservationError):
             replace(a, **options)
+
+
+def test_worker_comparison_distinguishes_known_agreement_from_missing() -> None:
+    from pkcs11_check.core.worker_observations import summarize_worker_comparison
+
+    workers = (
+        WorkerResourceObservation("a", "one", interface="3.2", token_model="Toy A"),
+        WorkerResourceObservation("b", "one", interface="3.2", token_model="Toy B"),
+        WorkerResourceObservation("c", "two"),
+    )
+    summary = summarize_worker_comparison(workers)
+    assert summary["fields"]["interface"] == {"state": "unavailable", "known": 2, "unknown": 1}
+    assert summary["fields"]["token_model"] == {"state": "different", "known": 2, "unknown": 1}
+    assert "Toy A" not in str(summary) and "Toy B" not in str(summary)
+    assert summarize_worker_comparison(())["workers"] == 0

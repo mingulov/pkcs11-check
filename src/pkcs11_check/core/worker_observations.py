@@ -1,6 +1,7 @@
 """Closed portable observations, not proof of backend identity or equivalence."""
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Self, cast
 
@@ -253,3 +254,26 @@ def compare_worker_resources(
         key: _compare(getattr(left, key), getattr(right, key))
         for key in sorted(_RESOURCE_KEYS - {"worker_id", "attempt_id"})
     }
+
+
+def summarize_worker_comparison(
+    workers: Sequence[WorkerResourceObservation],
+) -> dict[str, Any]:
+    """Describe observed fields without asserting backend equivalence or filling unknowns."""
+    fields: dict[str, dict[str, int | ObservationComparison]] = {}
+    for key in (
+        "provider_description",
+        "provider_version",
+        "interface",
+        "token_model",
+        "token_firmware",
+    ):
+        known = [value for worker in workers if (value := getattr(worker, key)) is not None]
+        unknown = len(workers) - len(known)
+        state: ObservationComparison = "unavailable"
+        if len(set(known)) > 1:
+            state = "different"
+        elif len(known) > 1 and not unknown:
+            state = "same"
+        fields[key] = {"state": state, "known": len(known), "unknown": unknown}
+    return {"scope": "workers-with-verified-units", "workers": len(workers), "fields": fields}

@@ -56,7 +56,12 @@ records its actual local client observation; a different client file
 or local pathname is not a backend identity claim. The worker list
 chooses physical resources, not the existing shard assignment. Merge
 the original terminal attempts once with the strict indexed merge;
-unconfirmed or missing units are not passing cases. A closing input
+unconfirmed or missing units are not passing cases. The merged `worker_comparison`
+summarizes observed provider, interface, and token fields for workers with
+verified units. `different` requires two distinct known values. `same`
+requires at least two observations and no unknown values; otherwise the
+field is `unavailable`. This is advisory and does not establish backend
+identity or change coverage. A closing input
 mismatch leaves the started receipt and private evidence without
 publishing canonical results.
 

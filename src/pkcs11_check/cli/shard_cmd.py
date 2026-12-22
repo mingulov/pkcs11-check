@@ -328,6 +328,17 @@ def _merge_planned_command(
             f"{advisory.count('unavailable')} unavailable; advisory only.",
             err=True,
         )
+    comparison = plan_block.get("worker_comparison") if isinstance(plan_block, dict) else None
+    if isinstance(comparison, dict):
+        different = [
+            name.replace("_", " ")
+            for name, row in comparison["fields"].items()
+            if row["state"] == "different"
+        ]
+        if different:
+            typer.echo(
+                f"Observed worker differences: {', '.join(different)}; advisory only.", err=True
+            )
     console.print(
         f"[green]Merged[/green] planned {len(dispositions)} shard(s) "
         f"(missing={missing_ids}) -> {output}  "

@@ -88,9 +88,15 @@ def _setup(root: Path, mode: str, *, private_sources: bool = False):
     )
     resources = tuple(
         WorkerResourceObservation(
-            w.worker_id, binding.attempt_id, slot_index=w.slot_index, raw_slot_id=w.raw_slot_id
+            w.worker_id,
+            binding.attempt_id,
+            slot_index=w.slot_index,
+            raw_slot_id=w.raw_slot_id,
+            interface="3.2",
+            token_model=f"Arithmetic {i}",
+            token_firmware=(0, i),
         )
-        for w in actual
+        for i, w in enumerate(actual)
     )
     specs = tuple(IndependentFileUnit(root / "testcases" / f, ids, ids) for f, ids in groups)
     dispositions = []
@@ -265,7 +271,25 @@ def test_independent_publication_merges_exact_stock_parent_artifacts(
         flags=("--case-junit",),
     )
     assert merged["summary"]["passed"] == passes and merged["summary"]["failed"] == failures
-    plan_row = merged["shards"]["plan"]["shards"][0]
+    plan_block = merged["shards"]["plan"]
+    advisory = plan_block["worker_comparison"]
+    assert advisory["workers"] == 2 - unaccounted
+    assert advisory["scope"] == "workers-with-verified-units"
+    fields = advisory["fields"]
+    assert fields["token_model"] == {
+        "state": "unavailable" if unaccounted else "different",
+        "known": 2 - unaccounted,
+        "unknown": 0,
+    }
+    assert fields["token_firmware"] == fields["token_model"]
+    assert fields["interface"]["state"] == ("unavailable" if unaccounted else "same")
+    assert fields["provider_version"] == {
+        "state": "unavailable",
+        "known": 0,
+        "unknown": 2 - unaccounted,
+    }
+    assert "Arithmetic" not in str(advisory) and "raw_slot_id" not in fields
+    plan_row = plan_block["shards"][0]
     assert plan_row["included"] is True
     assert {node for unit in plan_row["worker_units"] for node in unit["nodeids"]} == set(
         _NODES[: 2 - unaccounted]
