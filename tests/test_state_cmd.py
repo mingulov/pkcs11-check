@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 # Strips ANSI so assertions on message content hold regardless of the caller's
 # terminal environment (FORCE_COLOR/TERM). See tests/_plain_cli_runner.py.
@@ -61,7 +61,7 @@ def test_state_command_json_output_echoes_file(tmp_path: Path) -> None:
     state_file = tmp_path / "state.json"
     state_file.write_text('{"fingerprint":"abc123","units":[],"results":[]}\n', encoding="utf-8")
 
-    result = runner.invoke(app, ["state", "--output", "json", str(state_file)])
+    result = PIPED.invoke(app, ["state", "--output", "json", str(state_file)])
 
     assert result.exit_code == 0
     assert '"fingerprint": "abc123"' in result.output

@@ -70,9 +70,8 @@ def test_profile_cli_binds_saved_discovery_only_for_a_blocked_run(tmp_path):
     import json
     from unittest.mock import patch
 
-    from typer.testing import CliRunner
-
     from pkcs11_check.cli.app import app
+    from tests._plain_cli_runner import PlainCliRunner
 
     for blocked in (True, False):
         out = tmp_path / ("blocked" if blocked else "healthy")
@@ -100,7 +99,7 @@ def test_profile_cli_binds_saved_discovery_only_for_a_blocked_run(tmp_path):
             return 2 if blocked else 0
 
         with patch("pkcs11_check.cli.profile_cmd._native", side_effect=fake_native):
-            result = CliRunner().invoke(
+            result = PlainCliRunner().invoke(
                 app,
                 [
                     "profile",

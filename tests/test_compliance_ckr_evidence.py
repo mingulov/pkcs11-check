@@ -9,7 +9,7 @@ import pytest
 
 from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 
 
 def _report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str) -> dict[str, int]:
@@ -45,7 +45,7 @@ def _report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str) -> di
         results = tmp_path / "results.json"
         results.write_text(json.dumps(payload), encoding="utf-8")
         args += ["--results", str(results)]
-    result = PlainCliRunner().invoke(app, args)
+    result = PIPED.invoke(app, args)
     assert result.exit_code == 0, result.output
     return json.loads(result.stdout)["ckr_coverage"]
 

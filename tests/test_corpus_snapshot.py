@@ -18,7 +18,7 @@ import pytest
 from pkcs11_check.cli import fetch_cmd, shard_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.provenance import corpus_receipt_v1
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 from tests.test_shard_planner import STUBS, _plan_args
 from tests.test_shard_planner import _planner_env as _planner_env
 
@@ -92,7 +92,7 @@ def blobs(root: Path) -> dict[str, bytes]:
 def request(root: Path, *args: str, code: int = 0) -> dict[str, Any]:
     before = blobs(root)
     with patch.object(fetch_cmd, "_download_with_progress", side_effect=AssertionError("no fetch")):
-        result = CLI.invoke(app, ["fetch-data", "--data-dir", str(root), *args])
+        result = PIPED.invoke(app, ["fetch-data", "--data-dir", str(root), *args])
     assert result.exit_code == code, (result.exception, result.output)
     assert blobs(root) == before
     obj: dict[str, Any] = json.loads(result.output)
@@ -339,7 +339,7 @@ def test_payload_single_read_and_v1_identity_unchanged(
         )
     with monkeypatch.context() as mp:
         mp.setattr(Path, "open", count)
-        result = CLI.invoke(app, ["fetch-data", "--data-dir", str(root), "--verify-snapshot"])
+        result = PIPED.invoke(app, ["fetch-data", "--data-dir", str(root), "--verify-snapshot"])
     assert result.exit_code == 0, result.output
     assert sorted(reads) == sorted(PAYLOAD)
     assert json.loads(result.output)["corpus_receipt_sha256"] == expected.hexdigest()
@@ -406,7 +406,7 @@ def test_snapshot_must_be_explicit_and_never_uses_ambient_dir(
     root = tmp_path / "own"
     prepare(root)
     monkeypatch.setenv("PKCS11_CHECK_DATA_DIR", str(root))
-    result = CLI.invoke(app, ["fetch-data", "--verify-snapshot"])
+    result = PIPED.invoke(app, ["fetch-data", "--verify-snapshot"])
     assert result.exit_code == 2 and json.loads(result.output)["status"] == "invalid"
 
 

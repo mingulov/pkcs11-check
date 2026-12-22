@@ -219,9 +219,12 @@ def test_plan_relation_mismatch_refused(tmp_path: Path) -> None:
         _build(tmp_path / "p6", admitted=("../test_alpha.py::t",) + ADMITTED[1:])
 
 
-def test_plan_capability_error_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="capability"):
-        _build(tmp_path / "plan", capability_identity=_capability(has_error=True))
+def test_plan_keeps_a_mechanism_without_reliable_information(tmp_path: Path) -> None:
+    unreliable = _build(tmp_path / "plan", capability_identity=_capability(has_error=True))
+    loaded = sp.load_shard_plan(tmp_path / "plan")
+    assert loaded.plan_id == unreliable.plan_id
+    # The marker is part of the plan, so a shard that sees other data refuses.
+    assert _build(tmp_path / "clean").plan_id != unreliable.plan_id
 
 
 def test_plan_required_digests_validated(tmp_path: Path) -> None:
@@ -385,17 +388,6 @@ def _reseal_plan_and_transport(bundle: Path, mutate: object) -> None:
             "utf-8"
         )
     )
-
-
-def test_reader_refuses_resealed_capability_error(tmp_path: Path) -> None:
-    _build(tmp_path / "plan")
-
-    def mutate(d: dict[str, Any]) -> None:
-        d["capabilities"]["effective_catalog"][0]["has_error"] = True
-
-    _reseal_plan_and_transport(tmp_path / "plan", mutate)
-    with pytest.raises(sp.ShardPlanError, match="capability"):
-        sp.load_shard_plan(tmp_path / "plan")
 
 
 def test_plan_nonascii_nodeids_roundtrip(tmp_path: Path) -> None:

@@ -679,6 +679,8 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
                     if len(row) != 3:
                         row["error"] = "incomplete or changing C_GetMechanismInfo output"
                         row["ckrs"] = list(observed.ckrs)
+                        if "flags" not in row and not any(observed.ckrs):
+                            row["set_flags"] = observed.set_flags
                     mech_info[name] = row
                     continue
                 info = slot_obj.get_mechanism_info(mech)
@@ -923,7 +925,7 @@ def capability_identity_v1(manifest: CapabilityManifest) -> CapabilityIdentityV1
             CapabilityCatalogEntryV1(
                 mechanism_id=mech_id,
                 mechanism_name=name,
-                flags=_identity_entry_int(info, "flags", name),
+                flags=_identity_entry_int(info, "flags" if "flags" in info else "set_flags", name),
                 min_key_size=_identity_entry_int(info, "min_key_size", name),
                 max_key_size=_identity_entry_int(info, "max_key_size", name),
                 has_error="error" in info,

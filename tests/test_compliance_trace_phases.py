@@ -10,7 +10,7 @@ import pytest
 
 from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 
 
 def _get_info_result(
@@ -75,7 +75,7 @@ def _get_info_result(
     (tmp_path / "report.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in stream), encoding="utf-8"
     )
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["compliance-report", "--module", str(module), "--results", str(results)]
     )
     assert result.exit_code == 0, result.output
