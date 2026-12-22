@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.pkcs11_uri import Pkcs11URI, URIError, parse_pkcs11_uri
 from pkcs11_check.core.target_selection import SlotObservation, TargetSelectionError, resolve_uri
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
@@ -202,7 +203,9 @@ def check_bound_target(raw: Any, positions: Sequence[int | None], binding: str) 
     if positions[slot_index] != raw_id:
         raise changed
     try:
-        read = read_token(raw, raw_id, with_slot_info=_needs_slot_info(uri))
+        # The harness's own calls, never to be read as something a test exercised.
+        with counted_bucket("session_provisioning"):
+            read = read_token(raw, raw_id, with_slot_info=_needs_slot_info(uri))
     except AttributeError:
         # Left alone, a missing function would be reported as a skipped test.
         raise TargetNotConfirmedError(

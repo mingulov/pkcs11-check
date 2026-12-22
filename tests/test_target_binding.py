@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import compliance_report, fixtures
+from pkcs11_check.core import call_counters
 from pkcs11_check.core.target_binding import (
     check_bound_target,
     encode_binding,
@@ -311,3 +312,15 @@ def test_a_provider_error_that_is_no_restart_signature_is_not_retried(
     with pytest.raises(TargetNotConfirmedError) as err:
         _open(module)
     assert err.value.rv == int(CKR_FUNCTION_FAILED) and module.reinit_count == 0
+
+
+def test_the_recheck_is_not_counted_as_the_calls_of_a_test(
+    bound: tuple[TokenDouble, str, Path],
+) -> None:
+    raw = bound[0]
+    buckets: list[str] = []
+    raw.before_token_read = lambda _n: buckets.append(call_counters._resolve_bucket_locked(None))
+    with call_counters.counted_bucket("test"):
+        get_slot_ids(raw)
+        assert call_counters._resolve_bucket_locked(None) == "test"
+    assert buckets == ["session_provisioning"] * 2
