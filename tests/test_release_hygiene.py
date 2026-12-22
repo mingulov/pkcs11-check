@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_DOCS = [
@@ -40,59 +43,84 @@ def test_public_docs_do_not_reference_workstation_paths_or_agent_plans() -> None
     assert offenders == []
 
 
-def test_no_exact_exception_pass_swallows() -> None:
-    offenders: list[str] = []
-    for path in _python_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ExceptHandler):
-                continue
-            if not isinstance(node.type, ast.Name) or node.type.id != "Exception":
-                continue
-            if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
-                offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
-    assert offenders == []
+# These three rules use the same unmodified source and AST walk order.
+# Keep the annotation check below separate: it parses joined splitlines.
+type _Findings = dict[str, list[int]]
+type _Cache = dict[bytes, _Findings]
 
 
-def test_source_subprocess_calls_do_not_use_shell_true() -> None:
-    offenders: list[str] = []
-    for path in _python_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if not isinstance(node.func, ast.Attribute):
-                continue
-            if node.func.attr not in {"run", "Popen", "call", "check_call", "check_output"}:
-                continue
-            if getattr(node.func.value, "id", None) != "subprocess":
-                continue
+def _scan_source(text: str) -> _Findings:
+    hits: _Findings = {"swallowed": [], "shell": [], "sha1": []}
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.ExceptHandler):
+            if (
+                isinstance(node.type, ast.Name)
+                and node.type.id == "Exception"
+                and len(node.body) == 1
+                and isinstance(node.body[0], ast.Pass)
+            ):
+                hits["swallowed"].append(node.lineno)
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        module = getattr(node.func.value, "id", None)
+        if module == "subprocess" and node.func.attr in {
+            "run",
+            "Popen",
+            "call",
+            "check_call",
+            "check_output",
+        }:
             for keyword in node.keywords:
-                if keyword.arg == "shell" and isinstance(keyword.value, ast.Constant):
-                    if keyword.value.value is True:
-                        offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
-    assert offenders == []
-
-
-def test_sha1_calls_declare_non_security_use() -> None:
-    offenders: list[str] = []
-    for path in _python_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if not isinstance(node.func, ast.Attribute):
-                continue
-            if node.func.attr != "sha1" or getattr(node.func.value, "id", None) != "hashlib":
-                continue
-            has_context = any(
+                if (
+                    keyword.arg == "shell"
+                    and isinstance(keyword.value, ast.Constant)
+                    and keyword.value.value is True
+                ):
+                    hits["shell"].append(node.lineno)
+        if (
+            module == "hashlib"
+            and node.func.attr == "sha1"
+            and not any(
                 keyword.arg == "usedforsecurity"
                 and isinstance(keyword.value, ast.Constant)
                 and keyword.value.value is False
                 for keyword in node.keywords
             )
-            if not has_context:
-                offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
+        ):
+            hits["sha1"].append(node.lineno)
+    return hits
+
+
+@pytest.fixture(scope="module")
+def source_findings() -> _Cache:
+    # No process-global cache, retained source text or AST.
+    return {}
+
+
+def _offenders(cache: _Cache, rule: str) -> list[str]:
+    offenders: list[str] = []
+    for path in _python_files():
+        text = path.read_text(encoding="utf-8")
+        key = hashlib.sha256(text.encode("utf-8")).digest()
+        if key not in cache:
+            cache[key] = _scan_source(text)
+        for line in cache[key][rule]:
+            offenders.append(f"{path.relative_to(REPO_ROOT)}:{line}")
+    return offenders
+
+
+def test_no_exact_exception_pass_swallows(source_findings: _Cache) -> None:
+    offenders = _offenders(source_findings, "swallowed")
+    assert offenders == []
+
+
+def test_source_subprocess_calls_do_not_use_shell_true(source_findings: _Cache) -> None:
+    offenders = _offenders(source_findings, "shell")
+    assert offenders == []
+
+
+def test_sha1_calls_declare_non_security_use(source_findings: _Cache) -> None:
+    offenders = _offenders(source_findings, "sha1")
     assert offenders == []
 
 
