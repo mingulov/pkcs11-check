@@ -18,6 +18,9 @@ verdicts you may be used to seeing change; see "Changed".
 - AES-GCM and ChaCha20-Poly1305 are tested on an empty message without an
   Update call: `C_EncryptFinal` must deliver the tag, the tag alone must
   decrypt to nothing, and a changed or missing tag must be refused.
+- A label search must return the key with exactly this label, once, when
+  another key has a label that starts the same way. A certificate whose
+  label was changed with CKR_OK must have the new label and be found by it.
 - The profile now explains a digest that was not attempted. When the
   slot's mechanism list was read successfully and does not contain the
   mechanism, the report says it is not advertised, the inventory check
