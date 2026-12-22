@@ -21,10 +21,13 @@ for the operator requirements. Do not mix it with a legacy plan.
 
 The current worker-config route only accepts whole unfiltered files
 from the built-in public digest checks. Plan exact files (do not plan a
-directory, run-by-marker, or vector layout for this pilot):
+directory, run-by-marker, or vector layout for this pilot). This example
+keeps two whole files in one shard so two local workers can overlap. A
+shard with one file has only one runnable local unit, regardless of
+`--workers`:
 
 ```bash
-pkcs11-check plan-shards --module /path/to/module.so --shards 2 \
+pkcs11-check plan-shards --module /path/to/module.so --shards 1 \
   --independent-workers --whole-files --out ./plan \
   --profile-target characterization/probe_public_digest.py \
   --profile-target characterization/probe_sha2.py
