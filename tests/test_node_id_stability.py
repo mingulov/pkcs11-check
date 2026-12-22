@@ -323,6 +323,18 @@ def _load_renames() -> dict[str, Any]:
     return json.loads(ref.read_text(encoding="utf-8"))
 
 
+_HISTORICAL_SPLIT = (
+    "testcases/test_v30_session.py::TestSessionCancel::test_cancel_after_digest_init_subprocess"
+)
+
+
+def _historical_split() -> dict[str, Any]:
+    """The shipped split record, wherever later records put it in the ledger."""
+    (record,) = (rec for rec in _load_renames()["records"] if rec["old"] == _HISTORICAL_SPLIT)
+    assert record["type"] == "split"
+    return dict(record)
+
+
 def _assert_no_selector_brackets(nodeid: str, rec: dict[str, Any]) -> None:
     """Reject ``[`` in the selector portion (path brackets are legal)."""
     _path, sep, selector = nodeid.partition("::")
@@ -888,19 +900,58 @@ def test_ledger_rejects_reverse_collision() -> None:
 
 
 def test_ledger_shipped_split_passes_strict() -> None:
-    """The shipped split record passes the strict ledger unchanged (spec acceptance)."""
+    """The shipped split record passes the strict ledger unchanged (spec acceptance).
+
+    The live tree and the complete live ledger are checked together by
+    ``test_no_undeclared_test_removals``.
+    """
     rosters = _load_rosters()
-    records = _load_renames()["records"]
-    assert len(records) == 1 and records[0]["type"] == "split"
+    split = _historical_split()
     stored_ids = set().union(*rosters.values())
     rosters_by_tag = {tag: frozenset(ids) for tag, ids in rosters.items()}
-    old = records[0]["old"]
-    news = records[0]["new"]
+    old = split["old"]
+    news = split["new"]
     assert old in stored_ids and not set(news) & stored_ids
     current_ids = (stored_ids - {old}) | set(news)
+    assert undeclared_removals(stored_ids, current_ids, [split], rosters_by_tag) == []
+    check_record_live(split, stored_ids, current_ids, rosters_by_tag)
+
+
+@pytest.mark.parametrize("move_first", [False, True])
+def test_ledger_accepts_the_split_next_to_a_file_move(move_first: bool) -> None:
+    """A whole-file move can be declared before or after the shipped split."""
+    rosters = _load_rosters()
+    split = _historical_split()
+    old_file, new_file = "testcases/test_sha3.py::", "testcases/moved/test_sha3.py::"
+    move = {
+        "type": "move",
+        "old": old_file,
+        "new": [new_file],
+        "reason": "synthetic",
+        "release": "x",
+        "reassess": False,
+    }
+    records = [move, split] if move_first else [split, move]
+    stored_ids = set(rosters[_GENESIS_TAG])
+    rosters_by_tag = {_GENESIS_TAG: frozenset(stored_ids)}
+    moved_ids = {i for i in stored_ids if i.startswith(old_file)}
+    assert moved_ids
+    current_ids = (
+        (stored_ids - moved_ids - {split["old"]})
+        | {new_file + i.removeprefix(old_file) for i in moved_ids}
+        | set(split["new"])
+    )
     assert undeclared_removals(stored_ids, current_ids, records, rosters_by_tag) == []
     for rec in records:
+        check_record_wellformed(rec)
         check_record_live(rec, stored_ids, current_ids, rosters_by_tag)
+    # Controls: a test lost during the move, and a move that did not happen.
+    lost = new_file + sorted(moved_ids)[0].removeprefix(old_file)
+    assert undeclared_removals(stored_ids, current_ids - {lost}, records, rosters_by_tag) == [
+        sorted(moved_ids)[0]
+    ]
+    with pytest.raises(AssertionError):
+        check_record_live(move, stored_ids, stored_ids, rosters_by_tag)
 
 
 def _assert_tree_import() -> None:
@@ -2458,8 +2509,7 @@ def test_roster_row_trim_breaks_guard(tmp_path: Path) -> None:
     """
     src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
     data = json.loads(src.read_text(encoding="utf-8"))
-    rec = _load_renames()["records"][0]
-    assert rec["type"] == "split"
+    rec = _historical_split()
     trimmed = [
         n for n in data["nodeids"] if nodeids.test_level(nodeids.testcases_tail(n)) != rec["old"]
     ]
