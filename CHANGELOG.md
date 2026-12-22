@@ -115,6 +115,16 @@ These can move verdicts in an existing report.
   did not finish or did not end normally. A `results.json` from an
   isolated run that recovered from a provider crash still counts as
   complete.
+- A module whose `C_GetMechanismInfo` does not write its flags correctly
+  no longer loses tests. SoftHSM 2.6.1 only adds its flags to what was in
+  the caller's structure for six AES and DES3 mechanisms. The suite could not
+  confirm these flags and silently left out 70 tests of the encrypt,
+  multipart, parameter and termination checks. It now uses the flags the module certainly
+  set, runs the tests, and still reports the unreliable answer.
+- `plan-shards` refused such a module with "mechanism sampler error". It now
+  prints a warning that names the mechanisms and makes the plan.
+- A flag check that is skipped because the flags are unknown says so,
+  instead of "not advertised".
 - A crash while no test was running, for example in the final
   `C_Finalize` of a test file, was lost when the other tests passed, and
   the run could exit 0. It is now counted as a crash of that file.

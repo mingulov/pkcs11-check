@@ -35,7 +35,7 @@ from pkcs11_check.core.evidence.schema import (
     Outcome,
     zero_counters,
 )
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 NODE_A = "tests/a.py::test_a"
 NODE_B = "tests/b.py::test_b"
@@ -186,7 +186,7 @@ def test_export_happy_path_summary(tmp_path: Path) -> None:
 def test_export_json_shape(tmp_path: Path) -> None:
     report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
     ledger = tmp_path / "ledger.jsonl"
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
     )
@@ -218,7 +218,7 @@ def test_export_invalid_lines_counted_and_red(tmp_path: Path) -> None:
         extra_lines=["{not json", "[1, 2]"],
     )
     ledger = tmp_path / "ledger.jsonl"
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
     )
@@ -286,7 +286,7 @@ def test_admit_happy_path_summary(tmp_path: Path) -> None:
 
 def test_admit_json_shape(tmp_path: Path) -> None:
     ledger, roster, obligations = _admit_files(tmp_path)
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         [
             "evidence-admit",
@@ -435,7 +435,7 @@ def test_compare_regression_exit_1(tmp_path: Path) -> None:
 
 def test_compare_json_shape(tmp_path: Path) -> None:
     base, cand = _compare_ledgers(tmp_path)
-    result = runner.invoke(app, ["evidence-compare", str(base), str(cand), "--output", "json"])
+    result = PIPED.invoke(app, ["evidence-compare", str(base), str(cand), "--output", "json"])
     assert result.exit_code == 1, result.output
     payload = json.loads(result.stdout)
     assert payload["counts"] == {
@@ -546,7 +546,7 @@ def test_compare_disagreement_gates_red_without_flags(tmp_path: Path) -> None:
     _write_hb_ledger(base, _hb_header(base_rows), base_rows)
     cand = tmp_path / "cand.jsonl"
     _write_hb_ledger(cand, _hb_header(cand_rows), cand_rows)
-    result = runner.invoke(app, ["evidence-compare", str(base), str(cand), "--output", "json"])
+    result = PIPED.invoke(app, ["evidence-compare", str(base), str(cand), "--output", "json"])
     assert result.exit_code == 1, result.output
     payload = json.loads(result.stdout)
     assert payload["unstable"] == [f"{NODE_A}::call:attempts"]
@@ -963,7 +963,7 @@ def test_compare_summary_preserves_bracketed_case_id(tmp_path: Path, node_id: st
     assert result.exit_code == 1, result.output
     assert node_id in result.output
     assert f"{node_id}::call@1 raw:" in result.output
-    as_json = runner.invoke(app, ["evidence-compare", str(base), str(cand), "--output", "json"])
+    as_json = PIPED.invoke(app, ["evidence-compare", str(base), str(cand), "--output", "json"])
     assert as_json.exit_code == 1, as_json.output
     payload = json.loads(as_json.stdout)
     assert payload["regressions"][0]["node_id"] == node_id
@@ -977,7 +977,7 @@ def test_compare_malformed_ledger_json_envelope(tmp_path: Path) -> None:
     base, _ = _compare_ledgers(tmp_path)
     bad = tmp_path / "bad.jsonl"
     bad.write_text("garbage\n", encoding="utf-8")
-    result = runner.invoke(app, ["evidence-compare", str(base), str(bad), "--output", "json"])
+    result = PIPED.invoke(app, ["evidence-compare", str(base), str(bad), "--output", "json"])
     assert result.exit_code == 1, result.output
     payload = json.loads(result.stdout)
     assert payload["status"] == "error"
@@ -989,7 +989,7 @@ def test_compare_invalid_delta_version_json_envelope(tmp_path: Path) -> None:
     base, _ = _compare_ledgers(tmp_path)
     deltas = tmp_path / "deltas.json"
     deltas.write_text(json.dumps({"version": "Bogus", "entries": []}), encoding="utf-8")
-    result = runner.invoke(
+    result = PIPED.invoke(
         app, ["evidence-compare", str(base), str(base), "--deltas", str(deltas), "--output", "json"]
     )
     assert result.exit_code == 1, result.output
@@ -1006,7 +1006,7 @@ def test_compare_missing_delta_fields_json_envelope(tmp_path: Path) -> None:
         json.dumps({"version": "ComparisonAdmissionV1", "entries": [{"lane": "soft"}]}),
         encoding="utf-8",
     )
-    result = runner.invoke(
+    result = PIPED.invoke(
         app, ["evidence-compare", str(base), str(base), "--deltas", str(deltas), "--output", "json"]
     )
     assert result.exit_code == 1, result.output
@@ -1174,9 +1174,7 @@ def test_compare_unreadable_candidate_json_envelope_exit_2(tmp_path: Path) -> No
     try:
         if not _chmod_locked(locked):
             pytest.skip("file readable despite chmod 000 (running as root?)")
-        result = runner.invoke(
-            app, ["evidence-compare", str(base), str(locked), "--output", "json"]
-        )
+        result = PIPED.invoke(app, ["evidence-compare", str(base), str(locked), "--output", "json"])
         assert result.exit_code == 2, result.output
         _assert_error_envelope(result)
     finally:
@@ -1186,7 +1184,7 @@ def test_compare_unreadable_candidate_json_envelope_exit_2(tmp_path: Path) -> No
 def test_compare_missing_file_json_envelope_exit_2(tmp_path: Path) -> None:
     """F6r control: missing candidate + --output json -> R25 envelope, exit 2."""
     base, _ = _compare_ledgers(tmp_path)
-    result = runner.invoke(
+    result = PIPED.invoke(
         app, ["evidence-compare", str(base), str(tmp_path / "absent.jsonl"), "--output", "json"]
     )
     assert result.exit_code == 2, result.output
@@ -1196,7 +1194,7 @@ def test_compare_missing_file_json_envelope_exit_2(tmp_path: Path) -> None:
 def test_compare_directory_ledger_json_envelope_exit_2(tmp_path: Path) -> None:
     """F6r audit: a directory ledger also reaches the preflight envelope."""
     base, _ = _compare_ledgers(tmp_path)
-    result = runner.invoke(app, ["evidence-compare", str(base), str(tmp_path), "--output", "json"])
+    result = PIPED.invoke(app, ["evidence-compare", str(base), str(tmp_path), "--output", "json"])
     assert result.exit_code == 2, result.output
     _assert_error_envelope(result)
 
@@ -1266,7 +1264,7 @@ def test_compare_missing_file_long_path_wrap_independent(
 
 
 def _invoke_admit_json(ledger: Path, roster: Path, obligations: Path) -> Any:
-    return runner.invoke(
+    return PIPED.invoke(
         app,
         [
             "evidence-admit",
@@ -1339,7 +1337,7 @@ def test_compare_ledger_deep_nesting_json_envelope_exit_2(tmp_path: Path) -> Non
     header_line = base.read_text(encoding="utf-8").splitlines()[0]
     nested = tmp_path / "nested.jsonl"
     nested.write_text(header_line + "\n" + "[" * 20000 + "]" * 20000 + "\n", encoding="utf-8")
-    result = runner.invoke(app, ["evidence-compare", str(base), str(nested), "--output", "json"])
+    result = PIPED.invoke(app, ["evidence-compare", str(base), str(nested), "--output", "json"])
     assert result.exit_code == 2, result.output
     _assert_error_envelope(result)
     assert "Traceback" not in result.output
@@ -1351,7 +1349,7 @@ def test_compare_ledger_non_utf8_json_envelope_exit_2(tmp_path: Path) -> None:
     base, _ = _compare_ledgers(tmp_path)
     bad = tmp_path / "bad.jsonl"
     bad.write_bytes(base.read_bytes() + b"\xff")
-    result = runner.invoke(app, ["evidence-compare", str(base), str(bad), "--output", "json"])
+    result = PIPED.invoke(app, ["evidence-compare", str(base), str(bad), "--output", "json"])
     assert result.exit_code == 2, result.output
     _assert_error_envelope(result)
     assert "Traceback" not in result.output
@@ -1366,7 +1364,7 @@ def test_compare_ledger_malformed_content_json_envelope_exit_1(tmp_path: Path) -
     row["outcome"] = "bogus-outcome"
     bad = tmp_path / "bad-content.jsonl"
     bad.write_text(lines[0] + "\n" + json.dumps(row) + "\n", encoding="utf-8")
-    result = runner.invoke(app, ["evidence-compare", str(base), str(bad), "--output", "json"])
+    result = PIPED.invoke(app, ["evidence-compare", str(base), str(bad), "--output", "json"])
     assert result.exit_code == 1, result.output
     _assert_error_envelope(result)
 
@@ -1391,7 +1389,7 @@ def test_export_digest_matches_consumed_bytes_with_malformed_accounting(
         handle.write(b"\xff\xfe bad\n")
     raw = report.read_bytes()
     ledger = tmp_path / "ledger.jsonl"
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
     )
@@ -1503,7 +1501,7 @@ def test_export_mid_read_failure_keeps_destination_intact(
         return real_open(self, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", _fake_open)
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
     )
@@ -1539,7 +1537,7 @@ def test_export_read_failure_before_first_record_is_exit_2(
         return real_open(self, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", _fake_open)
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
     )
@@ -1567,7 +1565,7 @@ def test_export_unreadable_report_keeps_destination_intact(
         return real_open(self, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", _fake_open)
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
     )
@@ -1606,7 +1604,7 @@ def test_export_staging_write_failure_blames_destination(
         return real_open(self, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", _fake_open)
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
     )
@@ -1790,7 +1788,7 @@ def test_export_to_dev_stdout_succeeds(tmp_path: Path) -> None:
         with target.open("wb") as handle:
             os.dup2(handle.fileno(), 1)
             try:
-                result = runner.invoke(
+                result = PIPED.invoke(
                     app,
                     [
                         "evidence-export",
@@ -1844,7 +1842,7 @@ def test_export_preflight_consults_parent_probe_for_missing_ledger(
         return real_staging(*args, **kwargs)
 
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", _guarded)
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
     )
@@ -2267,7 +2265,7 @@ def test_compare_mixed_defect_ledger_stays_exit_2(tmp_path: Path) -> None:
     header_line = base.read_text(encoding="utf-8").splitlines()[0]
     mixed = tmp_path / "mixed.jsonl"
     mixed.write_bytes((header_line + "\n{nope\n").encode("utf-8") + b"\xff tail\n")
-    result = runner.invoke(app, ["evidence-compare", str(base), str(mixed), "--output", "json"])
+    result = PIPED.invoke(app, ["evidence-compare", str(base), str(mixed), "--output", "json"])
     assert result.exit_code == 2, result.output
     _assert_error_envelope(result)
     assert "Traceback" not in result.output
@@ -2283,7 +2281,7 @@ def test_compare_nesting_between_defects_stays_exit_2(tmp_path: Path) -> None:
         (header_line + "\n{nope\n" + "[" * 20000 + "]" * 20000 + "\n").encode("utf-8")
         + b"\xff tail\n"
     )
-    result = runner.invoke(app, ["evidence-compare", str(base), str(mixed), "--output", "json"])
+    result = PIPED.invoke(app, ["evidence-compare", str(base), str(mixed), "--output", "json"])
     assert result.exit_code == 2, result.output
     _assert_error_envelope(result)
     assert "Traceback" not in result.output

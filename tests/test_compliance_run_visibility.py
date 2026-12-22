@@ -10,7 +10,7 @@ import pytest
 
 from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 
 
 def _render(
@@ -45,7 +45,7 @@ def _render(
     path = root / "results.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
     mode = "summary" if summary else "json"
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["compliance-report", "-m", str(module), "--results", str(path), "--output", mode]
     )
     assert result.exit_code == 0, result.output

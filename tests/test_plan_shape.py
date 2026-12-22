@@ -10,7 +10,7 @@ import pytest
 
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import shard_plan as sp
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 from tests.test_shard_plan import N_EXCLUDED, _build
 from tests.test_vector_shard_plan import CHAIN, FILE, cases, vector_plan
 
@@ -29,7 +29,7 @@ def inspect(
         p = root.parent / "review.json"
         p.write_bytes(policy if isinstance(policy, bytes) else json.dumps(policy).encode())
         commands.extend(["--review", str(p)])
-    result = CLI.invoke(app, commands)
+    result = PIPED.invoke(app, commands)
     assert result.exit_code == code, result.output
     obj: dict[str, Any] = json.loads(result.output)
     assert obj["schema"] == 1

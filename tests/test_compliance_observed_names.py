@@ -12,7 +12,7 @@ from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.compliance_report import STANDARD_FUNCTIONS
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 
 
 def _read(
@@ -65,9 +65,7 @@ def _read(
         if outcome == "xfailed":
             record["wasxfail"] = "known issue"
         (tmp_path / "report.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
-    result = PlainCliRunner().invoke(
-        app, ["compliance-report", "-m", str(module), "--results", str(path)]
-    )
+    result = PIPED.invoke(app, ["compliance-report", "-m", str(module), "--results", str(path)])
     assert result.exit_code == 0, result.output
     return json.loads(result.stdout)
 

@@ -795,6 +795,7 @@ class TestJunitFileCli:
             ],
         )
 
+        monkeypatch.chdir(tmp_path)
         result = runner.invoke(
             app,
             [

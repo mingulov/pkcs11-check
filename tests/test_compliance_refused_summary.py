@@ -13,7 +13,7 @@ from pkcs11_check.cli import compliance_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import _unit_details, file_runner
 from pkcs11_check.core.preflight import CapabilityManifest
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 _UNIT = "src/pkcs11_check/testcases/test_example.py"
 _NODE = _UNIT + "::test_clean"
@@ -85,7 +85,7 @@ def _worker(cmd: list[str], **_kw: Any) -> tuple[int, str, str]:
 
 
 def _read(module: Path, summary: Path) -> tuple[str, int, tuple[str, ...]]:
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["compliance-report", "--module", str(module), "--results", str(summary)]
     )
     assert result.exit_code == 0, result.output
@@ -253,7 +253,7 @@ def _unitless_run(*, with_empty_units: bool) -> dict[str, Any]:
 
 
 def _read_full(module: Path, summary: Path) -> dict[str, Any]:
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["compliance-report", "--module", str(module), "--results", str(summary)]
     )
     assert result.exit_code == 0, result.output

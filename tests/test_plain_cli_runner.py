@@ -1,13 +1,20 @@
-"""The CLI test runner must neutralise ANSI, or CLI assertions become environment-dependent.
+"""The CLI test runner must neutralise ANSI and line wrapping, or CLI assertions become
+environment-dependent.
 
 Without this, ten CLI tests passed or failed according to whether the developer's terminal
 exported FORCE_COLOR, because Rich styles digit runs inside otherwise-plain messages
-("PKCS#11" renders as "PKCS#\x1b[1;36m11\x1b[0m").
+("PKCS#11" renders as "PKCS#\x1b[1;36m11\x1b[0m"). Others depended on the length of the
+temporary directory, because Rich wraps a message that quotes a path at 80 columns.
 """
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
+import pytest
 import typer
+from rich.console import Console
 from typer.testing import CliRunner
 
 from tests._plain_cli_runner import PlainCliRunner, strip_ansi
@@ -54,3 +61,74 @@ def test_plain_runner_strips_escapes_from_output() -> None:
 
     assert "\x1b[" not in result.output
     assert PLAIN in result.output
+
+
+PHRASE = "records a different module"
+
+
+def _wrapping_app() -> typer.Typer:
+    app = typer.Typer()
+
+    @app.command()
+    def main(path: str) -> None:
+        # The CLI prints through Rich consoles that measure the terminal on each print.
+        Console().print(f"Warning: state file {path} {PHRASE}; keeping it")
+
+    return app
+
+
+def test_stock_runner_breaks_phrases_at_some_path_lengths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins the behaviour the wide default exists to correct."""
+    monkeypatch.delenv("COLUMNS", raising=False)
+    app = _wrapping_app()
+    broken = [n for n in range(1, 81) if PHRASE not in CliRunner().invoke(app, ["p" * n]).output]
+    assert broken
+
+
+def test_plain_runner_keeps_phrases_whole_for_every_path_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A temp root one directory deeper must not change what a CLI test asserts."""
+    monkeypatch.delenv("COLUMNS", raising=False)
+    app = _wrapping_app()
+    broken = [
+        n for n in range(1, 260) if PHRASE not in PlainCliRunner().invoke(app, ["p" * n]).output
+    ]
+    assert broken == []
+
+
+@pytest.mark.parametrize("source", ["argument", "environment"])
+def test_plain_runner_keeps_an_explicit_width(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests about wrapping itself still choose their own terminal width."""
+    monkeypatch.delenv("COLUMNS", raising=False)
+    env = None
+    if source == "argument":
+        env = {"COLUMNS": "20"}
+    else:
+        monkeypatch.setenv("COLUMNS", "20")
+    result = PlainCliRunner().invoke(_wrapping_app(), ["short"], env=env)
+    assert max(map(len, result.output.splitlines())) <= 20
+
+
+def test_cli_tests_use_the_plain_runner() -> None:
+    """A stock runner brings back both traps, so new files may not import it."""
+    tests = Path(__file__).resolve().parent
+    allowed = {
+        "_plain_cli_runner.py",
+        Path(__file__).name,
+        # Its child process sees the installed package only, never ``tests``.
+        "test_disabled_owner_roundtrip.py",
+    }
+    offenders = []
+    for path in sorted(tests.glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if path.name in allowed or ".testing import" not in text or "CliRunner" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module in {"typer.testing", "click.testing"}
+                and any(alias.name == "CliRunner" for alias in node.names)
+            ):
+                offenders.append(f"{path.name}:{node.lineno}")
+    assert offenders == []

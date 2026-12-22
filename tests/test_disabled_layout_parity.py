@@ -12,7 +12,7 @@ from typer.testing import Result
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.preflight import CapabilityManifest
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 _HEAD = "pkcs11_check/testcases/test_review_layout.py"
 _WHEEL = "wheel/site-packages/" + _HEAD
@@ -58,7 +58,7 @@ def test_listing_matches_selected_identity(
 ) -> None:
     """list-tests excludes exactly the baseline-disabled item in any spelling."""
     _sample(tmp_path, monkeypatch, profile)
-    result = PlainCliRunner().invoke(app, ["list-tests", _WHEEL])
+    result = PIPED.invoke(app, ["list-tests", _WHEEL])
     assert result.exit_code == 0, result.output
     assert result.stdout.splitlines() == ([_WHEEL + _DROP] if profile == "stale" else []) + [
         _WHEEL + _KEEP
@@ -67,7 +67,7 @@ def test_listing_matches_selected_identity(
 
 def test_listing_opt_in_preserves_both(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _sample(tmp_path, monkeypatch, "cross")
-    result = PlainCliRunner().invoke(app, ["list-tests", "--include-disabled", _WHEEL])
+    result = PIPED.invoke(app, ["list-tests", "--include-disabled", _WHEEL])
     assert result.exit_code == 0, result.output
     assert result.stdout.splitlines() == [_WHEEL + _DROP, _WHEEL + _KEEP]
 

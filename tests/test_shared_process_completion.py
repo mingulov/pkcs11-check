@@ -8,7 +8,6 @@ from typing import Any
 from xml.etree import ElementTree
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
@@ -16,6 +15,7 @@ from pkcs11_check.core._report_writers import append_junit_incomplete_case
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.report.__main__ import main as report_main
+from tests._plain_cli_runner import PlainCliRunner
 
 _START = {"$report_type": "SessionStart"}
 _TEST = {
@@ -80,7 +80,7 @@ def _run(
     args += ["--state-file", str(tmp_path / "state.json")]
     if output != "rich":
         args += ["--output-file", str(results)]
-    return CliRunner().invoke(app, args), results
+    return PlainCliRunner().invoke(app, args), results
 
 
 @pytest.mark.parametrize("output", ["json", "junit", "rich"])
