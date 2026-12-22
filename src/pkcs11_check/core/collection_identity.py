@@ -263,6 +263,7 @@ def collect_portable_shard_items(
     *,
     root: Path,
     env: dict[str, str],
+    cwd: Path | None = None,
 ) -> list[tuple[str, str, str, tuple[str, ...]]]:
     """Collect items and map them to (portable, display, canonical, markers).
 
@@ -282,9 +283,14 @@ def collect_portable_shard_items(
     from pkcs11_check.core.test_selection import portable_nodeid
 
     shaped_args = _collection_args(args, reset_addopts=True)
-    items, collection_skips, completion = collect_pytest_items_authoritative(
-        targets, shaped_args, env=env
-    )
+    if cwd is None:
+        items, collection_skips, completion = collect_pytest_items_authoritative(
+            targets, shaped_args, env=env
+        )
+    else:
+        items, collection_skips, completion = collect_pytest_items_authoritative(
+            targets, shaped_args, env=env, cwd=cwd
+        )
     if not completion.completed:
         raise _fail("planned collection did not provably complete")
     if collection_skips:

@@ -12,15 +12,15 @@ prepared independent SoftHSM2 test instances.
 
 Create an executable independent plan with `plan-shards --independent-workers`.
 Do not supply a run-wide selector (including a slot from the environment or
-settings file). Each worker uses its own `slot` or `uri` from the worker list.
-Existing plan commands keep their legacy format.
+settings file). Independent planning also refuses a nonempty PIN or SO PIN
+in either source. Each worker uses its own `slot` or `uri` from the worker
+list. Existing plan commands keep their legacy format.
 
-`plan-shards --uri` can select a local token for planner preflight and
-collection, but the resulting v3 plan is **observation-only**. Use
-`inspect-plan` to review it; `test --shard-plan` refuses it. The portable
-plan contains no URI or digest derived from it. Do not execute an older
-experimental plan created with `--uri`; that format did not record this
-restriction. Create a new plan for the mode you need.
+`plan-shards` does not accept `--uri`. Use `test --uri` or `profile --uri`
+for one local target, or put a `uri` in each suitable worker entry. Do not
+execute an older experimental plan created with `--uri`; the earliest
+ones may look like an unbound plan. Regenerate with
+`--independent-workers` and no run-wide selector.
 
 The independent format uses the existing plan shards, while a host may
 run one whole file at a time on each of its explicitly reserved local

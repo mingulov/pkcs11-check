@@ -7,7 +7,6 @@ import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -15,6 +14,8 @@ from typer.testing import CliRunner
 
 from pkcs11_check.cli import _independent_plan_test, _independent_test, shard_cmd, test_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.core import collection, collection_identity
+from pkcs11_check.core.collection import CollectedPytestItem, CollectionCompletion
 from pkcs11_check.core.preflight import CapabilityManifest, save_manifest
 from pkcs11_check.core.shard_execution import ShardAdmissionError, ShardBinding, admit_shard_binding
 from pkcs11_check.core.shard_plan import (
@@ -25,15 +26,11 @@ from pkcs11_check.core.shard_plan import (
     TargetPolicy,
     load_shard_plan,
 )
-from pkcs11_check.core.target_runtime import (
-    PrivateTargetProof,
-    PrivateTargetRequest,
-    read_child_target,
-    seal_target,
-)
-from pkcs11_check.core.target_selection import SlotObservation, TokenInventory, resolve_target
+from pkcs11_check.core.target_runtime import read_child_target
 from pkcs11_check.testcases.data import include_selection_hash
+from tests.test_independent_plan import _options
 from tests.test_shard_execution import _effective
+from tests.test_shard_plan import _build
 
 CLI = CliRunner()
 URI = "pkcs11:token=private%20label;serial=0001982"
@@ -46,13 +43,6 @@ _OBSERVATION_POLICY = {
 }
 
 
-@dataclass(frozen=True)
-class _Manifest(CapabilityManifest):
-    """The planned private handback; models the subprocess in this fixture only."""
-
-    target_proof: PrivateTargetProof | None = None
-
-
 @pytest.fixture
 def planner(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -61,10 +51,17 @@ def planner(tmp_path, monkeypatch):
         pytest.fail("inert planner tests must not start subprocesses")
 
     monkeypatch.setattr(subprocess, "Popen", refuse_process)
-    for key in ("P11TEST_SLOT", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "P11TEST_PIN"):
+    for key in (
+        "P11TEST_SLOT",
+        "p11test_slot",
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "P11TEST_PIN",
+        "p11test_pin",
+        "P11TEST_SO_PIN",
+        "p11test_so_pin",
+    ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.delenv("p11test_slot", raising=False)
-    monkeypatch.setenv("P11TEST_PIN", "private-fixture-pin")
     suite = tmp_path / "suite"
     suite.mkdir()
     case = suite / "test_small.py"
@@ -126,39 +123,23 @@ def planner(tmp_path, monkeypatch):
             }
         child_flags["preflight"].append(flags(environment))
         booked.append((module, slot, target_request))
-        proof = None
-        raw_id = 71
-        if target_request is not None:
-            assert isinstance(target_request, PrivateTargetRequest)
-            assert target_request.module[0] == str(module)
-            target = resolve_target(
-                target_request.selector,
-                TokenInventory(
-                    (
-                        SlotObservation(71, token="other"),
-                        SlotObservation(0, token="private label", serial="0001982"),
-                    )
-                ),
-            )
-            proof = seal_target(target_request, target)
-            slot, raw_id = proof.slot_index, proof.raw_id
-        manifest = _Manifest(
+        assert target_request is None
+        manifest = CapabilityManifest(
             status="ok",
             module_path=str(module),
             requested_interface=interface,
             interface_version="2.40",
-            slot_index=slot,
+            slot_index=slot if not options.get("wrong_ordinal") else slot + 1,
             slot_count=2,
             mechanisms=[],
-            selected_slot_id=raw_id if not options.get("wrong_raw") else 71,
-            target_proof=proof if not options.get("no_proof") else None,
+            selected_slot_id=71,
             error=options.get("error"),
         )
         save_manifest(output_path, manifest)
         manifests.append(output_path.read_bytes())
         return manifest
 
-    def collect(targets, args, *, root, env):
+    def collect(targets, args, *, root, env, cwd=None):
         assert root == suite
         assert targets in ([str(suite)], [str(case)])
         collected.append((tuple(args), read_child_target(env)))
@@ -221,50 +202,85 @@ def test_explicit_opt_in_without_target_or_runtime_publishes_independent_plan(pl
     assert all(binding is None for _, binding in planner["collected"])
 
 
-@pytest.mark.parametrize("source", ["cli", "env", "toml"])
-def test_explicit_zero_and_runtime_assertion_are_bound(planner, monkeypatch, source):
-    args = [*planner["args"], "--runtime-equivalence-sha256", "b" * 64]
-    if source == "cli":
-        args += ["--slot", "0"]
+def _no_planner_work(planner):
+    assert planner["booked"] == planner["collected"] == planner["install_checks"] == []
+    assert not planner["output"].exists()
+
+
+@pytest.mark.parametrize("source", ["cli-before", "cli-after", "env", "toml"])
+def test_independent_planning_refuses_any_explicit_slot_zero_before_work(
+    planner, monkeypatch, source
+):
+    args = planner["args"]
+    if source == "cli-before":
+        args = [*planner["legacy"], "--slot", "0", "--independent-workers"]
+    elif source == "cli-after":
+        args = [*args, "--slot=0"]
     elif source == "env":
         monkeypatch.setenv("p11test_slot", "0")
     else:
         Path("pkcs11_check.toml").write_text("slot = 0\n", encoding="utf-8")
     result = CLI.invoke(app, args)
+    assert result.exit_code == 2 and "--independent-workers" in result.output
+    _no_planner_work(planner)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ("--uri", URI),
+        ("--uri", URI, "--runtime-equivalence-sha256", _RUNTIME),
+        ("--uri", URI, "--independent-workers"),
+        ("--independent-workers", "--uri", URI),
+        ("--independent-workers", "--slot", "0", "--uri", URI),
+        ("--independent-workers", "--uri", URI, "--slot", "0"),
+    ],
+)
+def test_planner_uri_refuses_instead_of_writing_an_observation_bundle(planner, flags):
+    result = CLI.invoke(app, [*planner["legacy"], *flags])
+    assert result.exit_code == 2 and "--uri" in result.output
+    assert URI not in result.output and "0001982" not in result.output
+    if "--independent-workers" not in flags:
+        assert "profile" in result.output and "worker" in result.output
+    _no_planner_work(planner)
+
+
+@pytest.mark.parametrize("credential", ["pin", "so_pin"])
+@pytest.mark.parametrize("source", ["env", "toml", "toml-under-empty-env"])
+def test_independent_planning_refuses_an_active_global_credential_before_work(
+    planner, monkeypatch, credential, source
+):
+    value = "dummy-value-must-not-be-printed"
+    if source == "env":
+        monkeypatch.setenv(f"P11TEST_{credential.upper()}", value)
+    else:
+        Path("pkcs11_check.toml").write_text(f'{credential} = "{value}"\n', encoding="ascii")
+        if source == "toml-under-empty-env":
+            monkeypatch.setenv(f"P11TEST_{credential.upper()}", "")
+    result = CLI.invoke(app, planner["args"])
+    assert result.exit_code == 2 and credential.upper().replace("_", " ") in result.output
+    assert value not in result.output
+    _no_planner_work(planner)
+
+
+def test_planner_help_does_not_advertise_uri_as_a_selector(planner):
+    result = CLI.invoke(app, ["plan-shards", "--help"], env={"COLUMNS": "160"})
+    assert result.exit_code == 0 and "--independent-workers" in result.output
+    assert "--uri" not in result.output
+    _no_planner_work(planner)
+
+
+def test_independent_implicit_zero_with_runtime_assertion_remains_unbound(planner):
+    result = CLI.invoke(app, [*planner["args"], "--runtime-equivalence-sha256", _RUNTIME])
     assert result.exit_code == 0, result.output
     plan = load_shard_plan(planner["output"])
-    assert plan.runtime_equivalence_sha256 == "b" * 64
-    assert plan.target_policy.slot_index == 0
+    assert plan.runtime_equivalence_sha256 == _RUNTIME
+    assert plan.target_policy.to_dict() == {
+        "kind": "local-target-binding",
+        "slot_index": None,
+        "intent_sha256": None,
+    }
     assert planner["booked"] == [(planner["module"], 0, None)]
-
-
-def test_uri_is_bound_locally_and_never_appears_in_published_plan(planner):
-    result = CLI.invoke(app, [*planner["legacy"], "--uri", URI])
-    assert result.exit_code == 0, result.output
-    plan = load_shard_plan(planner["output"])
-    assert plan.target_policy.to_dict() == _OBSERVATION_POLICY
-    assert "observation-only" in result.output
-    inspection = CLI.invoke(app, ["inspect-plan", str(planner["output"])])
-    assert inspection.exit_code == 0, inspection.output
-    assert json.loads(inspection.output)["pool"]["target_policy"] == _OBSERVATION_POLICY
-    assert len(planner["booked"]) == 1 and len(planner["collected"]) == 2
-    request = planner["booked"][0][2]
-    secret_fields = (URI, "0001982", "private label", "private-fixture-pin", str(planner["module"]))
-    for args, binding in planner["collected"]:
-        assert binding is not None and binding[0] == request
-        assert args[args.index("--p11-slot") + 1] == "1"
-        assert binding[1].raw_id == 0
-        assert all(value not in str(args) for value in (URI, "0001982", "private-fixture-pin"))
-    paths = [p for p in planner["output"].rglob("*") if p.is_file()]
-    assert paths
-    for secret in (
-        *secret_fields,
-        hashlib.sha256(URI.encode()).hexdigest(),
-        request.key.hex(),
-        planner["collected"][0][1][1].binding,
-    ):
-        assert secret not in result.output
-        assert all(secret.encode() not in path.read_bytes() for path in paths)
 
 
 def test_observation_only_target_policy_has_one_closed_wire_shape():
@@ -283,11 +299,24 @@ def test_observation_only_target_policy_has_one_closed_wire_shape():
             TargetPolicy.from_dict({k: v for k, v in _OBSERVATION_POLICY.items() if k != key})
 
 
-def test_uri_plan_refuses_worker_cli_and_direct_executable_binding(planner, monkeypatch):
-    result = CLI.invoke(app, [*planner["args"], "--uri", URI])
-    assert result.exit_code == 0, result.output
+def test_old_observation_plan_remains_inspectable_but_refuses_any_execution(planner, monkeypatch):
     plan_path = planner["output"]
+    _build(
+        plan_path,
+        **_options(
+            target_policy=TargetPolicy.from_dict(_OBSERVATION_POLICY),
+            eligible=(NODE,),
+            selected=(NODE,),
+            admitted=(NODE,),
+            exclusions={},
+            affinity_groups=(("test_small.py", (NODE,)),),
+            num_shards=1,
+        ),
+    )
     plan = load_shard_plan(plan_path)
+    inspection = CLI.invoke(app, ["inspect-plan", str(plan_path)])
+    assert inspection.exit_code == 0, inspection.output
+    assert json.loads(inspection.output)["pool"]["target_policy"] == _OBSERVATION_POLICY
     with pytest.raises(ShardAdmissionError, match="observation-only"):
         ShardBinding(plan, 0, "attempt-local", "logical-host")
     with pytest.raises(ShardAdmissionError, match="observation-only"):
@@ -306,7 +335,6 @@ def test_uri_plan_refuses_worker_cli_and_direct_executable_binding(planner, monk
 
     monkeypatch.setattr(_independent_plan_test, "admit_planned_independent_test", no_local_worker)
     monkeypatch.setattr(test_cmd, "get_testcases_root", lambda: planner["module"].parent / "suite")
-    monkeypatch.delenv("P11TEST_PIN")
     attempt = plan_path.parent / "must-not-be-created"
     config = plan_path.parent / "workers.toml"
     config.write_text('[[worker]]\nid="independent-test"\nslot=0\n', encoding="ascii")
@@ -337,23 +365,7 @@ def test_uri_plan_refuses_worker_cli_and_direct_executable_binding(planner, monk
     )
     assert result.exit_code == 2 and "observation-only" in result.output
     assert URI not in result.output and not attempt.exists()
-    assert len(planner["booked"]) == 1 and len(planner["collected"]) == 2
-
-
-@pytest.mark.parametrize("source", ["cli", "env", "toml"])
-def test_uri_with_any_explicit_zero_refuses_before_preflight(planner, monkeypatch, source):
-    args = [*planner["args"], "--uri", URI]
-    if source == "cli":
-        args += ["--slot", "0"]
-    elif source == "env":
-        monkeypatch.setenv("P11TEST_SLOT", "0")
-    else:
-        Path("pkcs11_check.toml").write_text("slot = 0\n", encoding="utf-8")
-    result = CLI.invoke(app, args)
-    assert result.exit_code == 2 and "mutually exclusive" in result.output
-    assert URI not in result.output and "0001982" not in result.output
     assert planner["booked"] == planner["collected"] == []
-    assert not planner["output"].exists()
 
 
 @pytest.mark.parametrize(
@@ -370,10 +382,10 @@ def test_invalid_target_or_runtime_not_printed_or_dispatched(planner, options):
     assert not planner["output"].exists()
 
 
-@pytest.mark.parametrize("failure", ["no_proof", "wrong_raw", "error"])
-def test_missing_or_inconsistent_private_handback_never_admits(planner, failure):
+@pytest.mark.parametrize("failure", ["wrong_ordinal", "error"])
+def test_unbound_v3_preflight_refuses_mismatched_metadata_without_echoing_details(planner, failure):
     planner["options"][failure] = "0001982" if failure == "error" else True
-    result = CLI.invoke(app, [*planner["legacy"], "--uri", URI])
+    result = CLI.invoke(app, planner["args"])
     assert result.exit_code == 2 and len(planner["booked"]) == 1
     assert "0001982" not in result.output
     assert planner["collected"] == [] and not planner["output"].exists()
@@ -420,23 +432,19 @@ def test_advisory_unavailable_module_is_not_replaced_with_a_synthetic_hash(plann
     assert "unavailable" in result.output
 
 
-def test_ordinal_follows_cli_environment_toml_precedence(planner, monkeypatch):
+def test_explicit_numeric_slot_still_works_on_the_legacy_cli(planner, monkeypatch):
     Path("pkcs11_check.toml").write_text("slot = 1\n", encoding="utf-8")
     monkeypatch.setenv("P11TEST_SLOT", "5")
-    result = CLI.invoke(app, [*planner["args"], "--slot", "0"])
+    result = CLI.invoke(app, [*_stock_args(planner), "--slot", "2"])
     assert result.exit_code == 0, result.output
-    assert load_shard_plan(planner["output"]).target_policy.slot_index == 0
-
-    second = planner["output"].with_name("plan-env")
-    result = CLI.invoke(app, [*planner["args"], "--out", str(second)])
-    assert result.exit_code == 0, result.output
-    assert load_shard_plan(second).target_policy.slot_index == 5
-    assert [slot for _, slot, _ in planner["booked"]] == [0, 5]
+    plan = load_shard_plan(planner["output"])
+    assert plan.schema == 1 and plan.slot_selector_value == 2 and plan.target_policy is None
+    assert planner["booked"] == [(planner["module"], 2, None)]
 
 
 def test_declared_vector_partition_keeps_exact_routes_with_new_schema(planner):
     planner["options"]["vector"] = True
-    result = CLI.invoke(app, [*planner["legacy"], "--shards", "2", "--uri", URI])
+    result = CLI.invoke(app, [*planner["args"], "--shards", "2"])
     assert result.exit_code == 0, result.output
     plan = load_shard_plan(planner["output"])
     assert plan.schema == 3 and plan.vector_files == ("test_small.py",)
@@ -445,7 +453,7 @@ def test_declared_vector_partition_keeps_exact_routes_with_new_schema(planner):
     )
     assert len(plan.shards) == 2 and all(shard.nodeids for shard in plan.shards)
     assert len(planner["collected"]) == 2  # one root and one distinct scoped file proof
-    assert all(binding is not None for _, binding in planner["collected"])
+    assert all(binding is None for _, binding in planner["collected"])
 
 
 def _stock_args(planner):
@@ -595,33 +603,66 @@ def test_stock_planner_must_hash_local_module_at_both_bookends(planner, monkeypa
     assert not planner["output"].exists()
 
 
-@pytest.mark.parametrize("option", ["flag", "uri"])
+@pytest.mark.parametrize("independent", [False, True])
+def test_planner_collection_cwd_and_relative_corpus_follow_mode(planner, monkeypatch, independent):
+    monkeypatch.setenv("PKCS11_CHECK_DATA_DIR", "corpus")
+    parent = Path.cwd()
+    suite = parent / "suite"
+    calls = []
+
+    def recorded_collect(targets, _args, *, env, **options):
+        assert targets in ([str(suite)], [str(suite / "test_small.py")])
+        if independent:
+            assert set(options) == {"cwd"}
+            cwd = options["cwd"]
+            assert cwd.is_absolute() and cwd != parent and cwd.name == "collection"
+            assert not list(cwd.iterdir())
+            if os.name == "posix":
+                assert cwd.stat().st_mode & 0o777 == 0o700
+            assert cwd.parent.name.startswith("pkcs11-check-plan-")
+            assert env["PKCS11_CHECK_DATA_DIR"] == str(parent / "corpus")
+        else:
+            assert options == {} and env["PKCS11_CHECK_DATA_DIR"] == "corpus"
+        calls.append(options)
+        return (
+            [CollectedPytestItem(NODE, str(suite / "test_small.py"), [])],
+            [],
+            CollectionCompletion(True, 1, 0, 1, 1, 1, 0, False),
+        )
+
+    monkeypatch.setattr(
+        shard_cmd, "collect_portable_shard_items", collection_identity.collect_portable_shard_items
+    )
+    monkeypatch.setattr(collection, "collect_pytest_items_authoritative", recorded_collect)
+    result = CLI.invoke(app, planner["args"] if independent else _stock_args(planner))
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert Path.cwd() == parent and os.environ["PKCS11_CHECK_DATA_DIR"] == "corpus"
+
+
 def test_explicit_v3_planner_pins_both_closed_processes_without_mutating_parent(
-    planner, monkeypatch, option
+    planner, monkeypatch
 ):
     monkeypatch.setenv("PYTHONSAFEPATH", "parent-safepath")
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "parent-bytecode")
-    args = planner["args"] if option == "flag" else [*planner["legacy"], "--uri", URI]
-    outcome = CLI.invoke(app, args)
+    monkeypatch.setenv("P11TEST_PIN", "")
+    monkeypatch.setenv("P11TEST_SO_PIN", "")
+    outcome = CLI.invoke(app, planner["args"])
     assert outcome.exit_code == 0, outcome.output
     assert planner["install_checks"] == [True]
     assert planner["child_flags"]["preflight"] == [("1", "1")]
     assert planner["child_flags"]["collection"] == [("1", "1"), ("1", "1")]
     assert os.environ["PYTHONSAFEPATH"] == "parent-safepath"
-    assert os.environ["P11TEST_PIN"] == "private-fixture-pin"
+    assert os.environ["P11TEST_PIN"] == os.environ["P11TEST_SO_PIN"] == ""
     assert os.environ["PYTHONDONTWRITEBYTECODE"] == "parent-bytecode"
 
 
-@pytest.mark.parametrize("option", ["flag", "uri"])
-def test_explicit_v3_planner_refuses_installation_before_process_seams(
-    planner, monkeypatch, option
-):
+def test_explicit_v3_planner_refuses_installation_before_process_seams(planner, monkeypatch):
     def refuse_install():
         raise ValueError("No matching isolated installation")
 
     monkeypatch.setattr(_independent_test, "require_independent_installation", refuse_install)
-    args = planner["args"] if option == "flag" else [*planner["legacy"], "--uri", URI]
-    outcome = CLI.invoke(app, args)
+    outcome = CLI.invoke(app, planner["args"])
     assert outcome.exit_code == 2 and "matching isolated installation" in outcome.output
     assert planner["booked"] == planner["collected"] == []
     assert not planner["output"].exists()
@@ -634,7 +675,11 @@ def test_v3_package_policy_does_not_change_legacy_child_call_or_env(planner, mon
     monkeypatch.setattr(_independent_test, "require_independent_installation", refuse_install)
     monkeypatch.setenv("PYTHONSAFEPATH", "parent-safepath")
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "parent-bytecode")
+    monkeypatch.setenv("P11TEST_PIN", "legacy-dummy-user")
+    monkeypatch.setenv("P11TEST_SO_PIN", "legacy-dummy-so")
     outcome = CLI.invoke(app, _stock_args(planner))
     assert outcome.exit_code == 0, outcome.output
+    assert os.environ["P11TEST_PIN"] == "legacy-dummy-user"
+    assert os.environ["P11TEST_SO_PIN"] == "legacy-dummy-so"
     assert planner["child_flags"]["preflight"] == [None]
     assert planner["child_flags"]["collection"] == [("parent-safepath", "parent-bytecode")] * 2

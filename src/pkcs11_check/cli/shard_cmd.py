@@ -27,7 +27,7 @@ from pkcs11_check import __version__ as _package_version
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import _build_list_selection_args, enabled_listing_pairs
-from pkcs11_check.cli._target_options import cli_target_request
+from pkcs11_check.cli._target_options import reject_independent_target
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
 from pkcs11_check.core.characterization.shard_scope import (
@@ -74,13 +74,7 @@ from pkcs11_check.core.shard_plan import (
     load_shard_plan,
 )
 from pkcs11_check.core.sharding import place_planned_files, place_weighted_files, plan_shards
-from pkcs11_check.core.target_runtime import (
-    bind_request_module,
-    child_target_environment,
-    private_target_request,
-    require_request_module,
-)
-from pkcs11_check.core.target_selection import TargetSelector
+from pkcs11_check.core.target_runtime import child_target_environment
 from pkcs11_check.core.test_selection import (
     duration_by_unit_from_results,
     get_testcases_root,
@@ -865,11 +859,8 @@ def plan_shards_command(
         "auto", "--interface", "-i", help="Interface version"
     ),
     slot: int = typer.Option(0, "--slot", help="Token-present slot index"),
-    uri: str | None = typer.Option(
-        None,
-        "--uri",
-        help="Observe a local token by PKCS#11 URI; writes a non-executable v3 plan.",
-    ),
+    # Recognize the interim spelling only to give an explicit migration hint.
+    uri: str | None = typer.Option(None, "--uri", hidden=True),
     independent_workers: bool = typer.Option(
         False, "--independent-workers", help="Write a v3 plan for explicitly independent workers"
     ),
@@ -911,6 +902,20 @@ def plan_shards_command(
     or configuration refusal exits 2 and writes no plan.
     """
     try:
+        if independent_workers:
+            env, toml = reject_independent_target(ctx, uri, option="--independent-workers")
+            for key, label in (("pin", "PIN"), ("so_pin", "SO PIN")):
+                for settings, source in ((env, "the environment"), (toml, "pkcs11_check.toml")):
+                    if settings.get(key) not in (None, ""):
+                        raise ValueError(
+                            f"Remove the global {label} from {source} before independent planning."
+                        )
+        elif uri is not None:
+            raise ValueError(
+                "plan-shards does not accept --uri. For one target use test or profile --uri; "
+                "for independent targets use --independent-workers and put each URI "
+                "in the worker list."
+            )
         _plan_shards_inner(
             shards=shards,
             testcases=testcases,
@@ -924,7 +929,7 @@ def plan_shards_command(
             module=module,
             interface=interface,
             slot=slot,
-            target=cli_target_request(ctx, uri) if independent_workers or uri is not None else None,
+            independent_workers=independent_workers,
             isolation=isolation,
             destructive=destructive,
             ckr_strict=ckr_strict,
@@ -953,7 +958,7 @@ def _plan_shards_inner(
     module: Path,
     interface: str,
     slot: int,
-    target: TargetSelector | None,
+    independent_workers: bool,
     isolation: str,
     destructive: bool,
     ckr_strict: bool,
@@ -978,11 +983,11 @@ def _plan_shards_inner(
         _planner_fail("--match and --category are mutually exclusive")
     if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
         _planner_fail(conflict)
-    if target is not None:
+    if independent_workers:
         from pkcs11_check.cli._independent_test import require_independent_installation
 
         require_independent_installation()
-        slot = 0 if target.slot is None else target.slot
+        slot = 0
     elif slot < 0:
         _planner_fail(f"slot must be >= 0 (got {slot})")
     # Closed pytest policy: ambient addopts/plugin injection is refused,
@@ -1022,7 +1027,7 @@ def _plan_shards_inner(
             files.add(file)
         targets = sorted(map(str, files))
 
-    if target is None and runtime_equivalence_sha256 is None:
+    if not independent_workers and runtime_equivalence_sha256 is None:
         _planner_fail("Missing option '--runtime-equivalence-sha256'")
     runtime_sha = (
         None
@@ -1031,12 +1036,15 @@ def _plan_shards_inner(
     )
     estimated_costs: dict[str, float] | None = None
     history_identity_sha = None
-    if target is None:
+    if not independent_workers:
         history, estimated_costs, history_identity_sha = _read_duration_history(duration_history)
     else:
         history = _independent_duration_history(duration_history)
 
     data_dir = resolve_data_dir()
+    if independent_workers:
+        # The closed collector will not inherit the caller's working directory.
+        data_dir = data_dir.absolute()
     file_facts: dict[str, tuple[int, str]] = {}
     corpus = corpus_receipt_v1(data_dir, file_facts=file_facts)
     if corpus.state != "present" or corpus.sha256 is None:
@@ -1055,23 +1063,21 @@ def _plan_shards_inner(
     # the dynamic loader searches its own paths, so hash and probe
     # could otherwise bind different libraries.
     module = module.resolve()
-    module_sha = shard_file_sha256(module) if target is None else None
-    initial_module = observe_client_module(module) if target is not None else None
+    module_sha = shard_file_sha256(module) if not independent_workers else None
+    initial_module = observe_client_module(module) if independent_workers else None
     if initial_module is not None and initial_module.unavailable_reason in (
         "changed_during_read",
         "not_available",
         "not_regular",
     ):
         _planner_fail("module changed during planning; refusing to bind")
-    request = (
-        bind_request_module(private_target_request(target), module, interface)
-        if target is not None and target.uri is not None
-        else None
-    )
-
     _plan_tmp = tempfile.TemporaryDirectory(prefix="pkcs11-check-plan-")
     tmp = _plan_tmp.__enter__()
     try:
+        collection_cwd = None
+        if independent_workers:
+            collection_cwd = Path(tmp) / "collection"
+            collection_cwd.mkdir(mode=0o700)
         manifest_path = Path(tmp) / "planner-manifest.json"
         # Pinned empty config: collection policy cannot be shaped by a
         # discovered ancestor ini. --rootdir (selection args) keeps the
@@ -1079,7 +1085,7 @@ def _plan_shards_inner(
         pinned_ini = Path(tmp) / "pinned-pytest.ini"
         pinned_ini.write_text("[pytest]\n", encoding="utf-8")
         with public_profile_credentials() if profile_targets else nullcontext():
-            if target is None:
+            if not independent_workers:
                 manifest = run_preflight_subprocess(
                     module, interface=interface, slot=slot, timeout=120, output_path=manifest_path
                 )
@@ -1090,7 +1096,6 @@ def _plan_shards_inner(
                     slot=slot,
                     timeout=120,
                     output_path=manifest_path,
-                    target_request=request,
                     provider_environment=_independent_planner_env(os.environ),
                 )
         if manifest.status != "ok":
@@ -1104,20 +1109,7 @@ def _plan_shards_inner(
             )
         ):
             _planner_fail("planner preflight reported errors; refusing before collection")
-        binding = None
-        if request is not None:
-            proof = manifest.target_proof
-            if (
-                proof is None
-                or manifest.slot_index != proof.slot_index
-                or type(manifest.selected_slot_id) is not int
-                or manifest.selected_slot_id != proof.raw_id
-            ):
-                _planner_fail("planner preflight did not confirm the requested local target")
-            require_request_module(request, module, interface)
-            binding = (request, proof)
-            slot = proof.slot_index
-        elif target is not None and manifest.slot_index != slot:
+        if independent_workers and manifest.slot_index != slot:
             _planner_fail("planner preflight selected an unexpected slot ordinal")
         preflight_raw = manifest_path.read_bytes()
         capability = capability_identity_v1(manifest)
@@ -1129,16 +1121,18 @@ def _plan_shards_inner(
                 # Resolve the corpus the parent hashed, never a different root.
                 "PKCS11_CHECK_DATA_DIR": str(data_dir),
             }
-            if target is not None:
-                child_env = child_target_environment(
-                    _independent_planner_env(child_env), binding=binding
-                )
+            if independent_workers:
+                child_env = child_target_environment(_independent_planner_env(child_env))
 
         def collect_portable(
             targets: list[str], args: list[str]
         ) -> list[tuple[str, str, str, tuple[str, ...]]]:
             try:
-                return collect_portable_shard_items(targets, args, root=root, env=child_env)
+                if collection_cwd is None:
+                    return collect_portable_shard_items(targets, args, root=root, env=child_env)
+                return collect_portable_shard_items(
+                    targets, args, root=root, env=child_env, cwd=collection_cwd
+                )
             except ShardPlanError as exc:
                 _planner_fail(str(exc))
 
@@ -1453,20 +1447,11 @@ def _plan_shards_inner(
                 and initial_module.sha256 != final_module.sha256
             ):
                 _planner_fail("module changed during planning; refusing to bind")
-            if request is not None:
-                require_request_module(request, module, interface)
             # Do not publish a late-only hash as the observation of a run we could not hash earlier.
             observed_module = initial_module if initial_module.sha256 is None else final_module
         identity = collection_identity_v2(Path(__file__).resolve().parent.parent, root)
         if identity.payload_sha256() != identity_early.payload_sha256():
             _planner_fail("package or collected-root tree changed during planning")
-        target_policy = None
-        if target is not None:
-            target_policy = (
-                TargetPolicy(kind="planner-uri-observation-only")
-                if target.uri is not None
-                else TargetPolicy(slot_index=target.slot)
-            )
         plan = build_shard_plan(
             out,
             eligible=eligible,
@@ -1480,13 +1465,13 @@ def _plan_shards_inner(
             corpus_receipt_sha256=corpus_sha256_bound,
             product_tree_sha256=identity.payload_sha256(),
             package_version=str(_package_version),
-            schema=None if target is None else INDEPENDENT_SCHEMA,
-            target_policy=target_policy,
+            schema=INDEPENDENT_SCHEMA if independent_workers else None,
+            target_policy=TargetPolicy() if independent_workers else None,
             planner_module_observation=observed_module,
             module_sha256=module_sha,
             runtime_equivalence_sha256=runtime_sha,
             requested_interface=interface,
-            slot_selector_value=int(slot) if target is None else None,
+            slot_selector_value=int(slot) if not independent_workers else None,
             duration_history=history,
             planner_preflight_raw=preflight_raw,
             estimated_costs=estimated_costs,
@@ -1497,16 +1482,11 @@ def _plan_shards_inner(
         console.print(f"plan_id: {plan.plan_id}")
         console.print(f"transport_id: {plan.transport_id}")
         console.print(f"plan_dir: {out}")
-        if target_policy is not None and target_policy.observation_only:
-            _err.print(
-                "Planner URI plan is observation-only. To execute independent work, "
-                "plan with --independent-workers and no run-wide selector."
-            )
         if observed_module is not None and observed_module.sha256 is None:
             _err.print(
                 "Planner client module digest unavailable; backend equivalence is not inferred."
             )
-        if target is not None and history.status == "ignored":
+        if independent_workers and history.status == "ignored":
             _err.print("Duration history ignored: independent timing identity is unconfirmed.")
         if plan.vector_files:
             console.print(
