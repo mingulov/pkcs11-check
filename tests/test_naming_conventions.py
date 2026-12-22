@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import deque
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -271,7 +273,16 @@ def _tracked_test_files() -> list[Path]:
 
 def _def_names(tree: ast.AST) -> list[str]:
     names: list[str] = []
-    for node in ast.walk(tree):
+    # Names come from statements. Apart from statements themselves, only
+    # exception handlers and match cases can carry nested statement suites.
+    # Preserve ast.walk's breadth-first order among the nodes we inspect.
+    pending = deque([tree])
+    suite_nodes = (ast.stmt, ast.ExceptHandler, ast.match_case)
+    while pending:
+        node = pending.popleft()
+        pending.extend(
+            child for child in ast.iter_child_nodes(node) if isinstance(child, suite_nodes)
+        )
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names.append(node.name)
         elif isinstance(node, ast.Assign):
@@ -439,3 +450,48 @@ def test_guard_patterns_pin_boundaries() -> None:
         if hits:
             failures.append(f"clean filename flagged: {base} by {hits}")
     assert failures == [], "\n".join(sorted(failures))
+
+
+def test_definition_scan_keeps_statement_order_without_visiting_expressions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = ast.parse("""
+TOP = lower(concatenate([1, 2]))
+if condition:
+    def first(): pass
+else:
+    def fallback(): pass
+with example():
+    MARK: int = 2
+try:
+    use(TOP)
+except* ExampleError:
+    RECOVERED = True
+match choice:
+    case 1:
+        class Choice:
+            CLASS_NOTE = 'one'
+async def outer():
+    def nested(): pass
+""")
+    seen: list[ast.AST] = []
+    actual = ast.iter_child_nodes
+
+    def observe(node: ast.AST) -> Iterator[ast.AST]:
+        seen.append(node)
+        return actual(node)
+
+    monkeypatch.setattr(ast, "iter_child_nodes", observe)
+    assert _def_names(tree) == [
+        "TOP",
+        "outer",
+        "first",
+        "fallback",
+        "MARK",
+        "nested",
+        "RECOVERED",
+        "Choice",
+        "CLASS_NOTE",
+    ]
+    assert seen
+    assert not any(isinstance(node, ast.expr) for node in seen)
