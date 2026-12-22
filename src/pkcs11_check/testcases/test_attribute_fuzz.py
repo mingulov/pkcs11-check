@@ -358,7 +358,9 @@ class TestDuplicateAttributes:
             attrs = read_attributes(rs.raw, rs.sh, key, [CKA_SENSITIVE, CKA_VALUE])
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
-        sensitive = attr_or_record(attrs, CKA_SENSITIVE, label=label, inherit_mechanism=False)
+        sensitive = attr_or_record(
+            attrs, CKA_SENSITIVE, label=label, inherit_mechanism=False, strict_delivery=True
+        )
         claimed = sensitive is not MISSING_ATTRIBUTE and sensitive is True
         contradiction = claimed and CKA_VALUE in attrs
         classify(
