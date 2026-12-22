@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree
@@ -25,9 +26,60 @@ class Ticket:
 
 
 @pytest.mark.parametrize(
-    "refusal", ["none", "wrong", "cleanup", "proof", "unfinished", "finding", "contradiction"]
+    ("refusal", "counter_a"),
+    [
+        ("none", None),
+        ("wrong", None),
+        ("cleanup", None),
+        ("proof", None),
+        ("unfinished", None),
+        ("finding", None),
+        ("contradiction", None),
+        ("none", "present"),
+        ("none", "missing"),
+        ("wrong", "present"),
+        ("none", "foreign"),
+        ("unreaped", "present"),
+        ("unobserved", "present"),
+        ("none", "no-counters"),
+    ],
 )
-def test_scoped_ordered_parent_projection(tmp_path, refusal):
+def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypatch):
+    from pkcs11_check.core._counters_durability import register_worker
+
+    counter_roots = {}
+    accounting = None
+    run_id = "20261222T123400000000Z-p123-a1b2c3d4"
+    fake_pin = "private-test-pin-never-publish"
+    ambient = tmp_path / "ambient-unrelated"
+    monkeypatch.setenv("PKCS11_CHECK_COUNTERS_DIR", str(ambient))
+    monkeypatch.setenv("PKCS11_CHECK_RUN_ID", "unrelated-stock-round")
+    if counter_a is not None:
+        root = tmp_path / "owned-counters"
+        root.mkdir(mode=0o700)
+        accounting = runner.IndependentRunAccounting(
+            run_id,
+            root,
+            shared_provenance={
+                "platform": {"machine": "x86_64", "unknown": fake_pin},
+                "module": {
+                    "file": {"basename": "test-provider.so", "size_bytes": 4, "sha256": "a" * 64},
+                    "server_name": fake_pin,
+                },
+                "test_data": [
+                    {
+                        "name": "toy",
+                        "repo": "example/toy",
+                        "commit": "a" * 40,
+                        "archive_sha256": "b" * 64,
+                        "include_sha256": "",
+                        "present": True,
+                        "local": fake_pin,
+                    }
+                ],
+                "environment": {"private": fake_pin},
+            },
+        )
     collect = tmp_path / "collect"
     nested = collect / "nested"
     nested.mkdir(parents=True)
@@ -47,7 +99,7 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal):
             runner.IndependentFileWorker(
                 PreparedTarget(alias, f"reservation-{alias}", f"generation-{alias}"),
                 alias,
-                {"TOY_WORKER": alias},
+                {"TOY_WORKER": alias, "P11TEST_PIN": fake_pin},
                 ("-p", "no:cacheprovider"),
             )
         )
@@ -65,6 +117,65 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal):
             node = node.replace("test_one", "test_unissued")
         report = cwd / "report.jsonl"
         events = [{"$report_type": "SessionStart"}]
+        observed_pid = os.getpid()  # register only this inert test process; no signals
+        if accounting is not None:
+            owned = Path(env["PKCS11_CHECK_COUNTERS_DIR"])
+            counter_roots[alias] = owned
+            assert owned.parent == root and owned.stat().st_mode & 0o777 == 0o700
+            assert env["PKCS11_CHECK_COUNTERS_UNIT"] == str(spec.source)
+            assert env["PKCS11_CHECK_COUNTERS_ATTEMPT"] == "0"
+            assert env["PKCS11_CHECK_COUNTERS_ROLE"] == "unit"
+            assert env["PKCS11_CHECK_RUN_ID"] == run_id
+            if alias == "A" and refusal == "unreaped":
+                raise runner._ClosureUnconfirmedError(observed_pid)
+            if alias == "A" and refusal == "unobserved":
+                raise OSError("no launch observation")
+            producer = alias.lower() * 32
+            record = {
+                "$report_type": "CallCountersReport",
+                "pid": observed_pid,
+                "worker_uuid": producer,
+                "isolation": "file",
+                "run_id": ("foreign-round" if alias == "A" and counter_a == "foreign" else run_id),
+                "total_calls": (2 if alias == "A" else 3),
+                "probes_lost": 0,
+            }
+            n = record["total_calls"]
+            record["by_module"] = {
+                "": {
+                    "calls": n,
+                    "buckets": {
+                        "test": {
+                            "calls": n,
+                            "by_fn": {
+                                "C_GetInfo": {
+                                    "calls": n,
+                                    "by_rv": {
+                                        "0": {"name": "CKR_OK", "count": n},
+                                    },
+                                }
+                            },
+                        },
+                    },
+                }
+            }
+            # A stock registration exercises the real collector with inert data;
+            # fake subprocess IDs are only recorded, no process launches/signals.
+            if counter_a != "no-counters" and (alias == "B" or counter_a != "missing"):
+                register_worker(
+                    owned,
+                    run_id=run_id,
+                    unit=str(spec.source),
+                    attempt=0,
+                    role="unit",
+                    isolation="file",
+                    worker_uuid=producer,
+                    pid=observed_pid,
+                )
+                events.append(record)
+        else:
+            assert "PKCS11_CHECK_COUNTERS_DIR" not in env
+            assert "PKCS11_CHECK_RUN_ID" not in env
         raw_code = int(alias == "A" and refusal == "finding")
         for phase in ("setup", "call", "teardown"):
             events.append(
@@ -108,7 +219,9 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal):
             )
         if alias != "A" or refusal != "proof":
             Path(env["ARITHMETIC_PROOF_PATH"]).write_text(alias)
-        return raw_code, "", "", build_process_observation("", "unit", 0, raw_code)
+        observation = build_process_observation("", "unit", 0, raw_code)
+        observation["pid"] = observed_pid
+        return raw_code, "", "", observation
 
     def verify(ticket):
         value = ticket.path.read_bytes()
@@ -118,7 +231,10 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal):
     config = runner.IsolatedReportConfig(
         "json", output / "results.json", output / "report.jsonl", junit_path=output / "junit.xml"
     )
-    with patch.object(runner, "_run_subprocess_tee", side_effect=fake_child) as tee:
+    with (
+        patch.object(runner, "_run_subprocess_tee", side_effect=fake_child) as tee,
+        patch.object(runner, "collect_unit", wraps=runner.collect_unit) as collector,
+    ):
         rc, schedule = runner.run_independent_file_units(
             tuple(specs),
             tuple(workers),
@@ -127,6 +243,7 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal):
             state_file=output / "state.json",
             report_config=config,
             requested=2,
+            **({"accounting": accounting} if accounting is not None else {}),
             host_limit=2,
             timeout=10,
             prepare_attestation=Ticket,
@@ -154,3 +271,70 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal):
     assert len(list(private.glob("*/process.json"))) == 2
     if incomplete:
         assert any(row.get("$report_type") == "HarnessError" for row in rows)
+
+    assert fake_pin not in config.output_path.read_text() + config.jsonl_path.read_text()
+    assert not ambient.exists()
+    if counter_a is None:
+        collector.assert_not_called()
+        return
+    assert len(set(counter_roots.values())) == 2
+    scoped = specs[1:] if refusal in ("unreaped", "unobserved") else specs
+    assert len(collector.call_args_list) == len(scoped)
+    for call, spec in zip(collector.call_args_list, scoped, strict=True):
+        assert call.kwargs["unit"] == str(spec.source)
+        assert call.kwargs["current_run"] == run_id
+        assert call.args[0] in counter_roots.values()
+    assert len([r for r in rows if r.get("$report_type") == "ProvenanceReport"]) == 1
+    provenance = summaries["provenance"]
+    assert provenance["module"]["file"]["basename"] == "test-provider.so"
+    assert provenance["test_data"][0]["repo"] == "example/toy"
+    assert provenance["platform"] == {"machine": "x86_64"}
+    counts = summaries["call_counters"]
+    expected_calls = (
+        0
+        if counter_a == "no-counters"
+        else 5
+        if counter_a == "present" and refusal == "none"
+        else 3
+    )
+    assert counts["total_calls"] == expected_calls
+    assert counts["complete"] is (expected_calls == 5)
+    assert all(r.get("run_id") != "foreign-round" for r in rows)
+    if expected_calls < 5 and refusal != "unobserved":
+        assert any(r.get("$report_type") == "CallCountersLost" for r in rows)
+    if refusal == "unobserved":
+        assert not any(r.get("$report_type") == "CallCountersLost" for r in rows)
+        assert any(
+            "counter scope unconfirmed" in r.get("longrepr", "")
+            for r in rows
+            if r.get("$report_type") == "HarnessError"
+        )
+    if refusal == "wrong":
+        assert any(p.name == "counter-private.jsonl" for p in private.glob("unit-*/*"))
+
+        private_rows = "".join(p.read_text() for p in private.glob("unit-*/counter-private.jsonl"))
+        assert (
+            "test_unissued" in private_rows and "test_unissued" not in config.jsonl_path.read_text()
+        )
+
+
+def test_accounting_refuses_related_or_public_roots_without_touching_them(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    public = tmp_path / "public"
+    public.mkdir(mode=0o755)
+    bad = ("not-a-stock-run-id", real)
+    run = "20261222T123400000000Z-p123-a1b2c3d4"
+    for identity, path in (bad, (run, alias), (run, public)):
+        with pytest.raises(ValueError):
+            runner._reserve_independent_accounting(runner.IndependentRunAccounting(identity, path))
+    assert list(real.iterdir()) == [] and list(public.iterdir()) == []
+    good = runner.IndependentRunAccounting(run, real)
+    runner._reserve_independent_accounting(good)
+    marker = real / ".independent-invocation"
+    assert marker.read_text() == run + "\n"
+    with pytest.raises(ValueError, match="unused"):
+        runner._reserve_independent_accounting(good)
+    assert marker.read_text() == run + "\n"

@@ -31,6 +31,7 @@ from pkcs11_check.classification import Classification, serialize
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
+    COUNTERS_FLUSH_K_ENV,
     COUNTERS_ROLE_ENV,
     COUNTERS_UNIT_ENV,
     RECOVERY_SUPPLEMENTS_SUFFIX,
@@ -42,6 +43,7 @@ from pkcs11_check.core._counters_durability import (
     discard_barrier_staging,
     discard_barrier_staging_if,
     durability_dir,
+    is_sealed,
     prepare_resume,
     release_barrier_lock,
     supplements_path,
@@ -1312,15 +1314,17 @@ def _cache_attempt_report(
     stdout: str = "",
     stderr: str = "",
     evidence_nodeid: str | None = None,
+    collect_counters: bool = True,
 ) -> tuple[dict[str, Any] | None, bool]:
     """Persist one attempt's report evidence, including unverified completion."""
     # Counter durability (rc2 Task 3): collect this attempt's sidecar
     # evidence into the child JSONL first (counters-only: verdicts, detail,
     # and retention untouched), and cache archived recovery sessions
     # alongside. Both are inert when disengaged / absent.
-    _collect_counters_for_attempt(
-        unit, jsonl_path, status, returncode, timed_out=(status == "timeout")
-    )
+    if collect_counters:
+        _collect_counters_for_attempt(
+            unit, jsonl_path, status, returncode, timed_out=(status == "timeout")
+        )
     jsonl_paths = _supplemented_cache_paths(state_file, unit, jsonl_paths or [jsonl_path])
     # FW2: reconcile cleanup evidence for EVERY attempt (including
     # crashed/timeout) and attach exact state to the attempt's process
@@ -1886,7 +1890,7 @@ def _run_subprocess_tee(
             try:
                 proc.wait(timeout=_POST_EXIT_DRAIN_GRACE_S)
             except subprocess.TimeoutExpired:
-                raise _ClosureUnconfirmedError from None
+                raise _ClosureUnconfirmedError(proc.pid) from None
         _join_readers_bounded(threads, grace=max(0.0, deadline + 0.5 - time.monotonic()))
     except KeyboardInterrupt:
         # The child is detached (own session), so our SIGINT did not reach it:
@@ -1925,6 +1929,8 @@ def _run_subprocess_tee(
         timed_out=timed_out,
         stderr=stderr,
     )
+    if local_stop is not None:
+        observation["pid"] = proc.pid
     if interrupted:
         observation["cancelled_by_parent"] = True
         observation["forced_stop"] = forced_stop
@@ -2149,6 +2155,10 @@ class _StoppedBeforeSpawnError(Exception):
 class _ClosureUnconfirmedError(Exception):
     """The launched process was not reaped by the bounded owned drain."""
 
+    def __init__(self, pid: int) -> None:
+        super().__init__("The owned child did not reach a confirmed reap")
+        self.pid = pid
+
 
 def _wait_local_process(
     proc: subprocess.Popen[bytes], stop: WorkerStop, deadline: float
@@ -2165,7 +2175,7 @@ def _wait_local_process(
                 try:
                     proc.wait(timeout=_POST_EXIT_DRAIN_GRACE_S)
                 except subprocess.TimeoutExpired:
-                    raise _ClosureUnconfirmedError from None
+                    raise _ClosureUnconfirmedError(proc.pid) from None
                 return True, True
             try:
                 proc.wait(timeout=max(0.0, min(0.5, deadline - time.monotonic())))
@@ -2175,7 +2185,7 @@ def _wait_local_process(
                 try:
                     proc.wait(timeout=_POST_EXIT_DRAIN_GRACE_S)
                 except subprocess.TimeoutExpired:
-                    raise _ClosureUnconfirmedError from None
+                    raise _ClosureUnconfirmedError(proc.pid) from None
                 return True, True
         remaining = deadline - time.monotonic()
         if remaining <= 0.0:
@@ -2300,8 +2310,12 @@ def _execute_local_process(prepared: _LocalProcess, stop: WorkerStop) -> _LocalP
             state = "reaped"
     except _StoppedBeforeSpawnError:
         state = "not-started"
-    except (OSError, _ClosureUnconfirmedError):
-        # Never turn inability to prove closure into a fictitious child exit.
+    except _ClosureUnconfirmedError as exc:
+        # The owned Popen PID is known despite the missing terminal status.
+        observation = build_process_observation("", "unit", 0, None)
+        observation["pid"] = exc.pid
+    except OSError:
+        # No positive launch or terminal fact observed.
         pass
     result = _LocalProcessOutcome(state, raw_code, observation, time.monotonic() - start, True)
     try:
@@ -3230,6 +3244,7 @@ def _write_final_reports(
     on_summary_saved: Callable[[], None] | None = None,
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
+    counter_attribution_unconfirmed: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
@@ -3336,6 +3351,12 @@ def _write_final_reports(
                     )
                     coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
                     call_counters_data = extract_call_counters_from_jsonl(report_config.jsonl_path)
+                    if counter_attribution_unconfirmed and call_counters_data is not None:
+                        # Some booked work may have run without a nameable
+                        # counter producer. Do not invent a lost PID or calls.
+                        call_counters_data["complete"] = False
+                        for round_data in call_counters_data.get("by_round", {}).values():
+                            round_data["complete"] = False
                     quality_records = extract_quality_report_records_from_jsonl(
                         report_config.jsonl_path
                     )
@@ -3482,6 +3503,266 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
     if current is None or current == prior_state.module_snapshot:
         return False
     return True
+
+
+@dataclass(frozen=True, slots=True)
+class IndependentRunAccounting:
+    """Fresh stock parent authority, never inferred from provider environments."""
+
+    run_id: str
+    counters_dir: Path | None = None
+    shared_provenance: Mapping[str, Any] | None = field(default=None, repr=False)
+
+
+_INDEPENDENT_COUNTER_ENV = frozenset(
+    {
+        COUNTERS_DIR_ENV,
+        COUNTERS_FLUSH_K_ENV,
+        COUNTERS_UNIT_ENV,
+        COUNTERS_ATTEMPT_ENV,
+        COUNTERS_ROLE_ENV,
+        RUN_ID_ENV,
+        ISOLATION_ENV,
+        "PKCS11_CHECK_FRAMEWORK_VERSION",
+        _UNIT_CHILD_ENV,
+    }
+)
+
+
+def _independent_accounting_provenance(
+    authority: IndependentRunAccounting,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Only stock common fields. Never project a worker's environment/metadata."""
+    from pkcs11_check.provenance import framework_version
+
+    parent = _parent_provenance_record()
+    framework = parent["framework"]
+    if re.fullmatch(r"[A-Za-z0-9._+~:-]{1,128}", framework["version"]) is None:
+        framework = framework_version(env={}, repo_root=None)
+        parent = {"$report_type": "ProvenanceReport", "framework": framework}
+    supplied = authority.shared_provenance or {}
+    result: dict[str, Any] = {"framework": framework}
+    text = r"[A-Za-z0-9._+~:-]{1,128}"
+
+    def project(block: object, fields: Mapping[str, str]) -> dict[str, Any]:
+        if not isinstance(block, Mapping):
+            return {}
+        return {
+            key: value
+            for key, pattern in fields.items()
+            if isinstance((value := block.get(key)), str) and re.fullmatch(pattern, value)
+        }
+
+    platform = supplied.get("platform")
+    if isinstance(platform, Mapping):
+        host = project(platform, {"system": text, "machine": text, "byteorder": "little|big"})
+        for key in ("pointer_bits", "ck_ulong_bits"):
+            if type(bits := platform.get(key)) is int and bits in (32, 64):
+                host[key] = bits
+        for key, fields in (
+            ("os", ("id", "version_id")),
+            ("python", ("implementation", "version")),
+            ("libc", ("name", "version", "source")),
+        ):
+            leaf = project(platform.get(key), dict.fromkeys(fields, text))
+            if leaf:
+                host[key] = leaf
+        if host:
+            result["platform"] = host
+    module = supplied.get("module")
+    client = module.get("file") if isinstance(module, Mapping) else None
+    if isinstance(client, Mapping):
+        observed = project(client, {"basename": text, "sha256": r"[0-9a-f]{64}"})
+        count = client.get("size_bytes")
+        if len(observed) == 2 and type(count) is int and 0 <= count < (1 << 63):
+            result["module"] = {"file": {**observed, "size_bytes": count}}
+    packages = supplied.get("test_data")
+    if isinstance(packages, list) and len(packages) <= 64:
+        pins = {
+            "repo": r"[A-Za-z0-9._-]{1,64}/[A-Za-z0-9._-]{1,64}",
+            "commit": r"(?:[0-9a-f]{40}|[0-9a-f]{64})",
+            "archive_sha256": r"[0-9a-f]{64}",
+            "include_sha256": r"(?:[0-9a-f]{64})?",
+        }
+        records = []
+        for package in packages:
+            row = project(package, {"name": text, **pins})
+            if (
+                len(row) != 5
+                or not isinstance(package, Mapping)
+                or type(present := package.get("present")) is not bool
+            ):
+                continue
+            row["present"] = present
+            fetched = project(
+                package.get("fetched"),
+                {
+                    **pins,
+                    "fetched_at": r"[0-9:T.Z+-]{1,48}",
+                },
+            )
+            if set(fetched) >= {"repo", "commit", "archive_sha256", "fetched_at"}:
+                row["fetched"] = fetched
+            records.append(row)
+        if records:
+            result["test_data"] = records
+    return parent, result
+
+
+def _reserve_independent_accounting(accounting: IndependentRunAccounting) -> None:
+    if (
+        not isinstance(accounting.run_id, str)
+        or re.fullmatch(r"[0-9]{8}T[0-9]{12}Z-p[1-9][0-9]{0,15}-[0-9a-f]{8}", accounting.run_id)
+        is None
+    ):
+        raise ValueError("A fresh stock invocation ID is required for independent accounting")
+    root = accounting.counters_dir
+    if root is None:
+        return
+    try:
+        if (
+            os.name != "posix"
+            or not root.is_absolute()
+            or root.resolve(strict=True) != root
+            or not root.is_dir()
+            or root.stat().st_uid != os.getuid()
+            or root.stat().st_mode & 0o077
+            or is_sealed(root)
+        ):
+            raise ValueError
+        _private_text(root / ".independent-invocation", accounting.run_id + "\n")
+        _sync_private_directory(root)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("A private unused stock counters root is required") from None
+
+
+@dataclass(frozen=True, slots=True)
+class _IndependentCounterOwner:
+    root: Path
+    run_id: str
+    unit: str
+
+    def child_env(self) -> dict[str, str]:
+        return {
+            COUNTERS_DIR_ENV: str(self.root),
+            COUNTERS_UNIT_ENV: self.unit,
+            COUNTERS_ATTEMPT_ENV: "0",
+            COUNTERS_ROLE_ENV: "unit",
+        }
+
+    def worker_uuid(self, pid: int | None) -> str | None:
+        from pkcs11_check.core._durability_io import read_registry_file
+        from pkcs11_check.core.counters_schema import REGISTRY_DIRNAME, is_worker_uuid
+
+        if pid is None:
+            return None
+        owned = set()
+        for path in (self.root / REGISTRY_DIRNAME).glob("*.json"):
+            row = read_registry_file(path)
+            if (
+                row is not None
+                and row.get("run_id") == self.run_id
+                and row.get("unit") == self.unit
+                and type(row.get("pid")) is int
+                and row["pid"] == pid
+                and type(row.get("attempt")) is int
+                and row["attempt"] == 0
+                and row.get("role") == "unit"
+                and row.get("isolation") == "file"
+                and is_worker_uuid(row.get("worker_uuid"))
+            ):
+                owned.add(row["worker_uuid"])
+        return next(iter(owned)) if len(owned) == 1 else None
+
+
+def _counter_proxy(
+    source: Path, destination: Path, *, owner: _IndependentCounterOwner, pid: int | None
+) -> bool:
+    """Reframe one checked snapshot; keep only directly owned child counter records."""
+    from pkcs11_check.core.counters_schema import (
+        LOST_REPORT_TYPE,
+        PARTIAL_REPORT_TYPE,
+        SESSION_REPORT_TYPE,
+        TEST_ENTRY_PROPERTY,
+        is_session_record,
+        is_test_entry,
+    )
+
+    worker = owner.worker_uuid(pid)
+
+    def same_producer(value: Mapping[str, Any]) -> bool:
+        return (
+            worker is not None
+            and value.get("worker_uuid") == worker
+            and value.get("run_id") == owner.run_id
+            and value.get("pid") == pid
+            and value.get("isolation") == "file"
+        )
+
+    complete = False
+    with destination.open("x", encoding="utf-8") as out:
+        for record in iter_report_log_records(source):
+            kind = record.get("$report_type")
+            if kind == SESSION_REPORT_TYPE:
+                if (
+                    not is_session_record(record)
+                    or not same_producer(record)
+                    or record.get("role", "unit") != "unit"
+                ):
+                    continue
+                complete = True
+            elif kind in (LOST_REPORT_TYPE, PARTIAL_REPORT_TYPE, "ProvenanceReport"):
+                # The parent stock collector adds only the owned recovered
+                # counter sidecars after this pass; provenance is parent-only.
+                continue
+            elif kind == "TestReport" and isinstance(props := record.get("user_properties"), list):
+                record["user_properties"] = [
+                    value
+                    for value in props
+                    if not (
+                        isinstance(value, list)
+                        and value
+                        and value[0] == TEST_ENTRY_PROPERTY
+                        and (
+                            len(value) != 2
+                            or not is_test_entry(value[1])
+                            or not same_producer(value[1])
+                        )
+                    )
+                ]
+            out.write(json.dumps(record) + "\n")
+        out.flush()
+        os.fsync(out.fileno())
+    return complete
+
+
+def _independent_counter_loss(
+    owner: _IndependentCounterOwner, process: _LocalProcessOutcome
+) -> dict[str, Any] | None:
+    from pkcs11_check.core._counters_durability import _lost_record, end_state_for_attempt
+
+    pid = (process.observation or {}).get("pid")
+    if type(pid) is not int or pid <= 0:
+        return None
+    raw = process.raw_code
+    timed_out = _observation_claims_timeout(process.observation or {})
+    return _lost_record(
+        end_state=(
+            "unresolved"
+            if process.state != "reaped"
+            else end_state_for_attempt(
+                status="failed" if raw is None else _status_from_returncode(raw),
+                returncode=raw,
+                timed_out=timed_out,
+            )
+        ),
+        worker_uuid=None,
+        pid=pid,
+        run_id=owner.run_id,
+        unit=owner.unit,
+        attempt=0,
+        isolation="file",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -3667,6 +3948,7 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     console: Console,
     stop: WorkerStop | None = None,
     retain_disposition: Callable[[IndependentUnitDisposition], None] | None = None,
+    accounting: IndependentRunAccounting | None = None,
 ) -> tuple[int, ScheduleResult]:
     """Private ordinary-file executor; no production caller, resume, replay or sharding.
 
@@ -3703,11 +3985,21 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
             raise ValueError(
                 "Ambient pytest or counter state is not admitted for independent files"
             )
+    count_owners: dict[int, _IndependentCounterOwner] = {}
+    parent_record: dict[str, Any] = {}
+    provenance: dict[str, Any] | None = None
+    if accounting is not None:
+        parent_record, provenance = _independent_accounting_provenance(accounting)
+        if scheduled and workers and (stop is None or not stop.requested):
+            _reserve_independent_accounting(accounting)
     state = FileRunState([u.key for u in scheduled], "private-independent-file-run", [])
+    if accounting is not None and accounting.counters_dir is not None:
+        state.counters_dir = str(accounting.counters_dir)
     plans: dict[int, tuple[_LocalProcess, Ticket]] = {}
     snapshots: dict[int, Path] = {}
     verified_digests: dict[int, str] = {}
     details: dict[str, dict[str, Any]] = {}
+    unnamed_counter_scope = False
 
     def record_issue(assignment: Assignment) -> None:
         i = assignment.unit_index
@@ -3725,16 +4017,34 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
         scope = prepared.directory / "allowed.txt"
         _private_text(scope, "".join(node + "\n" for node in unit.display_ids))
         ticket = prepare_attestation(prepared.directory / "target-attestation.json", worker.binding)
-        prepared = replace(
-            prepared,
-            environment=MappingProxyType(
+        ticket_env = ticket.environment()
+        if any(key.upper() in _INDEPENDENT_COUNTER_ENV for key in ticket_env):
+            raise ValueError("Target proof must not change invocation accounting")
+        private_env = {
+            key: value
+            for key, value in prepared.environment.items()
+            if key.upper() not in _INDEPENDENT_COUNTER_ENV
+        }
+        private_env.update(ticket_env)
+        private_env[ALLOWED_NODEIDS_ENV] = str(scope)
+        if accounting is not None:
+            private_env.update(
                 {
-                    **prepared.environment,
-                    **ticket.environment(),
-                    ALLOWED_NODEIDS_ENV: str(scope),
+                    RUN_ID_ENV: accounting.run_id,
+                    ISOLATION_ENV: "file",
+                    _UNIT_CHILD_ENV: "1",
+                    "PKCS11_CHECK_FRAMEWORK_VERSION": parent_record["framework"]["version"],
                 }
-            ),
-        )
+            )
+            if accounting.counters_dir is not None:
+                if is_sealed(accounting.counters_dir):
+                    raise ValueError("The invocation counter root is sealed")
+                root = Path(tempfile.mkdtemp(dir=accounting.counters_dir, prefix="unit-"))
+                _sync_private_directory(accounting.counters_dir)
+                owner = _IndependentCounterOwner(root, accounting.run_id, assignment.unit.key)
+                count_owners[assignment.issue_order] = owner
+                private_env.update(owner.child_env())
+        prepared = replace(prepared, environment=MappingProxyType(private_env))
         _private_text(
             prepared.directory / "issue.json",
             json.dumps(
@@ -3837,15 +4147,73 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
             )
 
     def commit(outcome: UnitOutcome[_LocalProcessOutcome]) -> None:
-        if outcome.handback is None:
-            return  # Booked/unconfirmed does not establish a process or case.
-        process = outcome.handback.payload
-        if process.state != "reaped" or process.observation is None or process.raw_code is None:
-            return
+        nonlocal unnamed_counter_scope
         a = outcome.assignment
         key = a.unit.key
+        owner = count_owners.get(a.issue_order)
+        process = None if outcome.handback is None else outcome.handback.payload
+        if process is not None and process.observation is not None:
+            _append_process_observation(state, process.observation, target=key, role="unit")
+        if process is None or process.state != "reaped" or process.raw_code is None:
+            # This establishes neither a terminal exit nor permission to collect.
+            # Only a positively observed PID permits a stock loss record.
+            if owner is not None and (process is None or process.state != "not-started"):
+                loss = None if process is None else _independent_counter_loss(owner, process)
+                if loss is None:
+                    unnamed_counter_scope = True
+                else:
+                    state.report_records_by_unit[key] = [loss]
+            return
+        if process.observation is None:
+            unnamed_counter_scope |= owner is not None
+            return
         raw = process.raw_code
-        _append_process_observation(state, process.observation, target=key, role="unit")
+        counter_loss = None
+        private_process = plans[a.issue_order][0]
+        if owner is not None:
+            pid = process.observation.get("pid")
+            if outcome.accepted:
+                captured = snapshots[a.issue_order]
+                projected = (captured.parent / "counted") / "report.jsonl"
+                projected.parent.mkdir(mode=0o700)
+                has_session = _counter_proxy(
+                    captured, projected, owner=owner, pid=pid if type(pid) is int else None
+                )
+                _private_text(
+                    cleanup_sidecar_for(projected),
+                    cleanup_sidecar_for(captured).read_text(encoding="utf-8"),
+                )
+                counter_input = projected
+            else:
+                has_session = False
+                counter_input = private_process.directory / "counter-private.jsonl"
+                if private_process.report.is_file():
+                    snapshot_stream(private_process.report, counter_input)
+            collected = collect_unit(
+                owner.root,
+                unit=owner.unit,
+                child_jsonl=counter_input,
+                status=_status_from_returncode(raw),
+                returncode=raw,
+                timed_out=_observation_claims_timeout(process.observation),
+                current_run=owner.run_id,
+            )
+            if not has_session and (
+                not outcome.accepted
+                or not any(
+                    row.get("$report_type") == "CallCountersLost"
+                    and row.get("pid") == pid
+                    and row.get("run_id") == owner.run_id
+                    for row in collected
+                )
+            ):
+                counter_loss = _independent_counter_loss(owner, process)
+                unnamed_counter_scope |= counter_loss is None
+            if outcome.accepted:
+                snapshots[a.issue_order] = counter_input
+                if counter_loss is not None:
+                    with counter_input.open("a", encoding="utf-8") as stream:
+                        stream.write(json.dumps(counter_loss) + "\n")
         if outcome.accepted:
             captured = snapshots[a.issue_order]
             detail, _, _, terminal = _analyze_report_jsonl(captured)
@@ -3859,6 +4227,7 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
                 status=status,
                 returncode=raw,
                 session_exitstatus=terminal,
+                collect_counters=False,
             )
             if detail is not None:
                 details[key] = detail
@@ -3874,6 +4243,8 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
                     "longrepr": "Independent worker handback did not verify",
                 }
             ]
+            if counter_loss is not None:
+                state.report_records_by_unit[key].append(counter_loss)
         _record_result(
             state, FileRunResult(key, status, raw, process.duration_s, completion_verified=complete)
         )
@@ -3901,7 +4272,11 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
                 "nodeid": marker,
                 "outcome": "error",
                 "completion_verified": False,
-                "longrepr": "Independent worker coverage is incomplete",
+                "longrepr": (
+                    "Independent worker coverage is incomplete; counter scope unconfirmed"
+                    if unnamed_counter_scope
+                    else "Independent worker coverage is incomplete"
+                ),
             }
         ]
         _record_result(state, FileRunResult(marker, "failed", 1, 0.0, completion_verified=False))
@@ -3914,9 +4289,10 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
         collected_items=representatives,
         resume=False,
         executed_units={r.target for r in state.results},
-        provenance=None,
-        parent_provenance_record={},
+        provenance=provenance,
+        parent_provenance_record=parent_record,
         console=console,
+        counter_attribution_unconfirmed=unnamed_counter_scope,
     )
     return _final_state_exit_code(state, int(incomplete), merged, reports_incomplete), result
 
