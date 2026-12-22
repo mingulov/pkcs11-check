@@ -526,3 +526,54 @@ def _verify_indexed_vector_projection(tmp_path, binding, batches, reports, resul
         set(result.outcomes) if mode == "complete" else set()
     )
     assert sha(receipt_path) == receipt_hash
+
+
+@pytest.mark.parametrize("width", (1, 2, 3))
+def test_cold_local_width_changes_batches_not_external_assignment(
+    scenario: _Fixture, width: int
+) -> None:
+    workers = ("one", "two", "three")[:width]
+    binding = scenario.binding
+    assigned = binding.assignment.nodeids
+    other = binding.plan.shards[1].nodeids
+
+    batches = scenario.freeze(
+        batches=None,
+        admitted_width=width,
+        worker_ids=workers,
+        worker_collections=dict.fromkeys(workers, scenario.rows()),
+    )
+
+    assert len(batches) == width
+    assert tuple(batch.portable_ids for batch in batches) == tuple(
+        assigned[start::width] for start in range(width)
+    )
+    covered = tuple(node for batch in batches for node in batch.portable_ids)
+    assert sorted(covered) == sorted(assigned)
+    assert set(covered).isdisjoint(other)
+    assert all(batch.parent_portable_ids == _CANDIDATES for batch in batches)
+    assert binding.assignment.nodeids == assigned
+    if width == 2:
+        assert batches == scenario.freeze()
+
+
+@pytest.mark.parametrize("width", (0, -1, True, 3))
+def test_cold_local_width_requires_positive_admitted_slot_capacity(
+    scenario: _Fixture, width: int
+) -> None:
+    with pytest.raises(ValueError, match="admitted width"):
+        scenario.freeze(batches=None, admitted_width=width)
+
+
+def test_cold_and_explicit_batch_placement_cannot_be_combined(scenario: _Fixture) -> None:
+    with pytest.raises(ValueError, match="batch placement"):
+        scenario.freeze(admitted_width=2)
+
+
+def test_cold_local_width_still_refuses_worker_collection_drift(scenario: _Fixture) -> None:
+    with pytest.raises(ValueError, match="entire parent roster"):
+        scenario.freeze(
+            batches=None,
+            admitted_width=2,
+            worker_collections={"one": scenario.rows(), "two": scenario.rows()[:-1]},
+        )

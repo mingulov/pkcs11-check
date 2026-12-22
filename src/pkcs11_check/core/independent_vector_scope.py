@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA, _node_digest
 from pkcs11_check.core.test_selection import compute_batch_id, compute_collection_sha256
 from pkcs11_check.core.vector_dispatch import vector_declarations
+from pkcs11_check.core.vector_partition import ALGORITHM, partition_cases
 
 if TYPE_CHECKING:
     from pkcs11_check.core.shard_execution import ShardBinding
@@ -91,7 +93,8 @@ def freeze_independent_vector_batches(
     root: Path,
     worker_ids: tuple[str, ...],
     worker_collections: Mapping[str, Sequence[CollectionForm]],
-    batches: Sequence[tuple[str, ...]],
+    batches: Sequence[tuple[str, ...]] | None = None,
+    admitted_width: int | None = None,
 ) -> tuple[IndependentVectorBatch, ...]:
     """Partition an external v3 assignment without launching or assigning any work.
 
@@ -100,7 +103,9 @@ def freeze_independent_vector_batches(
     the booked worker aliases. This function checks their recorded full parent
     scopes and declarations. It cannot prove freshness, resource identity,
     fixture cleanup, or any result. Only file isolation and fully declared
-    vector sources without exclusions are admitted here.
+    vector sources without exclusions are admitted here. Supply explicit batch
+    membership or an already admitted width for stock cold placement within
+    this assignment. Its abstract slots do not reserve actual workers.
     """
     plan = binding.plan
     assignment = plan.shards[binding.shard_index]
@@ -137,10 +142,30 @@ def freeze_independent_vector_batches(
         )
     ):
         raise ValueError("Expected fresh collections for exactly the booked workers")
+    if (batches is None) == (admitted_width is None):
+        raise ValueError("Supply exactly one local vector batch placement")
+    if admitted_width is not None and (
+        type(admitted_width) is not int or not 1 <= admitted_width <= len(worker_ids)
+    ):
+        raise ValueError("Local vector admitted width must fit the booked workers")
     common = _confirmed_collection(root, parents, files, worker_collections[worker_ids[0]])
     for worker in worker_ids[1:]:
         if _confirmed_collection(root, parents, files, worker_collections[worker]) != common:
             raise ValueError("Worker collection order or declaration changed across workers")
+
+    if batches is None:
+        assert admitted_width is not None
+        groups: dict[str, list[str]] = {head: [] for head in files}
+        for node in assignment.nodeids:
+            groups[node.partition("::")[0]].append(node)
+        slots = partition_cases(
+            groups, tuple(sorted(files)), min(admitted_width, len(assigned)), algorithm=ALGORITHM
+        )
+        batches = tuple(
+            tuple(same_source)
+            for slot in slots
+            for _, same_source in groupby(slot, key=lambda node: node.partition("::")[0])
+        )
 
     parent_portable: dict[str, list[str]] = {head: [] for head in files}
     parent_display: dict[str, list[str]] = {head: [] for head in files}
