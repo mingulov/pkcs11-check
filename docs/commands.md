@@ -238,7 +238,8 @@ old paths keep working in these places:
 
 Only a move of a whole file is followed. A renamed, split or removed test needs
 an updated entry. A saved plan or `--resume` state from before the move is
-refused: make a new plan or start a new run.
+refused: make a new plan or start a new run. An `--expected-failures` file is not
+translated: an old ID there is reported as `not_observed` until you update it.
 
 A direct `pytest` command does not know about moves. A missing path is an error,
 but an old `--deselect` is ignored without a message, so the test runs. Change

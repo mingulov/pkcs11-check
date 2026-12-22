@@ -759,8 +759,8 @@ def _disabled_item_matcher(
         matcher = prepare_selection_matcher(disabled_nodeids, [forms for _i, forms, _f, _t in keys])
     except MovedTestsError as exc:
         raise pytest.UsageError(str(exc)) from exc
-    reporter = config.pluginmanager.get_plugin("terminalreporter")
     for line in format_unresolved_moves(matcher.unresolved_moves):
+        reporter = config.pluginmanager.get_plugin("terminalreporter")
         if reporter is not None:
             reporter.write_line(f"Warning: {line}")
         else:
