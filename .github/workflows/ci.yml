@@ -41,7 +41,10 @@ jobs:
       - run: uv sync --frozen --extra dev
       # Display flags spelled explicitly (pyproject addopts is `-v
       # --tb=short`); addopts cleared so no config can narrow this run.
-      - run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts=
+      # Every broad lane runs the whole suite on two processes. A file stays on
+      # one process in its own order, and a lost process fails the job instead
+      # of being replaced.
+      - run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
       # Sentinel-value simulation: rerun the pinned contract files with
       # CK_UNAVAILABLE_INFORMATION collapsed to its 32-bit spelling, as on a
       # 4-byte CK_ULONG host. Value-level logic only -- not LLP64 ABI proof.
@@ -117,7 +120,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite under a non-UTF-8 locale
-        run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts=
+        run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
 
   strict-markers:
     runs-on: ubuntu-latest
@@ -284,7 +287,7 @@ jobs:
         # Runs the framework's own meta-tests natively on Windows so portability
         # regressions surface here rather than only in a user's real run (issue #3).
         shell: pwsh
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts=
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
       - name: Install SoftHSM2 for Windows + provision a token
         shell: pwsh
         run: |
@@ -337,7 +340,7 @@ jobs:
       - name: Meta-test suite (macOS)
         env:
           PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts=
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
       - name: Install SoftHSM2 + provision a token
         run: |
           brew install softhsm

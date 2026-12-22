@@ -13,6 +13,8 @@ _BROAD_JOBS = {
     "meta-macos": ("macos-latest", "-v"),
     "smoke-windows": ("windows-latest", "-v"),
 }
+#: Whole files per process, in file order; a lost process is never replaced.
+_PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0"
 _WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
 
 
@@ -49,7 +51,7 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
         assert env["LANG"] == env["LC_ALL"] == "C"
         assert env["PYTHONUTF8"] == env["PYTHONCOERCECLOCALE"] == "0"
 
-    command = f"uv run pytest tests/ {verbosity} --tb=short --timeout=60 -o addopts="
+    command = f"uv run pytest tests/ {verbosity} --tb=short --timeout=60 -o addopts= {_PARALLEL}"
     assert step["run"].strip() in (
         command,
         f"{command} --durations=25 --durations-min=0.25",
