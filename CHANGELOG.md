@@ -20,6 +20,20 @@ verdicts you may be used to seeing change; see "Changed".
   mechanism, the report says it is not advertised, the inventory check
   completed, the digest was not attempted and runtime support is
   unknown. A failed or inconsistent mechanism list is still an error.
+- New conformance checks for output buffers, key policy and object
+  lifetime. A provider that passed before can now get new failures or
+  expected failures from them:
+  - HMAC `C_Sign` and `C_SignFinal` with an output buffer that is too
+    small.
+  - `C_CopyObject` keeps the usage flags, `CKA_ALLOWED_MECHANISMS`,
+    `CKA_WRAP_TEMPLATE` and `CKA_UNWRAP_TEMPLATE` of the source key,
+    checked by reading them back and by using the copy.
+  - One attribute given twice with different values, in `C_CreateObject`
+    and in `C_UnwrapKey` with a key that has `CKA_UNWRAP_TEMPLATE`.
+  - `C_DeriveKey` with a second key or an HKDF salt key that has
+    `CKA_DERIVE` set to false.
+  - The handle of a session key, used from another session after the
+    session that created the key was closed.
 - Vector-case sharding no longer needs a calibration run:
   `plan-shards` splits files that declare independent vector cases (HMAC
   and SLH-DSA ACVP, and the AES CFB8, CFB128 and OFB cases) across
