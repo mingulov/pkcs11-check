@@ -51,7 +51,7 @@ from pkcs11_check.testcases.conftest import (
 )
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
-pytestmark = pytest.mark.wycheproof
+pytestmark = [pytest.mark.wycheproof]
 REQUIRED_MECHANISMS = ["ECDSA"]
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402
@@ -311,6 +311,9 @@ def _load_ecdsa_vectors() -> list[tuple[str, dict[str, Any]]]:
 
 
 _ALL_ECDSA = _load_ecdsa_vectors()
+if _ALL_ECDSA:
+    # The curve memos above make a later case depend on earlier ones of its curve.
+    pytestmark.append(pytest.mark.split_vectors(stream="_curve"))
 
 
 def _xfail_if_ecdsa_runtime_reject(exc: AssertionError, label: str) -> NoReturn:

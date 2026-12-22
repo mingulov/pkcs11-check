@@ -41,7 +41,7 @@ from pkcs11_check.testcases.conftest import reject_or_classify, xfail_if_known_c
 from pkcs11_check.testcases.wycheproof._key_decoders import pkcs11_bigint_from_hex
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
-pytestmark = pytest.mark.wycheproof
+pytestmark = [pytest.mark.wycheproof]
 # Different vector groups use different DSA mechanisms; gate each row below.
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402
@@ -168,6 +168,9 @@ def _load_dsa_vectors() -> list[tuple[str, dict[str, Any]]]:
 
 
 _ALL_DSA_VECTORS = _load_dsa_vectors()
+if _ALL_DSA_VECTORS:
+    # The cases share a session but no result, so each may run in any shard.
+    pytestmark.append(pytest.mark.split_vectors)
 
 
 def _xfail_if_dsa_runtime_reject(exc: AssertionError, label: str) -> NoReturn:
