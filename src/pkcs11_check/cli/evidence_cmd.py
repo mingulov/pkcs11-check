@@ -31,7 +31,8 @@ from pkcs11_check.core.evidence.compare import (
     Regression,
     RotationDeltas,
     combine_attempts,
-    compare_lanes,
+    compare_moved_lanes,
+    view_node_id,
 )
 from pkcs11_check.core.evidence.export import export_ledger, load_ledger
 from pkcs11_check.core.evidence.obligations import compile_obligations
@@ -823,11 +824,21 @@ def _print_compare_summary(
     # candidate-first chain applies to those lines only.
     lane_prefix = _sha_prefix(cand_header, base_header)
     base_groups: dict[tuple[str, str], list[LedgerRow]] = {}
-    for row in base_rows:
-        base_groups.setdefault((row.node_id, row.phase), []).append(row)
     cand_groups: dict[tuple[str, str], list[LedgerRow]] = {}
-    for row in cand_rows:
-        cand_groups.setdefault((row.node_id, row.phase), []).append(row)
+    for groups, rows in ((base_groups, base_rows), (cand_groups, cand_rows)):
+        for row in rows:
+            # Rows keep the name their own artifact has; only the key follows a move.
+            key = (view_node_id(row.node_id, verdict.moved_files), row.phase)
+            groups.setdefault(key, []).append(row)
+
+    if verdict.raw is not None:
+        for old, new in verdict.moved_files.items():
+            console.print(f"moved test file: {escape(old)} -> {escape(new)}", soft_wrap=True)
+        console.print(
+            f"without this mapping: regressions={verdict.raw.counts['regressions']} "
+            f"improvements={verdict.raw.counts['improvements']} "
+            f"unstable={verdict.raw.counts['unstable']} (all entries: --output json)"
+        )
 
     for regression in verdict.regressions:
         if not regression.node_id:
@@ -917,6 +928,15 @@ def _print_compare_summary(
         console.print("[green]no regressions[/green]")
 
 
+def _verdict_to_json(verdict: ComparisonVerdict) -> dict[str, Any]:
+    return {
+        "regressions": [_regression_to_json(item) for item in verdict.regressions],
+        "improvements": [_regression_to_json(item) for item in verdict.improvements],
+        "unstable": verdict.unstable,
+        "counts": dict(verdict.counts),
+    }
+
+
 def evidence_compare_command(
     # R27/F6r: no Typer-level readability validation -- every path failure
     # routes through the command's JSON-aware preflight below.
@@ -938,24 +958,18 @@ def evidence_compare_command(
     )
     quorum = QuorumPolicy()
     try:
-        verdict = compare_lanes(
+        verdict = compare_moved_lanes(
             (base_header, base_rows), (cand_header, cand_rows), rotation, quorum
         )
     except ValueError as exc:
         _die(output, 1, "Evidence failure", str(exc))
 
     if output == "json":
-        typer.echo(
-            json.dumps(
-                {
-                    "regressions": [_regression_to_json(item) for item in verdict.regressions],
-                    "improvements": [_regression_to_json(item) for item in verdict.improvements],
-                    "unstable": verdict.unstable,
-                    "counts": dict(verdict.counts),
-                },
-                indent=2,
-            )
-        )
+        document = _verdict_to_json(verdict)
+        if verdict.raw is not None:
+            document["moved_files"] = dict(verdict.moved_files)
+            document["raw"] = _verdict_to_json(verdict.raw)
+        typer.echo(json.dumps(document, indent=2))
     else:
         _print_compare_summary(verdict, base_header, base_rows, cand_header, cand_rows, quorum)
 

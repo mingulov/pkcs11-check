@@ -34,6 +34,14 @@ verdicts you may be used to seeing change; see "Changed".
 - `merge-shards --record-vector-checks` and `--preserve-vector-checks`
   keep the exact vector cases that were checked, so a later plan with a
   different worker count or layout must still check each of them.
+- Old test paths keep working after a whole test file moves to another
+  directory. An old disabled-tests entry still excludes its test, and a
+  warning before the run names an entry that has no test in the moved
+  file. An old path given to `test` or `list-tests` selects the file at its
+  new place. `compare-results` and `evidence-compare` no longer report such
+  a file as lost: they compare it under its new name, show lost, added and
+  changed cases, and keep the difference without the mapping. No test file
+  moves in this release. See `docs/commands.md`.
 - Profile files can be planned into shards (`plan-shards
   --profile-target`). These shards are whole-file, read-only and use no
   credentials.

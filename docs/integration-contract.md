@@ -543,6 +543,16 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   presence or status differs, with null marking the absent side -- presence is
   structurally distinct from the status STRING `"absent"`.
 
+- `moved_files` and `raw`: present only when a whole test file moved between the
+  two versions and the package records that move. All fields above then use the
+  new file name. `moved_files` is `[{old, new, cases, lost, added, changed}]`.
+  `cases` is `same`, `different` or `unknown`. The three lists name
+  `case (phase)`: only in the baseline, only in the current run, or in both with
+  another attempt, outcome or number of occurrences. They are null when `cases`
+  is `unknown`, which means that a side has no `report.jsonl` whose cases add up
+  to its counts. A `lost` case fires the verdict; `added`, `changed` and
+  `unknown` do not. `raw` is `{verdict, transitions}` without the mapping.
+
 Exit codes: 1 on regressions (unless `--no-fail`), 0 when clean; 2 on usage
 errors (missing input file, malformed JSON, invalid `--output` value); 1 on
 structurally-invalid-but-parseable payloads. Report and errors go to stdout in

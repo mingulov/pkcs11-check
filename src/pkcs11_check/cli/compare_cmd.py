@@ -74,11 +74,13 @@ def compare_results_command(
     """Compare two pkcs11-check results.json files and report regressions."""
     from pkcs11_check.core.compare_results import (
         compare_results,
+        follow_moved_files,
         load_results,
         load_results_snapshot,
         render_json,
         render_text,
     )
+    from pkcs11_check.core.moved_tests import MovedTestsError
 
     if output not in ("text", "json"):
         console.print(f"[red]Error:[/red] Unknown output format: {output!r}")
@@ -97,7 +99,11 @@ def compare_results_command(
         else:
             base_map, base_summary = load_results(baseline)
             curr_map, curr_summary = load_results(current)
-        comparison = compare_results(base_map, base_summary, curr_map, curr_summary)
+        comparison, base_map, curr_map = follow_moved_files(
+            compare_results(base_map, base_summary, curr_map, curr_summary),
+            (baseline, base_map, base_summary),
+            (current, curr_map, curr_summary),
+        )
         if output == "json":
             typer.echo(
                 render_json(
@@ -122,6 +128,11 @@ def compare_results_command(
         if output == "json":
             _die_json(2, f"invalid results JSON: {exc}")
         console.print(f"[red]Error:[/red] invalid results JSON: {exc}")
+        raise typer.Exit(code=2) from exc
+    except MovedTestsError as exc:
+        if output == "json":
+            _die_json(2, exc)
+        console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=2) from exc
     except Exception as exc:
         # Structurally-invalid-but-parseable payloads: text mode re-raises the

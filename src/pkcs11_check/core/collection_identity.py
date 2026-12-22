@@ -332,17 +332,21 @@ def admission_exclusions(
     disabled: set[str],
     destructive_enabled: bool,
     root: Path,
+    unresolved_moves: list[tuple[str, str]] | None = None,
 ) -> dict[str, str]:
     """Planner admission exclusions over collected forms (shared worker logic).
 
     Disabled-baseline matcher over selector-filtered forms (never the
-    eligible universe), then typed safety reasons.
+    eligible universe), then typed safety reasons. ``unresolved_moves``
+    receives the disabled entries that found no test in their moved file.
     """
     from pkcs11_check.core.test_selection import prepare_selection_matcher
 
     exclusions: dict[str, str] = {}
     if disabled:
         matcher = prepare_selection_matcher(disabled, [(d, c) for _p, d, c, _m in forms])
+        if unresolved_moves is not None:
+            unresolved_moves.extend(matcher.unresolved_moves)
         for portable, display, canonical, _markers in forms:
             if matcher.matches(
                 (display, canonical),

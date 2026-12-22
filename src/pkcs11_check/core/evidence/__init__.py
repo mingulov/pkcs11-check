@@ -17,6 +17,7 @@ from pkcs11_check.core.evidence.compare import (
     RotationDeltas,
     combine_attempts,
     compare_lanes,
+    compare_moved_lanes,
     fingerprint,
     validate_deltas,
 )
@@ -47,6 +48,7 @@ __all__ = [
     "admit_lane",
     "combine_attempts",
     "compare_lanes",
+    "compare_moved_lanes",
     "compile_obligations",
     "export_ledger",
     "fingerprint",

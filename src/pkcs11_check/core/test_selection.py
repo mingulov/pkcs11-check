@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.collection import CollectedPytestItem
+from pkcs11_check.core.moved_tests import shipped_moved_tests
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
@@ -154,6 +155,7 @@ class DisabledSelectionPlan:
     deselect_by_file: dict[str, set[str]]
     baseline_fingerprint: str
     matched_items: int = 0
+    unresolved_moves: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, order=True)
@@ -309,6 +311,8 @@ class DisabledMatcher:
     disabled: frozenset[str]
     tail_index: frozenset[str]
     alias_entries: frozenset[str]
+    #: ``(entry, new file)`` for entries of a moved file that name no collected test there.
+    unresolved_moves: tuple[tuple[str, str], ...] = ()
 
     @cached_property
     def _aliases_by_tail(self) -> dict[str, tuple[str, ...]]:
@@ -330,6 +334,40 @@ class DisabledMatcher:
         return _disabled_set_matches_file(self._aliases_by_tail.get(tail, ()), file_key, tail)
 
 
+def _follow_moved_entries(
+    disabled_nodeids: set[str], form_sets: list[set[str]]
+) -> tuple[set[str], tuple[tuple[str, str], ...]]:
+    """New spellings for entries of moved files, and the entries that have none.
+
+    An entry whose old path is still collected keeps its owner. When the new
+    file exists but is not part of this selection, there is nothing to exclude
+    and nothing to report. A list made inside the ``testcases`` directory has
+    paths below it, so an entry is also read as one of those.
+    """
+    moved = shipped_moved_tests()
+    waiting = {
+        entry: (old_nodeid, new_file)
+        for entry in _entries_without_exact_owner(disabled_nodeids, form_sets)
+        for old_nodeid in (entry, f"testcases/{entry}")
+        if (new_file := moved.new_file(old_nodeid)) is not None
+    }
+    if not waiting:
+        return set(), ()
+    tails = {testcases_tail(form) for forms in form_sets for form in forms}
+    files = {tail.partition("::")[0] for tail in tails}
+    found: set[str] = set()
+    unresolved: list[tuple[str, str]] = []
+    for entry, (old_nodeid, new_file) in sorted(waiting.items()):
+        if testcases_tail(old_nodeid) in tails:
+            continue
+        new_entry = moved.new_nodeid(old_nodeid)
+        if new_entry is not None and testcases_tail(new_entry) in tails:
+            found.add(new_entry)
+        elif new_file in files or not (get_testcases_root().parent / new_file).is_file():
+            unresolved.append((entry, new_file))
+    return found, tuple(unresolved)
+
+
 def prepare_disabled_matcher(
     disabled_nodeids: set[str], form_sets: Iterable[Iterable[str]]
 ) -> DisabledMatcher:
@@ -338,13 +376,17 @@ def prepare_disabled_matcher(
     ``form_sets`` carries every collected identity form (raw plus canonical
     per item, plus the ``::``-unit forms the planner schedules): fallback
     eligibility freezes once over all of them, never per shard or per file.
+    Every mode gets here, so this is also where an entry follows its moved file.
     """
     normalized = {normalize_nodeid(nodeid) for nodeid in disabled_nodeids}
     materialized = [set(forms) for forms in form_sets]
+    moved_entries, unresolved_moves = _follow_moved_entries(normalized, materialized)
+    normalized |= moved_entries
     return DisabledMatcher(
         disabled=frozenset(normalized),
         tail_index=frozenset(_tail_fallback_index(materialized, normalized)),
         alias_entries=frozenset(_entries_without_exact_owner(normalized, materialized)),
+        unresolved_moves=unresolved_moves,
     )
 
 
@@ -461,6 +503,7 @@ def build_disabled_selection_plan(
         deselect_by_file=deselect_by_file,
         baseline_fingerprint=baseline_fingerprint,
         matched_items=matched_items,
+        unresolved_moves=matcher.unresolved_moves,
     )
 
 

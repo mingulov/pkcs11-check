@@ -15,19 +15,28 @@ Ported verbatim from scripts/compare-results.py with these targeted hardening ch
 5. F21: targets are keyed testcases-root-relative, so runs from different
    checkouts compare cleanly instead of reporting every absolute-path target
    as simultaneously a new failure and lost coverage.
+6. :func:`follow_moved_files` compares again under the new names when a
+   reviewed record says that a whole test file moved, and keeps the raw result.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
 
 from pkcs11_check.core._run_units import UNIT_STATUS_PRIORITY
+from pkcs11_check.core.moved_tests import MovedTests, shipped_moved_tests
 from pkcs11_check.core.nodeids import testcases_tail
+from pkcs11_check.core.report_log import (
+    iter_report_log_records,
+    map_report_record_outcome,
+    marker_attempt_scope,
+)
 from pkcs11_check.core.run_metrics import run_is_incomplete
 
 StatusClass = Literal["failure", "skipped", "pass", "unknown"]
@@ -170,6 +179,27 @@ def _project_side_info(data: Mapping[str, Any]) -> ResultsSideInfo:
 
 
 @dataclass(frozen=True)
+class MovedFile:
+    """One moved test file and what the case records say about its tests.
+
+    ``lost``, ``added`` and ``changed`` name ``case (phase)``; all three are
+    None when a side has no case records that match its summary.
+    """
+
+    old: str
+    new: str
+    lost: tuple[str, ...] | None = None
+    added: tuple[str, ...] | None = None
+    changed: tuple[str, ...] | None = None
+
+    @property
+    def cases(self) -> Literal["same", "different", "unknown"]:
+        if self.lost is None:
+            return "unknown"
+        return "different" if self.lost or self.added or self.changed else "same"
+
+
+@dataclass(frozen=True)
 class ResultsComparison:
     """Outcome of comparing a baseline results set to a current results set."""
 
@@ -197,6 +227,11 @@ class ResultsComparison:
 
     # Verdict
     has_regressions: bool
+
+    moved_files: tuple[MovedFile, ...] = ()
+    """Moved files whose old and new targets are compared as one."""
+    raw: ResultsComparison | None = None
+    """The comparison without that mapping, when there is one."""
 
 
 def compare_results(
@@ -322,6 +357,114 @@ def compare_results(
     )
 
 
+#: One occurrence of a case and phase: its attempt and its outcome.
+_Occurrences = dict[tuple[str, str], Counter[tuple[int, str]]]
+
+
+def _case_records(
+    results_path: Path, rename: Mapping[str, str], moved: MovedTests
+) -> dict[str, _Occurrences]:
+    """Case records beside a results file, by new file, for the files in ``rename``.
+
+    A file is left out when its records do not add up to the counts in the
+    results: the log is then not known to belong to them.
+    """
+    records: dict[str, _Occurrences] = {}
+    attempt = 0
+    for record in iter_report_log_records(results_path.with_name("report.jsonl")):
+        kind = record.get("$report_type")
+        if kind == "IsolatedUnitReport":
+            attempt = marker_attempt_scope(record)[1] or 0
+        if kind != "TestReport":
+            continue
+        nodeid = f"testcases/{normalize_target(str(record.get('nodeid', '')))}"
+        file = nodeid.partition("::")[0]
+        new_file = rename.get(file, file)
+        if new_file not in rename.values():
+            continue
+        case = moved.new_nodeid(nodeid) or nodeid
+        phase = str(record.get("when", "call"))
+        outcome = map_report_record_outcome(record)
+        occurrences = records.setdefault(new_file, {})
+        occurrences.setdefault((case, phase), Counter())[(attempt, outcome)] += 1
+    totals: Counter[str] = Counter()
+    for unit in json.loads(results_path.read_text(encoding="utf-8")).get("units", []):
+        file = f"testcases/{normalize_target(str(unit.get('target', '')))}".partition("::")[0]
+        counts = unit.get("counts")
+        if isinstance(counts, Mapping):
+            totals[rename.get(file, file)] += sum(
+                count for count in counts.values() if type(count) is int
+            )
+    return {
+        file: found
+        for file, found in records.items()
+        if len({case for case, _phase in found}) == totals[file]
+    }
+
+
+def _compare_cases(moved_file: MovedFile, base: _Occurrences, curr: _Occurrences) -> MovedFile:
+    def names(keys: Iterable[tuple[str, str]]) -> tuple[str, ...]:
+        return tuple(f"{normalize_target(case)} ({phase})" for case, phase in sorted(keys))
+
+    return replace(
+        moved_file,
+        lost=names(base.keys() - curr.keys()),
+        added=names(curr.keys() - base.keys()),
+        changed=names(key for key in base.keys() & curr.keys() if base[key] != curr[key]),
+    )
+
+
+def follow_moved_files(
+    raw: ResultsComparison,
+    baseline: tuple[Path, dict[str, str], dict[str, int]],
+    current: tuple[Path, dict[str, str], dict[str, int]],
+) -> tuple[ResultsComparison, dict[str, str], dict[str, str]]:
+    """Compare again with every moved file under its new name.
+
+    ``baseline`` and ``current`` are a results path with its loaded targets and
+    summary. Returns the comparison and both target maps it used; without a
+    moved file these are the inputs. A case that has records only in the
+    baseline is a regression, because the file is then not only moved.
+    """
+    moved = shipped_moved_tests()
+    base_path, base_map, base_summary = baseline
+    curr_path, curr_map, curr_summary = current
+    # Targets are keyed below testcases/; the ledger names that directory.
+    rename = moved.between(
+        *([f"testcases/{target}" for target in side] for side in (base_map, curr_map))
+    )
+    if not rename:
+        return raw, base_map, curr_map
+
+    def view(targets: dict[str, str]) -> dict[str, str]:
+        return {
+            (moved.new_nodeid(path) or path).removeprefix("testcases/")
+            if (path := f"testcases/{target}").partition("::")[0] in rename
+            else target: status
+            for target, status in targets.items()
+        }
+
+    same_log = base_path.parent.resolve() == curr_path.parent.resolve()
+    base_cases, curr_cases = (
+        {} if same_log else _case_records(path, rename, moved) for path in (base_path, curr_path)
+    )
+    files: list[MovedFile] = []
+    for old, new in sorted(rename.items()):
+        moved_file = MovedFile(normalize_target(old), normalize_target(new))
+        if new in base_cases and new in curr_cases:
+            moved_file = _compare_cases(moved_file, base_cases[new], curr_cases[new])
+        files.append(moved_file)
+    base_view, curr_view = view(base_map), view(curr_map)
+    mapped = compare_results(base_view, base_summary, curr_view, curr_summary)
+    comparison = replace(
+        mapped,
+        has_regressions=mapped.has_regressions or any(file.lost for file in files),
+        moved_files=tuple(files),
+        raw=raw,
+    )
+    return comparison, base_view, curr_view
+
+
 def render_text(
     cmp: ResultsComparison,
     *,
@@ -360,6 +503,25 @@ def render_text(
     p(f"  Failed:      {base_fail} -> {curr_fail} ({curr_fail - base_fail:+d})")
     p(f"  Crashed+TO:  {base_crash} -> {curr_crash} ({curr_crash - base_crash:+d})")
     p(f"  Skipped:     {base_skip} -> {curr_skip} ({curr_skip - base_skip:+d})")
+
+    if cmp.moved_files:
+        p(f"\nMOVED TEST FILES ({len(cmp.moved_files)}):")
+        for moved in cmp.moved_files:
+            p(f"  {moved.old} -> {moved.new}: test cases {moved.cases}")
+            for label, cases in (
+                ("REGRESSION: lost", moved.lost),
+                ("added", moved.added),
+                ("changed", moved.changed),
+            ):
+                for case in cases or ():
+                    p(f"    {label}: {case}")
+        if any(moved.cases == "unknown" for moved in cmp.moved_files):
+            p("  unknown: no matching report.jsonl next to both files; only targets were compared")
+        if cmp.raw is not None:
+            p("  Without this mapping:")
+            for t, (base_s, curr_s) in cmp.raw.transitions.items():
+                if cmp.transitions.get(t) != (base_s, curr_s):
+                    p(f"    {t}: {base_s} -> {curr_s}")
 
     if cmp.new_failures:
         p(f"\nNEW FAILURES ({len(cmp.new_failures)}):")
@@ -416,6 +578,8 @@ def render_text(
             reasons.append(f"crashes/timeouts +{curr_crash - base_crash}")
         if cmp.unknown_statuses:
             reasons.append(f"{len(cmp.unknown_statuses)} unknown status(es)")
+        if lost_cases := sum(len(moved.lost or ()) for moved in cmp.moved_files):
+            reasons.append(f"{lost_cases} lost case record(s) in moved files")
         p(f"\nRESULT: REGRESSIONS DETECTED ({', '.join(reasons)})")
     else:
         p("\nRESULT: NO REGRESSIONS")
@@ -444,6 +608,8 @@ def render_json(
     current-only literal-``"absent"`` status is invisible to the code
     buckets (equality short-circuit) yet must surface here with a null
     baseline, structurally distinct from the status STRING ``"absent"``.
+    ``moved_files`` and ``raw`` exist only when a moved file was mapped: the
+    other fields then use the new names, and ``raw`` has the unmapped facts.
     """
     common = sorted(set(base_map) & set(curr_map))
     new_failures = [
@@ -466,7 +632,7 @@ def render_json(
         target: {"baseline": base_map.get(target), "current": curr_map.get(target)}
         for target in sorted(set(cmp.transitions) | set(added) | set(lost))
     }
-    payload = {
+    payload: dict[str, Any] = {
         "verdict": "regressions" if cmp.has_regressions else "no-regressions",
         "new_failures": new_failures,
         "fixed": fixed,
@@ -487,4 +653,26 @@ def render_json(
         ],
         "transitions": transitions,
     }
+    if cmp.raw is not None:
+        payload["moved_files"] = [
+            {
+                "old": moved.old,
+                "new": moved.new,
+                "cases": moved.cases,
+                "lost": moved.lost,
+                "added": moved.added,
+                "changed": moved.changed,
+            }
+            for moved in cmp.moved_files
+        ]
+        payload["raw"] = {
+            "verdict": "regressions" if cmp.raw.has_regressions else "no-regressions",
+            "transitions": {
+                target: {
+                    "baseline": None if base == "absent" else base,
+                    "current": None if curr == "absent" else curr,
+                }
+                for target, (base, curr) in cmp.raw.transitions.items()
+            },
+        }
     return json.dumps(payload, indent=2)
