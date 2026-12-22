@@ -2,9 +2,13 @@
 
 **Build reliable, interoperable and secure PKCS#11 implementations.**
 
-pkcs11-check is an independent, vendor-neutral test tool for developers and
-maintainers of PKCS#11 modules. Use it to check the API you implement, document
-its limits and catch changes before they reach applications.
+pkcs11-check tests PKCS#11 modules for **software tokens, HSMs, smart cards
+and cloud KMS**. PKCS#11 gives applications a common API to manage
+cryptographic keys, sign data and encrypt messages.
+
+Developers and maintainers use this independent, vendor-neutral tool to
+verify the operations their modules support, document limitations and
+catch regressions before release.
 
 An embedded token may support only a few mechanisms. A cloud KMS module may
 offer signing with keys that applications cannot import. In both cases the
