@@ -16,6 +16,7 @@ from pkcs11_check.core._durability_io import COUNTERS_DIR_ENV
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.merge import merge_results_payloads
 from pkcs11_check.report.__main__ import main as report_main
+from tests._child_crash import CRASH
 
 
 def _units(tmp_path: Path, *bodies: str) -> list[str]:
@@ -172,7 +173,7 @@ def test_an_interrupted_retry_after_a_crash_is_unfinished(
 ) -> None:
     units = _units(tmp_path, "pass")
     Path(units[0]).write_text(
-        "import os\ndef test_a(): pass\ndef test_b(): os.abort()\ndef test_c(): pass\n",
+        f"def test_a(): pass\ndef test_b(): {CRASH}\ndef test_c(): pass\n",
         encoding="utf-8",
     )
     interrupt_at(2)
@@ -191,7 +192,7 @@ def test_an_interrupted_retry_after_a_crash_is_unfinished(
 def test_a_file_split_after_crashes_is_finished(tmp_path: Path) -> None:
     units = _units(tmp_path, "pass", "pass")
     Path(units[0]).write_text(
-        "import os\ndef test_a(): os.abort()\ndef test_b(): os._exit(3)\ndef test_c(): pass\n",
+        f"import os\ndef test_a(): {CRASH}\ndef test_b(): os._exit(3)\ndef test_c(): pass\n",
         encoding="utf-8",
     )
     assert _run(tmp_path, units, granularity="mixed") == 1
@@ -233,7 +234,7 @@ def test_a_complete_run_is_not_incomplete(tmp_path: Path) -> None:
     assert (summary["passed"], summary["failed"], summary["incomplete"]) == (1, 1, False)
 
 
-@pytest.mark.parametrize("ending", ["os.abort()", "time.sleep(60)"], ids=["crash", "timeout"])
+@pytest.mark.parametrize("ending", [CRASH, "time.sleep(60)"], ids=["crash", "timeout"])
 def test_a_runner_killed_during_a_retry_leaves_the_unit_marked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
