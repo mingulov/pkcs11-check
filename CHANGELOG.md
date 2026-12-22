@@ -31,6 +31,12 @@ verdicts you may be used to seeing change; see "Changed".
   reviewed list against a run or planned merge without changing any raw
   outcome, and `--fail-on-now-passing` fails when a listed case now
   passes. See `docs/commands.md`.
+- New checks that a module rejects a part of a correct MAC, also a single
+  byte or nothing, and a MAC with one more byte: AES-CMAC, Poly1305 and
+  HMAC with SHA-1, SHA-2 and SHA-3, in one call and in several.
+- New checks that a cancelled encrypt, decrypt, sign or verify operation
+  leaves nothing behind, both with a NULL mechanism (v3.0 and later) and
+  with `C_SessionCancel`.
 - `merge-shards --record-vector-checks` and `--preserve-vector-checks`
   keep the exact vector cases that were checked, so a later plan with a
   different worker count or layout must still check each of them.
