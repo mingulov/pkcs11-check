@@ -52,6 +52,7 @@ class FakeModule:
 
     def __init__(self, *quirks: str, token_flags: int | None = None) -> None:
         self.quirks = set(quirks)
+        self.unsignable: set[int] = set()
         self.token_flags = (
             ck.CKF_TOKEN_INITIALIZED | ck.CKF_CLOCK_ON_TOKEN | ck.CKF_RNG
             if token_flags is None
@@ -228,6 +229,11 @@ class FakeModule:
 
     def C_GenerateKey(self, session: int, mech: Any, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
         self._new_handle("C_GenerateKey.handle", out)
+        if not any(
+            int(tmpl[i].type) == ck.CKA_SIGN and ctypes.string_at(tmpl[i].pValue, 1) == b"\x01"
+            for i in range(count)
+        ):
+            self.unsignable.add(out._obj.value)
         return ck.CKR_OK
 
     def C_GenerateKeyPair(  # noqa: N802
@@ -295,7 +301,8 @@ class FakeModule:
         return ck.CKR_OK
 
     def C_SignInit(self, session: int, mech: Any, key: int) -> int:  # noqa: N802
-        return ck.CKR_OK
+        # A secret key signs only when its template asked for it, as in NSS softokn.
+        return ck.CKR_KEY_TYPE_INCONSISTENT if key in self.unsignable else ck.CKR_OK
 
     def C_Sign(self, session: int, data: Any, n: int, out: Any, length: Any) -> int:  # noqa: N802
         return self._output("C_Sign", 16, out, length)

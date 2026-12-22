@@ -640,7 +640,8 @@ def _signing_key(rs: Any) -> Iterator[tuple[int, int]]:
     handles: list[int] = []
     try:
         if name == "AES_CMAC":
-            handles = [gen_aes_key_or_xfail(rs, 128)]
+            # CKA_SIGN has a token-specific default, so ask for it.
+            handles = [gen_aes_key_or_xfail(rs, 128, {CKA_SIGN: True, CKA_VERIFY: True})]
         else:
             try:
                 if name == "ECDSA":
