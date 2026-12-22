@@ -540,6 +540,12 @@ def main(argv: list[str] | None = None) -> int:
             if gap == _OPEN_SESSION_GAP and _recovered_run(payload):
                 # The crash left its session open, and the run then recovered.
                 gap = None
+            unfinished = payload.get("unfinished_units")
+            if isinstance(unfinished, int) and unfinished > 0:
+                payload["summary"] = {
+                    "incomplete_cause": f"{unfinished} test unit(s) have no result",
+                    **(payload.get("summary") or {}),
+                }
         summary = payloads.get(provider, {}).get("summary") or {}
         if gap is not None and not summary.get("incomplete"):
             payloads[provider] = {

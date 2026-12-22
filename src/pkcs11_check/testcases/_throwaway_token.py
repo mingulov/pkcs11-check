@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from pkcs11_check.core.target_binding import without_target_binding
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._shellcmd import shell_invocation
 
@@ -181,7 +182,8 @@ def throwaway_conf_env(cap: ThrowawayCapability, conf_path: str) -> Iterator[Non
     prev = os.environ.get(var)
     os.environ[var] = conf_path
     try:
-        yield
+        with without_target_binding():  # This is deliberately another token.
+            yield
     finally:
         if had_prev and prev is not None:
             os.environ[var] = prev

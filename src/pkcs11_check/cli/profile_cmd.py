@@ -16,6 +16,7 @@ import typer
 from pydantic import SecretStr
 
 from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.discovery import profile_discovery_scope
 from pkcs11_check.core.characterization.disposable_admission import create_disposable_receipt
@@ -293,6 +294,7 @@ def profile_command(
             min=1, max=86400, help="Profile worker allowance in seconds; not a wall-clock limit."
         ),
     ] = None,
+    uri: Annotated[str | None, typer.Option("--uri", help=URI_HELP)] = None,
 ) -> None:
     """Measure an authorized provider with the native runner. Report offline afterward."""
     deadline = budget_deadline(budget) if budget is not None else None
@@ -302,8 +304,10 @@ def profile_command(
         raise typer.BadParameter("--all-slots applies to inventory in a run, not to --list.")
     if list_only and budget is not None:
         raise typer.BadParameter("--budget applies to a profile run, not to --list.")
-    if list_only and (module is not None or run_dir is not None or pin is not None):
-        raise typer.BadParameter("--list does not take a module, artifact directory, or PIN.")
+    if list_only and any(value is not None for value in (module, run_dir, pin, uri)):
+        raise typer.BadParameter(
+            "--list does not take a module, artifact directory, PIN, or --uri."
+        )
     if not list_only and module is None:
         raise typer.BadParameter(
             "--module is required to run; use --list for provider-free selection."
@@ -312,6 +316,7 @@ def profile_command(
         raise typer.BadParameter("Cannot replace or inherit another run's pytest selection.")
     if match is not None and not match.strip():
         raise typer.BadParameter("--match must not be empty.")
+    target_uri = canonical_uri(ctx, uri) if uri is not None else None
 
     try:
         root = get_testcases_root().resolve()
@@ -340,6 +345,10 @@ def profile_command(
                     err=True,
                 )
             return
+        if object_count and target_uri is not None:
+            raise typer.BadParameter(
+                "Session-object profiling requires an explicit --slot; --uri is not accepted."
+            )
         if object_count and (
             (source := ctx.get_parameter_source("slot")) is None or source.name != "COMMANDLINE"
         ):
@@ -416,8 +425,7 @@ def profile_command(
                         str(module),
                         "--interface",
                         interface,
-                        "--slot",
-                        str(slot),
+                        *(["--uri", target_uri] if target_uri else ["--slot", str(slot)]),
                         *([] if user_pin else ["--pin", ""]),
                         "--so-pin",
                         "",

@@ -894,6 +894,19 @@ def ingest_probe_payload(
     return "lost"
 
 
+#: Token position configured for this test session; see set_selected_slot.
+_selected_slot: int | None = None
+
+
+def set_selected_slot(slot: int | None) -> None:
+    """Record the configured slot position for probe launches that do not name one.
+
+    A probe given no position opens, and with a PIN logs in to, the first token.
+    """
+    global _selected_slot
+    _selected_slot = slot
+
+
 def run_probe(
     probe: str,
     params: Mapping[str, Any],
@@ -925,6 +938,8 @@ def run_probe(
         PinInParamsError: if ``params`` contains a PIN-bearing key.
     """
     serialized_params = dict(params)
+    if _selected_slot:
+        serialized_params.setdefault("slot_id", _selected_slot)
     existing_interface = "interface" in serialized_params
     normalized_existing = (
         _normalize_interface_selector(serialized_params["interface"])

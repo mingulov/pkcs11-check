@@ -318,7 +318,7 @@ class TestMechanismFlagsConsistency:
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("AES_KEY_GEN not supported")
 
-        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_KEY_GEN)
+        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_KEY_GEN, require_written=True)
 
         if info["min_key_size"] > 0:
             key = gen_aes_key_or_xfail(
@@ -347,7 +347,7 @@ class TestMechanismLimitProbing:
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("AES_KEY_GEN not supported")
 
-        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_KEY_GEN)
+        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_KEY_GEN, require_written=True)
 
         max_key_size = int(info["max_key_size"])
         oversize = (max_key_size + 8) * 8
@@ -386,7 +386,9 @@ class TestMechanismLimitProbing:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA keygen not supported")
 
-        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_RSA_PKCS_KEY_PAIR_GEN)
+        info = get_mechanism_info(
+            rs.raw, rs.slot_id, CKM_RSA_PKCS_KEY_PAIR_GEN, require_written=True
+        )
 
         if int(info["min_key_size"]) == 0:
             pytest.skip("No minimum key length reported")
@@ -424,7 +426,7 @@ class TestMechanismLimitProbing:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("AES_KEY_GEN not supported")
-        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_KEY_GEN)
+        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_KEY_GEN, require_written=True)
         raw_min = int(info["min_key_size"])
         raw_max = int(info["max_key_size"])
         min_bits = raw_min * 8 if raw_max <= 32 else raw_min
@@ -521,7 +523,9 @@ class TestMechanismLimitProbing:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA keygen not supported")
 
-        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_RSA_PKCS_KEY_PAIR_GEN)
+        info = get_mechanism_info(
+            rs.raw, rs.slot_id, CKM_RSA_PKCS_KEY_PAIR_GEN, require_written=True
+        )
 
         max_key_size = int(info["max_key_size"])
         oversize = max_key_size + 1024

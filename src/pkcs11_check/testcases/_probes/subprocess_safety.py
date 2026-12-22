@@ -57,10 +57,12 @@ from typing import Any
 from pkcs11_check.core.call_counters import note_lost_probe
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
+    TargetNotConfirmedError,
     close_session_quietly,
     get_slot_ids,
     login_user,
     open_session,
+    resolve_slot_id,
 )
 from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
@@ -95,6 +97,7 @@ _ISOLATION_CHILD_PROBE = "session_object_isolation_child"
 _CHILD_RELAY_PREFIXES = (
     "CHILD_FATAL:",
     "CHILD_EXC:",
+    "CHILD_TARGET:",
     "CHILD_FOUND:",
     "CHILD_PHASE:",
     "P11_RV_TRACE_JSON:",
@@ -214,6 +217,9 @@ def _fork_after_initialize(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             print("CHILD_PHASE:Finalize", flush=True)
             raw.C_Finalize(None)
             _fork_child_exit_with_coverage(raw, 0)
+        except TargetNotConfirmedError as exc:  # --uri only: the parent fails the test
+            print(f"CHILD_TARGET:{exc}", flush=True)
+            _fork_child_exit_with_coverage(raw, 8)
         except Exception as exc:  # noqa: BLE001 - crash-safety: report child exception, never swallow
             print(f"CHILD_EXC:{type(exc).__name__}:{exc}", flush=True)
             _fork_child_exit_with_coverage(raw, 1)
@@ -632,6 +638,9 @@ def _session_object_isolation_child(ctx: ProbeContext, extra: dict[str, Any]) ->
         close_session_quietly(raw, sh)
         raw.C_Finalize(None)
         sys.exit(0)
+    except TargetNotConfirmedError as exc:  # --uri only: the parent fails the test
+        print(f"CHILD_TARGET:{exc}", flush=True)
+        sys.exit(10)
     except Exception as exc:  # noqa: BLE001 - crash-safety: disambiguate in-process error from init failure, not a swallow
         # `except Exception` (not BaseException) so the sys.exit() refusal exits above
         # (SystemExit) and KeyboardInterrupt propagate normally. The exit-5 path is only
@@ -648,10 +657,8 @@ def _reload_cycle_5x(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         raw = RawPKCS11.from_lib(ctx.module_path, interface=ctx.interface)
         raw.C_Initialize(None)
         try:
-            slots = get_slot_ids(raw, label="pkcs11-check")
-            if not slots:
-                slots = get_slot_ids(raw)
-            sh = open_session(raw, slots[0], CKF_RW_SESSION | CKF_SERIAL_SESSION)
+            slot_id = resolve_slot_id(get_slot_ids(raw), ctx.slot_id)
+            sh = open_session(raw, slot_id, CKF_RW_SESSION | CKF_SERIAL_SESSION)
             if pin is not None:
                 login_user(raw, sh, 1, pin)
             key = gen_aes_key(raw, sh, 128)

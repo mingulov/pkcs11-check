@@ -40,6 +40,7 @@ from pkcs11_check.classification import (
     raise_for_record,
     record,
 )
+from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     RSAUsage,
@@ -296,7 +297,7 @@ class TestSignRecover:
 
         Source: PKCS#11 v3.2.
         """
-        if not _has_rsa_x509(p11_module):
+        if not _has_rsa_x509(p11_module, p11_config.slot):
             pytest.skip("CKM_RSA_X_509 not supported by this module")
         _skip_missing_functions(
             p11_module,
@@ -368,7 +369,7 @@ class TestSignRecover:
 
         Source: PKCS#11 v3.2.
         """
-        if not _has_rsa_x509(p11_module):
+        if not _has_rsa_x509(p11_module, p11_config.slot):
             pytest.skip("CKM_RSA_X_509 not supported by this module")
         _skip_missing_functions(
             p11_module,
@@ -439,7 +440,7 @@ class TestSignRecover:
         Source: PKCS#11 v3.1, Table 41 (C_SignRecover input-length constraint);
         §5.13.6 (C_SignRecover return values).
         """
-        if not _has_rsa_x509(p11_module):
+        if not _has_rsa_x509(p11_module, p11_config.slot):
             pytest.skip("CKM_RSA_X_509 not supported by this module")
         _skip_missing_functions(
             p11_module,
@@ -525,13 +526,14 @@ class TestSignRecover:
 # ---------------------------------------------------------------------------
 
 
-def _has_rsa_x509(p11_module: Any) -> bool:
-    """Return True if the module's first token supports CKM_RSA_X_509."""
+def _has_rsa_x509(p11_module: Any, slot_index: int | None = None) -> bool:
+    """Return True if the selected token supports CKM_RSA_X_509."""
     slots = list(p11_module.get_slots(token_present=True))
     if not slots:
         return False
 
-    mechs = {getattr(m, "name", str(m)) for m in slots[0].get_mechanisms()}
+    slot = resolve_slot_id(slots, slot_index)
+    mechs = {getattr(m, "name", str(m)) for m in slot.get_mechanisms()}
     return "RSA_X_509" in mechs
 
 

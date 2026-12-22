@@ -42,14 +42,34 @@ verdicts you may be used to seeing change; see "Changed".
   a file as lost: they compare it under its new name, show lost, added and
   changed cases, and keep the difference without the mapping. No test file
   moves in this release. See `docs/commands.md`.
+- `test`, `profile` and `doctor` select the token with a PKCS#11 URI:
+  `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
+  it still has the same token before it uses it. `info --show-uri` prints a
+  URI for each token. See "Selecting a token" in `docs/commands.md`.
 - Profile files can be planned into shards (`plan-shards
   --profile-target`). These shards are whole-file, read-only and use no
   credentials.
+
+- New checks that every output reported with `CKR_OK` was really written:
+  the members of the library, slot, token, session and mechanism information
+  structures (every advertised mechanism), slot, mechanism and interface
+  lists, session and object handles, search counts including the empty
+  result, output lengths of size queries and real calls, object size,
+  operation state length and `C_GenerateRandom`.
 
 ### Changed
 
 These can move verdicts in an existing report.
 
+- An output the module leaves alone, or only ORs into, after `CKR_OK` now
+  fails. SoftHSM 2.6.1 does this to `CK_MECHANISM_INFO.flags` for six
+  mechanisms.
+- A list count or output length that contradicts the count or length query,
+  or a fixed output length that differs between identical calls, now fails.
+- Session and slot information, and mechanism key sizes that a verdict rests
+  on, are read from non-zero buffers, so a member the module never wrote no
+  longer reads as 0. The mechanism key-size case now checks every advertised
+  mechanism instead of only the first.
 - An operation whose capability flag the module does not advertise is now
   skipped instead of reported as an expected failure. On SoftHSM2, 3600
   ACVP AES key-wrap cases (1800 wrap and 1800 unwrap) moved from expected
@@ -85,6 +105,11 @@ These can move verdicts in an existing report.
 
 ### Fixed
 
+- A run that was interrupted, ended with an error, stopped at a failure
+  or left out a file on `--resume` could still report
+  `"incomplete": false`. It is now incomplete in every report format,
+  and `unfinished_units` in `results.json` says how many files or tests
+  have no final result.
 - The check that the suite recovers from a lost initialization stopped
   with a Python error on a module that answers success with no slots
   after `C_Finalize`, as NSS does. It is now an expected failure that
@@ -93,9 +118,18 @@ These can move verdicts in an existing report.
 - The re-initialize and session-object checks ignored a failed
   `C_Finalize` or `C_CloseSession`, and accepted a session opened before
   `C_Finalize` as still valid. Each is now reported.
+- With `--slot` above 0, tests that run in a child process used the first
+  token: they logged in there with the selected token's PIN and spent its
+  PIN attempts. They now use the selected token, so results for these tests
+  can change.
 - The check that a session object disappears with its session deleted
   every object the module's search returned. It now deletes only
   the object it created.
+- A session handle that contains the byte `0xFF`, such as 255, is accepted.
+  The suite used to stop the test with "`C_OpenSession` returned CKR_OK
+  without a confirmed handle", so a correct module that counts its
+  sessions up lost the test that opened its 255th session. A handle that
+  the module did not write, or wrote only in part, is still refused.
 - The mutex callback checks no longer report a module for ignoring a
   failure it was never told about: one that never calls the callback is
   skipped, and success after a Python exception in our own callback
