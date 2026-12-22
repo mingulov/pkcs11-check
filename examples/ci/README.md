@@ -5,6 +5,9 @@ capability matching, corpus transfer, and merge exit codes. The [GitHub
 Actions](github-actions.yml) and [GitLab CI](gitlab-ci.yml) files are
 pipeline examples, not active workflows in this repository.
 
+For the separate opt-in executor on the experimental topic, see
+[local workers](local-workers.md). It does not replace this 0.4.0 launcher.
+
 ## Two or three independent test instances on one Linux host
 
 `run-local-shards.py` is a standard-library example for the built-in
