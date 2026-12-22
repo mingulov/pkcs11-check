@@ -21,6 +21,31 @@ from pkcs11_check.core.crash_codes import (
 from pkcs11_check.core.nodeids import normalize_nodeid
 
 
+def is_stock_warning_record(record: Mapping[str, Any]) -> bool:
+    """Recognize reportlog's diagnostic envelope, never a case phase or vote."""
+    if (
+        record.keys()
+        != {"$report_type", "category", "filename", "lineno", "location", "message", "when"}
+        or record["$report_type"] != "WarningMessage"
+        or record["when"] not in ("config", "collect", "runtest")
+        or not isinstance(record["filename"], str)
+        or not isinstance(record["message"], str)
+        or not (record["category"] is None or isinstance(record["category"], str))
+        or type(record["lineno"]) is not int
+        or record["lineno"] < 0
+    ):
+        return False
+    location = record["location"]
+    return location is None or (
+        isinstance(location, (list, tuple))
+        and len(location) == 3
+        and isinstance(location[0], str)
+        and type(location[1]) is int
+        and location[1] >= 0
+        and isinstance(location[2], str)
+    )
+
+
 @dataclass
 class SessionCompletionTracker:
     """Validate pytest report-log session bookends as records are streamed."""

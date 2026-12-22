@@ -34,6 +34,8 @@ class Ticket:
         ("proof", None),
         ("unfinished", None),
         ("finding", None),
+        ("stock-warning", None),
+        ("warning-case-fields", None),
         ("contradiction", None),
         ("untyped", None),
         ("bad-status", None),
@@ -236,7 +238,18 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypa
                 }
             )
         if alias == "A":
+            warning = {
+                "$report_type": "WarningMessage",
+                "category": "RuntimeWarning",
+                "filename": str(spec.source),
+                "lineno": 2,
+                "message": "fixed arithmetic warning",
+                "when": "runtest",
+                "location": None,
+            }
             extra = {
+                "stock-warning": warning,
+                "warning-case-fields": {**warning, "nodeid": node, "outcome": "passed"},
                 "untyped": {
                     "nodeid": "test_unissued.py::test_two",
                     "when": "call",
@@ -338,7 +351,7 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypa
     rows = [json.loads(line) for line in config.jsonl_path.read_text().splitlines()]
     passed = {x["nodeid"] for x in rows if x.get("$report_type") == "TestReport"}
     expected = {specs[1].display_ids[0]}
-    if refusal in ("none", "finding"):
+    if refusal in ("none", "finding", "stock-warning"):
         expected.add(specs[0].display_ids[0])
     assert passed == expected
     digest_counts = ElementTree.parse(config.junit_path).getroot().attrib
@@ -346,9 +359,12 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypa
         assert summaries["summary"]["failed"] == 1
         assert digest_counts["failures"] == "1"
     assert summaries["summary"]["passed"] == (len(expected) - (refusal == "finding"))
-    incomplete = refusal not in ("none", "finding")
+    if refusal == "stock-warning":
+        warnings = [row for row in rows if row.get("$report_type") == "WarningMessage"]
+        assert len(warnings) == 1 and warnings[0]["message"] == "fixed arithmetic warning"
+    incomplete = refusal not in ("none", "finding", "stock-warning")
     assert bool(summaries["summary"]["incomplete"]) is incomplete
-    assert rc == int(refusal != "none")
+    assert rc == int(refusal not in ("none", "stock-warning"))
     assert schedule.quarantined == (("A",) if incomplete else ())
     assert len(list(private.glob("*/process.json"))) == 2
     if incomplete:

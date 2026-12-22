@@ -4006,7 +4006,7 @@ def _independent_roster(
 
 
 def _check_independent_report(report: Path, *, display_ids: tuple[str, ...], raw_code: int) -> None:
-    from pkcs11_check.core.report_log import SessionCompletionTracker
+    from pkcs11_check.core.report_log import SessionCompletionTracker, is_stock_warning_record
     from pkcs11_check.core.shard_plan import _strict_parse_json
 
     session = SessionCompletionTracker()
@@ -4042,9 +4042,12 @@ def _check_independent_report(report: Path, *, display_ids: tuple[str, ...], raw
                 ):
                     raise ValueError("Child collection did not complete before case execution")
                 continue
+            if kind == "WarningMessage" and is_stock_warning_record(row):
+                continue
             if kind != "TestReport":
                 if (
-                    "when" in row
+                    kind == "WarningMessage"
+                    or "when" in row
                     or kind in ("HarnessError", "TimeoutExpired")
                     or (kind == "TeardownFinalize" and row.get("outcome") != "ok")
                 ):

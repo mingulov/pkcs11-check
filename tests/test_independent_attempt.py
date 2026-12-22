@@ -516,3 +516,28 @@ def test_independent_outcomes_leave_unverified_diagnostics_out_of_empty_ledger(t
         )
         == {}
     )
+
+
+@pytest.mark.parametrize("foreign_outcome", [False, True])
+def test_stock_warning_does_not_vote_in_independent_ledger(tmp_path, foreign_outcome):
+    units, dispositions, rows = _outcome_fixture(tmp_path)
+    expected = ia.read_independent_outcomes(rows, units=units, dispositions=dispositions)
+    warning = {
+        "$report_type": "WarningMessage",
+        "category": "UserWarning",
+        "filename": "test_sum.py",
+        "lineno": 3,
+        "message": "fixed arithmetic warning",
+        "when": "runtest",
+        "location": None,
+    }
+    if foreign_outcome:
+        warning.update(nodeid=units[1].display_ids[0], outcome="passed")
+    rows.insert(-2, warning)
+    if foreign_outcome:
+        with pytest.raises(ValueError):
+            ia.read_independent_outcomes(rows, units=units, dispositions=dispositions)
+    else:
+        assert (
+            ia.read_independent_outcomes(rows, units=units, dispositions=dispositions) == expected
+        )

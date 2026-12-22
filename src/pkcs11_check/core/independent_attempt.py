@@ -18,6 +18,7 @@ from pkcs11_check.core.local_workers import PreparedTarget, WorkUnit
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.report_log import (
     _ISOLATED_UNIT_REPORT_TYPE,
+    is_stock_warning_record,
     lifecycle_failed,
     logical_test_vote,
     map_report_record_outcome,
@@ -388,6 +389,9 @@ def _read_verified_sessions(
             vote = logical_test_vote(when, map_report_record_outcome(row))
             if vote is not None and outcome_is_higher(vote, ledger.get(node)):
                 ledger[node] = vote
+        elif kind == "WarningMessage":
+            if not active or not is_stock_warning_record(row):
+                raise ValueError("Invalid diagnostic in an independent report")
         elif active and (
             lifecycle_failed(row)
             or kind == "TimeoutExpired"
