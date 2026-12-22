@@ -863,6 +863,11 @@ def _stub_preflight_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestTestCommand:
+    @pytest.fixture(autouse=True)
+    def _own_run_directory(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The default state and result files are relative: keep them out of the checkout."""
+        monkeypatch.chdir(tmp_path)
+
     def test_test_requires_module(self) -> None:
         result = runner.invoke(app, ["test"])
         assert result.exit_code != 0
