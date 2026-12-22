@@ -27,6 +27,7 @@ tests/test_no_literal_width_ulong_params.py
 tests/test_object_identity_contract.py
 tests/test_object_membership_contract.py
 tests/test_object_policy_effect_contract.py
+tests/test_output_fields_written_contract.py
 tests/test_planned_selector_contract.py
 tests/test_platform_width_guard.py
 tests/test_protected_component_contract.py

@@ -100,14 +100,68 @@ def _find_softhsm() -> Path | None:
     return None
 
 
+# Read the module without any product code, so that `info` cannot grade itself.
+# Each mechanism is asked twice, from an all-zero and an all-one structure: an
+# answer is complete only if both calls succeed and return the same three values.
+_INDEPENDENT_READ = """
+import ctypes, json, sys
+
+lib = ctypes.CDLL(sys.argv[1])
+U = ctypes.c_ulong
+
+
+class Info(ctypes.Structure):
+    _fields_ = [("min", U), ("max", U), ("flags", U)]
+
+
+def check(rv):
+    assert rv == 0, hex(rv)
+
+
+check(lib.C_Initialize(None))
+count = U()
+check(lib.C_GetSlotList(1, None, ctypes.byref(count)))
+slots = (U * count.value)()
+check(lib.C_GetSlotList(1, slots, ctypes.byref(count)))
+report = []
+for slot in slots[: count.value]:
+    token = ctypes.create_string_buffer(1024)
+    check(lib.C_GetTokenInfo(U(slot), token))
+    # CK_TOKEN_INFO.flags follows 96 bytes of fixed-width text.
+    if not U.from_buffer(token, 96).value & 0x400:  # CKF_TOKEN_INITIALIZED
+        continue
+    check(lib.C_GetMechanismList(U(slot), None, ctypes.byref(count)))
+    mechanisms = (U * count.value)()
+    check(lib.C_GetMechanismList(U(slot), mechanisms, ctypes.byref(count)))
+    incomplete = []
+    for mechanism in mechanisms[: count.value]:
+        answers = []
+        for fill in (0x00, 0xFF):
+            info = Info()
+            ctypes.memset(ctypes.byref(info), fill, ctypes.sizeof(info))
+            rv = lib.C_GetMechanismInfo(U(slot), U(mechanism), ctypes.byref(info))
+            answers.append((rv, info.min, info.max, info.flags))
+        if answers[0] != answers[1] or answers[0][0] != 0:
+            incomplete.append(mechanism)
+    report.append({"mechanisms": list(mechanisms[: count.value]), "incomplete": incomplete})
+check(lib.C_Finalize(None))
+print(json.dumps(report))
+"""
+
+
 def test_info_success_against_softhsm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """F-040: success-path coverage for ``info`` (skipped without SoftHSM).
 
     Provisions a hermetic token dir so the test never depends on ambient
     SoftHSM state.
     """
+    import json
+    import re
     import shutil
     import subprocess
+    import sys
+
+    from pkcs11_check.core.loader import MechValue
 
     module = _find_softhsm()
     if module is None or shutil.which("softhsm2-util") is None:
@@ -137,11 +191,30 @@ def test_info_success_against_softhsm(tmp_path: Path, monkeypatch: pytest.Monkey
     )
     if init.returncode != 0:
         pytest.skip(f"cannot init SoftHSM token: {init.stderr.decode()[:200]}")
+    probe = subprocess.run(
+        [sys.executable, "-c", _INDEPENDENT_READ, str(module)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert probe.returncode == 0, probe.stderr
+    (token,) = json.loads(probe.stdout)
+    incomplete = sorted(
+        info_cmd._mech_sort_key(MechValue(mechanism)) for mechanism in token["incomplete"]
+    )
+
     result = runner.invoke(app, ["info", "--module", str(module)])
-    assert result.exit_code == 0, result.output
+
+    # A module that leaves output unwritten must fail `info`, naming each case.
+    assert result.exit_code == (3 if incomplete else 0), result.output
     assert "Module:" in result.output
     assert "Slots with tokens:" in result.output
-    assert "Mechanism" in result.output
+    assert f"Mechanisms ({len(token['mechanisms'])})" in result.output
+    text = " ".join(result.output.split())  # undo the console's line wrapping
+    assert sorted(re.findall(r"Partial mechanism inventory: (\S+) unavailable", text)) == (
+        incomplete
+    ), result.output
 
 
 def _fake_module(slots: list[tuple[str, int]]) -> object:
