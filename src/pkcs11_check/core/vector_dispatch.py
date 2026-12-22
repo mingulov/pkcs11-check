@@ -57,16 +57,18 @@ def vector_declarations(forms: Sequence[tuple[str, str, str, tuple[str, ...]]]) 
     return declared
 
 
+def format_scope(parent: tuple[str, ...], assigned: tuple[str, ...]) -> str:
+    """Encode the admitted parent and the exact current child scope."""
+    return json.dumps(
+        {"schema": 1, "parent": parent, "assigned": assigned},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
 def write_scope(path: Path, parent: tuple[str, ...], assigned: tuple[str, ...]) -> None:
     """Parent is the admitted file scope. Assigned is the exact current child."""
-    path.write_text(
-        json.dumps(
-            {"schema": 1, "parent": parent, "assigned": assigned},
-            sort_keys=True,
-            separators=(",", ":"),
-        ),
-        encoding="utf-8",
-    )
+    path.write_text(format_scope(parent, assigned), encoding="utf-8")
 
 
 def _scope_ids(value: Any) -> set[str]:

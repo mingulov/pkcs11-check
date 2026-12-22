@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from functools import cache, wraps
 from pathlib import Path
 from types import MappingProxyType
-from typing import IO, Any, Literal, Protocol
+from typing import IO, TYPE_CHECKING, Any, Literal, Protocol
 
 from rich.console import Console
 
@@ -482,6 +482,11 @@ from pkcs11_check.core.recovery import (
 )
 from pkcs11_check.core.report_log import QualityReportEvidence, iter_report_log_records
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
+
+if TYPE_CHECKING:
+    from pkcs11_check.core.independent_vector_evidence import VectorBatchReport
+    from pkcs11_check.core.independent_vector_scope import IndependentVectorBatch
+    from pkcs11_check.core.shard_execution import ShardBinding
 
 _MAX_TIMEOUT_RETRIES = 3
 # Marker matched against captured output to tell "the module tore the process
@@ -3301,6 +3306,7 @@ def _write_final_reports(
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
     counter_attribution_unconfirmed: bool = False,
+    explicit_owner_aliases: _ReportOwnerAliases | None = None,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
@@ -3330,7 +3336,7 @@ def _write_final_reports(
             state,
             inline_report_records_by_unit,
         )
-        owner_aliases = _build_report_owner_aliases(
+        owner_aliases = explicit_owner_aliases or _build_report_owner_aliases(
             list(
                 dict.fromkeys(
                     [
@@ -3525,7 +3531,7 @@ def _write_final_reports(
             merged_details,
             per_unit_details,
         )
-        owner_aliases = _build_report_owner_aliases(
+        owner_aliases = explicit_owner_aliases or _build_report_owner_aliases(
             list(
                 dict.fromkeys(
                     [
@@ -4005,6 +4011,25 @@ def _independent_roster(
     return tuple(scheduled), representatives
 
 
+def _independent_batch_aliases(
+    batches: tuple[IndependentVectorBatch, ...], aliases: Mapping[str, tuple[int, str]]
+) -> _ReportOwnerAliases:
+    """Keep physical display/case aliases distinct from the stable batch accounting keys."""
+    physical = {batch.key: normalize_nodeid(batch.source.as_posix()) for batch in batches}
+    files = {path: path for path in physical.values()}
+    case_owners = {alias: batches[i].key for alias, (i, _) in aliases.items()}
+    for batch in batches:
+        files[batch.display_ids[0].partition("::")[0]] = physical[batch.key]
+    return _ReportOwnerAliases(
+        file_identities_by_alias=files,
+        file_identities_by_candidate=physical,
+        candidates_by_alias={**{key: key for key in physical}, **case_owners},
+        candidates_by_canonical_nodeid=case_owners,
+        file_owners={},
+        report_targets={path: path for path in physical.values()},
+    )
+
+
 def _check_independent_report(report: Path, *, display_ids: tuple[str, ...], raw_code: int) -> None:
     from pkcs11_check.core.report_log import SessionCompletionTracker, is_stock_warning_record
     from pkcs11_check.core.shard_plan import _strict_parse_json
@@ -4088,7 +4113,7 @@ def _check_independent_report(report: Path, *, display_ids: tuple[str, ...], raw
 
 
 def run_independent_file_units[Binding, Ticket: _AttestationTicket](
-    units: tuple[IndependentFileUnit, ...],
+    units: tuple[IndependentFileUnit | IndependentVectorBatch, ...],
     workers: tuple[IndependentFileWorker[Binding], ...],
     *,
     collection_root: Path,
@@ -4107,8 +4132,10 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     accounting: IndependentRunAccounting | None = None,
     portable_root: Path | None = None,
     pinned_ini: Path | None = None,
+    vector_binding: ShardBinding | None = None,
+    retain_vector_report: Callable[[VectorBatchReport], None] | None = None,
 ) -> tuple[int, ScheduleResult]:
-    """Independent ordinary-file executor; no resume, replay or sharding.
+    """Independent file-isolated executor; no resume, replay or cross-shard dispatch.
 
     Caller owns admission, process policy and output reservation. Supply the actual
     stock collection root, reviewed effective pytest arguments, fixed closed
@@ -4118,8 +4145,21 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     fixture-bearing lane no outcome qualifies without checked session close
     and module finalize. Such a proof does not establish physical independence.
     """
+    from pkcs11_check.core.independent_attempt import _case_aliases
+    from pkcs11_check.core.independent_vector_evidence import (
+        VectorBatchReport,
+        _validate_batches,
+        _verified_batch_evidence,
+    )
+    from pkcs11_check.core.independent_vector_scope import IndependentVectorBatch
     from pkcs11_check.core.merge_input import snapshot_stream
-    from pkcs11_check.core.shard_execution import ALLOWED_NODEIDS_ENV
+    from pkcs11_check.core.shard_execution import (
+        ALLOWED_NODEIDS_ENV,
+        RECEIPT_FILENAME,
+        build_started_receipt,
+        load_shard_receipt,
+    )
+    from pkcs11_check.core.vector_dispatch import SUFFIX, format_scope
 
     report_outputs = (
         state_file,
@@ -4129,9 +4169,68 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     )
     if any(path is not None and os.path.lexists(path) for path in report_outputs):
         raise ValueError("Independent file reports require a fresh output generation")
-    scheduled, representatives = _independent_roster(
-        units, collection_root, portable_root=portable_root
-    )
+    batches = tuple(unit for unit in units if isinstance(unit, IndependentVectorBatch))
+    batch_aliases: dict[str, tuple[int, str]] = {}
+    batch_owners: _ReportOwnerAliases | None = None
+    if vector_binding is not None:
+        if (
+            len(batches) != len(units)
+            or retain_vector_report is None
+            or retain_disposition is None
+            or accounting is None
+            or pinned_ini is None
+            or portable_root not in (None, collection_root)
+            or not collection_root.is_absolute()
+            or not collection_root.is_dir()
+            or collection_root.resolve(strict=True) != collection_root
+            or vector_binding.attempt_dir != private_root.parent
+            or private_root.name != "private"
+            or state_file != private_root / "state.json"
+            or accounting.counters_dir not in (None, private_root / "counters")
+            or report_config.output_format != "json"
+            or report_config.output_path != private_root / "parent" / "results.json"
+            or report_config.jsonl_path != private_root / "parent" / "report.jsonl"
+            or report_config.junit_path not in (None, private_root / "parent" / "junit.xml")
+            or tuple(w.target.alias for w in workers)
+            != tuple(row.worker_id for row in vector_binding.worker_bindings)
+            or not workers
+        ):
+            raise ValueError("An exact fresh independent vector attempt is required")
+        for directory in (private_root.parent, private_root, private_root / "parent"):
+            if (
+                os.name != "posix"
+                or not directory.is_absolute()
+                or directory.resolve(strict=True) != directory
+                or not directory.is_dir()
+                or directory.stat().st_uid != os.getuid()
+                or directory.stat().st_mode & 0o077
+            ):
+                raise ValueError("Independent vector output directories must be owned and private")
+        receipt = private_root.parent / RECEIPT_FILENAME
+        if not stat.S_ISREG(receipt.lstat().st_mode) or load_shard_receipt(
+            receipt
+        ) != build_started_receipt(vector_binding):
+            raise ValueError("Independent vector execution requires its original started receipt")
+        _validate_batches(vector_binding, batches, collection_root)
+        if any(
+            batch.source.resolve(strict=True) != batch.source or not batch.source.is_file()
+            for batch in batches
+        ):
+            raise ValueError("Independent vector batch source is not an admitted regular file")
+        batch_aliases = _case_aliases(batches, distinct_sources=False)
+        batch_owners = _independent_batch_aliases(batches, batch_aliases)
+        scheduled = tuple(WorkUnit(batch.key) for batch in batches)
+        representatives: list[CollectedPytestItem] = []
+    else:
+        if batches or retain_vector_report is not None:
+            raise ValueError("Independent vector work requires explicit plan authority")
+        ordinary = tuple(unit for unit in units if isinstance(unit, IndependentFileUnit))
+        if len(ordinary) != len(units):
+            raise ValueError("Expected admitted independent ordinary whole files")
+        scheduled, representatives = _independent_roster(
+            ordinary, collection_root, portable_root=portable_root
+        )
+    batch_markers = tuple(batch.key for batch in batches)
     targets = {worker.target.alias: worker for worker in workers}
     if pinned_ini is not None and pinned_ini != private_root / "pytest.ini":
         raise ValueError("A fixed invocation-owned pytest configuration is required")
@@ -4173,6 +4272,7 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     plans: dict[int, tuple[_LocalProcess, Ticket]] = {}
     snapshots: dict[int, Path] = {}
     verified_digests: dict[int, str] = {}
+    vector_report_digests: dict[int, str] = {}
     details: dict[str, dict[str, Any]] = {}
     unnamed_counter_scope = False
     observed_children: list[_LocalProcessOutcome | None] = []
@@ -4190,8 +4290,12 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
             timeout=_unit_timeout_seconds(timeout, "file", num_tests=len(unit.display_ids)),
             private_root=private_root,
         )
-        scope = prepared.directory / "allowed.txt"
-        _private_text(scope, "".join(node + "\n" for node in unit.display_ids))
+        if isinstance(unit, IndependentVectorBatch):
+            scope = prepared.directory / ("allowed" + SUFFIX)
+            _private_text(scope, format_scope(unit.parent_display_ids, unit.display_ids))
+        else:
+            scope = prepared.directory / "allowed.txt"
+            _private_text(scope, "".join(node + "\n" for node in unit.display_ids))
         ticket = prepare_attestation(prepared.directory / "target-attestation.json", worker.binding)
         ticket_env = ticket.environment()
         if any(key.upper() in _INDEPENDENT_COUNTER_ENV for key in ticket_env):
@@ -4228,6 +4332,7 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
                     "issue": assignment.issue_order,
                     "unit": i,
                     "worker": worker.target.alias,
+                    **({"unit_key": unit.key} if isinstance(unit, IndependentVectorBatch) else {}),
                 },
                 sort_keys=True,
             )
@@ -4269,9 +4374,20 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
                 return False
             protected.mkdir(mode=0o700)
             captured = protected / "report.jsonl"
-            snapshot_stream(report, captured)
+            report_sha = snapshot_stream(report, captured)
             snapshot_stream(cleanup_sidecar_for(report), cleanup_sidecar_for(captured))
-            cleanup = read_cleanup_evidence(cleanup_sidecar_for(captured))
+            cleanup_pid = None
+            if vector_binding is not None:
+                observed_pid = (result.observation or {}).get("pid")
+                if type(observed_pid) is not int or observed_pid < 1:
+                    return False
+                cleanup_pid = observed_pid
+            captured_cleanup = cleanup_sidecar_for(captured)
+            cleanup = (
+                read_cleanup_evidence(captured_cleanup, owner_pid=cleanup_pid)
+                if vector_binding is not None
+                else read_cleanup_evidence(captured_cleanup)
+            )
             if (
                 not cleanup.present
                 or cleanup.contradictory
@@ -4284,6 +4400,15 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
             _check_independent_report(
                 captured, display_ids=units[assignment.unit_index].display_ids, raw_code=raw
             )
+            if vector_binding is not None:
+                _verified_batch_evidence(
+                    vector_binding,
+                    batches,
+                    batch_aliases,
+                    VectorBatchReport(assignment, raw, captured),
+                    markers=batch_markers,
+                )
+                vector_report_digests[issue] = report_sha
         except (OSError, ValueError, RecursionError):
             return False
         snapshots[issue] = captured
@@ -4311,6 +4436,15 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
                     "raw_code": raw,
                     "reason": outcome.rejection,
                     "target_observation_sha256": digest,
+                    **(
+                        {
+                            "report_sha256": vector_report_digests.get(a.issue_order)
+                            if outcome.accepted
+                            else None
+                        }
+                        if vector_binding is not None
+                        else {}
+                    ),
                 },
                 sort_keys=True,
             )
@@ -4322,6 +4456,9 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
                     a, units[a.unit_index].portable_ids, status, raw, digest, outcome.rejection
                 )
             )
+        if retain_vector_report is not None and outcome.accepted:
+            assert type(raw) is int
+            retain_vector_report(VectorBatchReport(a, raw, snapshots[a.issue_order]))
 
     def commit(outcome: UnitOutcome[_LocalProcessOutcome]) -> None:
         nonlocal unnamed_counter_scope
@@ -4480,6 +4617,7 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
         parent_provenance_record=parent_record,
         console=console,
         counter_attribution_unconfirmed=unnamed_counter_scope,
+        explicit_owner_aliases=batch_owners,
     )
     reported = replace(result, observed_child_peak=_peak_owned_child_intervals(observed_children))
     return _final_state_exit_code(state, int(incomplete), merged, reports_incomplete), reported

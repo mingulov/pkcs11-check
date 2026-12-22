@@ -119,14 +119,15 @@ class CleanupEvidenceState:
         return kind in self.dangling_kinds
 
 
-def read_cleanup_evidence(path: Path) -> CleanupEvidenceState:
+def read_cleanup_evidence(path: Path, *, owner_pid: int | None = None) -> CleanupEvidenceState:
     """Classify a sidecar strictly (fail-closed on any irregularity).
 
     ``present`` requires at least one valid record: a pre-created empty
     file (child died before any cleanup) reads as absent, never complete.
     Transitions must be monotonic per kind: intent(s) then matching
     outcome(s); an outcome without an unmatched intent, a seq regression,
-    a pid change, or any unparseable line marks the file contradictory.
+    a pid change, mismatch to a supplied owner PID, or any unparseable line
+    marks the file contradictory.
     """
     if not path.exists():
         return CleanupEvidenceState(present=False)
@@ -140,7 +141,6 @@ def read_cleanup_evidence(path: Path) -> CleanupEvidenceState:
     contradictory = False
     valid_records = 0
     last_seq: int | None = None
-    owner_pid: int | None = None
     for line in lines:
         stripped = line.strip()
         if not stripped:
