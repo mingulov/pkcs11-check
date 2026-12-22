@@ -107,6 +107,12 @@ class WorkerSet:
         more = f"; {unused} more listed, raise --workers to use them" if unused else ""
         return f"Workers: {len(self.targets)} ({names}){more}"
 
+    def describe_selection(self, selection: dict[str, object]) -> None:
+        """Name the workers in the run block; one slot position does not describe them."""
+        if self.parallel:
+            selection.pop("slot_index", None)
+            selection["workers"] = [target.id for target in self.targets]
+
     # -- environment ---------------------------------------------------------------
 
     def enter_environment(self, pin: str | None, so_pin: str | None) -> tuple[str | None, ...]:

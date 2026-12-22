@@ -39,7 +39,12 @@ from pkcs11_check.cli._selection import (
     _combine_marker as _combine_marker,
 )
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
-from pkcs11_check.cli._worker_targets import LOGIN_REFUSALS, PreparedTarget, open_worker_set
+from pkcs11_check.cli._worker_targets import (
+    LOGIN_REFUSALS,
+    PreparedTarget,
+    WorkerSet,
+    open_worker_set,
+)
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.config_layers import (
     find_ignored_settings,
@@ -2525,6 +2530,7 @@ def _run_planned_shard(
     mono_start: float,
     console: Console,
     public_profile: bool = False,
+    worker_set: WorkerSet | None = None,
 ) -> int:
     """CI4 core lifecycle: guard -> admission -> started -> drift gates
     -> dispatch -> outcomes/diagnostics -> terminal receipt (last,
@@ -2977,6 +2983,8 @@ def _run_planned_shard(
                 attempt=0,
                 evidence_path=_preflight_evidence_path,
             )
+            several_workers = worker_set is not None and worker_set.parallel
+            identify: dict[str, Any] = {"identify": True} if several_workers else {}
             try:
                 # Never load a previous attempt's manifest: remove any
                 # stale file so a probe exiting 0 without writing cannot
@@ -2989,6 +2997,7 @@ def _run_planned_shard(
                     timeout=120,
                     output_path=manifest_path,
                     counters=census_counters,
+                    **identify,
                 )
                 preflight_ok = (
                     manifest.status == "ok"
@@ -3007,6 +3016,29 @@ def _run_planned_shard(
                 != plan.observed_flags
             ):
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
+            if worker_set is not None and worker_set.parallel:
+
+                def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
+                    return run_preflight_subprocess(
+                        module_resolved,
+                        interface=plan.requested_interface,
+                        slot=target.slot or 0,
+                        timeout=120,
+                        output_path=path,
+                        counters=_dataclass_replace(census_counters, attempt=position),
+                        identify=True,
+                    )
+
+                try:
+                    worker_set.preflight_others(module_resolved, manifest, manifest_path, probe)
+                except WorkerConfigError as exc:
+                    console.print(f"[red]Error:[/red] {escape(str(exc))}")
+                    return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
+                except Exception:  # noqa: BLE001 - any probe fault is a refusal
+                    return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
+                if worker_set.failed is not None:
+                    console.print(f"[red]✗[/red] worker {worker_set.failed}: preflight failed")
+                    return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
             # --- tree / policy / corpus drift gates ---
             from pkcs11_check.provenance import corpus_receipt_v1
 
@@ -3226,12 +3258,28 @@ def _run_planned_shard(
                 max_crashes_per_file=10,
                 counters_barrier_plan=barrier_plan,
                 shard_binding=binding2,
+                **(
+                    {"workers": worker_set.run_workers(pytest_args)}
+                    if worker_set is not None and several_workers
+                    else {}
+                ),
             )
             # Fold counted-preflight evidence into the merged report and
             # refresh call_counters, exactly as legacy CLI does (tier-2
             # R6 I2): without this the census records sit only in the
             # evidence file and planned-mode counters undercount.
             _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+            run_selection = _effective_run_selection(
+                marker=selection.marker,
+                skip_slow=selection.skip_slow,
+                only_slow=selection.only_slow,
+                match=selection.match,
+                category=selection.category,
+                targets=None,
+                slot=plan.slot_selector_value,
+            )
+            if worker_set is not None:
+                worker_set.describe_selection(run_selection)
             _stamp_completed_run(
                 results_path=results_path,
                 state_file=state_file,
@@ -3240,15 +3288,7 @@ def _run_planned_shard(
                     mono_start=mono_start,
                     mode="resume" if resume else "fresh",
                     isolation=granularity,
-                    selection=_effective_run_selection(
-                        marker=selection.marker,
-                        skip_slow=selection.skip_slow,
-                        only_slow=selection.only_slow,
-                        match=selection.match,
-                        category=selection.category,
-                        targets=None,
-                        slot=plan.slot_selector_value,
-                    ),
+                    selection=run_selection,
                 ),
                 finished_at=provenance_mod.utc_now_z(),
                 mono_end=time.monotonic(),
@@ -4843,9 +4883,8 @@ def test_command(
     )
     if target_uri is not None:
         del run_selection["slot_index"]  # Known once preflight has resolved the URI.
-    if worker_set is not None and worker_set.parallel:
-        run_selection.pop("slot_index", None)  # One position does not describe this run.
-        run_selection["workers"] = [target.id for target in worker_set.targets]
+    if worker_set is not None:
+        worker_set.describe_selection(run_selection)
     if show_config:
         # H-10: report-only; exits before validation, module checks, preflight.
         # log_level belongs to the global callback, so read back its effective
@@ -4896,9 +4935,14 @@ def test_command(
     )
     profile_user = native_profile_user()
     if worker_set is not None:
-        if _shard_requested or profile_user or profile_disposable_receipt is not None:
+        if profile_user or profile_disposable_receipt is not None:
+            typer.echo("Error: --worker-config is not available for profile runs", err=True)
+            raise typer.Exit(2)
+        if _shard_requested and any(target.uri is not None for target in worker_set.targets):
             typer.echo(
-                "Error: --worker-config is not available for shard or profile runs", err=True
+                "Error: planned shard runs select tokens by slot; uri is not available in "
+                "--worker-config",
+                err=True,
             )
             raise typer.Exit(2)
         if worker_set.parallel:
@@ -4995,7 +5039,7 @@ def test_command(
             typer.echo("Error: --expected-failures and run artifacts must be separate", err=True)
             raise typer.Exit(2)
     if _shard_requested:
-        from contextlib import nullcontext
+        from contextlib import closing, nullcontext
 
         from pkcs11_check.core.characterization.shard_scope import (
             is_public_profile_plan,
@@ -5169,7 +5213,19 @@ def test_command(
         _alias_basenames.add(f"{RESULTS_FILENAME}.lock")
         if Path(output_file or "").name in _alias_basenames:
             _shard_refuse("--output-file must not name a shard attempt artifact")
-        with public_profile_credentials() if public_profile else nullcontext():
+        if public_profile and worker_set is not None:
+            _shard_refuse("--worker-config is not available for profile runs")
+        if worker_set is not None:
+            try:
+                pin, so_pin = worker_set.enter_environment(pin, so_pin)
+            except WorkerConfigError as _worker_exc:
+                worker_set.close()
+                _shard_refuse(escape(str(_worker_exc)))
+            console.print(worker_set.summary())
+        with (
+            public_profile_credentials() if public_profile else nullcontext(),
+            closing(worker_set) if worker_set is not None else nullcontext(),
+        ):
             _planned_code = _run_planned_shard(
                 binding=shard_binding,
                 module=module,
@@ -5182,6 +5238,7 @@ def test_command(
                 mono_start=run_mono_start,
                 console=console,
                 public_profile=public_profile,
+                worker_set=worker_set,
             )
         raise typer.Exit(code=_planned_code)
     if isolation == "none" and resume:
