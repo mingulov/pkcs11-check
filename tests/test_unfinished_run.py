@@ -56,12 +56,14 @@ def _run(
 
 
 def _summary(tmp_path: Path) -> dict[str, Any]:
-    summary: dict[str, Any] = json.loads((tmp_path / "results.json").read_text("utf-8"))["summary"]
+    summary: dict[str, Any] = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))[
+        "summary"
+    ]
     return summary
 
 
 def _unfinished(tmp_path: Path) -> int | None:
-    count: int | None = json.loads((tmp_path / "results.json").read_text("utf-8")).get(
+    count: int | None = json.loads((tmp_path / "results.json").read_text(encoding="utf-8")).get(
         "unfinished_units"
     )
     return count
@@ -203,7 +205,7 @@ def test_a_merge_adds_up_and_the_report_says_why(
     units = _units(tmp_path, "pass", "pass", "pass")
     with pytest.raises(KeyboardInterrupt):
         _run(tmp_path, units)
-    payload = json.loads((tmp_path / "results.json").read_text("utf-8"))
+    payload = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     other = json.loads(json.dumps(payload).replace("test_0.py", "test_9.py"))
     merged = merge_results_payloads([payload, other], coverage=None)
     assert merged["unfinished_units"] == 4 and merged["summary"]["incomplete"] is True
@@ -211,7 +213,7 @@ def test_a_merge_adds_up_and_the_report_says_why(
     report = ["--report-log", f"demo={tmp_path / 'report.jsonl'}"]
     report += ["--results-json", f"demo={tmp_path / 'results.json'}"]
     assert report_main([*report, "--out", str(tmp_path / "out")]) == 0
-    text = "".join(path.read_text("utf-8") for path in (tmp_path / "out").glob("*.md"))
+    text = "".join(path.read_text(encoding="utf-8") for path in (tmp_path / "out").glob("*.md"))
     assert "INCOMPLETE COVERAGE: 2 test unit(s) have no result" in text
 
 
@@ -246,12 +248,14 @@ def test_a_runner_killed_during_a_retry_leaves_the_unit_marked(
     def run(*args: Any, **kwargs: Any) -> Any:
         if (tmp_path / "state.json").exists():
             # What a killed runner would leave behind when this child starts.
-            stored.append((tmp_path / "state.json").read_text("utf-8"))
+            stored.append((tmp_path / "state.json").read_text(encoding="utf-8"))
         return real(*args, **kwargs)
 
     monkeypatch.setattr(file_runner, "_run_outer_tee", run)
     assert _run(tmp_path, units, granularity="mixed", timeout=8) == 1
-    assert _unfinished(tmp_path) is None and "cut_off" not in (tmp_path / "state.json").read_text()
+    assert _unfinished(tmp_path) is None and "cut_off" not in (tmp_path / "state.json").read_text(
+        encoding="utf-8"
+    )
 
     during_retry = next(text for text in stored if json.loads(text)["results"])
     (tmp_path / "state.json").write_text(during_retry, encoding="utf-8")
