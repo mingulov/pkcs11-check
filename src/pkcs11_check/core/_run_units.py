@@ -65,6 +65,9 @@ class FileRunResult:
     stdout: str = ""
     stderr: str = ""
     completion_verified: bool = True
+    # The run was interrupted while this unit was still being worked on, for example during
+    # the retry after a crash. What is known is reported, and the run stays incomplete.
+    cut_off: bool = False
 
 
 @dataclass

@@ -94,6 +94,7 @@ def test_profile_deadline_keeps_first_receipt_and_does_not_dispatch_second(tmp_p
     assert observations[0]["behavior"] == "returned"
     results = json.loads((out / "results.json").read_text(encoding="utf-8"))
     assert results["execution_limit"] == {"reason": "profile_budget", "unstarted_units": 1}
+    assert "unfinished_units" not in results  # counted once
     summary = results["summary"]
     assert summary["passed"] == 1 and summary["failed"] == 0
     assert summary["incomplete"] is True
