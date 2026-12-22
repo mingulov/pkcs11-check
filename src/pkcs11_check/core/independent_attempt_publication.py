@@ -1,4 +1,4 @@
-"""Publish closed ordinary independent-worker evidence through stock shard receipts."""
+"""Publish closed independent-worker evidence through stock shard receipts."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pkcs11_check.core.independent_attempt import (
+    IndependentAttemptProjection,
     project_independent_attempt,
     read_independent_outcomes,
 )
@@ -43,7 +44,12 @@ from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA, _node_digest, _stri
 if TYPE_CHECKING:
     from pkcs11_check.core.file_runner import IndependentFileUnit, IndependentUnitDisposition
     from pkcs11_check.core.independent_receipt_evidence import ReceiptWorkerBinding
-    from pkcs11_check.core.local_workers import PreparedTarget
+    from pkcs11_check.core.independent_vector_evidence import (
+        ReconciledVectorBatches,
+        VectorBatchReport,
+    )
+    from pkcs11_check.core.independent_vector_scope import IndependentVectorBatch
+    from pkcs11_check.core.local_workers import PreparedTarget, WorkUnit
     from pkcs11_check.core.worker_observations import (
         ClientModuleObservation,
         WorkerResourceObservation,
@@ -213,16 +219,139 @@ def finalize_independent_attempt(
     A fault before the stock terminal replace leaves the started
     receipt authoritative; any staged/published sidecars are then unbound.
     """
+
+    def read_report(
+        records: Iterable[Mapping[str, Any]],
+    ) -> tuple[Mapping[str, str], None]:
+        return read_independent_outcomes(records, units=units, dispositions=dispositions), None
+
+    def project(votes: Mapping[str, str], _source_evidence: None) -> IndependentAttemptProjection:
+        return project_independent_attempt(
+            binding,
+            units=units,
+            prepared_targets=prepared_targets,
+            worker_bindings=worker_bindings,
+            local_module=local_module,
+            resources=resources,
+            dispositions=dispositions,
+            outcome_by_node=votes,
+        )
+
+    return _finalize_guarded_independent_attempt(
+        binding,
+        units=units,
+        dispositions=dispositions,
+        observed_nodeids=observed_nodeids,
+        stock_exit_code=stock_exit_code,
+        cleanup_evidence=cleanup_evidence,
+        source_dir=source_dir,
+        local_module=local_module,
+        vector=False,
+        read_report=read_report,
+        project=project,
+    )
+
+
+def finalize_independent_vector_attempt(
+    binding: ShardBinding,
+    *,
+    batches: tuple[IndependentVectorBatch, ...],
+    reports: tuple[VectorBatchReport, ...],
+    root: Path,
+    scheduled: tuple[WorkUnit, ...],
+    prepared_targets: tuple[PreparedTarget, ...],
+    worker_bindings: tuple[ReceiptWorkerBinding, ...],
+    local_module: ClientModuleObservation | None,
+    resources: tuple[WorkerResourceObservation, ...],
+    dispositions: tuple[IndependentUnitDisposition, ...],
+    observed_nodeids: tuple[str, ...] | None,
+    stock_exit_code: int,
+    cleanup_evidence: Literal["verified", "unknown", "failed"],
+    source_dir: Path,
+) -> ShardReceiptV2:
+    """Seal one guarded V3 vector attempt from a closed private parent generation.
+
+    The caller holds the stock guards and owns the retained private reports,
+    closure evidence, and exact scheduled bindings. Both the original batch
+    evidence and the unmodified stock canonical stream must independently
+    support the same votes, scopes and typed effects before any publication.
+    """
+    from pkcs11_check.core.independent_vector_evidence import (
+        project_independent_vector_attempt,
+        read_independent_vector_canonical,
+    )
+
+    def read_report(
+        records: Iterable[Mapping[str, Any]],
+    ) -> tuple[Mapping[str, str], ReconciledVectorBatches]:
+        canonical = read_independent_vector_canonical(
+            records, binding=binding, batches=batches, root=root, dispositions=dispositions
+        )
+        return canonical.outcomes, canonical
+
+    def project(
+        votes: Mapping[str, str], canonical: ReconciledVectorBatches | None
+    ) -> IndependentAttemptProjection:
+        original, projection = project_independent_vector_attempt(
+            binding,
+            batches,
+            reports,
+            root=root,
+            scheduled=scheduled,
+            prepared_targets=prepared_targets,
+            worker_bindings=worker_bindings,
+            local_module=local_module,
+            resources=resources,
+            dispositions=dispositions,
+        )
+        if original.outcomes != votes or (canonical is not None and canonical != original):
+            raise ShardAdmissionError(
+                "Canonical vector evidence disagrees with verified batch reports"
+            )
+        return projection
+
+    return _finalize_guarded_independent_attempt(
+        binding,
+        units=batches,
+        dispositions=dispositions,
+        observed_nodeids=observed_nodeids,
+        stock_exit_code=stock_exit_code,
+        cleanup_evidence=cleanup_evidence,
+        source_dir=source_dir,
+        local_module=local_module,
+        vector=True,
+        read_report=read_report,
+        project=project,
+    )
+
+
+def _finalize_guarded_independent_attempt[Evidence](
+    binding: ShardBinding,
+    *,
+    units: tuple[IndependentFileUnit | IndependentVectorBatch, ...],
+    dispositions: tuple[IndependentUnitDisposition, ...],
+    observed_nodeids: tuple[str, ...] | None,
+    stock_exit_code: int,
+    cleanup_evidence: Literal["verified", "unknown", "failed"],
+    source_dir: Path | None,
+    local_module: ClientModuleObservation | None,
+    vector: bool,
+    read_report: Callable[[Iterable[Mapping[str, Any]]], tuple[Mapping[str, str], Evidence]],
+    project: Callable[[Mapping[str, str], Evidence | None], IndependentAttemptProjection],
+) -> ShardReceiptV2:
+    """Share the exact source capture, ledger staging and terminal-last write."""
     directory = binding.attempt_dir
     if (
         binding.plan.schema != INDEPENDENT_SCHEMA
-        or binding.plan.vector_files
+        or bool(binding.plan.vector_files) is not vector
+        or (vector and source_dir is None)
         or directory is None
         or not directory.is_absolute()
         or directory.resolve(strict=True) != directory
         or not directory.is_dir()
     ):
-        raise ShardAdmissionError("Expected a guarded ordinary independent attempt directory")
+        kind = "vector" if vector else "ordinary"
+        raise ShardAdmissionError(f"Expected a guarded {kind} independent attempt directory")
     receipt_path = directory / RECEIPT_FILENAME
     if not _regular_exists(receipt_path) or load_shard_receipt(
         receipt_path
@@ -263,6 +392,7 @@ def finalize_independent_attempt(
 
     hashes: dict[str, str | None] = dict.fromkeys(paths)
     votes: Mapping[str, str] = {}
+    source_evidence: Evidence | None = None
     diagnostics: Counter[tuple[str, str]] = Counter()
     summary_complete = False
     original_results_sha = None
@@ -275,16 +405,14 @@ def finalize_independent_attempt(
             for alias in (display, f"{unit.source.as_posix()}::{display.partition('::')[2]}")
         }
         digest = hashlib.sha256()
-        votes = read_independent_outcomes(
+        votes, source_evidence = read_report(
             _report_input(
                 source_paths["report"],
                 digest.update,
                 aliases=aliases,
                 assigned=assigned,
                 diagnostics=diagnostics,
-            ),
-            units=units,
-            dispositions=dispositions,
+            )
         )
         hashes["report"] = digest.hexdigest()
         original_results = source_paths["results"].read_bytes()
@@ -295,16 +423,7 @@ def finalize_independent_attempt(
     elif any(d.status == "verified" for d in dispositions):
         raise ShardAdmissionError("Verified independent handback lacks its canonical generation")
 
-    projection = project_independent_attempt(
-        binding,
-        units=units,
-        prepared_targets=prepared_targets,
-        worker_bindings=worker_bindings,
-        local_module=local_module,
-        resources=resources,
-        dispositions=dispositions,
-        outcome_by_node=votes,
-    )
+    projection = project(votes, source_evidence)
     finding = any(value in MERGE_FAILURE_OUTCOMES for value in votes.values())
     complete_shape = (
         summary_complete
