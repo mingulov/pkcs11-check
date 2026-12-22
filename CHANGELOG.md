@@ -34,6 +34,10 @@ verdicts you may be used to seeing change; see "Changed".
 - `merge-shards --record-vector-checks` and `--preserve-vector-checks`
   keep the exact vector cases that were checked, so a later plan with a
   different worker count or layout must still check each of them.
+- `test`, `profile` and `doctor` select the token with a PKCS#11 URI:
+  `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
+  it still has the same token before it uses it. `info --show-uri` prints a
+  URI for each token. See "Selecting a token" in `docs/commands.md`.
 - Profile files can be planned into shards (`plan-shards
   --profile-target`). These shards are whole-file, read-only and use no
   credentials.
@@ -90,9 +94,18 @@ These can move verdicts in an existing report.
 - The re-initialize and session-object checks ignored a failed
   `C_Finalize` or `C_CloseSession`, and accepted a session opened before
   `C_Finalize` as still valid. Each is now reported.
+- With `--slot` above 0, tests that run in a child process used the first
+  token: they logged in there with the selected token's PIN and spent its
+  PIN attempts. They now use the selected token, so results for these tests
+  can change.
 - The check that a session object disappears with its session deleted
   every object the module's search returned. It now deletes only
   the object it created.
+- A session handle that contains the byte `0xFF`, such as 255, is accepted.
+  The suite used to stop the test with "`C_OpenSession` returned CKR_OK
+  without a confirmed handle", so a correct module that counts its
+  sessions up lost the test that opened its 255th session. A handle that
+  the module did not write, or wrote only in part, is still refused.
 - The mutex callback checks no longer report a module for ignoring a
   failure it was never told about: one that never calls the callback is
   skipped, and success after a Python exception in our own callback
