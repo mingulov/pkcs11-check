@@ -35,7 +35,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import hmac
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -319,6 +319,20 @@ _DIGEST_MECHS: tuple[tuple[str, int], ...] = (
 )
 
 
+_ABANDONED = bytes(range(16))  # one whole AES block, so that a cipher can keep it
+
+
+def _fail_not_cancelled(label: str, function: str, mechanism: str, effect: str) -> NoReturn:
+    fail_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label=label,
+        operation=function,
+        mechanism=f"CKM_{mechanism}",
+        summary=f"{label} returned CKR_OK, but {effect}",
+    )
+
+
 def _finish_active_digest(raw: Any, sh: int) -> None:
     out = (ctypes.c_ubyte * 64)()
     out_len = ctypes.c_ulong(64)
@@ -337,34 +351,41 @@ def test_digest_init_null_mechanism_cancels_active_digest(
             continue
         mech = mech_simple(digest_mech)
         expect_rv(rs.raw.C_DigestInit(rs.sh, mech.byref()), CKR_OK)
+        label = f"{name}: C_DigestInit(NULL) for an active digest operation"
         rv = int(rs.raw.C_DigestInit(rs.sh, None))
         if rv != CKR_OK:
             _finish_active_digest(rs.raw, rs.sh)
             classify_negative_rv(
                 rv,
                 (CKR_OPERATION_CANCEL_FAILED,),
-                label=f"{name}: C_DigestInit(NULL) cancel of active digest operation",
+                label=label,
+                operation="C_DigestInit",
+                mechanism=f"CKM_{name}",
             )
             return
+        after = int(rs.raw.C_DigestUpdate(rs.sh, to_ubyte_buf(_ABANDONED), len(_ABANDONED)))
+        if after == CKR_OK:
+            _finish_active_digest(rs.raw, rs.sh)
+            _fail_not_cancelled(label, "C_DigestInit", name, "C_DigestUpdate still worked")
 
         restart_rv = int(rs.raw.C_DigestInit(rs.sh, mech.byref()))
         if restart_rv != CKR_OK:
             _finish_active_digest(rs.raw, rs.sh)
-            classify_lifecycle_effect(
-                claimed_success=True,
-                effect_observed=True,
-                label=(
-                    f"{name}: C_DigestInit(NULL) returned CKR_OK but did not leave the "
-                    f"session ready for a fresh digest init (next C_DigestInit -> "
-                    f"{ckr_name(restart_rv)})"
-                ),
+            _fail_not_cancelled(
+                label, "C_DigestInit", name, f"the next one returned {ckr_name(restart_rv)}"
             )
         _finish_active_digest(rs.raw, rs.sh)
+        classify_negative_rv(
+            after,
+            (CKR_OPERATION_NOT_INITIALIZED,),
+            label=f"{label}: C_DigestUpdate after it",
+            operation="C_DigestUpdate",
+            mechanism=f"CKM_{name}",
+        )
         return
     pytest.skip("no SHA-1/SHA-224/SHA-256 digest mechanism supported by module")
 
 
-_ABANDONED = bytes(range(16))  # one whole AES block, so that a cipher can keep it
 _NEXT = b"the data of the next operation.."
 
 #: operation -> its Init and Update functions, and its flag for C_SessionCancel
@@ -391,16 +412,21 @@ def _whole_operation(rs: Any, operation: str, key: int, tag: bytes) -> bytes | b
     return verify_single(rs.raw, rs.sh, key, CKM_SHA256_HMAC, _NEXT, tag)
 
 
-def _start_and_abandon(rs: Any, operation: str, key: int, mech: Any) -> None:
-    init, update, _flag = _CANCELLED[operation]
-    expect_rv(getattr(rs.raw, init)(rs.sh, mech.byref(), key), CKR_OK)
+def _update(rs: Any, operation: str) -> int:
+    """Give ``_ABANDONED`` to the active operation, if there is one."""
+    update = _CANCELLED[operation][1]
     data = to_ubyte_buf(_ABANDONED)
     if operation in ("encrypt", "decrypt"):
         out, out_len = (ctypes.c_ubyte * 64)(), ctypes.c_ulong(64)
-        rv = getattr(rs.raw, update)(rs.sh, data, len(data), out, ctypes.byref(out_len))
-    else:
-        rv = getattr(rs.raw, update)(rs.sh, data, len(data))
-    expect_rv(rv, CKR_OK)
+        return int(getattr(rs.raw, update)(rs.sh, data, len(data), out, ctypes.byref(out_len)))
+    return int(getattr(rs.raw, update)(rs.sh, data, len(data)))
+
+
+def _end_quietly(rs: Any, operation: str) -> None:
+    """End an operation that a cancel left active, so that later tests can start one."""
+    final = getattr(rs.raw, _CANCELLED[operation][1].replace("Update", "Final"))
+    out, out_len = (ctypes.c_ubyte * 64)(), ctypes.c_ulong(64)
+    final(rs.sh, out, 32 if operation == "verify" else ctypes.byref(out_len))
 
 
 def _next_operation(rs: Any, operation: str, key: int, mech: Any, data: bytes) -> bytes | bool:
@@ -409,7 +435,7 @@ def _next_operation(rs: Any, operation: str, key: int, mech: Any, data: bytes) -
     The usual helpers end a stale operation with C_SessionCancel and start again. Here that
     would hide the defect: a cancel that returned CKR_OK and did nothing.
     """
-    init, _update, _flag = _CANCELLED[operation]
+    init = _CANCELLED[operation][0]
     expect_rv(getattr(rs.raw, init)(rs.sh, mech.byref(), key), CKR_OK)
     if operation == "verify":
         text = to_ubyte_buf(_NEXT)
@@ -435,7 +461,7 @@ def _assert_cancel_leaves_nothing(rs: Any, operation: str, route: str) -> None:
     """
     cipher = operation in ("encrypt", "decrypt")
     name = "AES_CBC" if cipher else "SHA256_HMAC"
-    init, _update, flag = _CANCELLED[operation]
+    init, update, flag = _CANCELLED[operation]
     if not rs.has_mechanism_flag(name, int(flag)):
         pytest.skip(f"{name} does not support {operation}")
     if cipher:
@@ -454,7 +480,8 @@ def _assert_cancel_leaves_nothing(rs: Any, operation: str, route: str) -> None:
             xfail_if_known_ckr(exc, _KEY_REJECT_RVS, "SHA256_HMAC: key import not operational")
             raise
         mech = mech_simple(CKM_SHA256_HMAC)
-    called = f"{init}(NULL)" if route == "null-mechanism" else "C_SessionCancel"
+    function = init if route == "null-mechanism" else "C_SessionCancel"
+    called = f"{init}(NULL)" if route == "null-mechanism" else function
     label = f"{name}: {called} for an active {operation} operation"
     try:
         try:
@@ -464,7 +491,8 @@ def _assert_cancel_leaves_nothing(rs: Any, operation: str, route: str) -> None:
             elif operation == "verify":
                 tag = hmac.digest(bytes(range(32)), _NEXT, "sha256")
             expected = _whole_operation(rs, operation, key, tag)
-            _start_and_abandon(rs, operation, key, mech)
+            expect_rv(getattr(rs.raw, init)(rs.sh, mech.byref(), key), CKR_OK)
+            expect_rv(_update(rs, operation), CKR_OK)
         except CkrAssertionError as exc:
             xfail_if_known_ckr(
                 exc, _ENCRYPT_RUNTIME_REJECT_RVS, f"{name}: {operation} not operational"
@@ -476,35 +504,48 @@ def _assert_cancel_leaves_nothing(rs: Any, operation: str, route: str) -> None:
         else:
             rv = int(rs.raw.C_SessionCancel(rs.sh, int(flag)))
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
+                _end_quietly(rs, operation)
                 pytest.skip("C_SessionCancel returns CKR_FUNCTION_NOT_SUPPORTED")
         if rv != CKR_OK:
-            classify_negative_rv(rv, (CKR_OPERATION_CANCEL_FAILED,), label=label)
+            _end_quietly(rs, operation)
+            classify_negative_rv(
+                rv,
+                (CKR_OPERATION_CANCEL_FAILED,),
+                label=label,
+                operation=function,
+                mechanism=f"CKM_{name}",
+            )
             return
-
+        # An Init that replaces the active operation would hide a cancel that did nothing.
+        after = _update(rs, operation)
+        if after == CKR_OK:
+            _end_quietly(rs, operation)
+            _fail_not_cancelled(label, function, name, f"{update} still worked")
         try:
             result = _next_operation(rs, operation, key, mech, tag)
         except CkrAssertionError as exc:
-            classify_lifecycle_effect(
-                claimed_success=True,
-                effect_observed=True,
-                label=(
-                    f"{label} returned CKR_OK, but the next {operation} operation, which "
-                    f"worked before, failed with {ckr_name(exc.rv)}"
-                ),
+            _fail_not_cancelled(
+                label, function, name, f"the next one, which worked before, got {ckr_name(exc.rv)}"
             )
-            return
         if result != expected:
             fail_as(
                 "wrong_result",
                 kind="crypto",
                 label=label,
-                operation=called.removesuffix("(NULL)"),
+                operation=function,
                 mechanism=f"CKM_{name}",
                 summary=(
                     f"{label} returned CKR_OK, but the next {operation} operation has another "
                     "result than on a session without an abandoned operation"
                 ),
             )
+        classify_negative_rv(
+            after,
+            (CKR_OPERATION_NOT_INITIALIZED,),
+            label=f"{label}: {update} after it",
+            operation=update,
+            mechanism=f"CKM_{name}",
+        )
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
 

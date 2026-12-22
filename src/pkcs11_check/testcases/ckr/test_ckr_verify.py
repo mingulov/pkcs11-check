@@ -9,7 +9,7 @@ import ctypes
 import hashlib
 import hmac
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
@@ -824,17 +824,23 @@ class TestVerifyErrors:
             operation, rv = _verify_mac(rs.raw, rs.sh, mac, key, tag, multipart=multipart)
             _judge_control(rv, label=f"{name}: correct tag", operation=operation, mechanism=name)
             session, answers = rs.sh, {}
+            previous, stuck = (operation, rv), None
             for shown, wrong in lengths.items():
                 operation, rv = _verify_mac(rs.raw, session, mac, key, wrong, multipart=multipart)
                 if operation == "C_VerifyInit" and rv == CKR_OPERATION_ACTIVE:
-                    # test_operation_termination.py judges this. Here it must not hide the
-                    # lengths that were not tried yet.
-                    session = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+                    # Judged below; it must not hide the lengths that were not tried yet.
+                    stuck = stuck or previous
+                    try:
+                        session = open_session(
+                            rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION
+                        )
+                    except CkrAssertionError:
+                        break  # The findings so far must not get lost.
                     spare.append(session)
                     operation, rv = _verify_mac(
                         rs.raw, session, mac, key, wrong, multipart=multipart
                     )
-                answers[shown] = (operation, rv)
+                answers[shown] = previous = (operation, rv)
         finally:
             for session in spare:
                 rs.raw.C_CloseSession(session)
@@ -859,8 +865,27 @@ class TestVerifyErrors:
                 summary=f"{name}: a tag of the wrong length was accepted: {', '.join(accepted)}",
                 detail={"accepted": accepted, "tag_length": len(tag)},
             )
-        for shown, (operation, rv) in answers.items():
-            if operation not in ("C_Verify", "C_VerifyFinal"):
+        if stuck:
+            operation, rv = stuck
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=f"{name}: end of the operation",
+                operation=operation,
+                mechanism=name,
+                actual=rv,
+                summary=f"{name}: {operation} returned {ckr_name(rv)} but left the operation "
+                "active (next C_VerifyInit -> CKR_OPERATION_ACTIVE); it must always end it",
+            )
+
+        def known(rv: int) -> bool:
+            return is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
+
+        # The worst answer first: only one of them becomes the verdict.
+        for shown, (operation, rv) in sorted(
+            answers.items(), key=lambda item: (known(item[1][1]), "Init" in item[1][0])
+        ):
+            if known(rv) and operation not in ("C_Verify", "C_VerifyFinal"):
                 xfail_as(
                     "not_operational",
                     label=f"{name}: tag of a wrong length",
@@ -870,7 +895,7 @@ class TestVerifyErrors:
                     summary=f"{name}: {operation} refused with {ckr_name(rv)} before the tag "
                     f"({shown}) was compared, although the correct tag verified",
                 )
-            assert_ckr(CKR_VERIFY["mac_length_range"], rv, ckr_strict)
+            assert_ckr(replace(CKR_VERIFY["mac_length_range"], function=operation), rv, ckr_strict)
 
     def test_eddsa_signature_wrong_length(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """EdDSA (Ed25519) signature with wrong length -> CKR_SIGNATURE_LEN_RANGE."""

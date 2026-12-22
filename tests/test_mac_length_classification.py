@@ -12,14 +12,21 @@ import pytest
 
 from pkcs11_check.classification import get_records
 from pkcs11_check.raw.types_std import (
+    CK_ULONG_PTR,
+    CKA_KEY_TYPE,
+    CKK_GENERIC_SECRET,
+    CKK_SHA256_HMAC,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_SESSION_COUNT,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases.ckr import test_ckr_verify as subject
 
@@ -34,8 +41,16 @@ class _Module:
         self.active: dict[int, bytes] = {}
         self.sessions = [1]
         self.tried: list[int] = []
+        self.updates = 0
+        self.key_types: list[int] = []
 
-    def C_CreateObject(self, _session: int, _template: Any, _count: int, handle: Any) -> int:
+    def C_CreateObject(self, _session: int, template: Any, count: int, handle: Any) -> int:
+        if not count:  # The test asks first whether objects can be created at all.
+            return int(CKR_TEMPLATE_INCOMPLETE)
+        types = {int(template[i].type): template[i].pValue for i in range(count)}
+        self.key_types.append(ctypes.cast(types[int(CKA_KEY_TYPE)], CK_ULONG_PTR)[0])
+        if self.behaviour == "generic key" and self.key_types[-1] != CKK_GENERIC_SECRET:
+            return int(CKR_TEMPLATE_INCONSISTENT)
         handle._obj.value = 7
         return int(CKR_OK)
 
@@ -43,6 +58,8 @@ class _Module:
         return int(CKR_OK)
 
     def C_OpenSession(self, _slot: int, _flags: int, _app: Any, _notify: Any, out: Any) -> int:
+        if self.behaviour == "active, accepts, one session":
+            return int(CKR_SESSION_COUNT)
         self.sessions.append(len(self.sessions) + 1)
         out._obj.value = self.sessions[-1]
         return int(CKR_OK)
@@ -62,6 +79,7 @@ class _Module:
         return int(CKR_OK)
 
     def C_VerifyUpdate(self, session: int, data: Any, size: int) -> int:
+        self.updates += 1
         self.active[session] += ctypes.string_at(data, size)
         return int(CKR_OK)
 
@@ -69,7 +87,7 @@ class _Module:
         given, right = ctypes.string_at(tag, size), self.mac.tag(self.mac.key, self.active[session])
         self.tried.append(size)
         rv = self._answer(given, right)
-        if not (self.behaviour == "active" and rv != CKR_OK):
+        if not (self.behaviour.startswith("active") and rv != CKR_OK):
             del self.active[session]
         return rv
 
@@ -80,6 +98,10 @@ class _Module:
     def _answer(self, given: bytes, right: bytes) -> int:
         if self.behaviour == "rejects all":
             return int(CKR_SIGNATURE_INVALID)
+        if self.behaviour == "active, accepts, one session" and len(given) == len(right) - 1:
+            return int(CKR_OK)
+        if self.behaviour == "invalid, then undefined":
+            return int(CKR_SIGNATURE_INVALID if len(self.tried) == 2 else 0x7777)
         if self.behaviour == "prefix" and given and right.startswith(given):
             return int(CKR_OK)
         if self.behaviour == "empty" and not given:
@@ -113,6 +135,8 @@ def test_a_correct_module_passes(name: str, multipart: bool) -> None:
     module = _run(name=name, multipart=multipart)
     size = module.tried[0]
     assert module.tried == [size, size - 1, 8, 1, 0, size + 1]
+    assert module.updates == (12 if multipart else 0)
+    assert module.key_types == [_MACS[name].key_types[0]]
 
 
 @_BOTH
@@ -129,6 +153,7 @@ def test_an_accepted_tag_fails(behaviour: str, kind: str, accepted: str, multipa
         _run(behaviour, multipart=multipart)
     record = get_records()[-1]
     assert (record.reason, record.kind) == ("accepted_invalid", kind)
+    assert record.operation == ("C_VerifyFinal" if multipart else "C_Verify")
 
 
 @_BOTH
@@ -136,6 +161,8 @@ def test_an_accepted_tag_fails(behaviour: str, kind: str, accepted: str, multipa
 def test_a_clean_refusal_is_only_a_deviation(behaviour: str, multipart: bool) -> None:
     with pytest.raises(pytest.xfail.Exception):
         _run(behaviour, multipart=multipart)
+    judged = "C_VerifyFinal" if multipart else "C_Verify"
+    assert get_records()[-1].operation == ("C_VerifyInit" if "init" in behaviour else judged)
 
 
 def test_a_refused_correct_tag_is_a_wrong_result() -> None:
@@ -144,8 +171,40 @@ def test_a_refused_correct_tag_is_a_wrong_result() -> None:
 
 
 @_BOTH
-def test_an_operation_that_stays_active_hides_no_length(multipart: bool) -> None:
-    assert _run("active", multipart=multipart).tried == [32, 31, 8, 1, 0, 33]
+def test_an_operation_that_stays_active_fails_and_hides_no_length(
+    monkeypatch: pytest.MonkeyPatch, multipart: bool
+) -> None:
+    tried: list[int] = []
+    real = _Module.C_VerifyFinal
+
+    def final(self: _Module, session: int, tag: Any, size: int) -> int:
+        tried.append(size)
+        return real(self, session, tag, size)
+
+    monkeypatch.setattr(_Module, "C_VerifyFinal", final)
+    with pytest.raises(pytest.fail.Exception, match="left the operation active"):
+        _run("active", multipart=multipart)
+    assert tried == [32, 31, 8, 1, 0, 33]
+    record = get_records()[-1]
+    assert (record.reason, record.kind) == ("self_contradiction", "lifecycle")
+    assert record.operation == ("C_VerifyFinal" if multipart else "C_Verify")
+    assert record.actual_ckr == "CKR_SIGNATURE_LEN_RANGE"
+
+
+@_BOTH
+def test_no_free_session_hides_no_accepted_tag(multipart: bool) -> None:
+    with pytest.raises(pytest.fail.Exception, match="was accepted: without its last byte$"):
+        _run("active, accepts, one session", multipart=multipart)
+
+
+@_BOTH
+def test_an_undefined_answer_wins_over_a_deviation(multipart: bool) -> None:
+    with pytest.raises(pytest.fail.Exception, match="0x0*7777"):
+        _run("invalid, then undefined", multipart=multipart)
+
+
+def test_a_generic_key_is_the_second_choice() -> None:
+    assert _run("generic key").key_types == [int(CKK_SHA256_HMAC), int(CKK_GENERIC_SECRET)]
 
 
 def test_a_refused_key_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
