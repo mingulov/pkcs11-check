@@ -399,3 +399,26 @@ def test_an_inherited_binding_never_reaches_the_tests(
     assert result.exit_code == 0, result.output
     assert seen == [None]
     assert os.environ[TARGET_BINDING_ENV] == "left over from another run"
+
+
+def test_a_target_lost_before_login_says_why_in_the_json_report(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = Calls(monkeypatch)
+    reason = "The token selected by --uri cannot be confirmed: C_GetTokenInfo returned X"
+    calls.verdict = LoginProbe("target_unconfirmed", reason)
+    report = tmp_path / "results.json"
+
+    result = invoke(
+        module, "--uri", URI, "--pin", "1234", "--output", "json", "--output-file", str(report)
+    )
+
+    assert result.exit_code == 1, result.output
+    text = report.read_text(encoding="utf-8")
+    payload = json.loads(text)
+    (unit,) = payload["units"]
+    assert unit["status"] == "error" and unit["returncode"] == 1
+    assert reason in json.dumps(unit)
+    assert "000731" not in text and "Lab%20A" not in text and "1234" not in unit["stderr"]
+    assert payload["summary"]["incomplete"] is True
+    assert calls.run == []
