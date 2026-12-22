@@ -37,6 +37,8 @@ class Ticket:
         ("contradiction", None),
         ("untyped", None),
         ("bad-status", None),
+        ("missing-outcome", None),
+        ("case-lifecycle", None),
         ("auxiliary-phase", None),
         ("late-metadata", None),
         ("late-collection", None),
@@ -258,6 +260,10 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypa
                 events.append(extra[refusal])
             if refusal == "bad-status":
                 events[-1]["outcome"] = "not-a-stock-status"
+            elif refusal == "missing-outcome":
+                del events[-2]["outcome"]
+            elif refusal == "case-lifecycle":
+                events[-1]["lifecycle"] = "session-teardown"
         if alias != "A" or refusal != "unfinished":
             events.append({"$report_type": "SessionFinish", "exitstatus": raw_code})
         if alias == "A" and refusal == "late-metadata":

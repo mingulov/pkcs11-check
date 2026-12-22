@@ -3994,6 +3994,8 @@ def _check_independent_report(report: Path, *, display_ids: tuple[str, ...], raw
                 ):
                     raise ValueError("Auxiliary record contradicts ordinary case completion")
                 continue
+            if row.get("lifecycle") is not None:
+                raise ValueError("Lifecycle evidence cannot be an ordinary child case phase")
             node = row.get("nodeid")
             phase = row.get("when")
             if not isinstance(node, str) or normalize_nodeid(node) not in allowed:
