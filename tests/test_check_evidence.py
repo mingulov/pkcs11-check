@@ -286,7 +286,7 @@ def test_a_weaker_check_is_shown_although_the_test_still_passes(
     assert report_main(arguments) == 1
     shown = capsys.readouterr().out
     assert "Checked less than before: 1" in shown and "reference_bytes 1 -> presence 1" in shown
-    assert "reference_bytes no longer for digest empty (table)" in shown
+    assert "no longer: reference_bytes for digest empty (table)" in shown
     assert "Passed although a planned check was not made: 1" in shown
     assert "test_x.py::t: reference_bytes because" in shown
 
@@ -317,8 +317,20 @@ _BYTES = "reference_bytes"
         ([_check(_BYTES), {**_check(_BYTES), "operation": "sign"}], [_check(_BYTES)]),
         ([_check(_BYTES)], [_check(_BYTES), _check(_BYTES, "mismatch")]),
         ([_check("length")], [_check("same_output"), _check("presence")]),
+        (
+            [_check(_BYTES, data="a"), _check("length", data="b")],
+            [_check(_BYTES, data="a"), _check(_BYTES, data="c")],
+        ),
     ],
-    ids=["fewer", "another-input", "another-reference", "one-operation", "contradiction", "kind"],
+    ids=[
+        "fewer",
+        "another-input",
+        "another-reference",
+        "one-operation",
+        "contradiction",
+        "kind",
+        "gain-elsewhere",
+    ],
 )
 def test_every_lost_comparison_is_a_loss(tmp_path: Path, before: Any, after: Any) -> None:
     old, new = _case(tmp_path, "old", *before), _case(tmp_path, "new", *after)
@@ -334,10 +346,19 @@ def test_every_lost_comparison_is_a_loss(tmp_path: Path, before: Any, after: Any
         ([], "not in the new report"),
         ([_row("t", _check(_BYTES, "mismatch"), outcome="failed")], "failed"),
         ([_row("t", outcome="skipped")], "skipped"),
-        ([_row("t", when="setup")], "no result"),
+        ([_row("t", when="setup")], "an attempt ended without a result"),
+        (
+            [
+                _row("t", when="setup"),
+                _row("t", when="setup"),
+                _row("t", _check(_BYTES)),
+                _row("t", when="teardown"),
+            ],
+            "an attempt ended without a result",
+        ),
         ([_row("t", _check(_BYTES)), _row("t", when="teardown", outcome="failed")], "error"),
     ],
-    ids=["absent", "failed", "skipped", "died", "teardown"],
+    ids=["absent", "failed", "skipped", "died", "died-then-passed", "teardown"],
 )
 def test_a_test_that_no_longer_passes_is_never_silent(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], after: Any, text: str
@@ -348,6 +369,36 @@ def test_a_test_that_no_longer_passes_is_never_silent(
     shown = capsys.readouterr().out
     assert f"Passed before, but not now: 1\n  test_x.py::t: {text}\n" in shown
     assert "Compared with the earlier report: 0" in shown
+
+
+def test_a_stronger_check_of_the_same_input_is_a_gain(tmp_path: Path) -> None:
+    old = _case(tmp_path, "old", _check("length"), _check("presence"))
+    new = _case(tmp_path, "new", _check(_BYTES))
+    changes = compare_checks(old, new)
+    assert len(changes["gained"]) == 1 and not changes["lost"]
+
+
+def test_only_a_test_that_passed_before_can_be_lost(tmp_path: Path) -> None:
+    old = _case(tmp_path, "old", _check(_BYTES, "mismatch"), outcome="failed")
+    changes = compare_checks(old, {})
+    assert not changes["passed_only_before"] and not changes["compared"]
+
+
+def test_only_the_call_phase_and_a_single_record_count(tmp_path: Path) -> None:
+    (case,) = _case(tmp_path, "setup", _check(_BYTES), when="setup").values()
+    assert case.checks is None
+    row = _row("t", _check(_BYTES))
+    row["user_properties"] *= 2
+    (case,) = read_checks(_log(tmp_path / "two", row)).values()
+    assert case.strongest == "unknown"
+
+
+def test_attempts_keep_the_largest_plan_and_paths_are_normalized(tmp_path: Path) -> None:
+    first, second = _row("t", _check(_BYTES), planned=3), _row("t", _check(_BYTES), planned=1)
+    second["nodeid"] = r"sub\test_x.py::t"
+    first["nodeid"] = "sub/test_x.py::t"
+    (case,) = read_checks(_log(tmp_path / "log", first, second)).values()
+    assert case.planned == 3 and case.partial
 
 
 def test_a_test_without_a_result_is_named(tmp_path: Path) -> None:
@@ -482,4 +533,5 @@ def test_a_real_run_saves_the_records_of_each_test(tmp_path: Path) -> None:
     assert cases["test_checked"].planned == 2 and not cases["test_checked"].partial
     assert cases["test_other"].checks is None and cases["test_other"].outcome == "passed"
     # Its records are lost with the process; the reader still names the test.
-    assert cases["test_dies"].checks is None and cases["test_dies"].outcome is None
+    assert cases["test_dies"].checks is None and cases["test_dies"].unfinished
+    assert not cases["test_checked"].unfinished and not cases["test_other"].unfinished

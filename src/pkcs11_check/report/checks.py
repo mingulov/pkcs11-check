@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.check_evidence import PROPERTY, VERSION
+from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.report_log import (
     iter_report_log_records,
     logical_test_vote,
@@ -46,6 +47,19 @@ class CaseChecks:
     checks: list[Mapping[str, Any]] | None = None
     planned: int = 0
     unreadable: bool = field(default=False, repr=False)
+    #: An attempt started and did not end, for example because the process died. A later
+    #: attempt that passes does not change this.
+    unfinished: bool = False
+    _started: bool = field(default=False, repr=False)
+
+    def saw(self, phase: str) -> None:
+        if phase == "setup":
+            self.unfinished |= self._started
+        self._started = phase == "setup" or (self._started and phase != "teardown")
+
+    @property
+    def passed(self) -> bool:
+        return self.outcome == "passed" and not self.unfinished
 
     def done(self, check: str) -> set[_Key]:
         """What passed this kind of check and never failed it."""
@@ -55,6 +69,9 @@ class CaseChecks:
                 found[entry["status"]].add(_key(entry))
         wrong = {key[:2] for key in found["mismatch"]}
         return {key for key in found["match"] if key[:2] not in wrong}
+
+    def all_done(self) -> set[tuple[str, _Key]]:
+        return {(check, key) for check in _STRENGTH for key in self.done(check)}
 
     @property
     def strongest(self) -> str:
@@ -139,12 +156,15 @@ def read_checks(path: Path) -> dict[str, CaseChecks]:
             or not isinstance(nodeid, str)
         ):
             continue
-        case = cases.setdefault(nodeid, CaseChecks())
+        case = cases.setdefault(normalize_nodeid(nodeid), CaseChecks())
+        case.saw(phase)
         vote = logical_test_vote(phase, map_report_record_outcome(record))
         if vote is not None and outcome_is_higher(vote, case.outcome):
             case.outcome = vote
         if phase == "call":
             _add_evidence(case, record)
+    for case in cases.values():
+        case.saw("setup")  # The log ended: whatever is still open did not finish.
     return cases
 
 
@@ -158,11 +178,11 @@ def compare_checks(
     no_pass: list[str] = []
     compared = 0
     for nodeid, old in sorted(before.items()):
-        if old.outcome != "passed":
+        if not old.passed:
             continue  # Its own outcome says enough.
         new = after.get(nodeid)
-        if new is None or new.outcome != "passed":
-            now = "not in the new report" if new is None else new.outcome or "no result"
+        if new is None or not new.passed:
+            now = "not in the new report" if new is None else _state(new)
             no_pass.append(f"{nodeid}: {now}")
             continue
         if old.checks is None and new.checks is None:
@@ -172,17 +192,21 @@ def compare_checks(
             unknown.append(f"{nodeid}: only the {known} report says what was checked")
             continue
         compared += 1
-        less = {c: old.done(c) - new.done(c) for c in _STRENGTH}
-        more = {c: new.done(c) - old.done(c) for c in _STRENGTH}
-        # The strongest kind that changed decides: presence instead of a reference is a loss.
-        # A check of another input, or with another reference, does not replace a lost one.
-        level = next((c for c in _STRENGTH if less[c] or more[c]), None)
-        if level is None:
-            continue
+        was, now_done = old.all_done(), new.all_done()
+        # A lost check is made up for only by a stronger one of the same input. A check of
+        # another input, or with another reference, does not replace it.
+        missing = {
+            (check, key)
+            for check, key in was - now_done
+            if not any(
+                key[:2] == other[:2] and _STRENGTH.index(kind) < _STRENGTH.index(check)
+                for kind, other in now_done
+            )
+        }
         text = f"{nodeid}: {_counts(old)} -> {_counts(new)}"
-        if less[level]:
-            lost.append(f"{text}; {level} no longer for {_names(less[level])}")
-        else:
+        if missing:
+            lost.append(f"{text}; no longer: {_names(missing)}")
+        elif now_done - was:
             gained.append(text)
     return {
         "compared": compared,
@@ -193,10 +217,16 @@ def compare_checks(
     }
 
 
-def _names(keys: Iterable[_Key]) -> str:
+def _state(case: CaseChecks) -> str:
+    if case.unfinished:
+        return "an attempt ended without a result"
+    return case.outcome or "no result"
+
+
+def _names(checks: Iterable[tuple[str, _Key]]) -> str:
     names = [
-        " ".join(filter(None, (operation, data, f"({ref})" if ref else "")))
-        for operation, data, ref in sorted(keys)
+        f"{check} for {operation} {data}" + (f" ({reference})" if reference else "")
+        for check, (operation, data, reference) in sorted(checks)
     ]
     return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
 
@@ -214,7 +244,7 @@ def summarize(cases: Mapping[str, CaseChecks]) -> dict[str, Any]:
         return sorted(
             f"{nodeid}: {case.reasons(status)}"
             for nodeid, case in known.items()
-            if case.reasons(status) and (case.outcome == "passed" or not passed)
+            if case.reasons(status) and (case.passed or not passed)
         )
 
     return {
@@ -222,7 +252,7 @@ def summarize(cases: Mapping[str, CaseChecks]) -> dict[str, Any]:
         "skipped": len(cases) - len(ran),
         "without_evidence": len(ran) - len(known),
         "strongest_check": dict(sorted(Counter(case.strongest for case in known.values()).items())),
-        "no_result": sorted(n for n, c in ran.items() if c.outcome is None),
+        "no_result": sorted(n for n, c in ran.items() if c.unfinished),
         "refused": named("refused", passed=False),
         "partial": sorted(f"{n}: {_counts(c)}" for n, c in known.items() if c.partial),
         "passed_without_a_planned_check": named("not_checked", passed=True),
@@ -275,7 +305,12 @@ def main(args: list[str]) -> int:
     changes = None if before is None else compare_checks(before, now)
     if parsed.json:
         cases = {
-            nodeid: {"outcome": case.outcome, "planned": case.planned, "checks": case.checks}
+            nodeid: {
+                "outcome": case.outcome,
+                "unfinished": case.unfinished,
+                "planned": case.planned,
+                "checks": case.checks,
+            }
             for nodeid, case in now.items()
             if case.checks is not None
         }

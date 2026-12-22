@@ -421,8 +421,9 @@ use reports of the same selection and the same module. A comparison with another
 another reference does not replace a lost one. `--json` prints every name and every check.
 
 A test that ran more than once has the outcome that the other reports show: a later pass does
-not erase a failure. When a process dies during a test, the checks of that test are lost and
-it is listed as started without a saved result.
+not erase a failure or a crash. When a process dies during a test, the checks of that attempt
+are lost and the test is listed as started without a saved result. A test that has a record in
+only one of the two reports cannot be compared; it is listed and does not change the exit code.
 
 So far only the digest tests of `test_mech_digest.py` record their checks. All other tests,
 and older reports, count as unknown. Unknown does not mean that nothing was checked.
