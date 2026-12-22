@@ -829,10 +829,10 @@ def _independent_planner_env(base: Mapping[str, str]) -> dict[str, str]:
     env = {
         key: value
         for key, value in base.items()
-        if key.upper() not in {"P11TEST_PIN", "P11TEST_SO_PIN", "P11TEST_SLOT"}
+        if key.upper() not in {"P11TEST_PIN", "P11TEST_SO_PIN", "P11TEST_SLOT", "P11TEST_URI"}
     }
     env.update(PYTHONSAFEPATH="1", PYTHONDONTWRITEBYTECODE="1")
-    return env
+    return child_target_environment(env, inherit_scope=False)
 
 
 def plan_shards_command(
@@ -1122,7 +1122,7 @@ def _plan_shards_inner(
                 "PKCS11_CHECK_DATA_DIR": str(data_dir),
             }
             if independent_workers:
-                child_env = child_target_environment(_independent_planner_env(child_env))
+                child_env = _independent_planner_env(child_env)
 
         def collect_portable(
             targets: list[str], args: list[str]

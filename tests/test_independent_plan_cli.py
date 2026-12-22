@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 from pkcs11_check.cli import _independent_plan_test, _independent_test, shard_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import collection, collection_identity
+from pkcs11_check.core._counters_durability import COUNTERS_FLUSH_K_ENV
 from pkcs11_check.core.collection import CollectedPytestItem, CollectionCompletion
 from pkcs11_check.core.preflight import CapabilityManifest, save_manifest
 from pkcs11_check.core.shard_execution import ShardAdmissionError, ShardBinding, admit_shard_binding
@@ -26,7 +27,18 @@ from pkcs11_check.core.shard_plan import (
     TargetPolicy,
     load_shard_plan,
 )
-from pkcs11_check.core.target_runtime import read_child_target
+from pkcs11_check.core.target_runtime import (
+    local_target_scope,
+    private_target_request,
+    read_child_target,
+    seal_target,
+)
+from pkcs11_check.core.target_selection import (
+    SlotObservation,
+    TargetSelector,
+    TokenInventory,
+    resolve_target,
+)
 from pkcs11_check.testcases.data import include_selection_hash
 from tests.test_independent_plan import _options
 from tests.test_shard_execution import _effective
@@ -52,6 +64,7 @@ def planner(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", refuse_process)
     for key in (
+        COUNTERS_FLUSH_K_ENV,  # Meta-suite-only override, not part of worker admission.
         "P11TEST_SLOT",
         "p11test_slot",
         "PYTEST_ADDOPTS",
@@ -683,3 +696,14 @@ def test_v3_package_policy_does_not_change_legacy_child_call_or_env(planner, mon
     assert os.environ["P11TEST_SO_PIN"] == "legacy-dummy-so"
     assert planner["child_flags"]["preflight"] == [None]
     assert planner["child_flags"]["collection"] == [("parent-safepath", "parent-bytecode")] * 2
+
+
+def test_independent_planning_does_not_inherit_active_ordinary_binding(planner):
+    selector = TargetSelector(slot=0)
+    request = private_target_request(selector)
+    selected = resolve_target(selector, TokenInventory((SlotObservation(0, token="arithmetic"),)))
+    with local_target_scope(request, seal_target(request, selected)):
+        result = CLI.invoke(app, planner["args"])
+    assert result.exit_code == 0, result.output
+    assert planner["collected"] and all(binding is None for _, binding in planner["collected"])
+    assert load_shard_plan(planner["output"]).target_policy == TargetPolicy()
