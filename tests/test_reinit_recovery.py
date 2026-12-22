@@ -32,6 +32,7 @@ from pkcs11_check import fixtures
 from pkcs11_check.core.loader import P11Module
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKR_CRYPTOKI_ALREADY_INITIALIZED,
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DEVICE_ERROR,
     CKR_GENERAL_ERROR,
@@ -104,6 +105,57 @@ def test_module_reinitialize_finalizes_then_initializes() -> None:
     # Finalize first to drop any stale "initialized" belief, then re-init.
     assert raw.calls == ["C_Finalize", "C_Initialize"]
     assert module.reinit_count == 1
+
+
+@pytest.mark.parametrize("rv", [CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED])
+def test_reconnect_does_not_finalize_borrowed_initialization(rv: int) -> None:
+    class _Raw(_ReinitRaw):
+        def C_Initialize(self, _arg: Any) -> int:  # noqa: N802
+            self.calls.append("C_Initialize")
+            return rv
+
+    raw = _Raw()
+    module = P11Module(path=Path("x.so"), _raw=raw)  # type: ignore[arg-type]
+    module.owns_initialization = False
+    module.reinitialize()
+    assert raw.calls == ["C_Initialize"]
+    assert module.owns_initialization is (rv == CKR_OK)
+
+
+def test_failed_reconnect_does_not_finalize_released_module_twice() -> None:
+    class _Raw(_ReinitRaw):
+        def C_Initialize(self, _arg: Any) -> int:  # noqa: N802
+            self.calls.append("C_Initialize")
+            return CKR_GENERAL_ERROR
+
+    raw = _Raw()
+    module = P11Module(path=Path("x.so"), _raw=raw)  # type: ignore[arg-type]
+    module.owns_initialization = True
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="re-C_Initialize failed"):
+            module.reinitialize()
+    assert raw.calls == ["C_Finalize", "C_Initialize", "C_Initialize"]
+    assert module.owns_initialization is False
+
+
+@pytest.mark.parametrize(
+    ("finalize_rv", "still_owned"),
+    [(CKR_OK, False), (CKR_CRYPTOKI_NOT_INITIALIZED, False), (CKR_GENERAL_ERROR, True)],
+)
+def test_reconnect_already_initialized_preserves_unreleased_ownership(
+    finalize_rv: int, still_owned: bool
+) -> None:
+    class _Raw(_ReinitRaw):
+        def C_Finalize(self, _arg: Any) -> int:  # noqa: N802
+            return finalize_rv
+
+        def C_Initialize(self, _arg: Any) -> int:  # noqa: N802
+            return CKR_CRYPTOKI_ALREADY_INITIALIZED
+
+    module = P11Module(path=Path("x.so"), _raw=_Raw())  # type: ignore[arg-type]
+    module.owns_initialization = True
+    module.reinitialize()
+    assert module.owns_initialization is still_owned
 
 
 def test_module_reinitialize_surfaces_finalize_access_violation() -> None:

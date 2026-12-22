@@ -25,13 +25,20 @@ from __future__ import annotations
 
 import signal
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
 import pkcs11_check.plugin as plugin_mod
-from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD, CKR_GENERAL_ERROR, CKR_OK
+from pkcs11_check import fixtures
+from pkcs11_check.raw.types_std import (
+    CKR_ARGUMENTS_BAD,
+    CKR_CRYPTOKI_ALREADY_INITIALIZED,
+    CKR_GENERAL_ERROR,
+    CKR_OK,
+)
 
 _HAS_SIGALRM = getattr(signal, "SIGALRM", None) is not None
 
@@ -329,3 +336,70 @@ def test_no_raw_instance_is_a_noop() -> None:
 
     # Coverage block early-returns when _RAW_INSTANCE is absent; no finalize.
     assert _teardown_records(report_log) == []
+
+
+@pytest.mark.parametrize("with_session", [False, True])
+@pytest.mark.parametrize("owns_module", [False, True])
+def test_fixture_finalizes_only_its_own_initialization(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, with_session: bool, owns_module: bool
+) -> None:
+    raw = _SpyRaw()
+    initial = CKR_OK if owns_module else CKR_CRYPTOKI_ALREADY_INITIALIZED
+    monkeypatch.setattr(raw, "C_Initialize", lambda _: initial, raising=False)
+    monkeypatch.setattr("pkcs11_check.core.loader.RawPKCS11.from_lib", lambda *a, **kw: raw)
+    path = tmp_path / "module.so"
+    path.touch()
+    report_log = _FakeReportLogPlugin()
+    config = _make_config(raw if with_session else None, report_log)
+    fixtures.p11_module.__wrapped__(
+        SimpleNamespace(module=path, interface="2.40"), SimpleNamespace(config=config)
+    )
+    session = _run(config)
+    _run(config)
+    assert raw.calls == (["C_Finalize"] if owns_module else [])
+    assert len(_teardown_records(report_log)) == int(owns_module)
+    assert session.exitstatus == pytest.ExitCode.OK
+    assert any(r["$report_type"] == "CoverageReport" for r in report_log.records) is with_session
+
+
+def test_discovery_only_finalize_failure_is_visible() -> None:
+    raw = _SpyRaw(finalize_rv=int(CKR_GENERAL_ERROR))
+    report_log = _FakeReportLogPlugin()
+    config = _make_config(None, report_log)
+    config.stash[plugin_mod._P11_MODULE] = SimpleNamespace(raw=raw, owns_initialization=True)
+    session = _run(config)
+    assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
+    assert _teardown_records(report_log)[0]["rv"] == CKR_GENERAL_ERROR
+
+
+@pytest.mark.parametrize("runtime", [False, True])
+def test_cts_collection_owner_survives_until_teardown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runtime: bool
+) -> None:
+    from pkcs11_check.testcases.acvp.aes import conftest as cts
+
+    collected, executing = _SpyRaw(), _SpyRaw()
+    monkeypatch.setattr(collected, "C_Initialize", lambda _: CKR_OK, raising=False)
+    monkeypatch.setattr(
+        executing, "C_Initialize", lambda _: CKR_CRYPTOKI_ALREADY_INITIALIZED, raising=False
+    )
+    wrappers = iter([collected, executing])
+    monkeypatch.setattr(
+        "pkcs11_check.core.loader.RawPKCS11.from_lib", lambda *a, **k: next(wrappers)
+    )
+    monkeypatch.setattr("pkcs11_check.raw.bootstrap.get_slot_ids", lambda raw: [0])
+    monkeypatch.setattr("pkcs11_check.raw.recipes.get_mechanism_list", lambda raw, slot: [])
+    path = tmp_path / "module.so"
+    path.touch()
+    cfg = SimpleNamespace(module=path, interface="2.40", slot=0, pin=None)
+    monkeypatch.setattr(fixtures, "resolve_cli_settings", lambda *a: cfg)
+    log = _FakeReportLogPlugin()
+    config = _make_config(None, log, p11_module=path)
+    cts._detect_variant_via_pkcs11(config)
+    if runtime:
+        module = fixtures.p11_module.__wrapped__(cfg, SimpleNamespace(config=config))
+        config.stash[plugin_mod._RAW_INSTANCE] = module.raw
+    _run(config)
+    assert collected.calls == ([] if runtime else ["C_Finalize"])
+    assert executing.calls == (["C_Finalize"] if runtime else [])
+    assert len(_teardown_records(log)) == 1

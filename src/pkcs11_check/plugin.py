@@ -1300,9 +1300,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
     raw = config.stash.get(_RAW_INSTANCE, None)
     if raw is None:
-        # No testcase ever populated the raw instance, but loader-level traffic
-        # may still have counted: emit the session record before returning.
-        _plugin_counters.emit_session_record(config)
+        # A discovery-only unit has no session coverage. Its module may
+        # still need to release the initialization it acquired.
+        _finish_module(session, exitstatus, raw)
         return
 
     from pkcs11_check.fixtures import _build_ckm_alias_map
@@ -1442,10 +1442,19 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
                 }
             )
 
-    # Release per-process module resources after every ordinary test verdict and
-    # coverage read. A lifecycle finding is additive, but the process must still
-    # be non-green so isolated and non-isolated callers cannot accept it.
-    finalize_outcome = _finalize_on_teardown(config, raw)
+    _finish_module(session, exitstatus, raw)
+
+
+def _finish_module(session: pytest.Session, exitstatus: int, raw: Any) -> None:
+    """Release owned module state after verdicts and any session coverage."""
+    config = session.config
+    module = config.stash.get(_P11_MODULE, None)
+    owned = getattr(module, "owns_initialization", None)
+    if raw is None and module is not None and owned is True:
+        raw = module.raw
+    finalize_outcome = None
+    if raw is not None and owned is not False:
+        finalize_outcome = _finalize_on_teardown(config, raw)
     # After finalize: the teardown C_Finalize call itself lands in module_init.
     _plugin_counters.emit_session_record(config)
     if (

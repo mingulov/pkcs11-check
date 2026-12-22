@@ -237,6 +237,12 @@ def _detect_variant_via_pkcs11(config: pytest.Config) -> _CtsDetectionResult:
     pin = merged.pin.get_secret_value() if merged.pin else None
 
     p11 = load_module(Path(module_path), interface=interface)
+    if getattr(p11, "owns_initialization", None) is True:
+        # Collection can be the only module user, including on an early
+        # return. The pytest session owns this initialization until teardown.
+        from pkcs11_check._plugin_state import _P11_MODULE
+
+        config.stash[_P11_MODULE] = p11
     raw = p11.raw
     slots = get_slot_ids(raw)
     if not slots:
