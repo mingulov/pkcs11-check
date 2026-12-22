@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+from functools import partial
 from typing import Any
 
 import pytest
@@ -206,9 +207,15 @@ def test_command_names_and_order() -> None:
 
 
 def test_resolved_commands_are_real() -> None:
-    for name, command in _resolved_commands(_group()).items():
+    group = _group()
+    resolved = _resolved_commands(group)
+    for name, command in resolved.items():
         assert command.name == name
+        # A placeholder has a callback too, a partial.
         assert command.callback is not None, name
+        assert not isinstance(command.callback, partial), name
+        assert command.rich_markup_mode == group.rich_markup_mode, name
+    assert "Examples:" in resolved["test"].epilog
 
 
 def test_stored_summaries_match_the_commands() -> None:

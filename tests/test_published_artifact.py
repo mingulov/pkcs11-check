@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from functools import partial
 from importlib.metadata import PackageNotFoundError, entry_points, version
 from pathlib import Path
 from typing import Any
@@ -90,7 +91,8 @@ def test_every_cli_command_loads() -> None:
     names = group.list_commands(ctx)
     assert "test" in names
     for name in names:
-        assert group.get_command(ctx, name).callback is not None, name
+        callback = group.get_command(ctx, name).callback
+        assert callback is not None and not isinstance(callback, partial), name
 
 
 def test_pytest11_entry_point_loads_the_plugin() -> None:
