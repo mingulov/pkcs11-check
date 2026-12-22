@@ -6,9 +6,14 @@ import ast
 import re
 import subprocess
 import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_DOCS = [
@@ -40,51 +45,42 @@ def test_public_docs_do_not_reference_workstation_paths_or_agent_plans() -> None
     assert offenders == []
 
 
-def test_no_exact_exception_pass_swallows() -> None:
-    offenders: list[str] = []
-    for path in _python_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ExceptHandler):
-                continue
-            if not isinstance(node.type, ast.Name) or node.type.id != "Exception":
-                continue
-            if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
-                offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
-    assert offenders == []
+@dataclass
+class _RawHygieneResult:
+    exception_pass: list[str] = field(default_factory=list)
+    shell_true: list[str] = field(default_factory=list)
+    sha1_context: list[str] = field(default_factory=list)
 
 
-def test_source_subprocess_calls_do_not_use_shell_true() -> None:
-    offenders: list[str] = []
-    for path in _python_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if not isinstance(node.func, ast.Attribute):
-                continue
-            if node.func.attr not in {"run", "Popen", "call", "check_call", "check_output"}:
-                continue
-            if getattr(node.func.value, "id", None) != "subprocess":
-                continue
+def _collect_raw_hygiene(tree: ast.Module, path: Path, result: _RawHygieneResult) -> None:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            if (
+                isinstance(node.type, ast.Name)
+                and node.type.id == "Exception"
+                and len(node.body) == 1
+                and isinstance(node.body[0], ast.Pass)
+            ):
+                result.exception_pass.append(f"{path}:{node.lineno}")
+            continue
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        module_name = getattr(node.func.value, "id", None)
+        if module_name == "subprocess" and node.func.attr in {
+            "run",
+            "Popen",
+            "call",
+            "check_call",
+            "check_output",
+        }:
             for keyword in node.keywords:
-                if keyword.arg == "shell" and isinstance(keyword.value, ast.Constant):
-                    if keyword.value.value is True:
-                        offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
-    assert offenders == []
-
-
-def test_sha1_calls_declare_non_security_use() -> None:
-    offenders: list[str] = []
-    for path in _python_files():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if not isinstance(node.func, ast.Attribute):
-                continue
-            if node.func.attr != "sha1" or getattr(node.func.value, "id", None) != "hashlib":
-                continue
+                if (
+                    keyword.arg == "shell"
+                    and isinstance(keyword.value, ast.Constant)
+                    and keyword.value.value is True
+                ):
+                    result.shell_true.append(f"{path}:{node.lineno}")
+        elif module_name == "hashlib" and node.func.attr == "sha1":
             has_context = any(
                 keyword.arg == "usedforsecurity"
                 and isinstance(keyword.value, ast.Constant)
@@ -92,7 +88,38 @@ def test_sha1_calls_declare_non_security_use() -> None:
                 for keyword in node.keywords
             )
             if not has_context:
-                offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
+                result.sha1_context.append(f"{path}:{node.lineno}")
+
+
+def _scan_raw_source_hygiene() -> _RawHygieneResult:
+    result = _RawHygieneResult()
+    for path in _python_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        _collect_raw_hygiene(tree, path.relative_to(REPO_ROOT), result)
+    return result
+
+
+@pytest.fixture(scope="module")
+def raw_hygiene() -> Callable[[], _RawHygieneResult]:
+    # Only successful scans are cached, and only for this module invocation.
+    # A bad source still fails each named test during its call, not its setup.
+    return cache(_scan_raw_source_hygiene)
+
+
+def test_no_exact_exception_pass_swallows(raw_hygiene: Callable[[], _RawHygieneResult]) -> None:
+    offenders = raw_hygiene().exception_pass
+    assert offenders == []
+
+
+def test_source_subprocess_calls_do_not_use_shell_true(
+    raw_hygiene: Callable[[], _RawHygieneResult],
+) -> None:
+    offenders = raw_hygiene().shell_true
+    assert offenders == []
+
+
+def test_sha1_calls_declare_non_security_use(raw_hygiene: Callable[[], _RawHygieneResult]) -> None:
+    offenders = raw_hygiene().sha1_context
     assert offenders == []
 
 
@@ -116,6 +143,43 @@ def test_legacy_crypto_reference_calls_are_explicitly_annotated() -> None:
             if expected not in source_lines[node.lineno - 1]:
                 offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
     assert offenders == []
+
+
+def test_raw_hygiene_scan_preserves_order_and_multiplicity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "src"
+    tests = tmp_path / "tests"
+    src.mkdir()
+    tests.mkdir()
+    monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
+    monkeypatch.setitem(globals(), "SOURCE_DIRS", [src, tests])
+    (src / "z.py").write_bytes(
+        (
+            "# café\r\n"
+            "try:\r\n"
+            "    try: run()\r\n"
+            "    except Exception: pass\r\n"
+            "except Exception: pass\r\n"
+            "subprocess.run(shell=True, shell=True)\r\n"
+            "subprocess.run(shell=1)\r\n"
+            "hashlib.sha1(usedforsecurity=0)\r\n"
+            "hashlib.sha1(usedforsecurity=False)\r\n"
+        ).encode()
+    )
+    (src / "a.py").write_bytes(b"subprocess.call(shell=True)")
+    (tests / "a.py").write_bytes(b"subprocess.run(shell=True)\n")
+
+    result = _scan_raw_source_hygiene()
+    z = src.relative_to(tmp_path) / "z.py"
+    assert result.exception_pass == [f"{z}:5", f"{z}:4"]  # ast.walk is breadth first.
+    assert result.shell_true == [
+        f"{src.relative_to(tmp_path) / 'a.py'}:1",
+        f"{z}:6",
+        f"{z}:6",
+        f"{tests.relative_to(tmp_path) / 'a.py'}:1",
+    ]
+    assert result.sha1_context == [f"{z}:8"]
 
 
 def test_third_party_sources_carry_license_metadata() -> None:
