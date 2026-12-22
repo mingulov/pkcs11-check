@@ -217,7 +217,7 @@ def test_the_binding_is_explicit_and_threads_see_the_process_value(
     worker = threading.Thread(target=read)
     worker.start()
     worker.join()
-    assert [type(e) for e in errors] == [TargetNotConfirmedError]
+    assert len(errors) == 1 and isinstance(errors[0], TargetNotConfirmedError)
 
 
 def test_a_sacrificial_token_scope_suspends_and_restores_the_binding(

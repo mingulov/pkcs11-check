@@ -12,6 +12,7 @@ import re
 from typing import Any, cast
 
 import pytest
+from _pytest.outcomes import OutcomeException
 
 from pkcs11_check._plugin_state import (
     _CLASSIFICATION_CURSOR as _CLASSIFICATION_CURSOR,
@@ -44,6 +45,7 @@ from pkcs11_check.core.subprocess_trace import (
     extract_subprocess_rv_trace,
 )
 from pkcs11_check.fixtures import MODULE_SESSION_CALL_FAILED_ATTR
+from pkcs11_check.raw.bootstrap import TargetNotConfirmedError, set_target_error_type
 
 _RV_TRACE_RAW_SOURCES = (
     "p11_raw_session",
@@ -340,6 +342,18 @@ def _report_is_fail_or_xfail(report: Any) -> bool:
     return raw == "failed" or (raw == "skipped" and getattr(report, "wasxfail", None) is not None)
 
 
+class TargetNotConfirmedOutcomeError(TargetNotConfirmedError, OutcomeException):
+    """A refused target as pytest sees it.
+
+    pytest caches a fixture's error only for ``Exception`` and ``OutcomeException``. Being
+    the second and not the first, this is one error per affected test, and neither a
+    test's ``except Exception`` nor its handlers for skip, xfail or fail can absorb it.
+    """
+
+
+set_target_error_type(TargetNotConfirmedOutcomeError)
+
+
 def _synthetic_unclassified_record(
     item: pytest.Item,
     report: Any,
@@ -357,6 +371,15 @@ def _synthetic_unclassified_record(
     excinfo = getattr(call, "excinfo", None)
     exc_type = getattr(excinfo, "type", None)
     exc = getattr(excinfo, "value", None)
+    if isinstance(exc, TargetNotConfirmedError):
+        # The measurement is missing and the cause is not attributed: it may be the module.
+        return Classification(
+            reason="probe_incomplete",
+            outcome="fail",
+            severity="HIGH",
+            label=item_nodeid(item),
+            summary=str(exc),
+        )
     if isinstance(exc, OutputLengthOverrunError):
         # N-003: the module returned CKR_OK claiming more output bytes than
         # buffer capacity -- provider malformed output (wrong_result), never
