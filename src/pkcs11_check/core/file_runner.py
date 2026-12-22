@@ -3824,11 +3824,35 @@ class IndependentUnitDisposition:
     reason: str | None
 
 
-def _independent_collect_root(root: Path, args: tuple[str, ...]) -> tuple[str, ...]:
+def independent_pytest_args(root: Path, pinned_ini: Path) -> tuple[str, ...]:
+    """Fixed stock plugins and exactly the empty invocation-owned config."""
+    if (
+        not pinned_ini.is_absolute()
+        or pinned_ini.resolve(strict=True) != pinned_ini
+        or not pinned_ini.is_file()
+        or pinned_ini.stat().st_size != len(b"[pytest]\n")
+        or pinned_ini.read_bytes() != b"[pytest]\n"
+    ):
+        raise ValueError("An exact clean independent pytest configuration is required")
+    return (
+        f"-c{pinned_ini}",
+        f"--rootdir={root}",
+        f"--confcutdir={root}",
+        "-pno:cacheprovider",
+        "-ppkcs11_check.plugin",
+        "-ppytest_timeout",
+        "-ppytest_reportlog.plugin",
+    )
+
+
+def _independent_collect_root(
+    root: Path, args: tuple[str, ...], *, pinned_ini: Path | None = None
+) -> tuple[str, ...]:
     """Pin the exact admitted root; private cwd is not pytest's collection root."""
     if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir():
         raise ValueError("An exact canonical collection root is required")
     pinned = f"--rootdir={root}"
+    fixed = () if pinned_ini is None else independent_pytest_args(root, pinned_ini)
     normalized: list[str] = []
     remaining = iter(args)
     for argument in remaining:
@@ -3838,14 +3862,24 @@ def _independent_collect_root(root: Path, args: tuple[str, ...]) -> tuple[str, .
             argument
             in {"--", "--rootdir", "--report-log", "--override-ini", "--override_ini", "-p"}
             or argument.startswith(("--report-log=", "--override-ini=", "--override_ini="))
-            or (argument.startswith("-p") and argument != "-pno:cacheprovider")
+            or (
+                argument.startswith("-p")
+                and argument != "-pno:cacheprovider"
+                and argument not in fixed
+            )
             or argument.startswith("-o")
+            or (
+                argument.startswith(("-c", "--inifilename", "--confcutdir"))
+                and argument not in fixed
+            )
             or (argument.startswith("--rootdir=") and argument != pinned)
         ):
             raise ValueError("Unexpected root, reporting or pytest extension override")
         normalized.append(argument)
     if normalized.count(pinned) > 1:
         raise ValueError("More than one collection root")
+    if fixed and any(normalized.count(token) != 1 for token in fixed):
+        raise ValueError("Independent pytest configuration or plugins are not pinned")
     if pinned not in normalized:
         normalized.append(pinned)
     return tuple(normalized)
@@ -4011,8 +4045,9 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     retain_disposition: Callable[[IndependentUnitDisposition], None] | None = None,
     accounting: IndependentRunAccounting | None = None,
     portable_root: Path | None = None,
+    pinned_ini: Path | None = None,
 ) -> tuple[int, ScheduleResult]:
-    """Private ordinary-file executor; no production caller, resume, replay or sharding.
+    """Independent ordinary-file executor; no resume, replay or sharding.
 
     Caller owns admission, process policy and output reservation. Supply the actual
     stock collection root, reviewed effective pytest arguments, fixed closed
@@ -4037,11 +4072,20 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
         units, collection_root, portable_root=portable_root
     )
     targets = {worker.target.alias: worker for worker in workers}
+    if pinned_ini is not None and pinned_ini != private_root / "pytest.ini":
+        raise ValueError("A fixed invocation-owned pytest configuration is required")
     extra_args = {
-        row.target.alias: _independent_collect_root(collection_root, row.pytest_args)
+        row.target.alias: _independent_collect_root(
+            collection_root, row.pytest_args, pinned_ini=pinned_ini
+        )
         for row in workers
     }
     for worker in workers:
+        if (
+            pinned_ini is not None
+            and worker.environment.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD") != "1"
+        ):
+            raise ValueError("Independent collection cannot use ambient pytest plugins")
         # Keep recovery, ambient pytest hooks and counters wiring in the serial
         # caller until explicitly integrated with reviewed independent policy.
         if any(
@@ -4077,7 +4121,7 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
             ),
             env=worker.environment,
             target_environment=lambda base: bind_environment(base, worker.binding),
-            timeout=timeout,
+            timeout=_unit_timeout_seconds(timeout, "file", num_tests=len(unit.display_ids)),
             private_root=private_root,
         )
         scope = prepared.directory / "allowed.txt"

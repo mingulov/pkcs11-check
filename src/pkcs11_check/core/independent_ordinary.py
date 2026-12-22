@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
@@ -14,7 +15,11 @@ from pkcs11_check.core.collection import (
     CollectionCompletion,
     collect_pytest_items_authoritative,
 )
-from pkcs11_check.core.file_runner import IndependentFileUnit, IndependentFileWorker
+from pkcs11_check.core.file_runner import (
+    IndependentFileUnit,
+    IndependentFileWorker,
+    independent_pytest_args,
+)
 from pkcs11_check.core.local_workers import PreparedTarget
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.target_runtime import ChildTarget, require_request_module
@@ -99,6 +104,8 @@ def bind_independent_file_workers(
     base_args: tuple[str, ...],
     *,
     generation: str,
+    pinned_ini: Path | None = None,
+    collection_root: Path | None = None,
 ) -> tuple[IndependentFileWorker[ChildTarget], ...]:
     """Build child arguments from the immutable, already prepared target bindings."""
     if not prepared or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", generation):
@@ -113,6 +120,11 @@ def bind_independent_file_workers(
     }
     if any(arg == "--" or arg.partition("=")[0] in reserved for arg in base_args):
         raise ValueError("Base pytest arguments contain independent worker target overrides")
+    if (pinned_ini is None) != (collection_root is None):
+        raise ValueError("Independent pytest configuration and collection root must agree")
+    fixed: tuple[str, ...] = ()
+    if pinned_ini is not None and collection_root is not None:
+        fixed = independent_pytest_args(collection_root, pinned_ini)
     workers = []
     for worker in prepared:
         request, proof = worker.binding
@@ -125,13 +137,17 @@ def bind_independent_file_workers(
         ):
             raise ValueError("Incomplete independent worker proof")
         require_request_module(request, module, interface)
+        environment = worker.environment(include_credentials=True)
+        if fixed:
+            environment.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONDONTWRITEBYTECODE="1")
         workers.append(
             IndependentFileWorker(
                 PreparedTarget(worker.alias, proof.binding, generation),
                 worker.binding,
-                MappingProxyType(worker.environment(include_credentials=True)),
+                MappingProxyType(environment),
                 (
                     *base_args,
+                    *fixed,
                     "--p11-module",
                     str(module.resolve(strict=True)),
                     "--p11-interface",
@@ -148,7 +164,12 @@ def bind_independent_file_workers(
 
 class _IndependentCollection(Protocol):
     def __call__(
-        self, targets: list[str], pytest_args: list[str], *, env: dict[str, str]
+        self,
+        targets: list[str],
+        pytest_args: list[str],
+        *,
+        env: dict[str, str],
+        timeout: int | None = None,
     ) -> tuple[list[CollectedPytestItem], list[CollectedSkip], CollectionCompletion]: ...
 
 
@@ -160,6 +181,7 @@ def confirm_independent_file_collection[Binding](
     collection: _IndependentCollection = collect_pytest_items_authoritative,
     bind_environment: Callable[[Mapping[str, str], Binding], Mapping[str, str]] | None = None,
     portable_root: Path | None = None,
+    collection_timeout: int | None = None,
 ) -> tuple[IndependentFileUnit, ...]:
     """Book a common exact roster; equal client files are not collection proof.
 
@@ -210,7 +232,12 @@ def confirm_independent_file_collection[Binding](
                 env = dict(bind_environment(env, worker.binding))
             if any(key.upper() in restricted | {"PYTEST_ADDOPTS", "PYTEST_PLUGINS"} for key in env):
                 raise ValueError
-            rows, skips, ended = collection(targets.copy(), args, env=env)
+            if collection_timeout is None:
+                rows, skips, ended = collection(targets.copy(), args, env=env)
+            else:
+                rows, skips, ended = collection(
+                    targets.copy(), args, env=env, timeout=collection_timeout
+                )
             if (
                 ended.completed is not True
                 or ended.collect_failed is not False
@@ -242,7 +269,7 @@ def confirm_independent_file_collection[Binding](
             if first is not None and (current != first or marker_contract != original_markers):
                 raise ValueError
             first, original_markers = current, marker_contract
-        except (OSError, RuntimeError, TypeError, ValueError):
+        except (OSError, RuntimeError, TypeError, ValueError, subprocess.TimeoutExpired):
             raise ValueError(f"Worker {index} collection was not confirmed") from None
     assert first is not None
     return first

@@ -16,7 +16,7 @@ import tomllib
 from collections.abc import Generator, Sequence
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any, TypedDict, TypeGuard
 
 import pytest
 
@@ -1541,11 +1541,17 @@ def _synthetic_incomplete_completion(exit_code: int) -> CollectionCompletion:
     )
 
 
+class _CollectionProcessBound(TypedDict, total=False):
+    timeout: int
+
+
 def _run_collection_helper(
     targets: list[str],
     pytest_args: list[str],
     env: dict[str, str] | None,
     cwd: Path | str | None,
+    *,
+    timeout: int | None = None,
 ) -> tuple[list[CollectedPytestItem], list[CollectedSkip], CollectionCompletion]:
     """Run the collection helper child and load its manifest + signal.
 
@@ -1581,6 +1587,7 @@ def _run_collection_helper(
             "--output",
             str(output_path),
         ]
+        bound: _CollectionProcessBound = {} if timeout is None else {"timeout": timeout}
         completed = subprocess.run(
             cmd,
             check=False,
@@ -1591,6 +1598,7 @@ def _run_collection_helper(
             errors="replace",
             env=dict(env if env is not None else os.environ),
             cwd=cwd,
+            **bound,
         )
 
         if completed.returncode not in {0, 5}:
@@ -1627,6 +1635,7 @@ def collect_pytest_items_authoritative(
     *,
     env: dict[str, str] | None = None,
     cwd: Path | str | None = None,
+    timeout: int | None = None,
 ) -> tuple[list[CollectedPytestItem], list[CollectedSkip], CollectionCompletion]:
     """Fresh structured collection with the completion signal (count path).
 
@@ -1636,7 +1645,11 @@ def collect_pytest_items_authoritative(
     """
     child_env = dict(env if env is not None else os.environ)
     child_env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
-    return _run_collection_helper(targets, pytest_args, child_env, cwd)
+    if timeout is None:
+        return _run_collection_helper(targets, pytest_args, child_env, cwd)
+    if type(timeout) is not int or timeout < 1:
+        raise ValueError("Authoritative collection timeout must be a positive integer")
+    return _run_collection_helper(targets, pytest_args, child_env, cwd, timeout=timeout)
 
 
 def _ignore_hookcall(hook_name: str, hook_impls: Any, kwargs: Any) -> None:

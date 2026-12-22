@@ -4583,6 +4583,9 @@ def test_command(
     slot: int = typer.Option(0, "--slot", help="Slot index"),
     uri: str | None = typer.Option(None, "--uri", help="Select one target by its PKCS#11 URI."),
     workers: int = typer.Option(1, "--workers", min=1, help="Upper bound on independent workers."),
+    worker_config: Path | None = typer.Option(
+        None, "--worker-config", help="Private worker list for the independent public-file pilot."
+    ),
     destructive: bool = typer.Option(
         False, "--destructive", help="Enable destructive tests", rich_help_panel="Advanced"
     ),
@@ -4798,6 +4801,36 @@ def test_command(
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
+    if worker_config is not None:
+        from pkcs11_check.cli._independent_test import (
+            admit_ordinary_independent_test,
+            run_ordinary_independent_test,
+        )
+
+        try:
+            request = admit_ordinary_independent_test(
+                ctx,
+                config=worker_config,
+                module=module,
+                interface=interface,
+                targets=targets,
+                isolation=isolation,
+                output=output,
+                output_file=output_file,
+                junit_file=junit_file,
+                requested=workers,
+                timeout=timeout,
+            )
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from None
+        except (OSError, RuntimeError):
+            raise typer.BadParameter("Independent worker admission was not confirmed") from None
+        try:
+            code = run_ordinary_independent_test(request, console)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            typer.echo("Independent worker preparation or publication was not confirmed.", err=True)
+            raise typer.Exit(2) from None
+        raise typer.Exit(code)
     from pkcs11_check.cli._target_options import cli_target_request
     from pkcs11_check.core.target_runtime import (
         ChildTarget,

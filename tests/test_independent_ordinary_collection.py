@@ -1,5 +1,6 @@
 """Recorded collection contracts; no child or provider is invoked."""
 
+import subprocess
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -91,3 +92,16 @@ def test_confirm_rejects_repeated_worker_and_unpinned_inputs_before_collection(
             tmp_path, (tmp_path / "not_called.py",), (first, first), collection=collect
         )
     collect.assert_not_called()
+
+
+def test_independent_collection_timeout_refusal_never_retargets_or_exposes_command(tmp_path: Path):
+    source = tmp_path / "test_arithmetic.py"
+    source.write_text("def test_square():\n    assert 8 * 8 == 64\n", encoding="utf-8")
+    collect = Mock(side_effect=subprocess.TimeoutExpired(["private-recording"], 7))
+    with pytest.raises(ValueError, match="Worker 1 collection was not confirmed") as result:
+        confirm_independent_file_collection(
+            tmp_path, (source,), _recorded_workers(), collection=collect, collection_timeout=7
+        )
+    collect.assert_called_once()
+    assert collect.call_args.kwargs["timeout"] == 7
+    assert "private-recording" not in str(result.value)

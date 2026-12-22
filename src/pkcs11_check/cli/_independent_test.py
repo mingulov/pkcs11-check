@@ -1,0 +1,223 @@
+"""Opt-in ordinary-file pilot for independently reserved public targets."""
+
+from __future__ import annotations
+
+import os
+import sys
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
+from pkcs11_check.core.file_runner import IndependentRunAccounting, run_independent_file_units
+from pkcs11_check.core.independent_ordinary import (
+    bind_independent_file_workers,
+    confirm_independent_file_collection,
+)
+from pkcs11_check.core.private_target_attestation import (
+    prepare_target_attestation,
+    verify_target_attestation,
+)
+from pkcs11_check.core.target_runtime import child_target_environment
+from pkcs11_check.core.test_selection import get_testcases_root
+from pkcs11_check.core.worker_config import WorkerSpec, bind_worker_environments, read_worker_config
+from pkcs11_check.core.worker_preparation import prepare_local_workers, verify_worker_capabilities
+
+if TYPE_CHECKING:
+    import typer
+    from rich.console import Console
+
+
+# Initial reviewed normal known-answer files only. Do not select by a broad
+# package, name substring, or path supplied by a provider/configuration.
+_FILES = frozenset(
+    {
+        "characterization/probe_public_digest.py",
+        "characterization/probe_sha2.py",
+        "characterization/probe_digest_families.py",
+    }
+)
+_OPTIONS = frozenset(
+    {
+        "worker_config",
+        "targets",
+        "module",
+        "interface",
+        "workers",
+        "isolation",
+        "timeout",
+        "output",
+        "output_file",
+        "junit_file",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class OrdinaryIndependentRequest:
+    module: Path
+    interface: str
+    root: Path
+    files: tuple[Path, ...]
+    workers: tuple[WorkerSpec, ...] = field(repr=False)
+    output: Path
+    junit: Path | None
+    requested: int
+    timeout: int
+
+
+def admit_ordinary_independent_test(
+    ctx: typer.Context,
+    *,
+    config: Path,
+    module: Path,
+    interface: str,
+    targets: list[str] | None,
+    isolation: str,
+    output: str,
+    output_file: str | None,
+    junit_file: str | None,
+    requested: int,
+    timeout: int,
+) -> OrdinaryIndependentRequest:
+    """Finish cheap refusals before opening the provider or creating output."""
+    if sys.platform != "linux" or isolation not in {"auto", "file"} or output != "json":
+        raise ValueError("This worker-config pilot needs Linux, file isolation, and JSON output")
+    for key in ctx.params.keys() - _OPTIONS:
+        source = ctx.get_parameter_source(key)
+        if source is not None and source.name != "DEFAULT":
+            raise ValueError("Worker config cannot be combined with other explicit run settings")
+    if os.path.lexists("pkcs11_check.toml") or any(
+        key.upper().startswith(("P11TEST_", "PKCS11_CHECK_")) for key in os.environ
+    ):
+        raise ValueError("Use worker config without global test settings or a run-wide selector")
+    disabled, _ = resolve_disabled_nodeids(disabled_tests_file=None)
+    if disabled:
+        raise ValueError("Independent public pilot cannot bypass an active disabled baseline")
+    if type(timeout) is not int or timeout < 1:
+        raise ValueError("Independent local workers need a positive timeout")
+    if type(requested) is not int or requested < 1:
+        raise ValueError("Independent local workers need a positive width")
+    root = get_testcases_root()
+    if not targets:
+        raise ValueError("Select explicit reviewed public whole test files")
+    files: list[Path] = []
+    for spelling in targets:
+        raw = Path(spelling)
+        file = raw if raw.is_absolute() else root / raw
+        if (
+            not file.is_relative_to(root)
+            or file.relative_to(root).as_posix() not in _FILES
+            or file.resolve(strict=True) != file
+            or not file.is_file()
+            or file in files
+        ):
+            raise ValueError("Select explicit reviewed public whole test files")
+        files.append(file)
+    if output_file is None:
+        raise ValueError("Give an explicit results.json path in a new run directory")
+    result = Path(output_file).absolute()
+    parent = result.parent
+    if (
+        result.name != "results.json"
+        or os.path.lexists(parent)
+        or not parent.parent.is_dir()
+        or parent.parent.resolve(strict=True) != parent.parent
+    ):
+        raise ValueError("Give a results.json path in a fresh direct run directory")
+    junit = Path(junit_file).absolute() if junit_file is not None else None
+    if junit is not None and junit != parent / "junit.xml":
+        raise ValueError("The optional JUnit path is junit.xml in the new run directory")
+    module = module.resolve(strict=True)
+    if not module.is_file():
+        raise ValueError("One external provider module file is required")
+    workers = read_worker_config(config)
+    if any(row.pin_env is not None or row.so_pin_env is not None for row in workers):
+        raise ValueError("The independent public pilot does not take PIN references")
+    return OrdinaryIndependentRequest(
+        module, interface, root, tuple(files), workers, result, junit, requested, timeout
+    )
+
+
+def _host_bound() -> int:
+    """Conservative available width; it is not evidence of exclusive physical cores."""
+    try:
+        limit = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return 1
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text(encoding="ascii").split()
+        if quota != "max":
+            if int(quota) <= 0 or int(period) <= 0:
+                return 1
+            limit = min(limit, max(1, int(quota) // int(period)))
+    except FileNotFoundError:
+        pass  # Some supported Linux hosts do not use cgroups v2.
+    except (OSError, ValueError):
+        return 1
+    return max(1, limit)
+
+
+def run_ordinary_independent_test(request: OrdinaryIndependentRequest, console: Console) -> int:
+    from pkcs11_check.cli.test_cmd import _new_run_id
+
+    directory = request.output.parent
+    directory.mkdir(mode=0o700)
+    private = directory / "private"
+    private.mkdir(mode=0o700)
+    discovery = private / "targets"
+    discovery.mkdir(mode=0o700)
+    counts = private / "counters"
+    counts.mkdir(mode=0o700)
+    pinned_ini = private / "pytest.ini"
+    with pinned_ini.open("xb") as ini:
+        ini.write(b"[pytest]\n")
+    environment = bind_worker_environments(request.workers, baseline=os.environ, source_env={})
+    prepared = prepare_local_workers(
+        request.module, request.interface, environment, discovery, timeout=request.timeout
+    )
+    verify_worker_capabilities(tuple(entry.manifest for entry in prepared))
+    generation = uuid.uuid4().hex
+    workers = bind_independent_file_workers(
+        prepared,
+        request.module,
+        request.interface,
+        ("--timeout", str(request.timeout), "-q", "--tb=short", "--no-header"),
+        generation=generation,
+        pinned_ini=pinned_ini,
+        collection_root=request.root,
+    )
+    units = confirm_independent_file_collection(
+        request.root,
+        request.files,
+        workers,
+        bind_environment=lambda env, binding: child_target_environment(env, binding=binding),
+        collection_timeout=120,
+    )
+    report = IsolatedReportConfig(
+        "json", request.output, jsonl_path=directory / "report.jsonl", junit_path=request.junit
+    )
+    code, schedule = run_independent_file_units(
+        units,
+        workers,
+        collection_root=request.root,
+        private_root=private,
+        state_file=private / "state.json",
+        report_config=report,
+        requested=request.requested,
+        host_limit=_host_bound(),
+        timeout=request.timeout,
+        prepare_attestation=prepare_target_attestation,
+        verify_attestation=verify_target_attestation,
+        bind_environment=lambda env, binding: child_target_environment(env, binding=binding),
+        console=console,
+        accounting=IndependentRunAccounting(_new_run_id(), counts),
+        pinned_ini=pinned_ini,
+    )
+    console.print(
+        f"Independent workers: requested {schedule.requested}, admitted {schedule.admitted}, "
+        f"peak {schedule.peak} in flight (scheduler observation)."
+    )
+    return code

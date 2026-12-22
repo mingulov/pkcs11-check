@@ -27,6 +27,54 @@ broken local test code from being counted as provider evidence.
 uv run pkcs11-check test --module /path/to/module.so --pin 1234
 ```
 
+### Independent local workers (Linux pilot)
+
+Use an existing, independently reserved test target for each worker. The
+private worker file must be a regular file owned by the caller and not
+accessible to group or other users. Each entry has a distinct alias and
+one selector. A numeric `slot` is the index in the current inventory, not
+the provider-assigned numeric slot ID. A `uri` is an alternative selector.
+Do not include a global selector or PIN in a worker-config run.
+
+```toml
+[[worker]]
+id = "test-a"
+slot = 0
+
+[[worker]]
+id = "test-b"
+slot = 1
+```
+
+```bash
+pkcs11-check test --module /path/to/module.so --worker-config workers.toml \
+  --workers 2 --isolation file --output json \
+  --output-file ./new-run/results.json \
+  characterization/probe_public_digest.py characterization/probe_sha2.py
+```
+
+The example requires two genuinely independent prepared targets. The
+command will not initialize, reset, or provision them. Use provider settings
+that do not depend on the working directory; paths in those settings
+should be absolute. The current pilot
+only accepts explicit whole files from the built-in public digest checks
+(`probe_public_digest.py`, `probe_sha2.py`, `probe_digest_families.py`).
+It does not accept a PIN, resume, recovery, a different test selection,
+or plan/attempt options. Use a new run directory. It contains one
+`results.json` and `report.jsonl`; optionally request
+`--junit-file ./new-run/junit.xml`. Keep the private run material on the
+test host.
+
+`--workers` is an upper bound, not a way to run several local workers
+against one target. The reported in-flight peak is a scheduler count, not
+a measurement of simultaneous provider activity. Without a worker list, the existing path remains
+serial at every width. Profile still describes one selected target.
+Different slot numbers, credentials, or module hashes do not by themselves
+prove independent resources. Do not reuse a target whose work or cleanup
+could not be confirmed. This pilot is not qualified for general provider
+suites, mixed authenticated workloads, distributed plans, or non-Linux
+hosts.
+
 ### Shared or network HSMs
 
 Run against a **dedicated, disposable test token or partition**. Use one
