@@ -11,7 +11,7 @@ import pytest
 from pkcs11_check.cli import fetch_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.corpus_snapshot import DIGEST_FIELD, matches_source_pin
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 runner = PlainCliRunner()
 PIN = {
@@ -43,7 +43,7 @@ def _status(root: Path, receipt: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     args = ["fetch-data", "--data-dir", str(root), "--status"]
     rich = runner.invoke(app, args)
     assert rich.exit_code == 0, (rich.exception, rich.output)
-    machine = runner.invoke(app, [*args, "--output", "json"])
+    machine = PIPED.invoke(app, [*args, "--output", "json"])
     assert machine.exit_code == 0, machine.output
     assert path.read_bytes() == raw and {p.relative_to(root) for p in root.rglob("*")} == before
     row = json.loads(machine.stdout)["sources"]["demo"]
@@ -134,7 +134,7 @@ def test_ambiguous_receipt_cannot_choose_the_last_value(
     path = tmp_path / "versions.json"
     path.write_bytes(raw)
     args = ["fetch-data", "--data-dir", str(tmp_path), "--status", "-o", "json"]
-    result = runner.invoke(app, args)
+    result = PIPED.invoke(app, args)
     assert result.exit_code == 0
     rows = json.loads(result.stdout)["sources"]
     assert rows["demo"]["state"] == "unrecorded" and rows["demo"]["fetched"] is None

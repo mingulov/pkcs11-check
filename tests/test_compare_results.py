@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 from typer import Exit
-from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
 from pkcs11_check.core._report_records import (
@@ -24,7 +23,7 @@ from pkcs11_check.core.compare_results import (
     status_class,
 )
 from pkcs11_check.core.file_runner import UNIT_STATUS_PRIORITY
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 # Strip ANSI CSI sequences so colorized stderr still exposes the plain fault line.
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -118,7 +117,7 @@ def test_cli_exit_0_when_no_regression(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "passed")], {"passed": 1})
-    r = CliRunner().invoke(app, ["compare-results", str(base), str(curr)])
+    r = PlainCliRunner().invoke(app, ["compare-results", str(base), str(curr)])
     assert r.exit_code == 0
 
 
@@ -127,7 +126,7 @@ def test_cli_exit_1_on_regression(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "crashed")], {"crashed": 1})
-    r = CliRunner().invoke(app, ["compare-results", str(base), str(curr)])
+    r = PlainCliRunner().invoke(app, ["compare-results", str(base), str(curr)])
     assert r.exit_code == 1
 
 
@@ -136,12 +135,12 @@ def test_cli_no_fail_forces_exit_0_on_regression(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "crashed")], {"crashed": 1})
-    r = CliRunner().invoke(app, ["compare-results", str(base), str(curr), "--no-fail"])
+    r = PlainCliRunner().invoke(app, ["compare-results", str(base), str(curr), "--no-fail"])
     assert r.exit_code == 0
 
 
 def test_cli_exit_2_on_missing_file(tmp_path: Path) -> None:
-    r = CliRunner().invoke(
+    r = PlainCliRunner().invoke(
         app, ["compare-results", str(tmp_path / "nope.json"), str(tmp_path / "nope2.json")]
     )
     assert r.exit_code == 2
@@ -330,9 +329,7 @@ def test_cli_output_json_option_is_recognized(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "passed")], {"passed": 1})
-    result = _plain_runner.invoke(
-        app, ["compare-results", str(base), str(curr), "--output", "json"]
-    )
+    result = PIPED.invoke(app, ["compare-results", str(base), str(curr), "--output", "json"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.stdout)
     assert payload["verdict"] == "no-regressions"
@@ -531,9 +528,7 @@ def test_json_cli_reads_verdict_and_metadata_from_the_same_revision(
         return data
 
     monkeypatch.setattr(Path, "read_text", refresh_after_read)
-    result = _plain_runner.invoke(
-        app, ["compare-results", str(base), str(curr), "--output", "json"]
-    )
+    result = PIPED.invoke(app, ["compare-results", str(base), str(curr), "--output", "json"])
     assert result.exit_code == 1, result.output
     payload = json.loads(result.stdout)
     assert payload["new_failures"] == ["a.py"]
@@ -833,9 +828,7 @@ def test_cli_json_exit_0_clean(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "passed")], {"passed": 1})
-    result = _plain_runner.invoke(
-        app, ["compare-results", str(base), str(curr), "--output", "json"]
-    )
+    result = PIPED.invoke(app, ["compare-results", str(base), str(curr), "--output", "json"])
     assert result.exit_code == 0, result.output
     assert result.stderr == ""
     assert json.loads(result.stdout)["verdict"] == "no-regressions"
@@ -846,9 +839,7 @@ def test_cli_json_exit_1_on_regression(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "crashed")], {"crashed": 1})
-    result = _plain_runner.invoke(
-        app, ["compare-results", str(base), str(curr), "--output", "json"]
-    )
+    result = PIPED.invoke(app, ["compare-results", str(base), str(curr), "--output", "json"])
     assert result.exit_code == 1, result.output
     assert result.stderr == ""
     payload = json.loads(result.stdout)
@@ -861,9 +852,7 @@ def test_cli_json_exit_1_on_ordinary_unknown(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "weird")], {"passed": 1})
-    result = _plain_runner.invoke(
-        app, ["compare-results", str(base), str(curr), "--output", "json"]
-    )
+    result = PIPED.invoke(app, ["compare-results", str(base), str(curr), "--output", "json"])
     assert result.exit_code == 1, result.output
     assert result.stderr == ""
     assert json.loads(result.stdout)["verdict"] == "regressions"
@@ -874,7 +863,7 @@ def test_cli_json_no_fail_reports_regressions_with_exit_0(tmp_path: Path) -> Non
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "crashed")], {"crashed": 1})
-    result = _plain_runner.invoke(
+    result = PIPED.invoke(
         app, ["compare-results", str(base), str(curr), "--output", "json", "--no-fail"]
     )
     assert result.exit_code == 0, result.output
@@ -886,9 +875,7 @@ def test_cli_json_missing_file_reports_envelope_on_stdout(tmp_path: Path) -> Non
     missing = tmp_path / "nope.json"
     curr = tmp_path / "c.json"
     _write(curr, [("a.py", "passed")], {"passed": 1})
-    result = _plain_runner.invoke(
-        app, ["compare-results", str(missing), str(curr), "--output", "json"]
-    )
+    result = PIPED.invoke(app, ["compare-results", str(missing), str(curr), "--output", "json"])
     assert result.exit_code == 2, result.output
     assert result.stderr == ""
     expected = {"status": "error", "errors": [f"{missing} not found"]}
@@ -907,7 +894,7 @@ def test_cli_json_malformed_reports_envelope_on_stdout(tmp_path: Path) -> None:
         raise AssertionError("fixture must be malformed")
     except json.JSONDecodeError as exc:
         detail = f"invalid results JSON: {exc}"
-    result = _plain_runner.invoke(app, ["compare-results", str(bad), str(curr), "--output", "json"])
+    result = PIPED.invoke(app, ["compare-results", str(bad), str(curr), "--output", "json"])
     assert result.exit_code == 2, result.output
     assert result.stderr == ""
     assert json.loads(result.stdout) == {"status": "error", "errors": [detail]}
@@ -943,9 +930,7 @@ def test_cli_json_structural_invalid_reports_envelope_with_exit_1(
         except Exception as exc:  # pinning the live fault, whatever its type
             assert type(exc) is expected_type
             detail = str(exc)
-        result = _plain_runner.invoke(
-            app, ["compare-results", str(bad), str(curr), "--output", "json"]
-        )
+        result = PIPED.invoke(app, ["compare-results", str(bad), str(curr), "--output", "json"])
         assert result.exit_code == 1, (kind, result.output)
         assert result.stderr == "", kind
         # The envelope carries the ORIGINAL fault text (no invented taxonomy).
@@ -955,7 +940,7 @@ def test_cli_json_structural_invalid_reports_envelope_with_exit_1(
 def test_cli_text_structural_reraises_the_original_fault(tmp_path: Path) -> None:
     # CONTROL (green pre-fix): structural-invalid keeps today's exact
     # bytes + channel + code in text mode -- the new catch re-raises.
-    # (CliRunner stores the exception instead of rendering its traceback;
+    # (PlainCliRunner stores the exception instead of rendering its traceback;
     # the traceback OBJECT is pinned here and the real stderr bytes in the
     # subprocess test below.)
     curr = tmp_path / "c.json"
@@ -1054,9 +1039,7 @@ def test_cli_json_sentinel_is_no_regressions_with_exit_0(tmp_path: Path) -> None
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1, "total": 1})
     _write(curr, [("a.py", "passed"), ("t.py", "absent")], {"passed": 1, "total": 2})
-    result = _plain_runner.invoke(
-        app, ["compare-results", str(base), str(curr), "--output", "json"]
-    )
+    result = PIPED.invoke(app, ["compare-results", str(base), str(curr), "--output", "json"])
     assert result.exit_code == 0, result.output
     assert result.stderr == ""
     payload = json.loads(result.stdout)
@@ -1070,10 +1053,8 @@ def test_cli_json_ignores_verbose_with_fixed_shape(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed"), ("b.py", "passed")], {"passed": 2})
     _write(curr, [("a.py", "failed"), ("c.py", "passed")], {"passed": 1, "failed": 1})
-    plain = _plain_runner.invoke(app, ["compare-results", str(base), str(curr), "--output", "json"])
-    verbose = _plain_runner.invoke(
-        app, ["compare-results", str(base), str(curr), "--output", "json", "-v"]
-    )
+    plain = PIPED.invoke(app, ["compare-results", str(base), str(curr), "--output", "json"])
+    verbose = PIPED.invoke(app, ["compare-results", str(base), str(curr), "--output", "json", "-v"])
     assert plain.exit_code == 1, plain.output
     assert verbose.exit_code == 1, verbose.output
     assert verbose.stdout == plain.stdout
@@ -1091,9 +1072,7 @@ def test_json_envelope_is_byte_identical_to_die(
     missing = tmp_path / "nope.json"
     curr = tmp_path / "c.json"
     _write(curr, [("a.py", "passed")], {"passed": 1})
-    result = _plain_runner.invoke(
-        app, ["compare-results", str(missing), str(curr), "--output", "json"]
-    )
+    result = PIPED.invoke(app, ["compare-results", str(missing), str(curr), "--output", "json"])
     assert result.exit_code == 2, result.output
 
     detail = f"{missing} not found"

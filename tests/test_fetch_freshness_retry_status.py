@@ -28,7 +28,7 @@ from pkcs11_check.cli import fetch_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.cli.fetch_cmd import _load_manifest, _record_fetched_version
 from pkcs11_check.testcases.data import SOURCES_TOML
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 runner = PlainCliRunner()
 
@@ -669,7 +669,7 @@ class TestRetry:
 class TestJsonStatus:
     def test_output_json_without_status_is_usage_error(self, tmp_path: Path) -> None:
         """--output json without --status fails loud (exit 2), never renders rich."""
-        result = runner.invoke(app, ["fetch-data", "--output", "json", "--data-dir", str(tmp_path)])
+        result = PIPED.invoke(app, ["fetch-data", "--output", "json", "--data-dir", str(tmp_path)])
         assert result.exit_code == 2
         assert "--output json requires --status" in result.output
 
@@ -692,7 +692,7 @@ class TestJsonStatus:
         _record_fetched_version(stale, {**manifest[stale], "commit": "0" * 40}, tmp_path)
         (tmp_path / unrecorded).mkdir()
 
-        result = runner.invoke(
+        result = PIPED.invoke(
             app, ["fetch-data", "--status", "--output", "json", "--data-dir", str(tmp_path)]
         )
         assert result.exit_code == 0, result.output
@@ -731,7 +731,7 @@ class TestJsonStatus:
 
     def test_status_default_stays_rich(self, tmp_path: Path) -> None:
         """Bare --status keeps the human-readable report (no behavior change)."""
-        result = runner.invoke(app, ["fetch-data", "--status", "--data-dir", str(tmp_path)])
+        result = PIPED.invoke(app, ["fetch-data", "--status", "--data-dir", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert "Test vector data status" in result.output
         with pytest.raises(json.JSONDecodeError):

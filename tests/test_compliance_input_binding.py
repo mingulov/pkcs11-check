@@ -14,7 +14,7 @@ import pytest
 
 from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 
 
 def _saved(path: Path, module: Path, slot: int = 0) -> None:
@@ -64,7 +64,7 @@ def _run(module: Path, results: Path | None, slot: int = 0) -> Any:
     args = ["compliance-report", "-m", str(module), "--slot", str(slot)]
     if results is not None:
         args.extend(["--results", str(results)])
-    return PlainCliRunner().invoke(app, args)
+    return PIPED.invoke(app, args)
 
 
 def _visible(result: Any) -> tuple[int, dict[str, Any]]:

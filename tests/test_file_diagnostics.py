@@ -13,11 +13,8 @@ from pkcs11_check.cli import shard_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.shard_plan import load_shard_plan
 from pkcs11_check.core.sharding import DEFAULT_HEAVY_BASENAMES, plan_shards
-from tests.test_shard_planner import (
-    _plan_args,
-    _workload_sha,
-    runner,
-)
+from tests._plain_cli_runner import PIPED
+from tests.test_shard_planner import _plan_args, _workload_sha
 from tests.test_shard_planner import _planner_env as _planner_env
 
 
@@ -77,7 +74,7 @@ def test_file_advisory_precedes_publication(
 
     with patch.object(shard_cmd._err, "print", side_effect=before):
         # Explicit compatibility mode keeps the original concentration and warning.
-        result = runner.invoke(app, _plan_args(env, out, "--whole-files"))
+        result = PIPED.invoke(app, _plan_args(env, out, "--whole-files"))
     assert result.exit_code == 0, result.output
     assert seen == [False]
     assert "peak_files=3/4" in result.stderr
@@ -126,7 +123,7 @@ def test_file_weight_source_and_binding(
             encoding="ascii",
         )
         args.extend(("--duration-history", str(history)))
-    result = runner.invoke(app, args)
+    result = PIPED.invoke(app, args)
     assert result.exit_code == 0, result.output
     plan = load_shard_plan(out)
     assert plan.duration_history.status == status
@@ -175,7 +172,7 @@ def test_cold_guard_proves_and_writes_the_same_scopes(_planner_env: dict[str, Pa
         with patch.object(
             shard_cmd, "collect_portable_shard_items", wraps=shard_cmd.collect_portable_shard_items
         ) as collect:
-            result = runner.invoke(app, args)
+            result = PIPED.invoke(app, args)
         assert result.exit_code == 0, result.output
         plan = load_shard_plan(out)
         assert plan.duration_history.status == status

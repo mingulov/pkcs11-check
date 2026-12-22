@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import ctypes
 import hashlib
 import importlib.util
@@ -97,13 +98,24 @@ def test_generator_script_works_outside_repo_root(tmp_path: Path) -> None:
     workdir = tmp_path / "outside"
     workdir.mkdir()
 
+    # Never into the package: other test processes import and hash these files meanwhile,
+    # and a stale committed file would be repaired instead of reported.
     result = subprocess.run(
-        [sys.executable, str(script)], cwd=workdir, capture_output=True, text=True, encoding="utf-8"
+        [sys.executable, str(script), "--output-dir", str(tmp_path)],
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
 
     assert result.returncode == 0, result.stderr
-    assert (repo_root / "src/pkcs11_check/raw/types_std.py").is_file()
-    assert (repo_root / "src/pkcs11_check/raw/metadata_std.py").is_file()
+    for name in ("types_std.py", "metadata_std.py"):
+        generated = (tmp_path / name).read_text(encoding="utf-8")
+        committed = (repo_root / "src/pkcs11_check/raw" / name).read_text(encoding="utf-8")
+        # The layout depends on whether ruff is installed, the content does not.
+        assert ast.dump(ast.parse(generated)) == ast.dump(ast.parse(committed)), (
+            f"{name} is not what the generator writes; run scripts/generate_raw_standard.py"
+        )
 
 
 def test_generated_standard_symbols_cover_representative_values() -> None:

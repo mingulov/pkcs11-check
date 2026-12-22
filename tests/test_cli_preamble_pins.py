@@ -44,6 +44,13 @@ CASES: tuple[_Case, ...] = (
 
 IDS = [name for name, _ in CASES]
 
+
+@pytest.fixture(autouse=True)
+def _own_run_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pinned tests are called directly, without their class's own fixture."""
+    monkeypatch.chdir(tmp_path)
+
+
 # Normalized argv per occurrence ($T = tmp_path). Verified against the
 # invoke lists in tests/test_cli.py.
 ARGV: dict[str, list[str]] = {

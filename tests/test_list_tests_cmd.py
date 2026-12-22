@@ -11,7 +11,7 @@ import pytest
 from pkcs11_check.cli import list_tests_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 # Strips ANSI so assertions on message content hold regardless of the caller's
 # terminal environment (FORCE_COLOR/TERM). See tests/_plain_cli_runner.py.
@@ -156,7 +156,7 @@ def test_command_prints_nodeids_and_exits_zero(monkeypatch) -> None:
     monkeypatch.setattr(
         list_tests_cmd, "enumerate_nodeids", lambda *a, **k: ["a.py::t1", "b.py::t2"]
     )
-    result = runner.invoke(app, ["list-tests", "--match", "t"])
+    result = PIPED.invoke(app, ["list-tests", "--match", "t"])
     assert result.exit_code == 0
     assert "a.py::t1" in result.output
     assert "b.py::t2" in result.output
@@ -164,7 +164,7 @@ def test_command_prints_nodeids_and_exits_zero(monkeypatch) -> None:
 
 def test_command_zero_matches_exits_zero(monkeypatch) -> None:
     monkeypatch.setattr(list_tests_cmd, "enumerate_nodeids", lambda *a, **k: [])
-    result = runner.invoke(app, ["list-tests", "--match", "nope"])
+    result = PIPED.invoke(app, ["list-tests", "--match", "nope"])
     assert result.exit_code == 0
     assert "0 node-ids matched" in result.output
 
@@ -174,13 +174,13 @@ def test_command_collection_error_exits_one(monkeypatch) -> None:
         raise ValueError("pytest collection failed: boom")
 
     monkeypatch.setattr(list_tests_cmd, "enumerate_nodeids", _boom)
-    result = runner.invoke(app, ["list-tests", "--match", "t"])
+    result = PIPED.invoke(app, ["list-tests", "--match", "t"])
     assert result.exit_code == 1
     assert "boom" in result.output
 
 
 def test_command_registered_help() -> None:
-    result = runner.invoke(app, ["list-tests", "--help"])
+    result = PIPED.invoke(app, ["list-tests", "--help"])
     assert result.exit_code == 0
     assert "node-id" in result.output.lower() or "enumerate" in result.output.lower()
 
@@ -205,7 +205,7 @@ def test_command_atfile_target_never_smuggles_options(
     evil = tmp_path / "evil.txt"
     evil.write_text("-s\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["list-tests", f"@{evil}", "test_demo.py"])
+    result = PIPED.invoke(app, ["list-tests", f"@{evil}", "test_demo.py"])
     assert result.exit_code == 1
     assert "diagnostic::message" not in result.output
 
@@ -214,7 +214,7 @@ def test_command_dash_target_after_separator_fails_loud(tmp_path: Path, monkeypa
     """`-- -s` rides literal: loud file-not-found, never an option."""
     (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["list-tests", "--", "-s"])
+    result = PIPED.invoke(app, ["list-tests", "--", "-s"])
     assert result.exit_code == 1
     assert "-s" in result.output
 
@@ -223,7 +223,7 @@ def test_command_bare_dash_target_is_usage_error(tmp_path: Path, monkeypatch) ->
     """Control: bare `-s` dies in Typer parsing (exit 2), pre and post."""
     (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["list-tests", "-s"])
+    result = PIPED.invoke(app, ["list-tests", "-s"])
     assert result.exit_code == 2
     assert "No such option" in result.output
 
@@ -239,7 +239,7 @@ def test_command_prefixed_evil_target_never_collects(
     (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     for evil in ("./@evil", "./-k"):
-        result = runner.invoke(app, ["list-tests", evil])
+        result = PIPED.invoke(app, ["list-tests", evil])
         assert result.exit_code != 0
         assert "test_demo.py::test_case" not in result.output
 
@@ -338,7 +338,7 @@ def test_command_bracketed_cwd_skew_refuses_with_empty_stdout(
     # Relative outside arg: an absolute one breaks when the tmp root
     # itself contains a bracket (tier-2 R6). Whitespace-normalized
     # match: Rich wraps stderr at the terminal width (tier-2 R6).
-    result = runner.invoke(app, ["list-tests", "..", ".", "../../side/outside.py"])
+    result = PIPED.invoke(app, ["list-tests", "..", ".", "../../side/outside.py"])
     assert result.exit_code == 1
     assert result.stdout == ""
     assert "bracketed ancestor" in " ".join(result.stderr.split())
