@@ -1,83 +1,104 @@
 # pkcs11-check
 
-See how any PKCS#11 module really behaves - a broad, vendor-neutral test client
-for providers, HSMs, tokens, and cloud KMS.
+**Build reliable, interoperable and secure PKCS#11 implementations.**
 
-## What this is
+pkcs11-check is an independent, vendor-neutral test tool for developers and
+maintainers of PKCS#11 modules. Use it to check the API you implement, document
+its limits and catch changes before they reach applications.
 
-pkcs11-check is a broad, vendor-neutral test client for any PKCS#11 module -
-software tokens, HSMs, smart cards, cloud-KMS bridges, and internal or
-proprietary providers. It drives the module through >100k behavioral checks - a
-large hand-written suite of spec-conformance, CKR/API-negative, security, and
-fuzz tests, plus the major public crypto vector corpora (Wycheproof, NIST ACVP,
-CCTV, x509-limbo) - all with crash-survival, and shows what it supports, where it
-diverges from the spec or its peers, and where it breaks.
+An embedded token may support only a few mechanisms. A cloud KMS module may
+offer signing with keys that applications cannot import. In both cases the
+important questions are the same. What does the module advertise? Which calls
+work with the parameters your users need? Did the result match an independent
+reference? What changed since the last release?
 
-It maximizes coverage instead of stopping at the first incompatibility, and
-records every difference as evidence to investigate and compare - not a verdict.
-Large xfail/fail counts are normal: PKCS#11 cannot express many constraints (for
-example, there is no per-curve capability flag), so one capability gap
-multiplies across thousands of vectors. Both xfail and fail are recorded
-findings - how the module differed from the checked expectation - not defects in
-pkcs11-check. See [docs/interpreting-results.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/interpreting-results.md).
-
-## What it is not
-
-It does not replace your module's own tests - keep those; they are faster and
-know your internals. Think of pkcs11-check as an extra, exceptionally wide
-external client that exercises your module the way the real world will. It is not
-a compliance certification (no FIPS/CC), and its findings are hardening
-observations under a software-token threat model - not CVE claims against any
-project.
+[Developer Guide](https://github.com/mingulov/pkcs11-check/blob/main/docs/developer-guide.md)
+| [Try it with SoftHSM2](https://github.com/mingulov/pkcs11-check/blob/main/docs/getting-started-softhsm2.md)
+| [Read a report](https://github.com/mingulov/pkcs11-check/blob/main/docs/interpreting-results.md)
 
 ## Who it's for
 
-- *Building a PKCS#11 module?* Point pkcs11-check at it during development for a
-  broad, independent second opinion on how it behaves (it complements your own
-  unit tests, it does not replace them).
-- *Adopting or migrating?* Validate a module before you deploy, and confirm
-  parity when you switch providers, versions, or loaders
-  (`pkcs11-check compare-results` / `pkcs11-check compare-coverage`).
-- *Maintaining or comparing providers?* Produce reproducible behavioral
-  evidence to compare and discuss.
+| Your goal | Start here | What you can produce |
+| --- | --- | --- |
+| Bring up a new module | `info` and `profile --quick` | A first comparison of advertised capabilities and observed behavior |
+| Prepare a release | `test` and `pkcs11-check-report` | A grouped list of API deviations, failed operations and checks that need follow-up |
+| Change a provider, backend or version | `compare-results` and `compare-coverage` | A regression review for the operations your application uses |
+| Study several implementations | Repeat the same selection and record each configuration | A reproducible comparison with explicit gaps and limits |
+
+## What this is
+
+pkcs11-check calls your module through the public PKCS#11 interface. It
+covers PKCS#11 v2.40 through v3.2, including post-quantum mechanisms. The
+suite combines more than 100,000 checks across hand-written API tests and
+public vector sets. The selection, available data and module capabilities
+determine how many checks actually run.
+
+For example, a module can list a digest mechanism and return the expected
+number of bytes. A known-answer check also compares those bytes with an
+expected value. The [Provider Behavior Profile](https://github.com/mingulov/pkcs11-check/blob/main/docs/profile.md)
+helps you separate what the module reports from what you observed.
+
+## What it is not
+
+Keep your unit tests and run your actual applications. They cover internal
+details and integration paths that an external test client cannot see.
+A run does not certify FIPS or Common Criteria compliance or establish that a
+module is secure. A FAIL or XFAIL records a difference to investigate.
+One unsupported curve can affect many vectors. Review the operation, inputs
+and returned status before counting defects or making a security claim.
 
 ## Quick start
 
+Use Python 3.12 or later. For a first look with an installed release, check
+the available commands. This README describes the current source tree.
+
 ```bash
-# Install from PyPI
 pip install pkcs11-check
-
-# Or from source, pinned to this release (prefix the commands below with `uv run`)
-git clone --branch v0.4.0 https://github.com/mingulov/pkcs11-check
-cd pkcs11-check
-uv sync
-
-# Run against any PKCS#11 module you provide (needs an initialized token
-# with PIN 1234 - see "First run" below for a from-scratch SoftHSM2 setup)
-pkcs11-check test --module /path/to/module.so --pin 1234
+pkcs11-check --version
+pkcs11-check --help
 ```
 
-(See "First run in 60 seconds" below for a complete SoftHSM2 example. For
-container-based walkthroughs see [docs/docker-examples.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/docker-examples.md).)
+To use this checkout's commands from source, prefix them with `uv run` after
+installing the project.
+
+```bash
+git clone https://github.com/mingulov/pkcs11-check
+cd pkcs11-check
+uv sync
+uv run pkcs11-check --version
+```
+
+**Use a dedicated disposable test token or partition.** Ordinary tests can
+create persistent objects even without `--destructive`. See the
+[shared and network HSM guidance](https://github.com/mingulov/pkcs11-check/blob/main/docs/commands.md#shared-or-network-hsms)
+before testing a service. For a first public, read-only sample on an existing
+test module, see [Profile a configured test module](https://github.com/mingulov/pkcs11-check/blob/main/README.md#profile-a-configured-test-module).
 
 ### First run in 60 seconds (from PyPI)
 
+Install SoftHSM2 separately. Adjust the module path for your system and run
+these commands in the same shell. The demo store stays in `$DEMO` for review.
+
 ```bash
 pip install pkcs11-check
 
-# 1. Make a token (one-time; SoftHSM2 is the easiest provider)
-export SOFTHSM2_CONF="$HOME/softhsm2.conf"
-mkdir -p "$HOME/softhsm2-tokens"
-echo "directories.tokendir = $HOME/softhsm2-tokens" > "$SOFTHSM2_CONF"
-softhsm2-util --init-token --free --label demo --pin 1234 --so-pin 5678
+# 1. Use a fresh demo store. These PINs are for this throwaway token only.
+DEMO=$(mktemp -d) || exit 1
+export SOFTHSM2_CONF="$DEMO/softhsm2.conf"
+mkdir "$DEMO/tokens" || exit 1
+printf 'directories.tokendir = %s/tokens\n' "$DEMO" > "$SOFTHSM2_CONF" || exit 1
+softhsm2-util --init-token --free --label demo --pin 1234 --so-pin 5678 || exit 1
 
 # 2. Diagnose the setup (module loads? slot / PIN / token OK?)
 pkcs11-check doctor --module /usr/lib/softhsm/libsofthsm2.so --slot 0 --pin 1234
 
 # 3. Fast first run
 pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 --marker smoke
+```
 
-# 4. Optional: full coverage (downloads ~800 MB of vectors, then runs the suite)
+For a wider run, keep the same shell and demo token.
+
+```bash
 pkcs11-check fetch-data all
 pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0
 ```
@@ -91,8 +112,8 @@ Two non-obvious rules:
   vectors. Downloaded suites such as Wycheproof and ACVP need their own data;
   without it, those cases are skipped and the bundled checks still run.
 
-If anything fails, run **`pkcs11-check doctor`** first - it checks the module,
-slot, PIN, token, and data, and prints the exact next step for each problem.
+Use **`pkcs11-check doctor`** to diagnose the setup. It checks login only when
+a PIN is supplied. Verify the configuration before repeating a failed login.
 
 For large runs against software tokens that sync every write to disk (not
 SoftHSM2), a RAM disk can help; see [docs/ram-disk-token-files.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/ram-disk-token-files.md).
@@ -197,7 +218,7 @@ quality.json
 
 ## Test suite
 
-Test categories:
+Examples of what the suite checks
 
 | Category | Description |
 |----------|-------------|
@@ -205,14 +226,15 @@ Test categories:
 | Wycheproof | Edge-case vectors from C2SP |
 | PQC (v3.2) | ML-KEM, ML-DSA, SLH-DSA |
 | CKR compliance | Return code verification per OASIS spec |
-| CVE regression | Known vulnerability tests |
+| CVE regression | Regression checks for documented vulnerabilities and known issues |
 | Security | Attribute fuzz, Tookan, handle reuse |
 | Stress | Threading, resource exhaustion |
+| Fuzz and property tests | Behavior across generated inputs |
 
 ## Implementations exercised
 
-pkcs11-check runs against **any** PKCS#11 module. It is regularly exercised
-against a broad set of open-source implementations - software HSMs, a TPM stack,
+pkcs11-check is regularly exercised against a broad set of open-source
+implementations - software HSMs, a TPM stack,
 cloud KMS bridges, smart-card simulators, and a TEE - listed with upstream links
 in [docs/providers.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/providers.md). Several C/C++ implementations are
 additionally run under a separate AddressSanitizer + UBSan build. Exact versions
@@ -252,6 +274,7 @@ src/pkcs11_check/
 
 ## Documentation
 
+- [Developer Guide](https://github.com/mingulov/pkcs11-check/blob/main/docs/developer-guide.md) - from a first module to a release comparison
 - `docs/interpreting-results.md` - what the pass/xfail/fail/skip counts mean (read this first)
 - `docs/configuration.md` - every setting, its env var and TOML key, and the merge order
 - `docs/architecture.md` - codebase structure and test writing guide

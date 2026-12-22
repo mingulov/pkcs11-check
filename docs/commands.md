@@ -1,5 +1,6 @@
 # Commands Reference
 
+If you develop a module, start with the [Developer Guide](developer-guide.md).
 For dedicated measurements, see [Provider Behavior Profile](profile.md).
 
 ## Standard commands (always use `uv run` prefix)
@@ -66,6 +67,13 @@ P11TEST_SO_PIN=... uv run pkcs11-check test --module /path/to/module.so --pin 12
 ```
 
 ### Test profiles (marker selection)
+
+Use `--marker` for a pytest marker expression (`-m`). Both `--match` and
+`--category` use pytest keyword matching (`-k`). A nonempty `--match` takes
+precedence over `--category`. For example, a keyword in a file name can
+match even when a test has no marker with that name. Preview the selection
+with `list-tests` using the same module, slot and filters. A preview shows
+what can be collected. Check the report for what actually ran.
 
 ```bash
 uv run pkcs11-check test --module <so> --marker smoke                            # smoke subset
