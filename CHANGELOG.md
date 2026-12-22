@@ -45,6 +45,10 @@ verdicts you may be used to seeing change; see "Changed".
   result, output lengths of size queries and real calls, object size,
   operation state length and `C_GenerateRandom`.
 
+- A check that `C_UnwrapKey` with `CKM_RSA_PKCS` does not tell how the
+  padding of a wrapped key is bad, by its return code or by a key with a
+  part of the bad block. Implicit rejection passes.
+
 ### Changed
 
 These can move verdicts in an existing report.
