@@ -70,6 +70,7 @@ class ScheduleResult:
     unissued: tuple[str, ...]
     quarantined: tuple[str, ...]
     stopped: bool
+    observed_child_peak: int | None = None  # Populated only by an observing runner.
 
 
 class WorkerStop:

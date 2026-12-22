@@ -68,9 +68,12 @@ or plan/attempt options. Use a new run directory. It contains one
 test host.
 
 `--workers` is an upper bound, not a way to run several local workers
-against one target. The reported in-flight peak is a scheduler count, not
-a measurement of simultaneous provider activity. Without a worker list, the existing path remains
-serial at every width. Profile still describes one selected target.
+against one target. The in-flight peak counts scheduler callbacks. The
+observed owned-child peak measures the direct child intervals from spawn
+return to observed reap. It is unavailable when any issued interval is
+unconfirmed. Neither peak measures simultaneous provider calls or nested
+children. With no worker list, the existing path remains serial at every
+width. Profile still describes one selected target.
 Different slot numbers, credentials, or module hashes do not by themselves
 prove independent resources. Do not reuse a target whose work or cleanup
 could not be confirmed. This pilot is not qualified for general provider

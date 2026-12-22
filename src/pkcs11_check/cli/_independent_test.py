@@ -20,6 +20,7 @@ from pkcs11_check.core.independent_ordinary import (
     bind_independent_file_workers,
     confirm_independent_file_collection,
 )
+from pkcs11_check.core.local_workers import ScheduleResult
 from pkcs11_check.core.private_target_attestation import (
     prepare_target_attestation,
     verify_target_attestation,
@@ -202,6 +203,16 @@ def _host_bound() -> int:
     return max(1, limit)
 
 
+def independent_width_message(schedule: ScheduleResult) -> str:
+    owned = schedule.observed_child_peak
+    return (
+        f"Independent workers: requested {schedule.requested}, admitted {schedule.admitted}, "
+        f"peak {schedule.peak} in flight (scheduler observation); "
+        f"observed owned-child peak: {owned if owned is not None else 'unavailable'} "
+        "(spawn return to observed reap)."
+    )
+
+
 def run_ordinary_independent_test(request: OrdinaryIndependentRequest, console: Console) -> int:
     from pkcs11_check.cli.test_cmd import _new_run_id
 
@@ -258,8 +269,5 @@ def run_ordinary_independent_test(request: OrdinaryIndependentRequest, console: 
         accounting=IndependentRunAccounting(_new_run_id(), counts),
         pinned_ini=pinned_ini,
     )
-    console.print(
-        f"Independent workers: requested {schedule.requested}, admitted {schedule.admitted}, "
-        f"peak {schedule.peak} in flight (scheduler observation)."
-    )
+    console.print(independent_width_message(schedule))
     return code

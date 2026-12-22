@@ -18,7 +18,10 @@ Existing plan commands keep their legacy format.
 `plan-shards --uri` can select a local token for planner preflight and
 collection, but the resulting v3 plan is **observation-only**. Use
 `inspect-plan` to review it; `test --shard-plan` refuses it. The portable
-plan contains no URI or digest derived from it.
+plan contains no URI or digest derived from it. Do not execute an older
+experimental plan created with `--uri`; that format did not record this
+restriction. Create a new plan for the mode you need.
+
 The independent format uses the existing plan shards, while a host may
 run one whole file at a time on each of its explicitly reserved local
 targets. There is one attempt receipt per existing shard, not an

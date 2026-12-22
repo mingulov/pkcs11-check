@@ -1776,6 +1776,16 @@ def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> li
     ]
 
 
+@dataclass(slots=True)
+class _OwnedChildClock:
+    spawn_return_ns: int | None = None
+    reap_observed_ns: int | None = None
+
+    def observe_reap(self, returncode: int | None) -> None:
+        if returncode is not None and self.reap_observed_ns is None:
+            self.reap_observed_ns = time.monotonic_ns()
+
+
 def _run_subprocess_tee(
     cmd: list[str],
     *,
@@ -1785,6 +1795,7 @@ def _run_subprocess_tee(
     cwd: Path | None = None,
     display: bool = True,
     local_stop: WorkerStop | None = None,
+    local_clock: _OwnedChildClock | None = None,
 ) -> tuple[int, str, str, dict[str, object]]:
     """Run a subprocess with tee-style output: live display AND capture.
 
@@ -1808,6 +1819,8 @@ def _run_subprocess_tee(
         start_new_session=sys.platform != "win32",
         **popen_cwd,
     )
+    if local_clock is not None:
+        local_clock.spawn_return_ns = time.monotonic_ns()
     stdout_buf = _BoundedCapture("stdout")
     stderr_buf = _BoundedCapture("stderr")
 
@@ -1891,15 +1904,21 @@ def _run_subprocess_tee(
                 proc.wait(timeout=_POST_EXIT_DRAIN_GRACE_S)
             except subprocess.TimeoutExpired:
                 raise _ClosureUnconfirmedError(proc.pid) from None
+        if local_clock is not None:
+            local_clock.observe_reap(proc.returncode)
         _join_readers_bounded(threads, grace=max(0.0, deadline + 0.5 - time.monotonic()))
     except KeyboardInterrupt:
         # The child is detached (own session), so our SIGINT did not reach it:
         # contain the tree before propagating, or it orphans.
         _kill_process_tree(proc)
         proc.wait()
+        if local_clock is not None:
+            local_clock.observe_reap(proc.returncode)
         _join_readers_bounded(threads, grace=_POST_EXIT_DRAIN_GRACE_S)
         raise
     else:
+        if local_clock is not None:
+            local_clock.observe_reap(proc.returncode)
         # The child exited on its own -- cleanly OR via a crash signal (negative
         # returncode). Drain the readers, but only for a short grace: the child is
         # gone, so any un-read data is at most the OS pipe buffer. A surviving
@@ -1919,6 +1938,8 @@ def _run_subprocess_tee(
 
     proc.wait()
     returncode = proc.returncode
+    if local_clock is not None:
+        local_clock.observe_reap(returncode)
     stdout = stdout_buf.getvalue().decode("utf-8", errors="replace")
     stderr = stderr_buf.getvalue().decode("utf-8", errors="replace")
     observation = build_process_observation(
@@ -2216,6 +2237,27 @@ class _LocalProcessOutcome:
     observation: dict[str, object] | None
     duration_s: float
     retained: bool
+    spawn_return_ns: int | None = None
+    reap_observed_ns: int | None = None
+
+
+def _peak_owned_child_intervals(processes: Sequence[_LocalProcessOutcome | None]) -> int | None:
+    """Half-open intervals of directly owned child processes at the parent's clock."""
+    edges: list[tuple[int, int]] = []
+    for process in processes:
+        if process is None or not process.retained:
+            return None
+        start, end = process.spawn_return_ns, process.reap_observed_ns
+        if process.state == "not-started" and start is None and end is None:
+            continue
+        if process.state != "reaped" or start is None or end is None or end <= start:
+            return None
+        edges.extend(((start, 1), (end, -1)))
+    peak = live = 0
+    for _, delta in sorted(edges):
+        live += delta
+        peak = max(peak, live)
+    return peak
 
 
 def _prepare_local_process(
@@ -2268,6 +2310,10 @@ def _retain_local_process(prepared: _LocalProcess, outcome: _LocalProcessOutcome
                 "raw_code": outcome.raw_code,
                 "observation": outcome.observation,
                 "duration_s": outcome.duration_s,
+                "owned_child_interval": {
+                    "spawn_return_ns": outcome.spawn_return_ns,
+                    "reap_observed_ns": outcome.reap_observed_ns,
+                },
             },
             sort_keys=True,
         )
@@ -2292,6 +2338,7 @@ def _execute_local_process(prepared: _LocalProcess, stop: WorkerStop) -> _LocalP
     observation = None
     stdout = stderr = ""
     state: Literal["not-started", "reaped", "unconfirmed"] = "unconfirmed"
+    clock = _OwnedChildClock()
     try:
         if stop.requested:
             raise _StoppedBeforeSpawnError
@@ -2302,6 +2349,7 @@ def _execute_local_process(prepared: _LocalProcess, stop: WorkerStop) -> _LocalP
             cwd=prepared.directory,
             display=False,
             local_stop=stop,
+            local_clock=clock,
         )
         termination = observation.get("termination")
         raw = termination.get("raw_code") if isinstance(termination, dict) else None
@@ -2317,7 +2365,15 @@ def _execute_local_process(prepared: _LocalProcess, stop: WorkerStop) -> _LocalP
     except OSError:
         # No positive launch or terminal fact observed.
         pass
-    result = _LocalProcessOutcome(state, raw_code, observation, time.monotonic() - start, True)
+    result = _LocalProcessOutcome(
+        state,
+        raw_code,
+        observation,
+        time.monotonic() - start,
+        True,
+        clock.spawn_return_ns,
+        clock.reap_observed_ns,
+    )
     try:
         if stdout:
             _private_text(prepared.directory / "stdout.txt", stdout)
@@ -4116,6 +4172,7 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     verified_digests: dict[int, str] = {}
     details: dict[str, dict[str, Any]] = {}
     unnamed_counter_scope = False
+    observed_children: list[_LocalProcessOutcome | None] = []
 
     def record_issue(assignment: Assignment) -> None:
         i = assignment.unit_index
@@ -4233,6 +4290,7 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     def stage(outcome: UnitOutcome[_LocalProcessOutcome]) -> None:
         a = outcome.assignment
         process = None if outcome.handback is None else outcome.handback.payload
+        observed_children.append(process)
         status: Literal["verified", "unconfirmed", "not-started"] = (
             "verified"
             if outcome.accepted
@@ -4420,7 +4478,8 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
         console=console,
         counter_attribution_unconfirmed=unnamed_counter_scope,
     )
-    return _final_state_exit_code(state, int(incomplete), merged, reports_incomplete), result
+    reported = replace(result, observed_child_peak=_peak_owned_child_intervals(observed_children))
+    return _final_state_exit_code(state, int(incomplete), merged, reports_incomplete), reported
 
 
 def _run_isolated_pytest_units_impl(

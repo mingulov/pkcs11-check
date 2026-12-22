@@ -302,9 +302,9 @@ def test_two_outer_shards_keep_three_and_two_local_assignments_and_merge_exactly
             admission, module, output / "results.json", workers, width
         )
         assert pilot.run_planned_independent_test(request, console) == 0
-        assert (
-            f"requested {width}, admitted {width}, peak {width} in flight" in console.export_text()
-        )
+        console_output = " ".join(console.export_text().split())
+        assert f"requested {width}, admitted {width}, peak {width} in flight" in console_output
+        assert "observed owned-child peak: unavailable" in console_output
         assert (
             set(mapped) == {worker.id for worker in workers} and set(mapped.values()) == expected[i]
         )

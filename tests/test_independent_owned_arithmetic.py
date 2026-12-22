@@ -15,6 +15,7 @@ from pkcs11_check.core.file_runner import (
     _execute_local_process,
     _LocalProcess,
     _LocalProcessOutcome,
+    _peak_owned_child_intervals,
     _prepare_local_process,
 )
 from pkcs11_check.core.local_workers import (
@@ -135,12 +136,21 @@ def test_distinct_owned_arithmetic_children_overlap_and_reap(
     assert len({plan.directory for plan in plans.values()}) == 2
     assert [row.assignment.unit_index for row in committed] == [0, 1]
     observed_pids = set()
+    actual_children: list[_LocalProcessOutcome] = []
+    intervals: list[tuple[int, int]] = []
     for item in committed:
         assert item.handback is not None
         actual = item.handback.payload
+        actual_children.append(actual)
         assert actual.state == "reaped" and actual.retained
         assert actual.observation is not None and type(actual.observation.get("pid")) is int
         observed_pids.add(actual.observation["pid"])
+        private = plans[item.assignment.issue_order].directory / "process.json"
+        stamps = json.loads(private.read_bytes())["owned_child_interval"]
+        start, end = stamps["spawn_return_ns"], stamps["reap_observed_ns"]
+        assert type(start) is int and type(end) is int and 0 < start < end
+        assert "owned_child_interval" not in actual.observation
+        intervals.append((start, end))
         if will_stop:
             assert not item.accepted
             assert actual.raw_code in (-signal.SIGINT, -signal.SIGKILL)
@@ -148,3 +158,20 @@ def test_distinct_owned_arithmetic_children_overlap_and_reap(
         else:
             assert item.accepted and actual.raw_code == 0
     assert len(observed_pids) == 2
+    assert max(start for start, _ in intervals) < min(end for _, end in intervals)
+    assert _peak_owned_child_intervals(actual_children) == 2
+
+
+def test_owned_peak_never_invents_intervals_from_missing_or_untimed_results() -> None:
+    from dataclasses import replace
+
+    first = _LocalProcessOutcome("reaped", 0, None, 1.0, True, 100, 200)
+    later = replace(first, spawn_return_ns=200, reap_observed_ns=250)
+    assert _peak_owned_child_intervals((first, later)) == 1
+    assert _peak_owned_child_intervals((first, replace(later, reap_observed_ns=None))) is None
+    assert _peak_owned_child_intervals((first, None)) is None
+    assert _peak_owned_child_intervals((replace(first, retained=False),)) is None
+    assert (
+        _peak_owned_child_intervals((_LocalProcessOutcome("not-started", None, None, 0.0, True),))
+        == 0
+    )

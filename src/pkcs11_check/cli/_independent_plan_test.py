@@ -14,6 +14,7 @@ from pkcs11_check.cli._independent_test import (
     _FILES,
     _OPTIONS,
     _host_bound,
+    independent_width_message,
     require_independent_installation,
 )
 from pkcs11_check.core._run_guard import run_artifact_guard
@@ -320,9 +321,6 @@ def run_planned_independent_test(request: PlannedIndependentRequest, console: Co
             cleanup_evidence=cleanup,
             source_dir=records,
         )
-        console.print(
-            f"Independent workers: requested {schedule.requested}, admitted {schedule.admitted}, "
-            f"peak {schedule.peak} in flight (scheduler observation)."
-        )
+        console.print(independent_width_message(schedule))
         assert completed.worker_exit_code is not None
         return completed.worker_exit_code
