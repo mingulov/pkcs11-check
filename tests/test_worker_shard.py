@@ -9,6 +9,9 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.cli import test_cmd
+from pkcs11_check.core.doctor_probe import LoginProbe
+from tests._child_crash import CRASH
 from tests.test_shard_worker import (  # noqa: F401  # fixtures
     _build_plan,
     _invoke,
@@ -20,7 +23,7 @@ from tests.test_shard_worker import (  # noqa: F401  # fixtures
 _FILES = {
     "test_a.py": "def test_ok(): pass\n",
     "test_b.py": "def test_first(): pass\ndef test_wrong(): assert 0, 'finding'\n",
-    "test_c.py": "import os\ndef test_ok(): pass\ndef test_crash(): os.abort()\n",
+    "test_c.py": f"def test_ok(): pass\ndef test_crash(): {CRASH}\n",
     "test_d.py": "def test_ok(p11_module): assert p11_module\n",
     "test_e.py": (
         "import os\ndef test_target(record_property):\n"
@@ -120,6 +123,42 @@ def test_targets_that_are_not_separate_end_the_shard_before_a_test_runs(
     assert result.exit_code == 2 and "workers a and b" in result.output
     assert _receipt(attempt).state == "incomplete"
     assert not (attempt / "outcomes.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    ("answers", "message", "tried"),
+    [
+        (["ok", "pin_incorrect"], "worker b: login pin_incorrect", 2),
+        (["pin_incorrect"], "worker a: login pin_incorrect", 1),
+        (["ok", "pin_locked"], "answer a login differently", 2),
+        (["ok", "ok"], None, 2),
+    ],
+)
+def test_a_shard_tries_every_pin_once_before_a_test_runs(
+    tmp_path: Path,
+    plan: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[str],
+    message: str | None,
+    tried: int,
+) -> None:
+    pins: list[bytes] = []
+
+    def login(_module: Path, **options: Any) -> LoginProbe:
+        pins.append(options["pin"])
+        return LoginProbe(answers[len(pins) - 1])
+
+    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", login)
+    monkeypatch.setenv("DEMO_PIN_A", "1111")
+    monkeypatch.setenv("DEMO_PIN_B", "2222")
+    workers = [_worker(n, f'independent = true\npin_env = "DEMO_PIN_{n.upper()}"') for n in "ab"]
+    result, attempt = plan(*_list(tmp_path / "w.toml", *workers))
+    assert pins == [b"1111", b"2222"][:tried]
+    if message is None:
+        assert result.exit_code == 1 and (attempt / "outcomes.jsonl").exists()
+        return
+    assert result.exit_code == 2 and message in " ".join(result.output.split())
+    assert _receipt(attempt).state == "incomplete" and not (attempt / "outcomes.jsonl").exists()
 
 
 @pytest.mark.parametrize(

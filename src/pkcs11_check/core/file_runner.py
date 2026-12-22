@@ -3708,7 +3708,9 @@ def _run_isolated_pytest_units_impl(
                         continue
 
             if lane is not None:
-                index = lane.next_index(units, pending_units)
+                index = lane.next_index(units, pending_units, state.results)
+                if lane.lost is not None:
+                    exit_code = max(exit_code, 1)
             if index >= len(units):
                 break
             unit = units[index]

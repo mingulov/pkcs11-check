@@ -42,6 +42,7 @@ from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.cli._worker_targets import (
     LOGIN_REFUSALS,
     PreparedTarget,
+    Recheck,
     WorkerSet,
     open_worker_set,
 )
@@ -2521,6 +2522,30 @@ def _validated_recorded_counters_dir(state_file: Path, recorded: str) -> Path:
     return resolved
 
 
+def _worker_recheck(module: Path, interface: str, timeout: int) -> Recheck:
+    """Confirm during a run that the target of a worker is still in its place."""
+
+    def recheck(
+        ready: PreparedTarget,
+        environment: Mapping[str, str | None],
+        path: Path,
+        on_start: Callable[[Any], None],
+    ) -> CapabilityManifest:
+        return run_preflight_subprocess(
+            module,
+            interface=interface,
+            slot=ready.slot,
+            timeout=timeout,
+            output_path=path,
+            target_uri=ready.target.uri,
+            identify=True,
+            environment=environment,
+            on_start=on_start,
+        )
+
+    return recheck
+
+
 def _run_planned_shard(
     *,
     binding: Any,
@@ -3043,6 +3068,31 @@ def _run_planned_shard(
                 if worker_set.failed is not None:
                     console.print(f"[red]✗[/red] worker {worker_set.failed}: preflight failed")
                     return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
+
+                def login(ready: PreparedTarget, own_pin: str, position: int) -> LoginProbe:
+                    return run_login_probe_subprocess(
+                        module_resolved,
+                        interface=plan.requested_interface,
+                        slot=ready.slot,
+                        pin=own_pin.encode("utf-8", "surrogateescape"),
+                        timeout=60,
+                        counters=_dataclass_replace(
+                            census_counters, attempt=len(worker_set.targets) + position
+                        ),
+                        expected_slot_id=ready.manifest.selected_slot_id,
+                    )
+
+                try:
+                    refused = worker_set.check_logins(login)
+                except WorkerConfigError as exc:
+                    console.print(f"[red]Error:[/red] {escape(str(exc))}")
+                    return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
+                if refused is not None:
+                    console.print(
+                        f"[red]✗[/red] worker {worker_set.failed}: login {refused.status}"
+                        f" ({escape(refused.detail)})"
+                    )
+                    return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
             # --- tree / policy / corpus drift gates ---
             from pkcs11_check.provenance import corpus_receipt_v1
 
@@ -3263,7 +3313,12 @@ def _run_planned_shard(
                 counters_barrier_plan=barrier_plan,
                 shard_binding=binding2,
                 **(
-                    {"workers": worker_set.run_workers(pytest_args)}
+                    {
+                        "workers": worker_set.run_workers(
+                            pytest_args,
+                            _worker_recheck(module_resolved, plan.requested_interface, 120),
+                        )
+                    }
                     if worker_set is not None and several_workers
                     else {}
                 ),
@@ -6160,6 +6215,7 @@ def test_command(
             selected: dict[str, Any] = dict(bound)
             if manifest.selected_slot_id is not None:
                 selected["expected_slot_id"] = manifest.selected_slot_id
+            login_slot = slot
             try:
                 login_probe = run_login_probe_subprocess(
                     module,
@@ -6189,17 +6245,22 @@ def test_command(
                             target_binding=ready.binding,
                         )
 
-                    if (refused := worker_set.login_others(login)) is not None:
+                    refused = worker_set.check_logins(login, login_probe)
+                    if refused is not None and worker_set.failed is not None:
                         login_probe = refused
+                        login_slot = worker_set.slot_of(worker_set.failed)
                         run_selection["failed_worker"] = worker_set.failed
                         console.print(f"[red]✗[/red] worker {worker_set.failed}:")
+            except WorkerConfigError as exc:
+                console.print(f"[red]Error:[/red] {escape(str(exc))}")
+                raise typer.Exit(code=2) from None
             except KeyboardInterrupt:
                 # B6: same incomplete-run contract as the preflight arm above.
                 console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
             if login_probe.status == "pin_incorrect" and not profile_user:
                 console.print(
-                    f"[red]✗[/red] PIN incorrect for slot {slot} — run `pkcs11-check doctor`"
+                    f"[red]✗[/red] PIN incorrect for slot {login_slot} — run `pkcs11-check doctor`"
                 )
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
             if login_probe.status in {"crashed", "timeout", "target_unconfirmed"}:
@@ -6208,7 +6269,7 @@ def test_command(
                 # green public-only finish that hides the crash. Omit --pin
                 # to run login-independent tests without this gate.
                 console.print(
-                    f"[red]✗[/red] login probe {login_probe.status} for slot {slot}"
+                    f"[red]✗[/red] login probe {login_probe.status} for slot {login_slot}"
                     f" ({escape(login_probe.detail)}) — refusing to run the suite"
                 )
                 # Exit 1 claims something happened: the requested JSON report
@@ -6725,7 +6786,12 @@ def test_command(
                         report_config=report_config,
                         resume=resume,
                         stop_on_failure=stop_on_failure,
-                        workers=worker_set.run_workers(pytest_args) if worker_set else (),
+                        workers=worker_set.run_workers(
+                            pytest_args,
+                            _worker_recheck(module, interface, _preflight_timeout_seconds(timeout)),
+                        )
+                        if worker_set
+                        else (),
                         console=console,
                         granularity=runner_granularity,
                         max_crashes_per_file=max_crashes_per_file,

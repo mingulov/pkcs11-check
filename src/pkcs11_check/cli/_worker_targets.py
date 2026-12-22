@@ -12,10 +12,12 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -31,11 +33,18 @@ from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 _PIN = "P11TEST_PIN"
 _SO_PIN = "P11TEST_SO_PIN"
 _HINT = "--worker-config"
-#: Results of the login check after which no test may run.
+#: Results of the login check after which no test may run. Any other result must at
+#: least be the same for every target.
 LOGIN_REFUSALS = frozenset({"pin_incorrect", "crashed", "timeout", "target_unconfirmed"})
 
 #: (target, its manifest file, its position in the list) -> manifest
 Preflight = Callable[[WorkerTarget, Path, int], CapabilityManifest]
+#: (prepared target, changes to the environment, manifest file, who gets the process)
+#: -> manifest
+Recheck = Callable[
+    ["PreparedTarget", Mapping[str, "str | None"], Path, Callable[[Any], None]],
+    CapabilityManifest,
+]
 #: (prepared target, its PIN, its position in the list) -> result
 Login = Callable[["PreparedTarget", str, int], LoginProbe]
 
@@ -84,9 +93,11 @@ def _difference(first: CapabilityManifest, other: CapabilityManifest) -> str | N
 class WorkerSet:
     """The targets one run uses, the first of them in the role of the only target."""
 
-    def __init__(self, targets: Sequence[WorkerTarget], listed: int) -> None:
+    def __init__(
+        self, targets: Sequence[WorkerTarget], unused: Sequence[WorkerTarget] = ()
+    ) -> None:
         self.targets = tuple(targets)
-        self.listed = listed
+        self.unused = tuple(unused)
         self.failed: str | None = None
         self._prepared: list[PreparedTarget] = []
         self._folder: Path | None = None
@@ -103,7 +114,7 @@ class WorkerSet:
 
     def summary(self) -> str:
         names = ", ".join(target.id for target in self.targets)
-        unused = self.listed - len(self.targets)
+        unused = len(self.unused)
         more = f"; {unused} more listed, raise --workers to use them" if unused else ""
         return f"Workers: {len(self.targets)} ({names}){more}"
 
@@ -133,7 +144,15 @@ class WorkerSet:
                     raise WorkerConfigError(f"worker {target.id}: {name} is not set")
                 own.append(value)
             self._pins[target.id] = (own[0], own[1])
-        for target in self.targets:
+        for which, what in enumerate(("a PIN", "an SO PIN")):
+            having = [target.id for target in self.targets if self._pins[target.id][which]]
+            if having and len(having) != len(self.targets):
+                without = next(t.id for t in self.targets if t.id not in having)
+                raise WorkerConfigError(
+                    f"worker {having[0]} has {what} and worker {without} has none; the tests "
+                    "that run would depend on the worker"
+                )
+        for target in (*self.targets, *self.unused):
             for name in (target.pin_env, target.so_pin_env):
                 if name and name not in (_PIN, _SO_PIN):
                     self._set(name, None)
@@ -235,20 +254,40 @@ class WorkerSet:
                 "set independent = true if they really are separate tokens"
             )
 
-    def login_others(self, login: Login) -> LoginProbe | None:
-        """Try the PIN of every other target once; return the first result that failed."""
-        for position, ready in enumerate(self._prepared[1:], start=1):
+    def check_logins(self, login: Login, first: LoginProbe | None = None) -> LoginProbe | None:
+        """Try each PIN once; return the first refusal and name its target in ``failed``.
+
+        ``first`` is the result of the first target when it was tried already. A result
+        that does not stop an ordinary run (a login that every target answers with the
+        same error) does not stop this one, but a difference does.
+        """
+        for position, ready in enumerate(self._prepared):
+            if position == 0 and first is not None:
+                continue
+            pin = self._pins[ready.target.id][0]
+            if not pin:
+                continue
             with self._as(ready.target):
-                pin = os.environ.get(_PIN)
-                result = login(ready, pin, position) if pin else None
-            if result is not None and result.status in LOGIN_REFUSALS:
+                result = login(ready, pin, position)
+            if result.status in LOGIN_REFUSALS:
                 self.failed = ready.target.id
                 return result
+            if first is None:
+                first = result
+            elif (first.status, first.detail) != (result.status, result.detail):
+                answers = [f"{r.status} {r.detail}".strip() for r in (first, result)]
+                raise WorkerConfigError(
+                    f"workers {self.first.id} and {ready.target.id} answer a login differently "
+                    f"({answers[0]}; {answers[1]})"
+                )
         return None
+
+    def slot_of(self, name: str) -> int:
+        return next(ready.slot for ready in self._prepared if ready.target.id == name)
 
     # -- the run -------------------------------------------------------------------
 
-    def run_workers(self, pytest_args: Sequence[str]) -> list[RunWorker]:
+    def run_workers(self, pytest_args: Sequence[str], recheck: Recheck) -> list[RunWorker]:
         """Describe the targets to the runner, given the arguments of the first one."""
         if not self.parallel:
             return []
@@ -272,9 +311,33 @@ class WorkerSet:
                         "slot_index": ready.slot,
                         "selected_by": "slot" if ready.target.uri is None else "uri",
                     },
+                    check=partial(self._confirm, recheck, ready),
                 )
             )
         return workers
+
+    def _confirm(
+        self, recheck: Recheck, ready: PreparedTarget, on_start: Callable[[Any], None]
+    ) -> str | None:
+        """Say why ``ready`` is no longer the token the run started with, or None.
+
+        Runs in a worker thread: the environment of this process must not change.
+        """
+        assert self._folder is not None
+        path = self._folder / f"check-{self._prepared.index(ready)}.json"
+        path.unlink(missing_ok=True)
+        # No login here: a wrong PIN can lock a token.
+        environment = {**self.changes_for(ready.target), _PIN: None, _SO_PIN: None}
+        now = recheck(ready, environment, path, on_start)
+        if now.status != "ok":
+            return f"{now.status}: {now.error or now.reason or 'no details'}"
+        before = ready.manifest
+        if (now.selected_slot_id, now.target_identity) != (
+            before.selected_slot_id,
+            before.target_identity,
+        ):
+            return "another token is in its place"
+        return None
 
     def close(self) -> None:
         self.restore_environment()
@@ -303,4 +366,4 @@ def open_worker_set(ctx: typer.Context | None, path: Path | None, count: int) ->
         targets = read_worker_config(path)
     except WorkerConfigError as exc:
         raise typer.BadParameter(str(exc), param_hint=_HINT) from None
-    return WorkerSet(targets[:count], listed=len(targets))
+    return WorkerSet(targets[:count], unused=targets[count:])

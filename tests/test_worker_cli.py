@@ -9,12 +9,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
+from tests._plain_cli_runner import PlainCliRunner
 
 _LIST = """
 [[worker]]
@@ -90,7 +90,7 @@ def demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Demo:
 def _test(*arguments: str, count: int = 2) -> Any:
     before = dict(os.environ)
     fixed = ["test", "--module", "module.so", "--isolation", "file", "--ignore-disabled-tests"]
-    result = CliRunner().invoke(
+    result = PlainCliRunner().invoke(
         app, [*fixed, "--worker-config", "workers.toml", "--workers", str(count), *arguments]
     )
     assert dict(os.environ) == before
@@ -155,6 +155,42 @@ def test_a_refused_login_on_a_second_target_stops_the_run(
     assert "worker b" in result.output
 
 
+def test_a_target_that_answers_the_login_differently_stops_the_run(demo: _Demo) -> None:
+    demo.login_status["two"] = "pin_locked"
+    result = _test()
+    assert result.exit_code == 2 and "answer a login differently" in " ".join(result.output.split())
+    assert not demo.runs
+
+
+def test_a_target_without_a_pin_beside_one_with_a_pin_is_refused(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("P11TEST_PIN")
+    result = _test()
+    assert result.exit_code == 2 and "worker b has a PIN" in " ".join(result.output.split())
+    assert not demo.preflights and not demo.logins
+
+
+def test_the_target_is_confirmed_through_a_preflight_of_its_own(demo: _Demo) -> None:
+    assert _test().exit_code == 0
+    seen: list[dict[str, Any]] = []
+
+    def again(_module: Path, **options: Any) -> CapabilityManifest:
+        seen.append(options)
+        return replace(
+            demo.preflight(_module, counters=demo_counters, **options), target_identity="x"
+        )
+
+    demo_counters = type("Counters", (), {"attempt": -1})()
+    worker = demo.runs[0]["workers"][1]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(test_cmd, "run_preflight_subprocess", again)
+        assert worker.check(print) == "another token is in its place"
+    (options,) = seen
+    assert options["environment"]["DEMO_CONF"] == "two" and options["on_start"] is print
+    assert options["identify"] is True and options["slot"] == 0
+
+
 @pytest.mark.parametrize(
     "extra",
     [
@@ -187,6 +223,6 @@ def test_a_missing_pin_is_refused_before_the_provider_is_asked(
 
 def test_the_number_alone_changes_nothing_and_says_so(demo: _Demo) -> None:
     arguments = ["test", "--module", "module.so", "--isolation", "file", "--ignore-disabled-tests"]
-    result = CliRunner().invoke(app, [*arguments, "--workers", "4"])
+    result = PlainCliRunner().invoke(app, [*arguments, "--workers", "4"])
     assert result.exit_code == 0 and "--workers needs --worker-config" in result.output
     assert list(demo.runs[0]["workers"]) == [] and demo.preflights == [("caller", 0)]

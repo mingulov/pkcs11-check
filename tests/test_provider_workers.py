@@ -26,8 +26,7 @@ from pkcs11_check.core import file_runner
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.provider_workers import RunWorker, WorkerPool
 from pkcs11_check.core.recovery import build_recovery_config
-
-_CRASH = "os.kill(os.getpid(), signal.SIGKILL)" if sys.platform != "win32" else "os.abort()"
+from tests._child_crash import CRASH
 
 _FILES = {
     "test_a_mixed.py": """
@@ -39,15 +38,14 @@ _FILES = {
         def test_xfail(): assert False
         """,
     "test_b_crash_once.py": f"""
-        import os, signal
         def test_before(): pass
-        def test_crash(): {_CRASH}
+        def test_crash(): {CRASH}
         def test_after(): pass
         """,
     "test_c_crash_limit.py": f"""
-        import os, signal, pytest
+        import pytest
         @pytest.mark.parametrize("n", range(4))
-        def test_crash(n): {_CRASH}
+        def test_crash(n): {CRASH}
         def test_end(): pass
         """,
     "test_d_hang.py": """
@@ -90,6 +88,7 @@ def _run(
     limit: int = 2,
     granularity: Any = "mixed",
     test_timeout: int = 2,
+    targets: list[RunWorker] | None = None,
 ) -> tuple[int, dict[str, Any], list[dict[str, Any]], dict[str, Any], str]:
     out.mkdir()
     shown = io.StringIO()
@@ -107,7 +106,7 @@ def _run(
         console=Console(file=shown, width=10_000),
         granularity=granularity,
         max_crashes_per_file=limit,
-        workers=_workers(workers, test_timeout) if workers else (),
+        workers=targets or (_workers(workers, test_timeout) if workers else ()),
     )
     records = [
         json.loads(line) for line in (out / "report.jsonl").read_text(encoding="utf-8").splitlines()
@@ -134,6 +133,7 @@ def _stable(value: Any) -> Any:
         return [_stable(item) for item in value]
     if isinstance(value, str):
         value = re.sub(r"in \d+\.\d+s( \(\d+:\d+:\d+\))?", "in Ns", value)
+        value = re.sub(r"0x[0-9a-f]{8,}", "0xN", value)  # thread ids in a crash trace
         return re.sub(r"pkcs11-check-[\w-]+?-\w{8}\.(jsonl|txt)", r"tmp.\1", value)
     return value
 
@@ -166,6 +166,139 @@ def test_every_result_and_report_matches_a_run_without_workers(
     assert len(ran) == len(set(ran))
     limited = {r["target"] for r in shared[3]["results"] if r["status"] == "crash_limited"}
     assert set(ran) == set(shared[3]["units"]) - limited
+
+
+def test_every_process_of_a_file_belongs_to_the_target_of_that_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The unit, the confirmation of a crash, retries and single tests alike."""
+    folder = tmp_path / "suite"
+    folder.mkdir()
+    log = tmp_path / "log"
+    log.mkdir()
+    # Every process writes down which target its arguments and its environment name.
+    (folder / "conftest.py").write_text(
+        "import json, os, pathlib, sys\n"
+        "def pytest_addoption(parser): parser.addoption('--own')\n"
+        "def pytest_configure(config):\n"
+        "    seen = [config.getoption('--own'), os.environ.get('TARGET'),\n"
+        "            os.environ.get('PKCS11_CHECK_TARGET_BINDING'), os.environ.get('SECRET'),\n"
+        "            ' '.join(sys.argv)]\n"
+        f"    pathlib.Path({str(log)!r}, str(os.getpid())).write_text(\n"
+        "        json.dumps(seen), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    # A file that dies while it is loaded is divided into single tests. The second one
+    # dies only after that happened to the first, when its own place in the list has moved.
+    single = tmp_path / "single"
+    whole = "'--report-log' in sys.argv and not any('::' in a for a in sys.argv)"
+    for name, wait in (("a", ""), ("b", f"while not os.path.exists({str(single)!r}): pass")):
+        (folder / f"test_{name}.py").write_text(
+            f"import os, sys, pytest\nif {whole}:\n    {wait or 'pass'}\n    {CRASH}\n"
+            "@pytest.mark.parametrize('n', range(5))\n"
+            f"def test_step(n): open({str(single)!r}, 'w').close()\n",
+            encoding="utf-8",
+        )
+    (folder / "test_c_retries.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('n', range(4))\n"
+        f"def test_step(n):\n    if n in (1, 2): {CRASH}\n",
+        encoding="utf-8",
+    )
+    (folder / "test_z_hang.py").write_text(
+        "import time\ndef test_ok(): pass\ndef test_hang(): time.sleep(600)\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("SECRET", "of-the-first")
+    units = [str(folder / f"test_{name}.py") for name in ("a", "b", "c_retries", "z_hang")]
+    targets = [
+        RunWorker(
+            id=f"w{n}",
+            pytest_args=(*_args(2), f"--own=t{n}"),
+            env={
+                "TARGET": f"t{n}",
+                "PKCS11_CHECK_TARGET_BINDING": f"bound-{n}",
+                "SECRET": "of-the-first" if n == 0 else None,
+            },
+        )
+        for n in range(2)
+    ]
+    _, results, _, state, _ = _run(tmp_path / "out", units, workers=2, limit=0, targets=targets)
+    owner = {
+        Path(unit.split("::")[0]).name: target["id"][1:]
+        for target in results["workers"]["targets"]
+        for unit in target["units"]
+    }
+    seen = [json.loads(path.read_text(encoding="utf-8")) for path in log.iterdir()]
+    assert owner["test_a.py"] != owner["test_b.py"]
+    for own, target, binding, secret, command in seen:
+        n = own[1:]
+        assert (target, binding) == (own, f"bound-{n}"), command
+        # The command that collects single tests names no file.
+        assert {owner[name] for name in owner if name in command} <= {n}, command
+        assert secret == ("of-the-first" if n == "0" else None), command
+    # Dividing one file did not move the tests of another.
+    files = [Path(unit.split("::")[0]).name for unit in state["units"]]
+    assert files == sorted(files) and len(files) == 14 and len(seen) > len(files)
+    steps = [unit.split("::")[1] for unit in state["units"] if "test_b.py::" in unit]
+    assert steps == [f"test_step[{n}]" for n in range(5)]
+
+
+def _suite(tmp_path: Path, count: int, body: str) -> list[str]:
+    folder = tmp_path / "suite"
+    folder.mkdir()
+    for n in range(count):
+        (folder / f"test_{n}.py").write_text(body, encoding="utf-8")
+    return [str(folder / f"test_{n}.py") for n in range(count)]
+
+
+def test_a_lost_target_gets_no_more_files_and_is_named(tmp_path: Path) -> None:
+    # Target t1 is gone from the start. t0 waits for its first failure, so t1 does get a
+    # file; everything after that must run on t0.
+    gone = tmp_path / "gone"
+    units = _suite(
+        tmp_path,
+        6,
+        "import os, time\ndef test_it():\n"
+        f"    path = {str(gone)!r}\n"
+        "    if os.environ['TARGET'] == 't1':\n"
+        "        open(path, 'w').close()\n        assert 0, 'no token'\n"
+        "    while not os.path.exists(path): time.sleep(0.01)\n",
+    )
+    asked: list[str] = []
+
+    def check(name: str, problem: str | None) -> Any:
+        def ask(_on_start: Any) -> str | None:
+            asked.append(name)
+            return problem
+
+        return ask
+
+    targets = [
+        RunWorker(
+            id=f"w{n}",
+            pytest_args=tuple(_args(15)),
+            env={"TARGET": f"t{n}"},
+            check=check(f"w{n}", problem),
+        )
+        for n, problem in enumerate([None, "slot is empty"])
+    ]
+    code, results, _, _, shown = _run(tmp_path / "out", units, workers=2, targets=targets)
+    healthy, lost = results["workers"]["targets"]
+    assert code == 1 and len(healthy["units"]) == 5 and "lost" not in healthy
+    assert lost["lost"] == {"reason": "slot is empty", "unconfirmed_units": lost["units"]}
+    assert len(lost["units"]) == 1 and results["summary"]["failed"] == 1
+    assert results["summary"]["total"] == 6 and results["summary"]["incomplete"] is False
+    assert "worker w1: target lost" in shown and "slot is empty" in shown
+    assert asked.count("w1") == 1 and asked.count("w0") == 1  # w0: at its end only
+
+
+def test_a_target_lost_without_a_failure_still_fails_the_run(tmp_path: Path) -> None:
+    units = _suite(tmp_path, 2, "import pytest\ndef test_it(): pytest.skip('no token')\n")
+    only = RunWorker("w0", tuple(_args(15)), {"TARGET": "t0"}, check=lambda _start: "gone")
+    code, results, _, _, _ = _run(tmp_path / "out", units, workers=1, targets=[only])
+    # The last worker goes on, as a run without workers does, but the loss is reported.
+    (target,) = results["workers"]["targets"]
+    assert code == 1 and target["units"] == units
+    assert target["lost"] == {"reason": "gone", "unconfirmed_units": units}
 
 
 @pytest.mark.parametrize("limit", [1, 0], ids=["first-crash", "unlimited"])
@@ -261,7 +394,7 @@ def test_an_error_in_one_worker_stops_the_run_and_is_raised(
 
     monkeypatch.setattr(file_runner, "_status_from_returncode", broken)
     with pytest.raises(OSError, match="disk full"):
-        _run(tmp_path / "out", units, workers=2)
+        _run(tmp_path / "out", units, workers=2, test_timeout=15)
     saved = json.loads((tmp_path / "out" / "state.json").read_text(encoding="utf-8"))
     assert saved["results"] == []  # the killed neighbour is not reported as a crash
     report = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
@@ -297,7 +430,9 @@ def test_ctrl_c_ends_every_process_and_invents_no_crash(tmp_path: Path) -> None:
     for n in range(3):
         (folder / f"test_{n}.py").write_text(
             "import os, pathlib, time\ndef test_wait():\n"
-            f"    pathlib.Path({str(tmp_path)!r}, 'pid-{n}').write_text(str(os.getpid()))\n"
+            f"    new = pathlib.Path({str(tmp_path)!r}, 'new-{n}')\n"
+            "    new.write_text(str(os.getpid()))\n"
+            f"    new.rename(new.with_name('pid-{n}'))\n"
             "    time.sleep(600)\n",
             encoding="utf-8",
         )

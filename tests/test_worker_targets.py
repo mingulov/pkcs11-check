@@ -16,9 +16,14 @@ from pkcs11_check.cli._worker_targets import WorkerSet, open_worker_set
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 
 _MODULE = Path("module.so")
 _ARGS = ["-q", "--p11-slot", "0", "--p11-manifest", "first.json", "-m", "x"]
+
+
+def _never(*_: Any) -> CapabilityManifest:
+    raise AssertionError("no check is due before the run")
 
 
 def _manifest(slot_id: int, identity: str | None, **changes: Any) -> CapabilityManifest:
@@ -43,8 +48,8 @@ def opened() -> Iterator[Any]:
     """Build a set, enter its environment and always leave it again."""
     sets: list[WorkerSet] = []
 
-    def make(*targets: WorkerTarget, pin: str | None = None) -> WorkerSet:
-        workers = WorkerSet(targets, listed=len(targets))
+    def make(*targets: WorkerTarget, pin: str | None = None, unused: Any = ()) -> WorkerSet:
+        workers = WorkerSet(targets, unused)
         sets.append(workers)
         workers.enter_environment(pin, None)
         return workers
@@ -67,23 +72,42 @@ def test_a_target_never_gets_the_pin_of_another(
     monkeypatch.setenv("PIN_OF_A", "1111")
     monkeypatch.delenv("P11TEST_PIN", raising=False)
     monkeypatch.delenv("P11TEST_SO_PIN", raising=False)
+    monkeypatch.setenv("PIN_OF_B", "2222")
+    monkeypatch.setenv("PIN_OF_C", "3333")
     a = WorkerTarget("a", slot=0, env={"CONF": "a"}, pin_env="PIN_OF_A")
-    b = WorkerTarget("b", slot=0, env={"CONF": "b"})
-    workers = opened(a, b)
+    b = WorkerTarget("b", slot=0, env={"CONF": "b"}, pin_env="PIN_OF_B")
+    c = WorkerTarget("c", slot=0, env={"CONF": "c"}, pin_env="PIN_OF_C")
+    workers = opened(a, b, unused=[c])
     monkeypatch.setenv("P11TEST_PIN", "1111")  # what the run does with the first PIN
-    assert "PIN_OF_A" not in os.environ
-    assert workers.changes_for(b)["P11TEST_PIN"] is None
+    assert not {"PIN_OF_A", "PIN_OF_B", "PIN_OF_C"} & set(os.environ)
 
     _check(workers, _manifest(1, "one"), _manifest(2, "two"))
-    tried: list[tuple[str, str]] = []
+    tried: list[tuple[str, str, str]] = []
 
     def login(ready: Any, pin: str, _position: int) -> LoginProbe:
-        tried.append((ready.target.id, pin))
+        tried.append((ready.target.id, pin, os.environ["P11TEST_PIN"]))
         return LoginProbe(status="ok", detail="")
 
-    assert workers.login_others(login) is None and tried == []
-    first, second = workers.run_workers(_ARGS)
-    assert first.env["P11TEST_PIN"] == "1111" and second.env["P11TEST_PIN"] is None
+    assert workers.check_logins(login) is None
+    assert tried == [("a", "1111", "1111"), ("b", "2222", "2222")]
+    first, second = workers.run_workers(_ARGS, _never)
+    assert first.env["P11TEST_PIN"] == "1111" and second.env["P11TEST_PIN"] == "2222"
+
+
+@pytest.mark.parametrize(("option", "what"), [("pin_env", "a PIN"), ("so_pin_env", "an SO PIN")])
+@pytest.mark.parametrize("having", ["a", "b"])
+def test_a_pin_for_some_of_the_targets_only_is_refused(
+    monkeypatch: pytest.MonkeyPatch, opened: Any, option: str, what: str, having: str
+) -> None:
+    monkeypatch.setenv("PIN_OF_ONE", "1111")
+    monkeypatch.delenv("P11TEST_PIN", raising=False)
+    monkeypatch.delenv("P11TEST_SO_PIN", raising=False)
+    targets = [
+        WorkerTarget(name, slot=n, **({option: "PIN_OF_ONE"} if name == having else {}))
+        for n, name in enumerate("ab")
+    ]
+    with pytest.raises(WorkerConfigError, match=f"worker {having} has {what} and worker"):
+        opened(*targets)
 
 
 def test_the_pin_of_the_run_is_used_where_a_target_has_none(
@@ -109,7 +133,7 @@ def test_each_target_sees_its_own_environment_and_the_caller_gets_it_back(
     monkeypatch.setenv("PIN_OF_A", "1111")
     monkeypatch.delenv("ONLY_B", raising=False)
     a = WorkerTarget("a", slot=0, env={"CONF": "a"}, pin_env="PIN_OF_A")
-    b = WorkerTarget("b", slot=0, env={"ONLY_B": "b"})
+    b = WorkerTarget("b", slot=0, env={"ONLY_B": "b"}, pin_env="PIN_OF_A")
     workers = opened(a, b)
     seen = []
 
@@ -120,7 +144,7 @@ def test_each_target_sees_its_own_environment_and_the_caller_gets_it_back(
     workers.preflight_others(_MODULE, _manifest(1, "one"), Path("first.json"), probe)
     assert seen == [("caller", "b")]
     assert os.environ["CONF"] == "a" and "ONLY_B" not in os.environ
-    assert workers.run_workers(_ARGS)[0].env["ONLY_B"] is None
+    assert workers.run_workers(_ARGS, _never)[0].env["ONLY_B"] is None
     workers.close()
     assert os.environ["CONF"] == "caller" and os.environ["PIN_OF_A"] == "1111"
 
@@ -160,7 +184,7 @@ def test_the_operator_can_vouch_for_targets_that_look_alike(opened: Any) -> None
     b = WorkerTarget("b", slot=0, env={"CONF": "b"}, independent=True)
     workers = opened(a, b)
     _check(workers, _manifest(1, "same"), _manifest(1, "same"))
-    assert [worker.id for worker in workers.run_workers(_ARGS)] == ["a", "b"]
+    assert [worker.id for worker in workers.run_workers(_ARGS, _never)] == ["a", "b"]
 
 
 def test_a_failed_check_of_another_target_is_returned_with_its_name(opened: Any) -> None:
@@ -183,25 +207,82 @@ def test_a_refused_login_stops_before_the_next_target(opened: Any, status: str) 
         tried.append((ready.target.id, pin))
         return LoginProbe(status=status, detail="")
 
-    refused = workers.login_others(login)
+    refused = workers.check_logins(login, LoginProbe(status="ok"))
     assert refused is not None and refused.status == status
     assert tried == [("b", "1234")] and workers.failed == "b"
+    assert workers.slot_of("b") == 0
+
+
+@pytest.mark.parametrize("status", ["pin_locked", "token_not_recognized", "error"])
+def test_every_target_must_answer_the_login_alike(opened: Any, status: str) -> None:
+    workers = opened(WorkerTarget("a", slot=0), WorkerTarget("b", slot=1), pin="1234")
+    _check(workers, _manifest(1, "one"), _manifest(2, "two"))
+    answers = iter([LoginProbe("ok"), LoginProbe(status, "C_Login")])
+    with pytest.raises(WorkerConfigError, match=f"a and b answer .* \\(ok; {status} C_Login"):
+        workers.check_logins(lambda *_: next(answers))
+    # A login that no target supports does not prevent the run: the tests report it.
+    assert workers.check_logins(lambda *_: LoginProbe(status, "C_Login")) is None
+
+
+@pytest.mark.parametrize(
+    ("now", "reason"),
+    [
+        (_manifest(2, "two"), None),
+        (_manifest(2, "two", mechanisms=[]), None),
+        (_manifest(2, "other"), "another token"),
+        (_manifest(3, "two"), "another token"),
+        (_manifest(2, "two", status="error", error="slot is empty"), "error: slot is empty"),
+        (_manifest(2, "two", status="timeout", error="no answer"), "timeout: no answer"),
+    ],
+)
+def test_a_target_is_confirmed_again_without_a_login(
+    opened: Any, now: CapabilityManifest, reason: str | None
+) -> None:
+    b = WorkerTarget("b", slot=1, env={"CONF": "b"})
+    workers = opened(WorkerTarget("a", slot=0), b, pin="1234")
+    _check(workers, _manifest(1, "one"), _manifest(2, "two"))
+    before = dict(os.environ)
+    asked: list[Any] = []
+
+    def recheck(ready: Any, environment: Any, path: Path, on_start: Any) -> CapabilityManifest:
+        asked.append((ready.target.id, environment, on_start))
+        assert not path.exists()
+        path.write_text("old", encoding="utf-8")
+        assert dict(os.environ) == before
+        return now
+
+    check = workers.run_workers(_ARGS, recheck)[1].check
+    for _ in range(2):
+        found = check(print)
+        assert found is None if reason is None else reason in found
+    (name, environment, on_start), _ = asked
+    assert (name, on_start) == ("b", print) and environment["CONF"] == "b"
+    assert environment["P11TEST_PIN"] is None and environment["P11TEST_SO_PIN"] is None
 
 
 def test_every_worker_gets_its_own_slot_and_manifest_only(opened: Any) -> None:
     workers = opened(WorkerTarget("a", slot=0), WorkerTarget("b", slot=1))
     _check(workers, _manifest(1, "one"), _manifest(2, "two", slot_index=1))
-    first, second = workers.run_workers(_ARGS)
+    first, second = workers.run_workers(_ARGS, _never)
     assert list(first.pytest_args) == _ARGS
     own = second.pytest_args[4]
     assert list(second.pytest_args) == ["-q", "--p11-slot", "1", "--p11-manifest", own, "-m", "x"]
     assert own != "first.json"
     with pytest.raises(RuntimeError, match="exactly once"):
-        workers.run_workers(["-q"])
+        workers.run_workers(["-q"], _never)
+
+
+def test_every_worker_confirms_the_token_its_own_uri_selected(opened: Any) -> None:
+    workers = opened(WorkerTarget("a", uri="pkcs11:token=A"), WorkerTarget("b", slot=1))
+    _check(workers, _manifest(1, "one"), _manifest(2, "two", slot_index=1))
+    by_uri, by_slot = workers.run_workers(_ARGS, _never)
+    assert "pkcs11:token=A" in str(by_uri.env[TARGET_BINDING_ENV])
+    # Removed, or this worker would look for the token of the first one.
+    assert by_slot.env[TARGET_BINDING_ENV] is None
 
 
 def test_one_target_is_an_ordinary_run(opened: Any) -> None:
-    assert opened(WorkerTarget("a", slot=0)).run_workers(_ARGS) == []
+    assert opened(WorkerTarget("a", slot=0)).run_workers(_ARGS, _never) == []
 
 
 def test_the_list_and_an_explicit_slot_exclude_each_other(

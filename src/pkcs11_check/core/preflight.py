@@ -21,7 +21,7 @@ import os
 import subprocess
 import sys
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -1063,12 +1063,17 @@ def run_preflight_subprocess(
     target_uri: str | None = None,
     target_binding: str | None = None,
     identify: bool = False,
+    environment: Mapping[str, str | None] | None = None,
+    on_start: Callable[[subprocess.Popen[bytes]], None] | None = None,
 ) -> CapabilityManifest:
     """Probe capabilities in a fresh Python subprocess and load the manifest.
 
     ``target_uri`` asks the child to resolve a URI selection; ``target_binding`` makes
     it re-confirm an earlier one. ``identify`` reports the digest of the token at
     ``slot`` too, so that two selections of one token can be recognized.
+
+    ``environment`` changes the child's environment (``None`` removes a variable) and
+    ``on_start`` is given the child, for a caller that must be able to end it.
 
     ``counters`` engages counter collection (census/recovery); ``None``
     (doctor, plugin re-probe) keeps today's uncounted behavior with a
@@ -1091,6 +1096,11 @@ def run_preflight_subprocess(
     from pkcs11_check.core.characterization.discovery import discovery_request_args
 
     env = preflight_child_env(counters)
+    for name, value in (environment or {}).items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
     if target_binding is not None:
         env[TARGET_BINDING_ENV] = target_binding
     if target_uri is not None:
@@ -1100,6 +1110,8 @@ def run_preflight_subprocess(
     if discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
     process = subprocess.Popen(cmd, env=env)
+    if on_start is not None:
+        on_start(process)
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None
     observed_exit = False
