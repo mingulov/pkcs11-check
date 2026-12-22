@@ -294,6 +294,9 @@ from pkcs11_check.core._run_state import (
 from pkcs11_check.core._run_state import (
     units_remaining_for_resume as units_remaining_for_resume,
 )
+from pkcs11_check.core._run_state import (
+    units_without_final_result as units_without_final_result,
+)
 from pkcs11_check.core._run_units import (
     _DETAIL_COUNT_KEYS as _DETAIL_COUNT_KEYS,
 )
@@ -2720,7 +2723,7 @@ def _exit_code_for_no_pending_units(
     )
     # Nothing is pending, yet a unit can be without a result: the counter barrier of a
     # resumed run refuses to rerun a unit whose earlier process may still be alive.
-    unfinished_units = len(units_remaining_for_resume(units, state))
+    unfinished_units = len(units_without_final_result(units, state))
     reports_incomplete = False
     if report_config is not None:
         coverage_data: dict[str, Any] | None = None
@@ -2941,7 +2944,7 @@ def _exit_code_for_no_pending_units(
         if unfinished_units:
             console.print(
                 f"[red]Nothing was run[/red] - {unfinished_units} test unit(s) still have no "
-                "result; see the messages above."
+                "final result; see the messages above."
             )
         elif resume_exit_code:
             console.print(
@@ -5025,9 +5028,13 @@ def _run_isolated_pytest_units_impl(
         # A crash is recorded before the rest of its file is retried, so the unit that was
         # running can have a result and still be cut off.
         cut_off.update(units[index : index + 1])
+        for result in [r for r in state.results if r.target in cut_off]:
+            # Kept for --resume, which does not run a unit with a result again.
+            _record_result(state, replace(result, cut_off=True))
+            save_run_state(state_file, state)
         raise
     finally:
-        unfinished = cut_off.union(units_remaining_for_resume(units, state))
+        unfinished = cut_off | units_without_final_result(units, state)
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,

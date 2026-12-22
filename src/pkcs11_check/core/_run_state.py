@@ -785,3 +785,9 @@ def units_remaining_for_resume(units: list[str], state: FileRunState | None) -> 
 
     attempted = {result.target for result in state.results}
     return [unit for unit in units if unit not in attempted]
+
+
+def units_without_final_result(units: list[str], state: FileRunState) -> set[str]:
+    """Return units that never ran or were cut off while they ran."""
+    cut_off = {result.target for result in state.results if result.cut_off}
+    return cut_off.union(units_remaining_for_resume(units, state))

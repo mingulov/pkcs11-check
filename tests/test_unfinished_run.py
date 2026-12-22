@@ -176,7 +176,14 @@ def test_an_interrupted_retry_after_a_crash_is_unfinished(
     interrupt_at(2)
     with pytest.raises(KeyboardInterrupt):
         _run(tmp_path, units, granularity="mixed")
-    assert _summary(tmp_path)["incomplete"] is True and _unfinished(tmp_path) == 1
+    summary = _summary(tmp_path)
+    assert summary["incomplete"] is True and _unfinished(tmp_path) == 1
+    assert summary["crashed"] == 1  # the finding itself is not lost
+
+    interrupt_at(None)
+    assert _run(tmp_path, units, granularity="mixed", resume=True) == 1
+    summary = _summary(tmp_path)
+    assert summary["incomplete"] is True and summary["crashed"] == 1
 
 
 def test_a_file_split_after_crashes_is_finished(tmp_path: Path) -> None:
