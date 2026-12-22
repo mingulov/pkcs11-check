@@ -115,7 +115,9 @@ class TestKeygenKeySizeConformance:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA_PKCS_KEY_PAIR_GEN not supported by module")
 
-        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_RSA_PKCS_KEY_PAIR_GEN)
+        info = get_mechanism_info(
+            rs.raw, rs.slot_id, CKM_RSA_PKCS_KEY_PAIR_GEN, require_written=True
+        )
 
         adv_max: int = info["max_key_size"]
 
@@ -154,7 +156,7 @@ class TestKeygenKeySizeConformance:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC_KEY_PAIR_GEN not supported by module")
 
-        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_EC_KEY_PAIR_GEN)
+        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_EC_KEY_PAIR_GEN, require_written=True)
 
         adv_max: int = info["max_key_size"]
 

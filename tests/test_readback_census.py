@@ -125,39 +125,44 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # _unmeasured_info replaces classify with xfail_as for the same two callers.
 # Inverted key-size bounds add one unresolved fail_as. All 22 mixed unsafe
 # states retain their identities in the coordinate-free diff.
+# Output-written checks add one candidate file with its verdict sites, and the
+# key-size case one fail_as and one xfail_as, all naming their operation
+# (non-readback). Its search helper's expect_rv names C_FindObjectsFinal
+# (one unresolved site). No unsafe state is added.
+# A list count and an output length that contradict the query each add one
+# fail_as with a named operation; no unsafe state is added.
 # The buffer, copy, repeated-attribute, derive-permission and closed-session checks
-# add 27 findings, all inside those tests. Eleven findings of shared helpers only
-# gain the new callers: no earlier state is lost (199 are added). The coordinate-free
-# diff shows the same 22 unsafe states and no unsafe finding.
+# add their own findings. Findings of shared helpers only gain the new callers: no
+# earlier state is lost, and the 22 unsafe states keep their identities.
 _PINNED = CensusDigest(
-    total=2628,
-    candidate_total=2075,
-    file_total=303,
+    total=2638,
+    candidate_total=2076,
+    file_total=304,
     statuses=(
         ("explicit_mechanism_grouping", 800),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 553),
+        ("non_readback", 562),
         ("safe_mechanism_free_readback", 314),
-        ("unresolved", 903),
+        ("unresolved", 904),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2217),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1790),
+        ("non_readback", 1863),
         ("safe_mechanism_free_readback", 3426),
-        ("unresolved", 2732),
+        ("unresolved", 2737),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="6ea2b0aecfba811ca14cdbd9744dbcd47b9fdc8ac7fd5e26bedb47d4653c401a",
-    candidate_digest="c59ae7bea8e09c7a826eb603eb3a77bc60a4493e8efddd1cbdcef1bd97bbacd7",
+    digest="352a70a53995eaa3d243ef9b4d4e66c91ba8d0cf6704a75f15543169b5668b13",
+    candidate_digest="72669aaebb5e15429ef38a290bdb18a0a3ed44ed2ced3a92847e938622053069",
     direct_emitter_census=(
         ("assert_correct", 299),
         ("classify", 589),
-        ("fail_as", 510),
+        ("fail_as", 515),
         ("record_as", 499),
-        ("xfail_as", 422),
+        ("xfail_as", 426),
     ),
 )
 
