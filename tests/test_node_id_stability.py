@@ -1306,28 +1306,42 @@ def test_property_shadow_absent_and_reported(tmp_path: Path) -> None:
 
 
 def test_ci_broad_pytest_runs_clear_addopts() -> None:
-    """Every CI pytest invocation clears addopts (no config can narrow a run).
+    """Every expected pytest step clears addopts, without dropping a scope."""
+    import shlex
 
-    pyproject addopts is display-only (`-v --tb=short`); every broad leg
-    spells its display flags explicitly and clears addopts, so a poisoned
-    config (verified: `--collect-only` in addopts exits 0 while merely
-    collecting) cannot silently drop tests. The count trips loudly when
-    a leg is added or removed.
-    """
     import yaml
 
+    broad_jobs = ("meta-tests", "meta-tests-ascii-locale", "smoke-windows", "meta-macos")
+    expected = {
+        (job, step)
+        for job in broad_jobs
+        for step in ("File-affine meta-tests", "Serial meta-test remainder")
+    } | {
+        ("meta-tests", "Sentinel-value simulation (collapsed sentinel)"),
+        ("meta-tests", "Node-id guard (exact invocation, config-proof)"),
+        ("strict-markers", None),
+        ("windows-contracts", "Contract + platform-guard meta-tests (provider-free)"),
+    }
     ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
     ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
-    runs = [
-        str(step.get("run", ""))
-        for job in ci["jobs"].values()
-        for step in job.get("steps", [])
-        if isinstance(step, dict)
+    pytest_runs = [
+        (job, step.get("name"), run)
+        for job, spec in ci["jobs"].items()
+        for step in spec.get("steps", [])
+        if isinstance(step, dict) and "pytest" in (run := str(step.get("run", "")))
     ]
-    pytest_runs = [run for run in runs if "pytest" in run]
-    assert len(pytest_runs) == 8, pytest_runs
-    for run in pytest_runs:
-        assert "-o addopts=" in run, run
+    # The named inventory is more restrictive than a count: a missing lane
+    # cannot be hidden by repeating another command or adding a new one.
+    assert len(pytest_runs) == len(expected), pytest_runs
+    assert {(job, name) for job, name, _ in pytest_runs} == expected, pytest_runs
+    for job, name, run in pytest_runs:
+        args = shlex.split(run)
+        overrides = [value for option, value in zip(args, args[1:]) if option == "-o"]
+        assert [value for value in overrides if value.startswith("addopts=")] == ["addopts="], (
+            job,
+            name,
+            run,
+        )
 
 
 def _canonical_roster_filename(tag: str) -> str:
