@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
@@ -138,10 +139,10 @@ class FakeToken:
             other_code = "close_other_code" in self.bugs
             return int(CKR_FUNCTION_FAILED if other_code else CKR_KEY_HANDLE_INVALID)
         attrs = self.objects[key]
-        if "use_never_works" in self.bugs and (usage, mechanism) in _FORBIDDEN_USES:
-            return int(CKR_FUNCTION_FAILED)
         if attrs.get("unrestricted"):
             return int(CKR_OK)
+        if "use_never_works" in self.bugs and (usage, mechanism) in _FORBIDDEN_USES:
+            return int(CKR_FUNCTION_FAILED)
         allowed = attrs.get(int(CKA_ALLOWED_MECHANISMS))
         if allowed is not None and bytes(CK_ULONG(mechanism)) not in allowed:
             return int(CKR_MECHANISM_INVALID)
@@ -182,6 +183,8 @@ class FakeToken:
                 attrs |= {int(CKA_SENSITIVE): _TRUE, "leaks": True}
             elif "create_says_sensitive_and_reads_empty" in self.bugs:
                 attrs |= {int(CKA_SENSITIVE): _TRUE, int(CKA_VALUE): b"", "leaks": True}
+            elif "create_says_sensitive_and_reads_half" in self.bugs:
+                attrs |= {int(CKA_SENSITIVE): _TRUE, int(CKA_VALUE): bytes(8), "leaks": True}
             elif "create_keeps_last_value" not in self.bugs:
                 return int(CKR_TEMPLATE_INCONSISTENT)
         if "derive_flag_not_kept" in self.bugs:
@@ -248,6 +251,8 @@ class FakeToken:
                 sealed = False
             if tmpl[i].type == CKA_VALUE and sealed and "sealed_value_reads_empty" in self.bugs:
                 value, sealed = b"", False
+            if tmpl[i].type == CKA_VALUE and sealed and "sealed_value_reads_half" in self.bugs:
+                value, sealed = value[:8], False
             if value is None or (tmpl[i].type == CKA_VALUE and sealed):
                 tmpl[i].ulValueLen = CK_UNAVAILABLE_INFORMATION
                 result = int(
@@ -314,7 +319,8 @@ class FakeToken:
         if not attrs.get("unrestricted") and any(
             self.objects[target].get(kind) != value for kind, value in required
         ):
-            return int(CKR_KEY_HANDLE_INVALID)
+            other_code = "template_other_code" in self.bugs
+            return int(CKR_KEY_NOT_WRAPPABLE if other_code else CKR_KEY_HANDLE_INVALID)
         blob = aes_key_wrap(attrs[int(CKA_VALUE)], self.objects[target][int(CKA_VALUE)])
         if out:
             ctypes.memmove(out, blob, len(blob))

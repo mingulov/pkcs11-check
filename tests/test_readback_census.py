@@ -126,17 +126,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Inverted key-size bounds add one unresolved fail_as. All 22 mixed unsafe
 # states retain their identities in the coordinate-free diff.
 # The buffer, copy, repeated-attribute, derive-permission and closed-session checks
-# add 26 findings, all inside those tests. Eleven findings of shared helpers only
-# gain the new callers: no earlier state is lost (201 are added). The coordinate-free
+# add 27 findings, all inside those tests. Eleven findings of shared helpers only
+# gain the new callers: no earlier state is lost (199 are added). The coordinate-free
 # diff shows the same 22 unsafe states and no unsafe finding.
 _PINNED = CensusDigest(
-    total=2627,
+    total=2628,
     candidate_total=2075,
     file_total=303,
     statuses=(
         ("explicit_mechanism_grouping", 800),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 552),
+        ("non_readback", 553),
         ("safe_mechanism_free_readback", 314),
         ("unresolved", 903),
         ("unsafe_inherited_readback", 0),
@@ -144,19 +144,19 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2217),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1787),
-        ("safe_mechanism_free_readback", 3431),
+        ("non_readback", 1790),
+        ("safe_mechanism_free_readback", 3426),
         ("unresolved", 2732),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="c74519d1475f753d6f74bfd7144ede241474385e2fabeada3256aea267923376",
-    candidate_digest="f610061cce17b4a011bd905ccf2d5e45975837490563c162d402b1aee893083c",
+    digest="6ea2b0aecfba811ca14cdbd9744dbcd47b9fdc8ac7fd5e26bedb47d4653c401a",
+    candidate_digest="c59ae7bea8e09c7a826eb603eb3a77bc60a4493e8efddd1cbdcef1bd97bbacd7",
     direct_emitter_census=(
         ("assert_correct", 299),
         ("classify", 589),
         ("fail_as", 510),
-        ("record_as", 498),
+        ("record_as", 499),
         ("xfail_as", 422),
     ),
 )

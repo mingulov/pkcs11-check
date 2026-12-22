@@ -879,13 +879,9 @@ class TestUnwrapTemplateRepeatedAttributes:
                 strict_delivery=True,
                 sensitive_is_conformant=True,
             )
-            leaked = (
-                value is not MISSING_ATTRIBUTE
-                and secret is not MISSING_ATTRIBUTE
-                and value == secret
-            )
             unprotected = (
-                leaked
+                # Any delivered byte is a leak; an empty value shows nothing.
+                (value is not MISSING_ATTRIBUTE and len(value) > 0)
                 or (sensitive is not MISSING_ATTRIBUTE and sensitive is False)
                 or (extractable is not MISSING_ATTRIBUTE and extractable is True)
             )
@@ -907,12 +903,6 @@ class TestUnwrapTemplateRepeatedAttributes:
             )
 
         try:
-            secret = attr_or_record(
-                read_attributes(rs.raw, rs.sh, target, [CKA_VALUE]),
-                CKA_VALUE,
-                label="value of the unprotected target key",
-                inherit_mechanism=False,
-            )
             kek_tmpl = template(
                 attr_ulong(CKA_VALUE_LEN, 16),
                 attr_bool(CKA_TOKEN, False),

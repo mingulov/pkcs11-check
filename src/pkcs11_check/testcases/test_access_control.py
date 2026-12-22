@@ -1075,11 +1075,10 @@ def _refusal(operation: Callable[[int], bytes], key: int) -> CkrAssertionError |
     return None
 
 
-def _check_copy_keeps_restriction(
+def _check_copies_keep_restriction(
     rs: Any,
     source: int,
     unrestricted: int,
-    change: str,
     *,
     attributes: tuple[int, ...],
     permitted: Callable[[int], bytes],
@@ -1087,16 +1086,18 @@ def _check_copy_keeps_restriction(
     refusals: tuple[int, ...],
     operation: str,
     mechanism: str,
+    report_source_code: bool = True,
 ) -> None:
-    """Compare the attributes and the effect of a restriction on a key and on its copy.
+    """Compare the attributes and the effect of a restriction on a key and on its copies.
 
     PKCS#11 v3.2 sections 4.1.3 and 5.7.2: C_CopyObject changes the attributes that the
     template names, so every other attribute carries over. The key *unrestricted* shows that
-    the forbidden use works without the restriction, so that its refusal means something. The
-    copy may refuse with the code of the source: whether that code is right is not at stake.
+    the forbidden use works without the restriction, so that its refusal means something. A
+    source that refuses with another code than the standard asks is a deviation of that key,
+    recorded once; a copy that refuses with the same code keeps the restriction.
     """
-    label = f"C_CopyObject ({change}) of a restricted key"
     context: dict[str, Any] = {"operation": operation, "mechanism": mechanism, "kind": "policy"}
+    label = f"key with {', '.join(ATTR_NAMES[int(attribute)] for attribute in attributes)}"
     try:
         expected_output = permitted(source)
     except CkrAssertionError as exc:
@@ -1106,8 +1107,8 @@ def _check_copy_keeps_restriction(
     if refused is None:
         record_as(
             "honest_deviation",
-            label=f"{label}: source is not restricted",
-            summary=f"{label}: the source itself allows the use, so the copy proves nothing",
+            label=f"{label}: not restricted",
+            summary=f"{label}: the source itself allows the use, so a copy proves nothing",
             **context,
         )
     elif unusable is not None:
@@ -1118,70 +1119,89 @@ def _check_copy_keeps_restriction(
             actual=unusable.rv,
             **context,
         )
+    elif report_source_code:
+        negative_rv_record(refused.rv, refusals, label=f"{label}: forbidden use", **context)
 
-    try:
-        copy = copy_object(rs.raw, rs.sh, source, _COPY_CHANGES[change])
-    except CkrAssertionError as exc:
-        _handle_copy_reject(exc, label)
-        return
-    try:
-        before = read_attributes(rs.raw, rs.sh, source, attributes)
-        after = read_attributes(rs.raw, rs.sh, copy, attributes)
-        for attribute in attributes:
-            name = ATTR_NAMES[int(attribute)]
-            wanted, copied = (
-                attr_or_record(
-                    values,
-                    attribute,
-                    inherit_mechanism=False,
-                    label=f"{name} on the {owner}",
-                    strict_delivery=True,
-                )
-                for owner, values in (("source", before), ("copy", after))
-            )
-            if MISSING_ATTRIBUTE in (wanted, copied):
-                continue
-            if _comparable(wanted) != _comparable(copied):
-                record_as(
-                    "self_contradiction",
-                    kind="metadata",
-                    label=f"{label}: {name}",
-                    operation="C_CopyObject",
-                    inherit_mechanism=False,
-                    summary=f"{label}: {name} differs from the source although not in the template",
-                    detail={"source": _comparable(wanted), "copy": _comparable(copied)},
-                )
+    before = read_attributes(rs.raw, rs.sh, source, attributes)
+    for change, template_attrs in _COPY_CHANGES.items():
+        label = f"C_CopyObject ({change}) of a restricted key"
         try:
-            output = permitted(copy)
+            copy = copy_object(rs.raw, rs.sh, source, template_attrs)
         except CkrAssertionError as exc:
+            if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+                _handle_copy_reject(exc, label)
             record_as(
-                "not_operational", label=f"{label}: permitted use of copy", actual=exc.rv, **context
+                "not_operational",
+                kind="policy",
+                label=label,
+                operation="C_CopyObject",
+                actual=exc.rv,
             )
-        else:
-            if output != expected_output:
-                record_as(
-                    "wrong_result",
-                    label=f"{label}: output of the copy",
-                    **{**context, "kind": "crypto"},
+            continue
+        try:
+            after = read_attributes(rs.raw, rs.sh, copy, attributes)
+            for attribute in attributes:
+                name = ATTR_NAMES[int(attribute)]
+                wanted, copied = (
+                    attr_or_record(
+                        values,
+                        attribute,
+                        inherit_mechanism=False,
+                        label=f"{name} on the {owner}",
+                        strict_delivery=True,
+                    )
+                    for owner, values in (("source", before), ("copy", after))
                 )
-        if refused is not None and unusable is None:
-            copy_refused = _refusal(forbidden, copy)
-            negative_rv_record(
-                CKR_OK if copy_refused is None else copy_refused.rv,
-                (*refusals, refused.rv),
-                label=f"{label}: use that the source refuses",
-                **context,
-            )
-    finally:
-        destroy_quietly(rs.raw, rs.sh, copy)
+                if MISSING_ATTRIBUTE in (wanted, copied):
+                    continue
+                if _comparable(wanted) != _comparable(copied):
+                    record_as(
+                        "self_contradiction",
+                        kind="metadata",
+                        label=f"{label}: {name}",
+                        operation="C_CopyObject",
+                        inherit_mechanism=False,
+                        summary=(
+                            f"{label}: {name} differs from the source although not in the template"
+                        ),
+                        detail={"source": _comparable(wanted), "copy": _comparable(copied)},
+                    )
+            try:
+                output = permitted(copy)
+            except CkrAssertionError as exc:
+                record_as(
+                    "not_operational",
+                    label=f"{label}: permitted use of copy",
+                    actual=exc.rv,
+                    **context,
+                )
+            else:
+                if output != expected_output:
+                    record_as(
+                        "wrong_result",
+                        label=f"{label}: output of the copy",
+                        **{**context, "kind": "crypto"},
+                    )
+            if refused is not None:
+                copy_refused = _refusal(forbidden, copy)
+                # A completed use is a failure in any case. Without a working control, a
+                # refusal says nothing, whatever its code.
+                if copy_refused is None or unusable is None:
+                    negative_rv_record(
+                        CKR_OK if copy_refused is None else copy_refused.rv,
+                        (*refusals, refused.rv),
+                        label=f"{label}: use that the source refuses",
+                        **context,
+                    )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, copy)
     raise_strongest(get_records())
 
 
-@pytest.mark.parametrize("change", list(_COPY_CHANGES))
 class TestCopyKeepsRestrictions:
     """An ordinary copy must not lose a restriction that its template does not name."""
 
-    def test_copy_keeps_usage_flags(self, p11_raw_session: Any, change: str) -> None:
+    def test_copy_keeps_usage_flags(self, p11_raw_session: Any) -> None:
         """The copy of an encrypt-only key has the same usage flags and cannot decrypt."""
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_ENCRYPT))
@@ -1194,22 +1214,23 @@ class TestCopyKeepsRestrictions:
             unrestricted = _gen_restricted_aes_key(
                 rs, attr_bool(CKA_ENCRYPT, True), attr_bool(CKA_DECRYPT, True)
             )
-            _check_copy_keeps_restriction(
+            _check_copies_keep_restriction(
                 rs,
                 source,
                 unrestricted,
-                change,
                 attributes=_COPIED_USAGE_FLAGS,
                 permitted=lambda key: encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
                 forbidden=lambda key: decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
                 refusals=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
                 operation="C_DecryptInit",
                 mechanism="CKM_AES_ECB",
+                # test_registry_decrypt_without_flag reports the code of such a key.
+                report_source_code=False,
             )
         finally:
             _destroy_all(rs, source, unrestricted)
 
-    def test_copy_keeps_allowed_mechanisms(self, p11_raw_session: Any, change: str) -> None:
+    def test_copy_keeps_allowed_mechanisms(self, p11_raw_session: Any) -> None:
         """The copy of an ECB-only key has the same mechanism list and refuses CBC."""
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_ENCRYPT))
@@ -1222,11 +1243,10 @@ class TestCopyKeepsRestrictions:
         unrestricted = 0
         try:
             unrestricted = _gen_restricted_aes_key(rs, attr_bool(CKA_ENCRYPT, True))
-            _check_copy_keeps_restriction(
+            _check_copies_keep_restriction(
                 rs,
                 source,
                 unrestricted,
-                change,
                 attributes=(CKA_ALLOWED_MECHANISMS,),
                 permitted=lambda key: encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
                 forbidden=lambda key: encrypt_single(
@@ -1247,9 +1267,7 @@ class TestCopyKeepsRestrictions:
     @pytest.mark.parametrize(
         "attribute", [CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE], ids=["wrap", "unwrap"]
     )
-    def test_copy_keeps_nested_template(
-        self, p11_raw_session: Any, change: str, attribute: int
-    ) -> None:
+    def test_copy_keeps_nested_template(self, p11_raw_session: Any, attribute: int) -> None:
         """The copy of a wrapping key applies the same CKA_WRAP_TEMPLATE / CKA_UNWRAP_TEMPLATE."""
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_WRAP), int(CKF_WRAP))
@@ -1299,11 +1317,10 @@ class TestCopyKeepsRestrictions:
                         mechanism="CKM_AES_KEY_WRAP",
                         actual=exc.rv,
                     )
-            _check_copy_keeps_restriction(
+            _check_copies_keep_restriction(
                 rs,
                 source,
                 unrestricted,
-                change,
                 attributes=(attribute,),
                 permitted=lambda key: use(key, True),
                 forbidden=lambda key: use(key, False),

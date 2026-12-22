@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases import test_hkdf_extended as hkdf
+from tests._skip_assert import assert_skips, assert_xfails
 
 _OUTPUT = b"\xab" * 32
 
@@ -425,8 +426,9 @@ def test_matrix_parameter_refusal_skips_only_the_unsupported_salt_key(
         return 40 + calls
 
     _stub_harness(monkeypatch, _derive, output=_expected_output(case_id))
-    expected = pytest.skip.Exception if outcome == "skip" else pytest.xfail.Exception
-    with pytest.raises(expected):
-        hkdf.TestHKDFData().test_hkdf_data_param_matrix(
-            _rs(), dict(hkdf._HKDF_DATA_MATRIX[case_id])
-        )
+    test = hkdf.TestHKDFData().test_hkdf_data_param_matrix
+    case = dict(hkdf._HKDF_DATA_MATRIX[case_id])
+    if outcome == "skip":
+        assert_skips(test, _rs(), case, match="does not support a salt key")
+    else:
+        assert_xfails(test, _rs(), case)

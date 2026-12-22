@@ -43,6 +43,9 @@ def _outcome(test: Callable[..., None], *args: Any) -> str:
     C.clear()
     try:
         test(*args)
+    except pytest.skip.Exception:
+        # An escaped skip would mark the contract test itself as skipped.
+        return "skip"
     except pytest.fail.Exception as exc:
         # pytest.xfail.Exception is a subclass of pytest.fail.Exception.
         return "xfail" if isinstance(exc, pytest.xfail.Exception) else "fail"
@@ -129,7 +132,6 @@ _COPY_TESTS: dict[str, tuple[str, tuple[Any, ...]]] = {
 }
 
 
-@pytest.mark.parametrize("change", ["label", "session-object"])
 @pytest.mark.parametrize(
     ("restriction", "bug", "expected"),
     [
@@ -146,22 +148,24 @@ _COPY_TESTS: dict[str, tuple[str, tuple[Any, ...]]] = {
         # Same type and length in the nested template, so only the effect shows it.
         ("wrap_template", "copy_inverts_template", "fail"),
         ("unwrap_template", "copy_inverts_template", "fail"),
-        # The source and the copy refuse alike; the code itself is judged elsewhere.
+        # test_registry_decrypt_without_flag reports this code of the source key.
         ("flags", "flags_other_code", "pass"),
+        ("wrap_template", "template_other_code", "xfail"),
         # The refusal proves nothing when an unrestricted key is refused too.
         ("flags", "use_never_works", "xfail"),
         ("mechanisms", "use_never_works", "xfail"),
+        # The missing control excuses a refusal, not a copy that completes the use.
+        ("flags", "use_never_works+copy_not_enforced", "fail"),
+        ("mechanisms", "use_never_works+copy_not_enforced", "fail"),
         ("wrap_template", "ordinary_attribute_refused", "xfail"),
         ("flags", "ordinary_attribute_refused", "xfail"),
     ],
 )
-def test_copied_restriction_verdicts(
-    restriction: str, bug: str | None, expected: str, change: str
-) -> None:
-    token = FakeToken(*([bug] if bug else []))
+def test_copied_restriction_verdicts(restriction: str, bug: str | None, expected: str) -> None:
+    token = FakeToken(*(bug.split("+") if bug else []))
     name, extra = _COPY_TESTS[restriction]
     test = getattr(access_tests.TestCopyKeepsRestrictions(), name)
-    assert _outcome(test, token, change, *extra) == expected
+    assert _outcome(test, token, *extra) == expected
     assert not token.objects, "the test left objects behind"
 
 
@@ -169,7 +173,15 @@ def test_copied_restriction_verdicts(
 def test_copied_restriction_skips_when_the_module_has_no_such_attribute(restriction: str) -> None:
     name, extra = _COPY_TESTS[restriction]
     test = getattr(access_tests.TestCopyKeepsRestrictions(), name)
-    assert_skips(test, FakeToken("lists_unknown"), "label", *extra, match="does not know")
+    assert_skips(test, FakeToken("lists_unknown"), *extra, match="does not know")
+
+
+def test_source_refusal_code_is_reported_once_and_not_for_the_copy() -> None:
+    test = access_tests.TestCopyKeepsRestrictions().test_copy_keeps_nested_template
+    assert _outcome(test, FakeToken("template_other_code"), CKA_WRAP_TEMPLATE) == "xfail"
+    (record,) = C.get_records()
+    assert record.label == "key with CKA_WRAP_TEMPLATE: forbidden use"
+    assert (record.operation, record.actual_ckr) == ("C_WrapKey", "CKR_KEY_NOT_WRAPPABLE")
 
 
 # --- one attribute given twice with different values ---
@@ -192,6 +204,7 @@ _UNWRAP_CASES = (
         ("unwrap_checks_last_keeps_first", "fail", _UNWRAP_CASES[2:]),
         ("unwrap_conflict_opens_extractable", "fail", _UNWRAP_CASES),
         ("unwrap_conflict_opens_sensitive", "fail", _UNWRAP_CASES),
+        ("sealed_value_reads_half", "fail", ("request without a conflict",)),
         ("unwrap_ignores_template", "fail", ("request without a conflict",)),
         ("unwrap_template_wins_silently", "xfail", ()),
         ("unwrap_conflict_other_code", "xfail", ()),
@@ -216,6 +229,7 @@ def test_repeated_attribute_unwrap_verdicts(
         ("create_says_sensitive_but_leaks", "fail"),
         ("create_keeps_last_value", "xfail"),
         ("create_says_sensitive_and_reads_empty", "xfail"),
+        ("create_says_sensitive_and_reads_half", "fail"),
         ("create_conflict_other_code", "xfail"),
         ("create_refused", "xfail"),
     ],
