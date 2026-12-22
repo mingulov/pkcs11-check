@@ -939,6 +939,7 @@ class TestDerivePermission:
                     kind="metadata",
                     label=f"{label}: key does not report CKA_DERIVE=FALSE",
                     operation="C_GetAttributeValue",
+                    inherit_mechanism=False,
                 )
 
             # Control: the same derivation works when every key permits it.

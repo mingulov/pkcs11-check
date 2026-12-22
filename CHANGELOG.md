@@ -30,8 +30,10 @@ verdicts you may be used to seeing change; see "Changed".
     checked by reading them back and by using the copy.
   - One attribute given twice with different values, in `C_CreateObject`
     and in `C_UnwrapKey` with a key that has `CKA_UNWRAP_TEMPLATE`.
-  - `C_DeriveKey` with a second key or an HKDF salt key that has
-    `CKA_DERIVE` set to false.
+  - `C_DeriveKey` with an HKDF base key, a second key to concatenate, or
+    an HKDF salt key that has `CKA_DERIVE` set to false. Using such a
+    salt key is only an expected failure, because the standard does not
+    name it.
   - The handle of a session key, used from another session after the
     session that created the key was closed.
 - Vector-case sharding no longer needs a calibration run:
@@ -63,6 +65,9 @@ These can move verdicts in an existing report.
   decrypt flag for that mechanism.
 - On SoftHSM2, the AES key-wrap flag check moved from pass to expected
   failure for the same reason.
+- A `CKM_HKDF_DATA` case that gives the salt as a key is now skipped
+  instead of reported as an expected failure when the module answers
+  `CKR_MECHANISM_PARAM_INVALID`: it does not support that form of salt.
 - An interface entry outside the selected function table is skipped
   instead of passing. On SoftHSM2, 36 such entries moved from pass to
   skip.

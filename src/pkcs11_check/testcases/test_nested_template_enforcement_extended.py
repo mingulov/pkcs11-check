@@ -20,7 +20,6 @@ self-contradiction → ``fail``).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from ctypes import byref, c_ubyte, c_ulong, sizeof
 from typing import Any
 
@@ -838,16 +837,6 @@ class TestUnwrapTemplateRepeatedAttributes:
         )
         kek = CK_OBJECT_HANDLE(0)
 
-        def read_value(attrs: Mapping[Any, Any], label: str) -> Any:
-            return attr_or_record(
-                attrs,
-                CKA_VALUE,
-                label=label,
-                inherit_mechanism=False,
-                strict_delivery=True,
-                sensitive_is_conformant=True,
-            )
-
         def unwrap(*attributes: PackedAttribute) -> tuple[int, bool]:
             """Return the CKR and whether the created key lacks the required protection."""
             tmpl = template(
@@ -882,9 +871,21 @@ class TestUnwrapTemplateRepeatedAttributes:
             extractable = attr_or_record(
                 attrs, CKA_EXTRACTABLE, label=label, inherit_mechanism=False, strict_delivery=True
             )
-            value = read_value(attrs, label)
+            value = attr_or_record(
+                attrs,
+                CKA_VALUE,
+                label=label,
+                inherit_mechanism=False,
+                strict_delivery=True,
+                sensitive_is_conformant=True,
+            )
+            leaked = (
+                value is not MISSING_ATTRIBUTE
+                and secret is not MISSING_ATTRIBUTE
+                and value == secret
+            )
             unprotected = (
-                (value is not MISSING_ATTRIBUTE and value == secret)
+                leaked
                 or (sensitive is not MISSING_ATTRIBUTE and sensitive is False)
                 or (extractable is not MISSING_ATTRIBUTE and extractable is True)
             )
@@ -906,8 +907,11 @@ class TestUnwrapTemplateRepeatedAttributes:
             )
 
         try:
-            secret = read_value(
-                read_attributes(rs.raw, rs.sh, target, [CKA_VALUE]), "value of the target key"
+            secret = attr_or_record(
+                read_attributes(rs.raw, rs.sh, target, [CKA_VALUE]),
+                CKA_VALUE,
+                label="value of the unprotected target key",
+                inherit_mechanism=False,
             )
             kek_tmpl = template(
                 attr_ulong(CKA_VALUE_LEN, 16),

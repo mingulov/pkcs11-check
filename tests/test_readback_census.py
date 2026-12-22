@@ -125,35 +125,39 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # _unmeasured_info replaces classify with xfail_as for the same two callers.
 # Inverted key-size bounds add one unresolved fail_as. All 22 mixed unsafe
 # states retain their identities in the coordinate-free diff.
+# The buffer, copy, repeated-attribute, derive-permission and closed-session checks
+# add 26 findings, all inside those tests. Eleven findings of shared helpers only
+# gain the new callers: no earlier state is lost (201 are added). The coordinate-free
+# diff shows the same 22 unsafe states and no unsafe finding.
 _PINNED = CensusDigest(
-    total=2601,
-    candidate_total=2054,
+    total=2627,
+    candidate_total=2075,
     file_total=303,
     statuses=(
-        ("explicit_mechanism_grouping", 795),
+        ("explicit_mechanism_grouping", 800),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 547),
-        ("safe_mechanism_free_readback", 313),
-        ("unresolved", 888),
+        ("non_readback", 552),
+        ("safe_mechanism_free_readback", 314),
+        ("unresolved", 903),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2154),
+        ("explicit_mechanism_grouping", 2217),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1771),
-        ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2656),
+        ("non_readback", 1787),
+        ("safe_mechanism_free_readback", 3431),
+        ("unresolved", 2732),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="157a22be710d03301d34db2ac8e7dcd4fe1b675bc381b99e0f609bb32f28e266",
-    candidate_digest="b9d4a6a9ccc56fa3e8b9a1bfcba9b998e5fd53ef4b82f70c73701c6e806ecabc",
+    digest="c74519d1475f753d6f74bfd7144ede241474385e2fabeada3256aea267923376",
+    candidate_digest="f610061cce17b4a011bd905ccf2d5e45975837490563c162d402b1aee893083c",
     direct_emitter_census=(
-        ("assert_correct", 297),
-        ("classify", 587),
-        ("fail_as", 508),
-        ("record_as", 490),
-        ("xfail_as", 412),
+        ("assert_correct", 299),
+        ("classify", 589),
+        ("fail_as", 510),
+        ("record_as", 498),
+        ("xfail_as", 422),
     ),
 )
 
