@@ -135,13 +135,13 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # xfail_as in test_threading.py, which had none. They name their operation or a label,
 # not a mechanism (unresolved). No unsafe state is added.
 _PINNED = CensusDigest(
-    total=2619,
+    total=2620,
     candidate_total=2062,
     file_total=304,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 557),
+        ("non_readback", 558),
         ("safe_mechanism_free_readback", 313),
         ("unresolved", 896),
         ("unsafe_inherited_readback", 0),
@@ -149,18 +149,18 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2154),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1845),
+        ("non_readback", 1846),
         ("safe_mechanism_free_readback", 3385),
         ("unresolved", 2669),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="c218d23158347d16665a5f3b7f1aed6ce54b0e3572f75563ad853c4db7fb8445",
-    candidate_digest="56308de11af7ce1a6d920e21c5b32d8fa908731aaa9df5cceb039ae14645e65f",
+    digest="40278c1ce18c91770ca710e7535ff3d659d58ac713bc79fa6c3083dc7ccfd796",
+    candidate_digest="ed4b58d7d99f5d6cf9a4fd946a55386adbfaa05bdc549b70f73a2b56aa8855f5",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 587),
-        ("fail_as", 519),
+        ("fail_as", 520),
         ("record_as", 490),
         ("xfail_as", 418),
     ),
