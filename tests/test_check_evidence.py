@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -22,6 +24,7 @@ from pkcs11_check.report.checks import compare_checks, read_checks, summarize
 from pkcs11_check.testcases import mechanism_vectors, test_mech_digest
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MechConfig
+from tests._hermetic_env import hermetic_subprocess_env
 
 _SESSION = SimpleNamespace(raw=object(), sh=1)
 
@@ -117,6 +120,42 @@ def test_a_length_is_only_a_length(monkeypatch: pytest.MonkeyPatch) -> None:
     assert check["actual_length"] == check["expected_length"] == 28
 
 
+def test_an_unknown_length_is_not_a_checked_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    _provider(monkeypatch, b"x")
+    test_mech_digest.TestMechDigest().test_length(_SESSION, _entry(mech_id=0x80000001))
+    assert [(c["check"], c["status"], c.get("reason")) for c in _checks()[1]] == [
+        ("length", "not_checked", "length_unknown"),
+        ("presence", "match", None),
+    ]
+
+
+def test_a_wrong_length_and_a_changed_output_are_mismatches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    test = test_mech_digest.TestMechDigest()
+    _provider(monkeypatch, b"x" * 27)
+    with pytest.raises(AssertionError, match="output length 27"):
+        test.test_length(_SESSION, _entry())
+    (check,) = _checks()[1]
+    assert (check["status"], check["actual_length"], check["expected_length"]) == (
+        "mismatch",
+        27,
+        28,
+    )
+    _provider(monkeypatch, b"one", b"two")
+    with pytest.raises(AssertionError, match="two digests of same input differ"):
+        test.test_deterministic(_SESSION, _entry())
+    assert [(c["check"], c["status"]) for c in _checks()[1]] == [("same_output", "mismatch")]
+
+
+def test_two_vectors_with_one_name_stay_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = _vectors(monkeypatch, _vector("a", b"a"), _vector("a", b"b"), _vector("", b"c"))
+    _provider(monkeypatch)
+    test_mech_digest.TestMechDigestKAT().test_kat_vector(_SESSION, entry)
+    planned, checks = _checks()
+    assert planned == 3 and [c["input"] for c in checks] == ["a", "a #1", "#2"]
+
+
 def test_a_repeated_output_is_no_reference(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _provider(monkeypatch, b"same", b"same")
     test_mech_digest.TestMechDigest().test_deterministic(_SESSION, _entry())
@@ -210,7 +249,10 @@ def test_the_plugin_moves_the_records_into_one_report(
 
 
 def _check(kind: str, status: str = "match", data: str = "empty") -> dict[str, str]:
-    return {"operation": "digest", "input": data, "check": kind, "status": status}
+    check = {"operation": "digest", "input": data, "check": kind, "status": status}
+    if status in ("not_checked", "refused"):
+        check["reason"] = "because"
+    return check | ({"reference": "table"} if kind == "reference_bytes" else {})
 
 
 def _row(
@@ -244,22 +286,75 @@ def test_a_weaker_check_is_shown_although_the_test_still_passes(
     assert report_main(arguments) == 1
     shown = capsys.readouterr().out
     assert "Checked less than before: 1" in shown and "reference_bytes 1 -> presence 1" in shown
-    assert "Passed without the reference: 1" in shown
+    assert "reference_bytes no longer for digest empty (table)" in shown
+    assert "Passed although a planned check was not made: 1" in shown
+    assert "test_x.py::t: reference_bytes because" in shown
 
     assert report_main(["checks", "--report-log", str(strong), "--before", str(weak)]) == 0
     assert "Checked more than before: 1" in capsys.readouterr().out
     assert report_main(["checks", "--report-log", str(strong), "--json"]) == 0
     saved = json.loads(capsys.readouterr().out)
     assert saved["summary"]["strongest_check"] == {"reference_bytes": 1}
+    assert saved["cases"]["test_x.py::t"]["checks"] == [_check("reference_bytes")]
 
 
-def test_fewer_vectors_in_a_passing_test_are_a_loss(tmp_path: Path) -> None:
-    def cases(name: str, *vectors: str) -> Any:
-        checks = [_check("reference_bytes", data=vector) for vector in vectors]
-        return read_checks(_log(tmp_path / name, _row("t", *checks, planned=len(vectors))))
+def _case(folder: Path, name: str, *checks: dict[str, str], **more: Any) -> Any:
+    return read_checks(_log(folder / name, _row("t", *checks, planned=len(checks), **more)))
 
-    changes = compare_checks(cases("old", "a", "b"), cases("new", "a"))
-    assert len(changes["lost"]) == 1 and not changes["gained"]
+
+_BYTES = "reference_bytes"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ([_check(_BYTES, data="a"), _check(_BYTES, data="b")], [_check(_BYTES, data="a")]),
+        (
+            [_check(_BYTES, data="a"), _check(_BYTES, data="b")],
+            [_check(_BYTES, data="a"), _check(_BYTES, data="c")],
+        ),
+        ([_check(_BYTES)], [{**_check(_BYTES), "reference": "the module itself"}]),
+        ([_check(_BYTES), {**_check(_BYTES), "operation": "sign"}], [_check(_BYTES)]),
+        ([_check(_BYTES)], [_check(_BYTES), _check(_BYTES, "mismatch")]),
+        ([_check("length")], [_check("same_output"), _check("presence")]),
+    ],
+    ids=["fewer", "another-input", "another-reference", "one-operation", "contradiction", "kind"],
+)
+def test_every_lost_comparison_is_a_loss(tmp_path: Path, before: Any, after: Any) -> None:
+    old, new = _case(tmp_path, "old", *before), _case(tmp_path, "new", *after)
+    changes = compare_checks(old, new)
+    assert len(changes["lost"]) == 1 and not changes["gained"] and changes["compared"] == 1
+    same = compare_checks(old, old)
+    assert same["compared"] == 1 and not same["lost"] and not same["gained"]
+
+
+@pytest.mark.parametrize(
+    ("after", "text"),
+    [
+        ([], "not in the new report"),
+        ([_row("t", _check(_BYTES, "mismatch"), outcome="failed")], "failed"),
+        ([_row("t", outcome="skipped")], "skipped"),
+        ([_row("t", when="setup")], "no result"),
+        ([_row("t", _check(_BYTES)), _row("t", when="teardown", outcome="failed")], "error"),
+    ],
+    ids=["absent", "failed", "skipped", "died", "teardown"],
+)
+def test_a_test_that_no_longer_passes_is_never_silent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], after: Any, text: str
+) -> None:
+    old = _log(tmp_path / "old", _row("t", _check(_BYTES)), _row("other"))
+    new = _log(tmp_path / "new", *after, _row("other"))
+    assert report_main(["checks", "--report-log", str(new), "--before", str(old)]) == 1
+    shown = capsys.readouterr().out
+    assert f"Passed before, but not now: 1\n  test_x.py::t: {text}\n" in shown
+    assert "Compared with the earlier report: 0" in shown
+
+
+def test_a_test_without_a_result_is_named(tmp_path: Path) -> None:
+    rows = [_row("died", when="setup"), _row("skipped", when="setup", outcome="skipped")]
+    summary = summarize(read_checks(_log(tmp_path / "log", *rows)))
+    assert summary["no_result"] == ["test_x.py::died"]
+    assert (summary["tests"], summary["skipped"]) == (1, 1)
 
 
 def test_an_older_report_is_unknown_and_not_unchecked(tmp_path: Path) -> None:
@@ -282,23 +377,39 @@ def test_an_older_report_is_unknown_and_not_unchecked(tmp_path: Path) -> None:
         {"v": 1, "planned": 1, "checks": [_check("presence", "perhaps")]},
         {"v": 1, "planned": 1, "checks": [{**_check("presence"), "input": ["x"]}]},
         {"v": 1, "planned": 1, "checks": ["match"]},
+        {"v": 1, "planned": 1, "checks": [{**_check("presence"), "status": ["match"]}]},
+        {"v": 1, "planned": 1, "checks": [{**_check("presence"), "check": {}}]},
+        {"v": True, "planned": 1, "checks": [_check("presence")]},
+        {"v": 1, "planned": 0, "checks": [_check("presence")]},
+        {"v": 1, "planned": 1, "checks": [{**_check("reference_bytes"), "reference": ""}]},
+        {"v": 1, "planned": 1, "checks": [{**_check("length", "not_checked"), "reason": ""}]},
     ],
 )
 def test_unreadable_evidence_is_unknown(tmp_path: Path, value: Any) -> None:
     row = _row("t", user_properties=[["pkcs11_check_evidence", value]])
     (case,) = read_checks(_log(tmp_path / "log", row)).values()
     assert case.strongest == "unknown" and not case.partial
+    # A second attempt does not hide it.
+    (case,) = read_checks(_log(tmp_path / "log2", row, _row("t", _check("presence")))).values()
+    assert case.strongest == "unknown"
 
 
-def test_repeated_reports_are_not_added_up(tmp_path: Path) -> None:
-    row = _row("t", _check("reference_bytes"))
-    failed = _row("t", _check("reference_bytes", "mismatch"), outcome="failed")
+def test_repeated_reports_follow_the_rule_of_the_framework(tmp_path: Path) -> None:
+    row = _row("t", _check(_BYTES))
+    failed = _row("t", _check(_BYTES, "mismatch"), outcome="failed")
     (case,) = read_checks(_log(tmp_path / "same", row, row)).values()
-    assert case.done("reference_bytes") == 1 and case.reports == 2
-    (case,) = read_checks(_log(tmp_path / "again", failed, row)).values()
-    assert case.outcome == "passed" and case.done("reference_bytes") == 1
-    (case,) = read_checks(_log(tmp_path / "worse", row, failed)).values()
-    assert case.outcome == "failed" and case.done("reference_bytes") == 0
+    assert len(case.done(_BYTES)) == 1 and case.outcome == "passed"
+    for name, rows in (("again", (failed, row)), ("worse", (row, failed))):
+        (case,) = read_checks(_log(tmp_path / name, *rows)).values()
+        assert case.outcome == "failed" and not case.done(_BYTES)  # A pass repairs nothing.
+
+
+def test_a_name_with_strange_characters_can_be_printed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log = _log(tmp_path / "log", _row("t[\udcff]", _check(_BYTES, "refused")))
+    assert report_main(["checks", "--report-log", str(log)]) == 0
+    assert r"t[\udcff]" in capsys.readouterr().out
 
 
 def test_partial_and_refused_tests_are_named(tmp_path: Path) -> None:
@@ -312,10 +423,63 @@ def test_partial_and_refused_tests_are_named(tmp_path: Path) -> None:
             )
         )
     )
-    assert summary["partial"] == ["test_x.py::cut"]
-    assert summary["refused"] == ["test_x.py::policy"]
-    assert summary["passed_without_reference"] == ["test_x.py::policy"]
+    assert summary["partial"] == ["test_x.py::cut: reference_bytes 1 of 3 planned"]
+    assert summary["refused"] == ["test_x.py::policy: reference_bytes because"]
+    assert summary["passed_without_a_planned_check"] == []
 
 
 def test_a_missing_report_is_an_error(tmp_path: Path) -> None:
     assert report_main(["checks", "--report-log", str(tmp_path / "absent.jsonl")]) == 2
+
+
+_CASES = """import os
+from pkcs11_check.check_evidence import plan_checks, record_check
+
+def test_checked():
+    plan_checks(2)
+    record_check("digest", "a", "reference_bytes", "match", reference="table")
+    record_check("digest", "b", "length", "match")
+
+def test_other():
+    pass
+
+def test_dies():
+    record_check("digest", "a", "presence", "match")
+    os._exit(9)
+"""
+
+
+def test_a_real_run_saves_the_records_of_each_test(tmp_path: Path) -> None:
+    """The whole way: the testcase, the plugin, the saved report and its reader."""
+    suite = tmp_path / "testcases"
+    suite.mkdir()
+    (suite / "test_sample.py").write_text(_CASES, encoding="ascii")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="ascii")
+    module = tmp_path / "empty.file"  # No test asks for the module.
+    module.touch()
+    plugins = ["no:cacheprovider", "pytest_timeout", "pytest_reportlog.plugin"]
+    subprocess.run(
+        [sys.executable, "-B", "-m", "pytest", "-q"]
+        + [part for name in [*plugins, "pkcs11_check.plugin"] for part in ("-p", name)]
+        + ["--p11-module", str(module), "--report-log", "report.jsonl", "testcases"],
+        cwd=tmp_path,
+        env=hermetic_subprocess_env(
+            tmp_path,
+            {
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            },
+        ),
+        timeout=45,
+        capture_output=True,
+    )
+    cases = {
+        nodeid.rpartition("::")[2]: case
+        for nodeid, case in read_checks(tmp_path / "report.jsonl").items()
+    }
+    assert set(cases) == {"test_checked", "test_other", "test_dies"}
+    assert cases["test_checked"].strongest == "reference_bytes"
+    assert cases["test_checked"].planned == 2 and not cases["test_checked"].partial
+    assert cases["test_other"].checks is None and cases["test_other"].outcome == "passed"
+    # Its records are lost with the process; the reader still names the test.
+    assert cases["test_dies"].checks is None and cases["test_dies"].outcome is None

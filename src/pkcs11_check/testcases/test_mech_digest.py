@@ -286,8 +286,12 @@ class TestMechDigestKAT:
             pytest.skip(f"No compatible digest vectors in {config.vector_file}")
 
         plan_checks(len(selected_vectors))
+        names: set[str] = set()
         for number, vec in enumerate(selected_vectors):
             name = str(vec.get("id") or f"#{number}")
+            if name in names:
+                name = f"{name} #{number}"  # Two vectors never count as one.
+            names.add(name)
             try:
                 input_bytes = _decode_digest_hex(vec.get("input_hex"))
                 expected = _decode_digest_hex(vec.get("digest_hex"))

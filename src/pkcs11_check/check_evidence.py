@@ -13,6 +13,9 @@ The plugin moves the records of one test into its report as the property ``PROPE
 
 ``planned`` is the number of inputs the test was going to check. When it ended early there are
 fewer checks. A report without the property says nothing about its checks: it is unknown.
+
+The records of a test are saved with its result. When the process dies during a test, that
+test has no result and its records are lost; the report shows only that it started.
 """
 
 from __future__ import annotations

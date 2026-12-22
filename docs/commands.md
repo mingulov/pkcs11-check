@@ -415,9 +415,14 @@ pkcs11-check-report checks --report-log new/report.jsonl
 pkcs11-check-report checks --report-log new/report.jsonl --before old/report.jsonl
 ```
 
-With `--before`, tests that passed in both reports are compared. A test that checks less than
-before is listed, and the exit code is 1, although both runs are green. `--json` prints every
-name.
+With `--before`, every test that passed before is looked up in the new report. It is listed,
+and the exit code is 1, when it checks less than before, no longer passes or is not there. So
+use reports of the same selection and the same module. A comparison with another input or
+another reference does not replace a lost one. `--json` prints every name and every check.
+
+A test that ran more than once has the outcome that the other reports show: a later pass does
+not erase a failure. When a process dies during a test, the checks of that test are lost and
+it is listed as started without a saved result.
 
 So far only the digest tests of `test_mech_digest.py` record their checks. All other tests,
 and older reports, count as unknown. Unknown does not mean that nothing was checked.
