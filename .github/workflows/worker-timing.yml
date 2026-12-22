@@ -1,0 +1,58 @@
+# Temporary measurement, never merged: how long the whole meta-test suite takes
+# on hosted runners with different numbers of processes and temp locations.
+name: Worker timing
+on:
+  pull_request:
+    types: [opened]
+permissions:
+  contents: read
+jobs:
+  timing:
+    name: ${{ matrix.os }} ${{ matrix.variant }} pair ${{ matrix.pair }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: [1, 2, 3]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        variant: [serial, n2, n4]
+        include:
+          - {pair: 1, os: ubuntu-latest, variant: n3}
+          - {pair: 2, os: ubuntu-latest, variant: n3}
+          - {pair: 3, os: ubuntu-latest, variant: n3}
+          - {pair: 1, os: ubuntu-latest, variant: n2-ram}
+          - {pair: 2, os: ubuntu-latest, variant: n2-ram}
+          - {pair: 3, os: ubuntu-latest, variant: n2-ram}
+          - {pair: 1, os: ubuntu-latest, variant: n4-ram}
+          - {pair: 2, os: ubuntu-latest, variant: n4-ram}
+          - {pair: 3, os: ubuntu-latest, variant: n4-ram}
+    env:
+      PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --frozen --extra dev
+      - name: Whole suite
+        shell: bash
+        run: |
+          variant="${{ matrix.variant }}"
+          args=()
+          case "$variant" in
+            n*) count="${variant#n}"; args=(-n "${count%-ram}" --dist=loadfile --max-worker-restart=0) ;;
+          esac
+          case "$variant" in
+            *-ram) export TMPDIR=/dev/shm/suite-temp; mkdir -p "$TMPDIR" ;;
+          esac
+          df -h . "${TMPDIR:-/tmp}" || true
+          python3 -c 'import os; print("cpus", os.cpu_count())' || true
+          set +e
+          start=$SECONDS
+          uv run pytest tests/ -q --tb=short --timeout=60 -o addopts= "${args[@]}" 2>&1 | tee suite.log
+          code=${PIPESTATUS[0]}
+          echo "TIMING os=${{ matrix.os }} variant=$variant pair=${{ matrix.pair }} exit=$code seconds=$((SECONDS - start))"
+          grep -E "^(FAILED|ERROR)|lost test worker" suite.log || true
+          tail -n 1 suite.log
+          exit "$code"
