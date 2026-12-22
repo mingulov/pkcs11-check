@@ -67,7 +67,7 @@ from pkcs11_check.core.crash_codes import (
 )
 from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
 from pkcs11_check.core.process_observation import build_process_observation
-from pkcs11_check.core.target_binding import select_by_uri
+from pkcs11_check.core.target_binding import read_token, select_by_uri
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -89,6 +89,7 @@ COUNTER_PERSISTENCE_REASON = "counter_persistence"
 #: register nor flush; engaged children get the overlay below instead.
 #: Asks the child to resolve this URI to a slot position; never inherited.
 TARGET_REQUEST_ENV = "PKCS11_CHECK_TARGET_REQUEST"
+TARGET_IDENTIFY_ENV = "PKCS11_CHECK_TARGET_IDENTIFY"
 
 _SCRUBBED_CHILD_ENV_KEYS = frozenset(
     {
@@ -99,6 +100,7 @@ _SCRUBBED_CHILD_ENV_KEYS = frozenset(
         RUN_ID_ENV,
         PREFLIGHT_EVIDENCE_ENV,
         TARGET_REQUEST_ENV,
+        TARGET_IDENTIFY_ENV,
         PROBE_SEQ_ENV,
         PROBE_SIDECAR_ENV,
         PROBE_PARENT_ENV,
@@ -653,7 +655,11 @@ def _mechanism_name(value: object) -> str:
 
 
 def probe_capabilities(
-    module: Path, interface: str, slot: int, target_uri: str | None = None
+    module: Path,
+    interface: str,
+    slot: int,
+    target_uri: str | None = None,
+    identify: bool = False,
 ) -> CapabilityManifest:
     """Probe module capabilities inside a short-lived helper process.
 
@@ -682,6 +688,10 @@ def probe_capabilities(
             assert slot_obj is not None  # The positional resolver rejects holes.
             candidate_slot = getattr(slot_obj, "slot_id", None)
             established_slot = candidate_slot if type(candidate_slot) is int else None
+            if identify and target_identity is None and established_slot is not None:
+                target_identity = read_token(
+                    p11.raw, established_slot, with_slot_info=False
+                ).identity
             raw_mechs = slot_obj.get_mechanisms()
         except (ValueError, IndexError, CkrAssertionError):
             selection_blocked = True
@@ -1051,11 +1061,13 @@ def run_preflight_subprocess(
     counters: PreflightCounters | None = None,
     target_uri: str | None = None,
     target_binding: str | None = None,
+    identify: bool = False,
 ) -> CapabilityManifest:
     """Probe capabilities in a fresh Python subprocess and load the manifest.
 
     ``target_uri`` asks the child to resolve a URI selection; ``target_binding`` makes
-    it re-confirm an earlier one.
+    it re-confirm an earlier one. ``identify`` reports the digest of the token at
+    ``slot`` too, so that two selections of one token can be recognized.
 
     ``counters`` engages counter collection (census/recovery); ``None``
     (doctor, plugin re-probe) keeps today's uncounted behavior with a
@@ -1083,6 +1095,8 @@ def run_preflight_subprocess(
     if target_uri is not None:
         env.pop(TARGET_BINDING_ENV, None)  # The selection is being made afresh.
         env[TARGET_REQUEST_ENV] = target_uri
+    if identify:
+        env[TARGET_IDENTIFY_ENV] = "1"
     if discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
     process = subprocess.Popen(cmd, env=env)
@@ -1214,6 +1228,7 @@ def main() -> None:
         interface=args.interface,
         slot=args.slot,
         target_uri=os.environ.pop(TARGET_REQUEST_ENV, None),
+        identify=os.environ.pop(TARGET_IDENTIFY_ENV, None) is not None,
     )
     try:
         flush_counters()

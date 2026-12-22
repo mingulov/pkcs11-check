@@ -39,6 +39,7 @@ from pkcs11_check.cli._selection import (
     _combine_marker as _combine_marker,
 )
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
+from pkcs11_check.cli._worker_targets import LOGIN_REFUSALS, PreparedTarget, open_worker_set
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.config_layers import (
     find_ignored_settings,
@@ -108,7 +109,7 @@ from pkcs11_check.core.disabled_baseline import (
     format_disabled_baseline_zero_match_warning,
     resolve_disabled_nodeids,
 )
-from pkcs11_check.core.doctor_probe import run_login_probe_subprocess
+from pkcs11_check.core.doctor_probe import LoginProbe, run_login_probe_subprocess
 from pkcs11_check.core.file_runner import (
     _OUTPUT_SIDECAR_NAMES,
     FileRunResult,
@@ -146,6 +147,7 @@ from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.preflight import (
     PREFLIGHT_EVIDENCE_ENV,
     PREFLIGHT_UNIT,
+    CapabilityManifest,
     PreflightCounters,
     preflight_evidence_path_for_state,
     run_preflight_subprocess,
@@ -167,6 +169,7 @@ from pkcs11_check.core.test_selection import (
     load_case_selection,
     write_deselect_file,
 )
+from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
@@ -4585,6 +4588,23 @@ def test_command(
     ),
     slot: int = typer.Option(0, "--slot", help="Slot index"),
     uri: Annotated[str | None, typer.Option("--uri", help=URI_HELP)] = None,
+    worker_config: Annotated[
+        Path | None,
+        typer.Option(
+            "--worker-config",
+            help="TOML list of independent tokens that share this run (see docs/commands.md)",
+            rich_help_panel="Advanced",
+        ),
+    ] = None,
+    workers: Annotated[
+        int,
+        typer.Option(
+            "--workers",
+            min=1,
+            help="Use up to N tokens of --worker-config at the same time",
+            rich_help_panel="Advanced",
+        ),
+    ] = 1,
     destructive: bool = typer.Option(
         False, "--destructive", help="Enable destructive tests", rich_help_panel="Advanced"
     ),
@@ -4801,7 +4821,12 @@ def test_command(
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
     # Refused here, before any module is loaded or artifact touched.
-    target_uri = canonical_uri(ctx, uri) if uri is not None else None
+    worker_set = open_worker_set(ctx, worker_config, workers)
+    if worker_set is not None:
+        # The first target takes the place of --slot or --uri.
+        slot, target_uri = worker_set.first.slot or 0, worker_set.first.uri
+    else:
+        target_uri = canonical_uri(ctx, uri) if uri is not None else None
     # Run timing (issue #138 provenance): captured at CLI start, finalized at
     # each reporting site. The selection spec is computed here too (raw
     # marker: the rebind below must not double-apply the slow expansion).
@@ -4818,6 +4843,9 @@ def test_command(
     )
     if target_uri is not None:
         del run_selection["slot_index"]  # Known once preflight has resolved the URI.
+    if worker_set is not None and worker_set.parallel:
+        run_selection.pop("slot_index", None)  # One position does not describe this run.
+        run_selection["workers"] = [target.id for target in worker_set.targets]
     if show_config:
         # H-10: report-only; exits before validation, module checks, preflight.
         # log_level belongs to the global callback, so read back its effective
@@ -4850,7 +4878,9 @@ def test_command(
                 "external_provision_cmd": external_provision_cmd,
             }
         )
-        if target_uri is not None:
+        if worker_set is not None:
+            console.print(worker_set.summary())
+        elif target_uri is not None:
             console.print("Slot: the token selected by --uri, resolved when the run starts")
         raise typer.Exit(code=0)
     shard_binding = None
@@ -4865,6 +4895,23 @@ def test_command(
         )
     )
     profile_user = native_profile_user()
+    if worker_set is not None:
+        if _shard_requested or profile_user or profile_disposable_receipt is not None:
+            typer.echo(
+                "Error: --worker-config is not available for shard or profile runs", err=True
+            )
+            raise typer.Exit(2)
+        if worker_set.parallel:
+            for given, option in (
+                (isolation == "none", "--isolation none"),
+                (resume, "--resume"),
+                (stop_on_failure, "--stop-on-failure"),
+                (recover_mode != "off" or recover_cmd is not None, "--recover-mode"),
+                (wrap_key_handle is not None, "--wrap-key-handle"),
+            ):
+                if given:
+                    typer.echo(f"Error: {option} cannot be used with several workers", err=True)
+                    raise typer.Exit(2)
     if target_uri is not None and (_shard_requested or profile_disposable_receipt is not None):
         typer.echo(
             "Error: --uri is not available for planned shard or disposable profile runs; "
@@ -5230,6 +5277,19 @@ def test_command(
     for ignored in find_ignored_settings(env=os.environ, toml=read_toml_settings()):
         console.print(f"[yellow]Warning:[/yellow] {ignored}")
 
+    if worker_set is not None:
+        # Before the values below are saved, so that they are restored to these.
+        try:
+            pin, so_pin = worker_set.enter_environment(pin, so_pin)
+        except WorkerConfigError as exc:
+            console.print(f"[red]Error:[/red] {escape(str(exc))}")
+            raise typer.Exit(code=2) from None
+        console.print(worker_set.summary())
+    elif workers > 1:
+        console.print(
+            "[yellow]Warning:[/yellow] --workers needs --worker-config; one token is used"
+        )
+
     original_pin = os.environ.get("P11TEST_PIN")
     had_original_pin = "P11TEST_PIN" in os.environ
     original_so_pin = os.environ.get("P11TEST_SO_PIN")
@@ -5361,6 +5421,8 @@ def test_command(
             os.environ[COUNTERS_DIR_ENV] = original_counters_dir or ""
         else:
             os.environ.pop(COUNTERS_DIR_ENV, None)
+        if worker_set is not None:
+            worker_set.close()
 
     def close_manifest_fd() -> None:
         nonlocal manifest_fd
@@ -5803,6 +5865,11 @@ def test_command(
             else:
                 preflight_evidence_pre_size = pre_stat.st_size
                 preflight_evidence_pre_identity = (pre_stat.st_ino, pre_stat.st_dev)
+        preflight_options: dict[str, Any] = {}
+        if target_uri is not None:
+            preflight_options["target_uri"] = target_uri
+        if worker_set is not None and worker_set.parallel:
+            preflight_options["identify"] = True
         try:
             manifest = run_preflight_subprocess(
                 module,
@@ -5811,8 +5878,29 @@ def test_command(
                 timeout=_preflight_timeout_seconds(timeout),
                 output_path=manifest_path,
                 counters=census_counters,
-                **({"target_uri": target_uri} if target_uri is not None else {}),
+                **preflight_options,
             )
+            if worker_set is not None and worker_set.parallel and manifest.status == "ok":
+
+                def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
+                    return run_preflight_subprocess(
+                        module,
+                        interface=interface,
+                        slot=target.slot or 0,
+                        timeout=_preflight_timeout_seconds(timeout),
+                        output_path=path,
+                        counters=_dataclass_replace(census_counters, attempt=2 * position),
+                        target_uri=target.uri,
+                        identify=True,
+                    )
+
+                manifest = worker_set.preflight_others(module, manifest, manifest_path, probe)
+                if worker_set.failed is not None:
+                    run_selection["failed_worker"] = worker_set.failed
+                    console.print(f"[red]✗[/red] worker {worker_set.failed}:")
+        except WorkerConfigError as exc:
+            console.print(f"[red]Error:[/red] {escape(str(exc))}")
+            raise typer.Exit(code=2) from None
         except KeyboardInterrupt:
             # B6: an operator interrupt is an incomplete run, not a crash --
             # exit 2 (or 1 when durable findings already exist), never 130.
@@ -5827,7 +5915,8 @@ def test_command(
             and manifest.selected_slot_id is not None
         ):
             slot = manifest.slot_index
-            run_selection["slot_index"] = slot
+            if worker_set is None or not worker_set.parallel:
+                run_selection["slot_index"] = slot
             target_binding = encode_binding(
                 target_uri, module, slot, manifest.selected_slot_id, manifest.target_identity
             )
@@ -6021,6 +6110,28 @@ def test_command(
                     fresh_public_session=profile_user,
                     **selected,
                 )
+                if (
+                    worker_set is not None
+                    and worker_set.parallel
+                    and login_probe.status not in LOGIN_REFUSALS
+                ):
+
+                    def login(ready: PreparedTarget, own_pin: str, position: int) -> LoginProbe:
+                        return run_login_probe_subprocess(
+                            module,
+                            interface=interface,
+                            slot=ready.slot,
+                            pin=own_pin.encode("utf-8", "surrogateescape"),
+                            timeout=max(10, min(timeout, 60)),
+                            counters=_dataclass_replace(probe_counters, attempt=2 * position + 1),
+                            expected_slot_id=ready.manifest.selected_slot_id,
+                            target_binding=ready.binding,
+                        )
+
+                    if (refused := worker_set.login_others(login)) is not None:
+                        login_probe = refused
+                        run_selection["failed_worker"] = worker_set.failed
+                        console.print(f"[red]✗[/red] worker {worker_set.failed}:")
             except KeyboardInterrupt:
                 # B6: same incomplete-run contract as the preflight arm above.
                 console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
@@ -6550,6 +6661,7 @@ def test_command(
                         report_config=report_config,
                         resume=resume,
                         stop_on_failure=stop_on_failure,
+                        workers=worker_set.run_workers(pytest_args) if worker_set else (),
                         console=console,
                         granularity=runner_granularity,
                         max_crashes_per_file=max_crashes_per_file,
