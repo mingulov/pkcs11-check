@@ -30,6 +30,8 @@ SCHEMA_VERSION = 1
 
 KIND_SESSION_CLOSE = "session_close"
 KIND_MODULE_FINALIZE = "module_finalize"
+KIND_INDEPENDENT_USER_LOGOUT = "independent_user_logout"
+KIND_INDEPENDENT_SESSION_DATA_DESTROY = "independent_session_data_destroy"
 
 PHASE_INTENT = "intent"
 PHASE_OUTCOME = "outcome"
@@ -119,7 +121,9 @@ class CleanupEvidenceState:
         return kind in self.dangling_kinds
 
 
-def read_cleanup_evidence(path: Path, *, owner_pid: int | None = None) -> CleanupEvidenceState:
+def read_cleanup_evidence(
+    path: Path, *, owner_pid: int | None = None, required_once: tuple[str, ...] = ()
+) -> CleanupEvidenceState:
     """Classify a sidecar strictly (fail-closed on any irregularity).
 
     ``present`` requires at least one valid record: a pre-created empty
@@ -127,7 +131,8 @@ def read_cleanup_evidence(path: Path, *, owner_pid: int | None = None) -> Cleanu
     Transitions must be monotonic per kind: intent(s) then matching
     outcome(s); an outcome without an unmatched intent, a seq regression,
     a pid change, mismatch to a supplied owner PID, or any unparseable line
-    marks the file contradictory.
+    marks the file contradictory. Selected owned cleanup operations can also require
+    exactly one affirmative outcome each.
     """
     if not path.exists():
         return CleanupEvidenceState(present=False)
@@ -136,6 +141,7 @@ def read_cleanup_evidence(path: Path, *, owner_pid: int | None = None) -> Cleanu
     except OSError:
         return CleanupEvidenceState(present=True, contradictory=True)
     intents: dict[str, int] = {}
+    exact = dict.fromkeys(required_once, 0)
     outcomes: dict[str, str] = {}
     details: dict[str, dict[str, Any]] = {}
     contradictory = False
@@ -204,6 +210,8 @@ def read_cleanup_evidence(path: Path, *, owner_pid: int | None = None) -> Cleanu
             if previous is not None and previous != outcome:
                 contradictory = True
             outcomes[kind] = outcome
+            if kind in exact:
+                exact[kind] += 1
             detail: dict[str, Any] = {"outcome": outcome}
             if isinstance(rv, int) and not isinstance(rv, bool):
                 detail["rv"] = rv
@@ -211,6 +219,7 @@ def read_cleanup_evidence(path: Path, *, owner_pid: int | None = None) -> Cleanu
             if isinstance(error_text, str) and error_text:
                 detail["error"] = error_text
             details[kind] = detail
+    contradictory |= any(count != 1 or outcomes.get(kind) != "ok" for kind, count in exact.items())
     if valid_records == 0:
         return CleanupEvidenceState(present=False, contradictory=contradictory)
     dangling = tuple(sorted(k for k, count in intents.items() if count > 0))

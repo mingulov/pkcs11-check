@@ -68,8 +68,8 @@ only accepts explicit whole files from the built-in public-session checks:
 `probe_sha3.py`, `probe_public_session.py`, and `probe_public_random.py`.
 The random check only records the return of a bounded ordinary request; it
 does not report random bytes or assess their quality.
-It does not accept a PIN, resume, recovery, a different test selection,
-or plan/attempt options. Use a new run directory. It contains one
+The public-file mode does not accept a PIN, resume, recovery, a different
+test selection, or plan/attempt options. Use a new run directory. It contains one
 `results.json` and `report.jsonl`; optionally request
 `--junit-file ./new-run/junit.xml`. Keep the private run material on the
 test host.
@@ -86,6 +86,31 @@ prove independent resources. Do not reuse a target whose work or cleanup
 could not be confirmed. This pilot is not qualified for general provider
 suites, mixed authenticated workloads, real multi-host execution, or
 non-Linux hosts.
+
+### Disposable USER checks
+
+Use this separate opt-in only on already prepared, independently reserved
+disposable targets. The two exact files below check an owned read-only USER
+session and create, read back, and destroy a non-persistent data object.
+Do not pass a global PIN, SO PIN, slot, or URI. Each worker record must
+name its own USER PIN environment variable with `pin_env`; put the
+credential in that variable, not in the file or on the command line.
+Discovery and collection do not receive the PIN. For example, add
+`pin_env = "P11_WORKER_A_USER"` to the first worker record and use a
+different variable for the second.
+
+```bash
+pkcs11-check test --module /path/to/module.so --worker-config workers.toml \
+  --worker-disposable --workers 2 --isolation file --output json \
+  --output-file ./new-user-run/results.json \
+  characterization/worker_user_session.py characterization/worker_session_data.py
+```
+
+This Linux opt-in is unplanned only. It accepts no other cases, no SO
+credentials, no recovery, and no reuse after unconfirmed cleanup. A
+failed or interrupted unit can leave private evidence without a confirmed
+case result. It does not initialize tokens or make native vector or
+multi-host execution available.
 
 ### Shared or network HSMs
 

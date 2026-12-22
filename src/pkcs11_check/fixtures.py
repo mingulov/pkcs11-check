@@ -944,8 +944,15 @@ def _record_fixture_cleanup(
     record_process_observation(record)
 
 
-def _teardown_session(raw: RawPKCS11, sh: int, logged_in: bool, *, fixture_name: str) -> None:
+def _teardown_session(
+    raw: RawPKCS11, sh: int, logged_in: bool, *, fixture_name: str, durable_close: bool = False
+) -> None:
     """Logout (when logged in) + close, recording each exact outcome (IN6a)."""
+    from pkcs11_check.core.cleanup_evidence import (
+        KIND_SESSION_CLOSE,
+        record_cleanup_intent,
+        record_cleanup_outcome,
+    )
     from pkcs11_check.core.crash_codes import ctypes_access_violation_code
     from pkcs11_check.raw.bootstrap import close_session_quietly, logout_quietly
 
@@ -972,9 +979,13 @@ def _teardown_session(raw: RawPKCS11, sh: int, logged_in: bool, *, fixture_name:
             )
             raise
         _record_fixture_cleanup("logout", logout_rv, fixture_name=fixture_name)
+    if durable_close:
+        record_cleanup_intent(KIND_SESSION_CLOSE)
     try:
         close_rv = close_session_quietly(raw, sh)
     except OSError as exc:
+        if durable_close:
+            record_cleanup_outcome(KIND_SESSION_CLOSE, outcome="error", error=type(exc).__name__)
         if ctypes_access_violation_code(exc) is not None:
             _record_fixture_cleanup(
                 "close_session",
@@ -985,6 +996,8 @@ def _teardown_session(raw: RawPKCS11, sh: int, logged_in: bool, *, fixture_name:
             )
         raise
     except Exception as exc:  # noqa: BLE001 - record exact, then propagate
+        if durable_close:
+            record_cleanup_outcome(KIND_SESSION_CLOSE, outcome="error", error=type(exc).__name__)
         _record_fixture_cleanup(
             "close_session",
             None,
@@ -993,6 +1006,10 @@ def _teardown_session(raw: RawPKCS11, sh: int, logged_in: bool, *, fixture_name:
             error=f"{type(exc).__name__}: {exc}",
         )
         raise
+    if durable_close:
+        record_cleanup_outcome(
+            KIND_SESSION_CLOSE, rv=close_rv, outcome="ok" if close_rv == 0 else "error"
+        )
     _record_fixture_cleanup("close_session", close_rv, fixture_name=fixture_name)
 
 
@@ -1057,8 +1074,20 @@ def _raw_session_lifetime(
     try:
         yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap_log)
     finally:
+        from pkcs11_check.core.target_runtime import (
+            TARGET_ATTEST_NONCE_ENV,
+            TARGET_ATTEST_PATH_ENV,
+        )
+
         name = "p11_public_raw_session" if public_only else "p11_raw_session"
-        _teardown_session(raw, sh, logged_in, fixture_name=name)
+        if (
+            public_only
+            and TARGET_ATTEST_PATH_ENV in os.environ
+            and TARGET_ATTEST_NONCE_ENV in os.environ
+        ):
+            _teardown_session(raw, sh, logged_in, fixture_name=name, durable_close=True)
+        else:
+            _teardown_session(raw, sh, logged_in, fixture_name=name)
         # Fresh function-scoped session: discard any reopen request a recipe
         # raised here so it cannot leak to a later shared-session handout.
         consume_session_reopen_request()

@@ -4584,7 +4584,12 @@ def test_command(
     uri: str | None = typer.Option(None, "--uri", help="Select one target by its PKCS#11 URI."),
     workers: int = typer.Option(1, "--workers", min=1, help="Upper bound on independent workers."),
     worker_config: Path | None = typer.Option(
-        None, "--worker-config", help="Private worker list for the independent public-file pilot."
+        None, "--worker-config", help="Private worker list for the independent file pilot."
+    ),
+    worker_disposable: bool = typer.Option(
+        False,
+        "--worker-disposable",
+        help="Opt in to the reviewed independent USER checks on disposable targets.",
     ),
     destructive: bool = typer.Option(
         False, "--destructive", help="Enable destructive tests", rich_help_panel="Advanced"
@@ -4801,6 +4806,10 @@ def test_command(
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
+    if worker_disposable and worker_config is None:
+        raise typer.BadParameter("--worker-disposable requires --worker-config.")
+    if worker_disposable and shard_plan is not None:
+        raise typer.BadParameter("--worker-disposable applies only to unplanned independent runs.")
     if worker_config is not None:
         from pkcs11_check.cli._independent_test import validate_worker_config_settings
 
@@ -4835,6 +4844,7 @@ def test_command(
                 junit_file=junit_file,
                 requested=workers,
                 timeout=timeout,
+                disposable=worker_disposable,
             )
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from None

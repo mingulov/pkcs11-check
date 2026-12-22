@@ -447,6 +447,8 @@ from pkcs11_check.core.characterization.profile_auth import (
 )
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
+    KIND_INDEPENDENT_SESSION_DATA_DESTROY,
+    KIND_INDEPENDENT_USER_LOGOUT,
     KIND_MODULE_FINALIZE,
     KIND_SESSION_CLOSE,
     CleanupEvidenceState,
@@ -3862,6 +3864,7 @@ class IndependentFileUnit:
     compatible: tuple[str, ...] = ()
     estimated_cost: float = 1.0
     exclusive: bool = False
+    required_cleanup_once: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -3979,6 +3982,15 @@ def _independent_roster(
             or len(unit.display_ids) != len(unit.portable_ids)
         ):
             raise ValueError("Expected distinct admitted whole files with corresponding case IDs")
+        if unit.required_cleanup_once and (
+            len(unit.display_ids) != 1
+            or unit.required_cleanup_once
+            not in (
+                (KIND_INDEPENDENT_USER_LOGOUT,),
+                (KIND_INDEPENDENT_USER_LOGOUT, KIND_INDEPENDENT_SESSION_DATA_DESTROY),
+            )
+        ):
+            raise ValueError("Expected reviewed one-case disposable USER cleanup")
         heads: set[str] = set()
         for display, portable in zip(unit.display_ids, unit.portable_ids, strict=True):
             head, sep, tail = display.partition("::")
@@ -4376,18 +4388,25 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
             captured = protected / "report.jsonl"
             report_sha = snapshot_stream(report, captured)
             snapshot_stream(cleanup_sidecar_for(report), cleanup_sidecar_for(captured))
-            cleanup_pid = None
-            if vector_binding is not None:
+            unit = units[assignment.unit_index]
+            required_once = (
+                unit.required_cleanup_once if isinstance(unit, IndependentFileUnit) else ()
+            )
+            captured_cleanup = cleanup_sidecar_for(captured)
+            if vector_binding is not None or required_once:
                 observed_pid = (result.observation or {}).get("pid")
                 if type(observed_pid) is not int or observed_pid < 1:
                     return False
-                cleanup_pid = observed_pid
-            captured_cleanup = cleanup_sidecar_for(captured)
-            cleanup = (
-                read_cleanup_evidence(captured_cleanup, owner_pid=cleanup_pid)
-                if vector_binding is not None
-                else read_cleanup_evidence(captured_cleanup)
-            )
+                if required_once:
+                    cleanup = read_cleanup_evidence(
+                        captured_cleanup,
+                        owner_pid=observed_pid,
+                        required_once=(*required_once, KIND_SESSION_CLOSE, KIND_MODULE_FINALIZE),
+                    )
+                else:
+                    cleanup = read_cleanup_evidence(captured_cleanup, owner_pid=observed_pid)
+            else:
+                cleanup = read_cleanup_evidence(captured_cleanup)
             if (
                 not cleanup.present
                 or cleanup.contradictory

@@ -1,4 +1,4 @@
-"""Opt-in ordinary-file pilot for independently reserved public targets."""
+"""Opt-in ordinary-file pilot for independently reserved targets."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import os
 import site
 import sys
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
@@ -19,6 +19,11 @@ from pydantic import SecretStr, TypeAdapter
 from pkcs11_check.cli._target_options import reject_independent_target
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.characterization.profile_auth import PROFILE_USER_PYTEST_OPTION
+from pkcs11_check.core.cleanup_evidence import (
+    KIND_INDEPENDENT_SESSION_DATA_DESTROY,
+    KIND_INDEPENDENT_USER_LOGOUT,
+)
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
 from pkcs11_check.core.file_runner import IndependentRunAccounting, run_independent_file_units
 from pkcs11_check.core.independent_ordinary import (
@@ -32,7 +37,12 @@ from pkcs11_check.core.private_target_attestation import (
 )
 from pkcs11_check.core.target_runtime import child_target_environment
 from pkcs11_check.core.test_selection import get_testcases_root
-from pkcs11_check.core.worker_config import WorkerSpec, bind_worker_environments, read_worker_config
+from pkcs11_check.core.worker_config import (
+    WorkerEnvironment,
+    WorkerSpec,
+    bind_worker_environments,
+    read_worker_config,
+)
 from pkcs11_check.core.worker_preparation import prepare_local_workers, verify_worker_capabilities
 
 if TYPE_CHECKING:
@@ -53,9 +63,20 @@ _FILES = frozenset(
         "characterization/probe_public_random.py",
     }
 )
+_DISPOSABLE_CASES = {
+    "characterization/worker_user_session.py": (
+        "test_owned_read_only_user_session",
+        (KIND_INDEPENDENT_USER_LOGOUT,),
+    ),
+    "characterization/worker_session_data.py": (
+        "test_owned_session_data_roundtrip",
+        (KIND_INDEPENDENT_USER_LOGOUT, KIND_INDEPENDENT_SESSION_DATA_DESTROY),
+    ),
+}
 _OPTIONS = frozenset(
     {
         "worker_config",
+        "worker_disposable",
         "targets",
         "module",
         "interface",
@@ -80,6 +101,7 @@ class OrdinaryIndependentRequest:
     junit: Path | None
     requested: int
     timeout: int
+    disposable_users: tuple[WorkerEnvironment, ...] | None = field(default=None, repr=False)
 
 
 def require_independent_installation() -> None:
@@ -195,6 +217,7 @@ def admit_ordinary_independent_test(
     junit_file: str | None,
     requested: int,
     timeout: int,
+    disposable: bool = False,
 ) -> OrdinaryIndependentRequest:
     """Finish cheap refusals before opening the provider or creating output."""
     if sys.platform != "linux" or isolation not in {"auto", "file"} or output != "json":
@@ -212,20 +235,26 @@ def admit_ordinary_independent_test(
     if type(requested) is not int or requested < 1:
         raise ValueError("Independent local workers need a positive width")
     root = get_testcases_root()
+    approved = _DISPOSABLE_CASES.keys() if disposable else _FILES
+    scope_error = (
+        "Select explicit reviewed disposable USER whole test files"
+        if disposable
+        else "Select explicit reviewed public whole test files"
+    )
     if not targets:
-        raise ValueError("Select explicit reviewed public whole test files")
+        raise ValueError(scope_error)
     files: list[Path] = []
     for spelling in targets:
         raw = Path(spelling)
         file = raw if raw.is_absolute() else root / raw
         if (
             not file.is_relative_to(root)
-            or file.relative_to(root).as_posix() not in _FILES
+            or file.relative_to(root).as_posix() not in approved
             or file.resolve(strict=True) != file
             or not file.is_file()
             or file in files
         ):
-            raise ValueError("Select explicit reviewed public whole test files")
+            raise ValueError(scope_error)
         files.append(file)
     if output_file is None:
         raise ValueError("Give an explicit results.json path in a new run directory")
@@ -245,10 +274,33 @@ def admit_ordinary_independent_test(
     if not module.is_file():
         raise ValueError("One external provider module file is required")
     workers = read_worker_config(config)
-    if any(row.pin_env is not None or row.so_pin_env is not None for row in workers):
+    disposable_users = None
+    if disposable:
+        if any(row.so_pin_env is not None for row in workers):
+            raise ValueError("Disposable workers do not take SO PIN references")
+        if any(row.pin_env is None for row in workers):
+            raise ValueError("Every disposable worker needs its own USER PIN reference")
+        disposable_users = bind_worker_environments(
+            workers, baseline=os.environ, source_env=os.environ
+        )
+        if any(
+            not user.environment(include_credentials=True).get("P11TEST_PIN")
+            for user in disposable_users
+        ):
+            raise ValueError("Every disposable worker needs a nonempty USER PIN")
+    elif any(row.pin_env is not None or row.so_pin_env is not None for row in workers):
         raise ValueError("The independent public pilot does not take PIN references")
     return OrdinaryIndependentRequest(
-        module, interface, root, tuple(files), workers, result, junit, requested, timeout
+        module,
+        interface,
+        root,
+        tuple(files),
+        workers,
+        result,
+        junit,
+        requested,
+        timeout,
+        disposable_users,
     )
 
 
@@ -297,7 +349,11 @@ def run_ordinary_independent_test(request: OrdinaryIndependentRequest, console: 
     pinned_ini = private / "pytest.ini"
     with pinned_ini.open("xb") as ini:
         ini.write(b"[pytest]\n")
-    environment = bind_worker_environments(request.workers, baseline=os.environ, source_env={})
+    environment = (
+        request.disposable_users
+        if request.disposable_users is not None
+        else bind_worker_environments(request.workers, baseline=os.environ, source_env={})
+    )
     prepared = prepare_local_workers(
         request.module, request.interface, environment, discovery, timeout=request.timeout
     )
@@ -307,7 +363,14 @@ def run_ordinary_independent_test(request: OrdinaryIndependentRequest, console: 
         prepared,
         request.module,
         request.interface,
-        ("--timeout", str(request.timeout), "-q", "--tb=short", "--no-header"),
+        (
+            "--timeout",
+            str(request.timeout),
+            "-q",
+            "--tb=short",
+            "--no-header",
+            *((PROFILE_USER_PYTEST_OPTION,) if request.disposable_users is not None else ()),
+        ),
         generation=generation,
         pinned_ini=pinned_ini,
         collection_root=request.root,
@@ -320,6 +383,15 @@ def run_ordinary_independent_test(request: OrdinaryIndependentRequest, console: 
         collection_timeout=120,
         collection_cwd=collection_directory,
     )
+    if request.disposable_users is not None:
+        owned_units = []
+        for unit in units:
+            source = unit.source.relative_to(request.root).as_posix()
+            label, cleanup = _DISPOSABLE_CASES[source]
+            if unit.portable_ids != (f"{source}::{label}",):
+                raise ValueError("Disposable USER collection did not match the reviewed case")
+            owned_units.append(replace(unit, required_cleanup_once=cleanup))
+        units = tuple(owned_units)
     report = IsolatedReportConfig(
         "json", request.output, jsonl_path=directory / "report.jsonl", junit_path=request.junit
     )
