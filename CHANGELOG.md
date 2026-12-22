@@ -42,10 +42,26 @@ verdicts you may be used to seeing change; see "Changed".
   --profile-target`). These shards are whole-file, read-only and use no
   credentials.
 
+- New checks that every output reported with `CKR_OK` was really written:
+  the members of the library, slot, token, session and mechanism information
+  structures (every advertised mechanism), slot, mechanism and interface
+  lists, session and object handles, search counts including the empty
+  result, output lengths of size queries and real calls, object size,
+  operation state length and `C_GenerateRandom`.
+
 ### Changed
 
 These can move verdicts in an existing report.
 
+- An output the module leaves alone, or only ORs into, after `CKR_OK` now
+  fails. SoftHSM 2.6.1 does this to `CK_MECHANISM_INFO.flags` for six
+  mechanisms.
+- A list count or output length that contradicts the count or length query,
+  or a fixed output length that differs between identical calls, now fails.
+- Session and slot information, and mechanism key sizes that a verdict rests
+  on, are read from non-zero buffers, so a member the module never wrote no
+  longer reads as 0. The mechanism key-size case now checks every advertised
+  mechanism instead of only the first.
 - An operation whose capability flag the module does not advertise is now
   skipped instead of reported as an expected failure. On SoftHSM2, 3600
   ACVP AES key-wrap cases (1800 wrap and 1800 unwrap) moved from expected
