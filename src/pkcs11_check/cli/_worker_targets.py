@@ -329,6 +329,10 @@ class WorkerSet:
         # No login here: a wrong PIN can lock a token.
         environment = {**self.changes_for(ready.target), _PIN: None, _SO_PIN: None}
         now = recheck(ready, environment, path, on_start)
+        if now.status == "timeout":
+            # The other workers are busy; one slow start does not mean a lost token.
+            path.unlink(missing_ok=True)
+            now = recheck(ready, environment, path, on_start)
         if now.status != "ok":
             return f"{now.status}: {now.error or now.reason or 'no details'}"
         before = ready.manifest

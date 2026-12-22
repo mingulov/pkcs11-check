@@ -695,8 +695,15 @@ def _build_isolated_json_payload(
     child_crash, child_timeout = compute_child_subprocess_counts(units_out)
     summary["child_crash"] = child_crash
     summary["child_timeout"] = child_timeout
+    # Results that a missing token caused look like findings about the module.
+    lost_targets = [
+        {"id": target["id"], **target["lost"]}
+        for target in (workers or {}).get("targets", ())
+        if "lost" in target
+    ]
     summary["incomplete"] = (
         bool(profile_unstarted_units)
+        or bool(lost_targets)
         or bool(unfinished_units)
         or run_is_incomplete(summary, units_out)
     )
@@ -721,6 +728,8 @@ def _build_isolated_json_payload(
         payload["disabled_baseline"] = dict(disabled_baseline)
     if workers is not None:
         payload["workers"] = dict(workers)
+    if lost_targets:
+        payload["lost_targets"] = lost_targets
     if coverage:
         payload["coverage"] = coverage
     if call_counters:

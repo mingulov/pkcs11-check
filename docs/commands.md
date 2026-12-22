@@ -90,7 +90,7 @@ uv run pkcs11-check test --module /path/to/module.so --worker-config workers.tom
 
 `--workers` is 1 by default; then only the first target is used. The list replaces `--slot`, `--uri`, `P11TEST_SLOT` and `slot` in `pkcs11_check.toml`, and cannot be combined with them. With several workers, profile runs, `--isolation none`, `--resume`, `--stop-on-failure`, the recovery options and `--wrap-key-handle` are refused. `results.json` names the target of every test file under `workers`. If a target crashes or does not answer before the tests start, `failed_worker` names it.
 
-**If a token is lost during the run.** After a file that did not pass, and once more at the end, a worker confirms that its token is still there. A lost token gets no more files; the other workers run them. The last worker goes on, as a run on one token does. The run then fails, and `lost` under `workers` gives the reason and the files that ran since the token was last confirmed: their results can be wrong.
+**If a token is lost during the run.** After a file that did not pass, and once more at the end, a worker confirms that its token is still there. A lost token gets no more files; the other workers run them. The last worker goes on, as a run on one token does. The run then fails and is marked incomplete, and `lost_targets` in `results.json` gives the reason and the files that ran since the token was last confirmed: findings in them can come from the missing token and not from the module. A merge keeps this, and the report shows it first. A file that gives its token a new label or serial number looks like a lost token too; use `--workers 1` for such tests.
 
 ### Shared or network HSMs
 

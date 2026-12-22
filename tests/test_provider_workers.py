@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -24,8 +25,10 @@ from rich.console import Console
 
 from pkcs11_check.core import file_runner
 from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.merge import merge_results_payloads
 from pkcs11_check.core.provider_workers import RunWorker, WorkerPool
 from pkcs11_check.core.recovery import build_recovery_config
+from pkcs11_check.report.__main__ import main as report_main
 from tests._child_crash import CRASH
 
 _FILES = {
@@ -286,7 +289,19 @@ def test_a_lost_target_gets_no_more_files_and_is_named(tmp_path: Path) -> None:
     assert code == 1 and len(healthy["units"]) == 5 and "lost" not in healthy
     assert lost["lost"] == {"reason": "slot is empty", "unconfirmed_units": lost["units"]}
     assert len(lost["units"]) == 1 and results["summary"]["failed"] == 1
-    assert results["summary"]["total"] == 6 and results["summary"]["incomplete"] is False
+    assert results["summary"]["total"] == 6 and results["summary"]["incomplete"] is True
+    assert results["lost_targets"] == [{"id": "w1", **lost["lost"]}]
+    merged = merge_results_payloads([results, _run_without_loss(results)], coverage=None)
+    assert merged["lost_targets"] == results["lost_targets"]
+    assert merged["summary"]["incomplete"] is True
+    (tmp_path / "merged.json").write_text(json.dumps(merged), encoding="utf-8")
+    log, out = next((tmp_path / "out").glob("*.jsonl")), tmp_path / "report"
+    files = ["--report-log", f"demo={log}", "--results-json", f"demo={tmp_path / 'merged.json'}"]
+    assert report_main([*files, "--out", str(out)]) == 0
+    text = "".join(path.read_text(encoding="utf-8") for path in out.glob("*.md"))
+    name = Path(lost["units"][0]).name
+    assert "RESULTS CAN BE WRONG: the token of worker w1 was lost (slot is empty)" in text
+    assert f"not from the module: {name}\n" in text
     assert "worker w1: target lost" in shown and "slot is empty" in shown
     assert asked.count("w1") == 1 and asked.count("w0") == 1  # w0: at its end only
 
@@ -299,6 +314,70 @@ def test_a_target_lost_without_a_failure_still_fails_the_run(tmp_path: Path) -> 
     (target,) = results["workers"]["targets"]
     assert code == 1 and target["units"] == units
     assert target["lost"] == {"reason": "gone", "unconfirmed_units": units}
+
+
+def _run_without_loss(results: dict[str, Any]) -> dict[str, Any]:
+    clean = {key: value for key, value in results.items() if key not in ("workers", "lost_targets")}
+    return {**clean, "summary": {**results["summary"], "incomplete": False}, "units": []}
+
+
+def test_the_last_target_runs_the_rest_when_all_are_lost(tmp_path: Path) -> None:
+    units = _suite(tmp_path, 6, "def test_it(): assert 0, 'no token'\n")
+    targets = [
+        RunWorker(f"w{n}", tuple(_args(15)), {"TARGET": f"t{n}"}, check=lambda _start: "gone")
+        for n in range(2)
+    ]
+    code, results, _, _, _ = _run(tmp_path / "out", units, workers=2, targets=targets)
+    assert code == 1 and results["summary"]["failed"] == 6
+    assert [entry["reason"] for entry in results["lost_targets"]] == ["gone", "gone"]
+
+
+def test_only_files_after_the_last_confirmation_are_in_doubt(tmp_path: Path) -> None:
+    ran = tmp_path / "ran"
+    ran.touch()
+    # The first target runs and fails two files while the second one is busy with its own.
+    units = _suite(
+        tmp_path,
+        3,
+        "import os, time\ndef test_it():\n"
+        f"    path = {str(ran)!r}\n"
+        "    if os.environ['TARGET'] == 't0':\n"
+        "        open(path, 'a').write('x')\n        assert 0\n"
+        "    while os.path.getsize(path) < 2: time.sleep(0.01)\n",
+    )
+    answers = [None, "gone"]
+    targets = [
+        RunWorker("w0", tuple(_args(15)), {"TARGET": "t0"}, check=lambda _start: answers.pop(0)),
+        RunWorker("w1", tuple(_args(15)), {"TARGET": "t1"}),
+    ]
+    _, results, _, _, _ = _run(tmp_path / "out", units, workers=2, targets=targets)
+    target = results["workers"]["targets"][0]
+    assert len(target["units"]) == 2 and answers == []
+    assert target["lost"]["unconfirmed_units"] == target["units"][1:]
+
+
+def test_a_check_that_hangs_ends_with_the_run(tmp_path: Path) -> None:
+    started = threading.Event()
+
+    def hang(on_start: Any) -> str:
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(600)"], start_new_session=True
+        )
+        on_start(process)
+        started.set()
+        return f"ended with {process.wait()}"
+
+    def broken(_on_start: Any) -> str:
+        assert started.wait(30)
+        raise RuntimeError("harness defect")
+
+    units = _suite(tmp_path, 2, "def test_it(): pass\n")
+    targets = [
+        RunWorker("w0", tuple(_args(15)), {"TARGET": "t0"}, check=hang),
+        RunWorker("w1", tuple(_args(15)), {"TARGET": "t1"}, check=broken),
+    ]
+    with pytest.raises(RuntimeError, match="harness defect"):
+        _run(tmp_path / "out", units, workers=2, targets=targets)
 
 
 @pytest.mark.parametrize("limit", [1, 0], ids=["first-crash", "unlimited"])

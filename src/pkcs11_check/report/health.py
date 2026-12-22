@@ -13,6 +13,7 @@ import os
 from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
+from pkcs11_check.core.run_metrics import run_is_incomplete
 
 _FAIL_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _SEP = " · "  # middle dot, matching the existing report separator
@@ -145,11 +146,29 @@ def health_lines(
     return lines
 
 
+def _abandoned_tests(summary: dict[str, Any], units: list[dict[str, Any]]) -> bool:
+    """Whether tests are missing for another reason than a lost token."""
+    return run_is_incomplete({**summary, "incomplete": False}, units)
+
+
+def lost_target_banners(summary: dict[str, Any]) -> list[str]:
+    """Name each token that disappeared and the files whose results it can have changed."""
+    return [
+        f"RESULTS CAN BE WRONG: the token of worker {entry.get('id', '?')} was lost"
+        f" ({entry.get('reason', 'no reason recorded')}). Findings in these files can come"
+        " from that and not from the module: "
+        + ", ".join(os.path.basename(str(unit)) for unit in entry.get("unconfirmed_units", ()))
+        for entry in summary.get("lost_targets", ())
+    ]
+
+
 def incomplete_banner(summary: dict[str, Any], units: list[dict[str, Any]]) -> str | None:
     """Return an INCOMPLETE-COVERAGE banner naming the abandoned units, or None."""
     if not summary.get("incomplete"):
         return None
     cause = summary.get("incomplete_cause")
+    if not cause and summary.get("lost_targets") and not _abandoned_tests(summary, units):
+        return "INCOMPLETE: a token was lost, see above. Anything else missing is in results.json."
     if cause:
         return (
             f"INCOMPLETE COVERAGE: {cause}, so tests may be missing. "

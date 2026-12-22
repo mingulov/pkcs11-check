@@ -1111,7 +1111,8 @@ def run_preflight_subprocess(
         env[TARGET_IDENTIFY_ENV] = "1"
     if discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
-    process = subprocess.Popen(cmd, env=env)
+    # A caller that must be able to end the child kills its process group.
+    process = subprocess.Popen(cmd, env=env, start_new_session=on_start is not None)
     if on_start is not None:
         on_start(process)
     raw_pid = getattr(process, "pid", None)

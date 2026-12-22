@@ -255,9 +255,21 @@ def test_a_target_is_confirmed_again_without_a_login(
     for _ in range(2):
         found = check(print)
         assert found is None if reason is None else reason in found
-    (name, environment, on_start), _ = asked
+    name, environment, on_start = asked[0]
     assert (name, on_start) == ("b", print) and environment["CONF"] == "b"
     assert environment["P11TEST_PIN"] is None and environment["P11TEST_SO_PIN"] is None
+
+
+@pytest.mark.parametrize("answers", [["timeout", "ok"], ["timeout", "timeout"]])
+def test_one_slow_answer_does_not_lose_a_target(opened: Any, answers: list[str]) -> None:
+    workers = opened(WorkerTarget("a", slot=0), WorkerTarget("b", slot=1))
+    _check(workers, _manifest(1, "one"), _manifest(2, "two"))
+    left = list(answers)
+    check = workers.run_workers(
+        _ARGS, lambda *_: _manifest(2, "two", status=left.pop(0), error="no answer")
+    )[1].check
+    assert check(print) == (None if answers[-1] == "ok" else "timeout: no answer")
+    assert left == []
 
 
 def test_every_worker_gets_its_own_slot_and_manifest_only(opened: Any) -> None:
