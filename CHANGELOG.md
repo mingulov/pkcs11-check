@@ -77,6 +77,11 @@ These can move verdicts in an existing report.
 
 ### Fixed
 
+- A session handle that contains the byte `0xFF`, such as 255, is accepted.
+  The suite used to stop the test with "`C_OpenSession` returned CKR_OK
+  without a confirmed handle", so a correct module that counts its
+  sessions up lost the test that opened its 255th session. A handle that
+  the module did not write, or wrote only in part, is still refused.
 - The check that the suite recovers from a lost initialization stopped
   with a Python error on a module that answers success with no slots
   after `C_Finalize`, as NSS does. It is now an expected failure that
