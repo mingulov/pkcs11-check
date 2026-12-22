@@ -1,6 +1,6 @@
 [project]
 name = "pkcs11-check"
-description = "Independent API conformance, interoperability and regression testing for PKCS#11 providers"
+description = "Independent PKCS#11 conformance, interoperability and regression tests for software tokens, HSMs, smart cards and cloud KMS"
 readme = "README.md"
 authors = [
     { name = "Denis Mingulov", email = "denis@mingulov.com" }
