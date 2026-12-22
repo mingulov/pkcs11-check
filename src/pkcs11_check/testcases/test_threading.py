@@ -19,9 +19,13 @@ import pytest
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
+    CKR_BUFFER_TOO_SMALL,
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_KEY_HANDLE_INVALID,
+    CKR_MUTEX_BAD,
+    CKR_MUTEX_NOT_LOCKED,
     CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
     CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_SESSION_CLOSED,
@@ -46,22 +50,35 @@ _WORKLOADS = {
     "random": (),
     "search": ("AES_KEY_GEN",),
 }
+#: workload -> the function that gives its result
+_RESULT_OF = {
+    "digest": "C_DigestFinal",
+    "encrypt": "C_EncryptFinal",
+    "keygen": "C_GenerateKey",
+    "random": "C_GenerateRandom",
+    "search": "C_FindObjects",
+}
 _SAME_VALUES = {
     "keygen": "two live objects have the same handle",
     "random": "C_GenerateRandom gave the same 32 bytes twice",
 }
 _WRONG = {
     "digest": "a digest is not that of the data of its thread",
-    "encrypt": "a ciphertext differs from the one that a single thread gets",
+    "encrypt": "a ciphertext differs from the first one of the same data",
     "search": "an object that existed all the time was not found, or another one was",
 }
-#: These say that an own, live session, object, operation or login does not exist, or that
-#: there is a second operation. Each thread has only its own, so the module lost track.
+#: These say that an own, live session, object, operation or login does not exist, that
+#: there is a second operation, that a large enough buffer is too small, or that a mutex of
+#: the application is bad, which has none. Each thread has only its own things, and one
+#: thread alone got none of these, so the module lost track.
 _LOST_STATE = frozenset(
     int(rv)
     for rv in (
+        CKR_BUFFER_TOO_SMALL,
         CKR_CRYPTOKI_NOT_INITIALIZED,
         CKR_KEY_HANDLE_INVALID,
+        CKR_MUTEX_BAD,
+        CKR_MUTEX_NOT_LOCKED,
         CKR_OBJECT_HANDLE_INVALID,
         CKR_OPERATION_ACTIVE,
         CKR_OPERATION_NOT_INITIALIZED,
@@ -88,7 +105,11 @@ def _result(child: ProbeResult, context: str) -> dict[str, Any]:
             "harness_error", label=context, summary=f"{context}: {len(lines)} results, expected 1"
         )
         pytest.fail(f"{context}: no single result")
-    return dict(json.loads(lines[0].removeprefix("RESULT:")))
+    result = dict(json.loads(lines[0].removeprefix("RESULT:")))
+    for line in child.stdout.splitlines():
+        if line.startswith("FINALIZE:") and (rv := int(line.removeprefix("FINALIZE:"))) != CKR_OK:
+            result["refused"].append(["C_Finalize", rv])
+    return result
 
 
 def judge(workload: str, result: dict[str, Any]) -> None:
@@ -98,14 +119,26 @@ def judge(workload: str, result: dict[str, Any]) -> None:
         pytest.skip("the module returned CKR_CANT_LOCK for CKF_OS_LOCKING_OK")
     if result.get("no_pin"):
         pytest.skip("this needs a login, and no PIN is configured")
-    if alone := result.get("alone"):
-        rv = result.get("rv")
-        answer = f" with {ckr_name(rv)}" if rv is not None else ""
+    operation = _RESULT_OF[workload]
+    kind = "lifecycle" if workload in ("keygen", "search") else "crypto"
+    if result.get("alone") == "wrong result":
+        fail_as(
+            "wrong_result",
+            kind=kind,
+            label=label,
+            operation=operation,
+            summary=f"{label}: with one thread alone, {_WRONG[workload]}",
+        )
+    if result.get("alone"):
+        rv = result["rv"]
+        name = result["function"] or None
         xfail_as(
             "not_operational",
             label=label,
+            operation=name,
             actual=rv,
-            summary=f"{label}: one thread alone got: {alone}{answer}; threads were not started",
+            summary=f"{label}: {name or 'the preparation'} was refused with {ckr_name(rv)}"
+            " for one thread alone; threads were not started",
         )
     if result["crashed"]:
         fail_as(
@@ -120,16 +153,18 @@ def judge(workload: str, result: dict[str, Any]) -> None:
     if result["wrong"]:
         fail_as(
             "wrong_result",
-            kind="lifecycle" if workload == "search" else "crypto",
+            kind=kind,
             label=label,
+            operation=operation,
             summary=f"{label}: {_WRONG[workload]} ({result['wrong']} times)",
             detail=detail,
         )
     if result["same_values"]:
         fail_as(
             "wrong_result" if workload == "random" else "self_contradiction",
-            kind="crypto" if workload == "random" else "lifecycle",
+            kind=kind,
             label=label,
+            operation=operation,
             summary=f"{label}: {_SAME_VALUES[workload]}",
             detail=detail,
         )
@@ -147,6 +182,7 @@ def judge(workload: str, result: dict[str, Any]) -> None:
             "self_contradiction",
             kind="lifecycle",
             label=label,
+            operation="C_OpenSession",
             summary=f"{label}: two open sessions have the same handle",
             detail=detail,
         )
@@ -156,13 +192,20 @@ def judge(workload: str, result: dict[str, Any]) -> None:
         for function, rv in result["refused"]
         if (function, rv) != ("C_OpenSession", int(CKR_SESSION_COUNT))
     ]
-    for function, rv in sorted(refused, key=lambda entry: entry[1] not in _LOST_STATE):
-        text = f"{label}: {function} returned {ckr_name(rv)}, although one thread alone could do it"
-        known = is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
-        if rv in _LOST_STATE or not known:
+
+    def known(rv: int) -> bool:
+        return is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
+
+    def broken(rv: int) -> bool:
+        return rv in _LOST_STATE or not known(rv)
+
+    for function, rv in sorted(refused, key=lambda entry: not broken(entry[1])):
+        when = "after the threads" if function == "C_Finalize" else "but not to one thread alone"
+        text = f"{label}: {function} returned {ckr_name(rv)}, {when}"
+        if broken(rv):
             fail_as(
                 "self_contradiction",
-                kind="lifecycle" if known else "metadata",
+                kind="lifecycle" if known(rv) else "metadata",
                 label=label,
                 operation=function,
                 actual=rv,

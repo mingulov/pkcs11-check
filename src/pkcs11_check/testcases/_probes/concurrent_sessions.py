@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from collections.abc import Callable
 from ctypes import byref
 from typing import Any
@@ -57,13 +58,15 @@ from pkcs11_check.raw.types_std import (
     CKR_CANT_LOCK,
     CKR_OK,
     CKR_PIN_INCORRECT,
+    CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
 from pkcs11_check.testcases._probes._emit import emit_harness_error
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
-_SESSION_FLAGS = CKF_SERIAL_SESSION | CKF_RW_SESSION
+#: A slow module does fewer rounds; it must not look like one that hangs.
+_BUDGET_SECONDS = 30.0
 _WITNESS = b"pkcs11-check-concurrency-witness"
 
 
@@ -144,17 +147,15 @@ class Workload:
             with self._lock:
                 self.unique.append(bytes(buffer).hex())
             return True
-        if self.name == "keygen" or index % 2 == 0:
-            # Every second thread of the search makes and removes other objects.
-            key = _new_key(self.raw, session)
-            if self.name == "keygen" and len(kept) < 8:
-                kept.append(key)
-                with self._lock:
-                    self.unique.append(hex(key))
-            else:
-                _call(self.raw, "C_DestroyObject", session, key)
-            return True
-        return self._find(session) == [self.key]
+        # The search looks for one object while the threads make and remove others.
+        key = _new_key(self.raw, session)
+        if self.name == "keygen" and len(kept) < 8:
+            kept.append(key)
+            with self._lock:
+                self.unique.append(hex(key))
+        else:
+            _call(self.raw, "C_DestroyObject", session, key)
+        return self.name == "keygen" or self._find(session) == [self.key]
 
     def _find(self, session: int) -> list[int]:
         wanted = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY), attr_bytes(CKA_LABEL, _WITNESS))
@@ -166,7 +167,13 @@ class Workload:
 
 
 def run_threads(
-    raw: RawPKCS11, slot: int, main_session: int, work: Workload, threads: int, rounds: int
+    raw: RawPKCS11,
+    slot: int,
+    flags: int,
+    main_session: int,
+    work: Workload,
+    threads: int,
+    rounds: int,
 ) -> dict[str, Any]:
     """Start the threads together and collect what they saw."""
     sessions: list[int] = [main_session]
@@ -190,25 +197,28 @@ def run_threads(
         except UnconfirmedSessionHandleError:
             with lock:
                 no_handle.append(1)
-        except Exception as error:
+        except OSError as error:
+            # On Windows ctypes turns a fault or a C++ exception of the module into this.
             code = ctypes_access_violation_code(error)
             with lock:
-                if code is None:
-                    internal.append(f"{type(error).__name__}: {error}")
-                else:
-                    crashed.append(f"0x{code:08x}")
+                crashed.append(str(error) if code is None else f"0x{code:08x}")
+        except Exception as error:
+            with lock:
+                internal.append(f"{type(error).__name__}: {error}")
 
     def thread(index: int) -> None:
         own: list[int] = []
         kept: list[int] = []
 
         def begin() -> None:
-            own.append(open_session(raw, slot, _SESSION_FLAGS))
+            own.append(open_session(raw, slot, flags))
             with lock:
                 sessions.append(own[0])
 
         def rest() -> None:
-            for _ in range(rounds):
+            for count in range(rounds):
+                if count and time.monotonic() > deadline:
+                    break
                 if not work.round(own[0], index, kept):
                     with lock:
                         wrong.append(index)
@@ -226,6 +236,7 @@ def run_threads(
         if own:
             attempt(finish)
 
+    deadline = time.monotonic() + _BUDGET_SECONDS
     running = [threading.Thread(target=thread, args=(index,)) for index in range(threads)]
     for item in running:
         item.start()
@@ -257,7 +268,14 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         if rv != CKR_OK:
             raise RefusedError("C_Initialize", rv)
         slot = resolve_slot_id(get_slot_ids(raw), ctx.slot_id)
-        session = open_session(raw, slot, _SESSION_FLAGS)
+        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+        try:
+            session = open_session(raw, slot, flags)
+        except CkrAssertionError as error:
+            if error.rv != CKR_TOKEN_WRITE_PROTECTED:
+                raise
+            flags = CKF_SERIAL_SESSION  # enough: all objects are session objects
+            session = open_session(raw, slot, flags)
         if pin:
             # Once, before the threads: a login counts for all sessions of the application.
             try:
@@ -280,11 +298,12 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         if error.rv == CKR_USER_NOT_LOGGED_IN and not pin:
             _print({"no_pin": True})
             return
-        _print({"alone": "refused", "rv": int(error.rv)})
+        function = error.function if isinstance(error, RefusedError) else ""
+        _print({"alone": "refused", "rv": int(error.rv), "function": function})
         return
-    result = run_threads(raw, slot, session, work, threads, rounds)
-    _print(result)
-    raw.C_Finalize(None)
+    # Printed first: a crash in C_Finalize must not lose it.
+    _print(run_threads(raw, slot, flags, session, work, threads, rounds))
+    print(f"FINALIZE:{int(raw.C_Finalize(None))}", flush=True)
 
 
 def _print(result: dict[str, Any]) -> None:
