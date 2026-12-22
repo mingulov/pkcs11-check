@@ -1,0 +1,16 @@
+tests/test_cache_paths_windows.py
+tests/test_collection_manifest_snapshot.py
+tests/test_durability_facade_guard.py
+tests/test_no_implicit_text_encoding.py
+tests/test_no_literal_width_ulong_params.py
+tests/test_profile_inventory_pages.py
+tests/test_python_source_syntax.py
+tests/test_report_ckr_judgments.py
+tests/test_report_digest_labels.py
+tests/test_report_health.py
+tests/test_report_legacy_coverage.py
+tests/test_report_module_issues_optional.py
+tests/test_report_named_order.py
+tests/test_run_metrics.py
+tests/test_spec_refs.py
+tests/test_windows_console.py
