@@ -1055,6 +1055,8 @@ def merge_results_payloads(
         merged["contract_version"] = agreed_contract
     merged["summary"] = summary
     merged["units"] = units
+    if unfinished := sum(int(payload.get("unfinished_units", 0) or 0) for payload in payloads):
+        merged["unfinished_units"] = unfinished
     if merged_provenance:
         merged["provenance"] = merged_provenance
     if coverage:
