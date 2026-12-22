@@ -2944,7 +2944,8 @@ def _exit_code_for_no_pending_units(
         if unfinished_units:
             console.print(
                 f"[red]Nothing was run[/red] - {unfinished_units} test unit(s) still have no "
-                "final result; see the messages above."
+                "final result, because an earlier run was cut off. Run without --resume to test "
+                "them again."
             )
         elif resume_exit_code:
             console.print(
@@ -3546,8 +3547,21 @@ def _run_isolated_pytest_units_impl(
     stop_profile_user = False
     authenticated_profile = native_profile_user()
     cut_off: set[str] = set()
+    retrying: str | None = None
+
+    def settle_retry() -> None:
+        """Drop the cut-off mark of a retried unit once the run has moved past it."""
+        nonlocal retrying
+        if retrying is None or units[index : index + 1] == [retrying]:
+            return
+        for result in [r for r in state.results if r.target == retrying and r.cut_off]:
+            _record_result(state, replace(result, cut_off=False))
+            save_run_state(state_file, state)
+        retrying = None
+
     try:
         while index < len(units) or (recovery_enabled and recovery_assessed < len(state.results)):
+            settle_retry()
             if stop_profile_user:
                 profile_limit_reason = "profile_authentication"
                 profile_unstarted = sum(unit in pending_units for unit in units[index:])
@@ -3806,11 +3820,20 @@ def _run_isolated_pytest_units_impl(
                             unit,
                             _supplemented_cache_paths(state_file, unit, [unit_jsonl_path]),
                         )
+                    if (
+                        granularity == "mixed"
+                        and unit_granularity == "file"
+                        and not stop_profile_user
+                        and not stop_on_failure
+                    ):
+                        retrying = unit
                     result = FileRunResult(
                         target=unit,
                         status="timeout",
                         returncode=_TIMEOUT_RETURN_CODE,
                         duration_s=duration_s,
+                        # Saved before the retry, so it also survives a killed runner.
+                        cut_off=retrying is not None,
                     )
                     _attach_cleanup_evidence(state, state_file, unit, unit_jsonl_path)
                     _record_result(state, result)
@@ -4355,6 +4378,15 @@ def _run_isolated_pytest_units_impl(
                 keep_output = (
                     status not in ("passed",) or has_notable_tests or not completion_verified
                 )
+                if (
+                    status == "crashed"
+                    and completion_verified
+                    and granularity == "mixed"
+                    and unit_granularity == "file"
+                    and not stop_profile_user
+                    and not stop_on_failure
+                ):
+                    retrying = unit
                 result = FileRunResult(
                     target=unit,
                     status=status,
@@ -4363,6 +4395,8 @@ def _run_isolated_pytest_units_impl(
                     stdout=captured_stdout if keep_output else "",
                     stderr=captured_stderr if keep_output else "",
                     completion_verified=completion_verified,
+                    # Saved before the retry, so it also survives a killed runner.
+                    cut_off=retrying is not None,
                 )
                 _record_result(state, result)
                 save_run_state(state_file, state)
@@ -5034,6 +5068,7 @@ def _run_isolated_pytest_units_impl(
             save_run_state(state_file, state)
         raise
     finally:
+        settle_retry()
         unfinished = cut_off | units_without_final_result(units, state)
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,

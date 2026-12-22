@@ -229,3 +229,32 @@ def test_a_complete_run_is_not_incomplete(tmp_path: Path) -> None:
     assert _run(tmp_path, _units(tmp_path, "pass", "assert 0")) == 1
     summary = _summary(tmp_path)
     assert (summary["passed"], summary["failed"], summary["incomplete"]) == (1, 1, False)
+
+
+@pytest.mark.parametrize("ending", ["os.abort()", "time.sleep(60)"], ids=["crash", "timeout"])
+def test_a_runner_killed_during_a_retry_leaves_the_unit_marked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    units = _units(tmp_path, "pass")
+    Path(units[0]).write_text(
+        f"import os, time\ndef test_a(): pass\ndef test_b(): {ending}\ndef test_c(): pass\n",
+        encoding="utf-8",
+    )
+    real = file_runner._run_outer_tee
+    stored: list[str] = []
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        if (tmp_path / "state.json").exists():
+            # What a killed runner would leave behind when this child starts.
+            stored.append((tmp_path / "state.json").read_text("utf-8"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(file_runner, "_run_outer_tee", run)
+    assert _run(tmp_path, units, granularity="mixed", timeout=8) == 1
+    assert _unfinished(tmp_path) is None and "cut_off" not in (tmp_path / "state.json").read_text()
+
+    during_retry = next(text for text in stored if json.loads(text)["results"])
+    (tmp_path / "state.json").write_text(during_retry, encoding="utf-8")
+    monkeypatch.setattr(file_runner, "_run_outer_tee", real)
+    assert _run(tmp_path, units, granularity="mixed", timeout=8, resume=True) == 1
+    assert _summary(tmp_path)["incomplete"] is True and _unfinished(tmp_path) == 1

@@ -462,6 +462,13 @@ def load_run_state(path: Path) -> FileRunState | None:
     return state
 
 
+def _result_payload(result: FileRunResult) -> dict[str, Any]:
+    payload = asdict(result)
+    if not result.cut_off:
+        del payload["cut_off"]  # keeps an ordinary state file readable for older versions
+    return payload
+
+
 def save_run_state(path: Path, state: FileRunState) -> None:
     """Persist the current runner state to disk.
 
@@ -482,7 +489,7 @@ def save_run_state(path: Path, state: FileRunState) -> None:
     payload: dict[str, Any] = {
         "fingerprint": state.fingerprint,
         "units": state.units,
-        "results": [asdict(result) for result in state.results],
+        "results": [_result_payload(result) for result in state.results],
         "process_observations": state.process_observations,
         "process_observations_complete": state.process_observations_complete,
         "attempt_history": state.attempt_history,
