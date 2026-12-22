@@ -38,6 +38,7 @@ from pkcs11_check.cli._selection import (
 from pkcs11_check.cli._selection import (
     _combine_marker as _combine_marker,
 )
+from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.config_layers import (
     find_ignored_settings,
@@ -155,6 +156,7 @@ from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
     iter_report_log_records,
 )
+from pkcs11_check.core.target_binding import encode_binding
 from pkcs11_check.core.test_selection import (
     CaseSelection,
     DisabledSelectionPlan,
@@ -166,6 +168,7 @@ from pkcs11_check.core.test_selection import (
     write_deselect_file,
 )
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console(stderr=True)
@@ -4554,6 +4557,7 @@ def _run_planned_shard(
 
 
 def test_command(
+    ctx: typer.Context,
     module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
@@ -4580,6 +4584,7 @@ def test_command(
         None, "--so-pin", help="SO PIN for CKU_SO tests (prefer P11TEST_SO_PIN env)"
     ),
     slot: int = typer.Option(0, "--slot", help="Slot index"),
+    uri: Annotated[str | None, typer.Option("--uri", help=URI_HELP)] = None,
     destructive: bool = typer.Option(
         False, "--destructive", help="Enable destructive tests", rich_help_panel="Advanced"
     ),
@@ -4795,6 +4800,8 @@ def test_command(
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
+    # Refused here, before any module is loaded or artifact touched.
+    target_uri = canonical_uri(ctx, uri) if uri is not None else None
     # Run timing (issue #138 provenance): captured at CLI start, finalized at
     # each reporting site. The selection spec is computed here too (raw
     # marker: the rebind below must not double-apply the slow expansion).
@@ -4809,6 +4816,8 @@ def test_command(
         targets=targets,
         slot=slot,
     )
+    if target_uri is not None:
+        del run_selection["slot_index"]  # Known once preflight has resolved the URI.
     if show_config:
         # H-10: report-only; exits before validation, module checks, preflight.
         # log_level belongs to the global callback, so read back its effective
@@ -4841,6 +4850,8 @@ def test_command(
                 "external_provision_cmd": external_provision_cmd,
             }
         )
+        if target_uri is not None:
+            console.print("Slot: the token selected by --uri, resolved when the run starts")
         raise typer.Exit(code=0)
     shard_binding = None
     _shard_requested = any(
@@ -4854,6 +4865,13 @@ def test_command(
         )
     )
     profile_user = native_profile_user()
+    if target_uri is not None and (_shard_requested or profile_disposable_receipt is not None):
+        typer.echo(
+            "Error: --uri is not available for planned shard or disposable profile runs; "
+            "select with --slot.",
+            err=True,
+        )
+        raise typer.Exit(2)
     if profile_disposable_receipt is not None:
         from pkcs11_check.core.characterization.disposable_admission import (
             AdmissionError,
@@ -5229,6 +5247,7 @@ def test_command(
     had_original_isolation = ISOLATION_ENV in os.environ
     original_run_id = os.environ.get(RUN_ID_ENV)
     had_original_run_id = RUN_ID_ENV in os.environ
+    original_target_binding = os.environ.get(TARGET_BINDING_ENV)
     original_attempt_id = os.environ.get("PKCS11_CHECK_ATTEMPT_ID")
     had_original_attempt_id = "PKCS11_CHECK_ATTEMPT_ID" in os.environ
     original_preflight_evidence = os.environ.get(PREFLIGHT_EVIDENCE_ENV)
@@ -5326,6 +5345,10 @@ def test_command(
             os.environ[RUN_ID_ENV] = original_run_id or ""
         else:
             os.environ.pop(RUN_ID_ENV, None)
+        if original_target_binding is not None:
+            os.environ[TARGET_BINDING_ENV] = original_target_binding
+        else:
+            os.environ.pop(TARGET_BINDING_ENV, None)
         if had_original_attempt_id:
             os.environ["PKCS11_CHECK_ATTEMPT_ID"] = original_attempt_id or ""
         else:
@@ -5400,6 +5423,8 @@ def test_command(
         # and make no provider calls, so they emit nothing.
         os.environ.pop(RUN_ID_ENV, None)
         os.environ[RUN_ID_ENV] = _new_run_id()
+        # A selection belongs to one run; only this run's own --uri may make one.
+        os.environ.pop(TARGET_BINDING_ENV, None)
         if shard_binding is not None:
             # CI4: seed with the run id, before preflight/collection
             # children, so every observation is attempt-stamped.
@@ -5786,12 +5811,32 @@ def test_command(
                 timeout=_preflight_timeout_seconds(timeout),
                 output_path=manifest_path,
                 counters=census_counters,
+                **({"target_uri": target_uri} if target_uri is not None else {}),
             )
         except KeyboardInterrupt:
             # B6: an operator interrupt is an incomplete run, not a crash --
             # exit 2 (or 1 when durable findings already exist), never 130.
             console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
             raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
+        # From here a URI selection is its slot position, plus a binding that every
+        # process using the position is given so that it can re-confirm the token.
+        target_binding: str | None = None
+        if (
+            target_uri is not None
+            and manifest.target_identity is not None
+            and manifest.selected_slot_id is not None
+        ):
+            slot = manifest.slot_index
+            run_selection["slot_index"] = slot
+            target_binding = encode_binding(
+                target_uri, module, slot, manifest.selected_slot_id, manifest.target_identity
+            )
+        bound: dict[str, Any] = {}
+        if target_binding is not None:
+            bound["target_binding"] = target_binding
+        if target_uri is not None and target_binding is None and manifest.status == "ok":
+            console.print("[red]Error:[/red] --uri did not resolve to a token; refusing to run")
+            raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
         if manifest.status != "ok":
             console.print(
                 f"[red]Error:[/red] PKCS#11 preflight {manifest.status}: {manifest.error}"
@@ -5942,7 +5987,9 @@ def test_command(
             ):
                 from pkcs11_check.core.profile_preflight import run_blocked_discovery
 
-                run_blocked_discovery(module, interface, slot, manifest.selected_slot_id, timeout)
+                run_blocked_discovery(
+                    module, interface, slot, manifest.selected_slot_id, timeout, **bound
+                )
             raise typer.Exit(code=preflight_exit_code)
 
         # U1: fail fast on a wrong PIN (one login probe, one message) instead
@@ -5960,6 +6007,9 @@ def test_command(
                 attempt=1,
                 evidence_path=preflight_evidence_path,
             )
+            selected: dict[str, Any] = dict(bound)
+            if manifest.selected_slot_id is not None:
+                selected["expected_slot_id"] = manifest.selected_slot_id
             try:
                 login_probe = run_login_probe_subprocess(
                     module,
@@ -5969,11 +6019,7 @@ def test_command(
                     timeout=max(10, min(timeout, 60)),
                     counters=probe_counters,
                     fresh_public_session=profile_user,
-                    **(
-                        {"expected_slot_id": manifest.selected_slot_id}
-                        if manifest.selected_slot_id is not None
-                        else {}
-                    ),
+                    **selected,
                 )
             except KeyboardInterrupt:
                 # B6: same incomplete-run contract as the preflight arm above.
@@ -5984,7 +6030,7 @@ def test_command(
                     f"[red]✗[/red] PIN incorrect for slot {slot} — run `pkcs11-check doctor`"
                 )
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
-            if login_probe.status in {"crashed", "timeout"}:
+            if login_probe.status in {"crashed", "timeout", "target_unconfirmed"}:
                 # A provider that dies or hangs on a single login cannot
                 # produce a meaningful suite result; refusing to run beats a
                 # green public-only finish that hides the crash. Omit --pin
@@ -6000,6 +6046,8 @@ def test_command(
                     if login_probe.status == "timeout"
                     else (login_probe.returncode if isinstance(login_probe.returncode, int) else 1)
                 )
+                if login_probe.status == "target_unconfirmed":
+                    probe_returncode = 1
                 # B1: one prior-state load feeds both writers (same agreed
                 # merge-vs-fresh rule as the manifest path above, including
                 # the R2-F2 cross-provider refusal, which also skips the
@@ -6053,7 +6101,11 @@ def test_command(
                     output=output,
                     output_file=output_file,
                     module=module,
-                    status=login_probe.status,
+                    status=(
+                        "error"
+                        if login_probe.status == "target_unconfirmed"
+                        else login_probe.status
+                    ),
                     legacy_returncode=probe_returncode,
                     observation=None,
                     case_selection=case_selection,
@@ -6111,7 +6163,7 @@ def test_command(
                     from pkcs11_check.core.profile_preflight import run_blocked_discovery
 
                     run_blocked_discovery(
-                        module, interface, slot, manifest.selected_slot_id, timeout
+                        module, interface, slot, manifest.selected_slot_id, timeout, **bound
                     )
                 label = login_probe.status if login_probe.status in known_refusals else "unverified"
                 console.print(
@@ -6504,6 +6556,7 @@ def test_command(
                         provenance=run_provenance,
                         recovery_config=recovery_config,
                         counters_barrier_plan=counters_barrier_plan,
+                        **bound,
                         # JX3: commit at summary save (the runner fires
                         # at each durable-summary point, before its
                         # secondaries).
@@ -6692,6 +6745,8 @@ def test_command(
                 f"{len(disabled_nodeids)} nodeids requested "
                 "(actual removals counted at collection)" + "[/yellow]"
             )
+        if target_binding is not None:
+            os.environ[TARGET_BINDING_ENV] = target_binding  # Tests run in this process.
         exit_code = pytest.main(args)
         if disabled_nodeids:
             _print_none_baseline_actual(baseline_fingerprint, disabled_nodeids)
