@@ -66,7 +66,7 @@ def _worker(name: str, more: str = "independent = true") -> str:
 
 
 def _rows(attempt: Path) -> list[dict[str, Any]]:
-    text = (attempt / "outcomes.jsonl").read_text("utf-8")
+    text = (attempt / "outcomes.jsonl").read_text(encoding="utf-8")
     return [json.loads(line) for line in text.splitlines()]
 
 
@@ -95,14 +95,16 @@ def test_a_shard_has_the_same_outcomes_with_several_targets(
     ):
         assert getattr(receipts[0], name) == getattr(receipts[1], name), name
 
-    one, several = (json.loads((d / "results.json").read_text("utf-8")) for d in (attempt, both))
+    one, several = (
+        json.loads((d / "results.json").read_text(encoding="utf-8")) for d in (attempt, both)
+    )
     assert one["summary"] == several["summary"]
     assert [u["target"] for u in one["units"]] == [u["target"] for u in several["units"]]
     assert several["run"]["selection"]["workers"] == ["a", "b", "c"]
     ran = {t["id"]: [Path(u).name for u in t["units"]] for t in several["workers"]["targets"]}
     assert sorted(sum(ran.values(), [])) == [Path(u["target"]).name for u in one["units"]]
     (owner,) = [name for name, files in ran.items() if "test_e.py" in files]
-    assert f'["target", "{owner}"]' in (both / "report.jsonl").read_text("utf-8")
+    assert f'["target", "{owner}"]' in (both / "report.jsonl").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

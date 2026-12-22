@@ -100,12 +100,14 @@ def _run(
         max_crashes_per_file=limit,
         workers=_workers(workers) if workers else (),
     )
-    records = [json.loads(line) for line in (out / "report.jsonl").read_text("utf-8").splitlines()]
+    records = [
+        json.loads(line) for line in (out / "report.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
     return (
         code,
-        json.loads((out / "results.json").read_text("utf-8")),
+        json.loads((out / "results.json").read_text(encoding="utf-8")),
         records,
-        json.loads((out / "state.json").read_text("utf-8")),
+        json.loads((out / "state.json").read_text(encoding="utf-8")),
         shown.getvalue(),
     )
 
@@ -188,7 +190,7 @@ def test_a_file_stays_on_one_worker_in_order(tmp_path: Path, granularity: str) -
         )
     code, *_ = _run(tmp_path / "out", units, workers=2, granularity=granularity)
     assert code == 0
-    seen = [line.split() for line in log.read_text().splitlines()]
+    seen = [line.split() for line in log.read_text(encoding="utf-8").splitlines()]
     assert len({target for _, _, target in seen}) > 1
     for name in "abc":
         steps = [(n, target) for file, n, target in seen if file == name]
@@ -211,7 +213,10 @@ def test_processes_overlap_but_never_on_one_target(tmp_path: Path) -> None:
         )
     code, *_ = _run(tmp_path / "out", [str(p) for p in sorted(folder.glob("test_*.py"))], workers=2)
     assert code == 0
-    spans = [(t, float(a), float(b)) for t, a, b in map(str.split, log.read_text().splitlines())]
+    spans = [
+        (t, float(a), float(b))
+        for t, a, b in map(str.split, log.read_text(encoding="utf-8").splitlines())
+    ]
     overlaps = {
         (x[0], y[0]) for x in spans for y in spans if x is not y and x[1] < y[2] and y[1] < x[2]
     }
@@ -249,9 +254,9 @@ def test_an_error_in_one_worker_stops_the_run_and_is_raised(
     monkeypatch.setattr(file_runner, "_status_from_returncode", broken)
     with pytest.raises(OSError, match="disk full"):
         _run(tmp_path / "out", units, workers=2)
-    saved = json.loads((tmp_path / "out" / "state.json").read_text("utf-8"))
+    saved = json.loads((tmp_path / "out" / "state.json").read_text(encoding="utf-8"))
     assert saved["results"] == []  # the killed neighbour is not reported as a crash
-    report = json.loads((tmp_path / "out" / "results.json").read_text("utf-8"))
+    report = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
     assert report["summary"]["incomplete"] is True and report["unfinished_units"] == 2
 
 
@@ -272,7 +277,7 @@ def test_only_units_without_a_result_are_unfinished(
     monkeypatch.setattr(file_runner, "_status_from_returncode", broken)
     with pytest.raises(OSError, match="disk full"):
         _run(tmp_path / "out", [str(p) for p in sorted(folder.glob("*.py"))], workers=1)
-    report = json.loads((tmp_path / "out" / "results.json").read_text("utf-8"))
+    report = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
     assert report["summary"]["passed"] == report["summary"]["total"] == 1
     assert report["unfinished_units"] == 2  # one was cut off, one never started
 
@@ -320,7 +325,7 @@ def test_ctrl_c_ends_every_process_and_invents_no_crash(tmp_path: Path) -> None:
         deadline = time.monotonic() + 40
         while len(list(tmp_path.glob("pid-*"))) < 2 and time.monotonic() < deadline:
             time.sleep(0.05)
-        pids = [int(path.read_text() or 0) for path in tmp_path.glob("pid-*")]
+        pids = [int(path.read_text(encoding="utf-8") or 0) for path in tmp_path.glob("pid-*")]
         assert len(pids) == 2
         run.send_signal(signal.SIGINT)
         output, _ = run.communicate(timeout=20)
@@ -330,8 +335,8 @@ def test_ctrl_c_ends_every_process_and_invents_no_crash(tmp_path: Path) -> None:
     for pid in pids:
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
-    assert json.loads((tmp_path / "state.json").read_text("utf-8"))["results"] == []
-    report = json.loads((tmp_path / "results.json").read_text("utf-8"))
+    assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["results"] == []
+    report = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     summary = report["summary"]
     assert summary["crashed"] == summary["timeout"] == summary["total"] == 0
     assert summary["incomplete"] is True and report["unfinished_units"] == 3

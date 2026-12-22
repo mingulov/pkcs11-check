@@ -208,7 +208,9 @@ def test_the_list_and_an_explicit_slot_exclude_each_other(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "workers.toml"
-    path.write_text('[[worker]]\nid = "a"\nslot = 0\n[[worker]]\nid = "b"\nslot = 1', "utf-8")
+    path.write_text(
+        '[[worker]]\nid = "a"\nslot = 0\n[[worker]]\nid = "b"\nslot = 1', encoding="utf-8"
+    )
     assert open_worker_set(None, None, 4) is None
     workers = open_worker_set(None, path, 1)
     assert workers is not None and not workers.parallel

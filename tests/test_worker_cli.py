@@ -138,7 +138,7 @@ def test_a_second_target_that_cannot_be_used_stops_the_run_like_the_first(
     assert result.exit_code == code, result.output
     assert not demo.runs and not demo.logins and "b" in result.output
     if code == 1:
-        saved = json.loads(Path("results.json").read_text("utf-8"))
+        saved = json.loads(Path("results.json").read_text(encoding="utf-8"))
         assert saved["summary"][changes["status"]] == 1
         assert saved["run"]["selection"]["failed_worker"] == "b"
         assert "slot_index" not in saved["run"]["selection"]
