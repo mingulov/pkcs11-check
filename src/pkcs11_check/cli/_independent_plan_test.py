@@ -103,15 +103,7 @@ def admit_planned_independent_test(
     for key in ctx.params.keys() - _PLAN_OPTIONS:
         source = ctx.get_parameter_source(key)
         if source is not None and source.name != "DEFAULT":
-            raise ValueError("Independent planned workers cannot change other run settings")
-    if os.path.lexists("pkcs11_check.toml") or any(
-        key.upper().startswith(("P11TEST_", "PKCS11_CHECK_"))
-        and key.upper() != "PKCS11_CHECK_DATA_DIR"
-        for key in os.environ
-    ):
-        raise ValueError(
-            "Independent planned workers refuse global test settings or a run-wide selector"
-        )
+            raise ValueError(f"--{key.replace('_', '-')} is not compatible with --worker-config")
     require_independent_installation()
     disabled, _ = resolve_disabled_nodeids(disabled_tests_file=None)
     if disabled:
@@ -192,10 +184,11 @@ def run_planned_independent_test(request: PlannedIndependentRequest, console: Co
         discovery = private / "targets"
         counts = private / "counters"
         records = private / "parent"
+        collection_directory = private / "collection"
         pinned_ini = private / "pytest.ini"
         try:
             private.mkdir(mode=0o700)
-            for path in (discovery, counts, records):
+            for path in (discovery, counts, records, collection_directory):
                 path.mkdir(mode=0o700)
             with pinned_ini.open("xb") as ini:
                 ini.write(b"[pytest]\n")
@@ -239,6 +232,7 @@ def run_planned_independent_test(request: PlannedIndependentRequest, console: Co
                 workers,
                 bind_environment=lambda env, target: child_target_environment(env, binding=target),
                 collection_timeout=120,
+                collection_cwd=collection_directory,
             )
             observed = tuple(sorted(nodeid for unit in units for nodeid in unit.portable_ids))
             if observed != tuple(sorted(binding.assignment.nodeids)):

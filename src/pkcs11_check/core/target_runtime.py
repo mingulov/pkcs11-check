@@ -319,8 +319,12 @@ def local_target_scope(request: PrivateTargetRequest, proof: PrivateTargetProof)
 
 
 def child_target_environment(
-    base: Mapping[str, str], *, binding: ChildTarget | None = None
+    base: Mapping[str, str],
+    *,
+    binding: ChildTarget | None = None,
+    inherit_scope: bool = True,
 ) -> dict[str, str]:
+    """Scrub private settings before adding explicit or allowed scoped authority."""
     reserved = {
         TARGET_REQUEST_ENV,
         TARGET_PROOF_ENV,
@@ -328,7 +332,9 @@ def child_target_environment(
         TARGET_ATTEST_PATH_ENV,
     }
     result = {key: value for key, value in base.items() if key.upper() not in reserved}
-    selected = binding if binding is not None else _active_target.get()
+    selected = binding
+    if selected is None and inherit_scope:
+        selected = _active_target.get()
     if selected is not None:
         result[TARGET_REQUEST_ENV] = encode_target_request(selected[0])
         result[TARGET_PROOF_ENV] = encode_target_proof(selected[1])

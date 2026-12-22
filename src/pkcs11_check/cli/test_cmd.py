@@ -4801,6 +4801,21 @@ def test_command(
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
+    if worker_config is not None:
+        from pkcs11_check.cli._independent_test import validate_worker_config_settings
+
+        try:
+            validate_worker_config_settings(
+                ctx,
+                uri,
+                module=module,
+                interface=interface,
+                output=output,
+                timeout=timeout,
+                planned=shard_plan is not None,
+            )
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from None
     if worker_config is not None and shard_plan is None:
         from pkcs11_check.cli._independent_test import (
             admit_ordinary_independent_test,

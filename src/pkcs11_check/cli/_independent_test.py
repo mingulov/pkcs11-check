@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import logging
 import os
 import site
 import sys
@@ -13,6 +14,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
+from pydantic import SecretStr, TypeAdapter
+
+from pkcs11_check.cli._target_options import reject_independent_target
+from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
 from pkcs11_check.core.file_runner import IndependentRunAccounting, run_independent_file_units
@@ -110,6 +115,69 @@ def require_independent_installation() -> None:
         ) from None
 
 
+def validate_worker_config_settings(
+    ctx: typer.Context,
+    uri: str | None,
+    *,
+    module: Path,
+    interface: str,
+    output: str,
+    timeout: int,
+    planned: bool,
+) -> None:
+    """Allow compatible settings, but never silently add global work or credentials."""
+    env, toml = reject_independent_target(ctx, uri, option="--worker-config")
+    controlled = {
+        "module": module.absolute(),
+        "interface": interface,
+        "output": output,
+        "timeout_test": timeout,
+        "log_level": logging.getLevelName(logging.getLogger().getEffectiveLevel()),
+    }
+    fields = P11TestConfig.model_fields
+    for source, settings in (("environment", env), ("pkcs11_check.toml", toml)):
+        for name, value in settings.items():
+            field = fields.get(name)
+            if field is None or field.annotation is None:
+                raise ValueError(
+                    f"An unrecognized {source} setting is not compatible with --worker-config"
+                )
+            try:
+                actual = TypeAdapter[object](field.annotation).validate_python(value)
+                if name == "module" and isinstance(actual, Path):
+                    actual = actual.absolute()
+                if name == "log_level" and isinstance(actual, str):
+                    actual = actual.upper()
+                if (
+                    name == "pin"
+                    and isinstance(actual, SecretStr)
+                    and not actual.get_secret_value()
+                ):
+                    actual = None
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"Invalid {name} setting from {source} for --worker-config"
+                ) from None
+            if actual != controlled.get(name, field.default):
+                raise ValueError(
+                    f"{name} from {source} is incompatible with --worker-config; "
+                    "remove it or match the independent run settings."
+                )
+    for key, value in os.environ.items():
+        if key == "PKCS11_CHECK_NO_COLLECTION_CACHE" and value in {"1", "true"}:
+            continue  # Independent collection is always uncached.
+        if planned and key == "PKCS11_CHECK_DATA_DIR":
+            continue  # This is explicitly pinned against the plan corpus.
+        upper = key.upper()
+        if upper.startswith("PKCS11_CHECK_") or (
+            upper in {"PYTEST_ADDOPTS", "PYTEST_PLUGINS"} and value.strip()
+        ):
+            label = key if key.isascii() and key.isidentifier() and len(key) <= 64 else "Control"
+            raise ValueError(
+                f"{label} is not compatible with --worker-config; unset it for this run."
+            )
+
+
 def admit_ordinary_independent_test(
     ctx: typer.Context,
     *,
@@ -130,11 +198,7 @@ def admit_ordinary_independent_test(
     for key in ctx.params.keys() - _OPTIONS:
         source = ctx.get_parameter_source(key)
         if source is not None and source.name != "DEFAULT":
-            raise ValueError("Worker config cannot be combined with other explicit run settings")
-    if os.path.lexists("pkcs11_check.toml") or any(
-        key.upper().startswith(("P11TEST_", "PKCS11_CHECK_")) for key in os.environ
-    ):
-        raise ValueError("Use worker config without global test settings or a run-wide selector")
+            raise ValueError(f"--{key.replace('_', '-')} is not compatible with --worker-config")
     require_independent_installation()
     disabled, _ = resolve_disabled_nodeids(disabled_tests_file=None)
     if disabled:
@@ -224,6 +288,8 @@ def run_ordinary_independent_test(request: OrdinaryIndependentRequest, console: 
     discovery.mkdir(mode=0o700)
     counts = private / "counters"
     counts.mkdir(mode=0o700)
+    collection_directory = private / "collection"
+    collection_directory.mkdir(mode=0o700)
     pinned_ini = private / "pytest.ini"
     with pinned_ini.open("xb") as ini:
         ini.write(b"[pytest]\n")
@@ -248,6 +314,7 @@ def run_ordinary_independent_test(request: OrdinaryIndependentRequest, console: 
         workers,
         bind_environment=lambda env, binding: child_target_environment(env, binding=binding),
         collection_timeout=120,
+        collection_cwd=collection_directory,
     )
     report = IsolatedReportConfig(
         "json", request.output, jsonl_path=directory / "report.jsonl", junit_path=request.junit

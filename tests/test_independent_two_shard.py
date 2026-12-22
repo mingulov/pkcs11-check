@@ -249,8 +249,12 @@ def test_two_outer_shards_keep_three_and_two_local_assignments_and_merge_exactly
                 result.append(PreparedWorker(spec.id, child, sidecar, manifest, environment))
             return tuple(result)
 
-        def collect(collect_root, files, prepared, *, bind_environment, collection_timeout):
-            def observed(names, args, *, env, timeout):
+        def collect(
+            collect_root, files, prepared, *, bind_environment, collection_timeout, collection_cwd
+        ):
+            def observed(names, args, *, env, timeout, cwd):
+                assert cwd == collection_cwd == output / "private/collection"
+                assert not (cwd / "pkcs11_check.toml").exists()
                 assert read_child_target(env) in confirmed
                 assert env["PKCS11_CHECK_DATA_DIR"] == str(data)
                 found = [
@@ -271,6 +275,7 @@ def test_two_outer_shards_keep_three_and_two_local_assignments_and_merge_exactly
                 collection=observed,
                 bind_environment=bind_environment,
                 collection_timeout=collection_timeout,
+                collection_cwd=collection_cwd,
             )
 
         def recorded_child(argv, *, cwd, env, **_kwargs):

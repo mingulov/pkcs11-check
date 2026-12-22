@@ -74,6 +74,7 @@ def test_worker_config_has_separate_opt_in_dispatch(tmp_path: Path, monkeypatch)
         ([], "arbitrary", False),
         ([], "existing_output", False),
         ([], "global_privileged_option", True),
+        ([], "pytest_addopts", False),
     ],
 )
 def test_worker_config_refuses_unsafe_or_unbound_changes_before_dispatch(
@@ -91,11 +92,15 @@ def test_worker_config_refuses_unsafe_or_unbound_changes_before_dispatch(
         cli[-1] = "test_collection.py"
     elif mode == "existing_output":
         output.parent.mkdir()
+    elif mode == "pytest_addopts":
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--collect-only")
     if add_config:
         (tmp_path / "pkcs11_check.toml").write_text("slot=0\n", encoding="utf-8")
     result = CliRunner().invoke(app, [*cli, *extra])
     assert result.exit_code == 2, result.output
     assert "private-label" not in result.output
+    if mode == "pytest_addopts":
+        assert "PYTEST_ADDOPTS" in result.output
     run.assert_not_called()
 
 
@@ -181,10 +186,18 @@ def test_full_ordinary_parent_uses_same_pinned_config_and_preserves_rc(
         phases.append("capability")
         assert [x.selected_slot_id for x in manifests] == [0, 1]
 
-    def collect_checked(root_path, files, workers, *, bind_environment, collection_timeout):
+    def collect_checked(
+        root_path, files, workers, *, bind_environment, collection_timeout, collection_cwd
+    ):
         phases.append("collection")
+        # A caller settings change after admission must not redirect a collector.
+        late = tmp_path / "pkcs11_check.toml"
+        late.write_text("slot = 99\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
 
-        def collect(paths, args, *, env, timeout):
+        def collect(paths, args, *, env, timeout, cwd):
+            assert cwd == collection_cwd == result_dir / "private/collection"
+            assert not (cwd / "pkcs11_check.toml").exists()
             assert timeout == 120
             assert env["PYTHONDONTWRITEBYTECODE"] == "1"
             assert env["PYTHONSAFEPATH"] == "1"
@@ -204,6 +217,7 @@ def test_full_ordinary_parent_uses_same_pinned_config_and_preserves_rc(
             collection=collect,
             bind_environment=bind_environment,
             collection_timeout=collection_timeout,
+            collection_cwd=collection_cwd,
         )
 
     def dispatch(units, workers, **kwargs):
@@ -260,3 +274,92 @@ def test_independent_ordinary_refuses_ambient_alternate_package_path(
     assert result.exit_code == 2, result.output
     assert "cannot-be-forwarded" not in result.output
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("planned", [False, True])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "slot-first",
+        "slot-last",
+        "uri-first",
+        "uri-last",
+        "env-slot",
+        "env-uri",
+        "toml-slot",
+        "toml-uri",
+    ],
+)
+def test_explicit_worker_selector_refuses_before_other_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planned: bool, source: str
+) -> None:
+    from pkcs11_check.cli import _independent_test
+    from pkcs11_check.core import shard_execution
+
+    monkeypatch.chdir(tmp_path)
+    argv, output = _launch(tmp_path)
+    if planned:
+        argv.pop()  # A planned worker consumes exactly its plan, not positional targets.
+        argv += ["--shard-plan", "not-opened", "--shard-index", "0"]
+    refuse = Mock(side_effect=AssertionError("Selector must refuse before execution admission"))
+    monkeypatch.setattr(_independent_test, "admit_ordinary_independent_test", refuse)
+    monkeypatch.setattr(shard_execution, "admit_shard_binding", refuse)
+    flag = "--slot" if "slot" in source else "--uri"
+    value = "0" if flag == "--slot" else "pkcs11:token=private-selector-value"
+    if source.endswith("first"):
+        argv[1:1] = [flag, value]
+    elif source.endswith("last"):
+        argv.extend([flag, value])
+    elif source.startswith("env"):
+        monkeypatch.setenv("P11TEST_" + flag[2:].upper(), value)
+    else:
+        toml_value = "0" if flag == "--slot" else '"' + value + '"'
+        (tmp_path / "pkcs11_check.toml").write_text(f"{flag[2:]}={toml_value}\n", encoding="utf-8")
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 2, result.output
+    for part in ("run-wide", flag, "each worker record"):
+        assert part in " ".join(result.output.split()), result.output
+    assert "private-selector-value" not in result.output
+    refuse.assert_not_called()
+    assert not output.parent.exists()
+
+
+def test_implicit_worker_selector_accepts_neutral_ambient_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.cli import _independent_test
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pkcs11_check.toml").write_text('log_level="INFO"\n', encoding="utf-8")
+    monkeypatch.setenv("P11TEST_DESTRUCTIVE", "false")
+    monkeypatch.setenv("PKCS11_CHECK_NO_COLLECTION_CACHE", "1")
+    argv, output = _launch(tmp_path)
+    run = Mock(return_value=0)
+    monkeypatch.setattr(_independent_test, "run_ordinary_independent_test", run)
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 0, result.output
+    assert run.call_args.args[0].workers[0].selector.slot == 0
+    assert not output.parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("destructive", "true"), ("pin", '"private-global-credential"')]
+)
+def test_independent_worker_refuses_individual_incompatible_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, value: str
+) -> None:
+    from pkcs11_check.cli import _independent_test
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pkcs11_check.toml").write_text(
+        f'log_level="INFO"\n{key}={value}\n', encoding="utf-8"
+    )
+    argv, output = _launch(tmp_path)
+    run = Mock(side_effect=AssertionError("Incompatible settings must not dispatch"))
+    monkeypatch.setattr(_independent_test, "run_ordinary_independent_test", run)
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 2, result.output
+    assert key in result.output and "incompatible" in result.output
+    assert "private-global-credential" not in result.output
+    run.assert_not_called()
+    assert not output.parent.exists()

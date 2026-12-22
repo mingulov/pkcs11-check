@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from pydantic import TypeAdapter
@@ -48,3 +49,42 @@ def cli_target_request(ctx: typer.Context, uri: str | None) -> TargetSelector:
     except ValueError:
         raise ValueError("Slot index must be a nonnegative integer in range") from None
     return TargetSelector(slot=slot)
+
+
+def _ambient_test_settings() -> tuple[Mapping[str, object], Mapping[str, object]]:
+    """Keep source presence, including zero and unset-looking explicit values."""
+    try:
+        settings = EnvSettingsSource(P11TestConfig)
+        env = {
+            key.removeprefix("p11test_"): value
+            for key, value in settings.env_vars.items()
+            if key.startswith("p11test_")
+        }
+        toml = TomlConfigSettingsSource(P11TestConfig)()
+    except (OSError, ValueError):
+        raise ValueError("Invalid pkcs11_check.toml test settings") from None
+    return env, toml
+
+
+def reject_independent_target(
+    ctx: typer.Context, uri: str | None, *, option: str
+) -> tuple[Mapping[str, object], Mapping[str, object]]:
+    """Independent modes never infer, ignore, or inherit a global selector."""
+    source = ctx.get_parameter_source("slot")
+    found = (
+        "--uri" if uri is not None else "--slot" if source and source.name != "DEFAULT" else None
+    )
+    if found is None:
+        ambient = _ambient_test_settings()
+        for settings, name in zip(ambient, ("environment", "pkcs11_check.toml"), strict=True):
+            for key in ("uri", "slot"):
+                if key in settings:
+                    found = f"--{key} in {name}"
+                    break
+            if found is not None:
+                break
+        if found is None:
+            return ambient
+    raise ValueError(
+        f"Remove run-wide {found} with {option}; set slot or uri in each worker record."
+    )

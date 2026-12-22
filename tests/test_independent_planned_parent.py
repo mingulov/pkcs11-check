@@ -51,8 +51,12 @@ def test_planned_cli_selects_distinct_independent_path(tmp_path: Path, monkeypat
 
     from pkcs11_check.cli.app import app
     from pkcs11_check.core import shard_execution
+    from pkcs11_check.core._counters_durability import COUNTERS_FLUSH_K_ENV
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(COUNTERS_FLUSH_K_ENV, raising=False)
+    (tmp_path / "pkcs11_check.toml").write_text('log_level="INFO"\n', encoding="utf-8")
+    monkeypatch.setenv("P11TEST_DESTRUCTIVE", "false")
     binding, root, package, data, files = _prepared(tmp_path)
     admission = pilot.freeze_independent_plan_admission(
         binding, root, package, data, public_files=files
@@ -175,8 +179,12 @@ def _record_positive_attempt(tmp_path: Path, monkeypatch, *, drift: bool):
             result.append(PreparedWorker(config.spec.id, (request, proof), path, manifest, config))
         return tuple(result)
 
-    def fake_confirm(root_path, paths, workers, *, bind_environment, collection_timeout):
-        def collect(names, _args, *, env, timeout):
+    def fake_confirm(
+        root_path, paths, workers, *, bind_environment, collection_timeout, collection_cwd
+    ):
+        def collect(names, _args, *, env, timeout, cwd):
+            assert cwd == collection_cwd == output.parent / "private/collection"
+            assert not (cwd / "pkcs11_check.toml").exists()
             assert env["PKCS11_CHECK_DATA_DIR"] == str(data) and timeout == 120
             assert env["PYTHONSAFEPATH"] == "1"
             selected = [
@@ -191,6 +199,7 @@ def _record_positive_attempt(tmp_path: Path, monkeypatch, *, drift: bool):
             collection=collect,
             bind_environment=bind_environment,
             collection_timeout=collection_timeout,
+            collection_cwd=collection_cwd,
         )
 
     def fake_execute(units, workers, **kw):

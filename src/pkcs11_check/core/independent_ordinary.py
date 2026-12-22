@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
-from typing import Protocol
+from typing import Protocol, TypedDict
 
+from pkcs11_check.config_layers import TOML_FILENAME
 from pkcs11_check.core.collection import (
     CollectedPytestItem,
     CollectedSkip,
@@ -173,8 +175,14 @@ class _IndependentCollection(Protocol):
         pytest_args: list[str],
         *,
         env: dict[str, str],
+        cwd: Path | None = None,
         timeout: int | None = None,
     ) -> tuple[list[CollectedPytestItem], list[CollectedSkip], CollectionCompletion]: ...
+
+
+class _CollectionOptions(TypedDict, total=False):
+    cwd: Path
+    timeout: int
 
 
 def confirm_independent_file_collection[Binding](
@@ -186,6 +194,7 @@ def confirm_independent_file_collection[Binding](
     bind_environment: Callable[[Mapping[str, str], Binding], Mapping[str, str]] | None = None,
     portable_root: Path | None = None,
     collection_timeout: int | None = None,
+    collection_cwd: Path | None = None,
 ) -> tuple[IndependentFileUnit, ...]:
     """Book a common exact roster; equal client files are not collection proof.
 
@@ -213,6 +222,20 @@ def confirm_independent_file_collection[Binding](
         )
     ):
         raise ValueError("Authoritative collection requires exact approved files and roots")
+    options: _CollectionOptions = {}
+    if collection_timeout is not None:
+        options["timeout"] = collection_timeout
+    if collection_cwd is not None:
+        if (
+            os.name != "posix"
+            or not collection_cwd.is_absolute()
+            or collection_cwd.resolve(strict=True) != collection_cwd
+            or not collection_cwd.is_dir()
+            or collection_cwd.stat().st_uid != os.getuid()
+            or collection_cwd.stat().st_mode & 0o077
+        ):
+            raise ValueError("Independent collection needs an owned private working directory")
+        options["cwd"] = collection_cwd
     targets = [str(file) for file in files]
     pinned = f"--rootdir={root}"
     restricted = {"P11TEST_PIN", "P11TEST_SO_PIN", "P11TEST_WRAP_KEY_VALUE"}
@@ -236,12 +259,9 @@ def confirm_independent_file_collection[Binding](
                 env = dict(bind_environment(env, worker.binding))
             if any(key.upper() in restricted | {"PYTEST_ADDOPTS", "PYTEST_PLUGINS"} for key in env):
                 raise ValueError
-            if collection_timeout is None:
-                rows, skips, ended = collection(targets.copy(), args, env=env)
-            else:
-                rows, skips, ended = collection(
-                    targets.copy(), args, env=env, timeout=collection_timeout
-                )
+            if collection_cwd is not None and os.path.lexists(collection_cwd / TOML_FILENAME):
+                raise ValueError("Independent collection refuses inherited test settings")
+            rows, skips, ended = collection(targets.copy(), args, env=env, **options)
             if (
                 ended.completed is not True
                 or ended.collect_failed is not False

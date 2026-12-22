@@ -14,10 +14,17 @@ from pkcs11_check.core.target_runtime import (
     TARGET_PROOF_ENV,
     TARGET_REQUEST_ENV,
     child_target_environment,
+    local_target_scope,
+    private_target_request,
     read_child_target,
     seal_target,
 )
-from pkcs11_check.core.target_selection import SlotObservation, TokenInventory, resolve_target
+from pkcs11_check.core.target_selection import (
+    SlotObservation,
+    TargetSelector,
+    TokenInventory,
+    resolve_target,
+)
 from tests._plain_cli_runner import PlainCliRunner
 
 
@@ -34,12 +41,14 @@ def test_query_refuses_before_native_and_never_echoes_values(monkeypatch, comman
     load.assert_not_called()
 
 
-@pytest.mark.parametrize("mode", ["cli", "env", "toml"])
+@pytest.mark.parametrize("mode", ["cli-first", "cli-last", "env", "toml"])
 def test_explicit_zero_cannot_be_overwritten_by_uri(tmp_path, monkeypatch, mode) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("P11TEST_SLOT", raising=False)
     args = ["test", "--module", "inert.so", "--uri", "pkcs11:slot-id=0", "--show-config"]
-    if mode == "cli":
+    if mode == "cli-first":
+        args[1:1] = ["--slot", "0"]
+    elif mode == "cli-last":
         args += ["--slot", "0"]
     elif mode == "env":
         monkeypatch.setenv("P11TEST_SLOT", "0")
@@ -130,3 +139,15 @@ def test_serial_parent_dispatch_keeps_alt_ordinal_and_zero(tmp_path: Path, monke
         "Private-A" not in response.output
         and read_child_target(child_target_environment(os.environ)) is None
     )
+
+
+def test_selectors_cannot_escape_an_ordinary_scope_into_independent_collection() -> None:
+    selector = TargetSelector(slot=0)
+    request = private_target_request(selector)
+    proof = seal_target(
+        request, resolve_target(selector, TokenInventory((SlotObservation(0, token="arithmetic"),)))
+    )
+    with local_target_scope(request, proof):
+        inherited = child_target_environment({"FIXTURE": "neutral"})
+        assert read_child_target(inherited) == (request, proof)
+        assert child_target_environment(inherited, inherit_scope=False) == {"FIXTURE": "neutral"}
