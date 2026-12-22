@@ -35,10 +35,18 @@ class Ticket:
         ("unfinished", None),
         ("finding", None),
         ("contradiction", None),
+        ("untyped", None),
+        ("bad-status", None),
+        ("auxiliary-phase", None),
+        ("late-metadata", None),
+        ("late-collection", None),
+        ("bad-finalize", None),
         ("none", "present"),
         ("none", "missing"),
         ("wrong", "present"),
         ("none", "foreign"),
+        ("none", "foreign-recovery"),
+        ("none", "owned-recovery"),
         ("unreaped", "present"),
         ("unobserved", "present"),
         ("none", "no-counters"),
@@ -46,6 +54,9 @@ class Ticket:
 )
 def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypatch):
     from pkcs11_check.core._counters_durability import register_worker
+
+    real_collector = runner.collect_unit
+    fake_recovery = {}
 
     counter_roots = {}
     accounting = None
@@ -172,7 +183,35 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypa
                     worker_uuid=producer,
                     pid=observed_pid,
                 )
-                events.append(record)
+                if alias == "A" and counter_a == "owned-recovery":
+                    recovered = {
+                        "$report_type": "CallCountersPartial",
+                        "worker_uuid": producer,
+                        "pid": observed_pid,
+                        "run_id": run_id,
+                        "unit": str(spec.source),
+                        "attempt": 0,
+                        "isolation": "file",
+                        "truncated": True,
+                        "total_calls": n,
+                        "by_module": record["by_module"],
+                    }
+                    fake_recovery[str(spec.source)] = recovered
+                else:
+                    events.append(record)
+                if alias == "A" and counter_a == "foreign-recovery":
+                    fake_recovery[str(spec.source)] = {
+                        "$report_type": "CallCountersPartial",
+                        "worker_uuid": "c" * 32,
+                        "pid": observed_pid + 1,
+                        "run_id": run_id,
+                        "unit": str(spec.source),
+                        "attempt": 0,
+                        "isolation": "file",
+                        "truncated": True,
+                        "total_calls": n,
+                        "by_module": record["by_module"],
+                    }
         else:
             assert "PKCS11_CHECK_COUNTERS_DIR" not in env
             assert "PKCS11_CHECK_RUN_ID" not in env
@@ -194,8 +233,35 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypa
                     "longrepr": None,
                 }
             )
+        if alias == "A":
+            extra = {
+                "untyped": {
+                    "nodeid": "test_unissued.py::test_two",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                "auxiliary-phase": {
+                    "$report_type": "HarnessError",
+                    "nodeid": "test_unissued.py::test_two",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                "late-collection": {
+                    "$report_type": "CollectReport",
+                    "nodeid": "nested/test_toy_a.py",
+                    "when": "collect",
+                    "outcome": "passed",
+                },
+                "bad-finalize": {"$report_type": "TeardownFinalize", "outcome": "crashed"},
+            }
+            if refusal in extra:
+                events.append(extra[refusal])
+            if refusal == "bad-status":
+                events[-1]["outcome"] = "not-a-stock-status"
         if alias != "A" or refusal != "unfinished":
             events.append({"$report_type": "SessionFinish", "exitstatus": raw_code})
+        if alias == "A" and refusal == "late-metadata":
+            events.append({"$report_type": "SelectionReport", "selection_coverage": {}})
         report.write_text("".join(json.dumps(row) + "\n" for row in events))
         if alias != "A" or refusal != "cleanup":
             cleanup = []
@@ -231,9 +297,19 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypa
     config = runner.IsolatedReportConfig(
         "json", output / "results.json", output / "report.jsonl", junit_path=output / "junit.xml"
     )
+
+    def recovered_counter(*args, **kwargs):
+        rows = real_collector(*args, **kwargs)
+        extra = fake_recovery.get(kwargs["unit"])
+        if extra is not None:
+            with kwargs["child_jsonl"].open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(extra) + "\n")
+            rows.append(extra)
+        return rows
+
     with (
         patch.object(runner, "_run_subprocess_tee", side_effect=fake_child) as tee,
-        patch.object(runner, "collect_unit", wraps=runner.collect_unit) as collector,
+        patch.object(runner, "collect_unit", side_effect=recovered_counter) as collector,
     ):
         rc, schedule = runner.run_independent_file_units(
             tuple(specs),
@@ -290,6 +366,21 @@ def test_scoped_ordered_parent_projection(tmp_path, refusal, counter_a, monkeypa
     assert provenance["test_data"][0]["repo"] == "example/toy"
     assert provenance["platform"] == {"machine": "x86_64"}
     counts = summaries["call_counters"]
+    if counter_a == "owned-recovery":
+        assert counts["total_calls"] == 5 and not counts["complete"]
+        assert any(
+            row.get("worker_uuid") == "a" * 32 and row.get("$report_type") == "CallCountersPartial"
+            for row in rows
+        )
+        return
+    if counter_a == "foreign-recovery":
+        assert counts["total_calls"] == 5 and not counts["complete"]
+        assert not any(row.get("worker_uuid") == "c" * 32 for row in rows)
+        assert any(
+            '"worker_uuid": "' + "c" * 32 + '"' in p.read_text()
+            for p in private.glob("unit-*/counter-private.jsonl")
+        )
+        return
     expected_calls = (
         0
         if counter_a == "no-counters"
@@ -338,3 +429,44 @@ def test_accounting_refuses_related_or_public_roots_without_touching_them(tmp_pa
     with pytest.raises(ValueError, match="unused"):
         runner._reserve_independent_accounting(good)
     assert marker.read_text() == run + "\n"
+
+
+def test_exact_portable_head_is_root_relative_without_tail_rewriting(tmp_path):
+    root = tmp_path / "collection"
+    portable_root = root / "pkg"
+    portable_root.mkdir(parents=True)
+    source = portable_root / "test_arithmetic.py"
+    source.write_text("def test_number():\n    assert 4 + 1 == 5\n")
+    item = r"pkg/test_arithmetic.py::test_number[one\two]"
+    expected = r"test_arithmetic.py::test_number[one\two]"
+    unrelated = r"other_arithmetic.py::test_number[one\two]"
+    with pytest.raises(ValueError):
+        runner._independent_roster(
+            (runner.IndependentFileUnit(source, (item,), (unrelated,)),),
+            root,
+        )
+    with pytest.raises(ValueError):
+        runner._independent_roster(
+            (runner.IndependentFileUnit(source, (item,), (unrelated,)),),
+            root,
+            portable_root=portable_root,
+        )
+    scheduled, admitted = runner._independent_roster(
+        (runner.IndependentFileUnit(source, (item,), (expected,)),),
+        root,
+        portable_root=portable_root,
+    )
+    assert [entry.key for entry in scheduled] == [str(source)]
+    assert [entry.nodeid for entry in admitted] == [item]
+
+
+def test_fresh_counter_root_cannot_adopt_existing_parent_evidence(tmp_path):
+    root = tmp_path / "prior"
+    root.mkdir(mode=0o700)
+    preflight = root / "prior-stock-parent.json"
+    preflight.write_text('{"kind":"ordinary fixture evidence"}')
+    with pytest.raises(ValueError, match="unused"):
+        runner._reserve_independent_accounting(
+            runner.IndependentRunAccounting("20261222T123400000000Z-p123-a1b2c3d4", root)
+        )
+    assert list(root.iterdir()) == [preflight]

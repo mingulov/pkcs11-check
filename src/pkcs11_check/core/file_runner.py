@@ -3628,6 +3628,7 @@ def _reserve_independent_accounting(accounting: IndependentRunAccounting) -> Non
             or root.stat().st_uid != os.getuid()
             or root.stat().st_mode & 0o077
             or is_sealed(root)
+            or any(root.iterdir())
         ):
             raise ValueError
         _private_text(root / ".independent-invocation", accounting.run_id + "\n")
@@ -3676,7 +3677,12 @@ class _IndependentCounterOwner:
 
 
 def _counter_proxy(
-    source: Path, destination: Path, *, owner: _IndependentCounterOwner, pid: int | None
+    source: Path,
+    destination: Path,
+    *,
+    owner: _IndependentCounterOwner,
+    pid: int | None,
+    worker: str | None,
 ) -> bool:
     """Reframe one checked snapshot; keep only directly owned child counter records."""
     from pkcs11_check.core.counters_schema import (
@@ -3687,8 +3693,6 @@ def _counter_proxy(
         is_session_record,
         is_test_entry,
     )
-
-    worker = owner.worker_uuid(pid)
 
     def same_producer(value: Mapping[str, Any]) -> bool:
         return (
@@ -3734,6 +3738,29 @@ def _counter_proxy(
         out.flush()
         os.fsync(out.fileno())
     return complete
+
+
+def _owned_counter_recovery(
+    row: dict[str, Any],
+    owner: _IndependentCounterOwner,
+    pid: int | None,
+    worker: str | None,
+) -> bool:
+    from pkcs11_check.core.counters_schema import is_lost_record, is_sidecar_partial
+
+    return (
+        worker is not None
+        and pid is not None
+        and (is_sidecar_partial(row) or is_lost_record(row))
+        and row.get("worker_uuid") == worker
+        and row.get("pid") == pid
+        and row.get("run_id") == owner.run_id
+        and row.get("unit") == owner.unit
+        and type(row.get("attempt")) is int
+        and row["attempt"] == 0
+        and row.get("role", "unit") == "unit"
+        and row.get("isolation") == "file"
+    )
 
 
 def _independent_counter_loss(
@@ -3825,8 +3852,19 @@ def _independent_collect_root(root: Path, args: tuple[str, ...]) -> tuple[str, .
 
 
 def _independent_roster(
-    units: tuple[IndependentFileUnit, ...], root: Path
+    units: tuple[IndependentFileUnit, ...],
+    root: Path,
+    *,
+    portable_root: Path | None = None,
 ) -> tuple[tuple[WorkUnit, ...], list[CollectedPytestItem]]:
+    portable_root = root if portable_root is None else portable_root
+    if any(
+        not candidate.is_absolute()
+        or candidate.resolve(strict=True) != candidate
+        or not candidate.is_dir()
+        for candidate in (root, portable_root)
+    ):
+        raise ValueError("Exact canonical collection and portable roots are required")
     paths: set[Path] = set()
     seen_display: set[str] = set()
     seen_portable: set[str] = set()
@@ -3839,6 +3877,7 @@ def _independent_roster(
             or filename.resolve(strict=True) != filename
             or not filename.is_file()
             or not filename.is_relative_to(root)
+            or not filename.is_relative_to(portable_root)
             or filename in paths
             or not unit.display_ids
             or len(unit.display_ids) != len(unit.portable_ids)
@@ -3854,9 +3893,7 @@ def _independent_roster(
                 or not tail
                 or not portable_sep
                 or portable_tail != tail
-                or not portable_head
-                or Path(portable_head).is_absolute()
-                or ".." in Path(portable_head).parts
+                or portable_head != filename.relative_to(portable_root).as_posix()
                 or normalize_nodeid(display) != display
                 or normalize_nodeid(portable) != portable
                 or any(c in display or c in portable for c in ("\r", "\n", "\0"))
@@ -3887,6 +3924,7 @@ def _check_independent_report(report: Path, *, display_ids: tuple[str, ...], raw
     allowed = frozenset(display_ids)
     setup_ok: dict[str, bool] = {}
     ordinary_failure = False
+    started = closed = False
     with report.open(encoding="utf-8") as stream:
         for line in stream:
             if not line.strip():
@@ -3894,10 +3932,33 @@ def _check_independent_report(report: Path, *, display_ids: tuple[str, ...], raw
             row = _strict_parse_json(line, "private unit report")
             if not isinstance(row, dict):
                 raise ValueError("Invalid private unit report")
+            kind = row.get("$report_type")
+            if (
+                not isinstance(kind, str)
+                or not kind
+                or closed
+                or (not started and kind != "SessionStart")
+            ):
+                raise ValueError("Unexpected record outside child session bookends")
             session.observe(row)
-            if row.get("$report_type") == "CollectReport" and row.get("outcome") == "failed":
-                raise ValueError("Child collection did not complete")
-            if row.get("$report_type") != "TestReport":
+            started = True
+            if kind == "SessionFinish":
+                closed = True
+            if kind == "CollectReport":
+                if (
+                    phases
+                    or row.get("when", "collect") != "collect"
+                    or row.get("outcome") == "failed"
+                ):
+                    raise ValueError("Child collection did not complete before case execution")
+                continue
+            if kind != "TestReport":
+                if (
+                    "when" in row
+                    or kind in ("HarnessError", "TimeoutExpired")
+                    or (kind == "TeardownFinalize" and row.get("outcome") != "ok")
+                ):
+                    raise ValueError("Auxiliary record contradicts ordinary case completion")
                 continue
             node = row.get("nodeid")
             phase = row.get("when")
@@ -3949,12 +4010,15 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     stop: WorkerStop | None = None,
     retain_disposition: Callable[[IndependentUnitDisposition], None] | None = None,
     accounting: IndependentRunAccounting | None = None,
+    portable_root: Path | None = None,
 ) -> tuple[int, ScheduleResult]:
     """Private ordinary-file executor; no production caller, resume, replay or sharding.
 
     Caller owns admission, process policy and output reservation. Supply the actual
     stock collection root, reviewed effective pytest arguments, fixed closed
-    worker environments, and target-proof callbacks. In this conservative
+    worker environments, and target-proof callbacks. A distinct portable root
+    is allowed only when it is also an exact ancestor of every admitted file.
+    In this conservative
     fixture-bearing lane no outcome qualifies without checked session close
     and module finalize. Such a proof does not establish physical independence.
     """
@@ -3969,7 +4033,9 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
     )
     if any(path is not None and os.path.lexists(path) for path in report_outputs):
         raise ValueError("Independent file reports require a fresh output generation")
-    scheduled, representatives = _independent_roster(units, collection_root)
+    scheduled, representatives = _independent_roster(
+        units, collection_root, portable_root=portable_root
+    )
     targets = {worker.target.alias: worker for worker in workers}
     extra_args = {
         row.target.alias: _independent_collect_root(collection_root, row.pytest_args)
@@ -4171,24 +4237,28 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
         counter_loss = None
         private_process = plans[a.issue_order][0]
         if owner is not None:
-            pid = process.observation.get("pid")
+            reported_pid = process.observation.get("pid")
+            pid = reported_pid if type(reported_pid) is int else None
+            # The stock collector may retire the original registration. Bind
+            # this issue's expected producer before invoking it.
+            booked_worker = owner.worker_uuid(pid)
+            counter_input = private_process.directory / "counter-private.jsonl"
+            projected = None
+            has_session = False
             if outcome.accepted:
                 captured = snapshots[a.issue_order]
                 projected = (captured.parent / "counted") / "report.jsonl"
                 projected.parent.mkdir(mode=0o700)
                 has_session = _counter_proxy(
-                    captured, projected, owner=owner, pid=pid if type(pid) is int else None
+                    captured, projected, owner=owner, pid=pid, worker=booked_worker
                 )
                 _private_text(
                     cleanup_sidecar_for(projected),
                     cleanup_sidecar_for(captured).read_text(encoding="utf-8"),
                 )
-                counter_input = projected
-            else:
-                has_session = False
-                counter_input = private_process.directory / "counter-private.jsonl"
-                if private_process.report.is_file():
-                    snapshot_stream(private_process.report, counter_input)
+                snapshot_stream(projected, counter_input)
+            elif private_process.report.is_file():
+                snapshot_stream(private_process.report, counter_input)
             collected = collect_unit(
                 owner.root,
                 unit=owner.unit,
@@ -4198,21 +4268,27 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
                 timed_out=_observation_claims_timeout(process.observation),
                 current_run=owner.run_id,
             )
-            if not has_session and (
+            # collect_unit intentionally admits all Run/Unit producers.
+            # Nothing it appended goes into the canonical stream by default.
+            proved = [
+                row for row in collected if _owned_counter_recovery(row, owner, pid, booked_worker)
+            ]
+            if (
                 not outcome.accepted
-                or not any(
-                    row.get("$report_type") == "CallCountersLost"
-                    and row.get("pid") == pid
-                    and row.get("run_id") == owner.run_id
-                    for row in collected
+                or len(proved) != len(collected)
+                or (
+                    not has_session
+                    and not any(row["$report_type"] == "CallCountersLost" for row in proved)
                 )
             ):
                 counter_loss = _independent_counter_loss(owner, process)
                 unnamed_counter_scope |= counter_loss is None
-            if outcome.accepted:
-                snapshots[a.issue_order] = counter_input
-                if counter_loss is not None:
-                    with counter_input.open("a", encoding="utf-8") as stream:
+            if projected is not None:
+                snapshots[a.issue_order] = projected
+                with projected.open("a", encoding="utf-8") as stream:
+                    for row in proved:
+                        stream.write(json.dumps(row) + "\n")
+                    if counter_loss is not None:
                         stream.write(json.dumps(counter_loss) + "\n")
         if outcome.accepted:
             captured = snapshots[a.issue_order]
