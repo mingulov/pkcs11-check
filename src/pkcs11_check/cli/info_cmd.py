@@ -24,6 +24,16 @@ from pkcs11_check.core.loader import (
     load_module,
     positioned_slots,
 )
+from pkcs11_check.core.native_target_inventory import observe_target_metadata
+from pkcs11_check.core.pkcs11_uri import format_pkcs11_uri
+from pkcs11_check.core.target_runtime import ABSENT_TARGET_CODES, observed_present_positions
+from pkcs11_check.core.target_selection import (
+    CopyableURI,
+    SlotObservation,
+    TokenInventory,
+    copyable_uri,
+)
+from pkcs11_check.raw.bootstrap import UnconfirmedSlotListError
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKF_TOKEN_INITIALIZED
 
@@ -75,6 +85,8 @@ class SlotInfo:
     # Per-mechanism metadata refusals: (mechanism name, CKR name). The slot
     # and its readable mechanisms stay visible; the inventory is partial.
     errors: tuple[tuple[str, str], ...] = ()
+    # Explicit, final-response-only display. Never included in progress or repr.
+    selector_uri: CopyableURI | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -139,7 +151,55 @@ class _InfoStream:
         return dataclasses.replace(self.header, slots=(*self.finished, *((last,) if last else ())))
 
 
-def _collect_module_info(module: str, interface: str) -> ModuleInfo:
+def _with_copyable_uris(
+    p11: P11Module,
+    positions: list[RawSlot | None],
+    slots: list[SlotInfo],
+    *,
+    complete: bool,
+) -> list[SlotInfo]:
+    """Use confirmed fields from this whole positioned inventory, and nothing else."""
+    unavailable = CopyableURI(None, False, "Target inventory is unconfirmed")
+    if not complete or any(not isinstance(slot, RawSlot) for slot in positions):
+        return [dataclasses.replace(slot, selector_uri=unavailable) for slot in slots]
+
+    absent_names = {ckr_name(code) for code in ABSENT_TARGET_CODES}
+    rows: list[SlotObservation | None] = []
+    for position, row in zip(positions, slots, strict=True):
+        assert position is not None
+        if any(stage == "C_GetTokenInfo" and code in absent_names for stage, code in row.errors):
+            rows.append(None)
+            continue
+        try:
+            evidence = observe_target_metadata(p11.raw, position.slot_id)
+        except Exception:
+            # Additional selector evidence is advisory. Never print raw provider error text
+            # from this path: it could contain fields that are private outside a verified URI.
+            rows.append(None)
+            continue
+        if ABSENT_TARGET_CODES.intersection((*evidence.token_ckrs, *evidence.slot_ckrs)):
+            rows.append(None)
+            continue
+        fields = dict(evidence.fields)
+        rows.append(
+            SlotObservation(
+                raw_id=position.slot_id,
+                token=fields.get("token"),
+                serial=fields.get("serial"),
+                manufacturer=fields.get("manufacturer"),
+                model=fields.get("model"),
+                slot_description=fields.get("slot-description"),
+                slot_manufacturer=fields.get("slot-manufacturer"),
+            )
+        )
+    inventory = TokenInventory(tuple(rows))
+    return [
+        dataclasses.replace(slot, selector_uri=copyable_uri(slot.index, inventory))
+        for slot in slots
+    ]
+
+
+def _collect_module_info(module: str, interface: str, show_uri: bool = False) -> ModuleInfo:
     """Query a module and return plain data. Runs in the isolated child."""
     p11 = load_module(Path(module), interface=interface)
     _progress("header", ModuleInfo(str(p11.path), str(p11.interface_version), (), ()))
@@ -149,8 +209,15 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
     _progress(
         "header", ModuleInfo(str(p11.path), str(p11.interface_version), iface_strs, (), discovery)
     )
+    if show_uri:
+        try:
+            positions, complete = observed_present_positions(p11)
+        except UnconfirmedSlotListError:
+            raise ValueError("Token-present inventory extent is unconfirmed") from None
+    else:
+        positions, complete = positioned_slots(p11, token_present=True), False
     slots: list[SlotInfo] = []
-    for i, slot in enumerate(positioned_slots(p11, token_present=True)):
+    for i, slot in enumerate(positions):
         if slot is None:
             slots.append(SlotInfo(i, "", None, None, None, (), (("C_GetSlotList", "unconfirmed"),)))
             _progress("slot", slots[-1])
@@ -252,6 +319,8 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
                 errors=tuple(errors),
             )
         )
+    if show_uri:
+        slots = _with_copyable_uris(p11, positions, slots, complete=complete)
     return ModuleInfo(
         path=str(p11.path),
         interface_version=str(p11.interface_version),
@@ -360,6 +429,18 @@ def _render_module_info(info: ModuleInfo, *, partial: bool = False) -> None:
             console.print(f"    Manufacturer: {_local_text(slot.manufacturer_id)}")
         if slot.model is not None:
             console.print(f"    Model: {_local_text(slot.model)}")
+        if not partial and (selector := slot.selector_uri) is not None:
+            if selector.uri is None:
+                console.print(f"    URI unavailable: {selector.reason or 'Target unconfirmed'}")
+            else:
+                if selector.transient:
+                    console.print("    URI uses a transient raw slot ID; recheck it before use.")
+                console.print(
+                    f"    URI: {format_pkcs11_uri(selector.uri)}",
+                    markup=False,
+                    highlight=False,
+                    soft_wrap=True,
+                )
         if slot.initialized is None:
             console.print("    [yellow]Token initialization state unknown[/yellow]")
         if slot.initialized is False:
@@ -385,6 +466,9 @@ def info_command(
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
     ),
+    show_uri: bool = typer.Option(
+        False, "--show-uri", help="Show a verified copyable local PKCS#11 target URI when possible"
+    ),
 ) -> None:
     """Show PKCS#11 module information: version, slots, mechanisms."""
     if not module.exists():
@@ -392,7 +476,11 @@ def info_command(
         raise typer.Exit(code=3)
 
     try:
-        info = _run_isolated(_collect_module_info, str(module), interface)
+        info = (
+            _run_isolated(_collect_module_info, str(module), interface, True)
+            if show_uri
+            else _run_isolated(_collect_module_info, str(module), interface)
+        )
     except InfoQueryCrashError as exc:
         if exc.prefix is not None:
             _render_module_info(exc.prefix, partial=True)

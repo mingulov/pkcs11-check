@@ -281,6 +281,8 @@ def profile_command(
         typer.Option("--pin", help="USER PIN (prefer the existing native configuration)."),
     ] = None,
     slot: Annotated[int, typer.Option(min=0, help="Present-token slot index (not raw ID).")] = 0,
+    uri: Annotated[str | None, typer.Option(help="Select one target by its PKCS#11 URI.")] = None,
+    workers: Annotated[int, typer.Option(min=1, help="Upper bound on independent workers.")] = 1,
     interface: Annotated[InterfaceChoice, typer.Option()] = "auto",
     run_dir: Annotated[
         Path | None, typer.Option(help="New directory for unchanged native artifacts.")
@@ -295,6 +297,19 @@ def profile_command(
     ] = None,
 ) -> None:
     """Measure an authorized provider with the native runner. Report offline afterward."""
+    if uri is not None:
+        from pkcs11_check.cli._target_options import cli_target_request
+
+        if list_only:
+            raise typer.BadParameter("--uri applies to a profile run, not to --list.")
+        if disposable:
+            raise typer.BadParameter(
+                "Disposable target authorization still requires an explicit slot."
+            )
+        try:
+            cli_target_request(ctx, uri)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from None
     deadline = budget_deadline(budget) if budget is not None else None
     if quick and full:
         raise typer.BadParameter("--quick and --full are mutually exclusive.")
@@ -416,8 +431,8 @@ def profile_command(
                         str(module),
                         "--interface",
                         interface,
-                        "--slot",
-                        str(slot),
+                        *(["--slot", str(slot)] if uri is None else ["--uri", uri]),
+                        *(["--workers", str(workers)] if workers > 1 else []),
                         *([] if user_pin else ["--pin", ""]),
                         "--so-pin",
                         "",

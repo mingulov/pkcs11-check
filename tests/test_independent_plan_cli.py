@@ -1,0 +1,298 @@
+"""Public planner entry point with inert files and fully mocked collection/preflight."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from pkcs11_check.cli import shard_cmd
+from pkcs11_check.cli.app import app
+from pkcs11_check.core.preflight import CapabilityManifest, save_manifest
+from pkcs11_check.core.shard_plan import load_shard_plan
+from pkcs11_check.core.target_runtime import (
+    PrivateTargetProof,
+    PrivateTargetRequest,
+    read_child_target,
+    seal_target,
+)
+from pkcs11_check.core.target_selection import SlotObservation, TokenInventory, resolve_target
+from pkcs11_check.testcases.data import include_selection_hash
+
+CLI = CliRunner()
+URI = "pkcs11:token=private%20label;serial=0001982"
+NODE = "test_small.py::test_two_plus_two"
+
+
+@dataclass(frozen=True)
+class _Manifest(CapabilityManifest):
+    """The planned private handback; models the subprocess in this fixture only."""
+
+    target_proof: PrivateTargetProof | None = None
+
+
+@pytest.fixture
+def planner(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for key in ("P11TEST_SLOT", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "P11TEST_PIN"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("p11test_slot", raising=False)
+    monkeypatch.setenv("P11TEST_PIN", "private-fixture-pin")
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    case = suite / "test_small.py"
+    case.write_text("def test_two_plus_two():\n    assert 2 + 2 == 4\n", encoding="utf-8")
+    corpus = tmp_path / "corpus"
+    (corpus / "plain").mkdir(parents=True)
+    (corpus / "plain" / "count.json").write_text('{"count":4}\n', encoding="utf-8")
+    pin = {
+        "repo": "example/plain",
+        "commit": "0" * 40,
+        "archive_sha256": "0" * 64,
+        "fetched_at": "2026-01-01T00:00:00Z",
+        "include": ["plain/"],
+    }
+    (corpus / "versions.json").write_text(
+        json.dumps({"plain": {**pin, "include_sha256": include_selection_hash(pin)}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PKCS11_CHECK_DATA_DIR", str(corpus))
+    monkeypatch.setattr(shard_cmd, "_pin_manifest", lambda: {"plain": pin})
+    monkeypatch.setattr(shard_cmd, "resolve_disabled_nodeids", lambda **_: (set(), ""))
+    module = tmp_path / "client-module.placeholder"
+    module.write_bytes(b"not a provider\n")
+    booked = []
+    collected = []
+    options = {}
+
+    def preflight(module, *, interface, slot, timeout, output_path, target_request=None):
+        booked.append((module, slot, target_request))
+        proof = None
+        raw_id = 71
+        if target_request is not None:
+            assert isinstance(target_request, PrivateTargetRequest)
+            assert target_request.module[0] == str(module)
+            target = resolve_target(
+                target_request.selector,
+                TokenInventory(
+                    (
+                        SlotObservation(71, token="other"),
+                        SlotObservation(0, token="private label", serial="0001982"),
+                    )
+                ),
+            )
+            proof = seal_target(target_request, target)
+            slot, raw_id = proof.slot_index, proof.raw_id
+        manifest = _Manifest(
+            status="ok",
+            module_path=str(module),
+            requested_interface=interface,
+            interface_version="2.40",
+            slot_index=slot,
+            slot_count=2,
+            mechanisms=[],
+            selected_slot_id=raw_id if not options.get("wrong_raw") else 71,
+            target_proof=proof if not options.get("no_proof") else None,
+            error=options.get("error"),
+        )
+        save_manifest(output_path, manifest)
+        return manifest
+
+    def collect(targets, args, *, root, env):
+        assert root == suite
+        assert targets in ([str(suite)], [str(case)])
+        collected.append((tuple(args), read_child_target(env)))
+        if options.get("mutate"):
+            module.write_bytes(b"modified inert bytes\n")
+        if options.get("vector"):
+            return [
+                (node, node, f"{suite}/{node}", ("independent_vector",))
+                for node in (f"{NODE}[one]", f"{NODE}[two]", f"{NODE}[three]")
+            ]
+        return [(NODE, NODE, f"{suite}/{NODE}", ())]
+
+    monkeypatch.setattr(shard_cmd, "run_preflight_subprocess", preflight)
+    monkeypatch.setattr(shard_cmd, "collect_portable_shard_items", collect)
+    output = tmp_path / "plan"
+    return {
+        "args": [
+            "plan-shards",
+            "--shards",
+            "1",
+            "--testcases",
+            str(suite),
+            "--module",
+            str(module),
+            "--out",
+            str(output),
+        ],
+        "booked": booked,
+        "collected": collected,
+        "output": output,
+        "module": module,
+        "options": options,
+    }
+
+
+def test_implicit_target_and_runtime_publish_independent_plan(planner):
+    result = CLI.invoke(app, planner["args"])
+    assert result.exit_code == 0, result.output
+    plan = load_shard_plan(planner["output"])
+    assert plan.schema == 3 and plan.runtime_equivalence_sha256 is None
+    assert plan.target_policy.slot_index is None
+    assert plan.admitted == (NODE,)
+    assert (
+        plan.planner_module_observation.sha256
+        == hashlib.sha256(planner["module"].read_bytes()).hexdigest()
+    )
+    assert planner["booked"] == [(planner["module"], 0, None)]
+    assert all(binding is None for _, binding in planner["collected"])
+
+
+@pytest.mark.parametrize("source", ["cli", "env", "toml"])
+def test_explicit_zero_and_runtime_assertion_are_bound(planner, monkeypatch, source):
+    args = [*planner["args"], "--runtime-equivalence-sha256", "b" * 64]
+    if source == "cli":
+        args += ["--slot", "0"]
+    elif source == "env":
+        monkeypatch.setenv("p11test_slot", "0")
+    else:
+        Path("pkcs11_check.toml").write_text("slot = 0\n", encoding="utf-8")
+    result = CLI.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    plan = load_shard_plan(planner["output"])
+    assert plan.runtime_equivalence_sha256 == "b" * 64
+    assert plan.target_policy.slot_index == 0
+    assert planner["booked"] == [(planner["module"], 0, None)]
+
+
+def test_uri_is_bound_locally_and_never_appears_in_published_plan(planner):
+    result = CLI.invoke(app, [*planner["args"], "--uri", URI])
+    assert result.exit_code == 0, result.output
+    plan = load_shard_plan(planner["output"])
+    assert plan.target_policy.slot_index is None and plan.target_policy.intent_sha256 is None
+    assert len(planner["booked"]) == 1 and len(planner["collected"]) == 2
+    request = planner["booked"][0][2]
+    secret_fields = (URI, "0001982", "private label", "private-fixture-pin", str(planner["module"]))
+    for args, binding in planner["collected"]:
+        assert binding is not None and binding[0] == request
+        assert args[args.index("--p11-slot") + 1] == "1"
+        assert binding[1].raw_id == 0
+        assert all(value not in str(args) for value in (URI, "0001982", "private-fixture-pin"))
+    paths = [p for p in planner["output"].rglob("*") if p.is_file()]
+    assert paths
+    for secret in (*secret_fields, request.key.hex(), planner["collected"][0][1][1].binding):
+        assert secret not in result.output
+        assert all(secret.encode() not in path.read_bytes() for path in paths)
+
+
+@pytest.mark.parametrize("source", ["cli", "env", "toml"])
+def test_uri_with_any_explicit_zero_refuses_before_preflight(planner, monkeypatch, source):
+    args = [*planner["args"], "--uri", URI]
+    if source == "cli":
+        args += ["--slot", "0"]
+    elif source == "env":
+        monkeypatch.setenv("P11TEST_SLOT", "0")
+    else:
+        Path("pkcs11_check.toml").write_text("slot = 0\n", encoding="utf-8")
+    result = CLI.invoke(app, args)
+    assert result.exit_code == 2 and "mutually exclusive" in result.output
+    assert URI not in result.output and "0001982" not in result.output
+    assert planner["booked"] == planner["collected"] == []
+    assert not planner["output"].exists()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--runtime-equivalence-sha256", "runtime-secret"],
+        ["--uri", "pkcs11:serial=private-secret;extra=x"],
+    ],
+)
+def test_invalid_target_or_runtime_not_printed_or_dispatched(planner, options):
+    result = CLI.invoke(app, [*planner["args"], *options])
+    assert result.exit_code == 2 and options[1] not in result.output
+    assert planner["booked"] == planner["collected"] == []
+    assert not planner["output"].exists()
+
+
+@pytest.mark.parametrize("failure", ["no_proof", "wrong_raw", "error"])
+def test_missing_or_inconsistent_private_handback_never_admits(planner, failure):
+    planner["options"][failure] = "0001982" if failure == "error" else True
+    result = CLI.invoke(app, [*planner["args"], "--uri", URI])
+    assert result.exit_code == 2 and len(planner["booked"]) == 1
+    assert "0001982" not in result.output
+    assert planner["collected"] == [] and not planner["output"].exists()
+
+
+def test_duration_history_receipt_does_not_authorize_independent_costs(planner):
+    history = Path("history.json")
+    history.write_text(
+        json.dumps(
+            {"schema": 1, "selection_identity_sha256": "0" * 64, "files": {"test_small.py": 12}}
+        ),
+        encoding="utf-8",
+    )
+    result = CLI.invoke(app, [*planner["args"], "--duration-history", str(history)])
+    assert result.exit_code == 0, result.output
+    plan = load_shard_plan(planner["output"])
+    assert plan.duration_history.status == "ignored"
+    assert plan.duration_history.receipt_sha256 == hashlib.sha256(history.read_bytes()).hexdigest()
+    assert "identity" in plan.duration_history.ignored_reason
+    assert "selection_identity_sha256" not in result.output
+
+
+def test_confirmed_module_change_after_preflight_refuses_publication(planner):
+    planner["options"]["mutate"] = True
+    result = CLI.invoke(app, planner["args"])
+    assert result.exit_code == 2 and "module changed during planning" in result.output
+    assert planner["collected"] and not planner["output"].exists()
+
+
+def test_advisory_unavailable_module_is_not_replaced_with_a_synthetic_hash(planner, monkeypatch):
+    from pkcs11_check.core.worker_observations import ClientModuleObservation
+
+    monkeypatch.setattr(
+        shard_cmd,
+        "observe_client_module",
+        lambda _: ClientModuleObservation(unavailable_reason="unreadable"),
+        raising=False,
+    )
+    result = CLI.invoke(app, planner["args"])
+    assert result.exit_code == 0, result.output
+    plan = load_shard_plan(planner["output"])
+    assert plan.module_sha256 is None
+    assert plan.planner_module_observation.unavailable_reason == "unreadable"
+    assert "unavailable" in result.output
+
+
+def test_ordinal_follows_cli_environment_toml_precedence(planner, monkeypatch):
+    Path("pkcs11_check.toml").write_text("slot = 1\n", encoding="utf-8")
+    monkeypatch.setenv("P11TEST_SLOT", "5")
+    result = CLI.invoke(app, [*planner["args"], "--slot", "0"])
+    assert result.exit_code == 0, result.output
+    assert load_shard_plan(planner["output"]).target_policy.slot_index == 0
+
+    second = planner["output"].with_name("plan-env")
+    result = CLI.invoke(app, [*planner["args"], "--out", str(second)])
+    assert result.exit_code == 0, result.output
+    assert load_shard_plan(second).target_policy.slot_index == 5
+    assert [slot for _, slot, _ in planner["booked"]] == [0, 5]
+
+
+def test_declared_vector_partition_keeps_exact_routes_with_new_schema(planner):
+    planner["options"]["vector"] = True
+    result = CLI.invoke(app, [*planner["args"], "--shards", "2", "--uri", URI])
+    assert result.exit_code == 0, result.output
+    plan = load_shard_plan(planner["output"])
+    assert plan.schema == 3 and plan.vector_files == ("test_small.py",)
+    assert sorted(node for shard in plan.shards for node in shard.nodeids) == sorted(
+        f"{NODE}[{label}]" for label in ("one", "two", "three")
+    )
+    assert len(plan.shards) == 2 and all(shard.nodeids for shard in plan.shards)
+    assert len(planner["collected"]) == 2  # one root and one distinct scoped file proof
+    assert all(binding is not None for _, binding in planner["collected"])

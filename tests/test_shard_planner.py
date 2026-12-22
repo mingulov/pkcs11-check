@@ -269,9 +269,8 @@ _STUB_ADMITTED = (
 def _workload_sha(env: dict[str, Path]) -> str:
     """Independent replay of the planner's history-workload identity.
 
-    Deliberately does NOT call shard_cmd._history_workload_sha256: the
-    literal payload construction pins the formula bytes, so dropping a
-    bound field from the production helper fails here.
+    Build a valid legacy history receipt to prove that even a history matching
+    the old formula does not authorize timing estimates for independent targets.
     """
     package_dir = Path(shard_cmd.__file__).resolve().parent.parent
     payload = collection_identity_v2(package_dir, env["tree"]).payload_sha256()
@@ -335,7 +334,7 @@ def _workload_sha(env: dict[str, Path]) -> str:
     return hashlib.sha256(body).hexdigest()
 
 
-def test_plan_shards_duration_history(_planner_env: dict[str, Path]) -> None:
+def test_plan_shards_legacy_history_is_retained_not_used(_planner_env: dict[str, Path]) -> None:
     root = _planner_env["root"]
     good = root / "history.json"
     identity_sha = _workload_sha(_planner_env)
@@ -357,7 +356,8 @@ def test_plan_shards_duration_history(_planner_env: dict[str, Path]) -> None:
     result = runner.invoke(app, _plan_args(_planner_env, out, "--duration-history", str(good)))
     assert result.exit_code == 0, result.output
     payload = json.loads((out / "plan.json").read_text(encoding="utf-8"))
-    assert payload["history"]["status"] == "accepted"
+    assert payload["history"]["status"] == "ignored"
+    assert payload["history"]["ignored_reason"] == "independent timing identity is unconfirmed"
     assert payload["history"]["receipt_sha256"] == hashlib.sha256(good.read_bytes()).hexdigest()
 
     bad = root / "history-bad.json"
@@ -367,7 +367,8 @@ def test_plan_shards_duration_history(_planner_env: dict[str, Path]) -> None:
     assert result.exit_code == 0, result.output
     payload = json.loads((out2 / "plan.json").read_text(encoding="utf-8"))
     assert payload["history"]["status"] == "ignored"
-    assert payload["history"]["ignored_reason"]
+    assert payload["history"]["ignored_reason"] == "independent timing identity is unconfirmed"
+    assert payload["history"]["receipt_sha256"] == hashlib.sha256(bad.read_bytes()).hexdigest()
 
     out3 = root / "p3"
     result = runner.invoke(
@@ -723,7 +724,8 @@ def test_plan_shards_overflow_history_ignored(_planner_env: dict[str, Path]) -> 
     assert result.exit_code == 0, result.output
     payload = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     assert payload["history"]["status"] == "ignored"
-    assert "overflow" in payload["history"]["ignored_reason"]
+    assert payload["history"]["ignored_reason"] == "independent timing identity is unconfirmed"
+    assert payload["history"]["receipt_sha256"] == hashlib.sha256(history.read_bytes()).hexdigest()
 
 
 def test_plan_shards_ancestor_conftest_cannot_shrink_roster(

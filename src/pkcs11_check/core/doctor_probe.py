@@ -31,6 +31,14 @@ from pkcs11_check.core.preflight import (
     collect_preflight_counters,
     preflight_child_env,
 )
+from pkcs11_check.core.target_runtime import (
+    ChildTarget,
+    check_child_target,
+    child_target_environment,
+    observed_raw_positions,
+    read_child_target,
+    require_request_module,
+)
 
 if TYPE_CHECKING:
     from pkcs11_check.raw.api import RawPKCS11
@@ -48,7 +56,12 @@ class LoginProbe:
 
 
 def _probe_profile_login(
-    raw: RawPKCS11, slot: int, pin: bytes, expected_slot_id: int | None = None
+    raw: RawPKCS11,
+    slot: int,
+    pin: bytes,
+    expected_slot_id: int | None = None,
+    *,
+    target_binding: ChildTarget | None = None,
 ) -> LoginProbe:
     """One strict login on verified public RO state; owned cleanup only."""
     from pkcs11_check.core.characterization.profile_auth import (
@@ -73,12 +86,18 @@ def _probe_profile_login(
         CKR_TOKEN_NOT_RECOGNIZED,
     )
 
-    slot_ids = slot_positions(raw, token_present=True)
-    if not 0 <= slot < len(slot_ids):
-        return LoginProbe("error", "Profile slot no longer has a present token.")
     try:
-        slot_id = resolve_slot_id(slot_ids, slot)
-    except ValueError:
+        if target_binding is None:
+            slot_ids = slot_positions(raw, token_present=True)
+            if not 0 <= slot < len(slot_ids):
+                return LoginProbe("error", "Profile slot no longer has a present token.")
+            slot_id = resolve_slot_id(slot_ids, slot)
+        else:
+            positions, complete = observed_raw_positions(raw)
+            slot_id = check_child_target(
+                raw, positions, slot, target_binding, complete=complete
+            ).raw_id
+    except (ValueError, RuntimeError):
         return LoginProbe("error", "Selected slot not confirmed; reselect the intended token.")
     assert slot_id is not None
     if expected_slot_id is not None and slot_id != expected_slot_id:
@@ -152,28 +171,52 @@ def probe_login(
         CKU_USER,
     )
 
+    try:
+        target_binding = read_child_target(os.environ)
+        if target_binding is not None:
+            require_request_module(target_binding[0], module, interface)
+    except ValueError:
+        return LoginProbe("error", "Private target binding was not confirmed.")
     raw = RawPKCS11.from_lib(str(module), interface=interface)
     initialized = raw.C_Initialize(None)
+    if target_binding is not None and initialized != CKR_OK:
+        return LoginProbe("error", f"Bound target C_Initialize returned 0x{initialized:08x}")
     if fresh_public_session:
         if initialized != CKR_OK:
             return LoginProbe("error", f"Fresh C_Initialize returned 0x{initialized:08x}")
         try:
-            result = _probe_profile_login(raw, slot, pin, expected_slot_id)
+            result = (
+                _probe_profile_login(raw, slot, pin, expected_slot_id)
+                if target_binding is None
+                else _probe_profile_login(
+                    raw,
+                    slot,
+                    pin,
+                    expected_slot_id,
+                    target_binding=target_binding,
+                )
+            )
         finally:
             finalized = raw.C_Finalize(None)
         if finalized != CKR_OK and result.status == "ok":
             return LoginProbe("error", f"Profile C_Finalize returned 0x{finalized:08x}")
         return result
     try:
-        slot_ids = slot_positions(raw, token_present=True)
-        if not 0 <= slot < len(slot_ids):
-            return LoginProbe(
-                "error",
-                f"slot index {slot} out of range ({len(slot_ids)} token-present slots)",
-            )
         try:
-            slot_id = resolve_slot_id(slot_ids, slot)
-        except ValueError:
+            if target_binding is None:
+                slot_ids = slot_positions(raw, token_present=True)
+                if not 0 <= slot < len(slot_ids):
+                    return LoginProbe(
+                        "error",
+                        f"slot index {slot} out of range ({len(slot_ids)} token-present slots)",
+                    )
+                slot_id = resolve_slot_id(slot_ids, slot)
+            else:
+                positions, complete = observed_raw_positions(raw)
+                slot_id = check_child_target(
+                    raw, positions, slot, target_binding, complete=complete
+                ).raw_id
+        except (ValueError, RuntimeError):
             return LoginProbe("error", "Selected slot not confirmed; reselect the intended token.")
         assert slot_id is not None
         if expected_slot_id is not None and slot_id != expected_slot_id:
@@ -272,6 +315,7 @@ def run_login_probe_subprocess(
     counters: PreflightCounters | None = None,
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
+    target_binding: ChildTarget | None = None,
 ) -> LoginProbe:
     """Run the login probe in a fresh subprocess (crash survival).
 
@@ -282,6 +326,11 @@ def run_login_probe_subprocess(
     evidence failures warn.
     """
     env = preflight_child_env(counters)
+    if target_binding is not None:
+        env = child_target_environment(
+            {key: value for key, value in env.items() if key.upper() != "P11TEST_SO_PIN"},
+            binding=target_binding,
+        )
     env["P11TEST_PIN"] = pin.decode("utf-8", "surrogateescape")
     cmd = [
         sys.executable,

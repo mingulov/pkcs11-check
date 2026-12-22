@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, wraps
 from pathlib import Path
-from typing import IO, Any, Literal
+from types import MappingProxyType
+from typing import IO, Any, Literal, Protocol
 
 from rich.console import Console
 
@@ -444,6 +446,7 @@ from pkcs11_check.core.characterization.profile_auth import (
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
     KIND_MODULE_FINALIZE,
+    KIND_SESSION_CLOSE,
     CleanupEvidenceState,
     cleanup_sidecar_for,
     read_cleanup_evidence,
@@ -452,6 +455,16 @@ from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
+)
+from pkcs11_check.core.local_workers import (
+    Assignment,
+    Handback,
+    PreparedTarget,
+    ScheduleResult,
+    UnitOutcome,
+    WorkerStop,
+    WorkUnit,
+    schedule_units,
 )
 from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.process_observation import build_process_observation
@@ -1765,6 +1778,9 @@ def _run_subprocess_tee(
     env: dict[str, str],
     timeout: int,
     quiet_unit_display: bool = False,
+    cwd: Path | None = None,
+    display: bool = True,
+    local_stop: WorkerStop | None = None,
 ) -> tuple[int, str, str, dict[str, object]]:
     """Run a subprocess with tee-style output: live display AND capture.
 
@@ -1775,6 +1791,9 @@ def _run_subprocess_tee(
     """
     if (remaining := seconds_remaining()) is not None and remaining <= 0:
         raise ProfileBudgetExpiredError
+    if local_stop is not None and local_stop.requested:
+        raise _StoppedBeforeSpawnError
+    popen_cwd: dict[str, Any] = {} if cwd is None else {"cwd": cwd}
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -1783,6 +1802,7 @@ def _run_subprocess_tee(
         # F-022: own process group on POSIX so abnormal exits can contain the
         # whole tree (Windows walks the tree via taskkill instead).
         start_new_session=sys.platform != "win32",
+        **popen_cwd,
     )
     stdout_buf = _BoundedCapture("stdout")
     stderr_buf = _BoundedCapture("stderr")
@@ -1795,13 +1815,15 @@ def _run_subprocess_tee(
     console_lock = threading.Lock()
 
     def _pump(stream: IO[bytes], buf: _BoundedCapture, is_stdout: bool) -> None:
-        display_filter = _QuietDisplayFilter() if quiet_unit_display else None
+        display_filter = _QuietDisplayFilter() if display and quiet_unit_display else None
         try:
             while True:
                 chunk = stream.read1(8192) if hasattr(stream, "read1") else stream.read(8192)
                 if not chunk:
                     break
                 buf.write(chunk)
+                if not display:
+                    continue
                 target = sys.stdout.buffer if is_stdout else sys.stderr.buffer
                 with console_lock:
                     if display_filter is None:
@@ -1845,15 +1867,26 @@ def _run_subprocess_tee(
     wait_timeout = float(timeout) if remaining is None else min(float(timeout), max(0.0, remaining))
     deadline = time.monotonic() + wait_timeout
     timed_out = False
+    interrupted = False
+    forced_stop = False
     try:
-        proc.wait(timeout=wait_timeout)
+        if local_stop is None:
+            proc.wait(timeout=wait_timeout)
+        else:
+            interrupted, forced_stop = _wait_local_process(proc, local_stop, deadline)
     except subprocess.TimeoutExpired:
         # The child is still running at the deadline -- a genuine timeout. Kill
         # the whole tree (F-022) and reap it (never leave a zombie behind, R5),
         # retaining the final return code in structured evidence.
         timed_out = True
         _kill_process_tree(proc)
-        proc.wait()
+        if local_stop is None:
+            proc.wait()
+        else:
+            try:
+                proc.wait(timeout=_POST_EXIT_DRAIN_GRACE_S)
+            except subprocess.TimeoutExpired:
+                raise _ClosureUnconfirmedError from None
         _join_readers_bounded(threads, grace=max(0.0, deadline + 0.5 - time.monotonic()))
     except KeyboardInterrupt:
         # The child is detached (own session), so our SIGINT did not reach it:
@@ -1874,7 +1907,7 @@ def _run_subprocess_tee(
         # (the branch above). A self-exit 124 is upgraded to a timeout by the
         # caller only with positive watchdog evidence, never here.
         timed_out = False
-        if proc.returncode not in {0, 1, 5}:
+        if proc.returncode not in {0, 1, 5} and not forced_stop:
             # F-022: abnormal exits (crash, abrupt self-exit) contain the group
             # so stragglers cannot hold sessions or token state across units.
             # Clean exits are left alone. Best-effort: the child is reaped.
@@ -1892,6 +1925,9 @@ def _run_subprocess_tee(
         timed_out=timed_out,
         stderr=stderr,
     )
+    if interrupted:
+        observation["cancelled_by_parent"] = True
+        observation["forced_stop"] = forced_stop
     return (
         _TIMEOUT_RETURN_CODE if timed_out else (returncode if returncode is not None else 1),
         stdout,
@@ -2011,24 +2047,7 @@ def _run_outer_tee(
     point), so children self-register under the attempt this launch will
     observe. Inert when disengaged.
     """
-    # Per-launch copy (tier-2 R11 Important): counters/allowlist/
-    # cleanup injections below must never leak into the caller's
-    # shared environment -- a leaked allowlist path poisons the
-    # fingerprint _escalation rebuilds after confirmation, making
-    # the attempt unresumable, and can reach later discovery.
-    env = dict(env)
-    env.update(_counters_child_env(state, env, target, role))
-    # CI4: planned-shard per-child allowlist scope (see ContextVar below).
-    _shard_binding_ctx = _SHARD_BINDING_CTX.get()
-    if _shard_binding_ctx is not None:
-        _apply_shard_allowlist_env(env, _shard_binding_ctx, target)
-    # FW2: per-attempt cleanup-evidence sidecar next to the report log.
-    if "--report-log" in cmd:
-        _rl_index = cmd.index("--report-log") + 1
-        if _rl_index < len(cmd):
-            env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(Path(cmd[_rl_index])))
-    else:
-        env.pop(CLEANUP_EVIDENCE_ENV, None)
+    env = _prepare_outer_env(cmd, env=env, state=state, target=target, role=role)
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -2044,6 +2063,55 @@ def _run_outer_tee(
         save_run_state(state_file, state)
         raise
 
+    return _commit_outer_tee(
+        tee_result,
+        cmd=cmd,
+        timeout=timeout,
+        state=state,
+        state_file=state_file,
+        target=target,
+        role=role,
+        timeout_evidence=timeout_evidence,
+    )
+
+
+def _prepare_outer_env(
+    cmd: list[str], *, env: dict[str, str], state: FileRunState, target: str, role: str
+) -> dict[str, str]:
+    # Per-launch copy (tier-2 R11 Important): counters/allowlist/
+    # cleanup injections below must never leak into the caller's
+    # shared environment -- a leaked allowlist path poisons the
+    # fingerprint _escalation rebuilds after confirmation, making
+    # the attempt unresumable, and can reach later discovery.
+    from pkcs11_check.core.target_runtime import child_target_environment
+
+    env = child_target_environment(env)
+    env.update(_counters_child_env(state, env, target, role))
+    # CI4: planned-shard per-child allowlist scope (see ContextVar below).
+    _shard_binding_ctx = _SHARD_BINDING_CTX.get()
+    if _shard_binding_ctx is not None:
+        _apply_shard_allowlist_env(env, _shard_binding_ctx, target)
+    # FW2: per-attempt cleanup-evidence sidecar next to the report log.
+    if "--report-log" in cmd:
+        _rl_index = cmd.index("--report-log") + 1
+        if _rl_index < len(cmd):
+            env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(Path(cmd[_rl_index])))
+    else:
+        env.pop(CLEANUP_EVIDENCE_ENV, None)
+    return env
+
+
+def _commit_outer_tee(
+    tee_result: tuple[int, str, str, dict[str, object]],
+    *,
+    cmd: list[str],
+    timeout: int,
+    state: FileRunState,
+    state_file: Path,
+    target: str,
+    role: str,
+    timeout_evidence: Callable[[], bool] | None = None,
+) -> tuple[int, str, str]:
     returncode = tee_result[0]
     captured_stdout = tee_result[1]
     captured_stderr = tee_result[2]
@@ -2072,6 +2140,179 @@ def _run_outer_tee(
     if _observation_claims_timeout(observation):
         raise subprocess.TimeoutExpired(cmd, timeout)
     return returncode, captured_stdout, captured_stderr
+
+
+class _StoppedBeforeSpawnError(Exception):
+    """The owned launcher observed a stop before it called Popen."""
+
+
+class _ClosureUnconfirmedError(Exception):
+    """The launched process was not reaped by the bounded owned drain."""
+
+
+def _wait_local_process(
+    proc: subprocess.Popen[bytes], stop: WorkerStop, deadline: float
+) -> tuple[bool, bool]:
+    """Signal this owned process group on cancellation; do not extend its deadline."""
+    while True:
+        if stop.requested:
+            try:
+                os.killpg(proc.pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass  # The root can have exited; attempt the same bounded reap.
+            except OSError:
+                _kill_process_tree(proc)
+                try:
+                    proc.wait(timeout=_POST_EXIT_DRAIN_GRACE_S)
+                except subprocess.TimeoutExpired:
+                    raise _ClosureUnconfirmedError from None
+                return True, True
+            try:
+                proc.wait(timeout=max(0.0, min(0.5, deadline - time.monotonic())))
+                return True, False
+            except subprocess.TimeoutExpired:
+                _kill_process_tree(proc)
+                try:
+                    proc.wait(timeout=_POST_EXIT_DRAIN_GRACE_S)
+                except subprocess.TimeoutExpired:
+                    raise _ClosureUnconfirmedError from None
+                return True, True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            # Keep the existing distinction for a terminal process observed at
+            # the deadline versus one we actually have to kill.
+            proc.wait(timeout=0)
+            return False, False
+        try:
+            proc.wait(timeout=min(0.05, remaining))
+            return False, False
+        except subprocess.TimeoutExpired:
+            pass
+
+
+@dataclass(frozen=True, slots=True)
+class _LocalProcess:
+    directory: Path
+    report: Path
+    command: tuple[str, ...] = field(repr=False)
+    environment: Mapping[str, str] = field(repr=False)
+    timeout: int
+
+
+@dataclass(frozen=True, slots=True)
+class _LocalProcessOutcome:
+    state: Literal["not-started", "reaped", "unconfirmed"]
+    raw_code: int | None
+    observation: dict[str, object] | None
+    duration_s: float
+    retained: bool
+
+
+def _prepare_local_process(
+    command: Callable[[Path], Sequence[str]],
+    *,
+    env: Mapping[str, str],
+    target_environment: Callable[[Mapping[str, str]], Mapping[str, str]],
+    timeout: int,
+    private_root: Path,
+) -> _LocalProcess:
+    """Allocate one POSIX private process. Only the parent prepares target authority."""
+    if (
+        os.name != "posix"
+        or not private_root.is_absolute()
+        or private_root.resolve(strict=True) != private_root
+        or not private_root.is_dir()
+        or private_root.stat().st_uid != os.getuid()
+        or private_root.stat().st_mode & 0o077
+        or type(timeout) is not int
+        or timeout < 1
+    ):
+        raise ValueError("An owned private process directory and timeout are required")
+    directory = Path(tempfile.mkdtemp(dir=private_root, prefix="unit-"))
+    report = directory / "report.jsonl"
+    child_env = dict(target_environment(dict(env)))
+    child_env.update({name: str(directory) for name in ("TMPDIR", "TEMP", "TMP")})
+    child_env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(report))
+    argv = tuple(command(report))
+    if not argv or any(not isinstance(argument, str) or "\0" in argument for argument in argv):
+        raise ValueError("A fixed reviewed unit command is required")
+    return _LocalProcess(directory, report, argv, MappingProxyType(child_env), timeout)
+
+
+def _private_text(path: Path, text: str) -> None:
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _retain_local_process(prepared: _LocalProcess, outcome: _LocalProcessOutcome) -> None:
+    # The leaf directory is unique per issue; this metadata contains no
+    # command, environment, target proof, or captured output.
+    stage = prepared.directory / "process.staged"
+    _private_text(
+        stage,
+        json.dumps(
+            {
+                "state": outcome.state,
+                "raw_code": outcome.raw_code,
+                "observation": outcome.observation,
+                "duration_s": outcome.duration_s,
+            },
+            sort_keys=True,
+        )
+        + "\n",
+    )
+    os.replace(stage, prepared.directory / "process.json")
+    _sync_private_directory(prepared.directory)
+
+
+def _sync_private_directory(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _execute_local_process(prepared: _LocalProcess, stop: WorkerStop) -> _LocalProcessOutcome:
+    """Run and capture this one reaped result without touching shared case state."""
+    start = time.monotonic()
+    raw_code = None
+    observation = None
+    stdout = stderr = ""
+    state: Literal["not-started", "reaped", "unconfirmed"] = "unconfirmed"
+    try:
+        if stop.requested:
+            raise _StoppedBeforeSpawnError
+        _, stdout, stderr, observation = _run_subprocess_tee(
+            list(prepared.command),
+            env=dict(prepared.environment),
+            timeout=prepared.timeout,
+            cwd=prepared.directory,
+            display=False,
+            local_stop=stop,
+        )
+        termination = observation.get("termination")
+        raw = termination.get("raw_code") if isinstance(termination, dict) else None
+        if type(raw) is int:
+            raw_code = raw
+            state = "reaped"
+    except _StoppedBeforeSpawnError:
+        state = "not-started"
+    except (OSError, _ClosureUnconfirmedError):
+        # Never turn inability to prove closure into a fictitious child exit.
+        pass
+    result = _LocalProcessOutcome(state, raw_code, observation, time.monotonic() - start, True)
+    try:
+        if stdout:
+            _private_text(prepared.directory / "stdout.txt", stdout)
+        if stderr:
+            _private_text(prepared.directory / "stderr.txt", stderr)
+        _retain_local_process(prepared, result)
+    except OSError:
+        result = replace(result, retained=False)
+    return result
 
 
 def _build_recovery_controller(
@@ -3241,6 +3482,443 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
     if current is None or current == prior_state.module_snapshot:
         return False
     return True
+
+
+@dataclass(frozen=True, slots=True)
+class IndependentFileUnit:
+    source: Path
+    display_ids: tuple[str, ...]  # Exact normalized pytest display IDs from the parent.
+    portable_ids: tuple[str, ...]  # Exact parent-admitted IDs; not derived from output.
+    compatible: tuple[str, ...] = ()
+    estimated_cost: float = 1.0
+    exclusive: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class IndependentFileWorker[Binding]:
+    target: PreparedTarget
+    binding: Binding = field(repr=False)
+    environment: Mapping[str, str] = field(repr=False)
+    pytest_args: tuple[str, ...] = field(repr=False)
+
+
+class _AttestationTicket(Protocol):
+    def environment(self) -> dict[str, str]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class IndependentUnitDisposition:
+    assignment: Assignment
+    portable_ids: tuple[str, ...]
+    status: Literal["verified", "unconfirmed", "not-started"]
+    raw_code: int | None
+    target_observation_sha256: str | None
+    reason: str | None
+
+
+def _independent_collect_root(root: Path, args: tuple[str, ...]) -> tuple[str, ...]:
+    """Pin the exact admitted root; private cwd is not pytest's collection root."""
+    if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir():
+        raise ValueError("An exact canonical collection root is required")
+    pinned = f"--rootdir={root}"
+    normalized: list[str] = []
+    remaining = iter(args)
+    for argument in remaining:
+        if argument == "-p" and next(remaining, None) == "no:cacheprovider":
+            argument = "-pno:cacheprovider"
+        if (
+            argument
+            in {"--", "--rootdir", "--report-log", "--override-ini", "--override_ini", "-p"}
+            or argument.startswith(("--report-log=", "--override-ini=", "--override_ini="))
+            or (argument.startswith("-p") and argument != "-pno:cacheprovider")
+            or argument.startswith("-o")
+            or (argument.startswith("--rootdir=") and argument != pinned)
+        ):
+            raise ValueError("Unexpected root, reporting or pytest extension override")
+        normalized.append(argument)
+    if normalized.count(pinned) > 1:
+        raise ValueError("More than one collection root")
+    if pinned not in normalized:
+        normalized.append(pinned)
+    return tuple(normalized)
+
+
+def _independent_roster(
+    units: tuple[IndependentFileUnit, ...], root: Path
+) -> tuple[tuple[WorkUnit, ...], list[CollectedPytestItem]]:
+    paths: set[Path] = set()
+    seen_display: set[str] = set()
+    seen_portable: set[str] = set()
+    representatives: list[CollectedPytestItem] = []
+    scheduled: list[WorkUnit] = []
+    for unit in units:
+        filename = unit.source
+        if (
+            not filename.is_absolute()
+            or filename.resolve(strict=True) != filename
+            or not filename.is_file()
+            or not filename.is_relative_to(root)
+            or filename in paths
+            or not unit.display_ids
+            or len(unit.display_ids) != len(unit.portable_ids)
+        ):
+            raise ValueError("Expected distinct admitted whole files with corresponding case IDs")
+        heads: set[str] = set()
+        for display, portable in zip(unit.display_ids, unit.portable_ids, strict=True):
+            head, sep, tail = display.partition("::")
+            portable_head, portable_sep, portable_tail = portable.partition("::")
+            if (
+                head != filename.relative_to(root).as_posix()
+                or not sep
+                or not tail
+                or not portable_sep
+                or portable_tail != tail
+                or not portable_head
+                or Path(portable_head).is_absolute()
+                or ".." in Path(portable_head).parts
+                or normalize_nodeid(display) != display
+                or normalize_nodeid(portable) != portable
+                or any(c in display or c in portable for c in ("\r", "\n", "\0"))
+                or display in seen_display
+                or portable in seen_portable
+            ):
+                raise ValueError("Expected exact admitted portable/display case attribution")
+            seen_display.add(display)
+            seen_portable.add(portable)
+            if head not in heads:
+                # A nested ProcessReport can reference the display head rather
+                # than the dispatched absolute file; preserve its owner alias.
+                representatives.append(CollectedPytestItem(display, str(filename), []))
+                heads.add(head)
+        paths.add(filename)
+        scheduled.append(
+            WorkUnit(str(filename), unit.compatible, unit.estimated_cost, unit.exclusive)
+        )
+    return tuple(scheduled), representatives
+
+
+def _check_independent_report(report: Path, *, display_ids: tuple[str, ...], raw_code: int) -> None:
+    from pkcs11_check.core.report_log import SessionCompletionTracker
+    from pkcs11_check.core.shard_plan import _strict_parse_json
+
+    session = SessionCompletionTracker()
+    phases: dict[str, tuple[str, ...]] = {}
+    allowed = frozenset(display_ids)
+    setup_ok: dict[str, bool] = {}
+    ordinary_failure = False
+    with report.open(encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            row = _strict_parse_json(line, "private unit report")
+            if not isinstance(row, dict):
+                raise ValueError("Invalid private unit report")
+            session.observe(row)
+            if row.get("$report_type") == "CollectReport" and row.get("outcome") == "failed":
+                raise ValueError("Child collection did not complete")
+            if row.get("$report_type") != "TestReport":
+                continue
+            node = row.get("nodeid")
+            phase = row.get("when")
+            if not isinstance(node, str) or normalize_nodeid(node) not in allowed:
+                raise ValueError("Unexpected child case scope")
+            node = normalize_nodeid(node)
+            previous = phases.get(node, ())
+            ordinary_failure |= row.get("outcome") == "failed"
+            if (
+                (phase == "setup" and not previous)
+                or (phase == "call" and previous == ("setup",) and setup_ok[node])
+                or (
+                    phase == "teardown"
+                    and (
+                        previous == ("setup", "call")
+                        or (previous == ("setup",) and not setup_ok[node])
+                    )
+                )
+            ):
+                phases[node] = (*previous, phase)
+                if phase == "setup":
+                    setup_ok[node] = row.get("outcome") == "passed"
+            else:
+                raise ValueError("Unexpected, duplicate or unaccounted child case phase")
+    if (
+        session.single_exitstatus != raw_code
+        or ordinary_failure != (raw_code == 1)
+        or phases.keys() != allowed
+        or any(observed[-1] != "teardown" for observed in phases.values())
+    ):
+        raise ValueError("The exact authorized child roster did not complete")
+
+
+def run_independent_file_units[Binding, Ticket: _AttestationTicket](
+    units: tuple[IndependentFileUnit, ...],
+    workers: tuple[IndependentFileWorker[Binding], ...],
+    *,
+    collection_root: Path,
+    private_root: Path,
+    state_file: Path,
+    report_config: IsolatedReportConfig,
+    requested: int,
+    host_limit: int | None,
+    timeout: int,
+    prepare_attestation: Callable[[Path, Binding], Ticket],
+    verify_attestation: Callable[[Ticket], str],
+    bind_environment: Callable[[Mapping[str, str], Binding], Mapping[str, str]],
+    console: Console,
+    stop: WorkerStop | None = None,
+    retain_disposition: Callable[[IndependentUnitDisposition], None] | None = None,
+) -> tuple[int, ScheduleResult]:
+    """Private ordinary-file executor; no production caller, resume, replay or sharding.
+
+    Caller owns admission, process policy and output reservation. Supply the actual
+    stock collection root, reviewed effective pytest arguments, fixed closed
+    worker environments, and target-proof callbacks. In this conservative
+    fixture-bearing lane no outcome qualifies without checked session close
+    and module finalize. Such a proof does not establish physical independence.
+    """
+    from pkcs11_check.core.merge_input import snapshot_stream
+    from pkcs11_check.core.shard_execution import ALLOWED_NODEIDS_ENV
+
+    report_outputs = (
+        state_file,
+        report_config.output_path,
+        report_config.jsonl_path,
+        report_config.junit_path,
+    )
+    if any(path is not None and os.path.lexists(path) for path in report_outputs):
+        raise ValueError("Independent file reports require a fresh output generation")
+    scheduled, representatives = _independent_roster(units, collection_root)
+    targets = {worker.target.alias: worker for worker in workers}
+    extra_args = {
+        row.target.alias: _independent_collect_root(collection_root, row.pytest_args)
+        for row in workers
+    }
+    for worker in workers:
+        # Keep recovery, ambient pytest hooks and counters wiring in the serial
+        # caller until explicitly integrated with reviewed independent policy.
+        if any(
+            key.upper() in {"PYTEST_ADDOPTS", "PYTEST_PLUGINS", COUNTERS_DIR_ENV}
+            for key in worker.environment
+        ):
+            raise ValueError(
+                "Ambient pytest or counter state is not admitted for independent files"
+            )
+    state = FileRunState([u.key for u in scheduled], "private-independent-file-run", [])
+    plans: dict[int, tuple[_LocalProcess, Ticket]] = {}
+    snapshots: dict[int, Path] = {}
+    verified_digests: dict[int, str] = {}
+    details: dict[str, dict[str, Any]] = {}
+
+    def record_issue(assignment: Assignment) -> None:
+        i = assignment.unit_index
+        unit = units[i]
+        worker = targets[assignment.target.alias]
+        prepared = _prepare_local_process(
+            lambda report: _retry_pytest_cmd(
+                str(unit.source), list(extra_args[worker.target.alias]), report
+            ),
+            env=worker.environment,
+            target_environment=lambda base: bind_environment(base, worker.binding),
+            timeout=timeout,
+            private_root=private_root,
+        )
+        scope = prepared.directory / "allowed.txt"
+        _private_text(scope, "".join(node + "\n" for node in unit.display_ids))
+        ticket = prepare_attestation(prepared.directory / "target-attestation.json", worker.binding)
+        prepared = replace(
+            prepared,
+            environment=MappingProxyType(
+                {
+                    **prepared.environment,
+                    **ticket.environment(),
+                    ALLOWED_NODEIDS_ENV: str(scope),
+                }
+            ),
+        )
+        _private_text(
+            prepared.directory / "issue.json",
+            json.dumps(
+                {
+                    "issue": assignment.issue_order,
+                    "unit": i,
+                    "worker": worker.target.alias,
+                },
+                sort_keys=True,
+            )
+            + "\n",
+        )
+        _sync_private_directory(prepared.directory)
+        plans[assignment.issue_order] = prepared, ticket
+
+    def execute(assignment: Assignment, cancel: WorkerStop) -> Handback[_LocalProcessOutcome]:
+        process = _execute_local_process(plans[assignment.issue_order][0], cancel)
+        return Handback(assignment, process.raw_code, True, process)
+
+    def verify(assignment: Assignment, handback: Handback[_LocalProcessOutcome]) -> bool:
+        issue = assignment.issue_order
+        result = handback.payload
+        raw = result.raw_code
+        if result.state != "reaped" or raw not in (0, 1) or not result.retained:
+            return False
+        assert type(raw) is int
+        termination = (result.observation or {}).get("termination")
+        if not isinstance(termination, dict) or termination.get("kind") != "exit":
+            return False
+        prepared, ticket = plans[issue]
+        report = prepared.report
+        protected = prepared.directory / "verified"
+        try:
+            # One immutable parent view is used for validation and all later
+            # canonical readers; leave the child's original streams untouched.
+            attestation = prepared.directory / "target-attestation.json"
+            digest = verify_attestation(ticket)
+            if (
+                re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                or not stat.S_ISREG(attestation.lstat().st_mode)
+                or attestation.stat().st_size > 4096
+                or hashlib.sha256(attestation.read_bytes()).hexdigest() != digest
+                or not stat.S_ISREG(report.lstat().st_mode)
+                or not stat.S_ISREG(cleanup_sidecar_for(report).lstat().st_mode)
+            ):
+                return False
+            protected.mkdir(mode=0o700)
+            captured = protected / "report.jsonl"
+            snapshot_stream(report, captured)
+            snapshot_stream(cleanup_sidecar_for(report), cleanup_sidecar_for(captured))
+            cleanup = read_cleanup_evidence(cleanup_sidecar_for(captured))
+            if (
+                not cleanup.present
+                or cleanup.contradictory
+                or cleanup.dangling_kinds
+                or cleanup.failed_kinds
+                or cleanup.outcomes.get(KIND_SESSION_CLOSE) != "ok"
+                or cleanup.outcomes.get(KIND_MODULE_FINALIZE) != "ok"
+            ):
+                return False
+            _check_independent_report(
+                captured, display_ids=units[assignment.unit_index].display_ids, raw_code=raw
+            )
+        except (OSError, ValueError, RecursionError):
+            return False
+        snapshots[issue] = captured
+        verified_digests[issue] = digest
+        return True
+
+    def stage(outcome: UnitOutcome[_LocalProcessOutcome]) -> None:
+        a = outcome.assignment
+        process = None if outcome.handback is None else outcome.handback.payload
+        status: Literal["verified", "unconfirmed", "not-started"] = (
+            "verified"
+            if outcome.accepted
+            else "not-started"
+            if process is not None and process.state == "not-started"
+            else "unconfirmed"
+        )
+        raw = None if process is None else process.raw_code
+        digest = verified_digests.get(a.issue_order) if outcome.accepted else None
+        _private_text(
+            plans[a.issue_order][0].directory / "verdict.json",
+            json.dumps(
+                {
+                    "status": status,
+                    "raw_code": raw,
+                    "reason": outcome.rejection,
+                    "target_observation_sha256": digest,
+                },
+                sort_keys=True,
+            )
+            + "\n",
+        )
+        if retain_disposition is not None:
+            retain_disposition(
+                IndependentUnitDisposition(
+                    a, units[a.unit_index].portable_ids, status, raw, digest, outcome.rejection
+                )
+            )
+
+    def commit(outcome: UnitOutcome[_LocalProcessOutcome]) -> None:
+        if outcome.handback is None:
+            return  # Booked/unconfirmed does not establish a process or case.
+        process = outcome.handback.payload
+        if process.state != "reaped" or process.observation is None or process.raw_code is None:
+            return
+        a = outcome.assignment
+        key = a.unit.key
+        raw = process.raw_code
+        _append_process_observation(state, process.observation, target=key, role="unit")
+        if outcome.accepted:
+            captured = snapshots[a.issue_order]
+            detail, _, _, terminal = _analyze_report_jsonl(captured)
+            status = _status_from_returncode(raw)
+            detail, complete = _cache_attempt_report(
+                state_file=state_file,
+                run_state=state,
+                unit=key,
+                jsonl_path=captured,
+                detail=detail,
+                status=status,
+                returncode=raw,
+                session_exitstatus=terminal,
+            )
+            if detail is not None:
+                details[key] = detail
+        else:
+            status, complete = "failed", False
+            state.report_records_by_unit[key] = [
+                {
+                    "$report_type": "HarnessError",
+                    "nodeid": key,
+                    "outcome": "error",
+                    "returncode": raw,
+                    "completion_verified": False,
+                    "longrepr": "Independent worker handback did not verify",
+                }
+            ]
+        _record_result(
+            state, FileRunResult(key, status, raw, process.duration_s, completion_verified=complete)
+        )
+        save_run_state(state_file, state)
+
+    result = schedule_units(
+        scheduled,
+        tuple(w.target for w in workers),
+        requested=requested,
+        host_limit=host_limit,
+        record_issue=record_issue,
+        execute=execute,
+        stage=stage,
+        commit=commit,
+        stop=stop,
+        verify=verify,
+    )
+    incomplete = bool(result.unissued or result.quarantined or result.stopped)
+    if incomplete:
+        marker = "<independent-workers>"
+        state.units.append(marker)
+        state.report_records_by_unit[marker] = [
+            {
+                "$report_type": "HarnessError",
+                "nodeid": marker,
+                "outcome": "error",
+                "completion_verified": False,
+                "longrepr": "Independent worker coverage is incomplete",
+            }
+        ]
+        _record_result(state, FileRunResult(marker, "failed", 1, 0.0, completion_verified=False))
+        save_run_state(state_file, state)
+    merged, reports_incomplete = _write_final_reports(
+        per_unit_details=details,
+        report_config=report_config,
+        state=state,
+        state_file=state_file,
+        collected_items=representatives,
+        resume=False,
+        executed_units={r.target for r in state.results},
+        provenance=None,
+        parent_provenance_record={},
+        console=console,
+    )
+    return _final_state_exit_code(state, int(incomplete), merged, reports_incomplete), result
 
 
 def _run_isolated_pytest_units_impl(

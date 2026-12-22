@@ -4554,6 +4554,7 @@ def _run_planned_shard(
 
 
 def test_command(
+    ctx: typer.Context,
     module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
@@ -4580,6 +4581,8 @@ def test_command(
         None, "--so-pin", help="SO PIN for CKU_SO tests (prefer P11TEST_SO_PIN env)"
     ),
     slot: int = typer.Option(0, "--slot", help="Slot index"),
+    uri: str | None = typer.Option(None, "--uri", help="Select one target by its PKCS#11 URI."),
+    workers: int = typer.Option(1, "--workers", min=1, help="Upper bound on independent workers."),
     destructive: bool = typer.Option(
         False, "--destructive", help="Enable destructive tests", rich_help_panel="Advanced"
     ),
@@ -4795,6 +4798,30 @@ def test_command(
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
+    from pkcs11_check.cli._target_options import cli_target_request
+    from pkcs11_check.core.target_runtime import (
+        ChildTarget,
+        bind_request_module,
+        child_target_environment,
+        local_target_scope,
+        private_target_request,
+    )
+
+    target_request = None
+    target_binding: ChildTarget | None = None
+    if uri is not None:
+        try:
+            target_request = private_target_request(cli_target_request(ctx, uri))
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from None
+        if isolation == "none":
+            source = ctx.get_parameter_source("isolation")
+            if source is not None and source.name == "DEFAULT":
+                isolation = "file"
+    if workers > 1:
+        typer.echo(
+            f"Requested up to {workers} workers; one configured target runs serially.", err=True
+        )
     # Run timing (issue #138 provenance): captured at CLI start, finalized at
     # each reporting site. The selection spec is computed here too (raw
     # marker: the rebind below must not double-apply the slow expansion).
@@ -4809,7 +4836,12 @@ def test_command(
         targets=targets,
         slot=slot,
     )
+    if target_request is not None:
+        run_selection.pop("slot_index", None)
+        run_selection["target_selector"] = "uri"
     if show_config:
+        if target_request is not None:
+            typer.echo("Target: explicit URI (private; not resolved).")
         # H-10: report-only; exits before validation, module checks, preflight.
         # log_level belongs to the global callback, so read back its effective
         # value from the root logger the callback already configured.
@@ -4854,6 +4886,18 @@ def test_command(
         )
     )
     profile_user = native_profile_user()
+    if target_request is not None and (
+        shard_plan is not None
+        or profile_disposable_receipt is not None
+        or isolation == "none"
+        or resume
+        or recover_mode != "off"
+        or recover_cmd is not None
+    ):
+        raise typer.BadParameter(
+            "URI selection needs a fresh isolated run without recovery; "
+            "planned and disposable target admission remain separate."
+        )
     if profile_disposable_receipt is not None:
         from pkcs11_check.core.characterization.disposable_admission import (
             AdmissionError,
@@ -5050,6 +5094,13 @@ def test_command(
                 env=os.environ,
                 testcases_root=get_testcases_root(),
             )
+            from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA
+
+            if shard_binding.plan.schema == INDEPENDENT_SCHEMA:
+                raise ShardAdmissionError(
+                    "Independent plans require the verified worker-attempt producer; "
+                    "do not run them through the legacy executor."
+                )
             public_profile = is_public_profile_plan(
                 shard_binding.plan.eligible, get_testcases_root().resolve()
             )
@@ -5778,6 +5829,14 @@ def test_command(
             else:
                 preflight_evidence_pre_size = pre_stat.st_size
                 preflight_evidence_pre_identity = (pre_stat.st_ino, pre_stat.st_dev)
+        preflight_target: dict[str, Any] = {}
+        if target_request is not None:
+            try:
+                target_request = bind_request_module(target_request, module, interface)
+            except ValueError as exc:
+                typer.echo(str(exc), err=True)
+                raise typer.Exit(2) from None
+            preflight_target["target_request"] = target_request
         try:
             manifest = run_preflight_subprocess(
                 module,
@@ -5786,6 +5845,7 @@ def test_command(
                 timeout=_preflight_timeout_seconds(timeout),
                 output_path=manifest_path,
                 counters=census_counters,
+                **preflight_target,
             )
         except KeyboardInterrupt:
             # B6: an operator interrupt is an incomplete run, not a crash --
@@ -5945,10 +6005,22 @@ def test_command(
                 run_blocked_discovery(module, interface, slot, manifest.selected_slot_id, timeout)
             raise typer.Exit(code=preflight_exit_code)
 
+        if target_request is not None:
+            if manifest.target_proof is None:
+                typer.echo("Preflight did not confirm the requested URI target.", err=True)
+                raise typer.Exit(2)
+            slot = manifest.slot_index
+            run_selection["slot_index"] = slot
+            target_binding = (target_request, manifest.target_proof)
+            artifact_guard_stack.enter_context(local_target_scope(*target_binding))
+
         # U1: fail fast on a wrong PIN (one login probe, one message) instead
         # of per-test login tracebacks. Only when a PIN was actually supplied
         # (CLI flag or env); other probe outcomes proceed to the run.
         effective_pin = pin if pin is not None else os.environ.get("P11TEST_PIN")
+        if target_binding is not None and pin is None and effective_pin is None:
+            configured = P11TestConfig(module=module).pin
+            effective_pin = configured.get_secret_value() if configured is not None else None
         if effective_pin:
             # Attempt 1 of the preflight unit: the same counters dir/run as
             # the manifest preflight (attempt 0), same evidence file, so the
@@ -5969,6 +6041,7 @@ def test_command(
                     timeout=max(10, min(timeout, 60)),
                     counters=probe_counters,
                     fresh_public_session=profile_user,
+                    **({"target_binding": target_binding} if target_binding is not None else {}),
                     **(
                         {"expected_slot_id": manifest.selected_slot_id}
                         if manifest.selected_slot_id is not None
@@ -5979,6 +6052,9 @@ def test_command(
                 # B6: same incomplete-run contract as the preflight arm above.
                 console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
+            if target_binding is not None and login_probe.status != "ok":
+                typer.echo("Credentials or selected URI target could not be verified.", err=True)
+                raise typer.Exit(2)
             if login_probe.status == "pin_incorrect" and not profile_user:
                 console.print(
                     f"[red]✗[/red] PIN incorrect for slot {slot} — run `pkcs11-check doctor`"
@@ -6231,6 +6307,16 @@ def test_command(
 
         _warn_ignored_sessions(sessions, isolation)
         if isolation in {"auto", "file", "test"}:
+            target_collection: dict[str, Any] = (
+                {
+                    "env": {
+                        **child_target_environment(os.environ),
+                        "PKCS11_CHECK_NO_COLLECTION_CACHE": "1",
+                    }
+                }
+                if target_binding is not None
+                else {}
+            )
             collection_phase = True
 
             try:
@@ -6242,7 +6328,7 @@ def test_command(
                     if prior_state is not None:
                         units = prior_state.units
                         collected_items, prior_skips = collect_pytest_items_with_skips(
-                            target_args, pytest_args
+                            target_args, pytest_args, **target_collection
                         )
                         collection_skips = prior_skips
                         auto_collected = collected_items
@@ -6262,6 +6348,7 @@ def test_command(
                             target_args,
                             Path(_TESTCASES_DIR),
                             pytest_args=pytest_args,
+                            **target_collection,
                             policy_file=policy_file,
                             collected_out=auto_collected,
                             skips_out=auto_skips,
@@ -6283,6 +6370,7 @@ def test_command(
                             Path(_TESTCASES_DIR),
                             granularity=isolated_mode,
                             pytest_args=pytest_args,
+                            **target_collection,
                         )
                     else:
                         assert explicit_skips is not None
@@ -6291,6 +6379,7 @@ def test_command(
                             Path(_TESTCASES_DIR),
                             granularity=isolated_mode,
                             pytest_args=pytest_args,
+                            **target_collection,
                             collected_out=explicit_collected,
                             skips_out=explicit_skips,
                         )
@@ -6304,12 +6393,12 @@ def test_command(
                             collected_items = auto_collected
                         else:
                             collected_items, plan_skips = collect_pytest_items_with_skips(
-                                target_args, pytest_args
+                                target_args, pytest_args, **target_collection
                             )
                             collection_skips = plan_skips
                     elif runner_granularity == "file":
                         collected_items, plan_skips = collect_pytest_items_with_skips(
-                            target_args, pytest_args
+                            target_args, pytest_args, **target_collection
                         )
                         collection_skips = plan_skips
                     collection_phase = False
@@ -6396,7 +6485,7 @@ def test_command(
                         selected_count = len(collected_items)
                     else:
                         collected_items, gate_skips = collect_pytest_items_with_skips(
-                            target_args, pytest_args
+                            target_args, pytest_args, **target_collection
                         )
                         collection_skips = gate_skips
                         selected_count = len(collected_items)

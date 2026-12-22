@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import subprocess
 import sys
 import warnings
-from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -65,11 +66,29 @@ from pkcs11_check.core.crash_codes import (
     ctypes_access_violation_code,
     is_crash_returncode,
 )
-from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
+from pkcs11_check.core.loader import P11Module, RawSlot, load_module, positioned_slots
 from pkcs11_check.core.process_observation import build_process_observation
+from pkcs11_check.core.target_runtime import (
+    TARGET_ATTEST_NONCE_ENV,
+    TARGET_ATTEST_PATH_ENV,
+    TARGET_PROOF_ENV,
+    TARGET_REQUEST_ENV,
+    PrivateTargetProof,
+    PrivateTargetRequest,
+    decode_target_proof,
+    decode_target_request,
+    encode_target_proof,
+    encode_target_request,
+    observe_inventory_for_selector,
+    observed_present_positions,
+    require_request_module,
+    seal_target,
+)
+from pkcs11_check.core.target_selection import resolve_target
 from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import CKR_OK
 
 #: Env key carrying the retained preflight evidence path (parent-side only;
 #: never forwarded to the child). Set by the ``test`` CLI; recovery probes
@@ -78,6 +97,7 @@ PREFLIGHT_EVIDENCE_ENV = "PKCS11_CHECK_PREFLIGHT_EVIDENCE"
 
 #: Registry/sidecar unit key for the CLI census probe.
 PREFLIGHT_UNIT = "preflight"
+_LOCAL_ALIAS_KEY_ENV = "PKCS11_CHECK_PRIVATE_PREFLIGHT_ALIAS_KEY"
 
 #: Reason carried by error manifests caused by counter persistence (never the
 #: load-failure reason: the module may be fine while counting is broken).
@@ -144,14 +164,25 @@ class PreflightCounters:
         )
 
 
-def preflight_child_env(counters: PreflightCounters | None) -> dict[str, str]:
+def preflight_child_env(
+    counters: PreflightCounters | None, *, base: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """Build the preflight child's environment (scrubbed, then overlaid).
 
     The scrub always applies: even a disengaged child must not inherit a
     stale caller identity. The overlay (dir + run id + preflight role)
     applies only when engaged.
     """
-    env = {key: value for key, value in os.environ.items() if key not in _SCRUBBED_CHILD_ENV_KEYS}
+    reserved = _SCRUBBED_CHILD_ENV_KEYS | {
+        TARGET_REQUEST_ENV,
+        TARGET_PROOF_ENV,
+        TARGET_ATTEST_PATH_ENV,
+        TARGET_ATTEST_NONCE_ENV,
+        _LOCAL_ALIAS_KEY_ENV,
+    }
+    env = {
+        k: v for k, v in (os.environ if base is None else base).items() if k.upper() not in reserved
+    }
     if counters is not None:
         env[COUNTERS_DIR_ENV] = str(counters.counters_dir)
         env[COUNTERS_UNIT_ENV] = counters.unit
@@ -631,6 +662,9 @@ class CapabilityManifest:
     selected_slot_id: int | None = None
     # True only for a cooperative read/selection failure, not a process failure.
     profile_discovery_blocked: bool = False
+    target_proof: PrivateTargetProof | None = field(default=None, repr=False)
+    local_alias_hint: str | None = field(default=None, repr=False)
+    local_target_cleanup_rv: int | None = None
 
 
 def _mechanism_name(value: object) -> str:
@@ -644,19 +678,95 @@ def _mechanism_name(value: object) -> str:
     return str(value)
 
 
-def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityManifest:
-    """Probe module capabilities inside a short-lived helper process."""
+def probe_capabilities(
+    module: Path,
+    interface: str,
+    slot: int,
+    *,
+    target_request: PrivateTargetRequest | None = None,
+    alias_key: bytes | None = None,
+) -> CapabilityManifest:
+    """A worker's private capability check also requires proven owned cleanup."""
+    if alias_key is None:
+        return _probe_capabilities(module, interface, slot, target_request=target_request)
+    if target_request is None or len(alias_key) != 32:
+        raise ValueError("Invalid private worker discovery authority")
+    loaded: list[P11Module] = []
+    try:
+        manifest = _probe_capabilities(
+            module,
+            interface,
+            slot,
+            target_request=target_request,
+            alias_key=alias_key,
+            loaded=loaded,
+        )
+    finally:
+        cleanup = None
+        if loaded and loaded[0].owns_initialization is True:
+            p11 = loaded[0]
+            p11.owns_initialization = False
+            try:
+                cleanup = int(p11.raw.C_Finalize(None))
+            except Exception:
+                cleanup = None
+    if manifest.status == "ok" and cleanup != int(CKR_OK):
+        return replace(
+            manifest,
+            status="error",
+            reason="target_preflight_cleanup",
+            error="Private worker discovery cleanup was not confirmed",
+            local_target_cleanup_rv=cleanup,
+        )
+    return replace(manifest, local_target_cleanup_rv=cleanup)
+
+
+def _probe_capabilities(
+    module: Path,
+    interface: str,
+    slot: int,
+    *,
+    target_request: PrivateTargetRequest | None,
+    alias_key: bytes | None = None,
+    loaded: list[P11Module] | None = None,
+) -> CapabilityManifest:
     load_failure = False
     selection_blocked = False
     established_slot: int | None = None
+    target_proof = None
+    alias_hint = None
     try:
+        if target_request is not None:
+            require_request_module(target_request, module, interface)
         try:
             p11 = load_module(module, interface=interface)
         except Exception:
             load_failure = True
             raise
+        if loaded is not None:
+            loaded.append(p11)
         try:
-            slots = positioned_slots(p11, token_present=True)
+            if target_request is None:
+                slots = positioned_slots(p11, token_present=True)
+            else:
+                slots, complete = observed_present_positions(p11)
+                inventory = observe_inventory_for_selector(
+                    p11.raw,
+                    [row.slot_id if row is not None else None for row in slots],
+                    target_request.selector,
+                    complete=complete,
+                )
+                selected = resolve_target(target_request.selector, inventory)
+                target_proof = seal_target(target_request, selected)
+                actual = selected.observation
+                if alias_key is not None and actual.serial and actual.manufacturer:
+                    observed = json.dumps(
+                        [actual.manufacturer, actual.serial],
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                    alias_hint = hmac.digest(alias_key, observed, "sha256").hex()
+                slot = selected.slot_index
             # Single slot resolver (H-9): the old `slot >= len(slots)` guard let a
             # negative index wrap to the last slot. Out-of-range now raises
             # IndexError, caught below as an error manifest -- never a wrong slot.
@@ -713,6 +823,8 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
             selected_slot_id=(
                 slot_obj.slot_id if type(getattr(slot_obj, "slot_id", None)) is int else None
             ),
+            target_proof=target_proof,
+            local_alias_hint=alias_hint,
         )
     except CounterPersistenceError as exc:
         # Harness-side counting failure (sealed/unwritable dir): the provider
@@ -746,7 +858,9 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
                 else f"{type(exc).__name__}: {exc}"
             ),
             reason="module_unloadable" if load_failure else None,
-            profile_discovery_blocked=selection_blocked and windows_status is None,
+            profile_discovery_blocked=(
+                selection_blocked and windows_status is None and target_request is None
+            ),
             selected_slot_id=established_slot,
         )
 
@@ -754,13 +868,22 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
 def load_manifest(path: Path) -> CapabilityManifest:
     """Load a capability manifest from disk."""
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if "target_proof" in raw:
+        raw["target_proof"] = decode_target_proof(raw["target_proof"])
     return CapabilityManifest(**raw)
 
 
 def save_manifest(path: Path, manifest: CapabilityManifest) -> None:
     """Persist a capability manifest as JSON."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(manifest), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = asdict(manifest)
+    payload.pop("target_proof")
+    if manifest.target_proof is not None:
+        payload["target_proof"] = encode_target_proof(manifest.target_proof)
+    for key in ("local_alias_hint", "local_target_cleanup_rv"):
+        if payload[key] is None:
+            del payload[key]
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _build_mechanism_name_to_id() -> dict[str, int]:
@@ -1023,6 +1146,9 @@ def run_preflight_subprocess(
     timeout: int,
     output_path: Path,
     counters: PreflightCounters | None = None,
+    target_request: PrivateTargetRequest | None = None,
+    provider_environment: Mapping[str, str] | None = None,
+    alias_key: bytes | None = None,
 ) -> CapabilityManifest:
     """Probe capabilities in a fresh Python subprocess and load the manifest.
 
@@ -1046,9 +1172,21 @@ def run_preflight_subprocess(
     ]
     from pkcs11_check.core.characterization.discovery import discovery_request_args
 
-    env = preflight_child_env(counters)
-    if discovery_request_args():
+    if alias_key is not None and (
+        len(alias_key) != 32 or target_request is None or provider_environment is None
+    ):
+        raise ValueError("Invalid private worker discovery authority")
+    env = (
+        preflight_child_env(counters)
+        if provider_environment is None
+        else preflight_child_env(counters, base=provider_environment)
+    )
+    if target_request is not None or provider_environment is not None or discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
+    if target_request is not None:
+        env[TARGET_REQUEST_ENV] = encode_target_request(target_request)
+    if alias_key is not None:
+        env[_LOCAL_ALIAS_KEY_ENV] = alias_key.hex()
     process = subprocess.Popen(cmd, env=env)
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None
@@ -1127,6 +1265,29 @@ def run_preflight_subprocess(
             # exit-0 collection cannot prove never-entered, so it stays loud.
             _retain("error", None, returncode=returncode, timed_out=False)
             raise
+        if (
+            target_request is not None
+            and manifest.status == "ok"
+            and (
+                manifest.target_proof is None
+                or manifest.slot_index != manifest.target_proof.slot_index
+                or manifest.selected_slot_id != manifest.target_proof.raw_id
+                or manifest.module_path != str(module)
+                or manifest.requested_interface != interface
+                or (alias_key is not None and manifest.local_target_cleanup_rv != 0)
+            )
+        ):
+            manifest = CapabilityManifest(
+                status="error",
+                module_path=str(module),
+                requested_interface=interface,
+                interface_version=None,
+                slot_index=slot,
+                slot_count=None,
+                mechanisms=[],
+                reason="target_unconfirmed",
+                error="Preflight did not return a confirmed bound target",
+            )
         _retain(manifest.status, manifest.reason, returncode=returncode, timed_out=False)
         return manifest
 
@@ -1171,11 +1332,38 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     """CLI entry point for the helper subprocess."""
     args = _parse_args()
-    manifest = probe_capabilities(
-        Path(args.module),
-        interface=args.interface,
-        slot=args.slot,
-    )
+    transferred = os.environ.pop(TARGET_REQUEST_ENV, None)
+    alias_stamp = os.environ.pop(_LOCAL_ALIAS_KEY_ENV, None)
+    if transferred is None and alias_stamp is None:
+        manifest = probe_capabilities(Path(args.module), interface=args.interface, slot=args.slot)
+    else:
+        try:
+            if transferred is None:
+                raise ValueError
+            request = decode_target_request(transferred)
+            alias_key = None if alias_stamp is None else bytes.fromhex(alias_stamp)
+            if alias_key is not None and len(alias_key) != 32:
+                raise ValueError
+        except ValueError:
+            manifest = CapabilityManifest(
+                status="error",
+                module_path=str(args.module),
+                requested_interface=args.interface,
+                interface_version=None,
+                slot_index=args.slot,
+                slot_count=None,
+                mechanisms=[],
+                reason="target_unconfirmed",
+                error="Private target request is invalid",
+            )
+        else:
+            manifest = probe_capabilities(
+                Path(args.module),
+                interface=args.interface,
+                slot=args.slot,
+                target_request=request,
+                alias_key=alias_key,
+            )
     try:
         flush_counters()
     except CounterPersistenceError as exc:

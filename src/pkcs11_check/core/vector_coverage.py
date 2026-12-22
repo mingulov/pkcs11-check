@@ -110,6 +110,8 @@ def _effect(
     advertised: set[str],
     codes: set[int],
     observed: dict[tuple[int, str], int],
+    *,
+    allow_planner_absence: bool,
 ) -> _Effect:
     if not isinstance(props, list):
         raise ValueError("missing vector properties")
@@ -133,7 +135,13 @@ def _effect(
     stage = proof["stage"]
     reason = proof["reason"]
     if stage == "unsupported":
-        if verdict == "skipped" and (function_absence(reason) or _flag_absence(reason, observed)):
+        if verdict == "skipped" and function_absence(reason):
+            return stage, reason
+        if not allow_planner_absence:
+            # A planner catalog does not prove what a particular independent
+            # target advertised. An actual runtime CKR witness remains distinct.
+            raise ValueError("Vector absence requires separately verified worker-local capability")
+        if verdict == "skipped" and _flag_absence(reason, observed):
             return stage, reason
         if (
             verdict != "skipped"
@@ -171,7 +179,9 @@ class VectorAudit:
         vector_files: tuple[str, ...],
         capability: CapabilityIdentityV1,
         observed_flags: tuple[tuple[int, int], ...] = (),
+        allow_planner_absence: bool = True,
     ) -> None:
+        self.allow_planner_absence = allow_planner_absence
         self.observed = _flag_catalog(capability, observed_flags)
         self.assigned = set(assigned)
         declared = set(vector_files)
@@ -272,6 +282,7 @@ class VectorAudit:
                 self.advertised,
                 self.codes,
                 self.observed,
+                allow_planner_absence=self.allow_planner_absence,
             )
         steps[phase] = (verdict, round(seconds * 1_000_000))
 

@@ -166,7 +166,19 @@ def p11_config(request: pytest.FixtureRequest) -> P11TestConfig:
 def p11_module(p11_config: P11TestConfig, request: pytest.FixtureRequest) -> P11Module:
     """Loaded and negotiated PKCS#11 module."""
     from pkcs11_check._plugin_state import _P11_MODULE
+    from pkcs11_check.core.private_target_attestation import publish_target_attestation
+    from pkcs11_check.core.target_runtime import (
+        check_child_target,
+        observed_present_positions,
+        read_child_target,
+        require_request_module,
+    )
 
+    binding = read_child_target(os.environ)
+    if binding is None:
+        publish_target_attestation(os.environ, None, None)
+    else:
+        require_request_module(binding[0], p11_config.module, p11_config.interface)
     owner = request.config.stash.get(_P11_MODULE, None)
     if owner is not None and (
         owner.path.resolve() != p11_config.module.resolve()
@@ -187,6 +199,10 @@ def p11_module(p11_config: P11TestConfig, request: pytest.FixtureRequest) -> P11
         from pkcs11_check.core.preflight import load_manifest
 
         manifest = load_manifest(Path(manifest_path))
+        if manifest.target_proof is not None and (
+            binding is None or manifest.target_proof != binding[1]
+        ):
+            raise ValueError("Selected target proof disagrees with child")
         if manifest.selected_slot_id is not None:
             if (
                 Path(manifest.module_path).resolve() != p11_config.module.resolve()
@@ -196,6 +212,20 @@ def p11_module(p11_config: P11TestConfig, request: pytest.FixtureRequest) -> P11
             ):
                 raise ValueError("Selected slot discovery belongs to a different configuration")
             module.bound_slot = (manifest.slot_index, manifest.selected_slot_id)
+    if binding is not None:
+        positions, complete = observed_present_positions(module)
+        target = check_child_target(
+            module.raw,
+            [row.slot_id if row is not None else None for row in positions],
+            p11_config.slot,
+            binding,
+            complete=complete,
+        )
+        position = (target.slot_index, target.raw_id)
+        if module.bound_slot is not None and module.bound_slot != position:
+            raise ValueError("Selected target disagrees with preflight")
+        module.bound_slot = position
+        publish_target_attestation(os.environ, binding, target)
     return module
 
 
@@ -394,7 +424,11 @@ def _open_or_reinit(
     that is reopening after a previously healthy session became unusable. The
     same CKR during initial bootstrap still propagates immediately.
     """
+    from pkcs11_check.core.target_runtime import read_child_target
     from pkcs11_check.raw.rv import CkrAssertionError
+
+    if read_child_target(os.environ) is not None:
+        return _open_raw_session(p11_module, p11_config, public_only=public_only)
 
     restart_rvs = _restart_signature_rvs(
         include_ambiguous_general_error=recover_ambiguous_bootstrap_general_error

@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
-from pkcs11_check.core.shard_plan import ShardPlan
+from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA, ShardPlan
 
 _REVIEW_FIELDS = frozenset({"schema", "plan_id", "atomic", "independent_cases", "elapsed_ms"})
 
@@ -55,7 +55,7 @@ def _review_fields(
 
 def expected_pool(plan: ShardPlan) -> dict[str, Any]:
     """Report the plan's compatibility requirements, not worker observations."""
-    return dict(
+    pool: dict[str, Any] = dict(
         product_tree_sha256=plan.product_tree_sha256,
         corpus_receipt_sha256=plan.corpus_receipt_sha256,
         module_sha256=plan.module_sha256,
@@ -69,6 +69,18 @@ def expected_pool(plan: ShardPlan) -> dict[str, Any]:
         destructive=plan.selection.destructive,
         ckr_strict=plan.selection.ckr_strict,
     )
+    if plan.schema == INDEPENDENT_SCHEMA:
+        if plan.target_policy is None or plan.planner_module_observation is None:
+            raise ValueError("Missing independent plan observations or target policy")
+        del pool["module_sha256"]
+        pool.update(
+            plan_schema=plan.schema,
+            target_policy=plan.target_policy.to_dict(),
+            client_module_policy="advisory",
+            planner_module_observation=plan.planner_module_observation.to_dict(),
+            planner_preflight_kind=plan.planner_preflight_kind,
+        )
+    return pool
 
 
 def inspect_plan(

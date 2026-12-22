@@ -8,9 +8,7 @@ directories back into one combined result set. See docs/server-pool-design-*.md.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import math
 import os
 import shlex
 import tempfile
@@ -27,12 +25,14 @@ from pkcs11_check import __version__ as _package_version
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import _build_list_selection_args, enabled_listing_pairs
+from pkcs11_check.cli._target_options import cli_target_request
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
 from pkcs11_check.core.characterization.shard_scope import (
     PUBLIC_PROFILE_PYTEST_ARGS,
     public_profile_credentials,
 )
+from pkcs11_check.core.client_module import observe_client_module
 from pkcs11_check.core.collection import CollectedSkip
 from pkcs11_check.core.collection_identity import (
     NORECURSEDIRS_RESET,
@@ -62,14 +62,22 @@ from pkcs11_check.core.preflight import (
 from pkcs11_check.core.run_metrics import MERGE_FAILURE_OUTCOMES
 from pkcs11_check.core.shard_execution import shard_file_sha256
 from pkcs11_check.core.shard_plan import (
+    INDEPENDENT_SCHEMA,
     DurationHistory,
     SelectionIdentity,
     ShardPlanError,
-    _node_digest,
+    TargetPolicy,
     build_shard_plan,
     load_shard_plan,
 )
 from pkcs11_check.core.sharding import place_planned_files, place_weighted_files, plan_shards
+from pkcs11_check.core.target_runtime import (
+    bind_request_module,
+    child_target_environment,
+    private_target_request,
+    require_request_module,
+)
+from pkcs11_check.core.target_selection import TargetSelector
 from pkcs11_check.core.test_selection import (
     duration_by_unit_from_results,
     get_testcases_root,
@@ -312,6 +320,17 @@ def _merge_planned_command(
         isinstance(d, dict) and d.get("worker_exit_code") in (2, 3) for d in dispositions
     )
     missing_ids = plan_block.get("missing_shard_ids", []) if isinstance(plan_block, dict) else []
+    advisory = [
+        row["module_difference"]
+        for row in dispositions
+        if isinstance(row, dict) and row.get("module_difference") in ("different", "unavailable")
+    ]
+    if advisory:
+        typer.echo(
+            f"Client module observation: {advisory.count('different')} different, "
+            f"{advisory.count('unavailable')} unavailable; advisory only.",
+            err=True,
+        )
     console.print(
         f"[green]Merged[/green] planned {len(dispositions)} shard(s) "
         f"(missing={missing_ids}) -> {output}  "
@@ -552,123 +571,19 @@ def _validate_runtime_sha256(value: str) -> str:
     return value
 
 
-def _history_workload_sha256(
-    identity_payload_sha256: str,
-    selection: SelectionIdentity,
-    capability_digest: str,
-    *,
-    module_sha256: str,
-    corpus_sha256: str,
-    runtime_sha256: str,
-    roster_sha256: str,
-) -> str:
-    """Identity a duration-history file must carry to be accepted.
-
-    Binds the IN4 tree payload, the normalised selection, the capability
-    digest, the module/corpus/runtime digests, and the admitted roster:
-    the same filenames under a different provider, corpus, or selector
-    are a different workload and must not reuse costs.
-    """
-    payload = json.dumps(
-        {
-            "in4_payload_sha256": identity_payload_sha256,
-            "module_sha256": module_sha256,
-            "corpus_sha256": corpus_sha256,
-            "runtime_sha256": runtime_sha256,
-            "roster_sha256": roster_sha256,
-            "selection": {
-                "match": selection.match,
-                "marker": selection.marker,
-                "category": selection.category,
-                "skip_slow": selection.skip_slow,
-                "only_slow": selection.only_slow,
-                "disabled_baseline_sha256": selection.disabled_baseline_sha256,
-                "isolation": selection.isolation,
-                "isolation_policy_sha256": selection.isolation_policy_sha256,
-                "destructive": selection.destructive,
-                "ckr_strict": selection.ckr_strict,
-            },
-            "capability_digest": capability_digest,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
-
-
 _safety_reason = safety_reason
 
 
-def _read_duration_history(
-    path: Path | None,
-) -> tuple[DurationHistory, dict[str, float] | None, str | None]:
-    """Read {schema:1, files:{...}, selection_identity_sha256: workload sha}.
-
-    The identity is the _history_workload_sha256 digest; missing/invalid
-    identity, malformed entries, or aggregate overflow downgrade the
-    history to ignored rather than failing the plan.
-    """
+def _independent_duration_history(path: Path | None) -> DurationHistory:
+    """Keep the submitted history receipt, never use it to price independent targets."""
     if path is None:
-        return (
-            DurationHistory(status="absent", receipt_sha256=None, ignored_reason=None),
-            None,
-            None,
-        )
+        return DurationHistory(status="absent", receipt_sha256=None, ignored_reason=None)
     if not path.is_file():
-        raise ValueError(f"duration history file not found: {path}")
-    raw = path.read_bytes()
-    receipt_sha = hashlib.sha256(raw).hexdigest()
-    try:
-        obj = _strict_json_object(raw, "duration history file")
-        allowed = {"schema", "files", "selection_identity_sha256"}
-        if (
-            not {"schema", "files"} <= set(obj) <= allowed
-            or type(obj["schema"]) is not int
-            or obj["schema"] != 1
-        ):
-            raise ValueError("duration history file: expected {schema: 1, files: {...}}")
-        identity_sha = obj.get("selection_identity_sha256")
-        if identity_sha is None:
-            raise ValueError("duration history file: selection_identity_sha256 missing")
-        if (
-            type(identity_sha) is not str
-            or len(identity_sha) != 64
-            or any(c not in "0123456789abcdef" for c in identity_sha)
-        ):
-            raise ValueError("duration history file: invalid selection_identity_sha256")
-        files = obj["files"]
-        if not isinstance(files, dict):
-            raise ValueError("duration history file: 'files' must be an object")
-        costs: dict[str, float] = {}
-        for file_path, seconds in files.items():
-            if (
-                not isinstance(file_path, str)
-                or isinstance(seconds, bool)
-                or not isinstance(seconds, (int, float))
-                or not math.isfinite(seconds)
-                or seconds < 0
-            ):
-                raise ValueError(f"duration history file: invalid entry for {file_path!r}")
-            costs[file_path] = float(seconds)
-        # Individually finite weights can still overflow in aggregate
-        # (two 1e308 entries); such a history downgrades like any other
-        # unusable one instead of crashing placement.
-        math.fsum(costs.values())
-    except (ValueError, OverflowError) as exc:
-        return (
-            DurationHistory(
-                status="ignored",
-                receipt_sha256=receipt_sha,
-                ignored_reason=str(exc),
-            ),
-            None,
-            None,
-        )
-    return (
-        DurationHistory(status="accepted", receipt_sha256=receipt_sha, ignored_reason=None),
-        costs,
-        identity_sha,
+        raise ValueError("duration history file not found")
+    return DurationHistory(
+        status="ignored",
+        receipt_sha256=shard_file_sha256(path),
+        ignored_reason="independent timing identity is unconfirmed",
     )
 
 
@@ -795,6 +710,7 @@ def _cold_file_advisory(placement: list[list[str]]) -> str | None:
 
 
 def plan_shards_command(
+    ctx: typer.Context,
     shards: int = typer.Option(..., "--shards", min=1, help="Number of shards"),
     testcases: Path | None = typer.Option(
         None, "--testcases", help="Testcases root (default: bundled suite)"
@@ -817,15 +733,16 @@ def plan_shards_command(
         "auto", "--interface", "-i", help="Interface version"
     ),
     slot: int = typer.Option(0, "--slot", help="Token-present slot index"),
+    uri: str | None = typer.Option(None, "--uri", help="Select one local token by PKCS#11 URI"),
     isolation: str = typer.Option(
         "file", "--isolation", help="Bound execution isolation: auto, file, or test"
     ),
     destructive: bool = typer.Option(False, "--destructive", help="Enable destructive tests"),
     ckr_strict: bool = typer.Option(False, "--ckr-strict", help="Bind CKR-strict reference mode"),
-    runtime_equivalence_sha256: str = typer.Option(
-        ...,
+    runtime_equivalence_sha256: str | None = typer.Option(
+        None,
         "--runtime-equivalence-sha256",
-        help="SHA-256 of the runtime-equivalence evidence for this plan",
+        help="Optional explicit SHA-256 assertion of runtime-equivalence evidence",
     ),
     vector_layout: str | None = typer.Option(
         None,
@@ -843,7 +760,7 @@ def plan_shards_command(
     duration_history: Path | None = typer.Option(
         None,
         "--duration-history",
-        help="Optional complete, identity-bound file timing JSON; not results.json.",
+        help="Optional history receipt; ignored without comparable independent timings.",
     ),
     out: Path = typer.Option(
         ..., "--out", "--output", "-o", help="Plan bundle directory to create"
@@ -867,7 +784,7 @@ def plan_shards_command(
             ignore_disabled_tests=ignore_disabled_tests,
             module=module,
             interface=interface,
-            slot=slot,
+            target=cli_target_request(ctx, uri),
             isolation=isolation,
             destructive=destructive,
             ckr_strict=ckr_strict,
@@ -895,11 +812,11 @@ def _plan_shards_inner(
     ignore_disabled_tests: bool,
     module: Path,
     interface: str,
-    slot: int,
+    target: TargetSelector,
     isolation: str,
     destructive: bool,
     ckr_strict: bool,
-    runtime_equivalence_sha256: str,
+    runtime_equivalence_sha256: str | None,
     duration_history: Path | None,
     profile_targets: list[str] | None = None,
     whole_files: bool = False,
@@ -920,8 +837,7 @@ def _plan_shards_inner(
         _planner_fail("--match and --category are mutually exclusive")
     if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
         _planner_fail(conflict)
-    if slot < 0:
-        _planner_fail(f"slot must be >= 0 (got {slot})")
+    slot = 0 if target.slot is None else target.slot
     # Closed pytest policy: ambient addopts/plugin injection is refused,
     # and collection children run with plugin autoload disabled (the
     # product plugin is loaded explicitly via -p), so no ambient plugin
@@ -959,8 +875,12 @@ def _plan_shards_inner(
             files.add(file)
         targets = sorted(map(str, files))
 
-    runtime_sha = _validate_runtime_sha256(runtime_equivalence_sha256)
-    history, estimated_costs, history_identity_sha = _read_duration_history(duration_history)
+    runtime_sha = (
+        None
+        if runtime_equivalence_sha256 is None
+        else _validate_runtime_sha256(runtime_equivalence_sha256)
+    )
+    history = _independent_duration_history(duration_history)
 
     data_dir = resolve_data_dir()
     file_facts: dict[str, tuple[int, str]] = {}
@@ -981,7 +901,14 @@ def _plan_shards_inner(
     # the dynamic loader searches its own paths, so hash and probe
     # could otherwise bind different libraries.
     module = module.resolve()
-    module_sha = shard_file_sha256(module)
+    initial_module = observe_client_module(module)
+    if initial_module.unavailable_reason in ("changed_during_read", "not_available", "not_regular"):
+        _planner_fail("module changed during planning; refusing to bind")
+    request = (
+        bind_request_module(private_target_request(target), module, interface)
+        if target.uri is not None
+        else None
+    )
 
     _plan_tmp = tempfile.TemporaryDirectory(prefix="pkcs11-check-plan-")
     tmp = _plan_tmp.__enter__()
@@ -993,30 +920,51 @@ def _plan_shards_inner(
         pinned_ini = Path(tmp) / "pinned-pytest.ini"
         pinned_ini.write_text("[pytest]\n", encoding="utf-8")
         with public_profile_credentials() if profile_targets else nullcontext():
-            manifest = run_preflight_subprocess(
-                module,
-                interface=interface,
-                slot=slot,
-                timeout=120,
-                output_path=manifest_path,
-            )
+            if request is None:
+                manifest = run_preflight_subprocess(
+                    module, interface=interface, slot=slot, timeout=120, output_path=manifest_path
+                )
+            else:
+                manifest = run_preflight_subprocess(
+                    module,
+                    interface=interface,
+                    slot=slot,
+                    timeout=120,
+                    output_path=manifest_path,
+                    target_request=request,
+                )
         if manifest.status != "ok":
             _planner_fail(f"planner preflight refused admission (status={manifest.status})")
+        if manifest.error or any("error" in info for info in manifest.mechanism_info.values()):
+            _planner_fail("planner preflight reported errors; refusing before collection")
+        binding = None
+        if request is not None:
+            proof = manifest.target_proof
+            if (
+                proof is None
+                or manifest.slot_index != proof.slot_index
+                or type(manifest.selected_slot_id) is not int
+                or manifest.selected_slot_id != proof.raw_id
+            ):
+                _planner_fail("planner preflight did not confirm the requested local target")
+            require_request_module(request, module, interface)
+            binding = (request, proof)
+            slot = proof.slot_index
+        elif manifest.slot_index != slot:
+            _planner_fail("planner preflight selected an unexpected slot ordinal")
         preflight_raw = manifest_path.read_bytes()
         capability = capability_identity_v1(manifest)
-        if manifest.error or any("error" in info for info in manifest.mechanism_info.values()):
-            _planner_fail(
-                "planner preflight reported errors; refusing before collection: "
-                f"{manifest.error or 'mechanism sampler error'}"
-            )
 
         with public_profile_credentials() if profile_targets else nullcontext():
-            child_env = {
-                **os.environ,
-                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-                # Resolve the corpus the parent hashed, never a different root.
-                "PKCS11_CHECK_DATA_DIR": str(data_dir),
-            }
+            child_env = child_target_environment(
+                {
+                    **os.environ,
+                    "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                    # Resolve the corpus the parent hashed, never a different root.
+                    "PKCS11_CHECK_DATA_DIR": str(data_dir),
+                },
+                binding=binding,
+            )
 
         def collect_portable(
             targets: list[str], args: list[str]
@@ -1153,54 +1101,13 @@ def _plan_shards_inner(
             destructive=destructive,
             ckr_strict=ckr_strict,
         )
-        # History identity binds to the workload (trees + selection +
-        # capabilities): a history bound to a different workload is
-        # ignored outright, never silently consumed under this plan.
-        # Canonical JSONL framing (same as roster sidecars): portable
-        # ids may contain literal newlines, so plain joining is ambiguous.
-        roster_sha256 = _node_digest(admitted)
-        workload_sha256 = _history_workload_sha256(
-            identity_early.payload_sha256(),
-            selection,
-            capability.digest(),
-            module_sha256=module_sha,
-            corpus_sha256=corpus.sha256 or "",
-            runtime_sha256=runtime_sha,
-            roster_sha256=roster_sha256,
-        )
-        if history.status == "accepted" and history_identity_sha != workload_sha256:
-            history = DurationHistory(
-                status="ignored",
-                receipt_sha256=history.receipt_sha256,
-                ignored_reason="duration history identity does not match this selection",
-            )
-            estimated_costs = None
-
-        # Duration history is accepted only when complete for the admitted
-        # files (spec01); anything else downgrades to an ignored receipt.
-        if history.status == "accepted" and estimated_costs is not None:
-            if set(estimated_costs) != admitted_files:
-                history = DurationHistory(
-                    status="ignored",
-                    receipt_sha256=history.receipt_sha256,
-                    ignored_reason=("duration history does not cover exactly the admitted files"),
-                )
-                estimated_costs = None
-
-        guard_single_owner = not whole_files and not vector_files and history.status != "accepted"
+        guard_single_owner = not whole_files and not vector_files
         spread = False
         # Per-shard recomposition (spec step 6): recollect each shard's scoped
         # targets under the same selection and prove exact recomposition
         # BEFORE anything is published.
         if admitted:
             if vector_files:
-                if history.status == "accepted":
-                    history = DurationHistory(
-                        status="ignored",
-                        receipt_sha256=history.receipt_sha256,
-                        ignored_reason="file history is not a vector cost model",
-                    )
-                    estimated_costs = None
                 slots = partition_cases(by_file, vector_files, shards, algorithm=vector_algorithm)
                 placement = [sorted({n.partition("::")[0] for n in group}) for group in slots]
             else:
@@ -1212,13 +1119,12 @@ def _plan_shards_inner(
                 placement, _, spread = place_planned_files(
                     by_file,
                     shards,
-                    duration_by_unit=estimated_costs,
+                    duration_by_unit=None,
                     guard_single_owner=guard_single_owner,
                 )
-                if history.status != "accepted":
-                    advisory = _cold_file_advisory(placement)
-                    if advisory is not None:
-                        _err.print(advisory, soft_wrap=True)
+                advisory = _cold_file_advisory(placement)
+                if advisory is not None:
+                    _err.print(advisory, soft_wrap=True)
             sel_args = selection_args(
                 match=match,
                 marker=marker,
@@ -1313,13 +1219,21 @@ def _plan_shards_inner(
             _planner_fail("corpus changed during planning; refusing to bind")
         corpus = corpus_final
         corpus_sha256_bound = corpus_final.sha256
-        module_sha_final = shard_file_sha256(module)
-        if module_sha_final != module_sha:
-            _planner_fail(
-                "module changed during planning; refusing to bind capabilities "
-                "from a different module than the bound digest"
-            )
-        module_sha = module_sha_final
+        final_module = observe_client_module(module)
+        if final_module.unavailable_reason in (
+            "changed_during_read",
+            "not_available",
+            "not_regular",
+        ) or (
+            initial_module.sha256 is not None
+            and final_module.sha256 is not None
+            and initial_module.sha256 != final_module.sha256
+        ):
+            _planner_fail("module changed during planning; refusing to bind")
+        if request is not None:
+            require_request_module(request, module, interface)
+        # Do not publish a late-only hash as the observation of a run we could not hash earlier.
+        observed_module = initial_module if initial_module.sha256 is None else final_module
         identity = collection_identity_v2(Path(__file__).resolve().parent.parent, root)
         if identity.payload_sha256() != identity_early.payload_sha256():
             _planner_fail("package or collected-root tree changed during planning")
@@ -1336,13 +1250,15 @@ def _plan_shards_inner(
             corpus_receipt_sha256=corpus_sha256_bound,
             product_tree_sha256=identity.payload_sha256(),
             package_version=str(_package_version),
-            module_sha256=module_sha,
+            schema=INDEPENDENT_SCHEMA,
+            target_policy=TargetPolicy(slot_index=target.slot),
+            planner_module_observation=observed_module,
+            module_sha256=None,
             runtime_equivalence_sha256=runtime_sha,
             requested_interface=interface,
-            slot_selector_value=int(slot),
+            slot_selector_value=None,
             duration_history=history,
             planner_preflight_raw=preflight_raw,
-            estimated_costs=estimated_costs,
             guard_single_owner=guard_single_owner,
             vector_files=vector_files,
             vector_algorithm=vector_algorithm,
@@ -1350,6 +1266,12 @@ def _plan_shards_inner(
         console.print(f"plan_id: {plan.plan_id}")
         console.print(f"transport_id: {plan.transport_id}")
         console.print(f"plan_dir: {out}")
+        if observed_module.sha256 is None:
+            _err.print(
+                "Planner client module digest unavailable; backend equivalence is not inferred."
+            )
+        if history.status == "ignored":
+            _err.print("Duration history ignored: independent timing identity is unconfirmed.")
         if plan.vector_files:
             console.print(
                 f"{plan.vector_algorithm}: {len(plan.vector_files)} declared file(s), "
@@ -1357,12 +1279,11 @@ def _plan_shards_inner(
             )
         else:
             status = plan.duration_history.status
-            basis = "file-duration-history" if status == "accepted" else "basename-hints"
             layout = "spread-single-owner" if spread else "lpt"
             console.print(
-                f"whole-files: weights={basis} history={status} layout={layout}", soft_wrap=True
+                f"whole-files: weights=basename-hints history={status} layout={layout}",
+                soft_wrap=True,
             )
-            console.print(f"selection_identity_sha256: {workload_sha256}", soft_wrap=True)
         for assignment in plan.shards:
             console.print(
                 f"shard {assignment.shard_id}: ids={len(assignment.nodeids)} "

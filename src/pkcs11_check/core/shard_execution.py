@@ -22,8 +22,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.independent_receipt_evidence import (
+    IndependentReceiptEvidence,
+    ReceiptWorkerBinding,
+)
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.shard_plan import (
+    INDEPENDENT_SCHEMA,
     ReconciliationProblem,
     ShardPlan,
     ShardPlanError,
@@ -33,6 +38,11 @@ from pkcs11_check.core.shard_plan import (
     _require_sha256,
     _strict_parse_json,
     load_shard_plan,
+)
+from pkcs11_check.core.worker_observations import (
+    ClientModuleObservation,
+    ObservationComparison,
+    compare_client_modules,
 )
 
 ATTEMPT_ID_ENV = "PKCS11_CHECK_ATTEMPT_ID"
@@ -88,6 +98,7 @@ class ShardBinding:
     #: For declared files only: reprove the full admitted file before
     #: projecting this worker. Never count sibling cases as disabled.
     vector_parents: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    worker_bindings: tuple[ReceiptWorkerBinding, ...] = ()
 
     def __post_init__(self) -> None:
         _require_int(self.shard_index, "shard_index")
@@ -97,6 +108,13 @@ class ShardBinding:
             )
         validate_bounded_id(self.attempt_id, "attempt_id")
         validate_bounded_id(self.resource_id, "resource_id")
+        if self.worker_bindings:
+            if self.plan.schema != INDEPENDENT_SCHEMA:
+                raise ShardAdmissionError("Legacy plan cannot bind independent workers")
+            try:
+                IndependentReceiptEvidence(self.worker_bindings)
+            except ValueError as exc:
+                raise ShardAdmissionError(str(exc)) from exc
         if self.options_digest is not None:
             _require_sha256(self.options_digest, "binding options digest")
         if self.attempt_dir is not None and not isinstance(self.attempt_dir, Path):
@@ -186,13 +204,7 @@ def _optional_sha256(value: Any, label: str) -> str | None:
 
 @dataclass(frozen=True)
 class ShardReceiptV2:
-    """Schema-2 worker receipt (CI4 producer; CI5 consumer via adapter).
-
-    ``expected_module_sha256`` always binds the plan value (CI2 adapter
-    converts with it); ``observed_module_sha256`` is null at started and
-    for a missing module, the real hash otherwise. ``completed`` requires
-    observed == expected.
-    """
+    """Legacy receipt or explicitly versioned independent worker evidence."""
 
     schema: int
     plan_id: str
@@ -200,8 +212,8 @@ class ShardReceiptV2:
     shard_id: int
     attempt_id: str
     resource_id: str
-    runtime_equivalence_sha256: str
-    expected_module_sha256: str
+    runtime_equivalence_sha256: str | None
+    expected_module_sha256: str | None
     observed_module_sha256: str | None
     state: str
     expected_count: int
@@ -220,13 +232,33 @@ class ShardReceiptV2:
     public_exit_class: str | None
     worker_exit_code: int | None
     options_digest: str | None
+    planner_module_observation: ClientModuleObservation | None = None
+    worker_evidence: IndependentReceiptEvidence | None = None
+
+    @property
+    def module_difference(self) -> ObservationComparison | None:
+        if self.planner_module_observation is None or self.worker_evidence is None:
+            return None
+        actual = self.worker_evidence.local_module
+        return (
+            None
+            if actual is None
+            else compare_client_modules(self.planner_module_observation, actual)
+        )
+
+    @property
+    def usable_local_module_observation(self) -> bool:
+        if self.schema != INDEPENDENT_SCHEMA:
+            return self.observed_module_sha256 == self.expected_module_sha256
+        actual = None if self.worker_evidence is None else self.worker_evidence.local_module
+        return actual is not None and actual.unavailable_reason != "changed_during_read"
 
     def _is_completed_shape(self) -> bool:
         """The full completed predicate, shared by both terminal branches."""
         return (
             self.unaccounted_count == 0
             and self.unaccounted_digest is None
-            and self.observed_module_sha256 == self.expected_module_sha256
+            and self.usable_local_module_observation
             and self.observed_count == self.expected_count
             and self.observed_digest == self.expected_digest
             and self.completion_evidence == "complete"
@@ -251,13 +283,33 @@ class ShardReceiptV2:
         )
 
     def __post_init__(self) -> None:
-        if type(self.schema) is not int or self.schema != 2:
+        if type(self.schema) is not int or self.schema not in (2, INDEPENDENT_SCHEMA):
             raise ShardAdmissionError(f"unsupported shard receipt schema: {self.schema!r}")
         _require_int(self.shard_id, "receipt shard_id")
         validate_bounded_id(self.attempt_id, "receipt attempt_id")
         validate_bounded_id(self.resource_id, "receipt resource_id")
-        _require_sha256(self.runtime_equivalence_sha256, "receipt runtime equivalence")
-        _require_sha256(self.expected_module_sha256, "receipt expected module")
+        if self.schema == INDEPENDENT_SCHEMA:
+            _optional_sha256(self.runtime_equivalence_sha256, "receipt runtime equivalence")
+            if (
+                not isinstance(self.planner_module_observation, ClientModuleObservation)
+                or not isinstance(self.worker_evidence, IndependentReceiptEvidence)
+                or self.planner_module_observation.sha256 != self.expected_module_sha256
+            ):
+                raise ShardAdmissionError("Invalid independent receipt observation envelope")
+            actual = self.worker_evidence.local_module
+            if (None if actual is None else actual.sha256) != self.observed_module_sha256:
+                raise ShardAdmissionError("Independent receipt local module fields disagree")
+            try:
+                self.worker_evidence.validate_for(
+                    self.attempt_id, state=self.state, outcome_count=self.outcome_count
+                )
+            except ValueError as exc:
+                raise ShardAdmissionError(str(exc)) from exc
+        else:
+            if self.planner_module_observation is not None or self.worker_evidence is not None:
+                raise ShardAdmissionError("Legacy receipt cannot carry independent worker evidence")
+            _require_sha256(self.runtime_equivalence_sha256, "receipt runtime equivalence")
+            _require_sha256(self.expected_module_sha256, "receipt expected module")
         _require_sha256(self.expected_digest, "receipt expected digest")
         object.__setattr__(
             self,
@@ -428,8 +480,14 @@ _RECEIPT_KEYS = frozenset(
 )
 
 
+_INDEPENDENT_KEYS = (_RECEIPT_KEYS - {"expected_module_sha256", "observed_module_sha256"}) | {
+    "planner_module_observation",
+    "worker_evidence",
+}
+
+
 def receipt_to_canonical_dict(receipt: ShardReceiptV2) -> dict[str, Any]:
-    payload = {
+    payload: dict[str, Any] = {
         "schema": receipt.schema,
         "plan_id": receipt.plan_id,
         "transport_id": receipt.transport_id,
@@ -457,6 +515,13 @@ def receipt_to_canonical_dict(receipt: ShardReceiptV2) -> dict[str, Any]:
         "worker_exit_code": receipt.worker_exit_code,
         "options_digest": receipt.options_digest,
     }
+    if receipt.schema == INDEPENDENT_SCHEMA:
+        assert (
+            receipt.planner_module_observation is not None and receipt.worker_evidence is not None
+        )
+        del payload["expected_module_sha256"], payload["observed_module_sha256"]
+        payload["planner_module_observation"] = receipt.planner_module_observation.to_dict()
+        payload["worker_evidence"] = receipt.worker_evidence.to_dict()
     return payload
 
 
@@ -528,8 +593,24 @@ def write_shard_receipt(path: Path, receipt: ShardReceiptV2) -> None:
         existing = load_shard_receipt(path)
         if existing.state != "started":
             raise ShardAdmissionError("refusing to overwrite a terminal shard receipt")
-        if existing.identity_tuple() != receipt.identity_tuple():
+        if (
+            existing.schema != receipt.schema
+            or existing.identity_tuple() != receipt.identity_tuple()
+            or existing.planner_module_observation != receipt.planner_module_observation
+        ):
             raise ShardAdmissionError("receipt identity does not match the started receipt")
+        if receipt.schema == INDEPENDENT_SCHEMA:
+            assert existing.worker_evidence is not None and receipt.worker_evidence is not None
+            before, after = existing.worker_evidence.bindings, receipt.worker_evidence.bindings
+            if len(before) != len(after) or any(
+                a.worker_id != b.worker_id
+                or (a.slot_index is not None and a.slot_index != b.slot_index)
+                or (a.raw_slot_id is not None and a.raw_slot_id != b.raw_slot_id)
+                for a, b in zip(before, after, strict=True)
+            ):
+                raise ShardAdmissionError(
+                    "Independent worker mapping differs from the started receipt"
+                )
         if receipt.state == "started":
             raise ShardAdmissionError("started receipt already published for this attempt")
     data = _canonical_receipt_bytes(receipt_to_canonical_dict(receipt))
@@ -581,7 +662,10 @@ def load_shard_receipt_with_digest(path: Path) -> tuple[ShardReceiptV2, str]:
         payload = _strict_parse_json(raw, f"shard receipt {path}")
     except (ShardPlanError, ValueError, RecursionError) as exc:
         raise ShardAdmissionError(f"malformed shard receipt {path}: {exc}") from exc
-    if not isinstance(payload, dict) or set(payload) != set(_RECEIPT_KEYS):
+    if not isinstance(payload, dict):
+        raise ShardAdmissionError(f"shard receipt {path} is not an object")
+    keys = _INDEPENDENT_KEYS if payload.get("schema") == INDEPENDENT_SCHEMA else _RECEIPT_KEYS
+    if set(payload) != keys:
         raise ShardAdmissionError(f"shard receipt {path} has missing/unknown keys")
     nodeids = payload["unaccounted_nodeids"]
     if not isinstance(nodeids, list) or not all(isinstance(n, str) for n in nodeids):
@@ -598,6 +682,11 @@ def load_shard_receipt_with_digest(path: Path) -> tuple[ShardReceiptV2, str]:
 def _receipt_from_payload(payload: dict[str, Any]) -> ShardReceiptV2:
     nodeids = payload["unaccounted_nodeids"]
     artifacts = payload["artifact_sha256"]
+    planner = None
+    workers = None
+    if payload["schema"] == INDEPENDENT_SCHEMA:
+        planner = ClientModuleObservation.from_dict(payload["planner_module_observation"])
+        workers = IndependentReceiptEvidence.from_dict(payload["worker_evidence"])
     return ShardReceiptV2(
         schema=payload["schema"],
         plan_id=payload["plan_id"],
@@ -606,8 +695,14 @@ def _receipt_from_payload(payload: dict[str, Any]) -> ShardReceiptV2:
         attempt_id=payload["attempt_id"],
         resource_id=payload["resource_id"],
         runtime_equivalence_sha256=payload["runtime_equivalence_sha256"],
-        expected_module_sha256=payload["expected_module_sha256"],
-        observed_module_sha256=payload["observed_module_sha256"],
+        expected_module_sha256=payload["expected_module_sha256"]
+        if planner is None
+        else planner.sha256,
+        observed_module_sha256=(
+            payload["observed_module_sha256"]
+            if workers is None
+            else (None if workers.local_module is None else workers.local_module.sha256)
+        ),
         state=payload["state"],
         expected_count=payload["expected_count"],
         expected_digest=payload["expected_digest"],
@@ -625,6 +720,8 @@ def _receipt_from_payload(payload: dict[str, Any]) -> ShardReceiptV2:
         public_exit_class=payload["public_exit_class"],
         worker_exit_code=payload["worker_exit_code"],
         options_digest=payload["options_digest"],
+        planner_module_observation=planner,
+        worker_evidence=workers,
     )
 
 
@@ -638,8 +735,11 @@ def adapt_receipt(
     terminal incomplete (missing/mismatched module, drift) converts with
     the EXPECTED module hash so CI2 reports incomplete_shard, not foreign.
     """
+    schema = INDEPENDENT_SCHEMA if plan.schema == INDEPENDENT_SCHEMA else 2
     if (
-        receipt.plan_id != plan.plan_id
+        receipt.schema != schema
+        or receipt.planner_module_observation != plan.planner_module_observation
+        or receipt.plan_id != plan.plan_id
         or receipt.transport_id != plan.transport_id
         or receipt.runtime_equivalence_sha256 != plan.runtime_equivalence_sha256
         or receipt.expected_module_sha256 != plan.module_sha256
@@ -679,10 +779,7 @@ def adapt_receipt(
             receipt.shard_id,
             f"incomplete receipt with outcomes lacks accounted digest (shard {receipt.shard_id})",
         )
-    if (
-        receipt.state == "completed"
-        and receipt.observed_module_sha256 != receipt.expected_module_sha256
-    ):
+    if receipt.state == "completed" and not receipt.usable_local_module_observation:
         return None, ReconciliationProblem(
             "foreign_receipt",
             receipt.shard_id,
@@ -691,7 +788,7 @@ def adapt_receipt(
     assert receipt.public_exit_class is not None  # validated for terminal states
     return (
         ShardReceipt(
-            schema=1,
+            schema=INDEPENDENT_SCHEMA if schema == INDEPENDENT_SCHEMA else 1,
             plan_id=receipt.plan_id,
             transport_id=receipt.transport_id,
             shard_id=receipt.shard_id,
@@ -877,7 +974,6 @@ def validate_effective_options(plan: ShardPlan, effective: Mapping[str, Any]) ->
     selection = plan.selection
     bound: tuple[tuple[str, Any], ...] = (
         ("interface", plan.requested_interface),
-        ("slot", plan.slot_selector_value),
         ("isolation", selection.isolation),
         ("destructive", selection.destructive),
         ("ckr_strict", selection.ckr_strict),
@@ -888,6 +984,14 @@ def validate_effective_options(plan: ShardPlan, effective: Mapping[str, Any]) ->
         ("only_slow", selection.only_slow),
         ("disabled_baseline_sha256", selection.disabled_baseline_sha256),
     )
+    if plan.schema != INDEPENDENT_SCHEMA or plan.slot_selector_value is not None:
+        bound = (*bound, ("slot", plan.slot_selector_value))
+    if plan.schema == INDEPENDENT_SCHEMA:
+        if plan.target_policy is None:
+            raise ShardAdmissionError("Independent plan has no target policy")
+        if plan.target_policy.intent_sha256 is not None:
+            if effective.get("target_intent_sha256") != plan.target_policy.intent_sha256:
+                raise ShardAdmissionError("Effective private target intent does not match plan")
     for field_name, expected in bound:
         if field_name not in effective:
             raise ShardAdmissionError(f"effective options missing required field {field_name}")
@@ -954,22 +1058,15 @@ def admit_shard_binding(
         raise ShardAdmissionError("--shard-plan requires --shard-attempt-id")
     if resource_id is None:
         raise ShardAdmissionError("--shard-plan requires --shard-resource-id")
-    if runtime_equivalence_sha256 is None:
-        raise ShardAdmissionError("--shard-plan requires --runtime-equivalence-sha256")
     validate_bounded_id(attempt_id, "attempt_id")
     validate_bounded_id(resource_id, "resource_id")
-    if (
-        _BOUNDED_ID_RE.fullmatch(runtime_equivalence_sha256) is None
-        or len(runtime_equivalence_sha256) != 64
-    ):
-        raise ShardAdmissionError("--runtime-equivalence-sha256 must be a sha256 hex digest")
-    try:
-        int(runtime_equivalence_sha256, 16)
-    except ValueError as exc:
-        raise ShardAdmissionError(
-            "--runtime-equivalence-sha256 must be a sha256 hex digest"
-        ) from exc
     plan = load_shard_plan(plan_path, testcases_root=testcases_root)
+    if runtime_equivalence_sha256 is None and (
+        plan.schema != INDEPENDENT_SCHEMA or plan.runtime_equivalence_sha256 is not None
+    ):
+        raise ShardAdmissionError("--shard-plan requires --runtime-equivalence-sha256")
+    if runtime_equivalence_sha256 is not None:
+        _require_sha256(runtime_equivalence_sha256, "--runtime-equivalence-sha256")
     if runtime_equivalence_sha256 != plan.runtime_equivalence_sha256:
         raise ShardAdmissionError(
             "runtime-equivalence-sha256 does not match the plan runtime identity"
@@ -987,8 +1084,15 @@ def admit_shard_binding(
 def build_started_receipt(binding: ShardBinding) -> ShardReceiptV2:
     """The started row: identity only, every observed field null."""
     plan = binding.plan
+    independent = plan.schema == INDEPENDENT_SCHEMA
+    workers = None
+    if independent:
+        workers = IndependentReceiptEvidence(
+            binding.worker_bindings
+            or (ReceiptWorkerBinding("worker-1", plan.slot_selector_value, None),)
+        )
     return ShardReceiptV2(
-        schema=2,
+        schema=INDEPENDENT_SCHEMA if independent else 2,
         plan_id=plan.plan_id,
         transport_id=plan.transport_id,
         shard_id=binding.shard_id,
@@ -1014,6 +1118,8 @@ def build_started_receipt(binding: ShardBinding) -> ShardReceiptV2:
         public_exit_class=None,
         worker_exit_code=None,
         options_digest=binding.options_digest,
+        planner_module_observation=plan.planner_module_observation,
+        worker_evidence=workers,
     )
 
 
@@ -1032,6 +1138,7 @@ def build_terminal_receipt(
     terminal_reason: str | None,
     public_exit_class: str,
     worker_exit_code: int,
+    worker_evidence: IndependentReceiptEvidence | None = None,
 ) -> ShardReceiptV2:
     """Terminal row binding the observed roster, outcomes, and artifacts.
 
@@ -1042,8 +1149,17 @@ def build_terminal_receipt(
     plan = binding.plan
     accounted = tuple(sorted(set(accounted_nodeids)))
     unaccounted = tuple(sorted(set(unaccounted_nodeids)))
+    independent = plan.schema == INDEPENDENT_SCHEMA
+    if independent and worker_evidence is not None:
+        actual = worker_evidence.local_module
+        observed = None if actual is None else actual.sha256
+        if observed_module_sha256 is not None and observed_module_sha256 != observed:
+            raise ShardAdmissionError(
+                "Explicit local module digest conflicts with worker observation"
+            )
+        observed_module_sha256 = observed
     return ShardReceiptV2(
-        schema=2,
+        schema=INDEPENDENT_SCHEMA if independent else 2,
         plan_id=plan.plan_id,
         transport_id=plan.transport_id,
         shard_id=binding.shard_id,
@@ -1069,4 +1185,6 @@ def build_terminal_receipt(
         public_exit_class=public_exit_class,
         worker_exit_code=worker_exit_code,
         options_digest=binding.options_digest,
+        planner_module_observation=plan.planner_module_observation,
+        worker_evidence=worker_evidence,
     )

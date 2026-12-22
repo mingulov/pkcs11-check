@@ -37,7 +37,7 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +94,7 @@ from pkcs11_check.core.shard_execution import (
     load_shard_receipt_with_digest,
 )
 from pkcs11_check.core.shard_plan import (
+    INDEPENDENT_SCHEMA,
     ShardAssignment,
     ShardPlan,
     ShardReceipt,
@@ -1926,10 +1927,17 @@ def _validate_planned_artifacts(
         # The adapter binds the EXPECTED module to retain a diagnostic
         # for an interrupted worker. That does not admit a prefix to
         # the pool. Check every artifact hash before this exclusion.
-        if receipt.observed_module_sha256 is None:
-            return None, "module-unobserved"
-        if receipt.observed_module_sha256 != receipt.expected_module_sha256:
-            return None, "module-different"
+        if receipt.schema == INDEPENDENT_SCHEMA:
+            assert receipt.worker_evidence is not None
+            if receipt.worker_evidence.local_module is None:
+                return None, "module-unobserved"
+            if not receipt.usable_local_module_observation:
+                return None, "module-changed-during-observation"
+        else:
+            if receipt.observed_module_sha256 is None:
+                return None, "module-unobserved"
+            if not receipt.usable_local_module_observation:
+                return None, "module-different"
         # The fault funnel can retain a prefix without recollection
         # fields. Keep validating those ledgers below, but never pool
         # results when a recorded recollection contradicts the plan.
@@ -1951,34 +1959,30 @@ def _validate_planned_artifacts(
         return None, str(exc)
 
 
-def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str]) -> set[str]:
-    """Distinct assigned winners with passing-call evidence, never bare test names.
+def _assigned_report_owner(raw: str, domain: Collection[str]) -> str | None:
+    """Resolve an exact portable case or an unambiguous whole path suffix."""
+    nodeid = normalize_nodeid(raw)
+    if nodeid in domain:
+        return nodeid
+    head, sep, tail = nodeid.partition("::")
+    match: str | None = None
+    while "/" in head:
+        head = head.partition("/")[2]
+        candidate = head + sep + tail
+        if candidate in domain:
+            if match is not None:
+                return None
+            match = candidate
+    return match
 
-    Prefer exact portable IDs. A prefixed worker path can be attributed only
-    when one whole file suffix plus the entire parameter tail is unique.
-    An ambiguous suffix does not prove either assignment.
-    """
-    owners: set[str] = set()
-    for raw, outcome in winners.items():
-        if outcome != "passed":
-            continue
-        nodeid = normalize_nodeid(raw)
-        if nodeid in ledger:
-            owners.add(nodeid)
-            continue
-        head, sep, tail = nodeid.partition("::")
-        match: str | None = None
-        while "/" in head:
-            head = head.partition("/")[2]
-            candidate = head + sep + tail
-            if candidate in ledger:
-                if match is not None:
-                    match = None
-                    break
-                match = candidate
-        if match is not None:
-            owners.add(match)
-    return owners
+
+def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str]) -> set[str]:
+    """Distinct assigned winners with passing-call evidence, never bare test names."""
+    return {
+        owner
+        for raw, outcome in winners.items()
+        if outcome == "passed" and (owner := _assigned_report_owner(raw, ledger)) is not None
+    }
 
 
 def _recompute_planned_shard(
@@ -2052,6 +2056,20 @@ def _recompute_planned_shard(
     _ledger_outcome_by_node, outcome_counts = _planned_outcomes(
         present["outcomes"], source / "outcomes.jsonl", receipt, assignment
     )
+    independent_scope = None
+    if receipt.schema == INDEPENDENT_SCHEMA:
+        assert receipt.worker_evidence is not None
+        independent_scope = frozenset(assignment.nodeids)
+        try:
+            receipt.worker_evidence.verify_issued_scopes(
+                payload.get("independent_worker_units"),
+                assigned=independent_scope,
+                accounted=frozenset(_ledger_outcome_by_node),
+            )
+        except ValueError as exc:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: worker receipt scope refused: {exc}"
+            ) from None
     diag_counts = _planned_diagnostics(
         present["diagnostics"], source / "diagnostics.jsonl", receipt, assignment
     )
@@ -2086,6 +2104,11 @@ def _recompute_planned_shard(
         present["report"], source / "report.jsonl", completed=receipt.state == "completed"
     ):
         kind = row.get("$report_type")
+        if independent_scope is not None and not isinstance(kind, str):
+            # Some downstream legacy readers interpret an untyped row as a TestReport.
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: independent worker report lacks an explicit record type"
+            )
         if kind != "TestReport":
             # Lifecycle diagnostics are not case outcomes. Like a
             # failing test, however, they preclude a clean completion.
@@ -2100,6 +2123,15 @@ def _recompute_planned_shard(
                 )
             continue
         nodeid_value = row.get("nodeid")
+        if independent_scope is not None and (
+            not isinstance(nodeid_value, str)
+            or not nodeid_value
+            or _assigned_report_owner(nodeid_value, independent_scope)
+            not in _ledger_outcome_by_node
+        ):
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: report phase outside verified worker scope"
+            )
         if not isinstance(nodeid_value, str) or not nodeid_value:
             continue
         mapped = _map_record_outcome(row)
@@ -2115,20 +2147,25 @@ def _recompute_planned_shard(
             _winning[nodeid_value] = effective
     for outcome_name in _winning.values():
         report_counts[outcome_name] = report_counts.get(outcome_name, 0) + 1
-    if receipt.state == "completed" and summary.get("passed", 0):
+    if independent_scope is not None or (receipt.state == "completed" and summary.get("passed", 0)):
         # A skip may have no report; a crash may be followed by a
         # passing confirmation. Neither a ledger entry alone nor a
         # diagnostic can manufacture an ordinary passing call.
         pass_owners = _assigned_pass_owners(_winning, _ledger_outcome_by_node)
+        if independent_scope is not None:
+            pass_owners = {n for n in pass_owners if _ledger_outcome_by_node[n] == "passed"}
         for ledger_id, ledger_result in _ledger_outcome_by_node.items():
             if ledger_result == "passed" and ledger_id not in pass_owners:
                 raise PlannedMergeRefusedError(
                     f"shard {receipt.shard_id}: ledger pass without a winning "
                     f"passing call for {ledger_id!r:.120}"
                 )
-        if summary["passed"] > len(pass_owners):
+        published_passes = summary.get("passed", 0)
+        if published_passes > len(pass_owners) or (
+            independent_scope is not None and published_passes != len(pass_owners)
+        ):
             raise PlannedMergeRefusedError(
-                f"shard {receipt.shard_id}: summary passed counter exceeds "
+                f"shard {receipt.shard_id}: summary passed counter does not agree with "
                 "distinct winning passing calls"
             )
     # Ledger allowance (tier-2 R21 Critical, generalizing the static-
@@ -2371,6 +2408,14 @@ def merge_planned_shard_dirs(
                 # I2), not just counted.
                 "unaccounted_nodeids": sorted(receipt.unaccounted_nodeids),
             }
+            if receipt.schema == INDEPENDENT_SCHEMA:
+                assert receipt.worker_evidence is not None
+                local = receipt.worker_evidence.local_module
+                disposition["local_module_observation"] = None if local is None else local.to_dict()
+                disposition["module_difference"] = receipt.module_difference
+                disposition["worker_observations"] = [
+                    row.to_dict() for row in receipt.worker_evidence.resources
+                ]
             if shard_id in accepted_ids:
                 captured = input_root / str(shard_id)
                 payload, reason = _validate_planned_artifacts(
@@ -2381,6 +2426,20 @@ def merge_planned_shard_dirs(
                     disposition["exclusion_reason"] = reason
                 else:
                     included_payloads[shard_dir] = (shard_id, payload, captured)
+                    if receipt.worker_evidence is not None:
+                        proved = {
+                            row["ordinal"]: row["nodeids"]
+                            for row in payload["independent_worker_units"]
+                        }
+                        disposition["worker_units"] = [
+                            {
+                                **row.to_dict(),
+                                "nodeids": proved[row.ordinal]
+                                if row.disposition == "verified"
+                                else [],
+                            }
+                            for row in receipt.worker_evidence.units
+                        ]
             else:
                 disposition["included"] = False
             dispositions.append(disposition)

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pkcs11_check.core.shard_plan import ShardPlan, load_shard_plan
+from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA, ShardPlan, load_shard_plan
 from pkcs11_check.core.vector_receipts import COVERAGE_FILE, _records, accepted_vector_measurement
 from pkcs11_check.core.vector_workload import vector_workload
 
@@ -68,10 +68,16 @@ def project_vector_costs_v1(
     """Project historical vector call envelopes, never forecast wall time."""
     if not accepted_vector_measurement(source, block, summary):
         return _ignored("unaccepted-source")
+    if source.schema == INDEPENDENT_SCHEMA:
+        # A checked mask scopes correctness, not a compatible performance domain.
+        # Independent targets can share a client and capability view yet differ here.
+        return _ignored("independent-performance-domain-unconfirmed")
     try:
         target = load_shard_plan(target_path)
     except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError, OverflowError):
         return _ignored("invalid-target")
+    if target.schema == INDEPENDENT_SCHEMA:
+        return _ignored("independent-performance-domain-unconfirmed")
     # Same execution scope as --preserve-vector-checks. Structural comparison
     # avoids hashing the full rosters solely to decide advisory compatibility.
     if vector_workload(source) != vector_workload(target):

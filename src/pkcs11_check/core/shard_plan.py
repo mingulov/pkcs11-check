@@ -37,7 +37,7 @@ import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Self
 
 from pkcs11_check.core.preflight import (
     CapabilityCatalogEntryV1,
@@ -45,12 +45,17 @@ from pkcs11_check.core.preflight import (
     observed_mechanism_flags,
 )
 from pkcs11_check.core.sharding import place_planned_files
+from pkcs11_check.core.worker_observations import ClientModuleObservation, WorkerObservationError
 
 SCHEMA = 1
 VECTOR_SCHEMA = 2
+INDEPENDENT_SCHEMA = 3
 PLANNER_REVISION = 1
 EXIT_POLICY = "pkcs11-check-v1"
 RESOURCE_POLICY_MODE = "exclusive_provider_instance_per_shard"
+INDEPENDENT_RESOURCE_POLICY_MODE = "exclusive_target_per_worker"
+_LOCAL_TARGET_KIND = "local-target-binding"
+_PORTABLE_SYMBOL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", re.ASCII)
 
 PLAN_FILE = "plan.json"
 TRANSPORT_FILE = "transport.json"
@@ -638,6 +643,47 @@ class ShardAssignment:
 
 
 @dataclass(frozen=True)
+class TargetPolicy:
+    """Portable logical intent, never a worker's raw ID, URI, or local configuration."""
+
+    slot_index: int | None = None
+    # An external opaque commitment, not a bare digest of a private or guessable URI.
+    intent_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.slot_index is not None and (
+            type(self.slot_index) is not int or self.slot_index < 0
+        ):
+            raise ShardPlanError("Target policy slot index must be a nonnegative integer")
+        if self.slot_index is not None and self.intent_sha256 is not None:
+            raise ShardPlanError("Target policy cannot bind both a slot and opaque intent")
+        _optional_portable_sha256(self.intent_sha256, "target policy intent")
+
+    def to_dict(self) -> dict[str, str | int | None]:
+        return {
+            "kind": _LOCAL_TARGET_KIND,
+            "slot_index": self.slot_index,
+            "intent_sha256": self.intent_sha256,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: object) -> Self:
+        if (
+            not isinstance(payload, dict)
+            or payload.keys() != {"kind", "slot_index", "intent_sha256"}
+            or payload["kind"] != _LOCAL_TARGET_KIND
+        ):
+            raise ShardPlanError("Invalid independent target policy fields")
+        return cls(slot_index=payload["slot_index"], intent_sha256=payload["intent_sha256"])
+
+
+def _optional_portable_sha256(value: object, label: str) -> str | None:
+    if value is not None and (not isinstance(value, str) or not _SHA256_RE.fullmatch(value)):
+        raise ShardPlanError(f"Invalid {label} digest")
+    return value
+
+
+@dataclass(frozen=True)
 class ShardPlan:
     """A verified plan bundle (semantic content + transport identity)."""
 
@@ -648,10 +694,10 @@ class ShardPlan:
     corpus_receipt_sha256: str
     product_tree_sha256: str
     package_version: str
-    module_sha256: str
-    runtime_equivalence_sha256: str
+    module_sha256: str | None
+    runtime_equivalence_sha256: str | None
     requested_interface: str
-    slot_selector_value: int
+    slot_selector_value: int | None
     duration_history: DurationHistory
     eligible: tuple[str, ...]
     selected: tuple[str, ...]
@@ -661,6 +707,55 @@ class ShardPlan:
     vector_files: tuple[str, ...] = ()
     vector_algorithm: str | None = None
     observed_flags: tuple[tuple[int, int], ...] = ()
+    schema: int = SCHEMA
+    target_policy: TargetPolicy | None = None
+    planner_module_observation: ClientModuleObservation | None = None
+
+    @property
+    def planner_preflight_kind(self) -> Literal["legacy-original", "portable-flag-observation"]:
+        """Distinguish the old raw artifact from the privacy-preserving v3 projection."""
+        return (
+            "portable-flag-observation" if self.schema == INDEPENDENT_SCHEMA else "legacy-original"
+        )
+
+
+def _portable_planner_preflight(
+    raw: bytes,
+    capability: CapabilityIdentityV1,
+) -> tuple[bytes, tuple[tuple[int, int], ...]]:
+    # The source may contain private files, selector information and diagnostics. The
+    # plan already seals the capability identity; retain only flags actually observed.
+    try:
+        evidence = _strict_parse_json(raw, "planner preflight")
+    except ShardPlanError:
+        raise ShardPlanError("Invalid source for portable planner preflight evidence") from None
+    if not isinstance(evidence, dict) or evidence.get("status") != "ok" or evidence.get("error"):
+        raise ShardPlanError("Portable planner preflight requires successful source evidence")
+    catalog = capability.effective_catalog
+    if any(
+        not _PORTABLE_SYMBOL.fullmatch(name)
+        for name in (
+            *capability.advertised_mechanisms,
+            *capability.available_functions,
+            *(entry.mechanism_name for entry in catalog),
+        )
+    ):
+        raise ShardPlanError("Portable capability evidence has a nonportable symbol")
+    if len({e.mechanism_id for e in catalog}) != len(catalog) or len(
+        {e.mechanism_name for e in catalog}
+    ) != len(catalog):
+        raise ShardPlanError("Portable capability evidence has ambiguous mechanism identifiers")
+    observed = observed_mechanism_flags(capability, evidence.get("mechanism_info"))
+    flags = dict(observed)
+    portable = {
+        "status": "ok",
+        "mechanism_info": {
+            entry.mechanism_name: {"flags": flags[entry.mechanism_id]}
+            for entry in catalog
+            if entry.mechanism_id in flags
+        },
+    }
+    return _canonical_bytes(portable), observed
 
 
 def _vector_flag_observations(
@@ -810,34 +905,56 @@ def build_shard_plan(
     corpus_receipt_sha256: str,
     product_tree_sha256: str,
     package_version: str,
-    module_sha256: str,
-    runtime_equivalence_sha256: str,
+    module_sha256: str | None,
+    runtime_equivalence_sha256: str | None,
     requested_interface: str,
-    slot_selector_value: int,
+    slot_selector_value: int | None,
     duration_history: DurationHistory,
     planner_preflight_raw: bytes,
     estimated_costs: Mapping[str, float] | None = None,
     guard_single_owner: bool = False,
     vector_files: tuple[str, ...] = (),
     vector_algorithm: str | None = None,
+    schema: int | None = None,
+    target_policy: TargetPolicy | None = None,
+    planner_module_observation: ClientModuleObservation | None = None,
 ) -> ShardPlan:
     """Validate inputs and materialize a complete plan bundle at ``out_dir``.
 
     Writes via a staging sibling + rename; validation failures write
     nothing. ``out_dir`` must not exist. The CLI can guard against a single
     owner of all unpriced ordinary files. Explicit vector declarations
-    select schema 2 with count-based placement. Both
-    contracts reject empty shards.
+    select schema 2 with count-based placement. Explicit schema 3 supports
+    either partition and independent run-local targets. All reject empty shards.
     """
-    _require_sha256(runtime_equivalence_sha256, "runtime equivalence")
-    _require_sha256(module_sha256, "module")
+    if schema is not None and (
+        type(schema) is not int or schema not in (SCHEMA, VECTOR_SCHEMA, INDEPENDENT_SCHEMA)
+    ):
+        raise ShardPlanError("Unsupported plan schema")
+    independent = schema == INDEPENDENT_SCHEMA
+    if independent:
+        if (
+            type(target_policy) is not TargetPolicy
+            or type(planner_module_observation) is not ClientModuleObservation
+        ):
+            raise ShardPlanError(
+                "Independent plan requires target policy and planner module observation"
+            )
+        if module_sha256 is not None or slot_selector_value is not None:
+            raise ShardPlanError("Independent plan cannot also supply legacy module or slot fields")
+        _optional_portable_sha256(runtime_equivalence_sha256, "runtime equivalence")
+    else:
+        if target_policy is not None or planner_module_observation is not None:
+            raise ShardPlanError("Independent target evidence requires explicit schema 3")
+        _require_sha256(runtime_equivalence_sha256, "runtime equivalence")
+        _require_sha256(module_sha256, "module")
     _require_sha256(corpus_receipt_sha256, "corpus receipt")
     _require_sha256(product_tree_sha256, "product tree")
     if not isinstance(package_version, str) or not package_version:
         raise ShardPlanError("package_version must be a non-empty string")
     if not isinstance(requested_interface, str) or not requested_interface:
         raise ShardPlanError("requested_interface must be a non-empty string")
-    if (
+    if not independent and (
         not isinstance(slot_selector_value, int)
         or isinstance(slot_selector_value, bool)
         or slot_selector_value < 0
@@ -885,9 +1002,14 @@ def build_shard_plan(
     if len(planner_preflight_raw) > MAX_PREFLIGHT_BYTES:
         raise ShardPlanError("planner preflight evidence exceeds size bound")
 
-    observed_flags = _vector_flag_observations(
-        vector_files, capability_identity, planner_preflight_raw
-    )
+    if independent:
+        planner_preflight_raw, observed_flags = _portable_planner_preflight(
+            planner_preflight_raw, capability_identity
+        )
+    else:
+        observed_flags = _vector_flag_observations(
+            vector_files, capability_identity, planner_preflight_raw
+        )
     members_by_file = dict(groups)
     assignments: list[ShardAssignment] = []
     shard_blobs: dict[str, bytes] = {}
@@ -899,7 +1021,11 @@ def build_shard_plan(
         vector_algorithm = default_vector_algorithm(vector_files)
     if not vector_files and vector_algorithm is not None:
         raise ShardPlanError("a vector layout requires admitted vector files")
-    schema = VECTOR_SCHEMA if vector_files else SCHEMA
+    default_schema = VECTOR_SCHEMA if vector_files else SCHEMA
+    if schema is None:
+        schema = default_schema
+    elif not independent and schema != default_schema:
+        raise ShardPlanError("Legacy plan schema does not match the partition")
     work: list[tuple[tuple[str, ...], tuple[str, ...], float]] = []
     if vector_files:
         if estimated_costs is not None or duration_history.status == "accepted":
@@ -992,6 +1118,17 @@ def build_shard_plan(
         "module_sha256": module_sha256,
         "runtime_equivalence_sha256": runtime_equivalence_sha256,
     }
+    if independent:
+        assert target_policy is not None and planner_module_observation is not None
+        semantic["execution_policy"]["slot_selector"] = target_policy.to_dict()
+        semantic["resource_policy"] = {
+            "mode": INDEPENDENT_RESOURCE_POLICY_MODE,
+            "within_shard": "independent-workers",
+        }
+        del semantic["module_sha256"]
+        semantic["planner_module_observation"] = planner_module_observation.to_dict()
+        module_sha256 = planner_module_observation.sha256
+        slot_selector_value = target_policy.slot_index
     if vector_files:
         semantic["assignment"]["partition"] = {
             "algorithm": vector_algorithm,
@@ -1102,6 +1239,9 @@ def build_shard_plan(
         vector_files=vector_files,
         vector_algorithm=vector_algorithm,
         observed_flags=observed_flags,
+        schema=schema,
+        target_policy=target_policy,
+        planner_module_observation=planner_module_observation,
     )
 
 
@@ -1329,8 +1469,9 @@ def _load_shard_plan_verified(
         TRANSPORT_FILE,
     )
     schema = _require_int(transport["schema"], "transport.schema")
-    if schema not in (SCHEMA, VECTOR_SCHEMA):
+    if schema not in (SCHEMA, VECTOR_SCHEMA, INDEPENDENT_SCHEMA):
         raise ShardPlanError(f"unsupported transport schema: {transport['schema']!r}")
+    independent = schema == INDEPENDENT_SCHEMA
     transport_plan_id = _require_sha256(transport["plan_id"], "transport plan_id")
     entries_raw = transport["files"]
     if not isinstance(entries_raw, list) or not entries_raw:
@@ -1386,7 +1527,7 @@ def _load_shard_plan_verified(
             "assignment",
             "history",
             "resource_policy",
-            "module_sha256",
+            "planner_module_observation" if independent else "module_sha256",
             "runtime_equivalence_sha256",
         },
         PLAN_FILE,
@@ -1427,17 +1568,32 @@ def _load_shard_plan_verified(
         raise ShardPlanError(f"unsupported exit policy: {policy['exit_policy']!r}")
     if not isinstance(policy["requested_interface"], str) or not policy["requested_interface"]:
         raise ShardPlanError("execution_policy.requested_interface must be non-empty string")
-    slot_selector = _require_keys(
-        policy["slot_selector"], {"kind", "value"}, "execution_policy.slot_selector"
-    )
-    if slot_selector["kind"] != "token-present-index":
-        raise ShardPlanError(f"unsupported slot selector kind: {slot_selector['kind']!r}")
-    if _require_int(slot_selector["value"], "execution_policy.slot_selector.value") < 0:
-        raise ShardPlanError("execution_policy.slot_selector.value must be >= 0")
+    target_policy = None
+    slot_selector_value: int | None
+    if independent:
+        target_policy = TargetPolicy.from_dict(policy["slot_selector"])
+        slot_selector_value = target_policy.slot_index
+    else:
+        slot_selector = _require_keys(
+            policy["slot_selector"], {"kind", "value"}, "execution_policy.slot_selector"
+        )
+        if slot_selector["kind"] != "token-present-index":
+            raise ShardPlanError(f"unsupported slot selector kind: {slot_selector['kind']!r}")
+        slot_selector_value = _require_int(
+            slot_selector["value"], "execution_policy.slot_selector.value"
+        )
+        if slot_selector_value < 0:
+            raise ShardPlanError("execution_policy.slot_selector.value must be >= 0")
     resource_policy = _require_keys(
         plan_obj["resource_policy"], {"mode", "within_shard"}, "resource_policy"
     )
-    if resource_policy != {"mode": RESOURCE_POLICY_MODE, "within_shard": "serial"}:
+    if independent:
+        if resource_policy != {
+            "mode": INDEPENDENT_RESOURCE_POLICY_MODE,
+            "within_shard": "independent-workers",
+        }:
+            raise ShardPlanError("Invalid independent resource policy")
+    elif resource_policy != {"mode": RESOURCE_POLICY_MODE, "within_shard": "serial"}:
         raise ShardPlanError(f"unsupported resource policy: {resource_policy!r}")
     history_obj = _require_keys(
         plan_obj["history"],
@@ -1449,8 +1605,25 @@ def _load_shard_plan_verified(
         receipt_sha256=history_obj["receipt_sha256"],
         ignored_reason=history_obj["ignored_reason"],
     )
-    module_sha256 = _require_sha256(plan_obj["module_sha256"], "module")
-    runtime_sha256 = _require_sha256(plan_obj["runtime_equivalence_sha256"], "runtime equivalence")
+    planner_module_observation = None
+    module_sha256: str | None
+    runtime_sha256: str | None
+    if independent:
+        try:
+            planner_module_observation = ClientModuleObservation.from_dict(
+                plan_obj["planner_module_observation"]
+            )
+        except WorkerObservationError as exc:
+            raise ShardPlanError(f"Invalid planner module observation: {exc}") from None
+        module_sha256 = planner_module_observation.sha256
+        runtime_sha256 = _optional_portable_sha256(
+            plan_obj["runtime_equivalence_sha256"], "runtime equivalence"
+        )
+    else:
+        module_sha256 = _require_sha256(plan_obj["module_sha256"], "module")
+        runtime_sha256 = _require_sha256(
+            plan_obj["runtime_equivalence_sha256"], "runtime equivalence"
+        )
 
     roster = _require_keys(
         plan_obj["roster"],
@@ -1506,11 +1679,15 @@ def _load_shard_plan_verified(
     if exclusions != sorted(exclusions):
         raise ShardPlanError("roster.excluded must be sorted by nodeid")
 
-    keys = {"shards", "partition"} if schema == VECTOR_SCHEMA else {"shards"}
-    assignment = _require_keys(plan_obj["assignment"], keys, "assignment")
+    assignment_obj = plan_obj["assignment"]
+    has_vectors = schema == VECTOR_SCHEMA or (
+        independent and isinstance(assignment_obj, dict) and "partition" in assignment_obj
+    )
+    keys = {"shards", "partition"} if has_vectors else {"shards"}
+    assignment = _require_keys(assignment_obj, keys, "assignment")
     vector_files: tuple[str, ...] = ()
     vector_algorithm: str | None = None
-    if schema == VECTOR_SCHEMA:
+    if has_vectors:
         from pkcs11_check.core.vector_partition import PARTITIONS
 
         vector_policy = _require_keys(
@@ -1627,9 +1804,13 @@ def _load_shard_plan_verified(
 
     # A defaulted identity field is not direct evidence of a zero flag
     # mask. Read the bound original bytes before trusting such a claim.
-    observed_flags = _vector_flag_observations(
-        vector_files, capability, read(PREFLIGHT_REL, MAX_PREFLIGHT_BYTES)
-    )
+    preflight_raw = read(PREFLIGHT_REL, MAX_PREFLIGHT_BYTES)
+    if independent:
+        portable_raw, observed_flags = _portable_planner_preflight(preflight_raw, capability)
+        if preflight_raw != portable_raw:
+            raise ShardPlanError("Planner preflight is not a canonical portable flag observation")
+    else:
+        observed_flags = _vector_flag_observations(vector_files, capability, preflight_raw)
 
     if vector_files:
         # Validate against the independently bound parent, not the claimed
@@ -1674,7 +1855,7 @@ def _load_shard_plan_verified(
         module_sha256=module_sha256,
         runtime_equivalence_sha256=runtime_sha256,
         requested_interface=policy["requested_interface"],
-        slot_selector_value=slot_selector["value"],
+        slot_selector_value=slot_selector_value,
         duration_history=duration_history,
         eligible=rosters["eligible"],
         selected=rosters["selected"],
@@ -1684,6 +1865,9 @@ def _load_shard_plan_verified(
         vector_files=vector_files,
         vector_algorithm=vector_algorithm,
         observed_flags=observed_flags,
+        schema=schema,
+        target_policy=target_policy,
+        planner_module_observation=planner_module_observation,
     )
 
 
@@ -1692,7 +1876,12 @@ def _load_shard_plan_verified(
 
 @dataclass(frozen=True)
 class ShardReceipt:
-    """Worker receipt binding one shard attempt to the plan (CI4 producer)."""
+    """Identity/count adapter, not the versioned on-disk worker envelope.
+
+    Schema 1 adapts both historical plan schemas. Schema 3 is only for a
+    separately verified independent-worker envelope; numeric schema equality
+    alone never authorizes or checks observed worker metadata here.
+    """
 
     schema: int
     plan_id: str
@@ -1700,8 +1889,8 @@ class ShardReceipt:
     shard_id: int
     attempt_id: str
     resource_id: str
-    runtime_equivalence_sha256: str
-    module_sha256: str
+    runtime_equivalence_sha256: str | None
+    module_sha256: str | None
     state: str  # "started" | "completed" | "incomplete"
     expected_count: int
     expected_digest: str
@@ -1712,7 +1901,7 @@ class ShardReceipt:
     worker_exit_code: int | None
 
     def __post_init__(self) -> None:
-        if type(self.schema) is not int or self.schema != 1:
+        if type(self.schema) is not int or self.schema not in (SCHEMA, INDEPENDENT_SCHEMA):
             raise ShardPlanError(f"unsupported shard receipt schema: {self.schema!r}")
         _require_int(self.shard_id, "receipt shard_id")
         for field_name in ("attempt_id", "resource_id"):
@@ -1727,8 +1916,14 @@ class ShardReceipt:
                 raise ShardPlanError(
                     f"receipt {field_name} must be a bounded identifier without separators"
                 )
-        _require_sha256(self.runtime_equivalence_sha256, "receipt runtime equivalence")
-        _require_sha256(self.module_sha256, "receipt module")
+        if self.schema == INDEPENDENT_SCHEMA:
+            _optional_portable_sha256(
+                self.runtime_equivalence_sha256, "receipt runtime equivalence"
+            )
+            _optional_portable_sha256(self.module_sha256, "receipt planner module")
+        else:
+            _require_sha256(self.runtime_equivalence_sha256, "receipt runtime equivalence")
+            _require_sha256(self.module_sha256, "receipt module")
         _require_sha256(self.expected_digest, "receipt expected digest")
         if self.unaccounted_digest is not None:
             _require_sha256(self.unaccounted_digest, "receipt unaccounted digest")
@@ -1834,11 +2029,13 @@ def validate_shard_receipts(
             )
         )
     accepted: list[int] = []
+    expected_receipt_schema = INDEPENDENT_SCHEMA if plan.schema == INDEPENDENT_SCHEMA else SCHEMA
     for shard_id in sorted(set(by_shard) & expected_ids):
         receipt = by_shard[shard_id]
         assignment = plan.shards[shard_id]
         if (
-            receipt.plan_id != plan.plan_id
+            receipt.schema != expected_receipt_schema
+            or receipt.plan_id != plan.plan_id
             or receipt.transport_id != plan.transport_id
             or receipt.runtime_equivalence_sha256 != plan.runtime_equivalence_sha256
             or receipt.module_sha256 != plan.module_sha256

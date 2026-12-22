@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from pkcs11_check.core.run_metrics import MERGE_FAILURE_OUTCOMES
 from pkcs11_check.core.shard_execution import ShardReceiptV2
-from pkcs11_check.core.shard_plan import ShardPlan, _strict_parse_json
+from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA, ShardPlan, _strict_parse_json
 from pkcs11_check.core.vector_coverage import VectorAudit
 from pkcs11_check.core.vector_partition import vector_id
 
@@ -90,6 +90,7 @@ def _audit(plan: ShardPlan, path: Path, receipt: ShardReceiptV2) -> dict[str, di
         vector_files=plan.vector_files,
         capability=plan.capability_identity,
         observed_flags=plan.observed_flags,
+        allow_planner_absence=plan.schema != INDEPENDENT_SCHEMA,
     )
     ledger = {
         row["nodeid"]: row["outcome"]
@@ -191,7 +192,7 @@ def write_vector_coverage(
     status = _status(counts, planned)
     if skipped_teardowns:
         status = "incomplete"
-    return {
+    coverage: dict[str, Any] = {
         "schema": 1,
         "path": COVERAGE_FILE,
         "sha256": digest.hexdigest(),
@@ -212,6 +213,17 @@ def write_vector_coverage(
         "accounting_complete": status != "incomplete",
         "fully_checked": status == "checked",
     }
+    if plan.schema == INDEPENDENT_SCHEMA:
+        if plan.planner_module_observation is None:
+            raise ValueError("Missing independent planner module observation")
+        del coverage["module_sha256"]
+        coverage.update(
+            plan_schema=plan.schema,
+            client_module_policy="advisory",
+            planner_module_observation=plan.planner_module_observation.to_dict(),
+            resource_attribution="shard-attempt",
+        )
+    return coverage
 
 
 def vector_requirement(coverage: dict[str, Any], policy: str) -> dict[str, Any]:
