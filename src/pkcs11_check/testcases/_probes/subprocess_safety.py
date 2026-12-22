@@ -57,6 +57,7 @@ from typing import Any
 from pkcs11_check.core.call_counters import note_lost_probe
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
+    TargetNotConfirmedError,
     close_session_quietly,
     get_slot_ids,
     login_user,
@@ -96,6 +97,7 @@ _ISOLATION_CHILD_PROBE = "session_object_isolation_child"
 _CHILD_RELAY_PREFIXES = (
     "CHILD_FATAL:",
     "CHILD_EXC:",
+    "CHILD_TARGET:",
     "CHILD_FOUND:",
     "CHILD_PHASE:",
     "P11_RV_TRACE_JSON:",
@@ -215,6 +217,9 @@ def _fork_after_initialize(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             print("CHILD_PHASE:Finalize", flush=True)
             raw.C_Finalize(None)
             _fork_child_exit_with_coverage(raw, 0)
+        except TargetNotConfirmedError as exc:  # --uri only: the parent fails the test
+            print(f"CHILD_TARGET:{exc}", flush=True)
+            _fork_child_exit_with_coverage(raw, 8)
         except Exception as exc:  # noqa: BLE001 - crash-safety: report child exception, never swallow
             print(f"CHILD_EXC:{type(exc).__name__}:{exc}", flush=True)
             _fork_child_exit_with_coverage(raw, 1)
@@ -633,6 +638,9 @@ def _session_object_isolation_child(ctx: ProbeContext, extra: dict[str, Any]) ->
         close_session_quietly(raw, sh)
         raw.C_Finalize(None)
         sys.exit(0)
+    except TargetNotConfirmedError as exc:  # --uri only: the parent fails the test
+        print(f"CHILD_TARGET:{exc}", flush=True)
+        sys.exit(10)
     except Exception as exc:  # noqa: BLE001 - crash-safety: disambiguate in-process error from init failure, not a swallow
         # `except Exception` (not BaseException) so the sys.exit() refusal exits above
         # (SystemExit) and KeyboardInterrupt propagate normally. The exit-5 path is only

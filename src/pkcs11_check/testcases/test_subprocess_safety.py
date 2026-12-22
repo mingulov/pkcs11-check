@@ -71,6 +71,23 @@ def _run_probe(
     return result.returncode, result.stdout, result.stderr
 
 
+def _fail_on_unconfirmed_target(rc: int, stdout: str, stderr: str, *, context: str) -> None:
+    """Fail when a probe's own child could not confirm the --uri target.
+
+    Never an observation or a skip. A crash or hang of the probe itself still comes first.
+    """
+    refused = [line for line in stdout.splitlines() if line.startswith("CHILD_TARGET:")]
+    if not refused:
+        return
+    assert_subprocess_completed(rc, stdout, stderr, context=context)
+    fail_as(
+        "probe_incomplete",
+        label=context,
+        summary=f"{context}: {refused[0].removeprefix('CHILD_TARGET:')}",
+        detail={"probe_incomplete": True, "protocol": "target_not_confirmed"},
+    )
+
+
 def _assert_probe_completed(rc: int, stdout: str, stderr: str, *, context: str) -> bool:
     """Apply the shared process disposition before inspecting a probe protocol."""
     _termination, explicit_harness = assert_subprocess_completed(
@@ -1125,6 +1142,7 @@ class TestForkSafety:
         rc, stdout, stderr = _run_probe(p11_config, "fork_after_initialize", timeout=15)
         output = f"{stdout}\n{stderr}"
         context = "fork-after-initialize"
+        _fail_on_unconfirmed_target(rc, stdout, stderr, context=context)
         parsed = _parse_fork_status(stdout, context=context)
         for error in parsed.harness:
             record(error)
@@ -1220,6 +1238,7 @@ class TestSessionObjectProcessIsolation:
         )
         output = f"{stdout}\n{stderr}"
         context = "cross-process session-object isolation"
+        _fail_on_unconfirmed_target(rc, stdout, stderr, context=context)
         parsed = _parse_isolation_protocol(stdout, context=context)
         for item in parsed.harness:
             record(item)
