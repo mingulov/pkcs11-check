@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1054,6 +1055,31 @@ def _isolated_mint_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     root.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(root))
     return root
+
+
+@pytest.mark.parametrize("leave_owned_file", [False, True], ids=["foreign-only", "owned-left"])
+def test_mint_cleanup_check_sees_owned_entries_only(
+    _clean_capability_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolated_mint_temp: Path,
+    leave_owned_file: bool,
+) -> None:
+    """#183: another program's temp entry is not a leak; a file we leave is."""
+    shared = _isolated_mint_temp.parent
+
+    def rmtree(path: str, *, ignore_errors: bool = False) -> None:
+        (shared / "systemd-private-foreign").mkdir()
+        if not leave_owned_file:
+            shutil.rmtree(path, ignore_errors=ignore_errors)
+
+    monkeypatch.setattr(throwaway, "shutil", SimpleNamespace(rmtree=rmtree))
+    _set_capability_env(monkeypatch, PKCS11_CHECK_TOKEN_MINT_CMD="exit 3")
+    cap = throwaway.require_throwaway_capability()
+    with pytest.raises(throwaway.ThrowawayMintError, match="3"):
+        throwaway.mint_throwaway_token(cap, prefix="pkcs11_check_qc11_test_")
+    assert (shared / "systemd-private-foreign").is_dir()
+    left = sorted(p.name for p in _isolated_mint_temp.iterdir())
+    assert bool(left) is leave_owned_file, left
 
 
 def test_mint_failure_raises_and_cleans_up(

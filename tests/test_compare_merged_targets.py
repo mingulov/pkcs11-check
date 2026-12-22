@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 A = "test_a.py"
 B = "test_b.py"
@@ -57,9 +57,7 @@ def _merge(root: Path, *inputs: Path) -> Path:
 
 
 def _compare(before: Path, after: Path) -> tuple[int, str, list[str], list[str]]:
-    response = PlainCliRunner().invoke(
-        app, ["compare-results", str(before), str(after), "--output", "json"]
-    )
+    response = PIPED.invoke(app, ["compare-results", str(before), str(after), "--output", "json"])
     data = json.loads(response.stdout)
     assert not data["incomplete"] and all(row["delta"] == 0 for row in data["counts"].values())
     return response.exit_code, data["verdict"], data["new_failures"], data["fixed"]

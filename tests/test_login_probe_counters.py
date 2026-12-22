@@ -674,6 +674,7 @@ class TestU1Threading:
             "discover_pytest_units",
             lambda targets, default_root, *, granularity, pytest_args: [],
         )
+        monkeypatch.chdir(tmp_path)
         result = runner.invoke(
             app,
             ["test", "--module", str(module), "--pin", "1234", "--isolation", "file"],

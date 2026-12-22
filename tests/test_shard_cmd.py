@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 runner = PlainCliRunner()
 
@@ -19,7 +19,7 @@ def test_shard_units_default_resolves_inside_package(
 ) -> None:
     """U10: no --testcases means the shipped testcases, whatever the cwd."""
     monkeypatch.chdir(tmp_path)
-    result = runner.invoke(app, ["shard-units", "-n", "2"])
+    result = PIPED.invoke(app, ["shard-units", "-n", "2"])
     assert result.exit_code == 0, result.output
     assert "test_" in result.output
 
@@ -29,7 +29,7 @@ def test_shard_units_explicit_testcases_wins(tmp_path: Path) -> None:
     case_dir = tmp_path / "cases"
     case_dir.mkdir()
     (case_dir / "test_only.py").write_text("x = 1\n", encoding="utf-8")
-    result = runner.invoke(app, ["shard-units", "-n", "1", "--testcases", str(case_dir)])
+    result = PIPED.invoke(app, ["shard-units", "-n", "1", "--testcases", str(case_dir)])
     assert result.exit_code == 0, result.output
     assert "test_only.py" in result.output
 
@@ -70,7 +70,7 @@ def test_shard_lines_round_trip_each_target_or_refuse_before_output(
         units = [{"target": str(path), "duration_s": 0.0} for path in targets]
         Path("prior.json").write_text(json.dumps({"units": units}), encoding="utf-8")
         args += ["--prior-results", "prior.json"]
-    machine = runner.invoke(app, [*args, "--format", "json"])
+    machine = PIPED.invoke(app, [*args, "--format", "json"])
     assert machine.exit_code == 0, machine.output
     plan = json.loads(machine.stdout)["shards"]
     assert len(plan) == shards
@@ -95,7 +95,7 @@ def test_shard_lines_round_trip_each_target_or_refuse_before_output(
 
 def test_shard_units_unknown_format_cannot_fall_back_to_lines(tmp_path: Path) -> None:
     (tmp_path / "test_only.py").touch()
-    result = runner.invoke(
+    result = PIPED.invoke(
         app, ["shard-units", "-n", "1", "--testcases", str(tmp_path), "--format", "jsno"]
     )
     assert result.exit_code == 2, "format typo silently produced shell lines"
@@ -220,7 +220,7 @@ def test_filtered_files_follow_listing_and_use_selected_counts(
     )
     monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(baseline))
     args = ["shard-units", "-n", "2", "--testcases", str(root), "--marker", "smoke", "--skip-slow"]
-    machine = runner.invoke(
+    machine = PIPED.invoke(
         app, [*args, "--format", "json", "--match", "keep", "--category", "other"]
     )
     assert machine.exit_code == 0, machine.output
@@ -241,7 +241,7 @@ def test_filtered_files_keep_idle_json_slots_but_never_emit_blank_targets(tmp_pa
         "def test_one():\n    raise AssertionError\n", encoding="utf-8"
     )
     args = ["shard-units", "-n", "2", "--testcases", str(tmp_path), "--match", "one"]
-    machine = runner.invoke(app, [*args, "--format", "json"])
+    machine = PIPED.invoke(app, [*args, "--format", "json"])
     assert machine.exit_code == 0, machine.output
     data = json.loads(machine.stdout)
     assert data["shards"] == [[str(tmp_path / "test_a.py")], []]
@@ -267,7 +267,7 @@ def test_filtered_files_refuse_without_fallback(
     (tmp_path / "test_a.py").write_text(
         "def test_one():\n    raise AssertionError\n", encoding="utf-8"
     )
-    result = runner.invoke(app, ["shard-units", "-n", "1", "--testcases", str(tmp_path), *extra])
+    result = PIPED.invoke(app, ["shard-units", "-n", "1", "--testcases", str(tmp_path), *extra])
     assert result.exit_code == 2
     assert not result.stdout
     assert "No such option" not in result.stderr
@@ -286,7 +286,7 @@ def test_filtered_files_preserve_item_skips_but_refuse_unknown_membership(
         else "@pytest.mark.skip(reason='not executed')\ndef test_one():\n    raise AssertionError\n"
     )
     right.write_text("import pytest\n" + extra, encoding="utf-8")
-    result = runner.invoke(
+    result = PIPED.invoke(
         app,
         [
             "shard-units",

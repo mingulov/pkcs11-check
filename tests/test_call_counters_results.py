@@ -603,6 +603,7 @@ def test_isolated_path_seeds_isolation_env_for_unit_children(
         )[1],
     )
     monkeypatch.delenv(ISOLATION_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
     try:
         result = PlainCliRunner().invoke(
             app,
@@ -1500,6 +1501,7 @@ def _invoke_isolated_with_env_probes(
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", fake_preflight)
     monkeypatch.setattr(test_cmd, "discover_pytest_units", fake_discover)
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", fake_run)
+    monkeypatch.chdir(module.parent)
     return PlainCliRunner().invoke(
         app,
         [
