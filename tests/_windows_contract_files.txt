@@ -29,6 +29,7 @@ tests/test_object_membership_contract.py
 tests/test_object_policy_effect_contract.py
 tests/test_planned_selector_contract.py
 tests/test_platform_width_guard.py
+tests/test_policy_and_buffer_contract.py
 tests/test_protected_component_contract.py
 tests/test_quality_phase_contract.py
 tests/test_raw_constants.py

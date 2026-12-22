@@ -1,6 +1,6 @@
 """Probe: CKR_BUFFER_TOO_SMALL / output-guard error conditions via a raw session.
 
-Fifteen child bodies ported verbatim from the legacy ``ckr/test_ckr_raw_buffer.py`` scripts
+Child bodies, most of them ported verbatim from the legacy ``ckr/test_ckr_raw_buffer.py`` scripts
 (Batches A + B of the file's migration), dispatched on ``extra["probe"]``.  Each drives an output
 call with a deliberately undersized buffer through ``RawPKCS11`` and prints the resulting
 ``CKR:0x...`` line (plus ``LEN:`` / ``OVERWRITTEN:`` / ``RETRY_*`` guard-preservation markers)
@@ -33,6 +33,9 @@ Probes covered (dispatch keys):
                                                      key must size safely (guard + retry).
   ``get_operation_state_buffer_too_small``        -- C_GetOperationState 1-byte output guard +
                                                      size-query retry.
+  ``hmac[_general]_sign[_final]_buffer_too_small`` -- C_Sign / C_SignFinal with an HMAC mechanism,
+                                                     1-byte output guard + full-size retry; a
+                                                     local HMAC checks the control and the retry.
 
 Runs through ``probe_main`` at ``Level.LOGIN``: the infra does C_Initialize + slot discovery +
 ``C_OpenSession`` + (only when ``_P11CHECK_PIN`` is set) ``C_Login`` before handing the probe
@@ -71,9 +74,11 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import hmac
 import json
 from collections.abc import Callable
 from ctypes import byref, cast
+from functools import partial
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -88,8 +93,10 @@ from pkcs11_check.raw.pack import (
     mech_bytes,
     mech_ecdh_aes_kw,
     mech_simple,
+    mech_ulong,
     template,
 )
+from pkcs11_check.raw.recipes import import_secret_key, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -124,6 +131,7 @@ from pkcs11_check.raw.types_std import (
     CKA_WRAP,
     CKD_SHA256_KDF,
     CKK_EC,
+    CKK_GENERIC_SECRET,
     CKM_AES_CBC_PAD,
     CKM_AES_ECB,
     CKM_AES_KEY_GEN,
@@ -132,6 +140,8 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDH_AES_KEY_WRAP,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256,
+    CKM_SHA256_HMAC,
+    CKM_SHA256_HMAC_GENERAL,
     CKM_SHA256_RSA_PKCS,
     CKO_DATA,
     CKO_PUBLIC_KEY,
@@ -776,6 +786,81 @@ def _get_attribute_value_guard(ctx: ProbeContext) -> None:
     finally:
         if obj.value:
             raw.C_DestroyObject(sh, obj.value)
+
+
+def _hmac_buffer_too_small(ctx: ProbeContext, *, general: bool, multipart: bool) -> None:
+    """HMAC C_Sign or C_SignFinal with a 1-byte output, then a retry with the full MAC size."""
+    raw = ctx.raw
+    sh = ctx.sh
+    assert sh is not None
+    secret = bytes(range(32))
+    message = b"pkcs11-check undersized HMAC output"
+    data = to_ubyte_buf(message)
+    mac_len = 16 if general else 32
+    mac = hmac.digest(secret, message, "sha256")[:mac_len]
+    mech = mech_ulong(CKM_SHA256_HMAC_GENERAL, 16) if general else mech_simple(CKM_SHA256_HMAC)
+    final_op = "C_SignFinal" if multipart else "C_Sign"
+
+    def start(key: int) -> tuple[str, int]:
+        rv = raw.C_SignInit(sh, mech.byref(), key)
+        if rv != CKR_OK or not multipart:
+            return "C_SignInit", rv
+        return "C_SignUpdate", raw.C_SignUpdate(sh, data, len(message))
+
+    def finish(out: Any, out_len: Any) -> int:
+        out_ptr = cast(out, ctypes.POINTER(ctypes.c_ubyte))
+        if multipart:
+            return int(raw.C_SignFinal(sh, out_ptr, byref(out_len)))
+        return int(raw.C_Sign(sh, data, len(message), out_ptr, byref(out_len)))
+
+    try:
+        key = import_secret_key(
+            raw, sh, CKK_GENERIC_SECRET, secret, {CKA_SIGN: True, CKA_TOKEN: False}
+        )
+    except CkrAssertionError as exc:
+        print(f"SETUP_REFUSED:C_CreateObject:0x{exc.rv:08x}")
+        return
+
+    # Control: with enough room the same calls return the MAC computed locally.
+    operation, rv = start(key)
+    full = (ctypes.c_ubyte * 64)()
+    full_len = CK_ULONG(64)
+    if rv == CKR_OK:
+        operation, rv = final_op, finish(full, full_len)
+    if rv != CKR_OK:
+        print(f"SETUP_REFUSED:{operation}:0x{rv:08x}")
+        return
+    if bytes(full)[: full_len.value] != mac:
+        print("BREAK:the MAC written to a large enough buffer differs from a local HMAC")
+        return
+
+    operation, rv = start(key)
+    if rv != CKR_OK:
+        print(f"SETUP_REFUSED:{operation}:0x{rv:08x}")
+        return
+    guard = 0xB2
+    # One declared byte; the rest is guard space inside the same allocation.
+    small = (ctypes.c_ubyte * 64)(*([guard] * 64))
+    small_len = CK_ULONG(1)
+    rv = finish(small, small_len)
+    print(f"CKR:0x{rv:08x}")
+    print(f"INITIAL_COUNT:{mac_len}")
+    print(f"RETURNED_COUNT:{small_len.value}")
+    print(f"GUARD_OVERWRITTEN:{sum(byte != guard for byte in small[1:])}")
+    if rv == CKR_OK:
+        # One byte cannot hold the MAC, so a claimed success is wrong at any length.
+        print(f"OUTPUT_LENGTH_WITHIN_DECLARED:{int(small_len.value <= 1)}")
+        print("OUTPUT_CORRECT:0")
+    elif rv == CKR_BUFFER_TOO_SMALL:
+        print(f"RETRY_USABLE:{int(small_len.value >= mac_len)}")
+        retry = (ctypes.c_ubyte * mac_len)()
+        retry_len = CK_ULONG(mac_len)
+        retry_rv = finish(retry, retry_len)
+        print(f"RETRY_CKR:0x{retry_rv:08x}")
+        print(f"RETRY_LENGTH:{retry_len.value}")
+        if retry_rv == CKR_OK:
+            print(f"RETRY_OUTPUT_CORRECT:{int(bytes(retry) == mac)}")
+    print("OK")
 
 
 def _aes_cbc_pad_decrypt_buffer_too_small(ctx: ProbeContext) -> None:
@@ -1691,6 +1776,16 @@ _PROBES: dict[str, Callable[[ProbeContext], None]] = {
         _ecdh_aes_wrap_compressed_public_key_buffer_too_small
     ),
     "get_operation_state_buffer_too_small": _get_operation_state_buffer_too_small,
+    "hmac_sign_buffer_too_small": partial(_hmac_buffer_too_small, general=False, multipart=False),
+    "hmac_sign_final_buffer_too_small": partial(
+        _hmac_buffer_too_small, general=False, multipart=True
+    ),
+    "hmac_general_sign_buffer_too_small": partial(
+        _hmac_buffer_too_small, general=True, multipart=False
+    ),
+    "hmac_general_sign_final_buffer_too_small": partial(
+        _hmac_buffer_too_small, general=True, multipart=True
+    ),
 }
 
 
