@@ -48,9 +48,7 @@ class _Module:
         return self.slots
 
 
-def _probe(
-    monkeypatch: pytest.MonkeyPatch, module: _Module, uri: str | None
-) -> CapabilityManifest:
+def _probe(monkeypatch: pytest.MonkeyPatch, module: _Module, uri: str | None) -> CapabilityManifest:
     monkeypatch.setattr(preflight, "load_module", lambda *_a, **_k: module)
     return probe_capabilities(Path("/nonexistent/module"), "auto", 0, target_uri=uri)
 
