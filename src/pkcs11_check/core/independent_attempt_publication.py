@@ -68,6 +68,26 @@ def _regular_exists(path: Path) -> bool:
     return True
 
 
+def _private_parent(owned_attempt: Path, source: Path) -> None:
+    if os.name != "posix" or source != owned_attempt / "private" / "parent":
+        raise ShardAdmissionError("Expected the invocation-owned private parent directory")
+    for path in (source.parent, source):
+        mode = path.lstat()
+        if (
+            path.resolve(strict=True) != path
+            or not stat.S_ISDIR(mode.st_mode)
+            or mode.st_uid != os.getuid()
+            or mode.st_mode & 0o077
+        ):
+            raise ShardAdmissionError("Independent source directory is not owned and private")
+
+
+def _binary_chunks(path: Path) -> Iterator[bytes]:
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            yield chunk
+
+
 def _report_input(
     path: Path,
     observe: Callable[[bytes], None],
@@ -181,13 +201,16 @@ def finalize_independent_attempt(
     observed_nodeids: tuple[str, ...] | None,
     stock_exit_code: int,
     cleanup_evidence: Literal["verified", "unknown", "failed"],
+    source_dir: Path | None = None,
 ) -> ShardReceiptV2:
     """Finalize a fresh guarded v3 attempt with closed parent-owned inputs.
 
     The caller holds the stock attempt and artifact guards throughout and
     supplies actual collection, worker and cleanup observations. No child
     files, resumed generations, legacy/vector plans or path overrides are
-    admitted. A fault before the stock terminal replace leaves the started
+    admitted. If supplied, source_dir is this attempt's owned private parent
+    generation; its original report and results are never moved or rewritten.
+    A fault before the stock terminal replace leaves the started
     receipt authoritative; any staged/published sidecars are then unbound.
     """
     directory = binding.attempt_dir
@@ -226,8 +249,15 @@ def finalize_independent_attempt(
     for key in ("outcomes", "diagnostics"):
         if _regular_exists(paths[key]):
             raise ShardAdmissionError("Independent attempt ledgers already exist")
-    report_exists = _regular_exists(paths["report"])
-    results_exists = _regular_exists(paths["results"])
+    source_paths = paths
+    if source_dir is not None:
+        _private_parent(directory, source_dir)
+        for key in ("report", "results"):
+            if _regular_exists(paths[key]):
+                raise ShardAdmissionError("Public independent output already exists")
+        source_paths = {key: source_dir / _ARTIFACTS[key] for key in ("report", "results")}
+    report_exists = _regular_exists(source_paths["report"])
+    results_exists = _regular_exists(source_paths["results"])
     if report_exists != results_exists:
         raise ShardAdmissionError("Canonical independent generation is missing a source artifact")
 
@@ -247,7 +277,7 @@ def finalize_independent_attempt(
         digest = hashlib.sha256()
         votes = read_independent_outcomes(
             _report_input(
-                paths["report"],
+                source_paths["report"],
                 digest.update,
                 aliases=aliases,
                 assigned=assigned,
@@ -257,7 +287,7 @@ def finalize_independent_attempt(
             dispositions=dispositions,
         )
         hashes["report"] = digest.hexdigest()
-        original_results = paths["results"].read_bytes()
+        original_results = source_paths["results"].read_bytes()
         original_results_sha = hashlib.sha256(original_results).hexdigest()
         payload = _strict_parse_json(original_results, "canonical independent results")
         del original_results
@@ -318,6 +348,13 @@ def finalize_independent_attempt(
             ):
                 pending[key], hashes[key] = _stage(directory, chunks, staged)
 
+        if report_exists and source_dir is not None:
+            pending["report"], report_sha = _stage(
+                directory, _binary_chunks(source_paths["report"]), staged
+            )
+            if report_sha != hashes["report"]:
+                raise ShardAdmissionError("Private independent report changed during staging")
+
         terminal = build_terminal_receipt(
             binding,
             state="completed" if completed else "incomplete",
@@ -335,8 +372,16 @@ def finalize_independent_attempt(
             worker_evidence=projection.worker_evidence,
         )
         if pending:
-            if shard_file_sha256(paths["results"]) != original_results_sha:
+            if shard_file_sha256(source_paths["results"]) != original_results_sha:
                 raise ShardAdmissionError("Stock independent results changed during publication")
+            if source_dir is not None and (
+                not _regular_exists(source_paths["report"])
+                or shard_file_sha256(source_paths["report"]) != hashes["report"]
+                or any(_regular_exists(path) for path in paths.values())
+            ):
+                raise ShardAdmissionError(
+                    "Private independent generation changed before publication"
+                )
             for key, scratch in pending.items():
                 os.replace(scratch, paths[key])
             if any(

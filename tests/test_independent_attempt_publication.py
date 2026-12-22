@@ -54,7 +54,7 @@ def no_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subprocess, "Popen", refuse)
 
 
-def _setup(root: Path, mode: str):
+def _setup(root: Path, mode: str, *, private_sources: bool = False):
     groups = tuple((n.partition("::")[0], (n,)) for n in _NODES)
     plan = _build(
         root / "plan",
@@ -150,6 +150,11 @@ def _setup(root: Path, mode: str):
         report_records[marker] = [_harness(marker)]
         results.append(FileRunResult(marker, "failed", 1, 0.0, completion_verified=False))
     files = tuple(parent / name for name in _FILES)
+    sources = parent
+    if private_sources:
+        (parent / "private").mkdir(mode=0o700)
+        sources = parent / "private" / "parent"
+        sources.mkdir(mode=0o700)
     with run_artifact_guard(*files):
         se.write_shard_receipt(files[-1], se.build_started_receipt(binding))
         if mode != "absent":
@@ -158,7 +163,11 @@ def _setup(root: Path, mode: str):
             )
             _write_final_reports(
                 per_unit_details=detail,
-                report_config=IsolatedReportConfig("json", files[1], jsonl_path=files[0]),
+                report_config=IsolatedReportConfig(
+                    "json",
+                    sources / "results.json",
+                    jsonl_path=sources / "report.jsonl",
+                ),
                 state=state,
                 state_file=parent / "state.json",
                 collected_items=[
@@ -407,3 +416,50 @@ def test_independent_publication_does_not_seal_if_artifact_reread_fails(
     assert files[2].is_file()  # publication staged; no receipt blesses it
     assert files[-1].read_bytes() == original_started
     assert se.load_shard_receipt(files[-1]).state == "started"
+
+
+def test_private_parent_publication_keeps_originals_and_merges_exact_bytes(tmp_path: Path):
+    binding, files, facts = _setup(tmp_path, "healthy", private_sources=True)
+    source = files[0].parent / "private" / "parent"
+    originals = [(source / p.name).read_bytes() for p in files[:2]]
+    assert not any(path.exists() for path in files[:-1])
+    with run_artifact_guard(*files):
+        final = pub.finalize_independent_attempt(binding, source_dir=source, **facts)
+    assert final.state == "completed" and final.artifact_sha256["report"] == sha(files[0])
+    assert files[0].read_bytes() == originals[0]
+    assert [(source / p.name).read_bytes() for p in files[:2]] == originals
+    assert not (source / se.RECEIPT_FILENAME).exists()
+    merged = invoke(
+        tmp_path,
+        [files[-1].parent],
+        index=packet(binding.plan, [files[-1].parent]),
+        code=0,
+        flags=("--case-junit",),
+    )
+    assert merged["summary"]["passed"] == 2 and merged["summary"]["incomplete"] is False
+
+
+def test_invalid_private_parent_summary_never_exposes_public_artifacts(tmp_path: Path):
+    binding, files, facts = _setup(tmp_path, "healthy", private_sources=True)
+    source = files[0].parent / "private" / "parent"
+    bad = json.loads((source / "results.json").read_bytes())
+    bad["summary"].update(passed=3, total=3)
+    (source / "results.json").write_text(json.dumps(bad))
+    originals = [(source / p.name).read_bytes() for p in files[:2]]
+    started = files[-1].read_bytes()
+    with run_artifact_guard(*files), pytest.raises(ValueError, match="summary contradicts"):
+        pub.finalize_independent_attempt(binding, source_dir=source, **facts)
+    assert [(source / p.name).read_bytes() for p in files[:2]] == originals
+    assert not any(path.exists() for path in files[:-1])
+    assert files[-1].read_bytes() == started
+
+
+def test_private_parent_requires_an_owned_private_directory(tmp_path: Path):
+    binding, files, facts = _setup(tmp_path, "healthy", private_sources=True)
+    source = files[0].parent / "private" / "parent"
+    source.parent.chmod(0o750)
+    started = files[-1].read_bytes()
+    with run_artifact_guard(*files), pytest.raises(ValueError, match="owned and private"):
+        pub.finalize_independent_attempt(binding, source_dir=source, **facts)
+    assert not any(path.exists() for path in files[:-1])
+    assert files[-1].read_bytes() == started
