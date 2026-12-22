@@ -84,6 +84,12 @@ sys.exit(pytest.main(sys.argv[2:]))
 """
 
 
+@pytest.fixture(autouse=True)
+def _wide_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Case names are long; a COLUMNS value from the caller must not wrap them."""
+    monkeypatch.setenv("COLUMNS", "10000")
+
+
 def _move(old: str = f"{OLD}::", *new: str, **fields: Any) -> dict[str, Any]:
     return {
         "type": "move",
