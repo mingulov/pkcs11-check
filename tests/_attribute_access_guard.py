@@ -347,6 +347,7 @@ class _Analyzer:
         self.violations: dict[tuple[str, int, int, str, str], Violation] = {}
         self.functions: dict[str, _Function] = {}
         self.function_ids_by_node: dict[int, str] = {}
+        self._lexical_names: dict[ast.FunctionDef | ast.AsyncFunctionDef, frozenset[str]] = {}
         self.global_bindings: dict[str, str] = {}
         self.called_functions: set[str] = set()
         self.reviewed_optional_helpers: frozenset[str] = frozenset()
@@ -421,6 +422,7 @@ class _Analyzer:
     def _index_module(self, tree: ast.Module) -> None:
         self.functions.clear()
         self.function_ids_by_node.clear()
+        self._lexical_names.clear()
         self._collect_functions(tree, ())
         bindings: dict[str, str] = {}
         for node in tree.body:
@@ -531,9 +533,15 @@ class _Analyzer:
         collect(node)
         return names
 
-    def _local_names(self, function: _Function) -> set[str]:
-        names = self._assigned_names(function.node)
-        arguments = function.node.args
+    def _local_names(self, function: _Function) -> frozenset[str]:
+        # Only syntax is reusable. Every call still evaluates its own bindings,
+        # arguments, control flow and diagnostics.
+        node = function.node
+        cached = self._lexical_names.get(node)
+        if cached is not None:
+            return cached
+        names = self._assigned_names(node)
+        arguments = node.args
         names.update(
             arg.arg for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)
         )
@@ -541,7 +549,9 @@ class _Analyzer:
             names.add(arguments.vararg.arg)
         if arguments.kwarg is not None:
             names.add(arguments.kwarg.arg)
-        return names
+        cached = frozenset(names)
+        self._lexical_names[node] = cached
+        return cached
 
     def _resolve_function(self, name: str, call_stack: tuple[str, ...]) -> _Function | None:
         scope = call_stack[-1].split(".") if call_stack else []
