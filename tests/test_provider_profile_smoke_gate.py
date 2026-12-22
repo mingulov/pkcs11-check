@@ -37,7 +37,7 @@ def _get_info() -> dict[str, Any]:
         "oracle": None,
         "context": {
             "profile": "common",
-            "fixture": "public_serial_session",
+            "fixture": "public_discovery",
             "call_shape": "single",
             "returned_stage": "C_GetInfo",
             "cryptoki_major": 2,
@@ -78,6 +78,8 @@ def _session_info(state: int) -> dict[str, Any]:
         ("softhsm", "all-skipped"),
         ("softhsm", "wrong-node"),
         ("nss", "wrong-state"),
+        ("nss", "wrong-discovery-fixture"),
+        ("nss", "wrong-session-fixture"),
         ("nss", "no-plan"),
     ],
 )
@@ -93,6 +95,10 @@ def test_profile_smoke_requires_own_exact_measured_answer(
         }
     else:
         cases = {_INFO: _get_info(), _RO: _session_info(1 if condition == "wrong-state" else 0)}
+        if condition == "wrong-discovery-fixture":
+            cases[_INFO]["context"]["fixture"] = "public_serial_session"
+        if condition == "wrong-session-fixture":
+            cases[_RO]["context"]["fixture"] = "public_discovery"
     status = "skipped" if condition == "all-skipped" else "passed"
     rows = [
         row
