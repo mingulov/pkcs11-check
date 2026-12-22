@@ -165,7 +165,23 @@ def p11_config(request: pytest.FixtureRequest) -> P11TestConfig:
 @pytest.fixture(scope="session")
 def p11_module(p11_config: P11TestConfig, request: pytest.FixtureRequest) -> P11Module:
     """Loaded and negotiated PKCS#11 module."""
+    from pkcs11_check._plugin_state import _P11_MODULE
+
+    owner = request.config.stash.get(_P11_MODULE, None)
+    if owner is not None and (
+        owner.path.resolve() != p11_config.module.resolve()
+        or owner.requested_interface != p11_config.interface
+    ):
+        raise ValueError("Collection initialized a different module or interface")
     module = load_module(p11_config.module, interface=p11_config.interface)
+    if owner is not None and owner.owns_initialization is True:
+        # CTS collection initialized this module in this process. Keep a
+        # fresh runtime call log, but transfer the single teardown obligation.
+        owner.owns_initialization = False
+        module.owns_initialization = True
+    # Discovery may never open a session. Retain the module for teardown
+    # even when a later fixture or the selected-slot check fails.
+    request.config.stash[_P11_MODULE] = module
     manifest_path = request.config.getoption("p11_manifest", default=None)
     if manifest_path:
         from pkcs11_check.core.preflight import load_manifest

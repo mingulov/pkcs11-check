@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKF_TOKEN_INITIALIZED,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_OK,
 )
 
@@ -225,6 +226,10 @@ class P11Module:
     # provider restart; surfaced so the recovery is never silent.
     reinit_count: int = 0
     bound_slot: tuple[int, int] | None = None
+    # None for legacy, manually constructed wrappers. Only CKR_OK gives a
+    # newly loaded module ownership of the process-wide initialization.
+    owns_initialization: bool | None = None
+    requested_interface: str | None = None
 
     def check_selected_slot(self, index: int, slot_id: int) -> None:
         """Refuse a change since preflight; never substitute the new occupant."""
@@ -262,8 +267,9 @@ class P11Module:
         with counted_bucket("module_init"):
             finalize_rv: int | None = None
             try:
-                _fin = self._raw.C_Finalize(None)
-                finalize_rv = int(_fin) if _fin is not None else None
+                if self.owns_initialization is not False:
+                    _fin = self._raw.C_Finalize(None)
+                    finalize_rv = int(_fin) if _fin is not None else None
             except OSError as exc:
                 av_code = ctypes_access_violation_code(exc)
                 if av_code is not None:
@@ -303,14 +309,22 @@ class P11Module:
                     }
                 )
             else:
-                _rec(
-                    {
-                        "kind": "recovery",
-                        "operation": "reinit_finalize",
-                        "rv": finalize_rv,
-                        "outcome": "ok" if finalize_rv == 0 else "error",
-                    }
-                )
+                if self.owns_initialization is not False:
+                    # Preserve the legacy best-effort recovery sequence for
+                    # manually constructed wrappers with no acquisition record.
+                    if (
+                        finalize_rv in (CKR_OK, CKR_CRYPTOKI_NOT_INITIALIZED)
+                        and self.owns_initialization is True
+                    ):
+                        self.owns_initialization = False
+                    _rec(
+                        {
+                            "kind": "recovery",
+                            "operation": "reinit_finalize",
+                            "rv": finalize_rv,
+                            "outcome": "ok" if finalize_rv == 0 else "error",
+                        }
+                    )
             try:
                 rv = int(self._raw.C_Initialize(None))
             except OSError as exc:
@@ -365,6 +379,12 @@ class P11Module:
             )
             if rv not in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED):
                 raise RuntimeError(f"re-C_Initialize failed: 0x{rv:08x}")
+            # ALREADY does not transfer ownership. A failed finalize may
+            # have left our original initialization active.
+            if rv == CKR_OK:
+                self.owns_initialization = True
+            elif self.owns_initialization is None:
+                self.owns_initialization = False
             self.reinit_count += 1
             # Discovery metadata cached before the restart (mechanism lists
             # and flags) may no longer describe the provider; drop it so the
@@ -515,11 +535,12 @@ def load_module(
         # CKR_CRYPTOKI_ALREADY_INITIALIZED (0x00000191) if another part of the
         # process already initialized it -- that is acceptable.
         rv = raw.C_Initialize(None)
-        _ckr_already_initialized = 0x00000191
-        if rv not in (CKR_OK, _ckr_already_initialized):
+        if rv not in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED):
             raise RuntimeError(f"C_Initialize failed: 0x{rv:08x}")
 
-        return P11Module(path=path, _raw=raw)
+        return P11Module(
+            path=path, _raw=raw, owns_initialization=rv == CKR_OK, requested_interface=interface
+        )
 
 
 def positioned_slots(module: P11Module, *, token_present: bool) -> list[RawSlot | None]:
