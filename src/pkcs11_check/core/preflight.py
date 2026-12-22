@@ -22,7 +22,7 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -67,7 +67,8 @@ from pkcs11_check.core.crash_codes import (
 )
 from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
 from pkcs11_check.core.process_observation import build_process_observation
-from pkcs11_check.raw.bootstrap import resolve_slot_id
+from pkcs11_check.core.target_binding import select_by_uri
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.rv import CkrAssertionError
 
@@ -86,6 +87,9 @@ COUNTER_PERSISTENCE_REASON = "counter_persistence"
 #: Child-env keys scrubbed from every preflight child. Disengaged children
 #: (doctor, plugin re-probe) inherit none of them, so they can neither
 #: register nor flush; engaged children get the overlay below instead.
+#: Asks the child to resolve this URI to a slot position; never inherited.
+TARGET_REQUEST_ENV = "PKCS11_CHECK_TARGET_REQUEST"
+
 _SCRUBBED_CHILD_ENV_KEYS = frozenset(
     {
         COUNTERS_DIR_ENV,
@@ -94,6 +98,8 @@ _SCRUBBED_CHILD_ENV_KEYS = frozenset(
         COUNTERS_ROLE_ENV,
         RUN_ID_ENV,
         PREFLIGHT_EVIDENCE_ENV,
+        TARGET_REQUEST_ENV,
+        TARGET_BINDING_ENV,  # A caller that wants a selection confirmed passes it.
         PROBE_SEQ_ENV,
         PROBE_SIDECAR_ENV,
         PROBE_PARENT_ENV,
@@ -631,6 +637,9 @@ class CapabilityManifest:
     selected_slot_id: int | None = None
     # True only for a cooperative read/selection failure, not a process failure.
     profile_discovery_blocked: bool = False
+    # Digest of the token a URI selected, for the parent's binding. Never written to disk
+    # by the parent, and absent altogether without --uri.
+    target_identity: str | None = None
 
 
 def _mechanism_name(value: object) -> str:
@@ -644,11 +653,18 @@ def _mechanism_name(value: object) -> str:
     return str(value)
 
 
-def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityManifest:
-    """Probe module capabilities inside a short-lived helper process."""
+def probe_capabilities(
+    module: Path, interface: str, slot: int, target_uri: str | None = None
+) -> CapabilityManifest:
+    """Probe module capabilities inside a short-lived helper process.
+
+    With ``target_uri`` the slot position is the one token the URI matches, and
+    ``slot`` is only what the manifest reports when nothing could be resolved.
+    """
     load_failure = False
     selection_blocked = False
     established_slot: int | None = None
+    target_identity: str | None = None
     try:
         try:
             p11 = load_module(module, interface=interface)
@@ -660,6 +676,9 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
             # Single slot resolver (H-9): the old `slot >= len(slots)` guard let a
             # negative index wrap to the last slot. Out-of-range now raises
             # IndexError, caught below as an error manifest -- never a wrong slot.
+            if target_uri is not None:
+                positions = [getattr(s, "slot_id", None) for s in slots]
+                slot, target_identity = select_by_uri(p11.raw, positions, target_uri)
             slot_obj = resolve_slot_id(slots, slot)
             assert slot_obj is not None  # The positional resolver rejects holes.
             candidate_slot = getattr(slot_obj, "slot_id", None)
@@ -715,6 +734,7 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
             selected_slot_id=(
                 slot_obj.slot_id if type(getattr(slot_obj, "slot_id", None)) is int else None
             ),
+            target_identity=target_identity,
         )
     except CounterPersistenceError as exc:
         # Harness-side counting failure (sealed/unwritable dir): the provider
@@ -748,8 +768,12 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
                 else f"{type(exc).__name__}: {exc}"
             ),
             reason="module_unloadable" if load_failure else None,
-            profile_discovery_blocked=selection_blocked and windows_status is None,
+            # An unresolved URI has no slot that discovery could read in its place.
+            profile_discovery_blocked=selection_blocked
+            and windows_status is None
+            and (target_uri is None or target_identity is not None),
             selected_slot_id=established_slot,
+            target_identity=target_identity,
         )
 
 
@@ -762,7 +786,10 @@ def load_manifest(path: Path) -> CapabilityManifest:
 def save_manifest(path: Path, manifest: CapabilityManifest) -> None:
     """Persist a capability manifest as JSON."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(manifest), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    data = asdict(manifest)
+    if manifest.target_identity is None:
+        del data["target_identity"]
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _build_mechanism_name_to_id() -> dict[str, int]:
@@ -1025,8 +1052,13 @@ def run_preflight_subprocess(
     timeout: int,
     output_path: Path,
     counters: PreflightCounters | None = None,
+    target_uri: str | None = None,
+    target_binding: str | None = None,
 ) -> CapabilityManifest:
     """Probe capabilities in a fresh Python subprocess and load the manifest.
+
+    ``target_uri`` asks the child to resolve a URI selection; ``target_binding`` makes
+    it re-confirm an earlier one.
 
     ``counters`` engages counter collection (census/recovery); ``None``
     (doctor, plugin re-probe) keeps today's uncounted behavior with a
@@ -1049,6 +1081,10 @@ def run_preflight_subprocess(
     from pkcs11_check.core.characterization.discovery import discovery_request_args
 
     env = preflight_child_env(counters)
+    if target_binding is not None:
+        env[TARGET_BINDING_ENV] = target_binding
+    if target_uri is not None:
+        env[TARGET_REQUEST_ENV] = target_uri
     if discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
     process = subprocess.Popen(cmd, env=env)
@@ -1123,6 +1159,8 @@ def run_preflight_subprocess(
     if returncode == 0 and output_path.exists():
         try:
             manifest = load_manifest(output_path)
+            if manifest.target_identity is not None:
+                save_manifest(output_path, replace(manifest, target_identity=None))
         except BaseException:
             # An unreadable manifest keeps today's propagation (recovery
             # treats it as dead), but the child's evidence is still retained:
@@ -1177,6 +1215,7 @@ def main() -> None:
         Path(args.module),
         interface=args.interface,
         slot=args.slot,
+        target_uri=os.environ.pop(TARGET_REQUEST_ENV, None),
     )
     try:
         flush_counters()

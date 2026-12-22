@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from typing import Any
 
+from rich.console import Console
 from typer.testing import CliRunner
 
 # Matches CSI sequences (colour, bold, cursor moves), which is all Rich emits here.
@@ -52,6 +54,18 @@ _PIPED_COLUMNS = "80"
 def strip_ansi(text: str) -> str:
     """Return `text` with ANSI CSI escape sequences removed."""
     return _ANSI_CSI.sub("", text)
+
+
+def _forget_console_widths() -> None:
+    """Let every command read COLUMNS again.
+
+    A command is imported when it is first used, and a Rich console keeps the COLUMNS it is
+    created with. The first test that ran a command would set the width for all later ones.
+    """
+    for name, module in list(sys.modules.items()):
+        console = getattr(module, "console", None)
+        if name.startswith("pkcs11_check.") and isinstance(console, Console):
+            console._width = None
 
 
 class PlainCliRunner(CliRunner):
@@ -70,6 +84,7 @@ class PlainCliRunner(CliRunner):
         if "COLUMNS" not in os.environ:
             env.setdefault("COLUMNS", self._columns)
         kwargs["env"] = env
+        _forget_console_widths()
         result = super().invoke(*args, **kwargs)
         for attribute in ("stdout_bytes", "stderr_bytes", "output_bytes"):
             raw = getattr(result, attribute, None)

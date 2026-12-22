@@ -32,6 +32,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import Classification, raise_strongest, record_as
+from pkcs11_check.core.target_binding import without_target_binding
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKF_TOKEN_INITIALIZED,
@@ -121,7 +122,8 @@ def _conf_env(conf_path: str) -> Iterator[None]:
     prev = os.environ.get(conf_env_var)
     os.environ[conf_env_var] = conf_path
     try:
-        yield
+        with without_target_binding():  # This is deliberately another token.
+            yield
     finally:
         if had_prev and prev is not None:
             os.environ[conf_env_var] = prev

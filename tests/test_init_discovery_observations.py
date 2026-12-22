@@ -27,6 +27,7 @@ from pkcs11_check.testcases import test_interface as t_interface
 from pkcs11_check.testcases import test_protocol_edge_cases as t_edge
 
 _PTR = ctypes.sizeof(ctypes.c_void_p)
+_DEFAULT_SLOT = SimpleNamespace(slot=None)
 
 
 @pytest.fixture(autouse=True)
@@ -176,7 +177,7 @@ class _SlotModule:
 
 def _run_token(raw: _TokenRaw, slots: list[Any] | None = None) -> None:
     mod = _SlotModule([_TokenSlot()] if slots is None else slots, raw)
-    t_interface.TestSlotEnumeration().test_slot_has_token_info(mod)
+    t_interface.TestSlotEnumeration().test_slot_has_token_info(mod, _DEFAULT_SLOT)
 
 
 def test_slot_has_token_info_reads_token_info_without_printing(
@@ -248,7 +249,9 @@ def test_slot_has_token_info_enumeration_error_stays_visible() -> None:
             raise RuntimeError("C_GetSlotList failed")
 
     with pytest.raises(RuntimeError, match="C_GetSlotList failed"):
-        t_interface.TestSlotEnumeration().test_slot_has_token_info(_Boom([], _TokenRaw()))
+        t_interface.TestSlotEnumeration().test_slot_has_token_info(
+            _Boom([], _TokenRaw()), _DEFAULT_SLOT
+        )
 
 
 # --- test_get_function_list_always_works --------------------------------------

@@ -16,8 +16,112 @@ from typing import Any
 
 import pytest
 
+<<<<<<< HEAD
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+=======
+from pkcs11_check.classification import classify, fail_as
+from pkcs11_check.core.call_counters import ingest_child_counts, note_lost_probe
+from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
+from pkcs11_check.testcases._shellcmd import shell_invocation
+
+pytestmark = [
+    pytest.mark.stress,
+    pytest.mark.destructive,
+    # Temporarily disabled 2026-05-31. Retained on purpose: this is a valuable
+    # multi-threaded conformance check for OTHER providers -- e.g. ones that
+    # reject CKF_OS_LOCKING_OK with CKR_CANT_LOCK, or that are thread-unsafe even
+    # under it. Re-enable by removing this skip mark.
+    pytest.mark.skip(reason="threading conformance check temporarily disabled (2026-05-31)"),
+]
+
+
+def _mint_throwaway_token(tmp_path: Path) -> str | None:
+    """Provision a disposable token via env-configured mint command.
+
+    Reads PKCS11_CHECK_THROWAWAY_MODULE (path to the module .so) and
+    PKCS11_CHECK_TOKEN_MINT_CMD (shell template; {token_dir} and {conf_path}
+    are substituted). Returns the conf path for the child process or None if
+    either variable is unset or the mint command fails.
+    """
+    if not os.environ.get("PKCS11_CHECK_THROWAWAY_MODULE"):
+        return None
+    mint_cmd_tmpl = os.environ.get("PKCS11_CHECK_TOKEN_MINT_CMD")
+    if not mint_cmd_tmpl:
+        return None
+    conf = tmp_path / "module.conf"
+    tokens = tmp_path / "tokens"
+    tokens.mkdir(parents=True, exist_ok=True)
+    mint_cmd = mint_cmd_tmpl.format(token_dir=str(tmp_path), conf_path=str(conf))
+    proc = subprocess.run(
+        shell_invocation(mint_cmd),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        # Same class as F18: the mint tool may print non-UTF-8 bytes.
+        errors="replace",
+    )
+    return str(conf) if proc.returncode == 0 else None
+
+
+# Child -> parent call-counters channel (fw#73): the workload child prints one
+# `<marker><flattened-counters-JSON>` line on each exit path; the parent folds
+# it into its own globals. The child is a `python -c` string that cannot import
+# this module, so the marker literal is duplicated below (pinned by test).
+_CALL_COUNTERS_MARKER = "P11_CALL_COUNTERS_JSON:"
+
+
+def _ingest_workload_counters(stdout: str) -> None:
+    """Fold a workload child's flattened counters into the process globals (fw#73).
+
+    A missing or unusable marker (crash, hang, or a child that never reached
+    its emit) accounts one lost probe, mirroring the coverage-channel rule in
+    ``runner.py``. A well-shaped marker means the channel worked, even when
+    individual rows are garbage (dropped by the ingest, as on that path).
+    """
+    for line in stdout.splitlines():
+        if not line.startswith(_CALL_COUNTERS_MARKER):
+            continue
+        try:
+            flat = json.loads(line.removeprefix(_CALL_COUNTERS_MARKER))
+        except (RecursionError, ValueError):
+            break
+        if not isinstance(flat, (list, tuple)):
+            break
+        ingest_child_counts(list(flat))
+        return
+    note_lost_probe()
+
+
+# Fixed child script: ALL parameters arrive via environment variables (no code
+# interpolation, and the PIN is never embedded in source or printed). It runs
+# its own C_Initialize(CKF_OS_LOCKING_OK) so concurrent access is spec-valid and
+# independent of the parent's NULL-init module.
+_WORKLOAD_SCRIPT = r"""
+import concurrent.futures
+import ctypes
+import json
+import os
+import sys
+
+from pkcs11_check.core.call_counters import flatten_current
+from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.bootstrap import (
+    close_session_quietly,
+    get_slot_ids,
+    login_user,
+    open_session,
+    resolve_slot_id,
+)
+from pkcs11_check.raw.recipes import (
+    destroy_quietly,
+    digest_single,
+    gen_aes_key,
+    generate_random,
+    get_mechanism_list,
+)
+>>>>>>> origin/main
 from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_CRYPTOKI_NOT_INITIALIZED,
@@ -89,6 +193,7 @@ _LOST_STATE = frozenset(
 )
 
 
+<<<<<<< HEAD
 def _result(child: ProbeResult, context: str) -> dict[str, Any]:
     """Judge how the child ended, then return what it printed."""
     assert_subprocess_completed(
@@ -103,6 +208,111 @@ def _result(child: ProbeResult, context: str) -> dict[str, Any]:
     if len(lines) != 1:
         classify(
             "harness_error", label=context, summary=f"{context}: {len(lines)} results, expected 1"
+=======
+raw = RawPKCS11.from_lib(MODULE, interface=INTERFACE)
+args = CK_C_INITIALIZE_ARGS()
+args.flags = int(CKF_OS_LOCKING_OK)
+rv = int(raw.C_Initialize(ctypes.byref(args)))
+if rv == int(CKR_CANT_LOCK):
+    print("SKIP_CANT_LOCK")
+    print("P11_CALL_COUNTERS_JSON:" + json.dumps(flatten_current()))
+    sys.exit(0)
+assert rv == int(CKR_OK), hex(rv)
+
+slots = get_slot_ids(raw)
+slot = resolve_slot_id(slots, SLOT_INDEX)
+
+if WORKLOAD == "digest" and int(CKM_SHA256) not in get_mechanism_list(raw, slot):
+    print("SKIP_NO_SHA256")
+    print("P11_CALL_COUNTERS_JSON:" + json.dumps(flatten_current()))
+    sys.exit(0)
+
+
+def _op(sh):
+    if WORKLOAD == "keygen":
+        k = gen_aes_key(raw, sh, 256)
+        destroy_quietly(raw, sh, k)
+    elif WORKLOAD == "digest":
+        digest_single(raw, sh, CKM_SHA256, b"concurrent-digest-payload")
+    elif WORKLOAD == "random":
+        generate_random(raw, sh, 32)
+    else:
+        raise SystemExit("unknown workload: " + WORKLOAD)
+
+
+def worker(_n):
+    sh = open_session(raw, slot, FLAGS)
+    try:
+        if PIN is not None:
+            login_user(raw, sh, CKU_USER, PIN)
+        for _ in range(ITERS):
+            _op(sh)
+    finally:
+        close_session_quietly(raw, sh)
+    return 0
+
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=THREADS) as pool:
+    list(pool.map(worker, range(THREADS)))
+
+raw.C_Finalize(None)
+print("P11_CALL_COUNTERS_JSON:" + json.dumps(flatten_current()))
+print("OK")
+"""
+
+
+def _run_threaded_workload(
+    p11_config: Any,
+    *,
+    workload: str,
+    threads: int,
+    iters: int,
+    throwaway_conf: str | None = None,
+    timeout: float = 120.0,
+) -> tuple[int | None, str, str]:
+    """Run the concurrent workload (under CKF_OS_LOCKING_OK) in a child process.
+
+    Returns ``(returncode, stdout, stderr)``. ``returncode`` is ``None`` on
+    timeout (a hang under concurrency), ``< 0`` on a crash signal, ``0`` on a
+    clean finish. The PIN is passed via the environment, never embedded in the
+    script source or echoed. When ``throwaway_conf`` is given the child runs
+    against that disposable token (so a crash cannot corrupt the shared one).
+    """
+    env = dict(os.environ)
+    # The workload child rides the stdout-marker channel (never the
+    # registry): strip the counters identity so it cannot register under
+    # its parent's (unit, attempt) and double-count on collection.
+    for counters_key in (
+        "PKCS11_CHECK_COUNTERS_DIR",
+        "PKCS11_CHECK_COUNTERS_UNIT",
+        "PKCS11_CHECK_COUNTERS_ATTEMPT",
+        "PKCS11_CHECK_COUNTERS_ROLE",
+    ):
+        env.pop(counters_key, None)
+    conf_env_var = os.environ.get("PKCS11_CHECK_TOKEN_CONF_ENV")
+    slot = p11_config.slot if p11_config.slot is not None else 0
+    if throwaway_conf is not None and conf_env_var:
+        env[conf_env_var] = throwaway_conf
+        env.pop(TARGET_BINDING_ENV, None)  # This is deliberately another token.
+        slot = 0  # The configured position belongs to the shared token store.
+    env["P11_THREAD_MODULE"] = str(p11_config.module)
+    env["P11_THREAD_INTERFACE"] = str(getattr(p11_config, "interface", "auto"))
+    env["P11_THREAD_SLOT"] = str(slot)
+    env["P11_THREAD_THREADS"] = str(threads)
+    env["P11_THREAD_ITERS"] = str(iters)
+    env["P11_THREAD_WORKLOAD"] = workload
+    env["P11_THREAD_PIN"] = p11_config.pin.get_secret_value() if p11_config.pin else ""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", _WORKLOAD_SCRIPT],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            # Same class as F18: child output may carry provider bytes.
+            errors="replace",
+            timeout=timeout,
+            env=env,
+>>>>>>> origin/main
         )
         pytest.fail(f"{context}: no single result")
     result = dict(json.loads(lines[0].removeprefix("RESULT:")))

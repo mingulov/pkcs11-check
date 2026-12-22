@@ -31,6 +31,7 @@ from pkcs11_check.core.preflight import (
     collect_preflight_counters,
     preflight_child_env,
 )
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
 
 if TYPE_CHECKING:
     from pkcs11_check.raw.api import RawPKCS11
@@ -40,9 +41,9 @@ if TYPE_CHECKING:
 class LoginProbe:
     """Result of the token/login probe."""
 
-    status: (
-        str  # ok | pin_incorrect | pin_locked | token_not_recognized | error | crashed | timeout
-    )
+    #: ok | pin_incorrect | pin_locked | token_not_recognized | target_unconfirmed |
+    #: error | crashed | timeout
+    status: str
     detail: str = ""
     returncode: int | None = None
 
@@ -272,8 +273,12 @@ def run_login_probe_subprocess(
     counters: PreflightCounters | None = None,
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
+    target_binding: str | None = None,
 ) -> LoginProbe:
     """Run the login probe in a fresh subprocess (crash survival).
+
+    ``target_binding`` makes the child re-confirm a URI selection before it opens
+    a session.
 
     ``counters`` engages counter collection for the probe child (the
     test-path U1 probe, preflight unit / attempt 1); ``None`` (doctor)
@@ -283,6 +288,8 @@ def run_login_probe_subprocess(
     """
     env = preflight_child_env(counters)
     env["P11TEST_PIN"] = pin.decode("utf-8", "surrogateescape")
+    if target_binding is not None:
+        env[TARGET_BINDING_ENV] = target_binding
     cmd = [
         sys.executable,
         "-m",
@@ -409,14 +416,17 @@ def main() -> None:
     """Subprocess entry point: probe and print the result as one JSON line."""
     args = _parse_args()
     pin = os.environ.get("P11TEST_PIN", "").encode("utf-8", "surrogateescape")
-    result = probe_login(
-        Path(args.module),
-        interface=args.interface,
-        slot=args.slot,
-        pin=pin,
-        fresh_public_session=args.fresh_public_session,
-        expected_slot_id=args.expected_slot_id,
-    )
+    try:
+        result = probe_login(
+            Path(args.module),
+            interface=args.interface,
+            slot=args.slot,
+            pin=pin,
+            fresh_public_session=args.fresh_public_session,
+            expected_slot_id=args.expected_slot_id,
+        )
+    except TargetNotConfirmedError as exc:
+        result = LoginProbe("target_unconfirmed", str(exc))
     sys.stdout.write(json.dumps(asdict(result)) + "\n")
 
 
