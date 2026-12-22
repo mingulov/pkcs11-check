@@ -5,35 +5,158 @@ from __future__ import annotations
 import typer
 
 from pkcs11_check.cli._choices import LogLevelChoice
-from pkcs11_check.cli.compare_cmd import compare_coverage_command, compare_results_command
-from pkcs11_check.cli.compliance_cmd import compliance_report_command
-from pkcs11_check.cli.crash_calls_cmd import crash_calls_command
-from pkcs11_check.cli.differential_cmd import differential_command
-from pkcs11_check.cli.doctor_cmd import doctor_command
-from pkcs11_check.cli.evidence_cmd import (
-    evidence_admit_command,
-    evidence_compare_command,
-    evidence_export_command,
+from pkcs11_check.cli._lazy import LazyCommand, LazyGroup
+
+_TEST_EPILOG = (
+    "Examples:\n\n"
+    "  pkcs11-check doctor --module <module> --slot 0 --pin 1234\n\n"
+    "  pkcs11-check test --module <module> --slot 0 --pin 1234 --marker smoke\n\n"
+    "  pkcs11-check test --module <module> --slot 0 --pin 1234 --skip-slow\n\n"
+    "  pkcs11-check fetch-data all && "
+    "pkcs11-check test --module <module> --slot 0 --pin 1234"
 )
-from pkcs11_check.cli.fetch_cmd import fetch_data_command, fetch_disabled_command
-from pkcs11_check.cli.info_cmd import info_command
-from pkcs11_check.cli.list_cmd import list_command
-from pkcs11_check.cli.list_tests_cmd import list_tests_command
-from pkcs11_check.cli.profile_cmd import profile_command
-from pkcs11_check.cli.shard_cmd import (
-    inspect_plan_command,
-    merge_shards_command,
-    plan_shards_command,
-    shard_units_command,
-)
-from pkcs11_check.cli.state_cmd import state_command
-from pkcs11_check.cli.test_cmd import test_command
+
+
+class _Commands(LazyGroup):
+    """The commands, in the order the help lists them. ``version`` is defined below."""
+
+    lazy_commands = (
+        LazyCommand(
+            "test",
+            "pkcs11_check.cli.test_cmd",
+            "test_command",
+            "Run the PKCS#11 test suite against a module.",
+            epilog=_TEST_EPILOG,
+        ),
+        LazyCommand(
+            "profile",
+            "pkcs11_check.cli.profile_cmd",
+            "profile_command",
+            "Measure an authorized provider with the native runner. Report offline afterward.",
+        ),
+        LazyCommand(
+            "doctor",
+            "pkcs11_check.cli.doctor_cmd",
+            "doctor_command",
+            "Diagnose a PKCS#11 module setup and print the next step for any problem.",
+        ),
+        LazyCommand(
+            "info",
+            "pkcs11_check.cli.info_cmd",
+            "info_command",
+            "Show PKCS#11 module information: version, slots, mechanisms.",
+        ),
+        LazyCommand(
+            "list",
+            "pkcs11_check.cli.list_cmd",
+            "list_command",
+            "List available PKCS#11 test categories.",
+        ),
+        LazyCommand(
+            "list-tests",
+            "pkcs11_check.cli.list_tests_cmd",
+            "list_tests_command",
+            "Enumerate pytest node-ids matching a selection, one per line to stdout.",
+        ),
+        LazyCommand(
+            "state",
+            "pkcs11_check.cli.state_cmd",
+            "state_command",
+            "Inspect isolated runner state and adaptive policy files.",
+        ),
+        LazyCommand(
+            "compliance-report",
+            "pkcs11_check.cli.compliance_cmd",
+            "compliance_report_command",
+            "Generate machine-readable PKCS#11 compliance report.",
+        ),
+        LazyCommand(
+            "compare-coverage",
+            "pkcs11_check.cli.compare_cmd",
+            "compare_coverage_command",
+            "Compare provider-local mechanism coverage states between two artifacts.",
+        ),
+        LazyCommand(
+            "compare-results",
+            "pkcs11_check.cli.compare_cmd",
+            "compare_results_command",
+            "Compare two pkcs11-check results.json files and report regressions.",
+        ),
+        LazyCommand(
+            "fetch-data",
+            "pkcs11_check.cli.fetch_cmd",
+            "fetch_data_command",
+            "Download third-party test vectors.",
+        ),
+        LazyCommand(
+            "fetch-disabled",
+            "pkcs11_check.cli.fetch_cmd",
+            "fetch_disabled_command",
+            "Download the disabled-tests baseline from GitHub.",
+        ),
+        LazyCommand(
+            "shard-units",
+            "pkcs11_check.cli.shard_cmd",
+            "shard_units_command",
+            "Plan N balanced shards of test FILES (heavy files spread via LPT).",
+        ),
+        LazyCommand(
+            "merge-shards",
+            "pkcs11_check.cli.shard_cmd",
+            "merge_shards_command",
+            "Merge N shard artifact directories into one combined result set.",
+        ),
+        LazyCommand(
+            "plan-shards",
+            "pkcs11_check.cli.shard_cmd",
+            "plan_shards_command",
+            "Plan a sharded run: collect, admit, balance, and write the plan bundle.",
+        ),
+        LazyCommand(
+            "inspect-plan",
+            "pkcs11_check.cli.shard_cmd",
+            "inspect_plan_command",
+            "Verify a plan and emit JSON. Exit 1 requests review; 2 means invalid input.",
+        ),
+        LazyCommand(
+            "crash-calls",
+            "pkcs11_check.cli.crash_calls_cmd",
+            "crash_calls_command",
+            "Show, per crashed unit, the last C_* call before the crash + its journal file.",
+        ),
+        LazyCommand(
+            "differential",
+            "pkcs11_check.cli.differential_cmd",
+            "differential_command",
+            "Diff N providers' KAT verdicts and report the odd-one-out per disagreeing node-id.",
+        ),
+        LazyCommand(
+            "evidence-export",
+            "pkcs11_check.cli.evidence_cmd",
+            "evidence_export_command",
+            "Export a raw report.jsonl stream to a semantic evidence ledger.",
+        ),
+        LazyCommand(
+            "evidence-admit",
+            "pkcs11_check.cli.evidence_cmd",
+            "evidence_admit_command",
+            "Admit a lane ledger against its roster and obligation inventory.",
+        ),
+        LazyCommand(
+            "evidence-compare",
+            "pkcs11_check.cli.evidence_cmd",
+            "evidence_compare_command",
+            "Compare baseline vs candidate ledgers for one lane under rotation deltas.",
+        ),
+    )
+
 
 app = typer.Typer(
     name="pkcs11-check",
     help="CLI-first PKCS#11 test suite with segfault survival and interface forcing.",
     no_args_is_help=True,
     invoke_without_command=True,
+    cls=_Commands,
 )
 
 
@@ -64,39 +187,6 @@ def callback(
     from pkcs11_check.core.logging import setup_logging
 
     setup_logging(level=log_level, trace=trace)
-
-
-app.command(
-    "test",
-    epilog=(
-        "Examples:\n\n"
-        "  pkcs11-check doctor --module <module> --slot 0 --pin 1234\n\n"
-        "  pkcs11-check test --module <module> --slot 0 --pin 1234 --marker smoke\n\n"
-        "  pkcs11-check test --module <module> --slot 0 --pin 1234 --skip-slow\n\n"
-        "  pkcs11-check fetch-data all && "
-        "pkcs11-check test --module <module> --slot 0 --pin 1234"
-    ),
-)(test_command)
-app.command("profile")(profile_command)
-app.command("doctor")(doctor_command)
-app.command("info")(info_command)
-app.command("list")(list_command)
-app.command("list-tests")(list_tests_command)
-app.command("state")(state_command)
-app.command("compliance-report")(compliance_report_command)
-app.command("compare-coverage")(compare_coverage_command)
-app.command("compare-results")(compare_results_command)
-app.command("fetch-data")(fetch_data_command)
-app.command("fetch-disabled")(fetch_disabled_command)
-app.command("shard-units")(shard_units_command)
-app.command("merge-shards")(merge_shards_command)
-app.command("plan-shards")(plan_shards_command)
-app.command("inspect-plan")(inspect_plan_command)
-app.command("crash-calls")(crash_calls_command)
-app.command("differential")(differential_command)
-app.command("evidence-export")(evidence_export_command)
-app.command("evidence-admit")(evidence_admit_command)
-app.command("evidence-compare")(evidence_compare_command)
 
 
 @app.command()

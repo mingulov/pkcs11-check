@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
+from typer.main import get_command
 
 import pkcs11_check
 from pkcs11_check import __version__
@@ -79,6 +81,16 @@ def test_console_scripts_are_registered() -> None:
         assert entry.value == value, entry.value
         # A string match alone would pass with a deleted/renamed target.
         assert callable(entry.load()), f"console script {name!r} does not load"
+
+
+def test_every_cli_command_loads() -> None:
+    """Command modules are imported on first use, so `version` alone proves none of them."""
+    group: Any = get_command(app)
+    ctx = typer.Context(group)
+    names = group.list_commands(ctx)
+    assert "test" in names
+    for name in names:
+        assert group.get_command(ctx, name).callback is not None, name
 
 
 def test_pytest11_entry_point_loads_the_plugin() -> None:
