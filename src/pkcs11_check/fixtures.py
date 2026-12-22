@@ -1004,15 +1004,35 @@ def p11_public_raw_session(
             ) as session:
                 yield session
             return
+    from pkcs11_check.core.local_workers import PUBLIC_WORKER_UNIT_ENV, audited_worker_case
+
+    issued = os.environ.get(PUBLIC_WORKER_UNIT_ENV)
+    if (
+        issued
+        and os.environ.get("PKCS11_CHECK_UNIT_CHILD") == "1"
+        and audited_worker_case(request.node.path, request.node.name, issued)
+    ):
+        yield from _raw_session_lifetime(
+            p11_module, p11_config, public_only=True, single_attempt=True
+        )
+        return
     yield from _raw_session_lifetime(p11_module, p11_config, public_only=True)
 
 
 def _raw_session_lifetime(
-    p11_module: P11Module, p11_config: P11TestConfig, *, public_only: bool
+    p11_module: P11Module,
+    p11_config: P11TestConfig,
+    *,
+    public_only: bool,
+    single_attempt: bool = False,
 ) -> Generator[RawSession]:
     from pkcs11_check.raw.recipes import consume_session_reopen_request
 
-    if public_only:
+    if public_only and single_attempt:
+        # An overlapping public unit cannot reconnect behind another unit.
+        # Preserve its original open failure and use the same teardown on success.
+        raw, sh, slot_id, logged_in = _open_raw_session(p11_module, p11_config, public_only=True)
+    elif public_only:
         raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config, public_only=True)
     else:
         raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config)

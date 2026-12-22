@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -75,6 +76,7 @@ from pkcs11_check.core._crash_classify import (
 from pkcs11_check.core._crash_classify import (
     crash_classification as crash_classification,
 )
+from pkcs11_check.core._durability_io import write_sidecar_atomic
 from pkcs11_check.core._escalation import (
     _count_test_level_crashes_for_file as _count_test_level_crashes_for_file,
 )
@@ -452,6 +454,20 @@ from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
+)
+from pkcs11_check.core.local_workers import (
+    LOCAL_WORKER_ENV,
+    PUBLIC_WORKER_UNIT_ENV,
+    Demand,
+    Limits,
+    Placement,
+    WaveOutcome,
+    WaveStop,
+    audited_public_cases,
+    exact_pytest_display,
+    has_unreviewed_pytest_configuration,
+    place,
+    run_wave,
 )
 from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.process_observation import build_process_observation
@@ -1759,12 +1775,17 @@ def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> li
     ]
 
 
+class LocalWorkerStoppedError(RuntimeError):
+    """Stop fence reached before issuing this owned child."""
+
+
 def _run_subprocess_tee(
     cmd: list[str],
     *,
     env: dict[str, str],
     timeout: int,
     quiet_unit_display: bool = False,
+    worker_stop: WaveStop | None = None,
 ) -> tuple[int, str, str, dict[str, object]]:
     """Run a subprocess with tee-style output: live display AND capture.
 
@@ -1775,6 +1796,8 @@ def _run_subprocess_tee(
     """
     if (remaining := seconds_remaining()) is not None and remaining <= 0:
         raise ProfileBudgetExpiredError
+    if worker_stop is not None and worker_stop.stopped:
+        raise LocalWorkerStoppedError("local worker was stopped before launch")
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -1802,6 +1825,8 @@ def _run_subprocess_tee(
                 if not chunk:
                     break
                 buf.write(chunk)
+                if worker_stop is not None:
+                    continue  # preserve capture, not a race-dependent live console stream
                 target = sys.stdout.buffer if is_stdout else sys.stderr.buffer
                 with console_lock:
                     if display_filter is None:
@@ -1845,8 +1870,21 @@ def _run_subprocess_tee(
     wait_timeout = float(timeout) if remaining is None else min(float(timeout), max(0.0, remaining))
     deadline = time.monotonic() + wait_timeout
     timed_out = False
+    interrupted = False
     try:
-        proc.wait(timeout=wait_timeout)
+        if worker_stop is None:
+            proc.wait(timeout=wait_timeout)
+        else:
+            while proc.poll() is None:
+                seconds = deadline - time.monotonic()
+                if worker_stop.stopped:
+                    interrupted = True
+                    _kill_process_tree(proc)
+                    proc.wait()
+                    break
+                if seconds <= 0:
+                    raise subprocess.TimeoutExpired(cmd, wait_timeout)
+                worker_stop.wait(min(seconds, 0.02))
     except subprocess.TimeoutExpired:
         # The child is still running at the deadline -- a genuine timeout. Kill
         # the whole tree (F-022) and reap it (never leave a zombie behind, R5),
@@ -1892,6 +1930,8 @@ def _run_subprocess_tee(
         timed_out=timed_out,
         stderr=stderr,
     )
+    if interrupted:
+        observation["local_worker_interrupted"] = True
     return (
         _TIMEOUT_RETURN_CODE if timed_out else (returncode if returncode is not None else 1),
         stdout,
@@ -2011,6 +2051,30 @@ def _run_outer_tee(
     point), so children self-register under the attempt this launch will
     observe. Inert when disengaged.
     """
+    env = _prepare_outer_env(cmd, env, state, target, role)
+    # Passed only when set (default False == absent): keeps the legacy call
+    # shape for the many fixed-signature test doubles of the tee.
+    tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
+    try:
+        tee_result = _run_subprocess_tee(cmd, env=env, timeout=timeout, **tee_kwargs)
+    except subprocess.TimeoutExpired:
+        _append_process_observation(
+            state,
+            build_process_observation(target, role, 0, _TIMEOUT_RETURN_CODE, timed_out=True),
+            target=target,
+            role=role,
+        )
+        save_run_state(state_file, state)
+        raise
+
+    return _commit_outer_tee(
+        cmd, timeout, state, state_file, target, role, timeout_evidence, tee_result
+    )
+
+
+def _prepare_outer_env(
+    cmd: list[str], env: dict[str, str], state: FileRunState, target: str, role: str
+) -> dict[str, str]:
     # Per-launch copy (tier-2 R11 Important): counters/allowlist/
     # cleanup injections below must never leak into the caller's
     # shared environment -- a leaked allowlist path poisons the
@@ -2029,21 +2093,19 @@ def _run_outer_tee(
             env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(Path(cmd[_rl_index])))
     else:
         env.pop(CLEANUP_EVIDENCE_ENV, None)
-    # Passed only when set (default False == absent): keeps the legacy call
-    # shape for the many fixed-signature test doubles of the tee.
-    tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
-    try:
-        tee_result = _run_subprocess_tee(cmd, env=env, timeout=timeout, **tee_kwargs)
-    except subprocess.TimeoutExpired:
-        _append_process_observation(
-            state,
-            build_process_observation(target, role, 0, _TIMEOUT_RETURN_CODE, timed_out=True),
-            target=target,
-            role=role,
-        )
-        save_run_state(state_file, state)
-        raise
+    return env
 
+
+def _commit_outer_tee(
+    cmd: list[str],
+    timeout: int,
+    state: FileRunState,
+    state_file: Path,
+    target: str,
+    role: str,
+    timeout_evidence: Callable[[], bool] | None,
+    tee_result: tuple[int, str, str, dict[str, object]],
+) -> tuple[int, str, str]:
     returncode = tee_result[0]
     captured_stdout = tee_result[1]
     captured_stderr = tee_result[2]
@@ -3243,6 +3305,256 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
     return True
 
 
+type _TeeOutput = tuple[int, str, str, dict[str, object]]
+
+
+@dataclass(frozen=True)
+class _InitialUnit:
+    index: int
+    target: str
+    command: list[str]
+    env: dict[str, str]
+    timeout: int
+    log: Path
+    deselect: Path | None
+    private: Path | None
+
+
+def _initial_unit(
+    index: int,
+    unit: str,
+    pytest_args: list[str],
+    env: Mapping[str, str],
+    isolation: str | None,
+    run_id: str | None,
+    timeout: int,
+    disabled: set[str],
+    private: Path | None = None,
+) -> _InitialUnit:
+    run_env = _subprocess_plugin_env(env, unit, isolation=isolation, run_id=run_id)
+    _maybe_set_crash_journal(run_env, unit)
+    deselect = None
+    if disabled:
+        deselect = write_deselect_file(disabled)
+        run_env["PKCS11_CHECK_DESELECT_FILE"] = str(deselect)
+    if private is not None:
+        run_env.update({key: str(private) for key in ("TMPDIR", "TMP", "TEMP")})
+        path, sep, node = unit.partition("::")
+        run_env[PUBLIC_WORKER_UNIT_ENV] = str(Path(path).resolve()) + sep + node
+    fd, raw = tempfile.mkstemp(prefix="pkcs11-check-jsonl-", suffix=".jsonl", dir=private)
+    os.close(fd)
+    log = Path(raw)
+    return _InitialUnit(
+        index,
+        unit,
+        _retry_pytest_cmd(unit, pytest_args, log),
+        run_env,
+        timeout,
+        log,
+        deselect,
+        private,
+    )
+
+
+def _worker_rosters(
+    units: Sequence[str],
+    collected: Sequence[CollectedPytestItem] | None,
+    available: frozenset[str] | None,
+) -> dict[int, frozenset[str]]:
+    roster: dict[Path, list[str]] = {}
+    for item in collected or ():
+        roster.setdefault(Path(item.file_path).resolve(), []).append(item.nodeid)
+    binding = _SHARD_BINDING_CTX.get()
+    assigned = dict(getattr(binding, "raw_nodeids_by_file", ()))
+    audited_configuration: dict[Path, bool] = {}
+    admitted: dict[int, frozenset[str]] = {}
+    for index, unit in enumerate(units):
+        file, sep, _ = unit.partition("::")
+        path = Path(file)
+        if not path.is_absolute() or path.resolve() != path:
+            continue
+        approved = audited_public_cases(path)
+        # Reuse the stock dispatch roster; no collection or native census is added.
+        # Whole ordinary files can gain a late sibling. In this experiment
+        # only an existing planned admitted map authorizes their overlap.
+        known = (unit,) if sep else assigned.get(unit, ())
+        if (
+            sep
+            and roster.get(path)
+            and not any(n.partition("::")[2] == unit.partition("::")[2] for n in roster[path])
+        ):
+            continue
+        names = frozenset(n.partition("::")[2] for n in known)
+        if not names or len(names) != len(known) or not names <= approved:
+            continue
+        if binding is None:
+            if path.parent not in audited_configuration:
+                audited_configuration[path.parent] = not has_unreviewed_pytest_configuration(
+                    path, Path.cwd()
+                )
+            if not audited_configuration[path.parent]:
+                continue
+        required = extract_required_mechanisms(file) if available is not None else None
+        if available is not None and required and any(m not in available for m in required):
+            continue  # let the original static-skip path account for it
+        admitted[index] = names
+    return admitted
+
+
+def _install_local_allowlist(issue: _InitialUnit, cases: frozenset[str]) -> bool:
+    from pkcs11_check.core.shard_execution import ALLOWED_NODEIDS_ENV
+
+    assert issue.private is not None
+    binding = _SHARD_BINDING_CTX.get()
+    if binding is None:
+        display = exact_pytest_display(
+            [*shlex.split(issue.env.get("PYTEST_ADDOPTS", "")), *issue.command[3:]], issue.target
+        )
+        if display is None or cases != {display.partition("::")[2]}:
+            return False
+        path = issue.private / "allowed.txt"
+        path.write_text(display + "\n", encoding="utf-8")
+        issue.env[ALLOWED_NODEIDS_ENV] = str(path)
+        return True
+    existing = issue.env.get(ALLOWED_NODEIDS_ENV)
+    if not existing or existing.endswith(".vectors.json"):
+        return False
+    try:
+        rows = Path(existing).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return False
+    return len(rows) == len(cases) and {n.partition("::")[2] for n in rows} == cases
+
+
+def _verified_local_handback(issue: _InitialUnit, expected: frozenset[str]) -> tuple[bool, bool]:
+    """Require the exact stock child scope and observed cleanup, not only exit 0."""
+    from pkcs11_check.core._report_records import _process_observations_from_user_properties
+    from pkcs11_check.core.shard_execution import ALLOWED_NODEIDS_ENV
+
+    allowed = {
+        normalize_nodeid(row)
+        for row in Path(issue.env[ALLOWED_NODEIDS_ENV]).read_text(encoding="utf-8").splitlines()
+    }
+    rows: dict[str, list[tuple[str, str]]] = {}
+    closes: dict[str, list[dict[str, Any]]] = {}
+    for row in iter_report_log_records(issue.log):
+        if row.get("$report_type") != "TestReport":
+            continue
+        node, when, verdict = (row.get(k) for k in ("nodeid", "when", "outcome"))
+        if (
+            not isinstance(node, str)
+            or not isinstance(when, str)
+            or not isinstance(verdict, str)
+            or normalize_nodeid(node) not in allowed
+        ):
+            return False, False
+        name = node.partition("::")[2]
+        rows.setdefault(name, []).append((when, verdict))
+        for observed in _process_observations_from_user_properties(row.get("user_properties")):
+            if observed.get("kind") == "fixture_cleanup":
+                closes.setdefault(name, []).append(observed)
+    if rows.keys() != expected or not all(
+        [p for p, _ in phases] == ["setup", "call", "teardown"]
+        or (
+            [p for p, _ in phases] == ["setup", "teardown"]
+            and phases[0][1] in ("skipped", "failed")
+        )
+        for phases in rows.values()
+    ):
+        return False, False
+    cleanup = read_cleanup_evidence(cleanup_sidecar_for(issue.log))
+    owned_finalize_ok = cleanup.outcomes.get(KIND_MODULE_FINALIZE) == "ok" and not (
+        cleanup.contradictory or cleanup.dangling_kinds or cleanup.failed_kinds
+    )
+    sessions_closed = all(
+        len(closes.get(name, ())) == 1
+        and closes[name][0].get("fixture") == "p11_public_raw_session"
+        and closes[name][0].get("operation") == "close_session"
+        and closes[name][0].get("outcome") == "ok"
+        and type(closes[name][0].get("rv")) is int
+        and closes[name][0]["rv"] == 0
+        for name, phases in rows.items()
+        if phases[0][1] == "passed"
+    )
+    return True, owned_finalize_ok and sessions_closed
+
+
+def _retain_local_unit(outcome: WaveOutcome[_InitialUnit, _TeeOutput]) -> None:
+    issue = outcome.issue
+    assert issue.private is not None
+    result = outcome.value
+    if result is not None:
+        (issue.private / "stdout.txt").write_text(result[1], encoding="utf-8")
+        (issue.private / "stderr.txt").write_text(result[2], encoding="utf-8")
+    (issue.private / "local-worker.json").write_text(
+        json.dumps(
+            dict(
+                target=issue.target,
+                index=issue.index,
+                started=outcome.started,
+                finished=outcome.finished,
+                accepted=False,
+                returncode=result[0] if result is not None else None,
+                process=result[3] if result is not None else None,
+                error=type(outcome.error).__name__ if outcome.error is not None else None,
+            ),
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def _reject_local_handback(
+    outcome: WaveOutcome[_InitialUnit, _TeeOutput],
+    *,
+    state: FileRunState,
+    state_file: Path,
+    status: str,
+    returncode: int,
+    reason: str,
+    console: Console,
+) -> dict[str, Any]:
+    """Record the process outcome, but never project its unsealed case rows."""
+    unit = outcome.issue.target
+    log = outcome.issue.log
+    _retain_local_unit(outcome)
+    _attach_cleanup_evidence(state, state_file, unit, log)
+    marker = {
+        "$report_type": "HarnessError",
+        "target": unit,
+        "nodeid": unit,
+        "outcome": "error",
+        "returncode": returncode,
+        "completion_verified": False,
+        "longrepr": reason,
+        "local_worker_artifact": str(outcome.issue.private),
+    }
+    _write_unit_report_record_cache(state_file, unit, [marker])
+    detail = _build_detail_from_report_records([marker])
+    assert detail is not None
+    detail["incomplete"] = True
+    _record_result(
+        state,
+        FileRunResult(
+            target=unit,
+            status=status if status in ("timeout", "crashed") else "failed",
+            returncode=returncode,
+            duration_s=outcome.finished - outcome.started,
+            completion_verified=False,
+        ),
+    )
+    save_run_state(state_file, state)
+    console.print(f"[red]INCOMPLETE[/red] {unit}: {reason}")
+    return detail
+
+
+def _execute_local_unit(issue: _InitialUnit, stop: WaveStop) -> _TeeOutput:
+    return _run_subprocess_tee(
+        issue.command, env=issue.env, timeout=issue.timeout, worker_stop=stop
+    )
+
+
 def _run_isolated_pytest_units_impl(
     units: list[str],
     pytest_args: list[str],
@@ -3268,6 +3580,8 @@ def _run_isolated_pytest_units_impl(
     shard_binding: Any | None = None,
     quiet_unit_display: bool = False,
     on_summary_saved: Callable[[], None] | None = None,
+    local_worker_limits: Limits | None = None,
+    local_worker_slot: int | None = None,
 ) -> int:
     """Run pytest units in fresh subprocesses and persist progress.
 
@@ -3290,7 +3604,7 @@ def _run_isolated_pytest_units_impl(
     plan down, so the in-runner barrier is skipped and the plan is only
     applied. None runs the barrier in-runner (the programmatic fallback).
     """
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if k not in LOCAL_WORKER_ENV}
     # U6: passed only when set (default False == absent), like the tee layer
     # below, so fixed-signature test doubles of _run_outer_tee keep working.
     outer_tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -3517,6 +3831,49 @@ def _run_isolated_pytest_units_impl(
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget"
     stop_profile_user = False
     authenticated_profile = native_profile_user()
+    placements: tuple[Placement, ...] = ()
+    worker_rosters: dict[int, frozenset[str]] = {}
+    local_results: dict[int, WaveOutcome[_InitialUnit, _TeeOutput]] = {}
+    local_stopped = False
+    local_disable = False
+    if local_worker_limits is not None and local_worker_limits.requested > 1:
+        reason = "mode, credentials, or selection require serial execution"
+        if type(local_worker_slot) is not int or local_worker_slot < 0:
+            reason = "selected raw slot unavailable"
+        elif (
+            granularity == "file"
+            and not resume
+            and not stop_on_failure
+            and not recovery_enabled
+            and not authenticated_profile
+            and seconds_remaining() is None
+            and sys.platform == "linux"
+            and len(set(units)) == len(units)
+            and not any(
+                env.get(k)
+                for k in (
+                    "P11TEST_PIN",
+                    "P11TEST_SO_PIN",
+                    "P11TEST_WRAP_KEY_VALUE",
+                    "PYTEST_ADDOPTS",
+                    "PYTEST_PLUGINS",
+                )
+            )
+            and "--p11-destructive" not in pytest_args
+        ):
+            worker_rosters = _worker_rosters(units, collected_items, available_mechanisms)
+            placements = place(
+                [Demand(1) if i in worker_rosters else None for i in range(len(units))],
+                local_worker_limits,
+            )
+            reason = (
+                ", ".join(sorted({p.reason for p in placements if p.reason})) or "audited scope"
+            )
+        peak = max((p.width for p in placements), default=1)
+        console.print(
+            f"Local workers: requested {local_worker_limits.requested}; "
+            f"effective limit {peak} ({reason})"
+        )
     try:
         while index < len(units) or (recovery_enabled and recovery_assessed < len(state.results)):
             if stop_profile_user:
@@ -3585,7 +3942,7 @@ def _run_isolated_pytest_units_impl(
                         index = rewind_to
                         continue
 
-            if index >= len(units):
+            if index >= len(units) or (local_stopped and index not in local_results):
                 break
             unit = units[index]
             if unit not in pending_units:
@@ -3691,59 +4048,139 @@ def _run_isolated_pytest_units_impl(
                 set(deselect_by_file.get(unit, set())) if unit_granularity == "file" else set()
             )
 
-            # Keep JSONL detail for every isolated subprocess so harness exits
-            # and incomplete sessions retain direct evidence at any granularity.
-            unit_jsonl_path: Path | None = None
-            initial_deselect_path: Path | None = None
-            run_env = _subprocess_plugin_env(
-                env, unit, isolation=isolation_value, run_id=run_id_value
-            )
-            _maybe_set_crash_journal(run_env, unit)
-            collect_report_log = True
-            if unit_disabled_nodeids:
-                initial_deselect_path = write_deselect_file(unit_disabled_nodeids)
-                run_env["PKCS11_CHECK_DESELECT_FILE"] = str(initial_deselect_path)
-            if collect_report_log:
-                unit_jsonl_fd, unit_jsonl_raw = tempfile.mkstemp(
-                    prefix="pkcs11-check-jsonl-", suffix=".jsonl"
+            def prepare(i: int, private: Path | None = None) -> _InitialUnit:
+                target = units[i]
+                mode = _effective_granularity(target, granularity)
+                return _initial_unit(
+                    i,
+                    target,
+                    pytest_args,
+                    env,
+                    isolation_value,
+                    run_id_value,
+                    _unit_timeout_seconds(
+                        timeout, mode, num_tests=file_test_counts.get(_unit_file_key(target), 0)
+                    ),
+                    set(deselect_by_file.get(target, set())) if mode == "file" else set(),
+                    private,
                 )
-                os.close(unit_jsonl_fd)
-                unit_jsonl_path = Path(unit_jsonl_raw)
-                cmd = [
-                    sys.executable,
-                    "-m",
-                    "pytest",
-                    literal_pytest_target(unit),
-                    *pytest_args,
-                    "--report-log",
-                    str(unit_jsonl_path),
-                ]
-            else:
-                cmd = [
-                    sys.executable,
-                    "-m",
-                    "pytest",
-                    literal_pytest_target(unit),
-                    *pytest_args,
-                ]
+
+            if placements and not local_disable and index not in local_results:
+                placement = placements[index]
+                if placement.width > 1:
+                    issue_indices = [
+                        i
+                        for i in range(index, min(index + placement.width, len(units)))
+                        if placements[i].interval == placement.interval
+                        and units[i] in pending_units
+                    ]
+                    if len(issue_indices) > 1:
+                        issues: list[_InitialUnit] = []
+                        for i in issue_indices:
+                            private = Path(
+                                tempfile.mkdtemp(prefix="p11-unit-", dir=state_file.parent)
+                            )
+                            prepared_issue = prepare(i, private)
+                            write_sidecar_atomic(
+                                private / "issue.json",
+                                {
+                                    "target": prepared_issue.target,
+                                    "index": i,
+                                    "lane": placements[i].lane,
+                                    "cases": sorted(worker_rosters[i]),
+                                },
+                            )
+                            issues.append(
+                                replace(
+                                    prepared_issue,
+                                    env=_prepare_outer_env(
+                                        prepared_issue.command,
+                                        prepared_issue.env,
+                                        state,
+                                        prepared_issue.target,
+                                        "unit",
+                                    ),
+                                )
+                            )
+                        if all(
+                            _install_local_allowlist(i, worker_rosters[i.index]) for i in issues
+                        ):
+                            stop = WaveStop()
+                            results = run_wave(issues, _execute_local_unit, stop)
+                            local_results.update((o.issue.index, o) for o in results)
+                            local_stopped = stop.stopped
+                        else:
+                            for abandoned in issues:
+                                assert abandoned.private is not None
+                                if abandoned.deselect is not None:
+                                    abandoned.deselect.unlink(missing_ok=True)
+                                shutil.rmtree(abandoned.private)
+                            local_disable = True
+                            console.print(
+                                "Local workers: using serial (exact child scope unavailable)"
+                            )
+                        if local_stopped:
+                            exit_code = 1
+                            console.print(
+                                "[yellow]Interrupted[/yellow] -- retaining partial units."
+                            )
+                            if index not in local_results:
+                                break
+            outcome = local_results.pop(index, None)
+            unit_launch = outcome.issue if outcome is not None else prepare(index)
+            run_env = {k: v for k, v in unit_launch.env.items() if k not in LOCAL_WORKER_ENV}
+            unit_jsonl_path: Path | None = unit_launch.log
+            initial_deselect_path = unit_launch.deselect
+            observed_elapsed = outcome.finished - outcome.started if outcome is not None else None
+
+            if outcome is not None and (not outcome.accepted or outcome.error is not None):
+                _retain_local_unit(outcome)
+                if unit_launch.private is not None:
+                    console.print(f"Retained incomplete local unit: {unit_launch.private}")
+                exit_code = 1
+                local_disable = True
+                local_stopped = True
+                executed_units.discard(unit)
+                index += 1
+                continue
 
             try:
                 try:
-                    returncode, captured_stdout, captured_stderr = _run_outer_tee(
-                        cmd,
-                        env=run_env,
-                        timeout=_unit_timeout_seconds(
-                            timeout,
-                            unit_granularity,
-                            num_tests=file_test_counts.get(_unit_file_key(unit), 0),
-                        ),
-                        state=state,
-                        state_file=state_file,
-                        target=unit,
-                        role="unit",
-                        timeout_evidence=lambda: _stream_has_timeout_expired(unit_jsonl_path),
-                        **outer_tee_kwargs,
-                    )
+                    if outcome is None:
+                        returncode, captured_stdout, captured_stderr = _run_outer_tee(
+                            unit_launch.command,
+                            env=unit_launch.env,
+                            timeout=unit_launch.timeout,
+                            state=state,
+                            state_file=state_file,
+                            target=unit,
+                            role="unit",
+                            timeout_evidence=lambda: _stream_has_timeout_expired(unit_launch.log),
+                            **outer_tee_kwargs,
+                        )
+                    else:
+                        assert outcome.value is not None
+                        outcome.value[3]["local_worker"] = {
+                            "index": index,
+                            "lane": placements[index].lane,
+                            "started_monotonic": outcome.started,
+                            "finished_monotonic": outcome.finished,
+                        }
+                        returncode, captured_stdout, captured_stderr = _commit_outer_tee(
+                            unit_launch.command,
+                            unit_launch.timeout,
+                            state,
+                            state_file,
+                            unit,
+                            "unit",
+                            lambda: _stream_has_timeout_expired(unit_launch.log),
+                            outcome.value,
+                        )
+                        if returncode not in (0, 5):
+                            local_disable = True
+                        if returncode not in (0, 1, 5):
+                            local_stopped = True
+                            exit_code = 1
                     status = _status_from_returncode(returncode)
                     if authenticated_profile:
                         stop_profile_user = (
@@ -3760,7 +4197,27 @@ def _run_isolated_pytest_units_impl(
                             stderr=captured_stderr,
                         )
                 except subprocess.TimeoutExpired:
-                    duration_s = time.monotonic() - start
+                    if outcome is not None:
+                        local_disable = True
+                        local_stopped = True
+                        exit_code = 1
+                        per_unit_details[unit] = _reject_local_handback(
+                            outcome,
+                            state=state,
+                            state_file=state_file,
+                            status="timeout",
+                            returncode=_TIMEOUT_RETURN_CODE,
+                            reason="local unit timed out",
+                            console=console,
+                        )
+                        unit_jsonl_path = None  # private source retained
+                        index += 1
+                        continue
+                    duration_s = (
+                        observed_elapsed
+                        if observed_elapsed is not None
+                        else time.monotonic() - start
+                    )
                     status = "timeout"
                     returncode = _TIMEOUT_RETURN_CODE
                     if authenticated_profile:
@@ -4273,7 +4730,9 @@ def _run_isolated_pytest_units_impl(
                     index += 1
                     continue
 
-                duration_s = time.monotonic() - start
+                duration_s = (
+                    observed_elapsed if observed_elapsed is not None else time.monotonic() - start
+                )
 
                 # Extract per-test detail before building the result so we
                 # can decide whether to keep stdout/stderr.
@@ -4289,6 +4748,44 @@ def _run_isolated_pytest_units_impl(
                         _completed,
                         _session_exitstatus,
                     ) = _analyze_report_jsonl(unit_jsonl_path)
+                    if outcome is not None:
+                        rejection = None
+                        if status == "crashed":
+                            rejection = "local unit crashed without a sealed case handback"
+                        else:
+                            try:
+                                scope, cleanup = _verified_local_handback(
+                                    unit_launch, worker_rosters[index]
+                                )
+                            except (OSError, UnicodeError):
+                                scope = cleanup = False
+                            if not scope:
+                                rejection = "exact local child case scope was not verified"
+                            elif not cleanup:
+                                rejection = "local child cleanup was not verified"
+                            elif not _completion_verified_for_attempt(
+                                unit_jsonl_path,
+                                status,
+                                returncode,
+                                _session_exitstatus,
+                                cleanup_expected=True,
+                            ):
+                                rejection = "local child SessionFinish was not verified"
+                        if rejection is not None:
+                            per_unit_details[unit] = _reject_local_handback(
+                                outcome,
+                                state=state,
+                                state_file=state_file,
+                                status=status,
+                                returncode=returncode,
+                                reason=rejection,
+                                console=console,
+                            )
+                            unit_jsonl_path = None  # no raw phases in the canonical cache
+                            local_disable = local_stopped = True
+                            exit_code = 1
+                            index += 1
+                            continue
                     detail, completion_verified = _cache_attempt_report(
                         state_file=state_file,
                         run_state=state,
@@ -4341,9 +4838,11 @@ def _run_isolated_pytest_units_impl(
                     per_unit_details[unit] = detail
 
                 if not completion_verified:
+                    if outcome is not None:
+                        local_disable = True
+                        local_stopped = True
                     console.print(
-                        f"[red]INCOMPLETE[/red] {unit}: report log has no valid "
-                        "SessionFinish matching the subprocess exit code"
+                        f"[red]INCOMPLETE[/red] {unit}: report log lacks a matching SessionFinish"
                     )
                     exit_code = 1
                     if stop_on_failure:
@@ -4986,6 +5485,12 @@ def _run_isolated_pytest_units_impl(
                     _unlink_cleanup_sidecar(unit_jsonl_path)
                 if prior_cache_snapshot is not None:
                     prior_cache_snapshot.unlink(missing_ok=True)
+                if unit_launch.private is not None:
+                    with contextlib.suppress(OSError):
+                        if not (unit_launch.private / "local-worker.json").exists():
+                            (unit_launch.private / "issue.json").unlink(missing_ok=True)
+                            (unit_launch.private / "allowed.txt").unlink(missing_ok=True)
+                            unit_launch.private.rmdir()
     except ProfileBudgetExpiredError:
         # Only exact profile delegation sets the deadline. None of the
         # remaining targets acquires a made-up skip or provider outcome.
@@ -4996,6 +5501,8 @@ def _run_isolated_pytest_units_impl(
             f"{profile_unstarted} native units were not started; retaining partial artifacts."
         )
     finally:
+        for uncommitted in local_results.values():
+            _retain_local_unit(uncommitted)
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,

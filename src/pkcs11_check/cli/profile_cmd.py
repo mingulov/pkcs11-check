@@ -30,6 +30,7 @@ from pkcs11_check.core.characterization.profile_selection import (
     profile_slot_scope,
 )
 from pkcs11_check.core.collection import collect_pytest_items_authoritative
+from pkcs11_check.core.local_workers import parent_worker_environment
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.profile_budget import budget_deadline, profile_deadline, seconds_remaining
 from pkcs11_check.core.test_selection import get_testcases_root
@@ -240,6 +241,7 @@ def _explain_unseen(report: Path, cases: list[_Case]) -> None:
         )
 
 
+@parent_worker_environment
 def profile_command(
     ctx: typer.Context,
     module: Annotated[
@@ -287,6 +289,9 @@ def profile_command(
     ] = None,
     isolation: Annotated[Literal["auto", "file", "test"], typer.Option()] = "file",
     timeout: Annotated[int, typer.Option(min=1, help="Native per-test timeout in seconds.")] = 180,
+    workers: Annotated[
+        int, typer.Option(min=1, help="Maximum simultaneous isolated test units (not sessions).")
+    ] = 1,
     budget: Annotated[
         int | None,
         typer.Option(
@@ -300,6 +305,8 @@ def profile_command(
         raise typer.BadParameter("--quick and --full are mutually exclusive.")
     if list_only and all_slots:
         raise typer.BadParameter("--all-slots applies to inventory in a run, not to --list.")
+    if list_only and workers != 1:
+        raise typer.BadParameter("--workers applies to a profile run, not to --list.")
     if list_only and budget is not None:
         raise typer.BadParameter("--budget applies to a profile run, not to --list.")
     if list_only and (module is not None or run_dir is not None or pin is not None):
@@ -362,6 +369,16 @@ def profile_command(
             else P11TestConfig(module=module, so_pin=None)
         )
         user_pin = cfg.pin.get_secret_value() if cfg.pin is not None else None
+        local_worker_args: list[str] = []
+        if workers > 1:
+            if user_pin or disposable or budget is not None or all_slots:
+                typer.echo(
+                    f"Local workers: requested {workers}; effective limit 1 "
+                    "(USER, disposable, all-slot or budgeted Profile)",
+                    err=True,
+                )
+            else:
+                local_worker_args = ["--workers", str(workers)]
         if (
             cfg.wrap_key_value is not None
             or cfg.allow_external_provision
@@ -425,6 +442,7 @@ def profile_command(
                         isolation,
                         "--timeout",
                         str(timeout),
+                        *local_worker_args,
                         "--recover-mode",
                         "off",
                         "--output",

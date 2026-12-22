@@ -141,6 +141,13 @@ from pkcs11_check.core.file_runner import (
     write_junit_from_results_payload,
     write_quality_json_report,
 )
+from pkcs11_check.core.local_workers import (
+    Limits,
+    known_cpu_slots,
+    local_limits,
+    parent_worker_environment,
+    worker_bounds,
+)
 from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.preflight import (
     PREFLIGHT_EVIDENCE_ENV,
@@ -2519,6 +2526,7 @@ def _run_planned_shard(
     mono_start: float,
     console: Console,
     public_profile: bool = False,
+    local_worker_limits: Limits | None = None,
 ) -> int:
     """CI4 core lifecycle: guard -> admission -> started -> drift gates
     -> dispatch -> outcomes/diagnostics -> terminal receipt (last,
@@ -3220,6 +3228,16 @@ def _run_planned_shard(
                 max_crashes_per_file=10,
                 counters_barrier_plan=barrier_plan,
                 shard_binding=binding2,
+                **(
+                    {
+                        "local_worker_limits": local_worker_limits,
+                        "local_worker_slot": manifest.selected_slot_id
+                        if manifest is not None
+                        else None,
+                    }
+                    if local_worker_limits is not None
+                    else {}
+                ),
             )
             # Fold counted-preflight evidence into the merged report and
             # refresh call_counters, exactly as legacy CLI does (tier-2
@@ -4553,6 +4571,7 @@ def _run_planned_shard(
     return 2  # unreachable; chunk2 returns from inside the guard
 
 
+@parent_worker_environment
 def test_command(
     module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
     interface: InterfaceChoice = typer.Option(
@@ -4564,6 +4583,9 @@ def test_command(
         "-s",
         help="Concurrent sessions (U13: dead knob, ignored; kept so old scripts still parse)",
         hidden=True,
+    ),
+    workers: int = typer.Option(
+        1, "--workers", min=1, help="Maximum simultaneous isolated test units (not sessions)"
     ),
     timeout: int = typer.Option(180, "--timeout", "-t", help="Per-test timeout (seconds)"),
     category: str | None = typer.Option(None, "--category", "-c", help="Test categories"),
@@ -5104,6 +5126,17 @@ def test_command(
         _alias_basenames.add(f"{RESULTS_FILENAME}.lock")
         if Path(output_file or "").name in _alias_basenames:
             _shard_refuse("--output-file must not name a shard attempt artifact")
+        planned_workers: dict[str, Limits] = {}
+        if workers > 1:
+            if public_profile:
+                planned_workers["local_worker_limits"] = local_limits(
+                    workers, worker_bounds(), observed_cpu=known_cpu_slots(), observed_sessions=None
+                )
+            else:
+                console.print(
+                    f"Local workers: requested {workers}; effective limit 1 "
+                    "(only public Profile plans can overlap)"
+                )
         with public_profile_credentials() if public_profile else nullcontext():
             _planned_code = _run_planned_shard(
                 binding=shard_binding,
@@ -5117,8 +5150,11 @@ def test_command(
                 mono_start=run_mono_start,
                 console=console,
                 public_profile=public_profile,
+                **planned_workers,
             )
         raise typer.Exit(code=_planned_code)
+    if workers > 1 and isolation == "none":
+        console.print(f"Local workers: requested {workers}; effective limit 1 (no isolation)")
     if isolation == "none" and resume:
         console.print(
             "[red]Error:[/red] --isolation none cannot be combined with "
@@ -6455,6 +6491,30 @@ def test_command(
                     setup_exit_code = _resume_exit_code(state_file, 2) if resume else 2
                     raise typer.Exit(code=setup_exit_code) from exc
                 runner_kwargs: dict[str, Any] = {}
+                if workers > 1:
+                    if (
+                        runtime_config.pin is None
+                        and not (
+                            runtime_config.so_pin is not None
+                            and runtime_config.so_pin.get_secret_value()
+                        )
+                        and not runtime_config.destructive
+                        and runtime_config.key_inject == "off"
+                        and not runtime_config.allow_external_provision
+                        and profile_disposable_receipt is None
+                    ):
+                        runner_kwargs["local_worker_limits"] = local_limits(
+                            workers,
+                            worker_bounds(),
+                            observed_cpu=known_cpu_slots(),
+                            observed_sessions=None,
+                        )
+                        runner_kwargs["local_worker_slot"] = manifest.selected_slot_id
+                    else:
+                        console.print(
+                            f"Local workers: requested {workers}; effective limit 1 "
+                            "(credentials, provisioning or disposable mode)"
+                        )
                 if shard_binding is not None:
                     # Legacy call shape stays byte-identical when unplanned.
                     runner_kwargs["shard_binding"] = shard_binding
