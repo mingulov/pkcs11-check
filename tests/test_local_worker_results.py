@@ -385,6 +385,212 @@ print(json.dumps([(x.issue, x.value, x.accepted) for x in outcomes]))
     assert stdout.strip() == "[[0, 25, false], [1, 36, false]]"
 
 
+def test_public_cli_keeps_late_worker_errors_but_no_unissued_case(_planner_env, monkeypatch):
+    """The real CLI never publishes late arithmetic passes or invents a queued case."""
+    import json
+    import os
+    import signal
+    from dataclasses import replace
+    from time import monotonic
+    from xml.etree import ElementTree
+
+    from pkcs11_check.cli import test_cmd
+    from pkcs11_check.cli.app import app
+    from pkcs11_check.core import file_runner, local_workers, preflight
+    from pkcs11_check.core.metadata_probe import MetadataResult
+    from tests._plain_cli_runner import PlainCliRunner
+    from tests._profile_provider_audit import PROFILE_PROVIDER_AUDIT
+    from tests.test_profile_command import _inert_preflight
+
+    work, root, module = (_planner_env[k] for k in ("root", "tree", "module"))
+    module.write_bytes(b"Provider-free arithmetic sentinel, not an executable module.")
+    folder = root / "characterization"
+    folder.mkdir()
+    ready = work / "waiting-in-teardown"
+    never = work / "never-ran"
+    targets = []
+    for case in ("late", "stopped", "unissued"):
+        path = folder / f"probe_{case}.py"
+        path.write_text(
+            f"""
+from pathlib import Path
+from time import sleep
+import pytest
+
+@pytest.fixture(autouse=True)
+def hold_only_stopped_application():
+    yield
+    if {case!r} == "stopped":
+        Path({str(ready)!r}).touch()
+        sleep(30)
+
+def test_square():
+    if {case!r} == "unissued":
+        Path({str(never)!r}).touch()
+    assert 7 * 7 == 49
+""",
+            encoding="utf-8",
+        )
+        targets.append(f"{path}::test_square")
+
+    def inert_census(path, *, output_path, **kwargs):
+        manifest = replace(
+            _inert_preflight(path, output_path=output_path, **kwargs), selected_slot_id=0
+        )
+        preflight.save_manifest(output_path, manifest)
+        return manifest
+
+    monkeypatch.chdir(work)
+    audit = work / "deny-provider"
+    audit.mkdir()
+    (audit / "sitecustomize.py").write_text(PROFILE_PROVIDER_AUDIT, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(audit) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.setattr(test_cmd, "get_testcases_root", lambda: root)
+    monkeypatch.setattr(test_cmd, "resolve_disabled_nodeids", lambda **_: (set(), "synthetic"))
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", inert_census)
+    monkeypatch.setattr(preflight, "run_preflight_subprocess", inert_census)
+    monkeypatch.setattr(
+        test_cmd.metadata_probe,
+        "run_metadata_child",
+        lambda *args, **kwargs: MetadataResult(status="error", reason="inert test"),
+    )
+    monkeypatch.setattr(test_cmd, "known_cpu_slots", lambda: 3)
+    monkeypatch.setattr(local_workers, "_CHARACTERIZATION", folder)
+    monkeypatch.setattr(
+        local_workers,
+        "_AUDITED_PUBLIC_DIGESTS",
+        {
+            f"probe_{case}.py": frozenset({"test_square"})
+            for case in ("late", "stopped", "unissued")
+        },
+    )
+    for key in (
+        local_workers.CPU_SLOTS_ENV,
+        local_workers.MEMORY_SLOTS_ENV,
+        local_workers.SESSION_HEADROOM_ENV,
+    ):
+        monkeypatch.setenv(key, "3")
+
+    execute = file_runner._execute_local_unit
+    scheduled = Barrier(3, timeout=10)
+    returns = {}
+
+    def late_handback(issue, stop):
+        scheduled.wait()
+        if issue.index == 2:
+            assert stop.wait(10)
+        value = execute(issue, stop)
+        returns[issue.index] = value[0]
+        if issue.index == 0:
+            limit = monotonic() + 10
+            while not ready.exists() and monotonic() < limit:
+                sleep(0.01)
+            assert ready.exists()
+            stop.request()  # after real process exit, before its waiter hands the value back
+        return value
+
+    monkeypatch.setattr(file_runner, "_execute_local_unit", late_handback)
+    out = work / "out"
+    result = PlainCliRunner().invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--isolation",
+            "file",
+            "--workers",
+            "3",
+            "--state-file",
+            str(out / "state.json"),
+            "--policy-file",
+            str(out / "policy.json"),
+            "--output",
+            "json",
+            "--output-file",
+            str(out / "results.json"),
+            "--junit-file",
+            str(out / "junit.xml"),
+            "--",
+            *targets,
+        ],
+    )
+    assert result.exit_code == 1, (result.output, result.exception)
+    assert ready.exists() and not never.exists()
+    assert returns == {0: 0, 1: -signal.SIGKILL}
+
+    private = {}
+    for path in out.glob("p11-unit-*/local-worker.json"):
+        row = json.loads(path.read_bytes())
+        private[row["target"]] = (row, path.parent)
+    for target, code in zip(targets[:2], (0, -signal.SIGKILL), strict=True):
+        row, directory = private[target]
+        assert row["returncode"] == code and not row["accepted"]
+        assert row["process"]["termination"]["raw_code"] == code
+        assert (directory / "stdout.txt").is_file() and (directory / "stderr.txt").is_file()
+        assert any(
+            report_row.get("$report_type") == "TestReport" and report_row.get("when") == "call"
+            for report in directory.glob("*.jsonl")
+            for line in report.read_text(encoding="utf-8").splitlines()
+            if isinstance(report_row := json.loads(line), dict)
+        )
+    row, directory = private[targets[2]]
+    assert row["returncode"] is None and row["process"] is None
+    assert row["error"] == "LocalWorkerStoppedError"
+    assert all(not log.read_bytes() for log in directory.glob("*.jsonl"))
+
+    report_path = out / "report.jsonl"
+    assert report_path.is_file(), "issued incomplete outcomes must publish canonical diagnostics"
+    report = [json.loads(line) for line in report_path.read_text(encoding="utf-8").splitlines()]
+    assert not any(row.get("$report_type") == "TestReport" for row in report)
+    diagnostics = [row for row in report if row.get("$report_type") == "HarnessError"]
+    assert [
+        (row["target"], row["returncode"], row["completion_verified"]) for row in diagnostics
+    ] == [
+        (targets[0], 0, False),
+        (targets[1], -signal.SIGKILL, False),
+    ]
+    assert all(
+        row["local_worker_artifact"] == str(private[row["target"]][1]) for row in diagnostics
+    )
+    state = json.loads((out / "state.json").read_bytes())
+    observed = state["process_observations"]
+    assert [(row["target"], row["termination"]["raw_code"]) for row in observed] == [
+        (targets[0], 0),
+        (targets[1], -signal.SIGKILL),
+    ]
+    assert observed[1]["termination"]["signal_name"] == "SIGKILL"
+    assert observed[1]["local_worker_interrupted"] is True
+    assert [
+        row["observation"]["termination"]
+        for row in report
+        if row.get("$report_type") == "ProcessReport"
+    ] == [row["termination"] for row in observed]
+    assert [(row["target"], row["status"]) for row in state["results"]] == [
+        (target, "failed") for target in targets[:2]
+    ]
+
+    results = json.loads((out / "results.json").read_bytes())
+    summary = results["summary"]
+    assert (summary["passed"], summary["crashed"], summary["error"], summary["total"]) == (
+        0,
+        0,
+        2,
+        2,
+    )
+    assert summary["incomplete"] is True
+    assert [
+        (case["nodeid"], case["evidence_type"], case["returncode"], case["completion_verified"])
+        for unit in results["units"]
+        for case in unit["tests"]
+    ] == [(targets[0], "harness", 0, False), (targets[1], "harness", -signal.SIGKILL, False)]
+    junit = list(ElementTree.parse(out / "junit.xml").iter("testcase"))
+    assert len(junit) == 2 and all(case.find("error") is not None for case in junit)
+    assert all("unissued" not in repr(case.attrib) for case in junit)
+
+
 def test_public_cli_arithmetic_workers_reduce_two_original_receipts(_planner_env, monkeypatch):
     """Exercise local execution, the plan, and strict reduction without a provider."""
     import hashlib

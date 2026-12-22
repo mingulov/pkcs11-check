@@ -4134,13 +4134,33 @@ def _run_isolated_pytest_units_impl(
             observed_elapsed = outcome.finished - outcome.started if outcome is not None else None
 
             if outcome is not None and (not outcome.accepted or outcome.error is not None):
-                _retain_local_unit(outcome)
-                if unit_launch.private is not None:
-                    console.print(f"Retained incomplete local unit: {unit_launch.private}")
+                if outcome.value is None:
+                    # A queued or failed launch is not evidence that a child ran.
+                    _retain_local_unit(outcome)
+                    if unit_launch.private is not None:
+                        console.print(f"Retained incomplete local unit: {unit_launch.private}")
+                    executed_units.discard(unit)
+                else:
+                    # A reaped child did run. Keep its process facts, but only
+                    # the parent diagnostic may enter the canonical report.
+                    returncode, _, _, observation = outcome.value
+                    _append_process_observation(state, observation, target=unit, role="unit")
+                    per_unit_details[unit] = _reject_local_handback(
+                        outcome,
+                        state=state,
+                        state_file=state_file,
+                        status="failed",
+                        returncode=returncode,
+                        reason=(
+                            "local unit was interrupted before verified handback"
+                            if observation.get("local_worker_interrupted") is True
+                            else "local unit handback arrived after the worker stop fence"
+                        ),
+                        console=console,
+                    )
                 exit_code = 1
                 local_disable = True
                 local_stopped = True
-                executed_units.discard(unit)
                 index += 1
                 continue
 
