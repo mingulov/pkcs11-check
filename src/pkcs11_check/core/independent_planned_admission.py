@@ -33,6 +33,8 @@ class IndependentPlanAdmission:
 def verify_independent_plan_bookend(admission: IndependentPlanAdmission) -> None:
     """Require the stock product, policy and corpus identities before issue."""
     plan = admission.binding.plan
+    if plan.target_policy is not None and plan.target_policy.observation_only:
+        raise ValueError("Planner URI plan is observation-only and cannot be executed")
     try:
         if (
             plan.package_version != __version__

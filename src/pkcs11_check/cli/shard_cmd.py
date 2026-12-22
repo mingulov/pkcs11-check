@@ -866,7 +866,9 @@ def plan_shards_command(
     ),
     slot: int = typer.Option(0, "--slot", help="Token-present slot index"),
     uri: str | None = typer.Option(
-        None, "--uri", help="Select a local token by PKCS#11 URI and write a v3 plan"
+        None,
+        "--uri",
+        help="Observe a local token by PKCS#11 URI; writes a non-executable v3 plan.",
     ),
     independent_workers: bool = typer.Option(
         False, "--independent-workers", help="Write a v3 plan for explicitly independent workers"
@@ -1458,6 +1460,13 @@ def _plan_shards_inner(
         identity = collection_identity_v2(Path(__file__).resolve().parent.parent, root)
         if identity.payload_sha256() != identity_early.payload_sha256():
             _planner_fail("package or collected-root tree changed during planning")
+        target_policy = None
+        if target is not None:
+            target_policy = (
+                TargetPolicy(kind="planner-uri-observation-only")
+                if target.uri is not None
+                else TargetPolicy(slot_index=target.slot)
+            )
         plan = build_shard_plan(
             out,
             eligible=eligible,
@@ -1472,7 +1481,7 @@ def _plan_shards_inner(
             product_tree_sha256=identity.payload_sha256(),
             package_version=str(_package_version),
             schema=None if target is None else INDEPENDENT_SCHEMA,
-            target_policy=None if target is None else TargetPolicy(slot_index=target.slot),
+            target_policy=target_policy,
             planner_module_observation=observed_module,
             module_sha256=module_sha,
             runtime_equivalence_sha256=runtime_sha,
@@ -1488,6 +1497,11 @@ def _plan_shards_inner(
         console.print(f"plan_id: {plan.plan_id}")
         console.print(f"transport_id: {plan.transport_id}")
         console.print(f"plan_dir: {out}")
+        if target_policy is not None and target_policy.observation_only:
+            _err.print(
+                "Planner URI plan is observation-only. To execute independent work, "
+                "plan with --independent-workers and no run-wide selector."
+            )
         if observed_module is not None and observed_module.sha256 is None:
             _err.print(
                 "Planner client module digest unavailable; backend equivalence is not inferred."

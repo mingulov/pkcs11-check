@@ -13,11 +13,18 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from pkcs11_check.cli import _independent_test, shard_cmd
+from pkcs11_check.cli import _independent_plan_test, _independent_test, shard_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.preflight import CapabilityManifest, save_manifest
-from pkcs11_check.core.shard_execution import ShardAdmissionError, admit_shard_binding
-from pkcs11_check.core.shard_plan import PLAN_FILE, PREFLIGHT_REL, TRANSPORT_FILE, load_shard_plan
+from pkcs11_check.core.shard_execution import ShardAdmissionError, ShardBinding, admit_shard_binding
+from pkcs11_check.core.shard_plan import (
+    PLAN_FILE,
+    PREFLIGHT_REL,
+    TRANSPORT_FILE,
+    ShardPlanError,
+    TargetPolicy,
+    load_shard_plan,
+)
 from pkcs11_check.core.target_runtime import (
     PrivateTargetProof,
     PrivateTargetRequest,
@@ -32,6 +39,11 @@ CLI = CliRunner()
 URI = "pkcs11:token=private%20label;serial=0001982"
 NODE = "test_small.py::test_two_plus_two"
 _RUNTIME = "b" * 64
+_OBSERVATION_POLICY = {
+    "kind": "planner-uri-observation-only",
+    "slot_index": None,
+    "intent_sha256": None,
+}
 
 
 @dataclass(frozen=True)
@@ -195,7 +207,11 @@ def test_explicit_opt_in_without_target_or_runtime_publishes_independent_plan(pl
     assert result.exit_code == 0, result.output
     plan = load_shard_plan(planner["output"])
     assert plan.schema == 3 and plan.runtime_equivalence_sha256 is None
-    assert plan.target_policy.slot_index is None
+    assert plan.target_policy.to_dict() == {
+        "kind": "local-target-binding",
+        "slot_index": None,
+        "intent_sha256": None,
+    }
     assert plan.admitted == (NODE,)
     assert (
         plan.planner_module_observation.sha256
@@ -226,7 +242,11 @@ def test_uri_is_bound_locally_and_never_appears_in_published_plan(planner):
     result = CLI.invoke(app, [*planner["legacy"], "--uri", URI])
     assert result.exit_code == 0, result.output
     plan = load_shard_plan(planner["output"])
-    assert plan.target_policy.slot_index is None and plan.target_policy.intent_sha256 is None
+    assert plan.target_policy.to_dict() == _OBSERVATION_POLICY
+    assert "observation-only" in result.output
+    inspection = CLI.invoke(app, ["inspect-plan", str(planner["output"])])
+    assert inspection.exit_code == 0, inspection.output
+    assert json.loads(inspection.output)["pool"]["target_policy"] == _OBSERVATION_POLICY
     assert len(planner["booked"]) == 1 and len(planner["collected"]) == 2
     request = planner["booked"][0][2]
     secret_fields = (URI, "0001982", "private label", "private-fixture-pin", str(planner["module"]))
@@ -237,9 +257,87 @@ def test_uri_is_bound_locally_and_never_appears_in_published_plan(planner):
         assert all(value not in str(args) for value in (URI, "0001982", "private-fixture-pin"))
     paths = [p for p in planner["output"].rglob("*") if p.is_file()]
     assert paths
-    for secret in (*secret_fields, request.key.hex(), planner["collected"][0][1][1].binding):
+    for secret in (
+        *secret_fields,
+        hashlib.sha256(URI.encode()).hexdigest(),
+        request.key.hex(),
+        planner["collected"][0][1][1].binding,
+    ):
         assert secret not in result.output
         assert all(secret.encode() not in path.read_bytes() for path in paths)
+
+
+def test_observation_only_target_policy_has_one_closed_wire_shape():
+    decoded = TargetPolicy.from_dict(_OBSERVATION_POLICY)
+    assert decoded.to_dict() == _OBSERVATION_POLICY
+    for extra in (
+        {"slot_index": 0},
+        {"intent_sha256": "a" * 64},
+        {"kind": "unrecognized-target-policy"},
+        {"uri": "unused"},
+    ):
+        with pytest.raises(ShardPlanError):
+            TargetPolicy.from_dict(_OBSERVATION_POLICY | extra)
+    for key in _OBSERVATION_POLICY:
+        with pytest.raises(ShardPlanError):
+            TargetPolicy.from_dict({k: v for k, v in _OBSERVATION_POLICY.items() if k != key})
+
+
+def test_uri_plan_refuses_worker_cli_and_direct_executable_binding(planner, monkeypatch):
+    result = CLI.invoke(app, [*planner["args"], "--uri", URI])
+    assert result.exit_code == 0, result.output
+    plan_path = planner["output"]
+    plan = load_shard_plan(plan_path)
+    with pytest.raises(ShardAdmissionError, match="observation-only"):
+        ShardBinding(plan, 0, "attempt-local", "logical-host")
+    with pytest.raises(ShardAdmissionError, match="observation-only"):
+        admit_shard_binding(
+            plan_path=plan_path,
+            shard_index=0,
+            attempt_id="attempt-local",
+            resource_id="logical-host",
+            runtime_equivalence_sha256=None,
+            effective=_effective(),
+            env={},
+        )
+
+    def no_local_worker(*_args, **_kwargs):
+        pytest.fail("Observation-only plan reached worker config or provider admission")
+
+    monkeypatch.setattr(_independent_plan_test, "admit_planned_independent_test", no_local_worker)
+    monkeypatch.setattr(test_cmd, "get_testcases_root", lambda: planner["module"].parent / "suite")
+    monkeypatch.delenv("P11TEST_PIN")
+    attempt = plan_path.parent / "must-not-be-created"
+    config = plan_path.parent / "workers.toml"
+    config.write_text('[[worker]]\nid="independent-test"\nslot=0\n', encoding="ascii")
+    config.chmod(0o600)
+    result = CLI.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(planner["module"]),
+            "--isolation",
+            "file",
+            "--shard-plan",
+            str(plan_path),
+            "--shard-index",
+            "0",
+            "--shard-attempt-id",
+            "attempt-local",
+            "--shard-resource-id",
+            "logical-host",
+            "--worker-config",
+            str(config),
+            "--output",
+            "json",
+            "--output-file",
+            str(attempt / "results.json"),
+        ],
+    )
+    assert result.exit_code == 2 and "observation-only" in result.output
+    assert URI not in result.output and not attempt.exists()
+    assert len(planner["booked"]) == 1 and len(planner["collected"]) == 2
 
 
 @pytest.mark.parametrize("source", ["cli", "env", "toml"])

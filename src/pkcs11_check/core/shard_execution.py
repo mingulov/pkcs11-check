@@ -101,6 +101,9 @@ class ShardBinding:
     worker_bindings: tuple[ReceiptWorkerBinding, ...] = ()
 
     def __post_init__(self) -> None:
+        target = self.plan.target_policy
+        if target is not None and target.observation_only:
+            raise ShardAdmissionError("Planner URI plan is observation-only and cannot be executed")
         _require_int(self.shard_index, "shard_index")
         if not 0 <= self.shard_index < len(self.plan.shards):
             raise ShardAdmissionError(

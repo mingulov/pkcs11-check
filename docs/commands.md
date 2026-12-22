@@ -74,8 +74,8 @@ serial at every width. Profile still describes one selected target.
 Different slot numbers, credentials, or module hashes do not by themselves
 prove independent resources. Do not reuse a target whose work or cleanup
 could not be confirmed. This pilot is not qualified for general provider
-suites, mixed authenticated workloads, distributed plans, or non-Linux
-hosts.
+suites, mixed authenticated workloads, real multi-host execution, or
+non-Linux hosts.
 
 ### Shared or network HSMs
 

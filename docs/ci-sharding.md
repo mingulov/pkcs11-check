@@ -10,8 +10,15 @@ prepared independent SoftHSM2 test instances.
 
 ## Independent public-file attempts (Linux pilot)
 
-Opt in to the independent format with `plan-shards --independent-workers`
-(or a planner `--uri`). Existing plan commands keep their legacy format.
+Create an executable independent plan with `plan-shards --independent-workers`.
+Do not supply a run-wide selector (including a slot from the environment or
+settings file). Each worker uses its own `slot` or `uri` from the worker list.
+Existing plan commands keep their legacy format.
+
+`plan-shards --uri` can select a local token for planner preflight and
+collection, but the resulting v3 plan is **observation-only**. Use
+`inspect-plan` to review it; `test --shard-plan` refuses it. The portable
+plan contains no URI or digest derived from it.
 The independent format uses the existing plan shards, while a host may
 run one whole file at a time on each of its explicitly reserved local
 targets. There is one attempt receipt per existing shard, not an

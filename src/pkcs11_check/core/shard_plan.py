@@ -37,7 +37,7 @@ import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Final, Literal, Self
 
 from pkcs11_check.core.preflight import (
     CapabilityCatalogEntryV1,
@@ -54,7 +54,8 @@ PLANNER_REVISION = 1
 EXIT_POLICY = "pkcs11-check-v1"
 RESOURCE_POLICY_MODE = "exclusive_provider_instance_per_shard"
 INDEPENDENT_RESOURCE_POLICY_MODE = "exclusive_target_per_worker"
-_LOCAL_TARGET_KIND = "local-target-binding"
+_LOCAL_TARGET_KIND: Final = "local-target-binding"
+_OBSERVATION_TARGET_KIND: Final = "planner-uri-observation-only"
 _PORTABLE_SYMBOL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", re.ASCII)
 
 PLAN_FILE = "plan.json"
@@ -649,8 +650,19 @@ class TargetPolicy:
     slot_index: int | None = None
     # An external opaque commitment, not a bare digest of a private or guessable URI.
     intent_sha256: str | None = None
+    kind: Literal["local-target-binding", "planner-uri-observation-only"] = _LOCAL_TARGET_KIND
+
+    @property
+    def observation_only(self) -> bool:
+        return self.kind == _OBSERVATION_TARGET_KIND
 
     def __post_init__(self) -> None:
+        if self.kind not in (_LOCAL_TARGET_KIND, _OBSERVATION_TARGET_KIND):
+            raise ShardPlanError("Unknown independent target policy kind")
+        if self.observation_only and (
+            self.slot_index is not None or self.intent_sha256 is not None
+        ):
+            raise ShardPlanError("Observation-only planner policy cannot bind a slot or intent")
         if self.slot_index is not None and (
             type(self.slot_index) is not int or self.slot_index < 0
         ):
@@ -661,20 +673,24 @@ class TargetPolicy:
 
     def to_dict(self) -> dict[str, str | int | None]:
         return {
-            "kind": _LOCAL_TARGET_KIND,
+            "kind": self.kind,
             "slot_index": self.slot_index,
             "intent_sha256": self.intent_sha256,
         }
 
     @classmethod
     def from_dict(cls, payload: object) -> Self:
-        if (
-            not isinstance(payload, dict)
-            or payload.keys() != {"kind", "slot_index", "intent_sha256"}
-            or payload["kind"] != _LOCAL_TARGET_KIND
-        ):
+        if not isinstance(payload, dict) or payload.keys() != {
+            "kind",
+            "slot_index",
+            "intent_sha256",
+        }:
             raise ShardPlanError("Invalid independent target policy fields")
-        return cls(slot_index=payload["slot_index"], intent_sha256=payload["intent_sha256"])
+        return cls(
+            slot_index=payload["slot_index"],
+            intent_sha256=payload["intent_sha256"],
+            kind=payload["kind"],
+        )
 
 
 def _optional_portable_sha256(value: object, label: str) -> str | None:
