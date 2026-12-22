@@ -97,6 +97,7 @@ def prepare_local_workers(
             private = Path(tempfile.mkdtemp(prefix="target-", dir=directory))
             path = private / "capabilities.json"
             environment = config.environment()
+            environment.update(PYTHONDONTWRITEBYTECODE="1", PYTHONSAFEPATH="1")
             result = preflight(
                 module,
                 interface=interface,
@@ -164,7 +165,15 @@ def verify_worker_capabilities(
     comparable = expected
     for index, manifest in enumerate(manifests, start=1):
         try:
-            if manifest.status != "ok":
+            if (
+                manifest.status != "ok"
+                or manifest.error
+                or not isinstance(manifest.mechanism_info, dict)
+                or any(
+                    not isinstance(info, dict) or "error" in info
+                    for info in manifest.mechanism_info.values()
+                )
+            ):
                 raise ValueError
             identity = capability_identity_v1(manifest)
             actual = WorkerCapabilityContract(

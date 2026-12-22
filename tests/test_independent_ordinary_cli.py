@@ -15,6 +15,7 @@ def _strip_meta_counter_override(monkeypatch: pytest.MonkeyPatch) -> None:
     from pkcs11_check.core._counters_durability import COUNTERS_FLUSH_K_ENV
 
     monkeypatch.delenv(COUNTERS_FLUSH_K_ENV, raising=False)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
 
 
 def _launch(tmp: Path) -> tuple[list[str], Path]:
@@ -186,6 +187,7 @@ def test_full_ordinary_parent_uses_same_pinned_config_and_preserves_rc(
         def collect(paths, args, *, env, timeout):
             assert timeout == 120
             assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+            assert env["PYTHONSAFEPATH"] == "1"
             assert env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
             assert "P11TEST_PIN" not in env
             assert paths == [str(file) for file in files]
@@ -242,3 +244,19 @@ def test_full_ordinary_parent_uses_same_pinned_config_and_preserves_rc(
     assert pilot.run_ordinary_independent_test(request, Console()) == 1
     assert phases == ["prepare", "capability", "collection", "dispatch"]
     assert result_dir.stat().st_mode & 0o077 == 0
+
+
+def test_independent_ordinary_refuses_ambient_alternate_package_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.cli import _independent_test
+
+    monkeypatch.chdir(tmp_path)
+    cli, _output = _launch(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "cannot-be-forwarded"))
+    run = Mock()
+    monkeypatch.setattr(_independent_test, "run_ordinary_independent_test", run)
+    result = CliRunner().invoke(app, cli)
+    assert result.exit_code == 2, result.output
+    assert "cannot-be-forwarded" not in result.output
+    run.assert_not_called()

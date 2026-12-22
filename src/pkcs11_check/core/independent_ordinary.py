@@ -139,7 +139,11 @@ def bind_independent_file_workers(
         require_request_module(request, module, interface)
         environment = worker.environment(include_credentials=True)
         if fixed:
-            environment.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONDONTWRITEBYTECODE="1")
+            environment.update(
+                PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+                PYTHONDONTWRITEBYTECODE="1",
+                PYTHONSAFEPATH="1",
+            )
         workers.append(
             IndependentFileWorker(
                 PreparedTarget(worker.alias, proof.binding, generation),

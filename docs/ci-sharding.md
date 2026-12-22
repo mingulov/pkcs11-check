@@ -8,6 +8,45 @@ plan before publishing anything. This page is the operator contract;
 GitLab CI pipelines, and a 0.4.0-compatible local launcher for explicitly
 prepared independent SoftHSM2 test instances.
 
+## Independent public-file attempts (Linux pilot)
+
+The newer independent format uses the existing plan shards, while a host
+may run one whole file at a time on each of its explicitly reserved
+local targets. There is one attempt receipt per existing shard, not an
+extra shard or receipt for each local worker. See the
+[private worker configuration](commands.md#independent-local-workers-linux-pilot)
+for the operator requirements. Do not mix it with a legacy plan.
+
+The current worker-config route only accepts whole unfiltered files
+from the built-in public digest checks. Plan exact files (do not plan a
+directory, run-by-marker, or vector layout for this pilot):
+
+```bash
+pkcs11-check plan-shards --module /path/to/module.so --shards 2 \
+  --whole-files --out ./plan \
+  --profile-target characterization/probe_public_digest.py \
+  --profile-target characterization/probe_sha2.py
+
+pkcs11-check test --module /path/to/module.so --isolation file \
+  --shard-plan ./plan --shard-index 0 --shard-attempt-id attempt-0 \
+  --shard-resource-id host-a --worker-config workers.toml --workers 2 \
+  --output json --output-file ./run-0/results.json
+```
+
+As with the existing planner, use the same verified corpus and product
+inputs on all participating hosts. Match any explicit
+`--runtime-equivalence-sha256` used when creating the plan. The worker
+records its actual local client observation; a different client file
+or local pathname is not a backend identity claim. The worker list
+chooses physical resources, not the existing shard assignment. Merge
+the original terminal attempts once with the strict indexed merge;
+unconfirmed or missing units are not passing cases. A closing input
+mismatch leaves the started receipt and private evidence without
+publishing canonical results.
+
+This pilot does not cover vector batches, authenticated tests, recovery,
+resume, non-Linux hosts, or native multi-host qualification.
+
 ## Shape
 
 1. **Plan once** (any job): fetch the corpus first

@@ -4081,11 +4081,15 @@ def run_independent_file_units[Binding, Ticket: _AttestationTicket](
         for row in workers
     }
     for worker in workers:
-        if (
-            pinned_ini is not None
-            and worker.environment.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD") != "1"
+        if pinned_ini is not None and any(
+            worker.environment.get(name) != "1"
+            for name in (
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+                "PYTHONDONTWRITEBYTECODE",
+                "PYTHONSAFEPATH",
+            )
         ):
-            raise ValueError("Independent collection cannot use ambient pytest plugins")
+            raise ValueError("Independent collection needs a closed Python and pytest environment")
         # Keep recovery, ambient pytest hooks and counters wiring in the serial
         # caller until explicitly integrated with reviewed independent policy.
         if any(

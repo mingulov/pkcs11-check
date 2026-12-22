@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import importlib.metadata
+import json
 import os
+import site
 import sys
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import unquote, urlsplit
 
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
@@ -68,6 +72,43 @@ class OrdinaryIndependentRequest:
     timeout: int
 
 
+def require_independent_installation() -> None:
+    """Bind parent and closed subprocesses to the same installed source tree."""
+    try:
+        if (
+            sys.prefix == sys.base_prefix
+            or site.ENABLE_USER_SITE is not False
+            or any(os.environ.get(key) for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"))
+        ):
+            raise ValueError
+        package = Path(__file__).resolve().parents[1] / "__init__.py"
+        dist = importlib.metadata.distribution("pkcs11-check")
+        installed = Path(str(dist.locate_file("pkcs11_check/__init__.py")))
+        if installed.is_file() and installed.resolve(strict=True) == package:
+            return
+        raw = dist.read_text("direct_url.json")
+        entry = json.loads(raw) if raw is not None and len(raw) <= 16_384 else None
+        if not isinstance(entry, dict) or entry.get("dir_info") != {"editable": True}:
+            raise ValueError
+        url = entry.get("url")
+        if not isinstance(url, str):
+            raise ValueError
+        source = urlsplit(url)
+        if source.scheme != "file" or source.netloc or source.query or source.fragment:
+            raise ValueError
+        root = Path(unquote(source.path))
+        if (
+            not root.is_absolute()
+            or (root / "src/pkcs11_check/__init__.py").resolve(strict=True) != package
+        ):
+            raise ValueError
+    except (OSError, RuntimeError, TypeError, ValueError, importlib.metadata.PackageNotFoundError):
+        raise ValueError(
+            "Independent workers need a matching project installation in an isolated "
+            "Python environment without package path overrides"
+        ) from None
+
+
 def admit_ordinary_independent_test(
     ctx: typer.Context,
     *,
@@ -93,6 +134,7 @@ def admit_ordinary_independent_test(
         key.upper().startswith(("P11TEST_", "PKCS11_CHECK_")) for key in os.environ
     ):
         raise ValueError("Use worker config without global test settings or a run-wide selector")
+    require_independent_installation()
     disabled, _ = resolve_disabled_nodeids(disabled_tests_file=None)
     if disabled:
         raise ValueError("Independent public pilot cannot bypass an active disabled baseline")

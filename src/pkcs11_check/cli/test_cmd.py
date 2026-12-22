@@ -16,7 +16,7 @@ from contextlib import ExitStack, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 import pytest
 import typer
@@ -4801,7 +4801,7 @@ def test_command(
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
-    if worker_config is not None:
+    if worker_config is not None and shard_plan is None:
         from pkcs11_check.cli._independent_test import (
             admit_ordinary_independent_test,
             run_ordinary_independent_test,
@@ -4840,6 +4840,10 @@ def test_command(
         private_target_request,
     )
 
+    class _LoginTargetOptions(TypedDict, total=False):
+        target_binding: ChildTarget
+        expected_slot_id: int
+
     target_request = None
     target_binding: ChildTarget | None = None
     if uri is not None:
@@ -4851,7 +4855,7 @@ def test_command(
             source = ctx.get_parameter_source("isolation")
             if source is not None and source.name == "DEFAULT":
                 isolation = "file"
-    if workers > 1:
+    if workers > 1 and worker_config is None:
         typer.echo(
             f"Requested up to {workers} workers; one configured target runs serially.", err=True
         )
@@ -5130,10 +5134,34 @@ def test_command(
             from pkcs11_check.core.shard_plan import INDEPENDENT_SCHEMA
 
             if shard_binding.plan.schema == INDEPENDENT_SCHEMA:
-                raise ShardAdmissionError(
-                    "Independent plans require the verified worker-attempt producer; "
-                    "do not run them through the legacy executor."
+                if worker_config is None:
+                    raise ShardAdmissionError(
+                        "Independent plans require a verified worker config for this attempt; "
+                        "do not run them through the legacy executor."
+                    )
+                from pkcs11_check.cli._independent_plan_test import (
+                    admit_planned_independent_test,
+                    run_planned_independent_test,
                 )
+
+                request_planned = admit_planned_independent_test(
+                    ctx,
+                    shard_binding,
+                    config=worker_config,
+                    module=module,
+                    output_file=str(output_file),
+                    requested=workers,
+                )
+                try:
+                    code = run_planned_independent_test(request_planned, console)
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    _shard_refuse(
+                        "Independent attempt preparation or publication was not confirmed"
+                    )
+                    raise
+                raise typer.Exit(code)
+            if worker_config is not None:
+                raise ShardAdmissionError("Legacy plans cannot bind an independent worker config")
             public_profile = is_public_profile_plan(
                 shard_binding.plan.eligible, get_testcases_root().resolve()
             )
@@ -6066,6 +6094,11 @@ def test_command(
                 evidence_path=preflight_evidence_path,
             )
             try:
+                target_options: _LoginTargetOptions = {}
+                if target_binding is not None:
+                    target_options["target_binding"] = target_binding
+                if manifest.selected_slot_id is not None:
+                    target_options["expected_slot_id"] = manifest.selected_slot_id
                 login_probe = run_login_probe_subprocess(
                     module,
                     interface=interface,
@@ -6074,12 +6107,7 @@ def test_command(
                     timeout=max(10, min(timeout, 60)),
                     counters=probe_counters,
                     fresh_public_session=profile_user,
-                    **({"target_binding": target_binding} if target_binding is not None else {}),
-                    **(
-                        {"expected_slot_id": manifest.selected_slot_id}
-                        if manifest.selected_slot_id is not None
-                        else {}
-                    ),
+                    **target_options,
                 )
             except KeyboardInterrupt:
                 # B6: same incomplete-run contract as the preflight arm above.

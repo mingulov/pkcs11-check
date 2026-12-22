@@ -52,6 +52,8 @@ def test_preparation_does_not_conflate_raw_zero_or_export_credentials(
         module, *, interface, output_path, target_request, provider_environment, **kwargs
     ):
         assert "P11TEST_PIN" not in provider_environment and "PIN_ONE" not in provider_environment
+        assert provider_environment["PYTHONDONTWRITEBYTECODE"] == "1"
+        assert provider_environment["PYTHONSAFEPATH"] == "1"
         endpoint = provider_environment["FIXTURE_CONFIG"]
         observed = resolve_target(
             target_request.selector, TokenInventory((SlotObservation(0, token=endpoint),))
@@ -160,3 +162,31 @@ def test_common_capabilities_require_observed_flags_not_their_default_values() -
         verify_worker_capabilities((unknown,), expected=verified)
     with pytest.raises(ValueError, match="not confirmed"):
         verify_worker_capabilities((replace(baseline, status="error"),))
+
+
+def test_common_capabilities_refuse_bad_unregistered_metadata_and_global_errors() -> None:
+    from dataclasses import replace
+
+    from pkcs11_check.core.worker_preparation import verify_worker_capabilities
+
+    baseline = preflight.CapabilityManifest(
+        "ok",
+        "inert-a",
+        "auto",
+        "2.40",
+        0,
+        1,
+        ["CKM_UNREGISTERED_SAMPLE"],
+        mechanism_info={"CKM_UNREGISTERED_SAMPLE": {"flags": 0}},
+    )
+    verified = verify_worker_capabilities((baseline,))
+    for failed in (
+        replace(
+            baseline,
+            mechanism_info={"CKM_UNREGISTERED_SAMPLE": {"error": "synthetic unavailable"}},
+        ),
+        replace(baseline, error="synthetic discovery diagnostic"),
+        replace(baseline, mechanism_info=[]),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(ValueError, match="Worker 2 capability observation was not confirmed"):
+            verify_worker_capabilities((baseline, failed), expected=verified)

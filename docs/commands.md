@@ -34,7 +34,9 @@ private worker file must be a regular file owned by the caller and not
 accessible to group or other users. Each entry has a distinct alias and
 one selector. A numeric `slot` is the index in the current inventory, not
 the provider-assigned numeric slot ID. A `uri` is an alternative selector.
-Do not include a global selector or PIN in a worker-config run.
+Do not include a global selector or PIN in a worker-config run. Use the same project installation in an isolated Python
+environment for the parent and its subprocesses, without `PYTHONPATH` or
+other package-path overrides.
 
 ```toml
 [[worker]]

@@ -18,7 +18,7 @@ from tests.test_independent_plan import _options
 from tests.test_shard_plan import _build, _selection
 
 
-def _prepared(tmp: Path):
+def _prepared(tmp: Path, *, shards: int = 2):
     product = tmp / "package"
     root = product / "testcases"
     root.mkdir(parents=True)
@@ -58,10 +58,16 @@ def _prepared(tmp: Path):
             admitted=scope,
             exclusions={},
             affinity_groups=tuple((name, (case,)) for name, case in zip(files, scope, strict=True)),
-            num_shards=2,
+            num_shards=shards,
         ),
     )
-    return ShardBinding(plan, 1, "attempt-b", "fixed-host"), root, product, data, frozenset(files)
+    return (
+        ShardBinding(plan, shards - 1, "attempt-b", "fixed-host"),
+        root,
+        product,
+        data,
+        frozenset(files),
+    )
 
 
 def test_admits_exact_assigned_verified_public_file_and_bookends(tmp_path: Path):
