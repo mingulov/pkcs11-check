@@ -17,6 +17,8 @@ import typer
 from rich.console import Console
 from typer.testing import CliRunner
 
+from pkcs11_check.cli import compare_cmd
+from pkcs11_check.cli.app import app
 from tests._plain_cli_runner import PlainCliRunner, strip_ansi
 
 # A styled line standing in for Rich's output. Driving a controlled app rather than the real
@@ -108,6 +110,18 @@ def test_plain_runner_keeps_an_explicit_width(source: str, monkeypatch: pytest.M
         monkeypatch.setenv("COLUMNS", "20")
     result = PlainCliRunner().invoke(_wrapping_app(), ["short"], env=env)
     assert max(map(len, result.output.splitlines())) <= 20
+
+
+def test_the_first_use_of_a_command_does_not_fix_its_width(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A command imported while COLUMNS was 80 must not wrap in a later test."""
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setattr(compare_cmd, "console", Console())
+    monkeypatch.delenv("COLUMNS")
+    missing = tmp_path / ("x" * 90)
+    result = PlainCliRunner().invoke(app, ["compare-results", str(missing), str(missing)])
+    assert str(missing) in result.output
 
 
 def test_cli_tests_use_the_plain_runner() -> None:
