@@ -43,6 +43,15 @@ executables with `uv run`. Keep the same shell for the commands below.
 ```sh
 pkcs11-check --version
 pkcs11-check --help
+pkcs11-check compare-results --help
+pkcs11-check-report --help
+```
+
+Step 5 uses the JSON output of `compare-results`. If its help does not
+list `--output`, switch to a checkout that supports it before recording
+either run. Use the same checker for both builds.
+
+```sh
 MODULE=/absolute/path/to/your/test-module.so
 pkcs11-check info --module "$MODULE"
 ```
@@ -96,24 +105,39 @@ discovery records as passed tests.
 
 ## 4. Save an ordinary test run
 
-Choose a small selection first. For an authenticated run, configure the
-test USER PIN as described above. Preview using the actual module so
-mechanism-dependent cases can be collected. Check that the selected work
-includes your intended operation.
+Choose an operation your module offers. This example continues with SHA-256
+and checks the digest of an empty message against an independent reference.
+It uses a read/write session even without login. If your module only opens
+read-only sessions, keep the public Profile results and record that limit.
 
-```sh
-pkcs11-check list-tests --module "$MODULE" --slot "$SLOT" --marker smoke
-```
+The broader `--marker smoke` selection includes local inventory expectations
+for AES, RSA and the number of mechanisms. A small module can fail these
+checks even when its digest is correct. See [Interpreting results](interpreting-results.md).
 
-Use a new directory per run to separate reports, resume state and isolation
-policy. In this example the first build is the baseline.
-Keep the exit status even if you can still generate a report.
+Use a fresh directory for each build. Preview with the actual module and
+check that the list contains the intended case. Stop if collection fails
+or the selection is empty.
 
 ```sh
 RUN=baseline
+MATCH=test_sha256_empty_data
 mkdir "$RUN" && (
+    pkcs11-check list-tests --module "$MODULE" --slot "$SLOT" --match "$MATCH" \
+        > "$RUN/preview.tmp" || exit 1
+    test -s "$RUN/preview.tmp" || exit 1
+    mv "$RUN/preview.tmp" "$RUN/selected.txt" && cat "$RUN/selected.txt"
+)
+```
+
+The explicit empty USER PIN overrides an inherited `P11TEST_PIN` for this
+run. For a test that requires login, confirm the token, set its test USER
+PIN through your secret manager and omit `--pin ''` from the test command.
+Keep the exit status even if a report can still be generated.
+
+```sh
+test -s "$RUN/selected.txt" && test ! -e "$RUN/test.exit" && (
     status=0
-    pkcs11-check test --module "$MODULE" --slot "$SLOT" --marker smoke \
+    pkcs11-check test --module "$MODULE" --slot "$SLOT" --pin '' --match "$MATCH" \
         --state-file "$RUN/state.json" --policy-file "$RUN/policy.json" \
         --output json --output-file "$RUN/results.json" || status=$?
     printf '%s\n' "$status" > "$RUN/test.exit"
@@ -159,15 +183,17 @@ test data, selection and platform fixed where possible. Record any differences,
 including a changed backend behind the same client library.
 
 ```sh
+diff -u baseline/selected.txt candidate/selected.txt
 pkcs11-check compare-results baseline/results.json candidate/results.json --output json
 ```
 
 Read both original exit statuses and both reports. Look for
 `verdict` equal to `no-regressions` **and** `incomplete` equal to `false`.
-An incomplete comparison can exit successfully. A stable total can hide a
-lost test or a different set of failures. Compare selected and executed case
-IDs and, for vector tests, the actual input IDs and checked outputs.
-`compare-results` compares targets. It cannot prove vector parity.
+An incomplete comparison can exit successfully. `compare-results` compares
+targets. A file can still pass after one of its cases disappears. Check
+the preview in `selected.txt` against the call records in `report.jsonl`
+for each build. A listed case may never reach the operation. For vector
+tests, compare the input IDs and the outputs actually checked.
 
 When both runs produced coverage files, check lost mechanism coverage too.
 

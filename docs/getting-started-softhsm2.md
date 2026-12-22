@@ -33,7 +33,7 @@ SoftHSM2 is told where to keep its tokens by the `SOFTHSM2_CONF` environment
 variable, which points at a config file. Keep both inside the demo directory:
 
 ```bash
-mkdir -p ./pk-demo/tokens
+mkdir ./pk-demo && mkdir ./pk-demo/tokens || exit 1
 cat > ./pk-demo/softhsm2.conf <<'EOF'
 directories.tokendir = ./pk-demo/tokens
 objectstore.backend = file
@@ -80,7 +80,8 @@ Start small - a quick functional run prints a summary to the console:
 
 ```bash
 pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 \
-    --match "test_encrypt or test_sign or test_digest"
+    --match "test_encrypt or test_sign or test_digest" \
+    --state-file ./pk-demo/first-state.json --policy-file ./pk-demo/first-policy.json
 ```
 
 To **save** a machine-readable report, add `--output json --output-file`; the
