@@ -51,6 +51,7 @@ class SlotObservation:
     model: str | None = field(default=None, repr=False)
     slot_description: str | None = field(default=None, repr=False)
     slot_manufacturer: str | None = field(default=None, repr=False)
+    token_firmware: tuple[int, int] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         v = self.raw_id

@@ -119,6 +119,8 @@ def test_probe_finalizes_only_itself_and_preserves_known_numeric_cleanup(
     assert manifest.local_target_cleanup_rv == (ckr if calls else None)
     if status == "ok":
         assert manifest.local_alias_hint is not None and manifest.selected_slot_id == 0
+        assert manifest.local_token_model == "M" and manifest.local_token_firmware == (0, 3)
+        assert raw.calls == 2
         path = tmp_path / "private.json"
         preflight.save_manifest(path, manifest)
         raw_json = path.read_text(encoding="utf-8")
@@ -131,7 +133,13 @@ def test_legacy_manifest_shape_has_no_private_new_fields(tmp_path: Path) -> None
     manifest = preflight.CapabilityManifest("ok", "inert", "auto", "2.40", 0, 1, [])
     preflight.save_manifest(target, manifest)
     obj = json.loads(target.read_bytes())
-    assert {"target_proof", "local_alias_hint", "local_target_cleanup_rv"}.isdisjoint(obj)
+    assert {
+        "target_proof",
+        "local_alias_hint",
+        "local_target_cleanup_rv",
+        "local_token_model",
+        "local_token_firmware",
+    }.isdisjoint(obj)
     assert preflight.load_manifest(target) == manifest
 
 

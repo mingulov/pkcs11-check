@@ -27,9 +27,18 @@ from pkcs11_check.raw.types_std import CK_TOKEN_INFO
 
 
 class InertTarget:
-    def __init__(self, *, token: bytes = b"Lab One", change: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        token: bytes = b"Lab One",
+        change: bool = False,
+        firmware: tuple[int, int] | None = (0, 3),
+        changing_firmware: bool = False,
+    ) -> None:
         self.token = token
         self.change = change
+        self.firmware = firmware
+        self.changing_firmware = changing_firmware
         self.calls = 0
 
     def C_GetTokenInfo(self, slot_id: int, output: Any, /) -> int:
@@ -45,6 +54,11 @@ class InertTarget:
         ):
             member = getattr(CK_TOKEN_INFO, name)
             memmove(addressof(info) + member.offset, value.ljust(member.size, b" "), member.size)
+        if self.firmware is not None:
+            info.firmwareVersion.major = self.firmware[0]
+            info.firmwareVersion.minor = self.firmware[1] + int(
+                self.changing_firmware and self.calls == 2
+            )
         return 0
 
     def C_GetSlotInfo(self, slot_id: int, output: Any, /) -> int:
@@ -57,6 +71,21 @@ def test_only_confirmed_whole_fields_qualify_for_matching() -> None:
     assert raw.calls == 2 and observed.token_ckrs == (0, 0)
     assert dict(observed.fields) == {"serial": "0010", "manufacturer": "L", "model": "M"}
     assert "0010" not in repr(observed)
+
+
+@pytest.mark.parametrize(
+    ("firmware", "changing", "expected"),
+    [((0, 0), False, (0, 0)), ((0, 3), True, None), (None, False, None)],
+)
+def test_public_firmware_needs_both_existing_metadata_observations(
+    firmware: tuple[int, int] | None,
+    changing: bool,
+    expected: tuple[int, int] | None,
+) -> None:
+    raw = InertTarget(firmware=firmware, changing_firmware=changing)
+    observed = observe_target_metadata(raw, 0, include_slot=False, include_firmware=True)
+    assert raw.calls == 2
+    assert observed.token_firmware == expected
 
 
 def test_parent_transfers_exact_ordinal_and_zero_without_mutating_caller() -> None:

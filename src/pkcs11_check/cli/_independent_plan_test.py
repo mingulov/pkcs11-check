@@ -53,7 +53,11 @@ from pkcs11_check.core.shard_execution import (
 from pkcs11_check.core.target_runtime import child_target_environment, require_request_module
 from pkcs11_check.core.test_selection import get_testcases_root
 from pkcs11_check.core.worker_config import WorkerSpec, bind_worker_environments, read_worker_config
-from pkcs11_check.core.worker_observations import WorkerResourceObservation
+from pkcs11_check.core.worker_observations import (
+    WorkerResourceObservation,
+    public_metadata_text,
+    public_metadata_version,
+)
 from pkcs11_check.core.worker_preparation import (
     WorkerCapabilityContract,
     prepare_local_workers,
@@ -291,6 +295,8 @@ def run_planned_independent_test(request: PlannedIndependentRequest, console: Co
                 interface=worker.manifest.interface_version,
                 slot_index=worker.binding[1].slot_index,
                 raw_slot_id=worker.binding[1].raw_id,
+                token_model=public_metadata_text(worker.manifest.local_token_model, max_bytes=16),
+                token_firmware=public_metadata_version(worker.manifest.local_token_firmware),
             )
             for worker in prepared
         )

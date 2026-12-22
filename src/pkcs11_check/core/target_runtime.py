@@ -113,6 +113,7 @@ def observe_inventory_for_selector(
     selector: TargetSelector,
     *,
     complete: bool = True,
+    include_firmware: bool = False,
 ) -> TokenInventory:
     rows: list[SlotObservation | None] = []
     uri = selector.uri
@@ -129,7 +130,9 @@ def observe_inventory_for_selector(
         ):
             rows.append(SlotObservation(raw_id))
             continue
-        evidence = observe_target_metadata(raw, raw_id, include_slot=query_slot)
+        evidence = observe_target_metadata(
+            raw, raw_id, include_slot=query_slot, include_firmware=include_firmware
+        )
         if ABSENT_TARGET_CODES.intersection((*evidence.token_ckrs, *evidence.slot_ckrs)):
             rows.append(None)
             continue
@@ -143,6 +146,7 @@ def observe_inventory_for_selector(
                 model=observed.get("model"),
                 slot_description=observed.get("slot-description"),
                 slot_manufacturer=observed.get("slot-manufacturer"),
+                token_firmware=evidence.token_firmware,
             )
         )
     return TokenInventory(tuple(rows), complete=complete)

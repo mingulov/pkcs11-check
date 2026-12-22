@@ -243,6 +243,8 @@ def test_two_outer_shards_keep_three_and_two_local_assignments_and_merge_exactly
                     [],
                     selected_slot_id=target.raw_id,
                     target_proof=proof,
+                    local_token_model="Arithmetic" if proof.raw_id else "private/path",
+                    local_token_firmware=(0, 0) if proof.raw_id else None,
                 )
                 result.append(PreparedWorker(spec.id, child, sidecar, manifest, environment))
             return tuple(result)
@@ -321,6 +323,11 @@ def test_two_outer_shards_keep_three_and_two_local_assignments_and_merge_exactly
         assert [row.raw_slot_id for row in terminal.worker_evidence.resources] == [
             100 * i + j for j in range(width)
         ]
+        for entry in terminal.worker_evidence.resources:
+            assert entry.token_model == ("Arithmetic" if entry.raw_slot_id else None)
+            assert entry.token_firmware == ((0, 0) if entry.raw_slot_id else None)
+            assert entry.provider_description is None and entry.provider_version is None
+        assert "private/path" not in (output / RECEIPT_FILENAME).read_text(encoding="utf-8")
         summary = json.loads((output / "results.json").read_bytes())["call_counters"]
         assert summary["complete"] is True and summary["total_calls"] == 0
         assert terminal.artifact_sha256 == {

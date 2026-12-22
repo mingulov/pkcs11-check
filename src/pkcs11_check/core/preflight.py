@@ -85,6 +85,7 @@ from pkcs11_check.core.target_runtime import (
     seal_target,
 )
 from pkcs11_check.core.target_selection import resolve_target
+from pkcs11_check.core.worker_observations import public_metadata_text, public_metadata_version
 from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -665,6 +666,8 @@ class CapabilityManifest:
     target_proof: PrivateTargetProof | None = field(default=None, repr=False)
     local_alias_hint: str | None = field(default=None, repr=False)
     local_target_cleanup_rv: int | None = None
+    local_token_model: str | None = field(default=None, repr=False)
+    local_token_firmware: tuple[int, int] | None = None
 
 
 def _mechanism_name(value: object) -> str:
@@ -735,6 +738,7 @@ def _probe_capabilities(
     established_slot: int | None = None
     target_proof = None
     alias_hint = None
+    token_model = token_firmware = None
     try:
         if target_request is not None:
             require_request_module(target_request, module, interface)
@@ -755,17 +759,21 @@ def _probe_capabilities(
                     [row.slot_id if row is not None else None for row in slots],
                     target_request.selector,
                     complete=complete,
+                    include_firmware=alias_key is not None,
                 )
                 selected = resolve_target(target_request.selector, inventory)
                 target_proof = seal_target(target_request, selected)
                 actual = selected.observation
+                if alias_key is not None:
+                    token_model = public_metadata_text(actual.model, max_bytes=16)
+                    token_firmware = actual.token_firmware
                 if alias_key is not None and actual.serial and actual.manufacturer:
-                    observed = json.dumps(
+                    identity_material = json.dumps(
                         [actual.manufacturer, actual.serial],
                         ensure_ascii=False,
                         separators=(",", ":"),
                     ).encode("utf-8")
-                    alias_hint = hmac.digest(alias_key, observed, "sha256").hex()
+                    alias_hint = hmac.digest(alias_key, identity_material, "sha256").hex()
                 slot = selected.slot_index
             # Single slot resolver (H-9): the old `slot >= len(slots)` guard let a
             # negative index wrap to the last slot. Out-of-range now raises
@@ -825,6 +833,8 @@ def _probe_capabilities(
             ),
             target_proof=target_proof,
             local_alias_hint=alias_hint,
+            local_token_model=token_model,
+            local_token_firmware=token_firmware,
         )
     except CounterPersistenceError as exc:
         # Harness-side counting failure (sealed/unwritable dir): the provider
@@ -870,6 +880,8 @@ def load_manifest(path: Path) -> CapabilityManifest:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if "target_proof" in raw:
         raw["target_proof"] = decode_target_proof(raw["target_proof"])
+    if "local_token_firmware" in raw:
+        raw["local_token_firmware"] = public_metadata_version(raw["local_token_firmware"])
     return CapabilityManifest(**raw)
 
 
@@ -880,7 +892,12 @@ def save_manifest(path: Path, manifest: CapabilityManifest) -> None:
     payload.pop("target_proof")
     if manifest.target_proof is not None:
         payload["target_proof"] = encode_target_proof(manifest.target_proof)
-    for key in ("local_alias_hint", "local_target_cleanup_rv"):
+    for key in (
+        "local_alias_hint",
+        "local_target_cleanup_rv",
+        "local_token_model",
+        "local_token_firmware",
+    ):
         if payload[key] is None:
             del payload[key]
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")

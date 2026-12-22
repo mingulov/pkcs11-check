@@ -99,6 +99,20 @@ def public_metadata_text(value: str | None, *, max_bytes: int) -> str | None:
     return value
 
 
+def public_metadata_version(value: object) -> Version | None:
+    """Project a confirmed two-byte native version without filling missing values."""
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        return None
+    major, minor = value
+    if (
+        type(major) is not int
+        or type(minor) is not int
+        or not (0 <= major <= 255 and 0 <= minor <= 255)
+    ):
+        return None
+    return major, minor
+
+
 def _check_text(value: object, max_bytes: int, label: str) -> None:
     if value is not None and (
         not isinstance(value, str) or public_metadata_text(value, max_bytes=max_bytes) is None
