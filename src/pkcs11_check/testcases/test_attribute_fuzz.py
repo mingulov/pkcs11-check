@@ -50,6 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -357,7 +358,9 @@ class TestDuplicateAttributes:
             attrs = read_attributes(rs.raw, rs.sh, key, [CKA_SENSITIVE, CKA_VALUE])
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
-        contradiction = attrs.get(CKA_SENSITIVE) is True and CKA_VALUE in attrs
+        sensitive = attr_or_record(attrs, CKA_SENSITIVE, label=label, inherit_mechanism=False)
+        claimed = sensitive is not MISSING_ATTRIBUTE and sensitive is True
+        contradiction = claimed and CKA_VALUE in attrs
         classify(
             "self_contradiction" if contradiction else "honest_deviation",
             kind="policy",

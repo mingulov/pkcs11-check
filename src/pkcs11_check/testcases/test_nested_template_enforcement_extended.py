@@ -866,10 +866,15 @@ class TestUnwrapTemplateRepeatedAttributes:
                 )
             finally:
                 destroy_quietly(rs.raw, rs.sh, key.value)
+            label = "CKA_UNWRAP_TEMPLATE: readback of the unwrapped key"
+            sensitive = attr_or_record(attrs, CKA_SENSITIVE, label=label, inherit_mechanism=False)
+            extractable = attr_or_record(
+                attrs, CKA_EXTRACTABLE, label=label, inherit_mechanism=False
+            )
             unprotected = (
-                attrs.get(CKA_SENSITIVE) is False
-                or attrs.get(CKA_EXTRACTABLE) is True
-                or CKA_VALUE in attrs
+                CKA_VALUE in attrs
+                or (sensitive is not MISSING_ATTRIBUTE and sensitive is False)
+                or (extractable is not MISSING_ATTRIBUTE and extractable is True)
             )
             return rv, unprotected
 

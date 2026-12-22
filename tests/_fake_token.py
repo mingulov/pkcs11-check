@@ -240,7 +240,7 @@ class FakeToken:
     def _cipher_init(self, mech: Any, key: int, usage: int) -> int:
         mechanism = int(mech._obj.mechanism)
         if key in self._closed and "close_leaves_usable_key" in self.bugs:
-            self._operation = {"cipher": Cipher(algorithms.AES(bytes(16)), modes.ECB())}
+            self._operation = {"cipher": Cipher(algorithms.AES(bytes(16)), modes.ECB())}  # nosec B305
             return int(CKR_OK)
         if key in self._closed and "close_refuses_late" in self.bugs:
             self._operation = {"refuse": True}
@@ -248,7 +248,7 @@ class FakeToken:
         rv = self._allows(key, usage, mechanism)
         if rv == CKR_OK:
             iv = ctypes.string_at(mech._obj.pParameter, 16) if mechanism == CKM_AES_CBC else None
-            mode = modes.CBC(iv) if iv is not None else modes.ECB()
+            mode = modes.CBC(iv) if iv is not None else modes.ECB()  # nosec B305
             value = self.objects[key][int(CKA_VALUE)]
             self._operation = {"cipher": Cipher(algorithms.AES(value), mode)}
         return rv
