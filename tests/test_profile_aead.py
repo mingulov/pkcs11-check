@@ -12,7 +12,7 @@ from pkcs11_check.core.characterization.coverage import _operations
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.report.profile import main as report_main
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 from tests.test_characterization_native_profile import capture, phase, session
 from tests.test_profile_disposable_admission import _native_child
 
@@ -186,12 +186,11 @@ def test_message_aead_report_preserves_the_output_check(
 
 
 def test_new_aead_message_forms_are_full_disposable_only() -> None:
-    runner = PlainCliRunner()
-    full = runner.invoke(app, ["profile", "--list", "--disposable", "--full"])
+    full = PIPED.invoke(app, ["profile", "--list", "--disposable", "--full"])
     assert full.exit_code == 0
     assert sum(_LEAF in node for node in full.stdout.splitlines()) == 14
     for flags in (["--quick", "--disposable"], ["--full"]):
-        result = runner.invoke(app, ["profile", "--list", *flags])
+        result = PIPED.invoke(app, ["profile", "--list", *flags])
         assert result.exit_code == 0 and _LEAF not in result.stdout
 
 

@@ -8,6 +8,7 @@ import pytest
 
 from pkcs11_check.cli import list_tests_cmd, shard_cmd
 from pkcs11_check.cli.app import app
+from tests._plain_cli_runner import PIPED
 from tests.test_shard_planner import _plan_args, runner
 from tests.test_shard_planner import _planner_env as _planner_env
 
@@ -24,7 +25,7 @@ def test_list_rejects_both_before_collecting(
         return []
 
     monkeypatch.setattr(list_tests_cmd, "collect_pytest_nodeids_with_files", collect)
-    result = runner.invoke(app, ["list-tests", *BOTH, str(tmp_path)])
+    result = PIPED.invoke(app, ["list-tests", *BOTH, str(tmp_path)])
     assert result.exit_code == 2, result.output
     assert "mutually exclusive" in result.output
     assert result.stdout == ""

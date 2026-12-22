@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.nodeids import testcases_tail as _case_tail
-from tests._plain_cli_runner import PlainCliRunner, strip_ansi
+from tests._plain_cli_runner import PIPED, PlainCliRunner, strip_ansi
 from tests._profile_provider_audit import PROFILE_PROVIDER_AUDIT
 
 _DIGEST = "testcases/characterization/probe_public_digest.py"
@@ -16,7 +16,7 @@ _CTS = "testcases/characterization_disposable/probe_cts.py::test_aes_cts_variant
 
 
 def test_profile_lists_all_read_only_cases_without_a_module():
-    result = PlainCliRunner().invoke(app, ["profile", "--list"])
+    result = PIPED.invoke(app, ["profile", "--list"])
     assert result.exit_code == 0, (result.output, result.exception)
     nodes = result.output.splitlines()
     assert len(nodes) == len(set(nodes)) == 74
@@ -30,14 +30,12 @@ def test_profile_lists_all_read_only_cases_without_a_module():
 
 
 def test_profile_explicit_target_ignore_match_and_no_expansion():
-    result = PlainCliRunner().invoke(
+    result = PIPED.invoke(
         app, ["profile", "--list", "--target", _DIGEST, "--ignore", _STREAM, "--match", "single"]
     )
     assert result.exit_code == 0, (result.output, result.exception)
     assert result.output.splitlines() == [_SINGLE]
-    invalid = PlainCliRunner().invoke(
-        app, ["profile", "--list", "--target", "testcases/test_sign.py"]
-    )
+    invalid = PIPED.invoke(app, ["profile", "--list", "--target", "testcases/test_sign.py"])
     assert invalid.exit_code == 2 and "outside the dedicated Profiling suite" in invalid.output
 
 
@@ -74,7 +72,7 @@ def test_profile_builds_exact_native_invocation_and_preserves_partial_artifacts(
 
 
 def test_quick_is_a_distinct_fixed_breadth_sample():
-    result = PlainCliRunner().invoke(app, ["profile", "--list", "--quick"])
+    result = PIPED.invoke(app, ["profile", "--list", "--quick"])
     assert result.exit_code == 0, (result.output, result.exception)
     nodes = result.output.splitlines()
     assert len(set(nodes)) == 11
@@ -84,12 +82,12 @@ def test_quick_is_a_distinct_fixed_breadth_sample():
         _STREAM,
         "testcases/characterization/probe_inventory.py::test_selected_slot_inventory",
     }.issubset(nodes)
-    both = PlainCliRunner().invoke(app, ["profile", "--list", "--quick", "--full"])
+    both = PIPED.invoke(app, ["profile", "--list", "--quick", "--full"])
     assert both.exit_code == 2
 
 
 def test_disposable_list_adds_but_does_not_admit_candidates(tmp_path: Path):
-    listed = PlainCliRunner().invoke(app, ["profile", "--disposable", "--list"])
+    listed = PIPED.invoke(app, ["profile", "--disposable", "--list"])
     assert listed.exit_code == 0, (listed.output, listed.exception)
     cases = listed.stdout.splitlines()
     read_only = {n for n in cases if n.startswith("testcases/characterization/")}
@@ -109,7 +107,7 @@ def test_disposable_list_adds_but_does_not_admit_candidates(tmp_path: Path):
         "probe_xof.py",
     } <= {Path(n.partition("::")[0]).name for n in session_objects}
     assert f"{len(session_objects)} session-object candidates require admission" in listed.stderr
-    quick = PlainCliRunner().invoke(app, ["profile", "--disposable", "--quick", "--list"])
+    quick = PIPED.invoke(app, ["profile", "--disposable", "--quick", "--list"])
     assert quick.exit_code == 0, (quick.output, quick.exception)
     nodes = set(quick.stdout.splitlines())
     assert len(nodes) == 21 and _CTS in nodes
@@ -208,7 +206,7 @@ def test_disposable_flag_does_not_expand_a_read_only_target(tmp_path: Path):
 def test_profile_refuses_inherited_selection_before_collecting(monkeypatch):
     monkeypatch.setenv("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", "untrusted-roster")
     with patch("pkcs11_check.cli.profile_cmd.collect_pytest_items_authoritative") as collect:
-        result = PlainCliRunner().invoke(app, ["profile", "--list"])
+        result = PIPED.invoke(app, ["profile", "--list"])
     assert result.exit_code == 2
     collect.assert_not_called()
 
@@ -392,7 +390,7 @@ def test_explicit_all_slots_scope_is_read_only_scoped(tmp_path, monkeypatch):
 def test_discovery_only_roster_counts_exact_cases_and_never_admits_session_actions():
     from pkcs11_check.core.characterization.profile_selection import SESSION_INDEPENDENT_NODES
 
-    listed = PlainCliRunner().invoke(app, ["profile", "--list"])
+    listed = PIPED.invoke(app, ["profile", "--list"])
     assert listed.exit_code == 0
     assert len(SESSION_INDEPENDENT_NODES) == 12
     assert SESSION_INDEPENDENT_NODES.keys() <= set(listed.output.splitlines())

@@ -27,6 +27,10 @@ deep the temp root is. `"different module" in result.output` then fails under py
 which adds one directory level, and `"..." not in result.output` passes without checking
 anything. The runner therefore supplies a width no message reaches. A test about wrapping
 sets COLUMNS itself, through `env=` or the environment, and that value wins.
+
+Output that another program reads is the opposite case: JSON, node IDs and identities must
+never be wrapped, and only a narrow terminal shows when they are. Tests of such output use
+`PIPED`, which keeps the 80 columns a pipe gets.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ _ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 # Wider than any single CLI message, including two quoted paths near the platform limit.
 _UNWRAPPED_COLUMNS = "10000"
+_PIPED_COLUMNS = "80"
 
 
 def strip_ansi(text: str) -> str:
@@ -56,10 +61,14 @@ class PlainCliRunner(CliRunner):
     byte attributes, so all three are rewritten to keep them consistent with each other.
     """
 
+    def __init__(self, *, columns: str = _UNWRAPPED_COLUMNS) -> None:
+        super().__init__()
+        self._columns = columns
+
     def invoke(self, *args: Any, **kwargs: Any) -> Any:
         env = dict(kwargs.get("env") or {})
         if "COLUMNS" not in os.environ:
-            env.setdefault("COLUMNS", _UNWRAPPED_COLUMNS)
+            env.setdefault("COLUMNS", self._columns)
         kwargs["env"] = env
         result = super().invoke(*args, **kwargs)
         for attribute in ("stdout_bytes", "stderr_bytes", "output_bytes"):
@@ -68,3 +77,6 @@ class PlainCliRunner(CliRunner):
                 cleaned = strip_ansi(raw.decode("utf-8", "replace")).encode("utf-8")
                 object.__setattr__(result, attribute, cleaned)
         return result
+
+
+PIPED = PlainCliRunner(columns=_PIPED_COLUMNS)

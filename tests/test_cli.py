@@ -34,7 +34,7 @@ from pkcs11_check.core.file_runner import (
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.test_selection import DisabledBaseline
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 # Strips ANSI so assertions on message content hold regardless of the caller's
 # terminal environment (FORCE_COLOR/TERM). See tests/_plain_cli_runner.py.
@@ -815,7 +815,7 @@ class TestCompareCoverageCommand:
             encoding="utf-8",
         )
 
-        result = runner.invoke(
+        result = PIPED.invoke(
             app,
             [
                 "compare-coverage",
@@ -13801,7 +13801,7 @@ def test_shard_units_default_root_uses_installed_testcases_root(
     fake_root.mkdir()
     (fake_root / "test_only.py").write_text("x = 1\n", encoding="utf-8")
     monkeypatch.setattr(pkcs11_check.testcases, "__file__", str(fake_root / "__init__.py"))
-    result = runner.invoke(app, ["shard-units", "-n", "1", "--format", "json"])
+    result = PIPED.invoke(app, ["shard-units", "-n", "1", "--format", "json"])
     assert result.exit_code == 0, result.output
     groups = json.loads(result.output)["shards"]
     assert groups != []
@@ -13811,7 +13811,7 @@ def test_shard_units_default_root_uses_installed_testcases_root(
 def test_shard_units_missing_prior_results_is_config_error(tmp_path: Path) -> None:
     """CI1: an explicitly named but missing duration history is exit 2, not
     silent absence (the old code skipped a missing path without a word)."""
-    result = runner.invoke(
+    result = PIPED.invoke(
         app, ["shard-units", "-n", "2", "--prior-results", str(tmp_path / "absent.json")]
     )
     assert result.exit_code == 2, result.output

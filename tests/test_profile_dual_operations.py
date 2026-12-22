@@ -23,7 +23,7 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.report.profile import main as report_main
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 from tests.test_characterization_native_profile import capture, phase, session
 
 _OPERATIONS = {
@@ -391,12 +391,11 @@ def test_dual_updates_are_bound_to_the_owned_session(operation: str) -> None:
 
 
 def test_dual_updates_are_full_disposable_only() -> None:
-    runner = PlainCliRunner()
-    full = runner.invoke(app, ["profile", "--list", "--disposable", "--full"])
+    full = PIPED.invoke(app, ["profile", "--list", "--disposable", "--full"])
     assert full.exit_code == 0
     assert sum(_LEAF in line for line in full.stdout.splitlines()) == 4
     for flags in (["--full"], ["--quick", "--disposable"]):
-        result = runner.invoke(app, ["profile", "--list", *flags])
+        result = PIPED.invoke(app, ["profile", "--list", *flags])
         assert result.exit_code == 0 and _LEAF not in result.stdout
 
 

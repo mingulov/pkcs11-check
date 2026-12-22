@@ -11,7 +11,7 @@ from pkcs11_check.core.characterization.admission import valid_prerequisite
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.report.profile import main as report_main
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED
 from tests.test_profile_disposable_admission import _native_child
 from tests.test_profile_message_mac import _expected_calls
 
@@ -145,10 +145,9 @@ def test_pss_outcome_and_cleanup_survive_json_and_text(
 
 
 def test_classical_signature_forms_are_disposable_full_only() -> None:
-    runner = PlainCliRunner()
-    full = runner.invoke(app, ["profile", "--list", "--disposable", "--full"])
+    full = PIPED.invoke(app, ["profile", "--list", "--disposable", "--full"])
     assert full.exit_code == 0
     assert sum(_PROBE in row for row in full.stdout.splitlines()) == 24
     for flags in (["--quick", "--disposable"], ["--full"]):
-        result = runner.invoke(app, ["profile", "--list", *flags])
+        result = PIPED.invoke(app, ["profile", "--list", *flags])
         assert result.exit_code == 0 and _PROBE not in result.stdout

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.cli.app import app
-from tests._plain_cli_runner import PlainCliRunner
+from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 runner = PlainCliRunner()
 
@@ -28,7 +28,7 @@ def _write(path: Path, units: list[dict[str, Any]], summary: dict[str, Any]) -> 
 
 
 def _compare(a: Path, b: Path) -> dict[str, Any]:
-    result = runner.invoke(app, ["compare-results", str(a), str(b), "--output", "json"])
+    result = PIPED.invoke(app, ["compare-results", str(a), str(b), "--output", "json"])
     assert result.exit_code in (0, 1), result.output
     return json.loads(result.output)
 
