@@ -69,27 +69,36 @@ def _files(tmp_path: Path, names: list[str]) -> list[str]:
     return [str(folder / name) for name in names]
 
 
-def _args(slot: int) -> list[str]:
-    del slot
-    return ["-q", "--tb=short", "-p", "no:cacheprovider", "--timeout=2"]
+def _args(test_timeout: int) -> list[str]:
+    return ["-q", "--tb=short", "-p", "no:cacheprovider", f"--timeout={test_timeout}"]
 
 
-def _workers(count: int, **env: str) -> list[RunWorker]:
+def _workers(count: int, test_timeout: int = 2, **env: str) -> list[RunWorker]:
     return [
-        RunWorker(id=f"w{n}", pytest_args=tuple(_args(n)), env={"TARGET": f"t{n}", **env})
+        RunWorker(
+            id=f"w{n}", pytest_args=tuple(_args(test_timeout)), env={"TARGET": f"t{n}", **env}
+        )
         for n in range(count)
     ]
 
 
 def _run(
-    out: Path, units: list[str], *, workers: int, limit: int = 2, granularity: Any = "mixed"
+    out: Path,
+    units: list[str],
+    *,
+    workers: int,
+    limit: int = 2,
+    granularity: Any = "mixed",
+    test_timeout: int = 2,
 ) -> tuple[int, dict[str, Any], list[dict[str, Any]], dict[str, Any], str]:
     out.mkdir()
     shown = io.StringIO()
     code = file_runner.run_isolated_pytest_units(
         list(units),
-        _args(0),
-        timeout=2,
+        _args(test_timeout),
+        # Above the --timeout of a test: starting Python counts here, and on a busy
+        # machine a quick file must not time out in one of two compared runs.
+        timeout=20,
         state_file=out / "state.json",
         policy_file=None,
         report_config=IsolatedReportConfig("json", out / "results.json", out / "report.jsonl"),
@@ -98,7 +107,7 @@ def _run(
         console=Console(file=shown, width=10_000),
         granularity=granularity,
         max_crashes_per_file=limit,
-        workers=_workers(workers) if workers else (),
+        workers=_workers(workers, test_timeout) if workers else (),
     )
     records = [
         json.loads(line) for line in (out / "report.jsonl").read_text(encoding="utf-8").splitlines()
@@ -198,29 +207,28 @@ def test_a_file_stays_on_one_worker_in_order(tmp_path: Path, granularity: str) -
         assert len({target for _, target in steps}) == 1
 
 
-def test_processes_overlap_but_never_on_one_target(tmp_path: Path) -> None:
+def test_targets_work_at_the_same_time_and_never_share_one(tmp_path: Path) -> None:
     folder = tmp_path / "suite"
     folder.mkdir()
-    log = tmp_path / "spans"
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    # The first two files wait for each other, so they pass only side by side. A file
+    # that finds its own target in use fails.
     for n in range(4):
         (folder / f"test_{n}.py").write_text(
-            "import os, time\n"
-            "def test_span():\n"
-            "    begin = time.time(); time.sleep(0.6)\n"
-            f"    with open({str(log)!r}, 'a') as f:\n"
-            "        f.write(f\"{os.environ['TARGET']} {begin} {time.time()}\\n\")\n",
+            "import os, pathlib, time\n"
+            "def test_meet():\n"
+            f"    marks = pathlib.Path({str(marks)!r})\n"
+            "    busy = marks / ('busy-' + os.environ['TARGET'])\n"
+            "    busy.touch(exist_ok=False)\n"
+            f"    (marks / 'started-{n}').touch()\n"
+            f"    while {n} < 2 and not (marks / 'started-{1 - n}').exists():\n"
+            "        time.sleep(0.01)\n"
+            "    busy.unlink()\n",
             encoding="utf-8",
         )
-    code, *_ = _run(tmp_path / "out", [str(p) for p in sorted(folder.glob("test_*.py"))], workers=2)
-    assert code == 0
-    spans = [
-        (t, float(a), float(b))
-        for t, a, b in map(str.split, log.read_text(encoding="utf-8").splitlines())
-    ]
-    overlaps = {
-        (x[0], y[0]) for x in spans for y in spans if x is not y and x[1] < y[2] and y[1] < x[2]
-    }
-    assert overlaps and all(first != second for first, second in overlaps)
+    units = [str(path) for path in sorted(folder.glob("test_*.py"))]
+    assert _run(tmp_path / "out", units, workers=2, test_timeout=15)[0] == 0
 
 
 def test_output_of_a_unit_is_shown_whole(tmp_path: Path) -> None:

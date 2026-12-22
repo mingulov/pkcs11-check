@@ -38,6 +38,10 @@ verdicts you may be used to seeing change; see "Changed".
   `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
   it still has the same token before it uses it. `info --show-uri` prints a
   URI for each token. See "Selecting a token" in `docs/commands.md`.
+- `test --worker-config FILE --workers N` shares the test files among several
+  independent tokens of one module. A file stays whole and in order on one
+  token, and results, retries and crash limits are those of a run on one
+  token. See "Using several tokens at once" in `docs/commands.md`.
 - Profile files can be planned into shards (`plan-shards
   --profile-target`). These shards are whole-file, read-only and use no
   credentials.

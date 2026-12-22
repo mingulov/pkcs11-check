@@ -53,6 +53,43 @@ The URI must match exactly one token whose fields the module reports consistentl
 
 With `--uri` the confirmation makes additional `C_GetTokenInfo` calls (and `C_GetSlotInfo` calls for the slot attributes). They are counted as session provisioning, not as calls made by a test. Planned shard runs, disposable profile runs and session-object profiling do not accept `--uri`; use `--slot` there.
 
+### Using several tokens at once
+
+A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N of them. This shortens a run when the provider, not the computer, is the slow part.
+
+```toml
+# workers.toml
+[[worker]]
+id = "a"
+uri = "pkcs11:token=Lab%20A"        # or: slot = 0
+env = { SOFTHSM2_CONF = "/lab/a.conf" }
+pin_env = "LAB_A_PIN"               # name of the variable that holds the PIN
+
+[[worker]]
+id = "b"
+uri = "pkcs11:token=Lab%20B"
+env = { SOFTHSM2_CONF = "/lab/b.conf" }
+pin_env = "LAB_B_PIN"
+```
+
+```bash
+uv run pkcs11-check test --module /path/to/module.so --worker-config workers.toml --workers 2
+```
+
+| Setting | Meaning |
+|---|---|
+| `id` | Name of the target in messages and results |
+| `slot` or `uri` | The token, selected as described above; give exactly one |
+| `env` | Variables that configure the provider for this target. Names that configure the test tool, pytest or Python are refused |
+| `pin_env`, `so_pin_env` | Names of the variables that hold the user PIN and the SO PIN. The PIN itself never goes into the file |
+| `independent` | `true` states that this target is separate although the tool cannot tell it from another one |
+
+**What stays the same.** A test file runs on one token from start to end, in its normal order, and no two test processes ever use one token at the same time. Results are reported in the normal order. Crashes, timeouts, retries and `--max-crashes-per-file` are handled as in a run with one token. There is no list of tests that are allowed to run this way: every selected test runs.
+
+**What must be true of the tokens.** They must be separate, with the same mechanisms and capabilities. Before any test starts, each token is opened, compared with the first one and logged in to. The run stops if one of them is missing, refuses its PIN, differs in its capabilities, is listed twice, or cannot be told apart from another. Test processes also run side by side, so a daemon or a device behind the tokens must accept that. If the provider limits sessions or slows down under load, that limit applies to all the tokens together and can change results; compare with a run on one token before you rely on it.
+
+`--workers` is 1 by default; then only the first target is used. The list replaces `--slot`, `--uri`, `P11TEST_SLOT` and `slot` in `pkcs11_check.toml`, and cannot be combined with them. With several workers, `--isolation none`, `--resume`, `--stop-on-failure`, the recovery options and `--wrap-key-handle` are refused. `results.json` names the target of every test file under `workers`. If a target fails before the tests start, `failed_worker` names it.
+
 ### Shared or network HSMs
 
 Run against a **dedicated, disposable test token or partition**. Use one
