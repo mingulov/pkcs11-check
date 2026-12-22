@@ -11,12 +11,15 @@ import hmac
 from collections.abc import Mapping
 from typing import Any
 
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.keywrap import aes_key_unwrap, aes_key_wrap
 
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
+    CK_HKDF_PARAMS,
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CKA_ALLOWED_MECHANISMS,
@@ -33,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKA_WRAP,
     CKA_WRAP_TEMPLATE,
     CKM_AES_CBC,
+    CKM_HKDF_DERIVE,
     CKM_SHA256_HMAC_GENERAL,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -144,6 +148,8 @@ class FakeToken:
                 attrs |= {int(CKA_SENSITIVE): _TRUE, "leaks": True}
             elif "create_keeps_last_value" not in self.bugs:
                 return int(CKR_TEMPLATE_INCONSISTENT)
+        if "derive_flag_not_kept" in self.bugs:
+            attrs[int(CKA_DERIVE)] = _TRUE
         return self._store(attrs, out)
 
     def C_GenerateKey(  # noqa: N802
@@ -279,6 +285,35 @@ class FakeToken:
             stored |= required
         value = aes_key_unwrap(attrs[int(CKA_VALUE)], bytes(blob)[:size])
         return self._store({**required, **stored, int(CKA_VALUE): value}, out)
+
+    def C_DeriveKey(  # noqa: N802
+        self, _sh: int, mech: Any, base: int, tmpl: Any, count: int, out: Any
+    ) -> int:
+        mechanism = int(mech._obj.mechanism)
+        hkdf = None
+        if mechanism == CKM_HKDF_DERIVE:
+            hkdf = ctypes.cast(mech._obj.pParameter, ctypes.POINTER(CK_HKDF_PARAMS)).contents
+            other = hkdf.hSaltKey
+        else:
+            other = ctypes.cast(mech._obj.pParameter, ctypes.POINTER(CK_ULONG)).contents.value
+        if "derive_refused" in self.bugs:
+            return int(CKR_FUNCTION_FAILED)
+        rv = self._allows(base, CKA_DERIVE, mechanism)
+        if rv == CKR_OK and "derive_ignores_parameter_permission" not in self.bugs:
+            rv = self._allows(other, CKA_DERIVE, mechanism)
+            if rv != CKR_OK and "derive_parameter_other_code" in self.bugs:
+                rv = int(CKR_FUNCTION_FAILED)
+        if rv != CKR_OK:
+            return rv
+        value, other_value = (self.objects[key][int(CKA_VALUE)] for key in (base, other))
+        if hkdf is not None:
+            info = ctypes.string_at(hkdf.pInfo, hkdf.ulInfoLen)
+            value = HKDF(hashes.SHA256(), 32, salt=other_value, info=info).derive(value)
+        elif "derive_wrong_value" in self.bugs:
+            value = other_value + value
+        else:
+            value += other_value
+        return self._store({**dict(decode_template(tmpl, count)), int(CKA_VALUE): value}, out)
 
     # -- HMAC --------------------------------------------------------------
     def C_SignInit(self, _sh: int, mech: Any, key: int) -> int:  # noqa: N802

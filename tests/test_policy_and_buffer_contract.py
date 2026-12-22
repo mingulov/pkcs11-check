@@ -20,6 +20,7 @@ from pkcs11_check.testcases import test_access_control as access_tests
 from pkcs11_check.testcases import test_attribute_fuzz as fuzz_tests
 from pkcs11_check.testcases import test_nested_template_enforcement_extended as template_tests
 from pkcs11_check.testcases._probes import ckr_raw_buffer as buffer_probe
+from pkcs11_check.testcases.ckr import test_ckr_object as object_tests
 from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as buffer_tests
 from tests._fake_token import FakeToken
 from tests._skip_assert import assert_skips
@@ -172,3 +173,36 @@ def test_repeated_attribute_create_verdicts(bug: str | None, expected: str, last
     test = fuzz_tests.TestDuplicateAttributes().test_create_object_with_conflicting_values
     assert _outcome(test, token, last) == expected
     assert not token.objects, "the test left objects behind"
+
+
+# --- a key with CKA_DERIVE=FALSE as a derivation parameter ---
+
+
+@pytest.mark.parametrize("use", ["concatenated-key", "hkdf-salt-key"])
+@pytest.mark.parametrize(
+    ("bug", "expected"),
+    [
+        (None, "pass"),
+        ("derive_ignores_parameter_permission", "fail"),
+        ("derive_parameter_other_code", "xfail"),
+        ("derive_refused", "xfail"),
+        ("derive_flag_not_kept", "xfail"),
+        ("create_refused", "xfail"),
+    ],
+)
+def test_parameter_key_permission_verdicts(bug: str | None, expected: str, use: str) -> None:
+    token = FakeToken(*([bug] if bug else []))
+    test = object_tests.TestDerivePermissionOfParameterKey()
+    assert _outcome(test.test_parameter_key_without_derive_is_refused, token, use) == expected
+    assert not token.objects, "the test left objects behind"
+
+
+def test_parameter_key_permission_control_checks_the_derived_value() -> None:
+    test = object_tests.TestDerivePermissionOfParameterKey()
+    outcome = _outcome(
+        test.test_parameter_key_without_derive_is_refused,
+        FakeToken("derive_wrong_value"),
+        "concatenated-key",
+    )
+    assert outcome == "fail"
+    assert [record.reason for record in C.get_records()] == ["wrong_result"]
