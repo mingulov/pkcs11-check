@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from pkcs11_check.cli import shard_cmd
+from pkcs11_check.cli import _independent_test, shard_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.preflight import CapabilityManifest, save_manifest
 from pkcs11_check.core.shard_execution import ShardAdmissionError, admit_shard_binding
@@ -78,9 +79,40 @@ def planner(tmp_path, monkeypatch):
     booked = []
     manifests = []
     collected = []
+    install_checks = []
+    child_flags = {"preflight": [], "collection": []}
+
+    def flags(env):
+        return (
+            None
+            if env is None
+            else tuple(env.get(key) for key in ("PYTHONSAFEPATH", "PYTHONDONTWRITEBYTECODE"))
+        )
+
+    monkeypatch.setattr(
+        _independent_test, "require_independent_installation", lambda: install_checks.append(True)
+    )
     options = {}
 
-    def preflight(module, *, interface, slot, timeout, output_path, target_request=None):
+    def preflight(
+        module,
+        *,
+        interface,
+        slot,
+        timeout,
+        output_path,
+        target_request=None,
+        **keywords,
+    ):
+        assert keywords.keys() <= {"provider_environment"}
+        environment = keywords.get("provider_environment")
+        if environment is not None:
+            assert not {k.upper() for k in environment} & {
+                "P11TEST_PIN",
+                "P11TEST_SO_PIN",
+                "P11TEST_SLOT",
+            }
+        child_flags["preflight"].append(flags(environment))
         booked.append((module, slot, target_request))
         proof = None
         raw_id = 71
@@ -118,6 +150,9 @@ def planner(tmp_path, monkeypatch):
         assert root == suite
         assert targets in ([str(suite)], [str(case)])
         collected.append((tuple(args), read_child_target(env)))
+        if child_flags["preflight"][-1] is not None:
+            assert not {k.upper() for k in env} & {"P11TEST_PIN", "P11TEST_SO_PIN", "P11TEST_SLOT"}
+        child_flags["collection"].append(flags(env))
         if options.get("mutate"):
             module.write_bytes(b"modified inert bytes\n")
         if options.get("vector"):
@@ -147,6 +182,8 @@ def planner(tmp_path, monkeypatch):
         "manifests": manifests,
         "booked": booked,
         "collected": collected,
+        "install_checks": install_checks,
+        "child_flags": child_flags,
         "output": output,
         "module": module,
         "options": options,
@@ -458,3 +495,48 @@ def test_stock_planner_must_hash_local_module_at_both_bookends(planner, monkeypa
     assert result.exit_code == 2 and "module changed during planning" in result.output
     assert paths == [planner["module"], planner["module"]]
     assert not planner["output"].exists()
+
+
+@pytest.mark.parametrize("option", ["flag", "uri"])
+def test_explicit_v3_planner_pins_both_closed_processes_without_mutating_parent(
+    planner, monkeypatch, option
+):
+    monkeypatch.setenv("PYTHONSAFEPATH", "parent-safepath")
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "parent-bytecode")
+    args = planner["args"] if option == "flag" else [*planner["legacy"], "--uri", URI]
+    outcome = CLI.invoke(app, args)
+    assert outcome.exit_code == 0, outcome.output
+    assert planner["install_checks"] == [True]
+    assert planner["child_flags"]["preflight"] == [("1", "1")]
+    assert planner["child_flags"]["collection"] == [("1", "1"), ("1", "1")]
+    assert os.environ["PYTHONSAFEPATH"] == "parent-safepath"
+    assert os.environ["P11TEST_PIN"] == "private-fixture-pin"
+    assert os.environ["PYTHONDONTWRITEBYTECODE"] == "parent-bytecode"
+
+
+@pytest.mark.parametrize("option", ["flag", "uri"])
+def test_explicit_v3_planner_refuses_installation_before_process_seams(
+    planner, monkeypatch, option
+):
+    def refuse_install():
+        raise ValueError("No matching isolated installation")
+
+    monkeypatch.setattr(_independent_test, "require_independent_installation", refuse_install)
+    args = planner["args"] if option == "flag" else [*planner["legacy"], "--uri", URI]
+    outcome = CLI.invoke(app, args)
+    assert outcome.exit_code == 2 and "matching isolated installation" in outcome.output
+    assert planner["booked"] == planner["collected"] == []
+    assert not planner["output"].exists()
+
+
+def test_v3_package_policy_does_not_change_legacy_child_call_or_env(planner, monkeypatch):
+    def refuse_install():
+        pytest.fail("legacy must not consult the v3-only installation check")
+
+    monkeypatch.setattr(_independent_test, "require_independent_installation", refuse_install)
+    monkeypatch.setenv("PYTHONSAFEPATH", "parent-safepath")
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "parent-bytecode")
+    outcome = CLI.invoke(app, _stock_args(planner))
+    assert outcome.exit_code == 0, outcome.output
+    assert planner["child_flags"]["preflight"] == [None]
+    assert planner["child_flags"]["collection"] == [("parent-safepath", "parent-bytecode")] * 2

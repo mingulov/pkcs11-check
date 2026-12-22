@@ -829,6 +829,18 @@ def _cold_file_advisory(placement: list[list[str]]) -> str | None:
     )
 
 
+def _independent_planner_env(base: Mapping[str, str]) -> dict[str, str]:
+    # The planner already selected its exact slot. Neither metadata nor
+    # collect-only needs the ambient credential or selector settings.
+    env = {
+        key: value
+        for key, value in base.items()
+        if key.upper() not in {"P11TEST_PIN", "P11TEST_SO_PIN", "P11TEST_SLOT"}
+    }
+    env.update(PYTHONSAFEPATH="1", PYTHONDONTWRITEBYTECODE="1")
+    return env
+
+
 def plan_shards_command(
     ctx: typer.Context,
     shards: int = typer.Option(..., "--shards", min=1, help="Number of shards"),
@@ -965,6 +977,9 @@ def _plan_shards_inner(
     if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
         _planner_fail(conflict)
     if target is not None:
+        from pkcs11_check.cli._independent_test import require_independent_installation
+
+        require_independent_installation()
         slot = 0 if target.slot is None else target.slot
     elif slot < 0:
         _planner_fail(f"slot must be >= 0 (got {slot})")
@@ -1062,7 +1077,7 @@ def _plan_shards_inner(
         pinned_ini = Path(tmp) / "pinned-pytest.ini"
         pinned_ini.write_text("[pytest]\n", encoding="utf-8")
         with public_profile_credentials() if profile_targets else nullcontext():
-            if request is None:
+            if target is None:
                 manifest = run_preflight_subprocess(
                     module, interface=interface, slot=slot, timeout=120, output_path=manifest_path
                 )
@@ -1074,6 +1089,7 @@ def _plan_shards_inner(
                     timeout=120,
                     output_path=manifest_path,
                     target_request=request,
+                    provider_environment=_independent_planner_env(os.environ),
                 )
         if manifest.status != "ok":
             _planner_fail(f"planner preflight refused admission (status={manifest.status})")
@@ -1112,7 +1128,9 @@ def _plan_shards_inner(
                 "PKCS11_CHECK_DATA_DIR": str(data_dir),
             }
             if target is not None:
-                child_env = child_target_environment(child_env, binding=binding)
+                child_env = child_target_environment(
+                    _independent_planner_env(child_env), binding=binding
+                )
 
         def collect_portable(
             targets: list[str], args: list[str]
