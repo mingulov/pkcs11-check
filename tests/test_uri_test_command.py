@@ -379,3 +379,23 @@ def test_the_login_probe_child_reports_an_unconfirmed_target(
         "detail": "changed",
         "returncode": None,
     }
+
+
+@pytest.mark.parametrize("by_uri", [False, True], ids=["slot", "uri"])
+def test_an_inherited_binding_never_reaches_the_tests(
+    module: Path, monkeypatch: pytest.MonkeyPatch, by_uri: bool
+) -> None:
+    Calls(monkeypatch)
+    seen: list[str | None] = []
+    monkeypatch.setattr(
+        test_cmd,
+        "run_isolated_pytest_units",
+        lambda *_a, **_k: seen.append(os.environ.get(TARGET_BINDING_ENV)) or 0,
+    )
+    monkeypatch.setenv(TARGET_BINDING_ENV, "left over from another run")
+
+    result = invoke(module, *(["--uri", URI] if by_uri else ["--slot", "0"]))
+
+    assert result.exit_code == 0, result.output
+    assert seen == [None]
+    assert os.environ[TARGET_BINDING_ENV] == "left over from another run"

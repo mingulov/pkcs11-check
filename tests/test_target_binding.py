@@ -178,6 +178,28 @@ def test_an_unconfirmed_position_is_refused_the_same_way_as_without_a_uri(
         get_slot_ids(raw)
 
 
+def test_a_partial_slot_list_still_has_its_target_position_rechecked(
+    bound: tuple[TokenDouble, str, Path],
+) -> None:
+    raw = bound[0]
+    # Position 0 will not confirm; another token now sits at the bound position 1.
+    raw.tokens = {42: token("Lab B", "000730"), 7: token("Lab A", "replaced")}
+    original = raw.C_GetSlotList
+    calls: list[int] = []
+
+    def unstable(present: int, slots: Any, count: Any) -> int:
+        rv = original(present, slots, count)
+        if slots is not None:
+            calls.append(1)
+            if len(calls) == 2:
+                slots[0] = 99
+        return rv
+
+    raw.C_GetSlotList = unstable  # type: ignore[method-assign]
+    with pytest.raises(TargetNotConfirmedError):
+        slot_positions(raw)
+
+
 def test_the_binding_applies_to_the_selected_module_only(
     bound: tuple[TokenDouble, str, Path], tmp_path: Path
 ) -> None:
