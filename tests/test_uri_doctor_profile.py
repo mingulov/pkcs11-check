@@ -8,18 +8,18 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli import doctor_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
+from tests._plain_cli_runner import PlainCliRunner
 
 URI = "pkcs11:token=Lab%20A;serial=000731"
 _DIGEST = "testcases/characterization/probe_public_digest.py"
 
-runner = CliRunner()
+runner = PlainCliRunner()
 
 
 @pytest.fixture(autouse=True)

@@ -11,7 +11,6 @@ from typing import Any
 
 import pytest
 from rich.console import Console
-from typer.testing import CliRunner
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
@@ -20,12 +19,13 @@ from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.file_runner import run_isolated_pytest_units
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
+from tests._plain_cli_runner import PlainCliRunner
 
 URI = "pkcs11:serial=000731;token=Lab%20A"
 CANONICAL = "pkcs11:token=Lab%20A;serial=000731"
 SECRET = "do-not-echo-731"
 
-runner = CliRunner()
+runner = PlainCliRunner()
 
 
 @pytest.fixture(autouse=True)
