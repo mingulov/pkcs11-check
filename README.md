@@ -33,9 +33,10 @@ reference? What changed since the last release?
 
 pkcs11-check calls your module through the public PKCS#11 interface. It
 covers PKCS#11 v2.40 through v3.2, including post-quantum mechanisms. The
-suite combines more than 100,000 checks across hand-written API tests and
-public vector sets. The selection, available data and module capabilities
-determine how many checks actually run.
+suite includes more than 100,000 checks. It combines hand-written API tests
+with public test data from Wycheproof, NIST ACVP, C2SP CCTV and x509-limbo.
+The selection, available data and module capabilities determine how many
+checks actually run.
 
 For example, a module can list a digest mechanism and return the expected
 number of bytes. A known-answer check also compares those bytes with an
