@@ -8,7 +8,7 @@ every byte of the second buffer.
 
 from collections.abc import Callable, Collection, Iterable, Mapping
 from ctypes import Structure, addressof, byref, memmove, memset, sizeof, string_at
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 _MARKER = 0xA5
@@ -18,6 +18,8 @@ _MARKER = 0xA5
 class StructureEvidence:
     ckrs: tuple[int, ...]
     samples: tuple[dict[str, bytes], ...]
+    #: Bits that were 0 before a successful call and 1 after it: certainly the module's.
+    set_bits: dict[str, bytes] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -184,4 +186,11 @@ def observe_structure(
                 # of the first candidate. Cross-confirm the first candidate;
                 # no need to assert the first snapshot was independently whole.
                 samples[i][name] = raw
-    return StructureEvidence(observed.ckrs, tuple(samples))
+    set_bits = {name: bytes(getattr(struct, name).size) for name in names}
+    for snapshot, prefill in zip(snapshots, prefills, strict=True):
+        for name, raw in snapshot.items():
+            set_bits[name] = bytes(
+                bits | (after & ~before)
+                for bits, after, before in zip(set_bits[name], raw, prefill[name], strict=True)
+            )
+    return StructureEvidence(observed.ckrs, tuple(samples), set_bits)
