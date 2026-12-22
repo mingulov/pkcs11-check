@@ -61,6 +61,7 @@ from pkcs11_check.raw.bootstrap import (
     get_slot_ids,
     login_user,
     open_session,
+    resolve_slot_id,
 )
 from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
@@ -648,10 +649,8 @@ def _reload_cycle_5x(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         raw = RawPKCS11.from_lib(ctx.module_path, interface=ctx.interface)
         raw.C_Initialize(None)
         try:
-            slots = get_slot_ids(raw, label="pkcs11-check")
-            if not slots:
-                slots = get_slot_ids(raw)
-            sh = open_session(raw, slots[0], CKF_RW_SESSION | CKF_SERIAL_SESSION)
+            slot_id = resolve_slot_id(get_slot_ids(raw), ctx.slot_id)
+            sh = open_session(raw, slot_id, CKF_RW_SESSION | CKF_SERIAL_SESSION)
             if pin is not None:
                 login_user(raw, sh, 1, pin)
             key = gen_aes_key(raw, sh, 128)

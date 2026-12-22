@@ -1379,5 +1379,7 @@ class TestLibraryReload:
         observer reports it as a harness error so an environment limitation
         cannot be mislabeled as a crash.
         """
-        rc, stdout, stderr = _run_probe(p11_config, "reload_cycle_5x", timeout=30, with_pin=True)
+        rc, stdout, stderr = _run_probe(
+            p11_config, "reload_cycle_5x", timeout=30, with_pin=True, with_slot=True
+        )
         _assert_probe_completed(rc, stdout, stderr, context="library reload cycle (5x)")

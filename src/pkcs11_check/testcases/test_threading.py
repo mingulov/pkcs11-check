@@ -127,6 +127,7 @@ from pkcs11_check.raw.bootstrap import (
     get_slot_ids,
     login_user,
     open_session,
+    resolve_slot_id,
 )
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -167,7 +168,7 @@ if rv == int(CKR_CANT_LOCK):
 assert rv == int(CKR_OK), hex(rv)
 
 slots = get_slot_ids(raw)
-slot = slots[SLOT_INDEX] if SLOT_INDEX < len(slots) else slots[0]
+slot = resolve_slot_id(slots, SLOT_INDEX)
 
 if WORKLOAD == "digest" and int(CKM_SHA256) not in get_mechanism_list(raw, slot):
     print("SKIP_NO_SHA256")
@@ -237,12 +238,14 @@ def _run_threaded_workload(
     ):
         env.pop(counters_key, None)
     conf_env_var = os.environ.get("PKCS11_CHECK_TOKEN_CONF_ENV")
+    slot = p11_config.slot if p11_config.slot is not None else 0
     if throwaway_conf is not None and conf_env_var:
         env[conf_env_var] = throwaway_conf
         env.pop(TARGET_BINDING_ENV, None)  # This is deliberately another token.
+        slot = 0  # The configured position belongs to the shared token store.
     env["P11_THREAD_MODULE"] = str(p11_config.module)
     env["P11_THREAD_INTERFACE"] = str(getattr(p11_config, "interface", "auto"))
-    env["P11_THREAD_SLOT"] = str(p11_config.slot if p11_config.slot is not None else 0)
+    env["P11_THREAD_SLOT"] = str(slot)
     env["P11_THREAD_THREADS"] = str(threads)
     env["P11_THREAD_ITERS"] = str(iters)
     env["P11_THREAD_WORKLOAD"] = workload
