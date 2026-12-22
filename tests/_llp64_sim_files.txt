@@ -23,6 +23,7 @@ tests/test_native_contract_fixture.py
 tests/test_object_identity_contract.py
 tests/test_object_membership_contract.py
 tests/test_object_policy_effect_contract.py
+tests/test_output_fields_written_contract.py
 tests/test_planned_selector_contract.py
 tests/test_protected_component_contract.py
 tests/test_quality_phase_contract.py

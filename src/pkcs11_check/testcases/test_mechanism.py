@@ -6,13 +6,35 @@ from typing import Any, Literal
 
 import pytest
 
+from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.recipes import get_mechanism_info, get_mechanism_list
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKF_DECRYPT,
     CKF_DIGEST,
     CKF_ENCRYPT,
     CKM_AES_CBC,
+    CKM_DES3_CMAC,
+    CKM_DES3_CMAC_GENERAL,
+    CKM_GOST28147,
+    CKM_GOST28147_ECB,
+    CKM_GOST28147_KEY_GEN,
+    CKM_GOST28147_KEY_WRAP,
+    CKM_GOST28147_MAC,
+    CKM_GOSTR3410,
+    CKM_GOSTR3410_KEY_PAIR_GEN,
+    CKM_GOSTR3410_KEY_WRAP,
+    CKM_GOSTR3410_WITH_GOSTR3411,
+    CKM_GOSTR3411,
+    CKM_GOSTR3411_HMAC,
+    CKM_HSS,
+    CKM_HSS_KEY_PAIR_GEN,
     CKM_RSA_PKCS,
+    CKM_XMSS,
+    CKM_XMSS_KEY_PAIR_GEN,
+    CKM_XMSSMT,
+    CKM_XMSSMT_KEY_PAIR_GEN,
 )
 from pkcs11_check.testcases.mechanism_registry import get_config
 
@@ -63,17 +85,71 @@ def _no_witness_message(axis: _Category, mechanisms: list[int]) -> str:
     )
 
 
+# PKCS #11 says these mechanisms do not use ulMinKeySize and ulMaxKeySize, so no
+# relation between the two is required. They are still outputs to be written.
+_KEY_SIZES_UNUSED = frozenset(
+    int(mech)
+    for mech in (
+        CKM_DES3_CMAC,
+        CKM_DES3_CMAC_GENERAL,
+        CKM_GOST28147_KEY_GEN,
+        CKM_GOST28147_ECB,
+        CKM_GOST28147,
+        CKM_GOST28147_MAC,
+        CKM_GOST28147_KEY_WRAP,
+        CKM_GOSTR3410_KEY_PAIR_GEN,
+        CKM_GOSTR3410,
+        CKM_GOSTR3410_WITH_GOSTR3411,
+        CKM_GOSTR3410_KEY_WRAP,
+        CKM_GOSTR3411,
+        CKM_GOSTR3411_HMAC,
+        CKM_HSS_KEY_PAIR_GEN,
+        CKM_HSS,
+        CKM_XMSS_KEY_PAIR_GEN,
+        CKM_XMSSMT_KEY_PAIR_GEN,
+        CKM_XMSS,
+        CKM_XMSSMT,
+    )
+)
+
+
 class TestMechanismInfo:
     def test_mechanism_info_has_key_sizes(self, p11_raw_session: Any) -> None:
         """Mechanism info reports min/max key sizes."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         assert len(mechanisms) > 0
+        offenders: list[str] = []
+        refused: list[str] = []
         for mech in mechanisms:
-            info = get_mechanism_info(rs.raw, rs.slot_id, mech)
-            assert info["min_key_size"] >= 0
-            assert info["max_key_size"] >= info["min_key_size"]
-            break
+            name = MECHANISM_NAMES.get(mech, f"0x{mech:08x}")
+            try:
+                info = get_mechanism_info(rs.raw, rs.slot_id, mech, require_written=True)
+            except CkrAssertionError as exc:
+                refused.append(f"{name}: {ckr_name(exc.rv)}")
+                continue
+            lost = sorted(info.unwritten & {"min_key_size", "max_key_size"})
+            if lost:
+                offenders.append(f"{name}: {', '.join(lost)} not written")
+            elif mech not in _KEY_SIZES_UNUSED and info["min_key_size"] > info["max_key_size"]:
+                offenders.append(f"{name}: min {info['min_key_size']} > max {info['max_key_size']}")
+        if offenders:
+            fail_as(
+                "self_contradiction",
+                kind="metadata",
+                label="C_GetMechanismInfo:key-sizes",
+                operation="C_GetMechanismInfo",
+                summary=f"invalid key sizes: {'; '.join(offenders)}",
+                detail={"offenders": offenders, "refused": refused},
+            )
+        if refused:
+            xfail_as(
+                "not_operational",
+                kind="metadata",
+                label="C_GetMechanismInfo:refused",
+                operation="C_GetMechanismInfo",
+                summary=f"key sizes not checked, refused: {'; '.join(refused)}",
+            )
 
     def test_all_mechanisms_have_info(self, p11_raw_session: Any) -> None:
         """Every reported mechanism returns valid info."""
@@ -87,7 +163,7 @@ class TestMechanismInfo:
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         if CKM_AES_CBC not in mechanisms:
             pytest.skip("AES_CBC not supported")
-        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_CBC)
+        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_CBC, require_written=True)
         assert info["min_key_size"] <= 16  # 128 bits = 16 bytes
         assert info["max_key_size"] >= 32  # 256 bits = 32 bytes
 
@@ -97,7 +173,7 @@ class TestMechanismInfo:
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         if CKM_RSA_PKCS not in mechanisms:
             pytest.skip("RSA_PKCS not supported")
-        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_RSA_PKCS)
+        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_RSA_PKCS, require_written=True)
         assert info["min_key_size"] <= 2048
         assert info["max_key_size"] >= 2048
 

@@ -11,17 +11,18 @@ import hashlib
 import os
 import sys
 import warnings
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from ctypes import byref
 from dataclasses import dataclass
 from enum import Flag, auto
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol, overload
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
+from .metadata_std import MECHANISM_NAMES
 from .pack import (
     PackedMechanism,
     attr_bytes,
@@ -32,6 +33,7 @@ from .pack import (
 )
 from .rng_evidence import observe_rng_flag
 from .rv import CkrAssertionError, ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
+from .struct_evidence import observe_written_members
 from .types_std import (
     CK_ATTRIBUTE,
     CK_BBOOL,
@@ -42,6 +44,7 @@ from .types_std import (
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
+    CK_VERSION,
     CKA,
     CKA_BASE,
     CKA_CLASS,
@@ -111,6 +114,7 @@ from .types_std import (
 )
 
 _VERIFY_FAIL_RVS = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
+_MAX_MECHANISM_COUNT = 100_000
 
 
 def to_ubyte_buf(data: bytes) -> ctypes.Array[ctypes.c_ubyte]:
@@ -3160,35 +3164,195 @@ def seed_random(
     return int(rv)
 
 
+def _fail_not_delivered(operation: str, what: str, *, mechanism: str | None = None) -> None:
+    from pkcs11_check.classification import fail_as
+
+    fail_as(
+        "self_contradiction",
+        kind="metadata",
+        label=f"{operation}:output-not-written",
+        operation=operation,
+        mechanism=mechanism,
+        actual=CKR_OK,
+        summary=f"{operation} returned CKR_OK without delivering {what}",
+    )
+
+
+class DeliveredFields(Mapping[str, Any]):
+    """The fields of a structure the module returned with CKR_OK.
+
+    Reading a field the module never wrote is a finding rather than a value, so
+    it cannot pass for 0. A field whose bytes all differ from the prefill is
+    proven by the one call; the others are settled by further calls, made only
+    when such a field is read.
+    """
+
+    def __init__(
+        self,
+        operation: str,
+        values: Mapping[str, Any],
+        ambiguous: Iterable[str],
+        confirm: Callable[[], tuple[Mapping[str, Any], frozenset[str]]],
+        mechanism: str | None = None,
+    ) -> None:
+        self._operation = operation
+        self._values = dict(values)
+        self._ambiguous = frozenset(ambiguous)
+        self._confirm = confirm
+        self._lost: frozenset[str] | None = None
+        self._mechanism = mechanism
+
+    @property
+    def unwritten(self) -> frozenset[str]:
+        """The fields the module did not deliver, without judging them."""
+        if self._lost is None:
+            self._lost = frozenset()
+            if self._ambiguous:
+                values, lost = self._confirm()
+                self._lost = lost & self._ambiguous
+                self._values.update({key: values[key] for key in self._ambiguous})
+        return self._lost
+
+    def __getitem__(self, key: str) -> Any:
+        if key in self._ambiguous and key in self.unwritten:
+            _fail_not_delivered(self._operation, key, mechanism=self._mechanism)
+        return self._values[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+
+def _read_delivered(
+    operation: str,
+    struct: type[ctypes.Structure],
+    invoke: Callable[[Any], int],
+    members: Mapping[str, str],
+    *,
+    transient: Collection[str] = (),
+    mechanism: str | None = None,
+) -> DeliveredFields:
+    """Read ``members`` (field name to structure member) from non-zero prefills."""
+    kinds = {field[0]: field[1] for field in struct._fields_}
+
+    def decode(sample: Mapping[str, bytes]) -> dict[str, Any]:
+        values: dict[str, Any] = {}
+        for name, member in members.items():
+            data = sample[member]
+            if kinds[member] is CK_VERSION:
+                values[name] = (data[0], data[1])
+            elif len(data) > ctypes.sizeof(CK_ULONG):
+                values[name] = data.decode("utf-8", errors="replace").rstrip("\x00")
+            else:
+                values[name] = int.from_bytes(data, sys.byteorder)
+        return values
+
+    first = observe_written_members(struct, invoke, members.values(), max_samples=1)
+    expect_rv(first.ckrs[-1], CKR_OK, operation=operation)
+    sample, prefill = first.samples[0], first.prefills[0]
+
+    def confirm() -> tuple[Mapping[str, Any], frozenset[str]]:
+        evidence = observe_written_members(struct, invoke, members.values(), transient=transient)
+        expect_rv(evidence.ckrs[-1], CKR_OK, operation=operation)
+        lost = {*evidence.unwritten, *evidence.follows_prefill}
+        return decode(evidence.samples[-1]), frozenset(n for n, m in members.items() if m in lost)
+
+    ambiguous = (
+        name
+        for name, member in members.items()
+        if any(a == b for a, b in zip(sample[member], prefill[member], strict=True))
+    )
+    return DeliveredFields(operation, decode(sample), ambiguous, confirm, mechanism)
+
+
 def get_mechanism_list(raw: RawPKCS11, slot_id: int) -> list[int]:
-    """Get mechanisms supported by a slot. Returns list of CKM_* ints."""
-    count = CK_ULONG(0)
-    rv = raw.C_GetMechanismList(slot_id, None, byref(count))
-    expect_rv(rv, CKR_OK)
+    """Get mechanisms supported by a slot. Returns list of CKM_* ints.
+
+    This list selects tests, so the entries start from zeroed memory: a module
+    that only ORs into its outputs keeps its mechanisms, and
+    ``test_output_fields_written`` reports it. A count the module never wrote is
+    a finding, not an empty list. An entry it never wrote is left out instead of
+    being returned as mechanism 0.
+    """
+    count = CK_ULONG(CK_UNAVAILABLE_INFORMATION)
+    expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)
+    if count.value > _MAX_MECHANISM_COUNT:
+        # Left unwritten, or ORed into the prefill: from zero the second is a count.
+        count = CK_ULONG(0)
+        expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)
+        if not 0 < count.value <= _MAX_MECHANISM_COUNT:
+            _fail_not_delivered("C_GetMechanismList", "a plausible mechanism count")
     if count.value == 0:
         return []
     from .types_std import CK_MECHANISM_TYPE
 
-    mechs = (CK_MECHANISM_TYPE * count.value)()
-    rv = raw.C_GetMechanismList(slot_id, mechs, byref(count))
-    expect_rv(rv, CKR_OK)
-    return [mechs[i] for i in range(count.value)]
+    size = count.value
+    mechs = (CK_MECHANISM_TYPE * size)()
+    expect_rv(raw.C_GetMechanismList(slot_id, mechs, byref(count)), CKR_OK)
+    values = [mechs[i] for i in range(min(count.value, size))]
+    if 0 not in values:
+        return values
+    # 0 is a mechanism and also what an unwritten entry still holds.
+    prefill = int.from_bytes(b"\xa5" * ctypes.sizeof(CK_MECHANISM_TYPE), sys.byteorder)
+    marked = (CK_MECHANISM_TYPE * size)(*([prefill] * size))
+    expect_rv(raw.C_GetMechanismList(slot_id, marked, byref(CK_ULONG(size))), CKR_OK)
+    ors = any(v and marked[i] != v and marked[i] == prefill | v for i, v in enumerate(values))
+    return [v for i, v in enumerate(values) if v or ors or marked[i] != prefill]
 
 
-def get_session_info(raw: RawPKCS11, session: int) -> dict[str, int]:
-    """C_GetSessionInfo -- returns session info as dict."""
-    info = CK_SESSION_INFO()
-    expect_rv(raw.C_GetSessionInfo(session, byref(info)), CKR_OK)
-    return {
-        "slot_id": info.slotID,
-        "state": info.state,
-        "flags": info.flags,
-        "device_error": info.ulDeviceError,
-    }
+def get_session_info(raw: RawPKCS11, session: int) -> Mapping[str, int]:
+    """C_GetSessionInfo -- returns session info as a mapping."""
+    return _read_delivered(
+        "C_GetSessionInfo",
+        CK_SESSION_INFO,
+        lambda pointer: raw.C_GetSessionInfo(session, pointer),
+        {
+            "slot_id": "slotID",
+            "state": "state",
+            "flags": "flags",
+            "device_error": "ulDeviceError",
+        },
+        transient=("state", "ulDeviceError"),
+    )
 
 
-def get_mechanism_info(raw: RawPKCS11, slot_id: int, mechanism: CKM | int) -> dict[str, int]:
-    """C_GetMechanismInfo -- returns mechanism info as dict."""
+@overload
+def get_mechanism_info(
+    raw: RawPKCS11,
+    slot_id: int,
+    mechanism: CKM | int,
+    *,
+    require_written: Literal[False] = False,
+) -> dict[str, int]: ...
+
+
+@overload
+def get_mechanism_info(
+    raw: RawPKCS11, slot_id: int, mechanism: CKM | int, *, require_written: Literal[True]
+) -> DeliveredFields: ...
+
+
+def get_mechanism_info(
+    raw: RawPKCS11, slot_id: int, mechanism: CKM | int, *, require_written: bool = False
+) -> dict[str, int] | DeliveredFields:
+    """C_GetMechanismInfo -- returns mechanism info.
+
+    Pass ``require_written=True`` wherever a verdict rests on a value: the
+    structure is then read from non-zero prefills and an undelivered field is a
+    finding. The default is for capability selection only and starts from
+    zeros. SoftHSM 2.6.1 ORs into ``flags``, so a non-zero start would invent
+    capabilities there and select operations the module never advertised.
+    """
+    if require_written:
+        return _read_delivered(
+            "C_GetMechanismInfo",
+            CK_MECHANISM_INFO,
+            lambda pointer: raw.C_GetMechanismInfo(slot_id, mechanism, pointer),
+            {"min_key_size": "ulMinKeySize", "max_key_size": "ulMaxKeySize", "flags": "flags"},
+            mechanism=MECHANISM_NAMES.get(int(mechanism)),
+        )
     info = CK_MECHANISM_INFO()
     expect_rv(raw.C_GetMechanismInfo(slot_id, mechanism, byref(info)), CKR_OK)
     return {
@@ -3198,17 +3362,21 @@ def get_mechanism_info(raw: RawPKCS11, slot_id: int, mechanism: CKM | int) -> di
     }
 
 
-def get_slot_info(raw: RawPKCS11, slot_id: int) -> dict[str, Any]:
-    """C_GetSlotInfo -- returns slot info as dict."""
-    info = CK_SLOT_INFO()
-    expect_rv(raw.C_GetSlotInfo(slot_id, byref(info)), CKR_OK)
-    return {
-        "description": bytes(info.slotDescription).decode("utf-8", errors="replace").rstrip("\x00"),
-        "manufacturer": bytes(info.manufacturerID).decode("utf-8", errors="replace").rstrip("\x00"),
-        "flags": info.flags,
-        "hardware_version": (info.hardwareVersion.major, info.hardwareVersion.minor),
-        "firmware_version": (info.firmwareVersion.major, info.firmwareVersion.minor),
-    }
+def get_slot_info(raw: RawPKCS11, slot_id: int) -> Mapping[str, Any]:
+    """C_GetSlotInfo -- returns slot info as a mapping."""
+    return _read_delivered(
+        "C_GetSlotInfo",
+        CK_SLOT_INFO,
+        lambda pointer: raw.C_GetSlotInfo(slot_id, pointer),
+        {
+            "description": "slotDescription",
+            "manufacturer": "manufacturerID",
+            "flags": "flags",
+            "hardware_version": "hardwareVersion",
+            "firmware_version": "firmwareVersion",
+        },
+        transient=("flags",),
+    )
 
 
 # --- v3.0 Message-based crypto ---
@@ -3543,6 +3711,7 @@ def unwrap_key_authenticated(
 __all__ = [
     "AttrReadResult",
     "AttrRefusal",
+    "DeliveredFields",
     "copy_object",
     "create_object",
     "decapsulate_key",
