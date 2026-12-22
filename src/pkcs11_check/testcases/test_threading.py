@@ -38,6 +38,7 @@ import pytest
 from pkcs11_check.classification import classify, fail_as
 from pkcs11_check.core.call_counters import ingest_child_counts, note_lost_probe
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 from pkcs11_check.testcases._shellcmd import shell_invocation
 
 pytestmark = [
@@ -238,6 +239,7 @@ def _run_threaded_workload(
     conf_env_var = os.environ.get("PKCS11_CHECK_TOKEN_CONF_ENV")
     if throwaway_conf is not None and conf_env_var:
         env[conf_env_var] = throwaway_conf
+        env.pop(TARGET_BINDING_ENV, None)  # This is deliberately another token.
     env["P11_THREAD_MODULE"] = str(p11_config.module)
     env["P11_THREAD_INTERFACE"] = str(getattr(p11_config, "interface", "auto"))
     env["P11_THREAD_SLOT"] = str(p11_config.slot if p11_config.slot is not None else 0)
