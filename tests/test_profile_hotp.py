@@ -5,12 +5,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.report.profile import main as report_main
+from tests._plain_cli_runner import PlainCliRunner
 from tests.test_profile_disposable_admission import _native_child
 
 _PROBE = "probe_hotp.py"
@@ -129,7 +129,7 @@ def test_hotp_interrupted_cleanup_keeps_the_sign_receipt(tmp_path: Path) -> None
 
 
 def test_hotp_control_is_disposable_full_only() -> None:
-    runner = CliRunner()
+    runner = PlainCliRunner()
     full = runner.invoke(app, ["profile", "--list", "--disposable", "--full"])
     assert full.exit_code == 0
     assert sum(_PROBE in row for row in full.stdout.splitlines()) == 1

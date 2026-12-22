@@ -6,11 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from typer.testing import CliRunner
-
 from pkcs11_check.cli.app import app
+from tests._plain_cli_runner import PlainCliRunner
 
-runner = CliRunner()
+runner = PlainCliRunner()
 
 
 def _write(path: Path, units: list[dict[str, Any]], summary: dict[str, Any]) -> None:

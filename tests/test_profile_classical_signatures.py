@@ -284,12 +284,11 @@ def test_edwards_sign_null_is_a_distinct_checked_form(monkeypatch, curve, key_cl
 
 
 def test_new_classical_cases_require_full_disposable_selection():
-    from typer.testing import CliRunner
-
     from pkcs11_check.cli.app import app
+    from tests._plain_cli_runner import PlainCliRunner
 
     prefix = "testcases/characterization_disposable/probe_classical_signatures.py::"
-    runner = CliRunner()
+    runner = PlainCliRunner()
     for opts in (["--quick"], ["--full"], ["--quick", "--disposable"]):
         result = runner.invoke(app, ["profile", "--list", *opts])
         assert result.exit_code == 0, (result.output, result.exception)

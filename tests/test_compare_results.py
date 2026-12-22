@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 from typer import Exit
-from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
 from pkcs11_check.core._report_records import (
@@ -118,7 +117,7 @@ def test_cli_exit_0_when_no_regression(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "passed")], {"passed": 1})
-    r = CliRunner().invoke(app, ["compare-results", str(base), str(curr)])
+    r = PlainCliRunner().invoke(app, ["compare-results", str(base), str(curr)])
     assert r.exit_code == 0
 
 
@@ -127,7 +126,7 @@ def test_cli_exit_1_on_regression(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "crashed")], {"crashed": 1})
-    r = CliRunner().invoke(app, ["compare-results", str(base), str(curr)])
+    r = PlainCliRunner().invoke(app, ["compare-results", str(base), str(curr)])
     assert r.exit_code == 1
 
 
@@ -136,12 +135,12 @@ def test_cli_no_fail_forces_exit_0_on_regression(tmp_path: Path) -> None:
     curr = tmp_path / "c.json"
     _write(base, [("a.py", "passed")], {"passed": 1})
     _write(curr, [("a.py", "crashed")], {"crashed": 1})
-    r = CliRunner().invoke(app, ["compare-results", str(base), str(curr), "--no-fail"])
+    r = PlainCliRunner().invoke(app, ["compare-results", str(base), str(curr), "--no-fail"])
     assert r.exit_code == 0
 
 
 def test_cli_exit_2_on_missing_file(tmp_path: Path) -> None:
-    r = CliRunner().invoke(
+    r = PlainCliRunner().invoke(
         app, ["compare-results", str(tmp_path / "nope.json"), str(tmp_path / "nope2.json")]
     )
     assert r.exit_code == 2
@@ -955,7 +954,7 @@ def test_cli_json_structural_invalid_reports_envelope_with_exit_1(
 def test_cli_text_structural_reraises_the_original_fault(tmp_path: Path) -> None:
     # CONTROL (green pre-fix): structural-invalid keeps today's exact
     # bytes + channel + code in text mode -- the new catch re-raises.
-    # (CliRunner stores the exception instead of rendering its traceback;
+    # (PlainCliRunner stores the exception instead of rendering its traceback;
     # the traceback OBJECT is pinned here and the real stderr bytes in the
     # subprocess test below.)
     curr = tmp_path / "c.json"
