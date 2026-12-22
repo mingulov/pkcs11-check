@@ -48129,8 +48129,12 @@ def test_adopted_leg_dangling_reruns(tmp_path: Path) -> None:
         found = real_evidence(directory, prefix, suffix)
         if not dangled and prefix == f"{solo}-":
             dangled.append(True)
+            clock = root.stat().st_mtime_ns
             journal.unlink()
             os.symlink(root / "gone.windows.jsonl", journal)
+            # In memory all of this can fit into one tick of the directory clock.
+            while root.stat().st_mtime_ns == clock:
+                os.utime(root)
         return found
 
     with patch_durability_object(durability, "_list_evidence_files", _list_then_dangle):
