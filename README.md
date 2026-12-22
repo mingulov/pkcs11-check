@@ -92,15 +92,17 @@ softhsm2-util --init-token --free --label demo --pin 1234 --so-pin 5678 || exit 
 # 2. Diagnose the setup (module loads? slot / PIN / token OK?)
 pkcs11-check doctor --module /usr/lib/softhsm/libsofthsm2.so --slot 0 --pin 1234
 
-# 3. Fast first run
-pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 --marker smoke
+# 3. Keep the demo state and isolation policy in the demo directory.
+pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 \
+    --marker smoke --state-file "$DEMO/smoke-state.json" --policy-file "$DEMO/smoke-policy.json"
 ```
 
 For a wider run, keep the same shell and demo token.
 
 ```bash
 pkcs11-check fetch-data all
-pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0
+pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 \
+    --state-file "$DEMO/full-state.json" --policy-file "$DEMO/full-policy.json"
 ```
 
 Two non-obvious rules:
