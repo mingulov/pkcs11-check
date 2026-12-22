@@ -86,6 +86,58 @@ def test_counted_bucket_pops_on_exception() -> None:
     assert call_counters.current_bucket() == "session_provisioning"
 
 
+def test_local_worker_single_open_counts_session_provisioning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typing import Never, cast
+
+    from pkcs11_check import fixtures
+    from pkcs11_check.config import P11TestConfig
+    from pkcs11_check.core.loader import P11Module
+    from pkcs11_check.raw.rv import CkrAssertionError
+
+    def fake_open(_module: P11Module, _config: P11TestConfig, *, public_only: bool) -> Never:
+        assert public_only
+        call_counters.record_call("C_GetSlotList")
+        call_counters.record_return("C_GetSlotList", 0)
+        call_counters.record_call("C_OpenSession")
+        call_counters.record_return("C_OpenSession", 0xB1)
+        raise CkrAssertionError("synthetic session capacity refusal", 0xB1, "C_OpenSession")
+
+    def unexpected_reconnect(*_args: object, **_kwargs: object) -> Never:
+        pytest.fail("the audited public worker must not reconnect")
+
+    monkeypatch.delenv("PKCS11_CHECK_COUNTERS_DIR", raising=False)
+    monkeypatch.setattr(fixtures, "_open_raw_session", fake_open)
+    monkeypatch.setattr(fixtures, "_open_or_reinit", unexpected_reconnect)
+    lifetime = fixtures._raw_session_lifetime(
+        cast("P11Module", object()),
+        cast("P11TestConfig", object()),
+        public_only=True,
+        single_attempt=True,
+    )
+    with call_counters._phase("setup_teardown"):
+        with pytest.raises(CkrAssertionError) as exc:
+            next(lifetime)
+        assert exc.value.rv == 0xB1
+        assert call_counters.current_bucket() == "setup_teardown"
+
+    snap = call_counters.serialize_current()
+    assert snap["total_calls"] == 2
+    buckets = _unknown_buckets(snap)
+    assert buckets["session_provisioning"] == {
+        "calls": 2,
+        "by_fn": {
+            "C_GetSlotList": {"calls": 1, "by_rv": {"0": {"name": "CKR_OK", "count": 1}}},
+            "C_OpenSession": {
+                "calls": 1,
+                "by_rv": {"177": {"name": "CKR_SESSION_COUNT", "count": 1}},
+            },
+        },
+    }
+    assert buckets["setup_teardown"] == {"calls": 0, "by_fn": {}}
+
+
 def test_counted_bucket_rejects_unknown_name() -> None:
     with pytest.raises(ValueError, match="nope"):
         with call_counters.counted_bucket("nope"):

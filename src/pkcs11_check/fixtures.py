@@ -1031,7 +1031,10 @@ def _raw_session_lifetime(
     if public_only and single_attempt:
         # An overlapping public unit cannot reconnect behind another unit.
         # Preserve its original open failure and use the same teardown on success.
-        raw, sh, slot_id, logged_in = _open_raw_session(p11_module, p11_config, public_only=True)
+        with counted_bucket("session_provisioning"):
+            raw, sh, slot_id, logged_in = _open_raw_session(
+                p11_module, p11_config, public_only=True
+            )
     elif public_only:
         raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config, public_only=True)
     else:
