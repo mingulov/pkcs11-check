@@ -21,9 +21,11 @@ from typing import NoReturn
 
 import pytest
 
+from pkcs11_check.check_evidence import Check, matched, plan_checks, record_check
 from pkcs11_check.classification import fail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import digest_single
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKM,
     CKM_BLAKE2B_160,
@@ -90,7 +92,9 @@ _HASHLIB_BY_MECH: dict[int, str] = {
 }
 
 
-def _digest_or_xfail(rs: RawSession, entry: MechEntry, data: bytes) -> bytes | None:
+def _digest_or_xfail(
+    rs: RawSession, entry: MechEntry, data: bytes, check: Check, name: str
+) -> bytes | None:
     """Digest, or classify a clean refusal at the claim layer.
 
     Returns None for the sanctioned validation-policy refusal -- callers must
@@ -99,6 +103,8 @@ def _digest_or_xfail(rs: RawSession, entry: MechEntry, data: bytes) -> bytes | N
     try:
         return digest_single(rs.raw, rs.sh, CKM(entry.mech_id), data)
     except AssertionError as exc:
+        if isinstance(exc, CkrAssertionError):
+            record_check("digest", name, check, "refused", reason=ckr_name(exc.rv))
         if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:digest"):
             return None
         raise AssertionError("unreachable") from exc  # claim_refusal_passes xfails/raises
@@ -156,22 +162,35 @@ class TestMechDigest:
         _check_not_xof(entry)
         _check_not_parameterised(entry, config)
 
-        digest = _digest_or_xfail(rs, entry, b"")
+        plan_checks(1)
+        digest = _digest_or_xfail(rs, entry, b"", "reference_bytes", "empty")
         if digest is None:
             return
 
         hashlib_name = _HASHLIB_BY_MECH.get(entry.mech_id)
+        expected: bytes | None = None
         if hashlib_name is not None:
             try:
                 expected = hashlib.new(hashlib_name, b"").digest()
-                assert digest == expected, (
-                    f"{entry.mech_name}: empty-input digest mismatch. "
-                    f"Got {digest.hex()!r}, expected {expected.hex()!r}"
-                )
             except ValueError:
-                # hashlib doesn't know this algorithm -- just check non-empty
-                assert len(digest) > 0, f"{entry.mech_name}: empty digest output"
+                pass  # hashlib doesn't know this algorithm -- just check non-empty
+        if expected is not None:
+            same = digest == expected
+            record_check("digest", "empty", "reference_bytes", matched(same), reference="hashlib")
+            assert same, (
+                f"{entry.mech_name}: empty-input digest mismatch. "
+                f"Got {digest.hex()!r}, expected {expected.hex()!r}"
+            )
         else:
+            record_check(
+                "digest",
+                "empty",
+                "reference_bytes",
+                "not_checked",
+                reference="hashlib",
+                reason="reference_unavailable",
+            )
+            record_check("digest", "empty", "presence", matched(len(digest) > 0))
             assert len(digest) > 0, f"{entry.mech_name}: empty digest output is zero bytes"
 
     def test_length(self, p11_module_session: RawSession, mech_digest_entry: MechEntry) -> None:
@@ -186,17 +205,28 @@ class TestMechDigest:
         _check_not_parameterised(entry, config)
 
         data = b"length check input data for pkcs11"
-        digest = _digest_or_xfail(rs, entry, data)
+        plan_checks(1)
+        digest = _digest_or_xfail(rs, entry, data, "length", "short text")
         if digest is None:
             return
 
         expected_len = _KNOWN_OUTPUT_LENGTHS.get(entry.mech_id)
         if expected_len is not None:
+            record_check(
+                "digest",
+                "short text",
+                "length",
+                matched(len(digest) == expected_len),
+                actual_length=len(digest),
+                expected_length=expected_len,
+            )
             assert len(digest) == expected_len, (
                 f"{entry.mech_name}: output length {len(digest)} != expected {expected_len}"
             )
         else:
             # Unknown algorithm -- just verify output is non-empty
+            record_check("digest", "short text", "length", "not_checked", reason="length_unknown")
+            record_check("digest", "short text", "presence", matched(len(digest) > 0))
             assert len(digest) > 0, f"{entry.mech_name}: digest output is zero bytes"
 
     def test_deterministic(
@@ -213,12 +243,14 @@ class TestMechDigest:
         _check_not_parameterised(entry, config)
 
         data = b"deterministic digest test input"
-        d1 = _digest_or_xfail(rs, entry, data)
+        plan_checks(1)
+        d1 = _digest_or_xfail(rs, entry, data, "same_output", "short text")
         if d1 is None:
             return
-        d2 = _digest_or_xfail(rs, entry, data)
+        d2 = _digest_or_xfail(rs, entry, data, "same_output", "short text")
         if d2 is None:
             return
+        record_check("digest", "short text", "same_output", matched(d1 == d2))
         assert d1 == d2, (
             f"{entry.mech_name}: two digests of same input differ: {d1.hex()!r} vs {d2.hex()!r}"
         )
@@ -253,16 +285,34 @@ class TestMechDigestKAT:
         if not selected_vectors:
             pytest.skip(f"No compatible digest vectors in {config.vector_file}")
 
-        for vec in selected_vectors:
+        plan_checks(len(selected_vectors))
+        for number, vec in enumerate(selected_vectors):
+            name = str(vec.get("id") or f"#{number}")
             try:
                 input_bytes = _decode_digest_hex(vec.get("input_hex"))
                 expected = _decode_digest_hex(vec.get("digest_hex"))
             except ValueError:
+                record_check(
+                    "digest",
+                    name,
+                    "reference_bytes",
+                    "not_checked",
+                    reference=config.vector_file,
+                    reason="invalid_vector",
+                )
                 _fail_invalid_digest_vector(vec, config)
-            digest = _digest_or_xfail(rs, entry, input_bytes)
+            digest = _digest_or_xfail(rs, entry, input_bytes, "reference_bytes", name)
             if digest is None:
                 return
-            assert digest == expected, (
+            same = digest == expected
+            record_check(
+                "digest",
+                name,
+                "reference_bytes",
+                matched(same),
+                reference=config.vector_file,
+            )
+            assert same, (
                 f"KAT digest mismatch for {vec.get('id', '?')}: "
                 f"got {digest.hex()!r}, expected {expected.hex()!r}"
             )

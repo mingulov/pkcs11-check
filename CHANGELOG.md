@@ -34,6 +34,9 @@ verdicts you may be used to seeing change; see "Changed".
 - `merge-shards --record-vector-checks` and `--preserve-vector-checks`
   keep the exact vector cases that were checked, so a later plan with a
   different worker count or layout must still check each of them.
+- `pkcs11-check-report checks` shows what the digest tests really checked:
+  the right bytes, the length, or only that there was output. With
+  `--before` it lists tests that still pass but check less than before.
 - Profile files can be planned into shards (`plan-shards
   --profile-target`). These shards are whole-file, read-only and use no
   credentials.

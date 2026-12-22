@@ -404,6 +404,24 @@ form), `--out` (output directory), `--module-issues PATH` (known-issue enrichmen
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 
+### What the tests checked (`pkcs11-check-report checks`)
+
+A test passes when its own check passes, and that check can be strong or weak: the right
+bytes, the right length, or only that there was output. This command shows which one it was.
+It reads a saved `report.jsonl` and loads no provider.
+
+```bash
+pkcs11-check-report checks --report-log new/report.jsonl
+pkcs11-check-report checks --report-log new/report.jsonl --before old/report.jsonl
+```
+
+With `--before`, tests that passed in both reports are compared. A test that checks less than
+before is listed, and the exit code is 1, although both runs are green. `--json` prints every
+name.
+
+So far only the digest tests of `test_mech_digest.py` record their checks. All other tests,
+and older reports, count as unknown. Unknown does not mean that nothing was checked.
+
 ## Exact case batching (`--selection-manifest`)
 
 For oversized KAT suites on slow execution profiles (e.g. OP-TEE), exact case batching executes a deterministic slice of test cases from a single test file in one file subprocess without weakening the per-test watchdog or changing test node IDs.

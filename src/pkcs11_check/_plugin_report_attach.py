@@ -327,6 +327,16 @@ def _attach_compliance_notes_to_report(item: pytest.Item, report: Any) -> None:
         _append_missing_compliance_notes(user_properties, notes)
 
 
+def _attach_check_evidence_to_report(item: pytest.Item, report: Any) -> None:
+    """Attach what the test recorded in this phase about its own checks."""
+    from pkcs11_check.check_evidence import PROPERTY, take_evidence
+
+    evidence = take_evidence()
+    user_properties = getattr(report, "user_properties", None)
+    if evidence is not None and _is_testcase_item(item) and isinstance(user_properties, list):
+        user_properties.append((PROPERTY, evidence))
+
+
 def _report_is_fail_or_xfail(report: Any) -> bool:
     """True when a phase report represents a hard fail or an imperative xfail.
 
