@@ -1111,8 +1111,12 @@ def test_collection_digest_keys_pytest_addopts(tmp_path: Path) -> None:
     assert col._collection_inputs_digest([str(target)], [], pytest_addopts=addopts) != before
 
 
-def test_collection_recollects_after_external_target_edit(tmp_path: Path) -> None:
+def test_collection_recollects_after_external_target_edit(
+    tmp_path: Path, isolated_collection_args: list[str]
+) -> None:
     """R19-2 end to end: a new matching test is collected, never stale-hit."""
+    from unittest.mock import patch
+
     first = tmp_path / "test_first.py"
     second = tmp_path / "test_second.py"
     first.write_text("def test_match_me(): pass\n", encoding="utf-8")
@@ -1120,20 +1124,27 @@ def test_collection_recollects_after_external_target_edit(tmp_path: Path) -> Non
     cache_env = {
         key: value for key, value in os.environ.items() if key != "PKCS11_CHECK_NO_COLLECTION_CACHE"
     }
-    args = ["-k", "match_me"]
+    args = [*isolated_collection_args, "-k", "match_me"]
     # Warm the cache, then add a matching test to the second file.
-    assert len(collect_pytest_item_metadata([str(first), str(second)], args, env=cache_env)) == 1
+    targets = [str(first), str(second)]
+    initial = collect_pytest_item_metadata(targets, args, env=cache_env)
+    assert len(initial) == 1
+    with patch.object(col, "_run_collection_helper", wraps=col._run_collection_helper) as collect:
+        assert collect_pytest_item_metadata(targets, args, env=cache_env) == initial
+        collect.assert_not_called()
     second.write_text(
         "def test_unrelated(): pass\ndef test_match_me_too(): pass\n", encoding="utf-8"
     )
-    items = collect_pytest_item_metadata([str(first), str(second)], args, env=cache_env)
+    items = collect_pytest_item_metadata(targets, args, env=cache_env)
     assert sorted(item.nodeid.split("::")[-1] for item in items) == [
         "test_match_me",
         "test_match_me_too",
     ]
 
 
-def test_collection_recollects_after_conftest_marks_new_file(tmp_path: Path) -> None:
+def test_collection_recollects_after_conftest_marks_new_file(
+    tmp_path: Path, isolated_collection_args: list[str]
+) -> None:
     """R20-2 end to end: a conftest edit that marks a new file invalidates."""
     first = tmp_path / "test_first.py"
     second = tmp_path / "test_second.py"
@@ -1152,7 +1163,7 @@ def test_collection_recollects_after_conftest_marks_new_file(tmp_path: Path) -> 
     cache_env = {
         key: value for key, value in os.environ.items() if key != "PKCS11_CHECK_NO_COLLECTION_CACHE"
     }
-    args = ["-m", "smoke"]
+    args = [*isolated_collection_args, "-m", "smoke"]
     assert len(collect_pytest_item_metadata([str(first), str(second)], args, env=cache_env)) == 1
     conftest.write_text(
         "import pytest\n"
@@ -1604,7 +1615,9 @@ def _bypass_tree(tmp_path: Path) -> Path:
     return target
 
 
-def test_authoritative_ignores_cache_cold_and_warm(tmp_path: Path) -> None:
+def test_authoritative_ignores_cache_cold_and_warm(
+    tmp_path: Path, isolated_collection_args: list[str]
+) -> None:
     """Bypass determinism: identical (items + skips) cold and warm.
 
     A planning call between the two authoritative calls fills the
@@ -1614,12 +1627,13 @@ def test_authoritative_ignores_cache_cold_and_warm(tmp_path: Path) -> None:
     bypass the planning cache too and fake the warm leg.
     """
     target = _bypass_tree(tmp_path)
+    args = isolated_collection_args
     # Cross-drive Windows (CI: checkout on D:, tmp on C:) makes pytest emit
     # empty-head ids; the authoritative nodeid then carries the absolute
     # target spelling (tier-2 R8: P). Same drive stays basename-relative.
     head = target.name if Path.cwd().drive.lower() == target.drive.lower() else target.as_posix()
     cold_items, cold_skips, cold_signal = col.collect_pytest_items_authoritative(
-        [str(target), str(tmp_path / "test_skipped_mod.py")], [], env=None
+        [str(target), str(tmp_path / "test_skipped_mod.py")], args, env=None
     )
     assert cold_signal.completed is True
     assert [item.nodeid for item in cold_items] == [
@@ -1631,34 +1645,37 @@ def test_authoritative_ignores_cache_cold_and_warm(tmp_path: Path) -> None:
     # then prove it served: the warm planning read keeps items but
     # drops skips (pre-existing planning-cache contract, not new).
     col.collect_pytest_items_with_skips(
-        [str(target), str(tmp_path / "test_skipped_mod.py")], [], env=None
+        [str(target), str(tmp_path / "test_skipped_mod.py")], args, env=None
     )
     cached_items, cached_skips = col.collect_pytest_items_with_skips(
-        [str(target), str(tmp_path / "test_skipped_mod.py")], [], env=None
+        [str(target), str(tmp_path / "test_skipped_mod.py")], args, env=None
     )
     assert len(cached_items) == 2
     assert cached_skips == []
     warm_items, warm_skips, warm_signal = col.collect_pytest_items_authoritative(
-        [str(target), str(tmp_path / "test_skipped_mod.py")], [], env=None
+        [str(target), str(tmp_path / "test_skipped_mod.py")], args, env=None
     )
     assert warm_signal.completed is True
     assert [item.nodeid for item in warm_items] == [item.nodeid for item in cold_items]
     assert [skip.nodeid for skip in warm_skips] == [skip.nodeid for skip in cold_skips]
 
 
-def test_authoritative_counts_each_deselection_fresh(tmp_path: Path) -> None:
+def test_authoritative_counts_each_deselection_fresh(
+    tmp_path: Path, isolated_collection_args: list[str]
+) -> None:
     """Same target twice with different -k subsets counts each honestly."""
     import os
 
     target = _bypass_tree(tmp_path)
+    args = isolated_collection_args
     env = dict(os.environ)
     # Same cross-drive rule as above (tier-2 R8: P).
     head = target.name if Path.cwd().drive.lower() == target.drive.lower() else target.as_posix()
     keep_items, _, keep_signal = col.collect_pytest_items_authoritative(
-        [str(target)], ["-k", "test_keep"], env=env
+        [str(target)], [*args, "-k", "test_keep"], env=env
     )
     drop_items, _, drop_signal = col.collect_pytest_items_authoritative(
-        [str(target)], ["-k", "test_drop"], env=env
+        [str(target)], [*args, "-k", "test_drop"], env=env
     )
     assert keep_signal.completed is True and drop_signal.completed is True
     assert [item.nodeid for item in keep_items] == [f"{head}::test_keep"]

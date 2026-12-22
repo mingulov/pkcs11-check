@@ -50,6 +50,16 @@ def pytest_configure_empty_data_child(config: pytest.Config) -> None:
 
 
 @pytest.fixture
+def isolated_collection_args(tmp_path: Path) -> list[str]:
+    """Bound synthetic discovery without passing cwd, which would disable caching."""
+    # Do not let a shared parent change the root or introduce unrelated
+    # temporary entries. Preserve the opposite-drive absolute ID exercise.
+    cwd = Path.cwd()
+    root = tmp_path if cwd.drive.lower() == tmp_path.drive.lower() else cwd
+    return ["--rootdir", str(root), "--confcutdir", str(tmp_path)]
+
+
+@pytest.fixture
 def classification_report_plugin_enabled() -> None:
     """Opt a meta-test into exercising the live classification report hook."""
 
