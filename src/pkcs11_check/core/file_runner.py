@@ -3546,14 +3546,11 @@ def _run_isolated_pytest_units_impl(
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget"
     stop_profile_user = False
     authenticated_profile = native_profile_user()
-    cut_off: set[str] = set()
     retrying: str | None = None
 
     def settle_retry() -> None:
-        """Drop the cut-off mark of a retried unit once the run has moved past it."""
+        """The retried unit is finished: its result is no longer provisional."""
         nonlocal retrying
-        if retrying is None or units[index : index + 1] == [retrying]:
-            return
         for result in [r for r in state.results if r.target == retrying and r.cut_off]:
             _record_result(state, replace(result, cut_off=False))
             save_run_state(state_file, state)
@@ -5049,6 +5046,7 @@ def _run_isolated_pytest_units_impl(
                     _unlink_cleanup_sidecar(unit_jsonl_path)
                 if prior_cache_snapshot is not None:
                     prior_cache_snapshot.unlink(missing_ok=True)
+        settle_retry()
     except ProfileBudgetExpiredError:
         # Only exact profile delegation sets the deadline. None of the
         # remaining targets acquires a made-up skip or provider outcome.
@@ -5058,18 +5056,7 @@ def _run_isolated_pytest_units_impl(
             f"[yellow]Profile budget exhausted:[/yellow] "
             f"{profile_unstarted} native units were not started; retaining partial artifacts."
         )
-    except BaseException:
-        # A crash is recorded before the rest of its file is retried, so the unit that was
-        # running can have a result and still be cut off.
-        cut_off.update(units[index : index + 1])
-        for result in [r for r in state.results if r.target in cut_off]:
-            # Kept for --resume, which does not run a unit with a result again.
-            _record_result(state, replace(result, cut_off=True))
-            save_run_state(state_file, state)
-        raise
     finally:
-        settle_retry()
-        unfinished = cut_off | units_without_final_result(units, state)
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,
@@ -5084,7 +5071,9 @@ def _run_isolated_pytest_units_impl(
             on_summary_saved=on_summary_saved,
             profile_unstarted_units=profile_unstarted,
             profile_limit_reason=profile_limit_reason,
-            unfinished_units=0 if profile_unstarted else len(unfinished),
+            unfinished_units=0
+            if profile_unstarted
+            else len(units_without_final_result(units, state)),
         )
 
     if exit_code == 0 and reports_incomplete and report_config is None:
