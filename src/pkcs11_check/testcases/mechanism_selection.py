@@ -64,6 +64,7 @@ class _EntryLike(Protocol):
     flags: int
     config: MechConfig | None
     info_error: str | None
+    info_ckrs: tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,14 +118,8 @@ def _missing_flag_reason(
     )
 
 
-def _info_refused_decision(entry: _EntryLike, scenario: str) -> SelectionDecision | None:
-    """Terminal refusal decision, or None when info was measured.
-
-    Refused C_GetMechanismInfo: flags are an unmeasured placeholder
-    (0), not a measured zero. The refusal is the sole selection
-    reason in every scenario; no selector may append further reasons
-    (input constraints, multi-part support, vectors) on top of it.
-    """
+def _unavailable_info_decision(entry: _EntryLike, scenario: str) -> SelectionDecision | None:
+    """Unmeasured flags rule out the scenario before vector or input checks."""
     if entry.info_error is None:
         return None
     return SelectionDecision(
@@ -132,7 +127,11 @@ def _info_refused_decision(entry: _EntryLike, scenario: str) -> SelectionDecisio
         selected=False,
         reasons=(
             SelectionReason(
-                code="info_refused",
+                code=(
+                    "info_unconfirmed"
+                    if entry.info_ckrs and not any(entry.info_ckrs)
+                    else "info_refused"
+                ),
                 field="info",
                 expected="mechanism info available",
                 actual=entry.info_error,
@@ -141,17 +140,17 @@ def _info_refused_decision(entry: _EntryLike, scenario: str) -> SelectionDecisio
     )
 
 
-def _is_info_refused(decision: SelectionDecision) -> bool:
-    return any(reason.code == "info_refused" for reason in decision.reasons)
+def _info_unavailable(decision: SelectionDecision) -> bool:
+    return any(reason.code in ("info_refused", "info_unconfirmed") for reason in decision.reasons)
 
 
 def _select_required_flags(
     entry: _EntryLike, scenario: str, required_mask: int
 ) -> SelectionDecision:
     reasons: list[SelectionReason] = []
-    refused = _info_refused_decision(entry, scenario)
-    if refused is not None:
-        return refused
+    unavailable = _unavailable_info_decision(entry, scenario)
+    if unavailable is not None:
+        return unavailable
     config = entry.config
     if config is None:
         reasons.append(
@@ -197,9 +196,9 @@ def wrap_roundtrip(entry: _EntryLike) -> SelectionDecision:
 def encrypt_roundtrip(entry: _EntryLike) -> SelectionDecision:
     """Select mechanisms that support encrypt and decrypt semantics."""
 
-    refused = _info_refused_decision(entry, ENCRYPT_ROUNDTRIP)
-    if refused is not None:
-        return refused
+    unavailable = _unavailable_info_decision(entry, ENCRYPT_ROUNDTRIP)
+    if unavailable is not None:
+        return unavailable
     config = entry.config
     if config is not None and config.input_constraint == "none":
         return SelectionDecision(
@@ -267,7 +266,7 @@ def multipart_encrypt_roundtrip(entry: _EntryLike) -> SelectionDecision:
     """Select mechanisms that can encrypt/decrypt in multi-part mode."""
 
     decision = _retag_decision(encrypt_roundtrip(entry), MULTIPART_ENCRYPT_ROUNDTRIP)
-    if _is_info_refused(decision):
+    if _info_unavailable(decision):
         return decision
     config = entry.config
     if config is None or config.multi_part_supported:
@@ -342,7 +341,7 @@ def mac_kat(entry: _EntryLike) -> SelectionDecision:
     decision = _select_required_flags(entry, MAC_KAT, int(CKF_SIGN))
     if decision.rejected:
         if (
-            not _is_info_refused(decision)
+            not _info_unavailable(decision)
             and int(entry.flags) & int(CKF_VERIFY)
             and _has_usable_rsa_public_verify_vector(entry)
         ):
@@ -381,7 +380,7 @@ def multipart_sign_verify_roundtrip(entry: _EntryLike) -> SelectionDecision:
     """Select mechanisms that can sign/verify in multi-part mode."""
 
     decision = _retag_decision(sign_verify_roundtrip(entry), MULTIPART_SIGN_VERIFY_ROUNDTRIP)
-    if _is_info_refused(decision):
+    if _info_unavailable(decision):
         return decision
     config = entry.config
     if config is None or config.multi_part_supported:

@@ -17,7 +17,7 @@ import pytest
 from pkcs11_check.classification import clear, get_records
 from pkcs11_check.testcases import test_mech_flags as _mech_flags_mod
 from pkcs11_check.testcases.mechanism_catalog import MechanismCatalog, MechEntry
-from tests._skip_assert import assert_xfails
+from tests._skip_assert import assert_runs, assert_xfails
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -80,3 +80,55 @@ def test_bounds_test_still_passes_on_measured_zero_zero() -> None:
     clear()
     _mech_flags_mod.TestMechFlags().test_min_le_max_key_size(None, entry)  # type: ignore[arg-type]
     assert get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("low", "high"), [(16, None), (None, 32), (0, None), (None, 0), (None, None)]
+)
+def test_missing_bounds_are_not_measured_zero(low: int | None, high: int | None) -> None:
+    info = {"flags": 0, "error": "incomplete or changing output", "ckrs": [0, 0]}
+    if low is not None:
+        info["min_key_size"] = low
+    if high is not None:
+        info["max_key_size"] = high
+    entry = _entry(info)
+    clear()
+    assert_xfails(_mech_flags_mod.TestMechFlags().test_min_le_max_key_size, None, entry)
+    (record,) = get_records()
+    assert record.reason == "honest_deviation"
+    assert record.kind == "metadata"
+    assert record.operation == "C_GetMechanismInfo"
+    assert record.detail == {"min_key_size": low, "max_key_size": high, "ckrs": [0, 0]}
+    assert (entry.min_key_size, entry.max_key_size) == (low, high)
+    assert entry.flags == 0 and entry.info_error is None
+
+
+def test_bounds_remain_usable_when_flags_are_unconfirmed() -> None:
+    entry = _entry({"min_key_size": 16, "max_key_size": 32, "error": "partial", "ckrs": [0, 0]})
+    checks = _mech_flags_mod.TestMechFlags()
+    clear()
+    assert_runs(checks.test_min_le_max_key_size, None, entry)
+    assert get_records() == []
+    assert_xfails(checks.test_expected_flags_present, None, entry)
+    (record,) = get_records()
+    assert record.reason == "honest_deviation"
+    assert "refused" not in record.summary
+
+
+@pytest.mark.parametrize("high", [0, 8])
+def test_two_measured_inverted_bounds_remain_a_contradiction(high: int) -> None:
+    entry = _entry({"flags": 0, "min_key_size": 16, "max_key_size": high})
+    clear()
+    with pytest.raises(pytest.fail.Exception):
+        _mech_flags_mod.TestMechFlags().test_min_le_max_key_size(None, entry)
+    (record,) = get_records()
+    assert record.reason == "self_contradiction" and record.kind == "metadata"
+
+
+def test_refused_confirmation_keeps_the_return_codes() -> None:
+    entry = _entry({"error": "incomplete or changing output", "ckrs": [0, 6]})
+    clear()
+    assert_xfails(_mech_flags_mod.TestMechFlags().test_min_le_max_key_size, None, entry)
+    (record,) = get_records()
+    assert record.reason == "not_operational"
+    assert record.detail["ckrs"] == [0, 6]

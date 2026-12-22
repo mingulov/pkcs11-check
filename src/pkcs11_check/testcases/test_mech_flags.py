@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import byref
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 import pytest
 from _pytest.outcomes import Skipped, XFailed
@@ -105,27 +105,34 @@ def _flag_names(mask: int) -> list[str]:
     return names
 
 
-def _record_info_refused(entry: MechEntry) -> bool:
-    """Record the bounded not-operational finding for a refused info call.
-
-    Returns True when the entry's numeric fields are unmeasured
-    placeholders (C_GetMechanismInfo was refused) and the refusal has
-    been recorded; callers must not then judge the placeholder zeros.
-    """
-    if entry.info_error is None:
-        return False
-    classify(
-        "not_operational",
+def _unmeasured_info(entry: MechEntry, field: str) -> NoReturn:
+    """Keep absent or changing output distinct from a refused call."""
+    # Older manifests carry only an error string on a refused call.
+    refused = any(entry.info_ckrs) or (
+        not entry.info_ckrs
+        and entry.info_error is not None
+        and entry.min_key_size is None
+        and entry.max_key_size is None
+    )
+    reason = "not_operational" if refused else "honest_deviation"
+    label = "info-refused" if refused else f"unconfirmed-{field}"
+    message = f"{entry.mech_name}: C_GetMechanismInfo could not confirm {field}"
+    if entry.info_error:
+        message += f" ({entry.info_error})"
+    xfail_as(
+        reason,
         kind="metadata",
-        label=f"{entry.mech_name}:info-refused",
+        label=f"{entry.mech_name}:{label}",
         operation="C_GetMechanismInfo",
         mechanism=entry.mech_name,
-        summary=(
-            f"{entry.mech_name}: C_GetMechanismInfo refused ({entry.info_error}); "
-            "flags and key-size bounds are unmeasured, not zero"
-        ),
+        actual=entry.info_ckrs[-1] if entry.info_ckrs else None,
+        summary=message,
+        detail={
+            "min_key_size": entry.min_key_size,
+            "max_key_size": entry.max_key_size,
+            "ckrs": list(entry.info_ckrs),
+        },
     )
-    return True
 
 
 class TestMechFlags:
@@ -142,8 +149,8 @@ class TestMechFlags:
         universal requirement that every implementation expose every operation.
         """
         entry = mech_any_entry
-        if _record_info_refused(entry):
-            return
+        if entry.info_error is not None:
+            _unmeasured_info(entry, "flags")
         if entry.config is None:
             pytest.skip("No registry config for flag validation")
         if entry.config.expected_flags == 0:
@@ -183,14 +190,19 @@ class TestMechFlags:
         constraints return 0/0 per spec).
         """
         entry = mech_any_entry
-        if _record_info_refused(entry):
-            return
-        if entry.min_key_size == 0 and entry.max_key_size == 0:
-            return  # 0/0 means "no key size constraint" -- valid
-        assert entry.min_key_size <= entry.max_key_size, (
-            f"{entry.mech_name}: min_key_size ({entry.min_key_size}) > "
-            f"max_key_size ({entry.max_key_size}) -- invalid C_GetMechanismInfo output"
-        )
+        low, high = entry.min_key_size, entry.max_key_size
+        if low is None or high is None:
+            _unmeasured_info(entry, "key-size-bounds")
+        if low > high:
+            fail_as(
+                "self_contradiction",
+                kind="metadata",
+                label=f"{entry.mech_name}:key-size-bounds",
+                operation="C_GetMechanismInfo",
+                mechanism=entry.mech_name,
+                summary=f"{entry.mech_name}: min_key_size ({low}) > max_key_size ({high})",
+                detail={"min_key_size": low, "max_key_size": high},
+            )
 
 
 def _abort_op(rs: RawSession, final_func_name: str) -> None:
