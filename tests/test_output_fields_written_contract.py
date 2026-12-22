@@ -53,6 +53,7 @@ class FakeModule:
     def __init__(self, *quirks: str, token_flags: int | None = None) -> None:
         self.quirks = set(quirks)
         self.unsignable: set[int] = set()
+        self.capacities: list[int] = []
         self.token_flags = (
             ck.CKF_TOKEN_INITIALIZED | ck.CKF_CLOCK_ON_TOKEN | ck.CKF_RNG
             if token_flags is None
@@ -177,10 +178,17 @@ class FakeModule:
             if self._writes(f"{operation}.count"):
                 _put(count, len(values))
             return ck.CKR_OK
+        if f"none:{operation}" in self.quirks:
+            _put(count, 0)
+            return ck.CKR_OK
         for index, value in enumerate(values):
-            if self._writes(f"{operation}.entry[{index}]"):
-                out[index] = value
-        if self._writes(f"{operation}.filled"):
+            if not self._writes(f"{operation}.entry[{index}]"):
+                continue
+            ored = f"or:{operation}.entries" in self.quirks
+            out[index] = out[index] | value if ored else value
+        if f"or:{operation}.filled" in self.quirks:
+            count._obj.value |= len(values)
+        elif self._writes(f"{operation}.filled"):
             _put(count, len(values))
         return ck.CKR_OK
 
@@ -206,14 +214,21 @@ class FakeModule:
 
     # -- handles --------------------------------------------------------------------
 
+    def _issue(self) -> int:
+        return next(self._handles)
+
     def _new_handle(self, output: str, pointer: Any, label: bytes = b"") -> None:
-        handle = next(self._handles)
+        handle = self._issue()
         self._objects[handle] = label
         if not self._writes(output):
             return
         full = ctypes.sizeof(ck.CK_ULONG)
         width = full // 2 if f"short:{output}" in self.quirks else full
-        ctypes.memmove(pointer, handle.to_bytes(width, "little"), width)
+        data = handle.to_bytes(full, "little")[:width]
+        if f"or:{output}" in self.quirks:
+            old = ctypes.string_at(pointer, width)
+            data = bytes(a | b for a, b in zip(old, data, strict=True))
+        ctypes.memmove(pointer, data, width)
 
     def C_OpenSession(self, slot: int, flags: int, app: Any, notify: Any, out: Any) -> int:  # noqa: N802
         self._new_handle("C_OpenSession.handle", out)
@@ -254,7 +269,8 @@ class FakeModule:
 
     def C_FindObjects(self, session: int, out: Any, capacity: int, count: Any) -> int:  # noqa: N802
         if self._found and self._writes("C_FindObjects.handle"):
-            out[0] = self._found[0]
+            ored = "or:C_FindObjects.handle" in self.quirks
+            out[0] = out[0] | self._found[0] if ored else self._found[0]
         if not self._found and "zero:C_FindObjects.count" in self.quirks:
             return ck.CKR_OK
         if self._writes("C_FindObjects.count"):
@@ -268,7 +284,17 @@ class FakeModule:
 
     def _output(self, operation: str, size: int, out: Any, length: Any) -> int:
         which = "query" if out is None else "real"
-        if self._writes(f"{operation}.{which}"):
+        capacity = int(length._obj.value)
+        if out is not None:
+            self.capacities.append(capacity)
+        if f"or:{operation}.{which}" in self.quirks:
+            length._obj.value |= size
+        elif f"minus:{operation}.{which}" in self.quirks:
+            _put(length, capacity - 1)
+        elif f"half:{operation}.{which}" in self.quirks:
+            width = ctypes.sizeof(ck.CK_ULONG) // 2
+            ctypes.memmove(ctypes.addressof(length._obj), size.to_bytes(width, "little"), width)
+        elif self._writes(f"{operation}.{which}"):
             _put(length, size)
         return ck.CKR_OK
 
@@ -318,7 +344,8 @@ class FakeModule:
         seed = next(self._random)
         written = length - 8 if "short:C_GenerateRandom" in self.quirks else length
         for i in range(written):
-            out[i] = (i * 37 + seed * 101 + 11) % 256
+            byte = (i * 37 + seed * 101 + 11) % 256
+            out[i] = out[i] | byte if "or:C_GenerateRandom" in self.quirks else byte
         return ck.CKR_OK
 
 
@@ -608,3 +635,224 @@ def test_unsupported_optional_function_skips() -> None:
     with pytest.raises(Skipped):
         _run(_L.test_object_size, FakeModule("refuse:C_GetObjectSize"))
     assert classification.get_records() == []
+
+
+class _ReusingHandles(FakeModule):
+    """Gives out the handle freed last again, as a correct module may."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._free: list[int] = []
+
+    def _issue(self) -> int:
+        return self._free.pop() if self._free else super()._issue()
+
+    def C_DestroyObject(self, session: int, handle: int) -> int:  # noqa: N802
+        self._free.append(handle)
+        return super().C_DestroyObject(session, handle)
+
+    def C_CloseSession(self, session: int) -> int:  # noqa: N802
+        self._free.append(session)
+        return super().C_CloseSession(session)
+
+
+@pytest.mark.parametrize("case", _ALL_CASES, ids=lambda case: case.__name__)
+def test_correct_module_that_reuses_handles_passes(case: Callable[[Any], None]) -> None:
+    _run(case, _ReusingHandles())
+    assert classification.get_records() == []
+
+
+def test_session_handles_that_rotate_pass() -> None:
+    class Module(FakeModule):
+        _slots = itertools.cycle((7, 9))
+
+        def _issue(self) -> int:
+            return next(self._slots)
+
+    _run(_C.test_open_session_handle, Module())
+    assert classification.get_records() == []
+
+
+_HANDLE_WRITES: tuple[tuple[Callable[[Any], None], str, str], ...] = (
+    (_C.test_open_session_handle, "C_OpenSession", "C_OpenSession.handle"),
+    (_C.test_create_object_handle, "C_CreateObject", "C_CreateObject.handle"),
+    (_C.test_generate_key_handle, "C_GenerateKey", "C_GenerateKey.handle"),
+    (_C.test_generate_key_pair_handles, "C_GenerateKeyPair", "C_GenerateKeyPair.public"),
+    (_C.test_generate_key_pair_handles, "C_GenerateKeyPair", "C_GenerateKeyPair.private"),
+)
+
+
+@pytest.mark.parametrize("mode", ["omit", "short", "or"])
+@pytest.mark.parametrize(
+    ("case", "operation", "output"), _HANDLE_WRITES, ids=[row[2] for row in _HANDLE_WRITES]
+)
+def test_handle_not_fully_written_fails(
+    case: Callable[[Any], None], operation: str, output: str, mode: str
+) -> None:
+    record = _failure(case, FakeModule(f"{mode}:{output}"))
+    assert (record.reason, record.kind, record.operation) == (
+        "self_contradiction",
+        "lifecycle",
+        operation,
+    )
+
+
+@pytest.mark.parametrize("quirks", [(), ("or:C_CreateObject.handle",)], ids=["written", "ored"])
+def test_wide_handle_is_judged_by_the_bits_it_keeps(quirks: tuple[str, ...]) -> None:
+    """With no zero byte in the handle, only the kept prefill bits show an OR."""
+    base = 0x1122334455667788 & ((1 << 8 * ctypes.sizeof(ck.CK_ULONG)) - 1)
+
+    class Module(FakeModule):
+        def __init__(self) -> None:
+            super().__init__(*quirks)
+            self._handles = itertools.count(base)
+
+    if not quirks:
+        _run(_C.test_create_object_handle, Module())
+        assert classification.get_records() == []
+        return
+    record = _failure(_C.test_create_object_handle, Module())
+    assert record.operation == "C_CreateObject"
+
+
+def test_found_handle_ored_into_the_callers_memory_fails() -> None:
+    record = _failure(_C.test_find_objects_match, FakeModule("or:C_FindObjects.handle"))
+    assert record.operation == "C_FindObjects"
+
+
+def test_random_bytes_ored_into_the_buffer_fail() -> None:
+    record = _failure(cases.test_generate_random_fills_buffer, FakeModule("or:C_GenerateRandom"))
+    assert (record.reason, record.kind, record.operation) == (
+        "self_contradiction",
+        "crypto",
+        "C_GenerateRandom",
+    )
+
+
+_LISTS: tuple[tuple[Callable[[Any], None], str], ...] = (
+    (_C.test_slot_list, "C_GetSlotList"),
+    (_C.test_mechanism_list, "C_GetMechanismList"),
+)
+
+
+@pytest.mark.parametrize("quirk", ["or:{}.filled", "none:{}", "or:{}.entries"])
+@pytest.mark.parametrize(("case", "operation"), _LISTS, ids=[row[1] for row in _LISTS])
+def test_wrong_filled_list_fails(case: Callable[[Any], None], operation: str, quirk: str) -> None:
+    record = _failure(case, FakeModule(quirk.format(operation)))
+    assert (record.reason, record.kind, record.operation) == (
+        "self_contradiction",
+        "metadata",
+        operation,
+    )
+
+
+def test_list_returned_in_another_order_passes() -> None:
+    class Module(FakeModule):
+        _orders = itertools.cycle((1, -1))
+
+        def C_GetMechanismList(self, slot: int, out: Any, count: Any) -> int:  # noqa: N802
+            order = _MECHANISMS[:: next(self._orders)] if out is not None else _MECHANISMS
+            return self._list("C_GetMechanismList", order, out, count)
+
+    _run(_C.test_mechanism_list, Module())
+    assert classification.get_records() == []
+
+
+def test_list_that_changed_between_the_calls_is_not_judged_by_its_count() -> None:
+    class Module(FakeModule):
+        _queries = 0
+
+        def C_GetSlotList(self, present: int, out: Any, count: Any) -> int:  # noqa: N802
+            if out is None:
+                self._queries += 1
+            # A slot is removed after the first two count queries.
+            slots = (0, 5) if self._queries <= 2 and out is None else (0,)
+            return self._list("C_GetSlotList", slots, out, count)
+
+    _run(_C.test_slot_list, Module())
+    assert classification.get_records() == []
+
+
+_LENGTH_CASES: tuple[tuple[Callable[[Any], None], str], ...] = (
+    (_L.test_digest_lengths, "C_Digest"),
+    (_L.test_encrypt_lengths, "C_Encrypt"),
+    (_L.test_sign_lengths, "C_Sign"),
+    (_L.test_encrypt_update_partial_block_length, "C_EncryptUpdate"),
+    (_L.test_operation_state_length, "C_GetOperationState"),
+)
+_needs_wide_buffer = pytest.mark.skipif(
+    cases._wide_buffer() is None, reason="no buffer wide enough can be backed here"
+)
+
+
+@pytest.mark.parametrize("mode", ["or", "minus", pytest.param("half", marks=_needs_wide_buffer)])
+@pytest.mark.parametrize(("case", "operation"), _LENGTH_CASES, ids=[r[1] for r in _LENGTH_CASES])
+def test_wrong_length_from_the_real_call_fails(
+    case: Callable[[Any], None], operation: str, mode: str
+) -> None:
+    record = _failure(case, FakeModule(f"{mode}:{operation}.real"))
+    assert record.operation == operation
+
+
+@_needs_wide_buffer
+def test_correct_module_is_offered_a_capacity_that_is_wide() -> None:
+    module = FakeModule()
+    _run(_L.test_digest_lengths, module)
+    assert max(module.capacities) == cases._wide_buffer()[1]
+
+
+def test_module_that_clears_the_whole_buffer_is_not_given_the_wide_one() -> None:
+    class Module(FakeModule):
+        def C_Digest(self, session: int, data: Any, n: int, out: Any, length: Any) -> int:  # noqa: N802
+            if out is not None:
+                ctypes.memset(out, 0, length._obj.value)
+            return super().C_Digest(session, data, n, out, length)
+
+    module = Module()
+    _run(_L.test_digest_lengths, module)
+    assert classification.get_records() == []
+    assert max(module.capacities) < 1024
+
+
+@pytest.mark.parametrize("rv", [ck.CKR_ARGUMENTS_BAD, ck.CKR_BUFFER_TOO_SMALL])
+def test_refused_wide_capacity_concludes_nothing(rv: int) -> None:
+    class Module(FakeModule):
+        def C_Digest(self, session: int, data: Any, n: int, out: Any, length: Any) -> int:  # noqa: N802
+            if out is not None and length._obj.value > 1024:
+                return rv
+            return super().C_Digest(session, data, n, out, length)
+
+    _run(_L.test_digest_lengths, Module())
+    assert classification.get_records() == []
+
+
+def test_query_answering_with_an_upper_bound_passes() -> None:
+    class Module(FakeModule):
+        def C_Digest(self, session: int, data: Any, n: int, out: Any, length: Any) -> int:  # noqa: N802
+            return self._output("C_Digest", 40 if out is None else 32, out, length)
+
+    _run(_L.test_digest_lengths, Module())
+    assert classification.get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "verdict"), [("ECDSA", None), ("AES_CMAC", "C_Sign")], ids=["ecdsa", "cmac"]
+)
+def test_signature_length_may_vary_only_for_ecdsa(mechanism: str, verdict: str | None) -> None:
+    class Module(FakeModule):
+        _lengths = itertools.cycle((64, 62))
+
+        def C_Sign(self, session: int, data: Any, n: int, out: Any, length: Any) -> int:  # noqa: N802
+            size = 64 if out is None else next(self._lengths)
+            return self._output("C_Sign", size, out, length)
+
+    classification.clear()
+    names = {"AES_KEY_GEN", mechanism}
+    session = SimpleNamespace(raw=Module(), sh=1, slot_id=0, has_mechanism=names.__contains__)
+    if verdict is None:
+        _L.test_sign_lengths(session)
+        assert classification.get_records() == []
+        return
+    with pytest.raises(Failed):
+        _L.test_sign_lengths(session)
+    assert classification.get_records()[-1].operation == verdict

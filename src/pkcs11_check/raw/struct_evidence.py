@@ -28,8 +28,10 @@ class OutputEvidence:
     CKR_OK. ``unwritten`` names the outputs with a byte that still equalled its
     prefill in every sample. ``follows_prefill`` names outputs expected to be
     stable whose value changed with the caller's bytes and came back when those
-    bytes did (an OR or AND into the caller's memory). Both need two CKR_OK
-    samples; with fewer, nothing is concluded.
+    bytes did (an OR or AND into the caller's memory). ``keeps_prefill`` names
+    outputs that kept every prefill bit in every sample, as an OR into the
+    caller's memory does; it also covers outputs that legitimately change. All
+    three need two CKR_OK samples; with fewer, nothing is concluded.
     """
 
     ckrs: tuple[int, ...]
@@ -37,6 +39,21 @@ class OutputEvidence:
     prefills: tuple[dict[str, bytes], ...]
     unwritten: tuple[str, ...]
     follows_prefill: tuple[str, ...]
+    keeps_prefill: tuple[str, ...]
+
+
+def _keeps_bits(
+    name: str, samples: list[dict[str, bytes]], prefills: list[dict[str, bytes]]
+) -> bool:
+    """Every sample still holds each bit of its prefill.
+
+    An all-ones answer holds them too, so it proves nothing either way.
+    """
+    return all(
+        sample[name] != b"\xff" * len(sample[name])
+        and all(got & sent == sent for got, sent in zip(sample[name], fill[name], strict=True))
+        for sample, fill in zip(samples, prefills, strict=True)
+    )
 
 
 def _complement(value: bytes) -> bytes:
@@ -103,7 +120,9 @@ def observe_outputs(
         prefills.append(fill)
     unwritten: tuple[str, ...] = ()
     follows: tuple[str, ...] = ()
+    keeps: tuple[str, ...] = ()
     if len(samples) >= 2:
+        keeps = tuple(name for name in sizes if _keeps_bits(name, samples, prefills))
         unwritten = tuple(name for name in sizes if _unproven(name, samples, prefills))
         if len(samples) >= 3:
             follows = tuple(
@@ -113,7 +132,7 @@ def observe_outputs(
                 and name not in unwritten
                 and samples[2][name] == samples[0][name]
             )
-    return OutputEvidence(tuple(ckrs), tuple(samples), tuple(prefills), unwritten, follows)
+    return OutputEvidence(tuple(ckrs), tuple(samples), tuple(prefills), unwritten, follows, keeps)
 
 
 def observe_written_members(

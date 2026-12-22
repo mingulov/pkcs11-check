@@ -3270,25 +3270,36 @@ def _read_delivered(
 def get_mechanism_list(raw: RawPKCS11, slot_id: int) -> list[int]:
     """Get mechanisms supported by a slot. Returns list of CKM_* ints.
 
-    A count the module never wrote is a finding, not an empty list. An entry it
-    never wrote is left out instead of being returned as mechanism 0;
-    ``test_output_fields_written`` reports it.
+    This list selects tests, so the entries start from zeroed memory: a module
+    that only ORs into its outputs keeps its mechanisms, and
+    ``test_output_fields_written`` reports it. A count the module never wrote is
+    a finding, not an empty list. An entry it never wrote is left out instead of
+    being returned as mechanism 0.
     """
     count = CK_ULONG(CK_UNAVAILABLE_INFORMATION)
-    rv = raw.C_GetMechanismList(slot_id, None, byref(count))
-    expect_rv(rv, CKR_OK)
+    expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)
     if count.value > _MAX_MECHANISM_COUNT:
-        _fail_not_delivered("C_GetMechanismList", "a plausible mechanism count")
+        # Left unwritten, or ORed into the prefill: from zero the second is a count.
+        count = CK_ULONG(0)
+        expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)
+        if not 0 < count.value <= _MAX_MECHANISM_COUNT:
+            _fail_not_delivered("C_GetMechanismList", "a plausible mechanism count")
     if count.value == 0:
         return []
     from .types_std import CK_MECHANISM_TYPE
 
-    # No mechanism type has this value, so it can only be our own prefill.
+    size = count.value
+    mechs = (CK_MECHANISM_TYPE * size)()
+    expect_rv(raw.C_GetMechanismList(slot_id, mechs, byref(count)), CKR_OK)
+    values = [mechs[i] for i in range(min(count.value, size))]
+    if 0 not in values:
+        return values
+    # 0 is a mechanism and also what an unwritten entry still holds.
     prefill = int.from_bytes(b"\xa5" * ctypes.sizeof(CK_MECHANISM_TYPE), sys.byteorder)
-    mechs = (CK_MECHANISM_TYPE * count.value)(*([prefill] * count.value))
-    rv = raw.C_GetMechanismList(slot_id, mechs, byref(count))
-    expect_rv(rv, CKR_OK)
-    return [mechs[i] for i in range(count.value) if mechs[i] != prefill]
+    marked = (CK_MECHANISM_TYPE * size)(*([prefill] * size))
+    expect_rv(raw.C_GetMechanismList(slot_id, marked, byref(CK_ULONG(size))), CKR_OK)
+    ors = any(v and marked[i] != v and marked[i] == prefill | v for i, v in enumerate(values))
+    return [v for i, v in enumerate(values) if v or ors or marked[i] != prefill]
 
 
 def get_session_info(raw: RawPKCS11, session: int) -> Mapping[str, int]:

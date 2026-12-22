@@ -129,33 +129,35 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # key-size case one fail_as and one xfail_as, all naming their operation
 # (non-readback). Its search helper's expect_rv names C_FindObjectsFinal
 # (one unresolved site). No unsafe state is added.
+# A list count and an output length that contradict the query each add one
+# fail_as with a named operation; no unsafe state is added.
 _PINNED = CensusDigest(
-    total=2609,
-    candidate_total=2055,
+    total=2611,
+    candidate_total=2056,
     file_total=304,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 554),
+        ("non_readback", 555),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 889),
+        ("unresolved", 890),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2154),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1836),
+        ("non_readback", 1839),
         ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2661),
+        ("unresolved", 2663),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="e86059080d19737bcdf7da8a0b7615073a565f59751e954647b2d25ad4a50113",
-    candidate_digest="0640cc44f55065c5282b8ea1da212cf1f2d5e80e01174944d1da9e517750da4e",
+    digest="c4cd5d3f0ca96ca496a47e8b8ba81b54b8dbdbccd8da8fb32692227dcc4697ac",
+    candidate_digest="20dfa15e618840e8e0ac20fbcff5e15ff6aaec99b68fed6b7f6ea2c750ea6f1d",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 587),
-        ("fail_as", 511),
+        ("fail_as", 513),
         ("record_as", 490),
         ("xfail_as", 416),
     ),

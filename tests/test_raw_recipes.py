@@ -1282,3 +1282,59 @@ def test_key_size_case_checks_every_mechanism_and_names_all_offenders() -> None:
     assert "CKM_AES_CBC_PAD: min 64 > max 32" in summary
     assert "CKM_AES_CTR: max_key_size not written" in summary
     assert "CKM_SHA256" not in summary and "CKM_AES_ECB" not in summary
+
+
+def test_mechanism_list_ored_into_the_callers_memory_keeps_every_mechanism() -> None:
+    """Selection must not lose tests; the output-written case reports the module."""
+    from pkcs11_check.raw.recipes import get_mechanism_list
+    from pkcs11_check.raw.types_std import CKR_OK
+
+    # 0 and 1 add no bit to the marker bytes a second read starts from.
+    listed = (0x0, 0x1, 0x250, 0x1085)
+
+    class FakeRaw:
+        def C_GetMechanismList(self, slot_id: int, out, count) -> int:  # noqa: N802
+            if out is not None:
+                for i, value in enumerate(listed):
+                    out[i] |= value
+            count._obj.value |= len(listed)
+            return CKR_OK
+
+    assert get_mechanism_list(FakeRaw(), 0) == list(listed)
+
+
+def test_mechanism_zero_that_is_written_is_returned() -> None:
+    from pkcs11_check.raw.recipes import get_mechanism_list
+
+    assert get_mechanism_list(_listing_module((0x0, 0x250)), 0) == [0x0, 0x250]
+
+
+@pytest.mark.parametrize("written", [True, False], ids=["written", "unwritten"])
+def test_unused_key_sizes_need_no_order_but_must_be_written(written: bool) -> None:
+    from pkcs11_check import classification
+    from pkcs11_check.raw.types_std import CKM_DES3_CMAC, CKR_OK
+    from pkcs11_check.testcases.test_mechanism import TestMechanismInfo
+
+    class FakeRaw:
+        C_GetMechanismList = _listing_module((int(CKM_DES3_CMAC),)).C_GetMechanismList
+
+        def C_GetMechanismInfo(self, slot_id: int, mech: int, info) -> int:  # noqa: N802
+            info._obj.ulMinKeySize = 24
+            if written:
+                info._obj.ulMaxKeySize = 0
+            info._obj.flags = 0
+            return CKR_OK
+
+    def run() -> None:
+        TestMechanismInfo().test_mechanism_info_has_key_sizes(
+            SimpleNamespace(raw=FakeRaw(), slot_id=0)
+        )
+
+    classification.clear()
+    if written:
+        run()
+        assert classification.get_records() == []
+    else:
+        with pytest.raises(Failed):
+            run()
+        assert "max_key_size not written" in classification.get_records()[-1].summary

@@ -52,6 +52,8 @@ These can move verdicts in an existing report.
 - An output the module leaves alone, or only ORs into, after `CKR_OK` now
   fails. SoftHSM 2.6.1 does this to `CK_MECHANISM_INFO.flags` for six
   mechanisms.
+- A list count or output length that contradicts the count or length query,
+  or a fixed output length that differs between identical calls, now fails.
 - Session and slot information, and mechanism key sizes that a verdict rests
   on, are read from non-zero buffers, so a member the module never wrote no
   longer reads as 0. The mechanism key-size case now checks every advertised

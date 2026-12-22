@@ -15,7 +15,26 @@ from pkcs11_check.raw.types_std import (
     CKF_DIGEST,
     CKF_ENCRYPT,
     CKM_AES_CBC,
+    CKM_DES3_CMAC,
+    CKM_DES3_CMAC_GENERAL,
+    CKM_GOST28147,
+    CKM_GOST28147_ECB,
+    CKM_GOST28147_KEY_GEN,
+    CKM_GOST28147_KEY_WRAP,
+    CKM_GOST28147_MAC,
+    CKM_GOSTR3410,
+    CKM_GOSTR3410_KEY_PAIR_GEN,
+    CKM_GOSTR3410_KEY_WRAP,
+    CKM_GOSTR3410_WITH_GOSTR3411,
+    CKM_GOSTR3411,
+    CKM_GOSTR3411_HMAC,
+    CKM_HSS,
+    CKM_HSS_KEY_PAIR_GEN,
     CKM_RSA_PKCS,
+    CKM_XMSS,
+    CKM_XMSS_KEY_PAIR_GEN,
+    CKM_XMSSMT,
+    CKM_XMSSMT_KEY_PAIR_GEN,
 )
 from pkcs11_check.testcases.mechanism_registry import get_config
 
@@ -66,6 +85,34 @@ def _no_witness_message(axis: _Category, mechanisms: list[int]) -> str:
     )
 
 
+# PKCS #11 says these mechanisms do not use ulMinKeySize and ulMaxKeySize, so no
+# relation between the two is required. They are still outputs to be written.
+_KEY_SIZES_UNUSED = frozenset(
+    int(mech)
+    for mech in (
+        CKM_DES3_CMAC,
+        CKM_DES3_CMAC_GENERAL,
+        CKM_GOST28147_KEY_GEN,
+        CKM_GOST28147_ECB,
+        CKM_GOST28147,
+        CKM_GOST28147_MAC,
+        CKM_GOST28147_KEY_WRAP,
+        CKM_GOSTR3410_KEY_PAIR_GEN,
+        CKM_GOSTR3410,
+        CKM_GOSTR3410_WITH_GOSTR3411,
+        CKM_GOSTR3410_KEY_WRAP,
+        CKM_GOSTR3411,
+        CKM_GOSTR3411_HMAC,
+        CKM_HSS_KEY_PAIR_GEN,
+        CKM_HSS,
+        CKM_XMSS_KEY_PAIR_GEN,
+        CKM_XMSSMT_KEY_PAIR_GEN,
+        CKM_XMSS,
+        CKM_XMSSMT,
+    )
+)
+
+
 class TestMechanismInfo:
     def test_mechanism_info_has_key_sizes(self, p11_raw_session: Any) -> None:
         """Mechanism info reports min/max key sizes."""
@@ -84,7 +131,7 @@ class TestMechanismInfo:
             lost = sorted(info.unwritten & {"min_key_size", "max_key_size"})
             if lost:
                 offenders.append(f"{name}: {', '.join(lost)} not written")
-            elif info["min_key_size"] > info["max_key_size"]:
+            elif mech not in _KEY_SIZES_UNUSED and info["min_key_size"] > info["max_key_size"]:
                 offenders.append(f"{name}: min {info['min_key_size']} > max {info['max_key_size']}")
         if offenders:
             fail_as(
