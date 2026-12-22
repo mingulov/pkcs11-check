@@ -251,6 +251,30 @@ def test_an_error_in_one_worker_stops_the_run_and_is_raised(
         _run(tmp_path / "out", units, workers=2)
     saved = json.loads((tmp_path / "out" / "state.json").read_text("utf-8"))
     assert saved["results"] == []  # the killed neighbour is not reported as a crash
+    report = json.loads((tmp_path / "out" / "results.json").read_text("utf-8"))
+    assert report["summary"]["incomplete"] is True and report["unfinished_units"] == 2
+
+
+def test_only_units_without_a_result_are_unfinished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "suite"
+    folder.mkdir()
+    for n, body in enumerate(["pass", "assert 0", "pass"]):
+        (folder / f"test_{n}.py").write_text(f"def test_it(): {body}\n", encoding="utf-8")
+    real = file_runner._status_from_returncode
+
+    def broken(returncode: int) -> Any:
+        if returncode == 1:
+            raise OSError("disk full")
+        return real(returncode)
+
+    monkeypatch.setattr(file_runner, "_status_from_returncode", broken)
+    with pytest.raises(OSError, match="disk full"):
+        _run(tmp_path / "out", [str(p) for p in sorted(folder.glob("*.py"))], workers=1)
+    report = json.loads((tmp_path / "out" / "results.json").read_text("utf-8"))
+    assert report["summary"]["passed"] == report["summary"]["total"] == 1
+    assert report["unfinished_units"] == 2  # one was cut off, one never started
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
@@ -307,8 +331,10 @@ def test_ctrl_c_ends_every_process_and_invents_no_crash(tmp_path: Path) -> None:
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
     assert json.loads((tmp_path / "state.json").read_text("utf-8"))["results"] == []
-    summary = json.loads((tmp_path / "results.json").read_text("utf-8"))["summary"]
+    report = json.loads((tmp_path / "results.json").read_text("utf-8"))
+    summary = report["summary"]
     assert summary["crashed"] == summary["timeout"] == summary["total"] == 0
+    assert summary["incomplete"] is True and report["unfinished_units"] == 3
 
 
 @pytest.mark.parametrize(

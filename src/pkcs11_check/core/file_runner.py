@@ -3005,6 +3005,7 @@ def _write_final_reports(
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
     workers: Mapping[str, Any] | None = None,
+    unfinished_units: int = 0,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
@@ -3165,6 +3166,7 @@ def _write_final_reports(
                     profile_unstarted_units=profile_unstarted_units,
                     profile_limit_reason=profile_limit_reason,
                     workers=workers,
+                    unfinished_units=unfinished_units,
                 )
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
@@ -3194,6 +3196,7 @@ def _write_final_reports(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
+                _append_unfinished_to_junit(report_config.junit_path, unfinished_units)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
@@ -3202,6 +3205,8 @@ def _write_final_reports(
                 per_unit_details=merged_details,
                 owner_aliases=owner_aliases,
             )
+            if report_config.output_format == "junit":
+                _append_unfinished_to_junit(report_config.output_path, unfinished_units)
             reports_incomplete = _payload_incomplete_for_details(
                 output_state, merged_details, owner_aliases, console=console
             )
@@ -3238,7 +3243,14 @@ def _write_final_reports(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
-    return merged_details, reports_incomplete
+    return merged_details, reports_incomplete or unfinished_units > 0
+
+
+def _append_unfinished_to_junit(path: Path, unfinished_units: int) -> None:
+    if unfinished_units:
+        append_junit_incomplete_case(
+            path, f"the run ended before {unfinished_units} test unit(s) had a result"
+        )
 
 
 def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | None) -> bool:
@@ -3601,6 +3613,7 @@ def _run_isolated_pytest_units_impl(
             or index < len(units)
             or (recovery_enabled and recovery_assessed < len(state.results))
         ):
+            unstarted_from = index
             if stop_profile_user:
                 profile_limit_reason = "profile_authentication"
                 profile_unstarted = sum(unit in pending_units for unit in units[index:])
@@ -3669,7 +3682,6 @@ def _run_isolated_pytest_units_impl(
 
             if lane is not None:
                 index = lane.next_index(units, pending_units)
-            unstarted_from = index
             if index >= len(units):
                 break
             unit = units[index]
@@ -4354,6 +4366,7 @@ def _run_isolated_pytest_units_impl(
                             f"[yellow]Stopped[/yellow] at {unit}. Resume with "
                             f"[bold]--resume --state-file {state_file}[/bold]."
                         )
+                        unstarted_from = index + 1
                         return _final_state_exit_code(state, exit_code, per_unit_details)
                     index += 1
                     continue
@@ -4436,6 +4449,7 @@ def _run_isolated_pytest_units_impl(
                             f"[yellow]Stopped[/yellow] at {unit}. Resume with "
                             f"[bold]--resume --state-file {state_file}[/bold]."
                         )
+                        unstarted_from = index + 1
                         return _final_state_exit_code(state, exit_code, per_unit_details)
                     index += 1
                     continue
@@ -5061,6 +5075,7 @@ def _run_isolated_pytest_units_impl(
                         f"[yellow]Stopped[/yellow] at {unit}. Resume with "
                         f"[bold]--resume --state-file {state_file}[/bold]."
                     )
+                    unstarted_from = index + 1
                     return _final_state_exit_code(state, exit_code, per_unit_details)
                 index += 1
             finally:
@@ -5071,6 +5086,7 @@ def _run_isolated_pytest_units_impl(
                     _unlink_cleanup_sidecar(unit_jsonl_path)
                 if prior_cache_snapshot is not None:
                     prior_cache_snapshot.unlink(missing_ok=True)
+        unstarted_from = index
         return None
 
     pool: WorkerPool | None = None
@@ -5116,6 +5132,13 @@ def _run_isolated_pytest_units_impl(
             profile_unstarted_units=profile_unstarted,
             profile_limit_reason=profile_limit_reason,
             workers=pool.report() if pool is not None else None,
+            # Interrupted, broken off by an error or stopped at a failure: a unit without
+            # a result has no record of its own that could say so.
+            unfinished_units=0
+            if profile_unstarted
+            else pool.unfinished(units, pending_units)
+            if pool is not None
+            else len(set(pending_units).intersection(units[unstarted_from:])),
         )
 
     if exit_code == 0 and reports_incomplete and report_config is None:
