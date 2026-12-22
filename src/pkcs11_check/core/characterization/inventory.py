@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -82,8 +83,8 @@ def _valid_metadata(row: Any, expected: int) -> bool:
             confirmed = {}
             status = failure_kind(values[-1], info=True)
         return bool(
-            row["status"] == status
-            and row.keys() == keys | confirmed.keys() | {"evidence"}
+            row.keys() == keys | confirmed.keys() | {"evidence"}
+            and row["status"] == status
             and all(_unsigned(row[k]) and row[k] == v for k, v in confirmed.items())
         )
     if values[-1] != 0:
@@ -393,13 +394,24 @@ def _valid_header(value: dict[str, Any]) -> bool:
         return False
     if ids is None:
         return bool(state == (failure_kind(rv, info=False) if rv else "unproven"))
-    return (
+    if not (
         rv == 0
         and state == "stable"
         and isinstance(ids, list)
         and len(ids) <= _MAX_IDS
         and all(_unsigned(i) for i in ids)
         and sorted(ids) == ids
+    ):
+        return False
+    if "list_evidence" not in value:
+        return True
+    # Each retained prefix may be ordered differently. Up to 64 elements
+    # the samples are complete, so equal counts also enforce exact equality.
+    evidence = value["list_evidence"]
+    advertised = Counter(ids)
+    return bool(
+        evidence["announced_count"] == len(ids)
+        and all(Counter(sample) <= advertised for sample in evidence["samples"])
     )
 
 
@@ -418,8 +430,10 @@ def valid_inventory(value: object) -> bool:
 
 def inventory_failed(snapshot: dict[str, Any]) -> bool:
     status = snapshot.get("list_evidence", {}).get("status")
+    slot_ckr = snapshot.get("discovery", {}).get("slot_ckr")
     return (
         snapshot["list_state"] == "error"
+        or (slot_ckr not in (None, 0) and failure_kind(slot_ckr, info=False) == "error")
         or status in ("unconfirmed_count", "invalid_fill")
         or any(item["status"] == "error" for item in snapshot["metadata"])
     )

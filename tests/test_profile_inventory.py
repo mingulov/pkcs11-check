@@ -268,6 +268,7 @@ def test_snapshot_validation_rules_and_phase_scope(tmp_path: Path):
         {"metadata": []},
         {"metadata": [{**snapshot["metadata"][0], "flags": False}]},
         {"metadata": [{**snapshot["metadata"][0], "ckrs": [48]}]},
+        {"metadata": [{k: v for k, v in snapshot["metadata"][0].items() if k != "status"}]},
     ):
         assert not valid_inventory({**snapshot, **change}), change
     props = [[PROP, snapshot]]
@@ -516,3 +517,58 @@ def test_wider_slots_are_aliases_and_never_change_selected_mechanism_slot(tmp_pa
     doc = profile_report(capture(tmp_path / "report", records))
     [entry] = doc["inventories"]
     assert entry["snapshot"] == snapshot and doc["source"]["invalid_observations"] == 0
+
+
+def test_stable_list_evidence_must_match_the_advertised_multiset():
+    from pkcs11_check.core.characterization.inventory import valid_inventory
+
+    snapshot = collect(Module(*listing(SHA, ALIAS, SHA)), [])
+    assert valid_inventory(snapshot)
+    assert not valid_inventory({**snapshot, "mechanism_ids": [], "metadata": []})
+    for i in (0, 1):
+        changed = deepcopy(snapshot)
+        changed["list_evidence"]["samples"][i] = [SHA, ALIAS, ALIAS]
+        assert not valid_inventory(changed)
+    snapshot["list_evidence"]["samples"][1] = [SHA, SHA, ALIAS]
+    assert valid_inventory(snapshot)
+    del snapshot["list_evidence"]
+    assert valid_inventory(snapshot)
+
+
+def test_limited_samples_must_fit_the_complete_inventory():
+    from pkcs11_check.core.characterization.inventory import valid_inventory
+
+    snapshot = collect(Module(*listing(*([SHA] * 64 + [ALIAS]))), [])
+    assert valid_inventory(snapshot)
+    sample = snapshot["list_evidence"]["samples"][0]
+    assert len(sample) == 64
+    sample[0] = ALIAS
+    assert valid_inventory(snapshot)
+    sample[1] = ALIAS
+    assert not valid_inventory(snapshot)
+
+
+@pytest.mark.parametrize("rv", [0x30, 0x54])
+def test_slot_list_error_keeps_record_and_distinguishes_refusal(tmp_path, rv):
+    class MissingSlots(Module):
+        def C_GetSlotList(self, present, out, count):  # noqa: N802
+            return rv
+
+    log = []
+    if rv == 0x30:
+        with pytest.raises(CkrAssertionError, match="CKR_DEVICE_ERROR"):
+            collect(MissingSlots(), log)
+    else:
+        collect(MissingSlots(), log)
+    report = profile_report(capture(tmp_path / "slots", log))
+    [entry] = report["inventories"]
+    assert entry["snapshot"]["discovery"]["slot_ckr"] == rv
+    assert entry["snapshot"]["list_state"] == "not_attempted"
+    [attempt] = report["attempts"]
+    if rv == 0x30:
+        assert attempt["measurement_error"]["operation"] == "C_GetSlotList"
+        assert attempt["measurement_error"]["ckr"] == rv
+    else:
+        # A recorded refusal leaves mechanism-list coverage unproven.
+        assert attempt["collection"] == "inconclusive"
+        assert "measurement_error" not in attempt

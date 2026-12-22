@@ -392,3 +392,46 @@ def test_session_uses_written_fields_only(
         None if slot is None else slot == expected_slot
     )
     assert fact["context"]["observed_serial"] is True
+
+
+@pytest.mark.parametrize("rv", [0x30, int(CKR_FUNCTION_NOT_SUPPORTED)])
+def test_session_confirmation_retains_first_read_and_classifies_second(tmp_path, capsys, rv):
+    attempts = iter((0, rv))
+
+    def get_info(handle, out):
+        result = next(attempts)
+        if not result:
+            out._obj.slotID = 17
+            out._obj.state = 0
+            out._obj.flags = CKF_SERIAL_SESSION
+        return result
+
+    raw = cast(RawPKCS11, SimpleNamespace(C_GetSessionInfo=get_info))
+    properties = []
+
+    def observe():
+        probe_public_session.test_public_session_info(
+            RawSession(raw, 3, 17), lambda k, v: properties.append((k, v))
+        )
+
+    if rv == 0x30:
+        with pytest.raises(CkrAssertionError, match="CKR_DEVICE_ERROR"):
+            observe()
+    else:
+        observe()
+    samples = dict(properties)["pkcs11_profile_fields_v1"]["samples"]
+    assert [sample["ckr"] for sample in samples] == [0, rv]
+    assert samples[0]["fields"]["session_state"] == 0
+    attempt, _ = _report_attempt(
+        tmp_path,
+        capsys,
+        "probe_public_session.py::test_public_session_info",
+        properties,
+        "failed" if rv == 0x30 else "passed",
+    )
+    if rv == 0x30:
+        assert attempt["measurement_error"]["ckr"] == rv
+        assert attempt["measurement_error"]["operation"] == "C_GetSessionInfo"
+        assert attempt["collection"] != "passed"
+    else:
+        assert attempt["observations"][0]["context"]["metadata_confirmation_ckr"] == rv

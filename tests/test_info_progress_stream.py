@@ -55,3 +55,20 @@ def test_partial_console_does_not_call_an_unfinished_enumeration_empty(tmp_path,
     assert "observed before interruption" in result.output
     assert "Mechanism rows received (0)" in result.output
     assert "ordinary interruption" in result.output
+
+
+def exit_after_progress():
+    import os
+
+    info_cmd._progress("header", info_cmd.ModuleInfo("local-fixture", "2.40", (), ()))
+    info_cmd._progress("slot", info_cmd.SlotInfo(0, "observed", True, None, None, ()))
+    info_cmd._progress("names", tuple(f"M{i:05}" for i in range(12000)))
+    os._exit(17)
+
+
+def test_large_completed_progress_survives_immediate_exit():
+    with pytest.raises(info_cmd.InfoQueryCrashError) as got:
+        info_cmd._run_isolated(exit_after_progress, timeout=15)
+    assert got.value.exitcode == 17
+    assert got.value.prefix is not None
+    assert len(got.value.prefix.slots[0].mechanisms) == 12000
