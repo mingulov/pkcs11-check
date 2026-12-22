@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,7 +15,8 @@ from typer.testing import CliRunner
 from pkcs11_check.cli import shard_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.preflight import CapabilityManifest, save_manifest
-from pkcs11_check.core.shard_plan import load_shard_plan
+from pkcs11_check.core.shard_execution import ShardAdmissionError, admit_shard_binding
+from pkcs11_check.core.shard_plan import PLAN_FILE, PREFLIGHT_REL, TRANSPORT_FILE, load_shard_plan
 from pkcs11_check.core.target_runtime import (
     PrivateTargetProof,
     PrivateTargetRequest,
@@ -22,10 +25,12 @@ from pkcs11_check.core.target_runtime import (
 )
 from pkcs11_check.core.target_selection import SlotObservation, TokenInventory, resolve_target
 from pkcs11_check.testcases.data import include_selection_hash
+from tests.test_shard_execution import _effective
 
 CLI = CliRunner()
 URI = "pkcs11:token=private%20label;serial=0001982"
 NODE = "test_small.py::test_two_plus_two"
+_RUNTIME = "b" * 64
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,11 @@ class _Manifest(CapabilityManifest):
 @pytest.fixture
 def planner(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+
+    def refuse_process(*_args, **_kwargs):
+        pytest.fail("inert planner tests must not start subprocesses")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse_process)
     for key in ("P11TEST_SLOT", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "P11TEST_PIN"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("p11test_slot", raising=False)
@@ -66,6 +76,7 @@ def planner(tmp_path, monkeypatch):
     module = tmp_path / "client-module.placeholder"
     module.write_bytes(b"not a provider\n")
     booked = []
+    manifests = []
     collected = []
     options = {}
 
@@ -100,6 +111,7 @@ def planner(tmp_path, monkeypatch):
             error=options.get("error"),
         )
         save_manifest(output_path, manifest)
+        manifests.append(output_path.read_bytes())
         return manifest
 
     def collect(targets, args, *, root, env):
@@ -118,18 +130,21 @@ def planner(tmp_path, monkeypatch):
     monkeypatch.setattr(shard_cmd, "run_preflight_subprocess", preflight)
     monkeypatch.setattr(shard_cmd, "collect_portable_shard_items", collect)
     output = tmp_path / "plan"
+    command = [
+        "plan-shards",
+        "--shards",
+        "1",
+        "--testcases",
+        str(suite),
+        "--module",
+        str(module),
+        "--out",
+        str(output),
+    ]
     return {
-        "args": [
-            "plan-shards",
-            "--shards",
-            "1",
-            "--testcases",
-            str(suite),
-            "--module",
-            str(module),
-            "--out",
-            str(output),
-        ],
+        "args": [*command, "--independent-workers"],
+        "legacy": command,
+        "manifests": manifests,
         "booked": booked,
         "collected": collected,
         "output": output,
@@ -138,7 +153,7 @@ def planner(tmp_path, monkeypatch):
     }
 
 
-def test_implicit_target_and_runtime_publish_independent_plan(planner):
+def test_explicit_opt_in_without_target_or_runtime_publishes_independent_plan(planner):
     result = CLI.invoke(app, planner["args"])
     assert result.exit_code == 0, result.output
     plan = load_shard_plan(planner["output"])
@@ -171,7 +186,7 @@ def test_explicit_zero_and_runtime_assertion_are_bound(planner, monkeypatch, sou
 
 
 def test_uri_is_bound_locally_and_never_appears_in_published_plan(planner):
-    result = CLI.invoke(app, [*planner["args"], "--uri", URI])
+    result = CLI.invoke(app, [*planner["legacy"], "--uri", URI])
     assert result.exit_code == 0, result.output
     plan = load_shard_plan(planner["output"])
     assert plan.target_policy.slot_index is None and plan.target_policy.intent_sha256 is None
@@ -223,7 +238,7 @@ def test_invalid_target_or_runtime_not_printed_or_dispatched(planner, options):
 @pytest.mark.parametrize("failure", ["no_proof", "wrong_raw", "error"])
 def test_missing_or_inconsistent_private_handback_never_admits(planner, failure):
     planner["options"][failure] = "0001982" if failure == "error" else True
-    result = CLI.invoke(app, [*planner["args"], "--uri", URI])
+    result = CLI.invoke(app, [*planner["legacy"], "--uri", URI])
     assert result.exit_code == 2 and len(planner["booked"]) == 1
     assert "0001982" not in result.output
     assert planner["collected"] == [] and not planner["output"].exists()
@@ -286,7 +301,7 @@ def test_ordinal_follows_cli_environment_toml_precedence(planner, monkeypatch):
 
 def test_declared_vector_partition_keeps_exact_routes_with_new_schema(planner):
     planner["options"]["vector"] = True
-    result = CLI.invoke(app, [*planner["args"], "--shards", "2", "--uri", URI])
+    result = CLI.invoke(app, [*planner["legacy"], "--shards", "2", "--uri", URI])
     assert result.exit_code == 0, result.output
     plan = load_shard_plan(planner["output"])
     assert plan.schema == 3 and plan.vector_files == ("test_small.py",)
@@ -296,3 +311,150 @@ def test_declared_vector_partition_keeps_exact_routes_with_new_schema(planner):
     assert len(plan.shards) == 2 and all(shard.nodeids for shard in plan.shards)
     assert len(planner["collected"]) == 2  # one root and one distinct scoped file proof
     assert all(binding is not None for _, binding in planner["collected"])
+
+
+def _stock_args(planner):
+    return [*planner["legacy"], "--runtime-equivalence-sha256", _RUNTIME]
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+def test_stock_planner_arguments_keep_legacy_bundle_and_admit_legacy_work(
+    planner, monkeypatch, schema
+):
+    Path("pkcs11_check.toml").write_text("slot = 1\n", encoding="utf-8")
+    monkeypatch.setenv("P11TEST_SLOT", "5")
+    args = _stock_args(planner)
+    if schema == 2:
+        planner["options"]["vector"] = True
+        args += ["--shards", "2"]
+    result = CLI.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    output = planner["output"]
+    plan = load_shard_plan(output)
+    semantic = json.loads((output / PLAN_FILE).read_bytes())
+    transfer = json.loads((output / TRANSPORT_FILE).read_bytes())
+    assert plan.schema == semantic["schema"] == transfer["schema"] == schema
+    assert semantic["resource_policy"] == {
+        "mode": "exclusive_provider_instance_per_shard",
+        "within_shard": "serial",
+    }
+    assert semantic["execution_policy"]["slot_selector"] == {
+        "kind": "token-present-index",
+        "value": 0,
+    }
+    assert "planner_module_observation" not in semantic
+    assert semantic["module_sha256"] == hashlib.sha256(b"not a provider\n").hexdigest()
+    assert semantic["runtime_equivalence_sha256"] == _RUNTIME
+    assert (output / PREFLIGHT_REL).read_bytes() == planner["manifests"][0]
+    assert planner["booked"] == [(planner["module"], 0, None)]
+    assert all(proof is None for _args, proof in planner["collected"])
+    if schema == 2:
+        assert plan.vector_files == ("test_small.py",)
+        assert sorted(n for shard in plan.shards for n in shard.nodeids) == [
+            f"{NODE}[one]",
+            f"{NODE}[three]",
+            f"{NODE}[two]",
+        ]
+    else:
+        assert plan.admitted == (NODE,) and not plan.vector_files
+    request = dict(
+        plan_path=output,
+        shard_index=0,
+        attempt_id="legacy",
+        resource_id="resource-a",
+        effective=_effective(),
+        env={},
+    )
+    assert admit_shard_binding(**request, runtime_equivalence_sha256=_RUNTIME).plan.schema == schema
+    with pytest.raises(ShardAdmissionError, match="requires --runtime"):
+        admit_shard_binding(**request, runtime_equivalence_sha256=None)
+    with pytest.raises(ShardAdmissionError, match="does not match"):
+        admit_shard_binding(**request, runtime_equivalence_sha256="a" * 64)
+
+
+def test_stock_planner_missing_runtime_refuses_without_side_effects(planner):
+    result = CLI.invoke(app, planner["legacy"])
+    assert result.exit_code == 2, result.output
+    assert "--runtime-equivalence-sha256" in result.output
+    assert not planner["output"].exists()
+    assert planner["booked"] == planner["collected"] == []
+
+
+def _legacy_workload_from_wire(plan_root: Path) -> str:
+    """Independent byte framing for the public history contract."""
+    wire = json.loads((plan_root / PLAN_FILE).read_bytes())
+    capability = json.dumps(
+        wire["capabilities"], sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+    projection = {
+        "in4_payload_sha256": wire["product"]["logical_tree_sha256"],
+        "module_sha256": wire["module_sha256"],
+        "corpus_sha256": wire["corpus"]["receipt_sha256"],
+        "runtime_sha256": wire["runtime_equivalence_sha256"],
+        "roster_sha256": wire["roster"]["admitted"]["sha256"],
+        "selection": wire["selection"],
+        "capability_digest": hashlib.sha256(capability).hexdigest(),
+    }
+    packed = json.dumps(
+        projection, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+    return hashlib.sha256(packed).hexdigest()
+
+
+@pytest.mark.parametrize("mode", ["exact", "foreign", "other-file", "vector"])
+def test_stock_planner_preserves_workload_bound_duration_history(planner, mode):
+    args = _stock_args(planner)
+    if mode == "vector":
+        planner["options"]["vector"] = True
+        args += ["--shards", "2"]
+    result = CLI.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    workload = _legacy_workload_from_wire(planner["output"])
+    if mode != "vector":
+        token = re.search(r"selection_identity_sha256: ([0-9a-f]{64})", result.output)
+        assert token is not None and token[1] == workload, result.output
+    history = Path("history.json")
+    history.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "selection_identity_sha256": workload if mode != "foreign" else "0" * 64,
+                "files": {"other_file.py" if mode == "other-file" else "test_small.py": 12.5},
+            }
+        ),
+        encoding="utf-8",
+    )
+    another = planner["output"].with_name("plan-second")
+    result = CLI.invoke(app, [*args, "--out", str(another), "--duration-history", str(history)])
+    assert result.exit_code == 0, result.output
+    top = load_shard_plan(another)
+    assert top.duration_history.receipt_sha256 == hashlib.sha256(history.read_bytes()).hexdigest()
+    if mode == "exact":
+        assert top.duration_history.status == "accepted"
+        assert top.shards[0].estimated_cost == 12.5
+        assert "file-duration-history" in result.output
+    else:
+        expected = {
+            "foreign": "duration history identity does not match this selection",
+            "other-file": "duration history does not cover exactly the admitted files",
+            "vector": "file history is not a vector cost model",
+        }
+        assert top.duration_history.status == "ignored"
+        assert top.duration_history.ignored_reason == expected[mode]
+        assert all(shard.estimated_cost != 12.5 for shard in top.shards)
+
+
+def test_stock_planner_must_hash_local_module_at_both_bookends(planner, monkeypatch):
+    stage = shard_cmd.shard_file_sha256
+    paths = []
+
+    def sha(path):
+        paths.append(path)
+        return stage(path)
+
+    monkeypatch.setattr(shard_cmd, "shard_file_sha256", sha)
+    planner["options"]["mutate"] = True
+    result = CLI.invoke(app, _stock_args(planner))
+    assert result.exit_code == 2 and "module changed during planning" in result.output
+    assert paths == [planner["module"], planner["module"]]
+    assert not planner["output"].exists()
