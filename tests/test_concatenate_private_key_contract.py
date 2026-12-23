@@ -47,6 +47,7 @@ class _Module:
         self.handles = itertools.count(10)
         self.objects: dict[int, dict[int, bytes]] = {}
         self.private: set[int] = set()
+        self.derived: dict[int, str] = {}
         self.asked_derive: list[bool] = []
 
     def has_mechanism(self, _name: str) -> bool:
@@ -101,12 +102,17 @@ class _Module:
         attrs = {int(CKA_VALUE): value}
         if second in self.private and "sealed_result" in self.bugs:
             attrs = {}
-        return self._new(attrs, out)
+        rv = self._new(attrs, out)
+        self.derived[out._obj.value] = "private" if second in self.private else "control"
+        return rv
 
     def C_GetAttributeValue(  # noqa: N802
         self, _sh: int, handle: int, tmpl: Any, _count: int
     ) -> int:
         attr = tmpl._obj if hasattr(tmpl, "_obj") else tmpl[0]
+        derived = self.derived.get(handle)
+        if derived is not None and f"{derived}_unreadable" in self.bugs:
+            return int(CKR_KEY_HANDLE_INVALID)
         value = self.objects[handle].get(int(attr.type))
         if value is None:
             return int(CKR_ATTRIBUTE_SENSITIVE)
@@ -192,3 +198,16 @@ def test_the_private_key_is_first_asked_to_allow_derivation(family: str) -> None
     module = _Module()
     assert _run(module, family) == "pass"
     assert module.asked_derive == [True]
+
+
+@pytest.mark.parametrize("family", ["ec", "rsa"])
+def test_a_refused_readback_does_not_turn_success_into_a_refusal(family: str) -> None:
+    assert _run(_Module("accepts", "private_unreadable"), family) == "fail"
+    assert C.get_records()[-1].reason == "accepted_invalid"
+
+
+def test_a_refused_control_readback_is_recorded() -> None:
+    assert _run(_Module("control_unreadable"), "ec") == "pass"
+    strongest = C.strongest_record(C.get_records())
+    assert strongest is not None
+    assert (strongest.outcome, strongest.operation) == ("xfail", "C_GetAttributeValue")

@@ -15,7 +15,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.classification import classify, fail_as, record_as, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
     attr_array,
@@ -854,6 +854,25 @@ class TestAllowedMechanismsDeriveAux:
         _qc4._run_derive_aux_policy_leg(p11_raw_session, leg)
 
 
+def _read_back(rs: Any, handle: int, attribute: int, label: str) -> Any:
+    """Read one attribute; a refused read is recorded and never taken for the derivation."""
+    try:
+        attrs = read_attributes(rs.raw, rs.sh, handle, [attribute])
+    except CkrAssertionError as exc:
+        record_as(
+            "not_operational",
+            label=f"{label}: readback refused",
+            operation="C_GetAttributeValue",
+            actual=exc.rv,
+            mechanism=None,
+            inherit_mechanism=False,
+        )
+        return MISSING_ATTRIBUTE
+    return attr_or_record(
+        attrs, attribute, label=label, reason="not_operational", inherit_mechanism=False
+    )
+
+
 class TestDerivePermission:
     """C_DeriveKey must not use a key that says CKA_DERIVE=FALSE."""
 
@@ -901,8 +920,8 @@ class TestDerivePermission:
             handles.append(handle)
             return handle
 
-        def derive(base: int, other: int) -> Any:
-            """Derive from the two keys and return the readable value of the result."""
+        def derive(base: int, other: int) -> int:
+            """Derive from the two keys; only C_DeriveKey can raise."""
             if use == "concatenated-key":
                 param = mech_ulong(mechanism, other)
             elif use == "hkdf-salt-key":
@@ -925,24 +944,13 @@ class TestDerivePermission:
             }
             handle = derive_key(rs.raw, rs.sh, base, mechanism, attrs, mech_param=param)
             handles.append(handle)
-            return attr_or_record(
-                read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE]),
-                CKA_VALUE,
-                label=f"{label}: derived value",
-                reason="not_operational",
-                inherit_mechanism=False,
-            )
+            return handle
 
         try:
             base, other = secret(base_value, True), secret(other_value, True)
             is_base = use == "hkdf-base-key"
             forbidden = secret(base_value if is_base else other_value, False)
-            claim = attr_or_record(
-                read_attributes(rs.raw, rs.sh, forbidden, [CKA_DERIVE]),
-                CKA_DERIVE,
-                label=f"{label}: CKA_DERIVE readback",
-                inherit_mechanism=False,
-            )
+            claim = _read_back(rs, forbidden, CKA_DERIVE, f"{label}: CKA_DERIVE readback")
             if claim is MISSING_ATTRIBUTE:
                 return
             if claim is not False:
@@ -956,7 +964,7 @@ class TestDerivePermission:
 
             # Control: the same derivation works when every key permits it.
             try:
-                value = derive(base, other)
+                derived = derive(base, other)
             except CkrAssertionError as exc:
                 if use == "hkdf-salt-key" and exc.rv == CKR_MECHANISM_PARAM_INVALID:
                     pytest.skip(
@@ -970,6 +978,7 @@ class TestDerivePermission:
                     mechanism=name,
                     actual=exc.rv,
                 )
+            value = _read_back(rs, derived, CKA_VALUE, f"{label}: derived value")
             if value is MISSING_ATTRIBUTE:
                 return
             assert_correct(
@@ -984,7 +993,7 @@ class TestDerivePermission:
             if not is_base:  # The refused key is a mechanism parameter.
                 refusals.append(CKR_MECHANISM_PARAM_INVALID)
             try:
-                value = derive(forbidden, other) if is_base else derive(base, forbidden)
+                derived = derive(forbidden, other) if is_base else derive(base, forbidden)
             except CkrAssertionError as exc:
                 classify_negative_rv(
                     exc.rv,
@@ -995,15 +1004,16 @@ class TestDerivePermission:
                     mechanism=name,
                 )
                 return
-            if value is MISSING_ATTRIBUTE:
-                return
-            assert_correct(
-                actual=value,
-                expected=expected,
-                label=f"{label}: derived value",
-                operation="C_DeriveKey",
-                mechanism=name,
-            )
+            # CKR_OK is the finding; the value only says whether the key was really used.
+            value = _read_back(rs, derived, CKA_VALUE, f"{label}: derived value")
+            if value is not MISSING_ATTRIBUTE:
+                assert_correct(
+                    actual=value,
+                    expected=expected,
+                    label=f"{label}: derived value",
+                    operation="C_DeriveKey",
+                    mechanism=name,
+                )
             if use == "hkdf-salt-key":
                 xfail_as(
                     "honest_deviation",
@@ -1026,7 +1036,7 @@ class TestDerivePermission:
                 expected=CKR_KEY_FUNCTION_NOT_PERMITTED,
                 actual=CKR_OK,
                 summary=(
-                    f"{label}: C_DeriveKey derived the expected key from it, although CKA_DERIVE "
+                    f"{label}: C_DeriveKey derived a key from it, although CKA_DERIVE "
                     "is CK_TRUE if and only if other keys can be derived from the key"
                 ),
             )
@@ -1071,18 +1081,12 @@ class TestConcatenateSecondKeyClass:
             handles.append(handle)
             return handle
 
-        def derive(base: int, other: int) -> Any:
+        def derive(base: int, other: int) -> int:
             attrs = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_GENERIC_SECRET, **readable}
             param = mech_ulong(mechanism, other)
             handle = derive_key(rs.raw, rs.sh, base, mechanism, attrs, mech_param=param)
             handles.append(handle)
-            return attr_or_record(
-                read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE]),
-                CKA_VALUE,
-                label=f"{label}: derived value",
-                reason="not_operational",
-                inherit_mechanism=False,
-            )
+            return handle
 
         def private_key() -> int:
             """A readable private key, with CKA_DERIVE where the module allows it."""
@@ -1117,7 +1121,7 @@ class TestConcatenateSecondKeyClass:
         try:
             base, other = secret(base_value), secret(other_value)
             try:
-                value = derive(base, other)
+                derived = derive(base, other)
             except CkrAssertionError as exc:
                 xfail_as(
                     "not_operational",
@@ -1126,6 +1130,7 @@ class TestConcatenateSecondKeyClass:
                     mechanism=name,
                     actual=exc.rv,
                 )
+            value = _read_back(rs, derived, CKA_VALUE, f"{label}: derived value")
             if value is MISSING_ATTRIBUTE:
                 return
             assert_correct(
@@ -1138,7 +1143,7 @@ class TestConcatenateSecondKeyClass:
 
             private = private_key()
             try:
-                value = derive(base, private)
+                derived = derive(base, private)
             except CkrAssertionError as exc:
                 classify_negative_rv(
                     exc.rv,
@@ -1154,15 +1159,11 @@ class TestConcatenateSecondKeyClass:
                     mechanism=name,
                 )
                 return
+            value = _read_back(rs, derived, CKA_VALUE, f"{label}: derived value")
             leaked = False
             if value is not MISSING_ATTRIBUTE:
                 for part in (CKA_VALUE,) if family == "ec" else _RSA_SECRET_PARTS:
-                    held = attr_or_record(
-                        read_attributes(rs.raw, rs.sh, private, [part]),
-                        part,
-                        label=f"{label}: private key value",
-                        inherit_mechanism=False,
-                    )
+                    held = _read_back(rs, private, part, f"{label}: private key value")
                     if held is not MISSING_ATTRIBUTE and len(held) >= 16:
                         leaked = leaked or held in value
             fail_as(
