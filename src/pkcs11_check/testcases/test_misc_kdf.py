@@ -238,7 +238,7 @@ _DERIVE_ERROR_RVS = {
 # Helper: import a GENERIC_SECRET key for derivation
 # ---------------------------------------------------------------------------
 
-_DERIVE_ATTRS = {
+_DERIVE_ATTRS: dict[int, Any] = {
     CKA_SENSITIVE: False,
     CKA_EXTRACTABLE: True,
     CKA_TOKEN: False,
@@ -268,10 +268,15 @@ def _derive_generic_secret(
     *,
     mech_param: Any = None,
 ) -> int:
-    """Derive a GENERIC_SECRET key with standard attributes."""
+    """Derive a GENERIC_SECRET key of ``key_len_bits`` with standard attributes.
+
+    The length must be in the template: for every mechanism here (PKCS#11 v3.2 sections
+    6.43.3 to 6.43.7) a key type without a well-defined length and no length is an error.
+    """
     attrs = {
         CKA_CLASS: CKO_SECRET_KEY,
         CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+        CKA_VALUE_LEN: key_len_bits // 8,
         CKA_SENSITIVE: False,
         CKA_EXTRACTABLE: True,
         CKA_TOKEN: False,
@@ -987,6 +992,14 @@ _BYTE_KDF_CHILD_LENS: dict[str, int] = {
     "CKM_XOR_BASE_AND_DATA": 32,
     _EXTRACT_NAME: _EXTRACT_LEN,
 }
+
+#: A type without a well-defined length, and no length: an error in every §6.43 row.
+_NO_LENGTH_ATTRS: dict[int, Any] = {
+    CKA_CLASS: CKO_SECRET_KEY,
+    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+    **_DERIVE_ATTRS,
+}
+_MISSING_LENGTH_RVS = (CKR_TEMPLATE_INCOMPLETE, CKR_TEMPLATE_INCONSISTENT)
 
 #: HKDF expansion output length (S2): the scope-control expansion asks
 #: for 32 bytes of SHA-256 output, stated explicitly like every other row.
@@ -2830,6 +2843,47 @@ class TestByteKdfInheritance:
                 rs, _BASE_AND_KEY_NAME, sources, attrs
             ),
         )
+
+
+class TestByteKdfLengthRequired:
+    """A generic secret has no length of its own, so the template must give one."""
+
+    # CKM_XOR_BASE_AND_DATA has this check in TestByteRecoveryOracle.
+    @pytest.mark.parametrize(
+        "mech_name", [name for name in _BYTE_KDF_MECH_IDS if name != "CKM_XOR_BASE_AND_DATA"]
+    )
+    def test_type_without_length_is_an_error(self, p11_raw_session: Any, mech_name: str) -> None:
+        """PKCS#11 v3.2 sections 6.43.3 to 6.43.7: "If it doesn't, an error will be returned"."""
+        rs = p11_raw_session
+        if not rs.has_mechanism(mech_name):
+            pytest.skip(f"{mech_name} not supported")
+        label = f"{mech_name}: CKK_GENERIC_SECRET without CKA_VALUE_LEN"
+        handles: list[int] = []
+        try:
+            for _ in range(2 if mech_name == _BASE_AND_KEY_NAME else 1):
+                handles.append(_import_generic_secret(rs, bytes(range(32))))
+            rv, derived = _derive_byte_child(rs, mech_name, handles, dict(_NO_LENGTH_ATTRS))
+            if rv == CKR_OK:
+                if derived:
+                    handles.append(derived)
+                xfail_as(
+                    "honest_deviation",
+                    label=label,
+                    operation="C_DeriveKey",
+                    mechanism=mech_name,
+                    spec_ref=f"{_DERIVE_SPEC} · {mech_name}",
+                    summary=f"{label}: accepted, where the standard requires an error",
+                )
+            classify_negative_rv(
+                rv,
+                _MISSING_LENGTH_RVS,
+                label=label,
+                operation="C_DeriveKey",
+                mechanism=mech_name,
+            )
+        finally:
+            for handle in handles:
+                destroy_quietly(rs.raw, rs.sh, handle)
 
 
 class TestByteKdfShortChild:
