@@ -1,0 +1,218 @@
+"""The ML-KEM seed replay with a scripted module: a correct one passes, each fault is seen."""
+
+# ruff: noqa: N802 -- the names are those of the PKCS#11 functions
+
+from __future__ import annotations
+
+import ctypes
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification
+from pkcs11_check.raw.types_std import (
+    CKA_DECAPSULATE,
+    CKA_PARAMETER_SET,
+    CKA_SEED,
+    CKA_VALUE,
+    CKM_ML_KEM,
+    CKP_ML_KEM_768,
+    CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DEVICE_ERROR,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_FUNCTION_FAILED,
+    CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
+)
+from pkcs11_check.testcases.wycheproof import test_wycheproof_mlkem as subject
+
+NO_SKIP_OR_XFAIL = True
+
+_SEED = bytes(range(64))
+_DK = b"\x11" * 2400
+_CT = b"\x22" * 1088
+_K = b"\x33" * 32
+
+
+class _Module:
+    """Derives ``_DK`` from ``_SEED`` and ``_K`` from ``_CT``, except for one behaviour."""
+
+    def __init__(self, behaviour: str = "") -> None:
+        self.behaviour = behaviour
+        self.objects: dict[int, dict[int, bytes]] = {}
+        self.next = 0
+        self.templates: list[set[int]] = []
+
+    def _new(self, attrs: dict[int, bytes], handle: Any) -> int:
+        self.next += 1
+        self.objects[self.next] = attrs
+        handle._obj.value = self.next
+        return int(CKR_OK)
+
+    def C_CreateObject(self, _sh: int, template: Any, count: int, handle: Any) -> int:
+        attrs = {
+            int(template[i].type): ctypes.string_at(template[i].pValue, template[i].ulValueLen)
+            for i in range(count)
+        }
+        self.templates.append(set(attrs))
+        assert int.from_bytes(attrs[int(CKA_PARAMETER_SET)], "little") == CKP_ML_KEM_768
+        assert attrs[int(CKA_DECAPSULATE)] == b"\x01"
+        seed = attrs[int(CKA_SEED)]
+        seed_only = int(CKA_VALUE) not in attrs
+        if seed_only and self.behaviour.startswith("needs both"):
+            return int(CKR_TEMPLATE_INCOMPLETE)
+        if self.behaviour == "refuses all":
+            return int(CKR_DEVICE_ERROR)
+        if self.behaviour == "refuses other seeds" and seed != _SEED:
+            return int(CKR_DEVICE_ERROR)
+        if self.behaviour == "refuses other seeds alone" and seed_only and seed != _SEED:
+            return int(CKR_DEVICE_ERROR)
+        if len(seed) != 64 and self.behaviour != "accepts any length":
+            if self.behaviour == "refuses length oddly":
+                return int(CKR_FUNCTION_FAILED)
+            return int(CKR_ATTRIBUTE_VALUE_INVALID)
+        value = {"wrong dk": b"\x12" * 2400, "keeps no value": b""}.get(self.behaviour, _DK)
+        return self._new({int(CKA_VALUE): attrs.get(int(CKA_VALUE), value)}, handle)
+
+    def C_DestroyObject(self, _sh: int, handle: int) -> int:
+        del self.objects[handle]
+        return int(CKR_OK)
+
+    def C_DecapsulateKey(
+        self,
+        _sh: int,
+        mechanism: Any,
+        key: int,
+        _template: Any,
+        _count: int,
+        ciphertext: Any,
+        size: int,
+        handle: Any,
+    ) -> int:
+        assert mechanism._obj.mechanism == CKM_ML_KEM and key in self.objects
+        if size != len(_CT):
+            if self.behaviour == "accepts any ciphertext":
+                return self._new({int(CKA_VALUE): _K}, handle)
+            return int(CKR_ENCRYPTED_DATA_LEN_RANGE)
+        assert ctypes.string_at(ciphertext, size) == _CT
+        if self.behaviour == "refuses decapsulation":
+            return int(CKR_ARGUMENTS_BAD)
+        return self._new(
+            {int(CKA_VALUE): b"\x44" * 32 if self.behaviour == "wrong K" else _K}, handle
+        )
+
+    def C_GetAttributeValue(self, _sh: int, handle: int, template: Any, count: int) -> int:
+        for i in range(count):
+            value = self.objects[handle][int(template[i].type)]
+            if template[i].pValue:
+                ctypes.memmove(template[i].pValue, value, len(value))
+            template[i].ulValueLen = len(value)
+        return int(CKR_OK)
+
+
+def _vector(result: str = "valid", seed: bytes = _SEED, ciphertext: bytes = _CT) -> dict[str, Any]:
+    return {
+        "tcId": 1,
+        "result": result,
+        "seed": seed.hex(),
+        "c": ciphertext.hex(),
+        "K": _K.hex() if result == "valid" else "",
+        "dk": _DK.hex(),
+        "_parameter_set": 768,
+    }
+
+
+@pytest.fixture(autouse=True)
+def _control(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subject, "_SEED_ONLY_CONTROL", {})
+    monkeypatch.setattr(subject, "_SEED_VECTORS", [("control", _vector())])
+    classification.clear()
+
+
+def _run(test: Any, vec: dict[str, Any], behaviour: str = "") -> _Module:
+    module = _Module(behaviour)
+    session = SimpleNamespace(raw=module, sh=1, has_mechanism=lambda name: name == "ML_KEM")
+    try:
+        test("vector", vec, session)
+    finally:
+        assert not module.objects  # Nothing is left behind.
+    return module
+
+
+_OTHER_SEED = _vector(seed=b"\x05" * 64)
+_BAD_SEEDS = [_vector("invalid", seed=b"\x05" * size) for size in (1, 63, 65)]
+_BAD_CT = _vector("invalid", ciphertext=_CT[:-1])
+_DECAPS = subject.test_mlkem_seed_decaps
+_KEYGEN = subject.test_mlkem_keygen_seed
+
+
+@pytest.mark.parametrize("vec", [_vector(), _OTHER_SEED, *_BAD_SEEDS, _BAD_CT])
+def test_a_correct_module_passes_the_decapsulation_vectors(vec: dict[str, Any]) -> None:
+    _run(_DECAPS, vec)
+    assert classification.get_records() == []
+
+
+def test_a_correct_module_passes_the_key_derivation_vector() -> None:
+    module = _run(_KEYGEN, _vector())
+    assert classification.get_records() == []
+    assert int(CKA_VALUE) not in module.templates[0]
+
+
+@pytest.mark.parametrize(
+    ("test", "vec", "behaviour", "outcome", "reason"),
+    [
+        (_DECAPS, _vector(), "wrong K", pytest.fail.Exception, "wrong_result"),
+        (_DECAPS, _vector(), "refuses decapsulation", pytest.xfail.Exception, "nonspec_reject"),
+        (_DECAPS, _vector(), "refuses all", pytest.xfail.Exception, "nonspec_reject"),
+        (_DECAPS, _OTHER_SEED, "refuses other seeds", pytest.xfail.Exception, "nonspec_reject"),
+        (_DECAPS, _BAD_SEEDS[2], "accepts any length", pytest.fail.Exception, "accepted_invalid"),
+        (_DECAPS, _BAD_SEEDS[0], "refuses length oddly", pytest.xfail.Exception, "nonspec_reject"),
+        (_DECAPS, _BAD_CT, "accepts any ciphertext", pytest.fail.Exception, "accepted_invalid"),
+        (_KEYGEN, _vector(), "wrong dk", pytest.fail.Exception, "wrong_result"),
+        (_KEYGEN, _vector(), "keeps no value", pytest.xfail.Exception, "honest_deviation"),
+        (_KEYGEN, _vector(), "refuses all", pytest.xfail.Exception, "nonspec_reject"),
+        (_KEYGEN, _OTHER_SEED, "refuses other seeds", pytest.xfail.Exception, "nonspec_reject"),
+        # One refused seed is not the policy of a token that imports seeds: no second try.
+        (
+            _KEYGEN,
+            _OTHER_SEED,
+            "refuses other seeds alone",
+            pytest.xfail.Exception,
+            "nonspec_reject",
+        ),
+    ],
+)
+def test_each_fault_is_reported(
+    test: Any, vec: dict[str, Any], behaviour: str, outcome: type[BaseException], reason: str
+) -> None:
+    with pytest.raises(outcome):
+        _run(test, vec, behaviour)
+    assert classification.get_records()[-1].reason == reason
+
+
+@pytest.mark.parametrize("vec", [_vector(), _BAD_SEEDS[0]])
+def test_a_token_that_needs_both_attributes_is_not_blamed(vec: dict[str, Any]) -> None:
+    try:
+        _run(_DECAPS, vec, "needs both")
+    except pytest.skip.Exception as skipped:
+        assert "CKA_SEED alone" in str(skipped)
+    else:
+        raise AssertionError("not skipped")
+    assert classification.get_records() == []
+
+
+def test_a_token_that_needs_both_attributes_gets_both_for_the_derivation() -> None:
+    module = _run(_KEYGEN, _vector(), "needs both")
+    assert classification.get_records() == []
+    assert {int(CKA_SEED), int(CKA_VALUE)} <= module.templates[-1]
+
+
+def test_every_packaged_family_is_loaded() -> None:
+    """603 seed decapsulation and 300 derivation vectors at the pinned revision."""
+    loaded = subject._load_all_mlkem_vectors(subject._SEED_FILES)
+    if not loaded:  # The vectors are fetched data.
+        return
+    assert len(loaded) == 603
+    assert len(subject._load_all_mlkem_vectors(subject._KEYGEN_SEED_FILES)) == 300

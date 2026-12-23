@@ -48,6 +48,11 @@ verdicts you may be used to seeing change; see "Changed".
   lists, session and object handles, search counts including the empty
   result, output lengths of size queries and real calls, object size,
   operation state length and `C_GenerateRandom`.
+- ML-KEM keys imported from their seed (`CKA_SEED`): the Wycheproof
+  decapsulation files with seeds (603 cases, implicit rejection included) and
+  the seed-to-key files (300 cases). A token that refuses a template with only
+  the seed is not blamed. A refused decapsulation of a valid vector is now
+  xfail; the `semi_expanded` replay passed it silently for some error codes.
 
 ### Changed
 
