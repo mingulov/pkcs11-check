@@ -405,6 +405,11 @@ def missing_corpus_witnesses(
                 witness = data_dir / "cctv" / "ML-KEM" / relpath
                 if not witness.is_file() or not witness.stat().st_size:
                     missing_witnesses.append(f"cctv/ML-KEM/{relpath} ({file_rel} consumes it)")
+            # A valid encapsulation key for the modulus check comes from Wycheproof.
+            for bits in (512, 768, 1024):
+                relpath = f"wycheproof/testvectors_v1/mlkem_{bits}_encaps_test.json"
+                if not _projection_nonempty(data_dir / relpath):
+                    missing_witnesses.append(f"{relpath} ({file_rel} consumes it)")
         if "WYCHEPROOF_DIR" in text:
             wp_dir = data_dir / "wycheproof" / "testvectors_v1"
             literals = sorted(set(re.findall(r"([A-Za-z0-9_]+_test\.json)", text)))

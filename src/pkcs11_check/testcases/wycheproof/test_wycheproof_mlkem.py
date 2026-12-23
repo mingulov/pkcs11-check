@@ -44,15 +44,16 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
-    CKR_ENCRYPTED_DATA_INVALID,
-    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._pqc_import_policy import skip_if_import_refused
 from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
@@ -84,10 +85,12 @@ _IMPORT_REJECT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
+# Codes of the C_DecapsulateKey return list (PKCS#11 v3.2 5.18.9) for a bad ciphertext.
+# CKR_ENCRYPTED_DATA_* are not in that list.
 _INVALID_CIPHERTEXT_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
-    CKR_ENCRYPTED_DATA_INVALID,
-    CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
 )
 
 _INVALID_KEY_FLAGS = frozenset(
@@ -97,13 +100,6 @@ _INVALID_KEY_FLAGS = frozenset(
     }
 )
 
-# A token may refuse a template that gives only CKA_SEED ("Tokens may reject creation
-# requests that only specify one of these values"). These codes say the template is refused.
-_SEED_ONLY_POLICY_RVS = (
-    CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-)
 # PKCS#11 v3.2 4.1.1: the codes for a seed of the wrong length.
 _BAD_SEED_REJECT_RVS = (CKR_ATTRIBUTE_VALUE_INVALID, CKR_TEMPLATE_INCONSISTENT)
 _SEED_BYTES = 64
@@ -172,8 +168,61 @@ _ALL_MLKEM_VECTORS = _load_all_mlkem_vectors()
 _SEED_VECTORS = _load_all_mlkem_vectors(_SEED_FILES)
 _KEYGEN_SEED_VECTORS = _load_all_mlkem_vectors(_KEYGEN_SEED_FILES)
 
-# Result of one seed-only import of a valid seed, per parameter set: None when it works.
-_SEED_ONLY_CONTROL: dict[int, int | None] = {}
+# Result of one import of valid key material with only CKA_SEED or only CKA_VALUE, per
+# attribute and parameter set: None when it works.
+_ONE_ATTRIBUTE_CONTROL: dict[tuple[str, int], int | None] = {}
+
+
+def _skip_if_one_attribute_refused(
+    rs: Any, ps_bits: int, attribute: str, material: bytes | None, note: str = ""
+) -> None:
+    """Skip when the token refuses even valid ``material`` given as ``attribute`` alone."""
+    if material is None:  # No vector to tell a policy from a bad key.
+        return
+    cached = (attribute, ps_bits)
+    if cached not in _ONE_ATTRIBUTE_CONTROL:
+        try:
+            if attribute == "CKA_SEED":
+                key = _import_from_seed(rs, ps_bits, material)
+            else:
+                key = _import_from_dk(rs, ps_bits, material)
+        except CkrAssertionError as exc:
+            _ONE_ATTRIBUTE_CONTROL[cached] = int(exc.rv)
+        else:
+            destroy_quietly(rs.raw, rs.sh, key)
+            _ONE_ATTRIBUTE_CONTROL[cached] = None
+    rv = _ONE_ATTRIBUTE_CONTROL[cached]
+    if rv is not None:
+        skip_if_import_refused(rv, parameter_set=f"ML-KEM-{ps_bits}", only=attribute, note=note)
+
+
+def _import_from_dk(rs: Any, ps_bits: int, dk: bytes) -> int:
+    return import_pqc_private_key(
+        rs.raw,
+        rs.sh,
+        key_type=int(CKK_ML_KEM),
+        value=dk,
+        parameter_set=_PARAM_SETS[ps_bits],
+        attrs={CKA_DECAPSULATE: True},
+    )
+
+
+def _dk_of(vec: dict[str, Any]) -> bytes:
+    return bytes.fromhex(vec["_group"].get("privateKey", vec.get("dk", "")))
+
+
+def _control_material(
+    vectors: list[tuple[str, dict[str, Any]]], ps_bits: int, attribute: str
+) -> bytes | None:
+    """Return the seed or dk of the first valid vector of the parameter set."""
+    return next(
+        (
+            bytes.fromhex(vec["seed"]) if attribute == "CKA_SEED" else _dk_of(vec)
+            for _, vec in vectors
+            if vec["_parameter_set"] == ps_bits and vec["result"] == "valid"
+        ),
+        None,
+    )
 
 
 def _check_decapsulation(
@@ -278,8 +327,7 @@ def test_mlkem_decaps(vec_id: str, vec: dict[str, Any], p11_module_session: Any)
     if not rs.has_mechanism("ML_KEM"):
         pytest.skip("ML_KEM not supported")
 
-    group = vec["_group"]
-    private_key_bytes = bytes.fromhex(group.get("privateKey", vec.get("dk", "")))
+    private_key_bytes = _dk_of(vec)
     ciphertext = bytes.fromhex(vec.get("ct", vec.get("c", "")))
     expected_ss = bytes.fromhex(vec.get("K", vec.get("ss", "")))
     result = vec["result"]
@@ -289,17 +337,12 @@ def test_mlkem_decaps(vec_id: str, vec: dict[str, Any], p11_module_session: Any)
         pytest.skip("Missing key or ciphertext in vector")
 
     # Import private key
-    param_set = _PARAM_SETS[vec["_parameter_set"]]
+    ps_bits = vec["_parameter_set"]
     try:
-        priv = import_pqc_private_key(
-            rs.raw,
-            rs.sh,
-            key_type=int(CKK_ML_KEM),
-            value=private_key_bytes,
-            parameter_set=param_set,
-            attrs={CKA_DECAPSULATE: True},
-        )
+        priv = _import_from_dk(rs, ps_bits, private_key_bytes)
     except CkrAssertionError as exc:
+        control = _control_material(_ALL_MLKEM_VECTORS, ps_bits, "CKA_VALUE")
+        _skip_if_one_attribute_refused(rs, ps_bits, "CKA_VALUE", control)
         if result == "invalid" and _INVALID_KEY_FLAGS.intersection(vec.get("flags", [])):
             reject_or_classify(
                 exc,
@@ -345,24 +388,6 @@ def _import_from_seed(rs: Any, ps_bits: int, seed: bytes, value: bytes | None = 
     return create_object(rs.raw, rs.sh, template)
 
 
-def _seed_only_refusal(rs: Any, ps_bits: int) -> int | None:
-    """Return the CKR of a seed-only import of a valid seed, or None when it works."""
-    if ps_bits not in _SEED_ONLY_CONTROL:
-        seed = next(
-            bytes.fromhex(vec["seed"])
-            for _, vec in _SEED_VECTORS
-            if vec["_parameter_set"] == ps_bits and vec["result"] == "valid"
-        )
-        try:
-            key = _import_from_seed(rs, ps_bits, seed)
-        except CkrAssertionError as exc:
-            _SEED_ONLY_CONTROL[ps_bits] = int(exc.rv)
-        else:
-            destroy_quietly(rs.raw, rs.sh, key)
-            _SEED_ONLY_CONTROL[ps_bits] = None
-    return _SEED_ONLY_CONTROL[ps_bits]
-
-
 def _reject_valid_seed(exc: CkrAssertionError, vec_id: str) -> None:
     reject_or_classify(
         exc,
@@ -390,8 +415,8 @@ def test_mlkem_seed_decaps(vec_id: str, vec: dict[str, Any], p11_module_session:
     try:
         priv = _import_from_seed(rs, ps_bits, seed)
     except CkrAssertionError as exc:
-        if _seed_only_refusal(rs, ps_bits) in _SEED_ONLY_POLICY_RVS:
-            pytest.skip("token does not import an ML-KEM key from CKA_SEED alone (permitted)")
+        control = _control_material(_SEED_VECTORS, ps_bits, "CKA_SEED")
+        _skip_if_one_attribute_refused(rs, ps_bits, "CKA_SEED", control)
         if bad_seed:
             reject_or_classify(
                 exc,
@@ -428,8 +453,7 @@ def test_mlkem_seed_decaps(vec_id: str, vec: dict[str, Any], p11_module_session:
 def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session: Any) -> None:
     """The key imported from a seed reads back as the decapsulation key of the vector.
 
-    A token that refuses a seed-only template gets CKA_SEED and CKA_VALUE together. The
-    derivation cannot be seen then; the import of a consistent pair is still checked.
+    A token that requires CKA_VALUE too does not show what it derives: skip.
     """
     rs = p11_module_session
     if not rs.has_mechanism("ML_KEM"):
@@ -441,13 +465,12 @@ def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session:
     dk = bytes.fromhex(vec["dk"])
 
     try:
-        try:
-            priv = _import_from_seed(rs, ps_bits, seed)
-        except CkrAssertionError:
-            if _seed_only_refusal(rs, ps_bits) not in _SEED_ONLY_POLICY_RVS:
-                raise
-            priv = _import_from_seed(rs, ps_bits, seed, dk)
+        priv = _import_from_seed(rs, ps_bits, seed)
     except CkrAssertionError as exc:
+        control = _control_material(_SEED_VECTORS, ps_bits, "CKA_SEED")
+        _skip_if_one_attribute_refused(
+            rs, ps_bits, "CKA_SEED", control, note="derivation not visible: "
+        )
         _reject_valid_seed(exc, vec_id)
         return
 
@@ -479,7 +502,7 @@ def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session:
                 label=label,
                 operation="C_CreateObject",
                 mechanism="CKM_ML_KEM",
-                summary=f"{label}: empty; the token keeps only the seed",
+                summary=f"{label}: reads back empty",
             )
         assert_correct(
             actual=bytes(value),

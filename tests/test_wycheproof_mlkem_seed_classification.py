@@ -21,10 +21,11 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
-    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_OK,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
+    CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases.wycheproof import test_wycheproof_mlkem as subject
 
@@ -63,6 +64,10 @@ class _Module:
         seed_only = int(CKA_VALUE) not in attrs
         if seed_only and self.behaviour.startswith("needs both"):
             return int(CKR_TEMPLATE_INCOMPLETE)
+        if seed_only and self.behaviour == "refuses seed alone as a bad value":
+            return int(CKR_ATTRIBUTE_VALUE_INVALID)
+        if self.behaviour == "no such set":
+            return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
         if self.behaviour == "refuses all":
             return int(CKR_DEVICE_ERROR)
         if self.behaviour == "refuses other seeds" and seed != _SEED:
@@ -95,7 +100,7 @@ class _Module:
         if size != len(_CT):
             if self.behaviour == "accepts any ciphertext":
                 return self._new({int(CKA_VALUE): _K}, handle)
-            return int(CKR_ENCRYPTED_DATA_LEN_RANGE)
+            return int(CKR_WRAPPED_KEY_LEN_RANGE)
         assert ctypes.string_at(ciphertext, size) == _CT
         if self.behaviour == "refuses decapsulation":
             return int(CKR_ARGUMENTS_BAD)
@@ -126,7 +131,7 @@ def _vector(result: str = "valid", seed: bytes = _SEED, ciphertext: bytes = _CT)
 
 @pytest.fixture(autouse=True)
 def _control(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(subject, "_SEED_ONLY_CONTROL", {})
+    monkeypatch.setattr(subject, "_ONE_ATTRIBUTE_CONTROL", {})
     monkeypatch.setattr(subject, "_SEED_VECTORS", [("control", _vector())])
     classification.clear()
 
@@ -174,6 +179,21 @@ def test_a_correct_module_passes_the_key_derivation_vector() -> None:
         (_KEYGEN, _vector(), "keeps no value", pytest.xfail.Exception, "honest_deviation"),
         (_KEYGEN, _vector(), "refuses all", pytest.xfail.Exception, "nonspec_reject"),
         (_KEYGEN, _OTHER_SEED, "refuses other seeds", pytest.xfail.Exception, "nonspec_reject"),
+        # CKR_ATTRIBUTE_VALUE_INVALID says the value is bad, not that both are required.
+        (
+            _DECAPS,
+            _vector(),
+            "refuses seed alone as a bad value",
+            pytest.xfail.Exception,
+            "nonspec_reject",
+        ),
+        (
+            _KEYGEN,
+            _vector(),
+            "refuses seed alone as a bad value",
+            pytest.xfail.Exception,
+            "nonspec_reject",
+        ),
         # One refused seed is not the policy of a token that imports seeds: no second try.
         (
             _KEYGEN,
@@ -192,21 +212,32 @@ def test_each_fault_is_reported(
     assert classification.get_records()[-1].reason == reason
 
 
+def _skip_of(test: Any, vec: dict[str, Any], behaviour: str) -> str:
+    try:
+        _run(test, vec, behaviour)
+    except pytest.skip.Exception as skipped:
+        assert classification.get_records() == []
+        return str(skipped)
+    raise AssertionError("not skipped")
+
+
 @pytest.mark.parametrize("vec", [_vector(), _BAD_SEEDS[0]])
 def test_a_token_that_needs_both_attributes_is_not_blamed(vec: dict[str, Any]) -> None:
-    try:
-        _run(_DECAPS, vec, "needs both")
-    except pytest.skip.Exception as skipped:
-        assert "CKA_SEED alone" in str(skipped)
-    else:
-        raise AssertionError("not skipped")
-    assert classification.get_records() == []
+    message = _skip_of(_DECAPS, vec, "needs both")
+    assert "ML-KEM-768" in message and "CKA_SEED alone" in message
+    assert "CKR_TEMPLATE_INCOMPLETE" in message
 
 
-def test_a_token_that_needs_both_attributes_gets_both_for_the_derivation() -> None:
-    module = _run(_KEYGEN, _vector(), "needs both")
-    assert classification.get_records() == []
-    assert {int(CKA_SEED), int(CKA_VALUE)} <= module.templates[-1]
+def test_a_token_that_needs_both_attributes_hides_the_derivation() -> None:
+    message = _skip_of(_KEYGEN, _vector(), "needs both")
+    assert message.startswith("derivation not visible: ML-KEM-768")
+    assert "CKR_TEMPLATE_INCOMPLETE" in message
+
+
+@pytest.mark.parametrize("test", [_DECAPS, _KEYGEN])
+def test_an_unsupported_parameter_set_is_skipped(test: Any) -> None:
+    message = _skip_of(test, _vector(), "no such set")
+    assert "ML-KEM-768" in message and "CKR_PARAMETER_SET_NOT_SUPPORTED" in message
 
 
 def test_every_packaged_family_is_loaded() -> None:

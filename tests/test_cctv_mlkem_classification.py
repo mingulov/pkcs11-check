@@ -21,9 +21,11 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_OK,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
 )
 from pkcs11_check.testcases import test_cctv_mlkem as subject
+from pkcs11_check.testcases.wycheproof import test_wycheproof_mlkem as mlkem
 from pkcs11_check.testcases.wycheproof import test_wycheproof_mlkem_encaps_modulus as modulus
 
 NO_SKIP_OR_XFAIL = True
@@ -59,12 +61,20 @@ class _Module:
         assert int(CKA_SEED) not in attrs  # The seeds of these files are not the final ones.
         value = attrs[int(CKA_VALUE)]
         if len(value) in (800, 1184, 1568):  # A public key.
+            if self.behaviour == "no such set":
+                return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
             if not self._reduced(value):
                 if self.behaviour == "rejects oddly":
                     return int(CKR_DEVICE_ERROR)
                 if self.behaviour not in ("accepts bad ek", "rejects at use"):
                     return int(CKR_ATTRIBUTE_VALUE_INVALID)
         elif self.behaviour == "needs a seed":
+            return int(CKR_TEMPLATE_INCOMPLETE)
+        elif self.behaviour == "no such set":
+            return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
+        elif self.behaviour == "refuses dk as a bad value":
+            return int(CKR_ATTRIBUTE_VALUE_INVALID)
+        elif self.behaviour == "refuses one dk" and value != bytes(2400):
             return int(CKR_TEMPLATE_INCOMPLETE)
         return self._new(attrs, handle)
 
@@ -133,12 +143,12 @@ def _vector() -> dict[str, Any]:
     }
 
 
-def _run(test: Any, behaviour: str = "") -> None:
+def _run(test: Any, behaviour: str = "", vec: dict[str, Any] | None = None) -> None:
     module = _Module(behaviour)
     session = SimpleNamespace(raw=module, sh=1, has_mechanism=lambda name: name == "ML_KEM")
     classification.clear()
     try:
-        test("vector", _vector(), session)
+        test("vector", vec or _vector(), session)
     finally:
         assert not module.objects  # Nothing is left behind.
 
@@ -147,6 +157,9 @@ def _run(test: Any, behaviour: str = "") -> None:
 def _control(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(modulus, "_SAMPLE_VALID_EK", {768: _ek(bad=False).hex()})
     monkeypatch.setattr(modulus, "_RAW_EK_IMPORT_OK", {})
+    monkeypatch.setattr(modulus, "_RAW_EK_REFUSAL", {})
+    monkeypatch.setattr(mlkem, "_ONE_ATTRIBUTE_CONTROL", {})
+    monkeypatch.setattr(subject, "_DECAPS_VECTORS", [("control", _vector())])
 
 
 @pytest.mark.parametrize(
@@ -172,7 +185,12 @@ def test_a_correct_module_passes(test: Any, behaviour: str) -> None:
             pytest.xfail.Exception,
             "nonspec_reject",
         ),
-        (subject.test_cctv_mlkem_decaps, "needs a seed", pytest.xfail.Exception, "nonspec_reject"),
+        (
+            subject.test_cctv_mlkem_decaps,
+            "refuses dk as a bad value",
+            pytest.xfail.Exception,
+            "nonspec_reject",
+        ),
         (
             subject.test_cctv_mlkem_modulus,
             "accepts bad ek",
@@ -193,6 +211,48 @@ def test_each_fault_is_reported(
     with pytest.raises(outcome):
         _run(test, behaviour)
     assert classification.get_records()[-1].reason == reason
+
+
+def _skip_of(test: Any, behaviour: str) -> str:
+    try:
+        _run(test, behaviour)
+    except pytest.skip.Exception as skipped:
+        assert classification.get_records() == []
+        return str(skipped)
+    raise AssertionError("not skipped")
+
+
+@pytest.mark.parametrize(
+    ("behaviour", "code"),
+    [
+        ("needs a seed", "CKR_TEMPLATE_INCOMPLETE"),
+        ("no such set", "CKR_PARAMETER_SET_NOT_SUPPORTED"),
+    ],
+)
+def test_a_refusal_the_token_may_make_is_skipped(behaviour: str, code: str) -> None:
+    message = _skip_of(subject.test_cctv_mlkem_decaps, behaviour)
+    assert "ML-KEM-768" in message and code in message
+
+
+def test_one_refused_dk_is_not_a_policy() -> None:
+    other = {**_vector(), "dk": b"\x01" * 2400}
+    with pytest.raises(pytest.xfail.Exception):
+        _run(subject.test_cctv_mlkem_decaps, "refuses one dk", other)
+    assert classification.get_records()[-1].reason == "nonspec_reject"
+
+
+def test_missing_encapsulation_data_is_not_blamed_on_the_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(modulus, "_SAMPLE_VALID_EK", {})
+    message = _skip_of(subject.test_cctv_mlkem_modulus, "")
+    assert "test data missing" in message and "mlkem_768_encaps_test.json" in message
+    assert "module" not in message
+
+
+def test_a_refused_raw_encapsulation_key_names_the_code() -> None:
+    message = _skip_of(subject.test_cctv_mlkem_modulus, "no such set")
+    assert "ML-KEM-768" in message and "CKR_PARAMETER_SET_NOT_SUPPORTED" in message
 
 
 def test_the_packaged_vectors() -> None:
@@ -224,7 +284,11 @@ def test_a_run_without_the_vector_files_is_seen(tmp_path: Path) -> None:
             root=tmp_path, data_dir=tmp_path, selected_files=[selected]
         )
 
-    assert len(missing()) == 12
+    assert len(missing()) == 15
+    for bits in (512, 768, 1024):
+        path = tmp_path / "wycheproof" / "testvectors_v1" / f"mlkem_{bits}_encaps_test.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"testGroups": [{"tests": [{}]}]}', encoding="utf-8")
     for kind, suffix in (
         ("strcmp", ""),
         ("unluckysample", ""),

@@ -41,7 +41,7 @@ from pkcs11_check.raw.recipes import (
     encapsulate_key,
     import_pqc_public_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ENCAPSULATE,
@@ -110,6 +110,7 @@ _MODULUS_OVERFLOW_VECTORS, _SAMPLE_VALID_EK = _load_modulus_overflow_vectors()
 # Cache the raw-ek-import capability probe per parameter set (per test process;
 # isolation runs each file in its own subprocess, so a module global is fine).
 _RAW_EK_IMPORT_OK: dict[int, bool] = {}
+_RAW_EK_REFUSAL: dict[int, int] = {}
 
 
 def _raw_ek_import_supported(rs: Any, ps_bits: int) -> bool:
@@ -149,8 +150,8 @@ def _raw_ek_import_supported(rs: Any, ps_bits: int) -> bool:
                 },
             )[0]
             ok = True
-        except CkrAssertionError:
-            ok = False
+        except CkrAssertionError as exc:
+            _RAW_EK_REFUSAL[ps_bits] = int(exc.rv)
         finally:
             if secret is not None:
                 destroy_quietly(rs.raw, rs.sh, secret)
@@ -158,6 +159,19 @@ def _raw_ek_import_supported(rs: Any, ps_bits: int) -> bool:
                 destroy_quietly(rs.raw, rs.sh, pub)
     _RAW_EK_IMPORT_OK[ps_bits] = ok
     return ok
+
+
+def _raw_ek_skip_reason(ps_bits: int) -> str:
+    """Say why :func:`_raw_ek_import_supported` returned False."""
+    if ps_bits not in _SAMPLE_VALID_EK:
+        return (
+            f"ML-KEM-{ps_bits}: test data missing: no valid encapsulation key from "
+            f"Wycheproof mlkem_{ps_bits}_encaps_test.json"
+        )
+    return (
+        f"ML-KEM-{ps_bits}: module does not support raw encapsulation-key import + "
+        f"encapsulate ({ckr_name(_RAW_EK_REFUSAL[ps_bits])})"
+    )
 
 
 @pytest.mark.parametrize(
@@ -176,7 +190,7 @@ def test_mlkem_encaps_modulus_overflow(
     ps_bits = vec["_parameter_set"]
     set_params({"mlkem": str(ps_bits)})
     if not _raw_ek_import_supported(rs, ps_bits):
-        pytest.skip("module does not support raw ML-KEM encapsulation-key import + encapsulate")
+        pytest.skip(_raw_ek_skip_reason(ps_bits))
 
     _reject_modulus_overflow_ek(
         rs, ps_bits, bytes.fromhex(vec["ek"]), f"ML-KEM-{ps_bits} ModulusOverflow ek [{vec_id}]"

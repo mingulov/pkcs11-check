@@ -20,20 +20,23 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import set_params
-from pkcs11_check.raw.recipes import destroy_quietly, import_pqc_private_key
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CKA_DECAPSULATE,
-    CKK_ML_KEM,
     CKP_ML_KEM_512,
     CKP_ML_KEM_768,
     CKP_ML_KEM_1024,
 )
 from pkcs11_check.testcases.conftest import reject_or_classify
 from pkcs11_check.testcases.data import CCTV_DIR
-from pkcs11_check.testcases.wycheproof.test_wycheproof_mlkem import _check_decapsulation
+from pkcs11_check.testcases.wycheproof.test_wycheproof_mlkem import (
+    _check_decapsulation,
+    _import_from_dk,
+    _skip_if_one_attribute_refused,
+)
 from pkcs11_check.testcases.wycheproof.test_wycheproof_mlkem_encaps_modulus import (
     _raw_ek_import_supported,
+    _raw_ek_skip_reason,
     _reject_modulus_overflow_ek,
 )
 
@@ -104,16 +107,11 @@ def test_cctv_mlkem_decaps(vec_id: str, vec: dict[str, Any], p11_module_session:
     set_params({"mlkem": str(bits)})
 
     try:
-        priv = import_pqc_private_key(
-            rs.raw,
-            rs.sh,
-            key_type=int(CKK_ML_KEM),
-            value=vec["dk"],
-            parameter_set=_PARAM_SETS[bits],
-            attrs={CKA_DECAPSULATE: True},
-        )
+        priv = _import_from_dk(rs, bits, vec["dk"])
     except CkrAssertionError as exc:
         # A token may require CKA_SEED as well, which these vectors cannot give.
+        control = next(v["dk"] for _, v in _DECAPS_VECTORS if v["_parameter_set"] == bits)
+        _skip_if_one_attribute_refused(rs, bits, "CKA_VALUE", control)
         reject_or_classify(
             exc,
             (),
@@ -140,5 +138,5 @@ def test_cctv_mlkem_modulus(vec_id: str, vec: dict[str, Any], p11_module_session
     bits = vec["_parameter_set"]
     set_params({"mlkem": str(bits)})
     if not _raw_ek_import_supported(rs, bits):
-        pytest.skip("module does not support raw ML-KEM encapsulation-key import + encapsulate")
+        pytest.skip(_raw_ek_skip_reason(bits))
     _reject_modulus_overflow_ek(rs, bits, vec["ek"], f"ML-KEM-{bits} modulus check [{vec_id}]")
