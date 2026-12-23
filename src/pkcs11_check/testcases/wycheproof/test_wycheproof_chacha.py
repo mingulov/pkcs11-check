@@ -125,7 +125,8 @@ def _chacha_decrypt_operability(rs: Any) -> OperabilityResult:
         return OperabilityResult(Operability.INCONCLUSIVE, "canonical key import unavailable")
 
 
-def _require_chacha_decrypt_operational(rs: Any, vec_id: str) -> None:
+def _require_chacha_decrypt_operational(rs: Any, vec_id: str, rv: int) -> None:
+    """``rv`` is what the vector itself got. It stays in the record in every case."""
     result = _chacha_decrypt_operability(rs)
     if result.status is Operability.WRONG_OUTPUT:
         classify(
@@ -138,6 +139,7 @@ def _require_chacha_decrypt_operational(rs: Any, vec_id: str) -> None:
         classify(
             "not_operational",
             label="CHACHA20_POLY1305:canonical-decrypt",
+            actual=rv,
             summary=not_operational_reason(
                 "CHACHA20_POLY1305:decrypt",
                 f"invalid vector was not evaluated ({result.detail})",
@@ -216,7 +218,7 @@ def test_chacha20_poly1305(p11_module_session: Any, vec_id: str, vec: dict[str, 
                 label=f"CHACHA20_POLY1305:C_Decrypt {vec_id}",
                 kind="lifecycle",
             )
-        _require_chacha_decrypt_operational(rs, vec_id)
+        _require_chacha_decrypt_operational(rs, vec_id, exc.rv)
         expected_rvs = (
             _CHACHA_NONCE_REJECT_RVS
             if "InvalidNonceSize" in vec.get("flags", [])

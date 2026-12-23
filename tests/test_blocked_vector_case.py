@@ -472,8 +472,32 @@ def test_an_operation_of_another_kind_in_between_does_not_hide_the_kept_one() ->
     assert block.previous.kept_active
 
 
+def test_case_that_goes_on_after_its_size_request_still_shows_it() -> None:
+    module = OldModule(needs=20)
+    session = make_session(module)
+
+    def run() -> None:
+        for _ in range(2):
+            try:
+                recipes.decrypt_single(
+                    session.raw, session.sh, 1, CKM_CHACHA20_POLY1305, b"x", output_size_hint=4
+                )
+            except CkrAssertionError as exc:
+                last = exc
+        reject_or_classify(last, (), label="last", kind="lifecycle")
+
+    with pytest.raises(pytest.xfail.Exception):
+        evaluate_case(session, run)
+    seen = [(r.label, r.operation, r.actual_ckr, r.outcome) for r in classification.get_records()]
+    assert seen == [
+        ("last", None, "CKR_OPERATION_ACTIVE", "xfail"),
+        ("output buffer size", "C_Decrypt", "CKR_BUFFER_TOO_SMALL", "xfail"),
+    ]
+
+
+@pytest.mark.parametrize("canonical", [True, False], ids=["probe-runs", "probe-inconclusive"])
 def test_chacha_case_blocked_by_its_own_size_request_still_shows_it(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, canonical: bool
 ) -> None:
     """An invalid vector asks a probe after the refusal, and the probe cannot start."""
     module = OldModule(needs=20)
@@ -490,6 +514,8 @@ def test_chacha_case_blocked_by_its_own_size_request_still_shows_it(
         "tag": "00" * 16,
         "result": "invalid",
     }
+    valid = {**vec, "result": "valid"}
+    monkeypatch.setattr(chacha, "_CHACHA_CANONICAL_VECTOR", valid if canonical else None)
     _operability.reset_operability_cache()
     try:
         for _ in range(2):
