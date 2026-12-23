@@ -19,15 +19,17 @@ class TestBuildProvisioningReportEmpty:
             "ran_via_unwrap": 0,
             "ran_via_external": 0,
             "skipped_no_path": 0,
+            "refused_import": 0,
         }
 
-    def test_empty_counter_has_all_four_total_keys(self) -> None:
+    def test_empty_counter_has_every_total_key(self) -> None:
         result = _build_provisioning_report(Counter())
         assert set(result["totals"].keys()) == {
             "ran_via_create",
             "ran_via_unwrap",
             "ran_via_external",
             "skipped_no_path",
+            "refused_import",
         }
 
 

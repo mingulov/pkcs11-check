@@ -65,6 +65,9 @@ from pkcs11_check._plugin_report_attach import (
     _is_previous_item_setup_failure as _is_previous_item_setup_failure,
 )
 from pkcs11_check._plugin_report_attach import (
+    _judge_unjudged_refusal as _judge_unjudged_refusal,
+)
+from pkcs11_check._plugin_report_attach import (
     _last_rv_trace as _last_rv_trace,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -643,6 +646,13 @@ def pytest_configure(config: pytest.Config) -> None:
         except AdmissionError as exc:
             raise pytest.UsageError(str(exc)) from exc
 
+    if config.getoption("p11_module", default=None):
+        from pkcs11_check.core._durability_io import durability_dir
+        from pkcs11_check.core.provider_workers import WORKER_ENV
+        from pkcs11_check.raw.rv import share_accepted
+
+        share_accepted(durability_dir(), os.environ.get(WORKER_ENV, ""))
+
     for marker in MARKER_DEFINITIONS:
         config.addinivalue_line("markers", f"{marker.name}: {marker.description}")
     # Phase-attribution wrappers live in their own pluggy plugin, registered
@@ -1080,6 +1090,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     # downgrade their setup or call failures to checker capability gaps.
     if report.failed and _is_testcase_item(item):
         _convert_missing_function_to_skip(report, call)
+        _judge_unjudged_refusal(item, report, call)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
     _attach_check_evidence_to_report(item, report)

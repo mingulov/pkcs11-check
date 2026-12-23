@@ -17,10 +17,12 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_DERIVE,
+    CKA_KEY_TYPE,
     CKA_PRIME_1,
     CKA_PRIME_2,
     CKA_PRIVATE_EXPONENT,
     CKA_VALUE,
+    CKA_VALUE_LEN,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
@@ -28,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases.ckr import test_ckr_object as subject
@@ -85,8 +88,13 @@ class _Module:
         return int(CKR_OK)
 
     def C_DeriveKey(  # noqa: N802
-        self, _sh: int, mech: Any, base: int, _tmpl: Any, _count: int, out: Any
+        self, _sh: int, mech: Any, base: int, tmpl: Any, count: int, out: Any
     ) -> int:
+        types = {int(tmpl[i].type) for i in range(count)}
+        if int(CKA_KEY_TYPE) in types and int(CKA_VALUE_LEN) not in types:
+            return int(
+                CKR_TEMPLATE_INCOMPLETE
+            )  # v3.2 section 6.43.3: a generic secret has no length
         second = CK_OBJECT_HANDLE.from_address(mech._obj.pParameter).value
         if "derive_broken" in self.bugs:
             return int(CKR_DEVICE_ERROR)

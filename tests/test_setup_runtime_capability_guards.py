@@ -904,6 +904,9 @@ def test_legacy_access_extra_session_capacity_reject_is_skip(
         "_raw_open_session" if hasattr(test_access, "_raw_open_session") else "raw_open_session"
     )
     monkeypatch.setattr(test_access, open_attr, _open_session_limit)
+    monkeypatch.setattr(
+        test_access, "skip_unless_generate_random_supported", lambda *_a, **_k: None
+    )
     rs = SimpleNamespace(raw=object(), slot_id=1)
 
     assert_skips(

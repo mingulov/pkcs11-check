@@ -645,7 +645,13 @@ def extract_provisioning_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     Returns a merged dict with ``by_class`` and ``totals``, or None if no
     ProvisioningReport entries are found.
     """
-    _methods = ("ran_via_create", "ran_via_unwrap", "ran_via_external", "skipped_no_path")
+    _methods = (
+        "ran_via_create",
+        "ran_via_unwrap",
+        "ran_via_external",
+        "skipped_no_path",
+        "refused_import",
+    )
     by_class: dict[str, dict[str, int]] = {}
     found = False
 
@@ -2063,6 +2069,19 @@ def _emit_external_provision_banner(n: int) -> None:
             style="bold yellow",
         )
     )
+
+
+def announce_provisioning(totals: dict[str, int]) -> None:
+    """Tell the reader of a run what its keys say about the coverage."""
+    if totals.get("ran_via_external", 0) > 0:
+        _emit_external_provision_banner(totals["ran_via_external"])
+    if refused := totals.get("refused_import", 0):
+        Console(stderr=True).print(
+            f"The token refused {refused} key or object imports. Tests that need them are"
+            " expected failures: what they check was not checked.",
+            style="yellow",
+            highlight=False,
+        )
 
 
 # Pseudo-unit owning session-global lifecycle records (C_Finalize teardown),

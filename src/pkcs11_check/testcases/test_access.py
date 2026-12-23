@@ -15,6 +15,7 @@ import pytest
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     login_user,
+    logout,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as _raw_open_session,
@@ -30,6 +31,7 @@ from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
+    CKA_PRIVATE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKO_PRIVATE_KEY,
@@ -41,6 +43,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     get_pin_bytes,
     is_known_error,
+    skip_unless_generate_random_supported,
     xfail_if_known_ckr,
 )
 
@@ -124,6 +127,7 @@ class TestSessionTypes:
     def test_ro_session_can_read(self, p11_raw_session: Any, p11_config: Any) -> None:
         """R/O session can still read objects and generate random."""
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs, length=32)
         pin_bytes = get_pin_bytes(p11_config)
         flags = CKF_SERIAL_SESSION  # RO
         ro_sh = raw_open_session(rs.raw, rs.slot_id, flags)
@@ -139,18 +143,22 @@ class TestSessionTypes:
 class TestLoginStates:
     """Test behavior in different login states."""
 
-    def test_public_session_no_private_keys(self, p11_raw_session: Any) -> None:
-        """Without login, private objects should not be visible."""
+    def test_public_session_no_private_keys(self, p11_raw_session: Any, p11_config: Any) -> None:
+        """Without login, private objects should not be visible.
+
+        A login applies to every session with the token, so the user logs out first.
+        A private key may be a public object (``CKA_PRIVATE`` false); that one is visible.
+        """
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION  # RO, no login
-        pub_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        pin_bytes = get_pin_bytes(p11_config)
+        if pin_bytes is not None:
+            logout(rs.raw, rs.sh)
         try:
-            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY})
-            priv_keys = find_objects(rs.raw, pub_sh, tmpl)
-            # Should be empty (no login = no access to private objects)
-            assert len(priv_keys) == 0
+            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY, CKA_PRIVATE: True})
+            assert find_objects(rs.raw, rs.sh, tmpl) == []
         finally:
-            close_session_quietly(rs.raw, pub_sh)
+            if pin_bytes is not None:
+                login_user(rs.raw, rs.sh, CKU_USER, pin_bytes)
 
     def test_user_session_can_see_private(self, p11_raw_session: Any) -> None:
         """Logged-in user session can create and find private objects."""
