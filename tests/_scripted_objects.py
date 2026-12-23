@@ -10,6 +10,7 @@ from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_SENSITIVE,
     CKA_VALUE,
+    CKF_WRITE_PROTECTED,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
@@ -109,6 +110,10 @@ class ObjectStore:
         return int(CKR_OK)
 
     def C_FindObjectsFinal(self, session: int) -> int:  # noqa: N802
+        return int(CKR_OK)
+
+    def C_GetTokenInfo(self, slot: int, info: Any) -> int:  # noqa: N802
+        info._obj.flags = int(CKF_WRITE_PROTECTED) if self.fault == "write_protected" else 0
         return int(CKR_OK)
 
 

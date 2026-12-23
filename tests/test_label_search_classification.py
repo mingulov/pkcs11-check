@@ -49,7 +49,8 @@ class _Module(ObjectStore):
         self.made_token_object |= token
         # The probe for certificate storage has no label.
         labelled = int(CKA_LABEL) in attributes
-        if labelled and self.fault == ("write_protected" if token else "session_write_protected"):
+        faults = ("write_protected", "no_flag") if token else ("session_write_protected",)
+        if labelled and self.fault in faults:
             return int(CKR_TOKEN_WRITE_PROTECTED)
         return super().add(attributes, out, operation)
 
@@ -126,6 +127,11 @@ def test_no_token_certificate_on_a_write_protected_token() -> None:
     assert_skips(_change, "write_protected", True, match="write-protected")
     with pytest.raises(pytest.xfail.Exception):
         _change("session_write_protected", False)
+
+
+def test_a_token_that_only_says_it_is_write_protected_is_not_skipped() -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _change("no_flag", True)
 
 
 @pytest.mark.parametrize("token", [False, True])

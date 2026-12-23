@@ -84,7 +84,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases.conftest import negative_rv_record
+from pkcs11_check.testcases.conftest import negative_rv_record, skip_if_token_write_protected
 
 pytestmark = [pytest.mark.pqc]
 
@@ -865,8 +865,8 @@ def _signing_session(rs: Any, *, reopen: bool) -> Iterator[int]:
         close_session_quietly(rs.raw, sh)
 
 
-def _count_hss_keys(rs: Any, sh: int, priv: int, counts: list[int]) -> None:
-    """Add CKA_HSS_KEYS_REMAINING to *counts*, or record why there is no number."""
+def _count_hss_keys(rs: Any, sh: int, priv: int, counts: dict[int, int], signed: int) -> None:
+    """Add CKA_HSS_KEYS_REMAINING after *signed* signatures, or record why there is none."""
     label = "HSS:CKA_HSS_KEYS_REMAINING"
     try:
         attrs = read_attributes(rs.raw, sh, priv, [CKA_HSS_KEYS_REMAINING])
@@ -885,7 +885,7 @@ def _count_hss_keys(rs: Any, sh: int, priv: int, counts: list[int]) -> None:
     if value is MISSING_ATTRIBUTE:
         return
     if type(value) is int:
-        counts.append(value)
+        counts[signed] = value
         return
     classification.record_as(
         "wrong_result",
@@ -937,7 +937,8 @@ class TestHSSState:
 
         With new sessions the key is a token object that signs in one session after the other.
         A module may reserve leaves in blocks: the counter may then stay the same for some
-        signatures and go down by more than one at once.
+        signatures and go down by more than one at once. It never promises more signatures
+        than are left.
         """
         rs = p11_raw_session
         _skip_if_no(rs, "HSS")
@@ -948,18 +949,18 @@ class TestHSSState:
                 return _generate_hss_keypair(rs, token=reopen)
             except CkrAssertionError as exc:
                 if reopen and exc.rv == CKR_TOKEN_WRITE_PROTECTED:
-                    pytest.skip("The token is write-protected, so there is no HSS token key")
+                    skip_if_token_write_protected(rs.raw, rs.slot_id)
                 raise
 
         pub, priv = _try_keygen(generate, rs, "HSS")
         try:
             leaves: list[int] = []
-            counts: list[int] = []
-            _count_hss_keys(rs, rs.sh, priv, counts)
+            counts: dict[int, int] = {}
+            _count_hss_keys(rs, rs.sh, priv, counts, 0)
             for number in range(_HSS_SIGNATURES):
                 with _signing_session(rs, reopen=reopen) as sh:
                     leaves.append(_sign_hss(rs, sh, priv, _MESSAGE + bytes([number])))
-                    _count_hss_keys(rs, sh, priv, counts)
+                    _count_hss_keys(rs, sh, priv, counts, number + 1)
         finally:
             _destroy_pair(rs, pub, priv)
         if len(set(leaves)) < len(leaves):
@@ -972,9 +973,9 @@ class TestHSSState:
                 summary=f"HSS signatures of different messages used the leaves {leaves}",
                 detail={"leaves": leaves},
             )
-        rising = any(after > before for before, after in pairwise(counts))
-        stuck = len(counts) > 1 and counts[-1] >= counts[0]
-        if rising or stuck or max(counts, default=0) > _HSS_LEAVES:
+        rising = any(after > before for before, after in pairwise(counts.values()))
+        too_many = any(count > _HSS_LEAVES - signed for signed, count in counts.items())
+        if rising or too_many:
             classification.record_as(
                 "self_contradiction",
                 kind="metadata",
@@ -982,10 +983,10 @@ class TestHSSState:
                 operation="C_GetAttributeValue",
                 inherit_mechanism=False,
                 summary=(
-                    f"CKA_HSS_KEYS_REMAINING of a key with {_HSS_LEAVES} leaves was {counts} "
-                    "before the first and after each signature"
+                    f"CKA_HSS_KEYS_REMAINING of a key with {_HSS_LEAVES} leaves was "
+                    f"{list(counts.values())} after {list(counts)} signatures"
                 ),
-                detail={"keys_remaining": counts},
+                detail={"keys_remaining": list(counts.values())},
             )
         classification.raise_strongest(classification.get_records())
 

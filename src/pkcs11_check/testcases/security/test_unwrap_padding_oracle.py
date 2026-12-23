@@ -171,7 +171,7 @@ def _unwrap(rs: Any, key: int, ciphertext: bytes, attrs: Mapping[Any, Any]) -> _
         for name in (CKA_VALUE, CKA_VALUE_LEN):
             try:
                 found[name] = read_attributes(rs.raw, rs.sh, handle.value, [name]).get(name)
-            except CkrAssertionError:
+            except CkrAssertionError:  # audit-ok: an unreadable key is reported below
                 continue  # A sensitive key, for example. The other one can still be read.
     finally:
         destroy_quietly(rs.raw, rs.sh, handle.value)

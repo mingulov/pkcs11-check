@@ -45,7 +45,11 @@ from pkcs11_check.testcases._exact_search import (
     observe_exact_search,
 )
 from pkcs11_check.testcases._object_labels import new_object_label
-from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify
+from pkcs11_check.testcases.conftest import (
+    assert_correct,
+    reject_or_classify,
+    skip_if_token_write_protected,
+)
 from pkcs11_check.testcases.x509.conftest import (
     classify_positive_ckr,
     import_cert_object,
@@ -204,7 +208,7 @@ class TestCertificateLifecycle:
             )
         except CkrAssertionError as exc:
             if token and exc.rv == CKR_TOKEN_WRITE_PROTECTED:
-                pytest.skip("The token is write-protected, so there is no token certificate")
+                skip_if_token_write_protected(rs.raw, rs.slot_id)
             classify_positive_ckr(
                 exc,
                 label="X509:certificate creation for a label change",
