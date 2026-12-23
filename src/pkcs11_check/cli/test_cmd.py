@@ -11,7 +11,7 @@ import tempfile
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
@@ -2551,6 +2551,18 @@ def _worker_recheck(module: Path, interface: str, timeout: int) -> Recheck:
     return recheck
 
 
+def _cases_by_unit(
+    root: Path, assigned: Iterable[str], forms: Mapping[str, tuple[str, str]]
+) -> dict[str, set[str]]:
+    """The planned cases behind each unit the runner can record: a file, or one test."""
+    cases: dict[str, set[str]] = {}
+    for portable in assigned:
+        file_unit = str(root / portable.partition("::")[0])
+        for unit in (file_unit, *_nodeid_spellings(file_unit, forms[portable][1])):
+            cases.setdefault(unit, set()).add(portable)
+    return cases
+
+
 def _run_planned_shard(
     *,
     binding: Any,
@@ -3251,10 +3263,7 @@ def _run_planned_shard(
                 # the runner's fingerprint refusal preserves started.
                 _prior_units_state = load_run_state(state_file)
                 if _prior_units_state is not None and _prior_units_state.units:
-                    _assigned_units: dict[str, set[str]] = {}
-                    for _p in assigned_set:
-                        _assigned_units.setdefault(str(root / _p.partition("::")[0]), set()).add(_p)
-                        _assigned_units.setdefault(forms_by_portable[_p][1], set()).add(_p)
+                    _assigned_units = _cases_by_unit(root, assigned_set, forms_by_portable)
                     _candidate = [u for u in _prior_units_state.units if u in _assigned_units]
                     if _candidate and len(_candidate) == len(_prior_units_state.units):
                         units = _candidate
@@ -3617,12 +3626,7 @@ def _run_planned_shard(
                     else:
                         accounted[portable_id] = str(outcome)
                 # Unit membership for overlays (file unit and node unit keys).
-                assigned_by_unit: dict[str, set[str]] = {}
-                for _portable in assigned_set:
-                    _display, _canonical = forms_by_portable[_portable]
-                    _file_unit = str(root / _portable.partition("::")[0])
-                    for _key in (_file_unit, *_nodeid_spellings(_file_unit, _canonical)):
-                        assigned_by_unit.setdefault(_key, set()).add(_portable)
+                assigned_by_unit = _cases_by_unit(root, assigned_set, forms_by_portable)
                 units_set = set(units)
                 # File-keyed synthetics are unrepresented in accounted:
                 # normalize their counts out here; the state overlay
