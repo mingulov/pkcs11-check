@@ -20,7 +20,7 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import classify, xfail_as
+from pkcs11_check.classification import classify, raise_strongest, xfail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, to_ubyte_buf
@@ -30,8 +30,14 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKF_MESSAGE_ENCRYPT,
     CKF_MESSAGE_SIGN,
     CKF_MESSAGE_VERIFY,
+    CKG,
+    CKG_GENERATE,
+    CKG_GENERATE_COUNTER,
+    CKG_GENERATE_COUNTER_XOR,
+    CKG_GENERATE_RANDOM,
     CKK_GENERIC_SECRET,
     CKM,
     CKM_BLAKE2B_160_HMAC,
@@ -50,6 +56,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases.conftest import (
@@ -1157,6 +1164,32 @@ def _xfail_missing_gcm_decrypt_function(operation: str) -> NoReturn:
     )
 
 
+_GENERATORS = (
+    CKG_GENERATE,
+    CKG_GENERATE_COUNTER,
+    CKG_GENERATE_COUNTER_XOR,
+    CKG_GENERATE_RANDOM,
+)
+_GENERATED_IV_CASES = (generated_iv.GCM, generated_iv.CCM)
+
+
+def _check_generated_ivs(
+    rs: RawSession, case: generated_iv.AeadCase, generator: CKG, **options: Any
+) -> None:
+    if not rs.has_mechanism(case.name):
+        pytest.skip(f"{case.name} not supported")
+    if not rs.has_mechanism_flag(case.name, int(CKF_MESSAGE_ENCRYPT)):
+        pytest.skip(f"{case.name} does not advertise CKF_MESSAGE_ENCRYPT")
+    _require_message_functions(
+        rs, "C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"
+    )
+    key, key_value = generated_iv.make_key(rs, case)
+    try:
+        generated_iv.check_generated_ivs(rs, case, generator, key, key_value, **options)
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
+
+
 class TestMessageEncrypt:
     """v3.0 C_MessageEncrypt* API tests."""
 
@@ -1482,21 +1515,13 @@ class TestMessageEncrypt:
         if not rs.has_mechanism("AES_GCM"):
             pytest.skip("CKM_AES_GCM not supported")
 
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
         from pkcs11_check.compliance import ComplianceLevel, note
-        from pkcs11_check.raw.pack_mechanisms import (
-            mech_gcm_message,
-            mech_gcm_message_generated_iv,
-        )
         from pkcs11_check.raw.recipes import destroy_quietly, get_mechanism_info
         from pkcs11_check.raw.types_std import (
             CK_ULONG,
             CKA_DECRYPT,
             CKA_ENCRYPT,
             CKA_TOKEN,
-            CKF_MESSAGE_ENCRYPT,
-            CKG_GENERATE,
             CKK_AES,
             CKM_AES_GCM,
             CKR_OK,
@@ -1524,17 +1549,13 @@ class TestMessageEncrypt:
             attrs={CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True},
         )
         try:
-            init_mech = mech_gcm_message(CKM_AES_GCM, b"\x00" * 12, tag_bits=128)
+            case = generated_iv.GCM
+            init_mech = case.params(CKG_GENERATE, 0)
             rv = rs.raw.C_MessageEncryptInit(rs.sh, init_mech.byref(), key)
             _xfail_if_message_init_rejected(rv, label="C_MessageEncryptInit (CKM_AES_GCM)")
             assert rv == CKR_OK, f"C_MessageEncryptInit failed: 0x{rv:08x}"
             with _ended_on_failure(rs, "C_MessageEncryptFinal"):
-                msg_mech = mech_gcm_message_generated_iv(
-                    CKM_AES_GCM,
-                    iv_len=12,
-                    iv_generator=CKG_GENERATE,
-                    tag_bits=128,
-                )
+                msg_mech = case.params(CKG_GENERATE, 0)
                 msg_params = msg_mech.params
                 guard = 0x9C
                 guard_size = 32
@@ -1548,14 +1569,15 @@ class TestMessageEncrypt:
                     ]
 
                 probe = GeneratedOutputProbe()
+                probe.iv[:] = generated_iv.PATTERN
                 for idx in range(guard_size):
                     probe.iv_guard[idx] = guard
                     probe.tag_guard[idx] = guard
                 msg_params.pIv = ctypes.cast(probe.iv, ctypes.c_void_p)
                 msg_params.pTag = ctypes.cast(probe.tag, ctypes.c_void_p)
 
-                plaintext = b"generated IV through message API"
-                aad = b"message-generated-iv-aad"
+                plaintext = generated_iv.PLAINTEXT
+                aad = generated_iv.AAD
                 pt_buf = to_ubyte_buf(plaintext)
                 aad_buf = to_ubyte_buf(aad)
                 ct_len = CK_ULONG(len(plaintext) + 16)
@@ -1590,9 +1612,10 @@ class TestMessageEncrypt:
             iv = bytes(probe.iv)
             tag = bytes(probe.tag)
             ciphertext = bytes(ct_buf[: ct_len.value])
-            assert any(iv), "C_EncryptMessage did not write generated IV to pIv"
             assert any(tag), "C_EncryptMessage did not write GCM tag to pTag"
-            assert AESGCM(key_bytes).decrypt(iv, ciphertext + tag, aad) == plaintext
+            # Any first value is right, also zero: decryption shows whether it is the used one.
+            message = generated_iv.Message(rs.sh, 1, iv, ciphertext + tag)
+            raise_strongest(generated_iv.judge(case, CKG_GENERATE, [message], key_value=key_bytes))
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1605,21 +1628,13 @@ class TestMessageEncrypt:
         if not rs.has_mechanism("AES_CCM"):
             pytest.skip("CKM_AES_CCM not supported")
 
-        from cryptography.hazmat.primitives.ciphers.aead import AESCCM
-
         from pkcs11_check.compliance import ComplianceLevel, note
-        from pkcs11_check.raw.pack_mechanisms import (
-            mech_ccm_message,
-            mech_ccm_message_generated_nonce,
-        )
         from pkcs11_check.raw.recipes import destroy_quietly, get_mechanism_info
         from pkcs11_check.raw.types_std import (
             CK_ULONG,
             CKA_DECRYPT,
             CKA_ENCRYPT,
             CKA_TOKEN,
-            CKF_MESSAGE_ENCRYPT,
-            CKG_GENERATE,
             CKK_AES,
             CKM_AES_CCM,
             CKR_OK,
@@ -1640,8 +1655,8 @@ class TestMessageEncrypt:
         )
 
         key_bytes = bytes(range(16))
-        plaintext = b"generated nonce through message API"
-        aad = b"message-generated-ccm-aad"
+        plaintext = generated_iv.PLAINTEXT
+        aad = generated_iv.AAD
         key = import_secret_key_negotiated(
             rs,
             CKK_AES,
@@ -1649,20 +1664,13 @@ class TestMessageEncrypt:
             attrs={CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True},
         )
         try:
-            init_mech = mech_ccm_message(
-                CKM_AES_CCM, b"\x00" * 12, data_len=len(plaintext), mac_len=16
-            )
+            case = generated_iv.CCM
+            init_mech = case.params(CKG_GENERATE, 0)
             rv = rs.raw.C_MessageEncryptInit(rs.sh, init_mech.byref(), key)
             _xfail_if_message_init_rejected(rv, label="C_MessageEncryptInit (CKM_AES_CCM)")
             assert rv == CKR_OK, f"C_MessageEncryptInit failed: 0x{rv:08x}"
             with _ended_on_failure(rs, "C_MessageEncryptFinal"):
-                msg_mech = mech_ccm_message_generated_nonce(
-                    CKM_AES_CCM,
-                    data_len=len(plaintext),
-                    nonce_len=12,
-                    nonce_generator=CKG_GENERATE,
-                    mac_len=16,
-                )
+                msg_mech = case.params(CKG_GENERATE, 0)
                 msg_params = msg_mech.params
                 pt_buf = to_ubyte_buf(plaintext)
                 aad_buf = to_ubyte_buf(aad)
@@ -1688,13 +1696,31 @@ class TestMessageEncrypt:
             nonce = msg_mech.buffer_bytes("nonce")
             mac = msg_mech.buffer_bytes("mac")
             ciphertext = bytes(ct_buf[: ct_len.value])
-            assert any(nonce), "C_EncryptMessage did not write generated nonce"
             assert any(mac), "C_EncryptMessage did not write CCM MAC"
-            assert (
-                AESCCM(key_bytes, tag_length=16).decrypt(nonce, ciphertext + mac, aad) == plaintext
-            )
+            message = generated_iv.Message(rs.sh, 1, nonce, ciphertext + mac)
+            raise_strongest(generated_iv.judge(case, CKG_GENERATE, [message], key_value=key_bytes))
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+    @pytest.mark.needs_function("C_MessageEncryptInit")
+    @pytest.mark.parametrize("generator", _GENERATORS, ids=str)
+    @pytest.mark.parametrize("case", _GENERATED_IV_CASES, ids=lambda case: case.name)
+    def test_generated_iv_is_never_used_twice(
+        self, p11_module_session: RawSession, case: generated_iv.AeadCase, generator: CKG
+    ) -> None:
+        """No generated IV repeats under one key, also not in a new operation or session."""
+        _check_generated_ivs(p11_module_session, case, generator)
+
+    @pytest.mark.needs_function("C_MessageEncryptInit")
+    @pytest.mark.parametrize("generator", _GENERATORS, ids=str)
+    @pytest.mark.parametrize("case", _GENERATED_IV_CASES, ids=lambda case: case.name)
+    def test_generated_iv_keeps_the_fixed_bits(
+        self, p11_module_session: RawSession, case: generated_iv.AeadCase, generator: CKG
+    ) -> None:
+        """The first ulIvFixedBits bits stay as given, and the rest still never repeats."""
+        _check_generated_ivs(
+            p11_module_session, case, generator, fixed_bits=32, new_operations=False
+        )
 
     @pytest.mark.needs_function("C_MessageEncryptInit")
     def test_message_encrypt_rejects_decrypt_only_key(self, p11_module_session: RawSession) -> None:

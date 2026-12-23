@@ -1,0 +1,393 @@
+"""IVs and nonces that the token generates in the message API: are they ever used twice?
+
+PKCS#11 v3.2 section 6.13.7 says of ``ivGenerator`` and ``nonceGenerator``: "Each IV must be
+unique for a given session." So a repeat under one key fails inside one operation and also
+after a new ``C_MessageEncryptInit`` in the same session. The text promises nothing across two
+sessions, and "the initial IV counter is zero" even allows a counter to start again there. AES-GCM
+and AES-CCM still lose their protection (NIST SP 800-38D section 8), so such a repeat is a noted
+deviation. The first value is free: a counter starts at zero.
+
+A repeat is proven by the output: all messages have the same plaintext and associated data, so
+ciphertext and tag are equal exactly when the IV that was used is equal.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from ctypes import byref
+from dataclasses import dataclass
+from typing import Any, NamedTuple
+
+import pytest
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
+
+from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
+from pkcs11_check.raw.pack import PackedMechanism
+from pkcs11_check.raw.pack_mechanisms import (
+    mech_ccm_message_generated_nonce,
+    mech_gcm_message_generated_iv,
+)
+from pkcs11_check.raw.recipes import read_attributes, to_ubyte_buf
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
+from pkcs11_check.raw.types_std import (
+    CK_ULONG,
+    CKA_DECRYPT,
+    CKA_ENCRYPT,
+    CKA_EXTRACTABLE,
+    CKA_SENSITIVE,
+    CKA_TOKEN,
+    CKA_VALUE,
+    CKF_SERIAL_SESSION,
+    CKG,
+    CKG_GENERATE,
+    CKM,
+    CKM_AES_CCM,
+    CKM_AES_GCM,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
+    CKR_SESSION_COUNT,
+)
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
+from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
+
+IV_LEN = 12
+TAG_LEN = 16
+#: What the IV buffer holds before each call, so that one the module never wrote shows it.
+#: CKG_GENERATE_COUNTER_XOR takes it as its input, which must not vary from call to call.
+PATTERN = bytes(range(0xA1, 0xA1 + IV_LEN))
+PLAINTEXT = b"one plaintext for every message!"
+AAD = b"generated-iv-aad"
+
+_SPEC_REF = "PKCS#11 v3.2 section 6.13.7"
+
+
+@dataclass(frozen=True)
+class AeadCase:
+    """One AEAD mechanism whose message parameters have a generator."""
+
+    name: str
+    mechanism: CKM
+    iv_buffer: str
+    tag_buffer: str
+    iv_field: str
+
+    def params(self, generator: CKG, fixed_bits: int) -> PackedMechanism:
+        """Pack message parameters whose IV buffer holds PATTERN."""
+        if self.mechanism == CKM_AES_GCM:
+            packed = mech_gcm_message_generated_iv(
+                self.mechanism,
+                iv_len=IV_LEN,
+                iv_fixed_bits=fixed_bits,
+                iv_generator=generator,
+                tag_bits=TAG_LEN * 8,
+            )
+        else:
+            packed = mech_ccm_message_generated_nonce(
+                self.mechanism,
+                data_len=len(PLAINTEXT),
+                nonce_len=IV_LEN,
+                nonce_fixed_bits=fixed_bits,
+                nonce_generator=generator,
+                mac_len=TAG_LEN,
+            )
+        fill_pattern(packed, self.iv_buffer)
+        return packed
+
+    def opens(self, key_value: bytes, message: Message) -> bool:
+        """Whether the message decrypts with the IV that the module reported."""
+        cipher = (
+            AESGCM(key_value)
+            if self.mechanism == CKM_AES_GCM
+            else AESCCM(key_value, tag_length=TAG_LEN)
+        )
+        try:
+            return cipher.decrypt(message.iv, message.output, AAD) == PLAINTEXT
+        except InvalidTag:
+            return False
+
+
+GCM = AeadCase("CKM_AES_GCM", CKM_AES_GCM, "iv", "tag", "pIv")
+CCM = AeadCase("CKM_AES_CCM", CKM_AES_CCM, "nonce", "mac", "pNonce")
+
+
+class Message(NamedTuple):
+    """One encrypted message: where it was made, the reported IV, ciphertext and tag."""
+
+    session: int
+    operation: int
+    iv: bytes
+    output: bytes
+
+
+class _RefusedError(Exception):
+    """A step of the message API was refused."""
+
+    def __init__(self, function: str, rv: int) -> None:
+        super().__init__(f"{function}: {ckr_name(rv)}")
+        self.function = function
+        self.rv = rv
+
+
+def fill_pattern(packed: PackedMechanism, buffer: str) -> None:
+    """Fill an output buffer of the mechanism parameters with PATTERN."""
+    storage, length = packed.buffer_storage(buffer)
+    ctypes.memmove(storage, PATTERN[:length], min(length, len(PATTERN)))
+
+
+def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
+    """Generate a fresh AES key, and read its value where the module shows it."""
+    key = gen_aes_key_or_xfail(
+        rs,
+        256,
+        attrs={
+            CKA_TOKEN: False,
+            CKA_ENCRYPT: True,
+            CKA_DECRYPT: True,
+            CKA_SENSITIVE: False,
+            CKA_EXTRACTABLE: True,
+        },
+        purpose=f"{case.name} generated-IV key",
+    )
+    value = attr_or_record(
+        read_attributes(rs.raw, rs.sh, key, [CKA_VALUE]),
+        CKA_VALUE,
+        label=f"{case.name}: generated-IV key CKA_VALUE readback",
+        reason="not_operational",
+        inherit_mechanism=False,
+    )
+    # Without the value the outputs still show a repeat; only the reported IV stays unproven.
+    if value is MISSING_ATTRIBUTE or not isinstance(value, bytes) or len(value) != 32:
+        return key, None
+    return key, value
+
+
+def _encrypt(
+    rs: Any,
+    session: int,
+    case: AeadCase,
+    key: int,
+    generator: CKG,
+    fixed_bits: int,
+    *,
+    count: int,
+    operation: int,
+    messages: list[Message],
+) -> None:
+    """Run one message operation and append its messages."""
+    init = case.params(generator, fixed_bits)
+    rv = int(rs.raw.C_MessageEncryptInit(session, init.byref(), key))
+    if rv != CKR_OK:
+        raise _RefusedError("C_MessageEncryptInit", rv)
+    refused = None
+    for _ in range(count):
+        packed = case.params(generator, fixed_bits)
+        length = CK_ULONG(len(PLAINTEXT) + TAG_LEN)
+        out = (ctypes.c_ubyte * length.value)()
+        rv = int(
+            rs.raw.C_EncryptMessage(
+                session,
+                byref(packed.params),
+                ctypes.sizeof(packed.params),
+                to_ubyte_buf(AAD),
+                len(AAD),
+                to_ubyte_buf(PLAINTEXT),
+                len(PLAINTEXT),
+                out,
+                byref(length),
+            )
+        )
+        if rv != CKR_OK:
+            refused = _RefusedError("C_EncryptMessage", rv)
+            break
+        output = bytes(out[: length.value]) + packed.buffer_bytes(case.tag_buffer)
+        messages.append(Message(session, operation, packed.buffer_bytes(case.iv_buffer), output))
+    final = int(rs.raw.C_MessageEncryptFinal(session))
+    if refused is not None:
+        raise refused
+    expect_rv(final, CKR_OK, operation="C_MessageEncryptFinal")
+
+
+def _finding(case: AeadCase, generator: CKG, reason: str, what: str, **detail: Any) -> Any:
+    return C.record_as(
+        reason,
+        kind="crypto",
+        label=f"{case.name} {generator}: {what}",
+        operation="C_EncryptMessage",
+        mechanism=case.name,
+        spec_ref=_SPEC_REF,
+        summary=f"{case.name} with {generator}: {what}",
+        detail=detail,
+    )
+
+
+def judge(
+    case: AeadCase,
+    generator: CKG,
+    messages: list[Message],
+    *,
+    key_value: bytes | None,
+    fixed_bits: int = 0,
+) -> list[C.Classification]:
+    """Record what is wrong with the messages, all made with one key."""
+    records: list[C.Classification] = []
+
+    # The reported IV must be the used one. Without the key value, one IV for two different
+    # outputs still shows that it is not.
+    outputs: dict[bytes, bytes] = {}
+    wrong = [
+        m
+        for m in messages
+        if (key_value is not None and not case.opens(key_value, m))
+        or outputs.setdefault(m.iv, m.output) != m.output
+    ]
+    if wrong:
+        never_written = all(m.iv == PATTERN for m in wrong)
+        records.append(
+            _finding(
+                case,
+                generator,
+                "wrong_result",
+                f"the module did not write the generated IV to {case.iv_field}"
+                if never_written
+                else f"the IV in {case.iv_field} is not the one the message was encrypted with",
+                reported_iv=wrong[0].iv.hex(),
+                messages=f"{len(wrong)} of {len(messages)}",
+            )
+        )
+
+    mask = ((1 << fixed_bits) - 1) << (IV_LEN * 8 - fixed_bits)
+    wanted = int.from_bytes(PATTERN) & mask
+    changed = next((m for m in messages if int.from_bytes(m.iv) & mask != wanted), None)
+    if changed is not None:
+        records.append(
+            _finding(
+                case,
+                generator,
+                "wrong_result",
+                f"the first {fixed_bits} bits of the IV were to be kept and were changed",
+                given_iv=PATTERN.hex(),
+                reported_iv=changed.iv.hex(),
+            )
+        )
+
+    scopes: set[str] = set()
+    for index, message in enumerate(messages):
+        same = [m for m in messages[:index] if m.output == message.output]
+        if not same:
+            continue
+        if any(m.operation == message.operation for m in same):
+            scope, reason = "within one operation", "wrong_result"
+        elif any(m.session == message.session for m in same):
+            scope = "after a new C_MessageEncryptInit in the same session"
+            reason = "wrong_result"
+        else:
+            scope, reason = "in a second session", "honest_deviation"
+        if scope in scopes:
+            continue
+        scopes.add(scope)
+        records.append(
+            _finding(
+                case,
+                generator,
+                reason,
+                f"an IV was used again under the same key {scope}; the same plaintext gave the "
+                "same ciphertext and tag",
+                reported_ivs=[m.iv.hex() for m in messages],
+                repeated_ciphertext=message.output[:-TAG_LEN].hex(),
+                repeated_tag=message.output[-TAG_LEN:].hex(),
+            )
+        )
+    return records
+
+
+def _judge_refusal(
+    refused: _RefusedError, case: AeadCase, generator: CKG, fixed_bits: int, *, worked: bool
+) -> None:
+    label = f"{refused.function} ({case.name}, {generator}, {fixed_bits} fixed bits)"
+    if refused.rv == CKR_FUNCTION_NOT_SUPPORTED and not worked:
+        pytest.skip(f"{label}: not implemented (CKR_FUNCTION_NOT_SUPPORTED)")
+    # "Modules must implement CKG_GENERATE. Modules may also reject ulIvFixedBits values which
+    # are too large." So the other generators and fixed bits are optional.
+    optional = generator != CKG_GENERATE or fixed_bits > 0
+    if optional and not worked and refused.rv in MECH_PARAM_UNSUPPORTED_ERRORS:
+        pytest.skip(f"{label}: not supported ({ckr_name(refused.rv)})")
+    defined = is_standard_ckr(refused.rv) or is_vendor_defined_ckr(refused.rv)
+    if not defined or refused.rv == CKR_DEVICE_ERROR:
+        expect_rv(refused.rv, CKR_OK, context=label, operation=refused.function)
+    C.xfail_as(
+        "not_operational",
+        kind="crypto",
+        label=label,
+        operation=refused.function,
+        mechanism=case.name,
+        actual=refused.rv,
+        summary=f"{label}: refused with {ckr_name(refused.rv)}",
+    )
+
+
+def check_generated_ivs(
+    rs: Any,
+    case: AeadCase,
+    generator: CKG,
+    key: int,
+    key_value: bytes | None,
+    *,
+    fixed_bits: int = 0,
+    new_operations: bool = True,
+) -> None:
+    """Encrypt one plaintext several times under one key and judge the generated IVs.
+
+    Two messages in one operation; with ``new_operations`` also one after a second
+    ``C_MessageEncryptInit`` and one in a second session.
+    """
+    messages: list[Message] = []
+    stopped: Exception | None = None
+    second = 0
+
+    def encrypt(session: int, *, count: int, operation: int) -> None:
+        _encrypt(
+            rs,
+            session,
+            case,
+            key,
+            generator,
+            fixed_bits,
+            count=count,
+            operation=operation,
+            messages=messages,
+        )
+
+    try:
+        encrypt(rs.sh, count=2, operation=1)
+        if new_operations:
+            encrypt(rs.sh, count=1, operation=2)
+            second = open_session(rs.raw, rs.slot_id, int(CKF_SERIAL_SESSION))
+            encrypt(second, count=1, operation=3)
+    except (_RefusedError, CkrAssertionError) as exc:
+        stopped = exc  # what the messages so far show comes first
+    finally:
+        if second:
+            close_session_quietly(rs.raw, second)
+    C.raise_strongest(judge(case, generator, messages, key_value=key_value, fixed_bits=fixed_bits))
+    if isinstance(stopped, _RefusedError):
+        _judge_refusal(stopped, case, generator, fixed_bits, worked=bool(messages))
+    elif isinstance(stopped, CkrAssertionError):
+        if stopped.rv != CKR_SESSION_COUNT:
+            raise stopped
+        note(
+            f"{case.name}: the module has no second session, so generated IVs were compared "
+            "in one session only",
+            ComplianceLevel.STANDARD,
+            reference=_SPEC_REF,
+        )
