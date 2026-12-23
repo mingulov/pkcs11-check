@@ -16,7 +16,7 @@ import pytest
 
 from pkcs11_check.cli import shard_cmd, test_cmd
 from pkcs11_check.cli.app import app
-from pkcs11_check.core import preflight, vector_partition
+from pkcs11_check.core import _run_units, file_runner, preflight, vector_partition
 from pkcs11_check.core.shard_plan import load_shard_plan
 from tests._child_crash import CRASH
 from tests._plain_cli_runner import PlainCliRunner
@@ -532,6 +532,25 @@ def test_the_crash_limit_counts_per_shard_and_never_hides_a_crash(
     assert ledger(curved, "oCRASH", 1) == whole
     split = ledger(curved, "sCRASH", 2)
     assert split.keys() == whole.keys() and set(split.values()) == {"crashed"}
+
+
+def test_a_case_left_out_by_the_limit_is_named_with_windows_paths(
+    curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plan writes the path of a case with ``/``, the runner on Windows with a backslash."""
+
+    def windows(file_unit: str, nodeid: str) -> str:
+        return file_unit.replace("/", "\\") + "::" + nodeid.partition("::")[2]
+
+    monkeypatch.setattr(file_runner, "_absolute_nodeid", windows)
+    monkeypatch.setattr(_run_units, "_absolute_nodeid", windows)
+    head = "def test_value(vec_id, vec):\n"
+    source = PER_FILE_SOURCE.replace(head, f"{head}    {CRASH}\n")
+    (curved["tree"] / CURVED).unlink()
+    (curved["tree"] / PER_FILE).write_text(source, encoding="utf-8")
+    run(curved, "wCRASH", 1, "--isolation", "auto", planning=("--whole-files",))
+    seen = sorted(ledger(curved, "wCRASH", 1).values())
+    assert seen == ["crash_limited"] + ["crashed"] * 10
 
 
 @pytest.mark.parametrize(

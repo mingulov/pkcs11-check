@@ -146,6 +146,16 @@ def _absolute_nodeid(file_key: str, nodeid: str) -> str:
     return f"{file_key}::{test_part}" if sep else file_key
 
 
+def _nodeid_spellings(file_unit: str, canonical: str) -> tuple[str, ...]:
+    """Every spelling of one test that a run of ``file_unit`` can record.
+
+    A plan spells the path with ``/``. The runner puts the test behind the path of its
+    file, and on Windows that path has backslashes.
+    """
+    native = _absolute_nodeid(file_unit, canonical)
+    return (canonical,) if native == canonical else (canonical, native)
+
+
 def _report_counter_lines(
     state: FileRunState,
     details: Mapping[str, Mapping[str, Any]],

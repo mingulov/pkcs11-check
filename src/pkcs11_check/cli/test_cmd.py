@@ -87,6 +87,7 @@ from pkcs11_check.core._run_guard import (
     run_artifact_guard,
 )
 from pkcs11_check.core._run_state import state_derived_sibling_paths
+from pkcs11_check.core._run_units import _nodeid_spellings
 from pkcs11_check.core.call_counters import (
     ISOLATION_ENV,
     RUN_ID_ENV,
@@ -3446,7 +3447,11 @@ def _run_planned_shard(
                 }
                 logical = dict(detail.get(_LOGICAL_TEST_OUTCOMES) or {})
                 display_to_portable = {d: p for p, d, _c, _m in forms}
-                canonical_to_portable = {c: p for p, _d, c, _m in forms}
+                canonical_to_portable = {
+                    spelling: p
+                    for p, _d, c, _m in forms
+                    for spelling in _nodeid_spellings(str(root / p.partition("::")[0]), c)
+                }
                 # Runner state statuses by unit (structured evidence for
                 # synthetic detection and the crash overlay below).
                 state_status_by_unit: dict[str, str] = {}
@@ -3615,10 +3620,9 @@ def _run_planned_shard(
                 assigned_by_unit: dict[str, set[str]] = {}
                 for _portable in assigned_set:
                     _display, _canonical = forms_by_portable[_portable]
-                    assigned_by_unit.setdefault(
-                        str(root / _portable.partition("::")[0]), set()
-                    ).add(_portable)
-                    assigned_by_unit.setdefault(_canonical, set()).add(_portable)
+                    _file_unit = str(root / _portable.partition("::")[0])
+                    for _key in (_file_unit, *_nodeid_spellings(_file_unit, _canonical)):
+                        assigned_by_unit.setdefault(_key, set()).add(_portable)
                 units_set = set(units)
                 # File-keyed synthetics are unrepresented in accounted:
                 # normalize their counts out here; the state overlay
