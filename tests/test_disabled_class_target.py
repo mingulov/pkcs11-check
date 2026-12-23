@@ -27,6 +27,10 @@ from pkcs11_check.core.test_selection import (
     all_matched_items_disabled,
     build_disabled_selection_plan,
 )
+from tests._child_crash import CRASH
+
+# Real child processes: slow to start on Windows.
+pytestmark = pytest.mark.timeout(300)
 
 Mode = Literal["auto", "file", "test"]
 
@@ -55,7 +59,7 @@ class TestOne:
     def test_end(self):
         _ran("end")
         if ENDING == "crash":
-            os.abort()
+            {crash}
 
     class TestInner:
         def test_deep(self):
@@ -76,7 +80,7 @@ _ARGS = ["-q", "-p", "no:cacheprovider", "--timeout=30", "--timeout-method=threa
 def product(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("PYTEST_ADDOPTS", "")
     path = tmp_path / "test_product.py"
-    path.write_text(_BODY.format(ending=""), encoding="utf-8")
+    path.write_text(_BODY.format(ending="", crash="pass"), encoding="utf-8")
     return path
 
 
@@ -217,7 +221,7 @@ def test_resume_leaves_out_the_disabled_test_again(
 def test_a_crash_does_not_bring_the_disabled_test_back(
     tmp_path: Path, product: Path, mode: Mode
 ) -> None:
-    product.write_text(_BODY.format(ending="crash"), encoding="utf-8")
+    product.write_text(_BODY.format(ending="crash", crash=CRASH), encoding="utf-8")
     plan, _items = _plan([f"{product}::TestOne"], {f"{product}::TestOne::test_many[a]"}, mode)
     assert _run(tmp_path, plan, mode) == 1
     ran = _ran(tmp_path)
