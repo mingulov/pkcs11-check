@@ -1,0 +1,234 @@
+"""Verdict contracts of the huge ``CKA_VALUE_LEN`` derivation test.
+
+The production test and its probe body run against a scripted module: a correct one must
+pass, one defect must fail, and a module that cannot run the control must not fail.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.raw.types_std import (
+    _CK_ULONG_MAX,
+    CK_ULONG,
+    CKA_VALUE,
+    CKA_VALUE_LEN,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_FUNCTION_FAILED,
+    CKR_HOST_MEMORY,
+    CKR_KEY_SIZE_RANGE,
+    CKR_OK,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+from pkcs11_check.testcases._probes import derive_value_len as probe
+from pkcs11_check.testcases._probes.runner import ProbeResult
+from pkcs11_check.testcases._probes.session import ProbeContext
+from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
+from pkcs11_check.testcases.security import test_derive_value_len as subject
+from tests._skip_assert import assert_skips
+
+_REFUSALS = (
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_KEY_SIZE_RANGE,
+    CKR_DEVICE_MEMORY,
+    CKR_HOST_MEMORY,
+    CKR_FUNCTION_FAILED,
+)
+
+
+class _CrashError(BaseException):
+    pass
+
+
+class _HangError(BaseException):
+    pass
+
+
+class _Module:
+    """Keys are only their lengths: the probe never reads a key value."""
+
+    def __init__(
+        self, *bugs: str, refusal: int = CKR_ATTRIBUTE_VALUE_INVALID, absent: str = ""
+    ) -> None:
+        self.bugs, self.refusal, self.absent = set(bugs), int(refusal), absent
+        self.keys: dict[int, int] = {}
+        self.next_handle = 10
+        self.huge_seen = False
+
+    def has_mechanism(self, name: str) -> bool:
+        return name != self.absent
+
+    def _new(self, length: int, out: Any) -> int:
+        self.next_handle += 1
+        self.keys[self.next_handle] = length
+        out._obj.value = self.next_handle
+        return int(CKR_OK)
+
+    def C_CreateObject(self, _sh: int, _tmpl: Any, _count: int, out: Any) -> int:  # noqa: N802
+        if "base_refused" in self.bugs:
+            return int(CKR_FUNCTION_FAILED)
+        return self._new(16, out)
+
+    def C_GenerateKeyPair(self, *args: Any) -> int:  # noqa: N802
+        if "base_refused" in self.bugs:
+            return int(CKR_FUNCTION_FAILED)
+        self._new(32, args[-2])
+        return self._new(32, args[-1])
+
+    def C_DeriveKey(  # noqa: N802
+        self, _sh: int, _mech: Any, _base: int, tmpl: Any, count: int, out: Any
+    ) -> int:
+        asked = next(
+            CK_ULONG.from_address(tmpl[i].pValue).value
+            for i in range(count)
+            if tmpl[i].type == CKA_VALUE_LEN
+        )
+        if asked != probe.CONTROL_LEN:
+            self.huge_seen = True
+            if "crash" in self.bugs:
+                raise _CrashError
+            if "hang" in self.bugs:
+                raise _HangError
+            if "truncates" in self.bugs:
+                return self._new(32, out)
+            if "stores_asked_length" in self.bugs:
+                return self._new(asked, out)
+            if "empty_key" in self.bugs:
+                return self._new(0, out)
+            return self.refusal
+        if "control_refused" in self.bugs:
+            return int(CKR_DEVICE_ERROR)
+        if "control_too_short" in self.bugs:
+            return self._new(16, out)
+        if self.huge_seen and "broken_after" in self.bugs:
+            return int(CKR_DEVICE_ERROR)
+        if self.huge_seen and "short_after" in self.bugs:
+            return self._new(16, out)
+        return self._new(asked, out)
+
+    def C_GetAttributeValue(self, _sh: int, key: int, attr: Any, _count: int) -> int:  # noqa: N802
+        entry = attr._obj
+        length = self.keys[key]
+        if entry.type == CKA_VALUE_LEN and "no_value_len" not in self.bugs:
+            CK_ULONG.from_address(entry.pValue).value = length
+            return int(CKR_OK)
+        if entry.type == CKA_VALUE and "nothing_readable" not in self.bugs:
+            entry.ulValueLen = length
+            return int(CKR_OK)
+        return int(CKR_ATTRIBUTE_TYPE_INVALID)
+
+    def C_DestroyObject(self, _sh: int, handle: int) -> int:  # noqa: N802
+        self.keys.pop(handle, None)
+        return int(CKR_OK)
+
+
+@pytest.fixture(autouse=True)
+def _clean_records() -> Iterator[None]:
+    C.clear()
+    yield
+    C.clear()
+
+
+def _run(monkeypatch: pytest.MonkeyPatch, module: _Module, mechanism: str, length: int) -> str:
+    def run_probe(_name: str, extra: dict[str, Any], **_kw: Any) -> ProbeResult:
+        out, rc, err = io.StringIO(), 0, ""
+        context = ProbeContext(module, 1, 0, lambda: None, "fake")  # type: ignore[arg-type]
+        with contextlib.redirect_stdout(out):
+            try:
+                probe._main(context, extra)
+            except _CrashError:
+                rc = -11
+            except _HangError:
+                rc, err = 124, SUBPROCESS_TIMEOUT_MARKER
+        return ProbeResult(rc, out.getvalue(), err)
+
+    monkeypatch.setattr(subject, "run_probe", run_probe)
+    config = SimpleNamespace(module="fake", slot=0, pin=None)
+    try:
+        subject.test_derive_with_huge_value_len(module, config, mechanism, length)
+    except pytest.fail.Exception as exc:
+        assert module.keys == {} or "crash" in module.bugs or "hang" in module.bugs
+        return "xfail" if isinstance(exc, pytest.xfail.Exception) else "fail"
+    assert module.keys == {}
+    return "pass"
+
+
+@pytest.mark.parametrize("mechanism", subject._MECHANISMS)
+@pytest.mark.parametrize("length", [int(_CK_ULONG_MAX), 1 << 31])
+@pytest.mark.parametrize(
+    ("bugs", "expected"),
+    [
+        ((), "pass"),
+        (("no_value_len",), "pass"),
+        (("nothing_readable",), "pass"),
+        (("truncates",), "fail"),
+        (("truncates", "nothing_readable"), "fail"),
+        (("stores_asked_length",), "fail"),
+        (("empty_key",), "fail"),
+        (("crash",), "fail"),
+        (("hang",), "fail"),
+        (("broken_after",), "fail"),
+        (("short_after",), "fail"),
+        (("control_too_short",), "fail"),
+        (("control_refused",), "xfail"),
+        (("base_refused",), "xfail"),
+    ],
+)
+def test_verdicts(
+    monkeypatch: pytest.MonkeyPatch,
+    mechanism: str,
+    length: int,
+    bugs: tuple[str, ...],
+    expected: str,
+) -> None:
+    assert _run(monkeypatch, _Module(*bugs), mechanism, length) == expected
+
+
+@pytest.mark.parametrize("refusal", _REFUSALS, ids=str)
+def test_any_clean_refusal_passes(monkeypatch: pytest.MonkeyPatch, refusal: int) -> None:
+    module = _Module(refusal=refusal)
+    assert _run(monkeypatch, module, "HKDF_DERIVE", 1 << 31) == "pass"
+    assert module.huge_seen
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "absent"),
+    [(name, name) for name in subject._MECHANISMS] + [("ECDH1_DERIVE", "EC_KEY_PAIR_GEN")],
+)
+def test_skips_only_without_the_mechanism(mechanism: str, absent: str) -> None:
+    module = _Module(absent=absent)
+    config = SimpleNamespace(module="fake", slot=0, pin=None)
+    assert_skips(
+        subject.test_derive_with_huge_value_len,
+        module,
+        config,
+        mechanism,
+        1 << 31,
+        match=f"CKM_{absent} not supported",
+    )
+
+
+@pytest.mark.parametrize(
+    ("bug", "text"),
+    [
+        ("truncates", "the new key has length 0x20"),
+        ("control_too_short", "asked for 32 bytes, got a key of 16"),
+        ("broken_after", "worked before the refusal and not after it"),
+    ],
+)
+def test_failure_names_its_cause(monkeypatch: pytest.MonkeyPatch, bug: str, text: str) -> None:
+    assert _run(monkeypatch, _Module(bug), "HKDF_DERIVE", 1 << 31) == "fail"
+    record = C.get_records()[-1]
+    assert record.reason == "wrong_result"
+    assert text in record.label
