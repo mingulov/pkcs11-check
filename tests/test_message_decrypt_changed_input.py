@@ -28,6 +28,7 @@ class _Module:
     def __init__(self, key: bytes, refusal: int = ck.CKR_AEAD_DECRYPT_FAILED) -> None:
         self.key, self.refusal = key, refusal
         self.accepts_anything = False
+        self.ignores_aad = False
         self.refuses_everything = False
         self.decrypted = 0
 
@@ -56,8 +57,9 @@ class _Module:
         iv = ctypes.string_at(params.pIv, params.ulIvLen)
         tag = ctypes.string_at(params.pTag, 16)
         data = bytes(ciphertext[:ciphertext_len])
+        authenticated = b"additional-data" if self.ignores_aad else bytes(aad[:aad_len])
         try:
-            plain = AESGCM(self.key).decrypt(iv, data + tag, bytes(aad[:aad_len]))
+            plain = AESGCM(self.key).decrypt(iv, data + tag, authenticated)
         except InvalidTag:
             if not self.accepts_anything:
                 return self.refusal
@@ -124,3 +126,12 @@ def test_a_generated_key_of_another_value_is_tested_with_its_own_value(
     module.accepts_anything = True
     with pytest.raises(pytest.fail.Exception):
         _run(monkeypatch, change, module, value=generated)
+
+
+def test_an_ignored_aad_is_found_on_a_generated_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This module refuses a wrong tag, so only a message sealed with its own key finds it."""
+    generated = bytes(range(100, 132))
+    module = _Module(generated)
+    module.ignores_aad = True
+    with pytest.raises(pytest.fail.Exception):
+        _run(monkeypatch, "aad", module, value=generated)
