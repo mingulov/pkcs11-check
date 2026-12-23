@@ -772,6 +772,18 @@ def _special_test_entry_from_result(result: FileRunResult) -> dict[str, Any] | N
     return entry
 
 
+def _is_found_inside(entry: Mapping[str, Any], detail: Mapping[str, Any]) -> bool:
+    """Whether the crash of a class or function unit is recorded for a test inside it."""
+    selector = normalize_nodeid(str(entry["nodeid"])).partition("::")[2]
+    return bool(selector) and any(
+        record.get("outcome") == entry["outcome"]
+        and normalize_nodeid(str(record.get("nodeid", "")))
+        .partition("::")[2]
+        .startswith((f"{selector}::", f"{selector}["))
+        for record in detail.get("tests", ())
+    )
+
+
 def _special_entry_matches(
     record: Mapping[str, Any], nodeid: str, outcome: str, evidence_type: str
 ) -> bool:
@@ -850,17 +862,15 @@ def _effective_unit_status(
         if "::" not in result.target and result.status in {"crashed", "timeout"}:
             outer_deaths.add(result.status)
             continue
-        # The runner records escalation only for the file-level crash/timeout
-        # trigger.  Per-test results are never escalation triggers; preserving
-        # such a synthetic marker keeps report writing compatible with callers
-        # that use an arbitrary placeholder return code.
-        if result.status != "escalated" or "::" in result.target:
+        # The runner records escalation only for the crash/timeout trigger of a
+        # unit with several tests: a file, class or function.
+        if result.status != "escalated":
             continue
         if result.returncode == _TIMEOUT_RETURN_CODE:
             outer_deaths.add("timeout")
         elif is_crash_returncode(result.returncode):
             outer_deaths.add("crashed")
-        else:
+        elif "::" not in result.target:
             status = "escalated"
     if outer_deaths:
         return next(candidate for candidate in UNIT_STATUS_PRIORITY if candidate in outer_deaths)

@@ -5,7 +5,7 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -333,15 +333,36 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
-from pkcs11_check.core.collection import collect_pytest_item_metadata
+from pkcs11_check.core.collection import CollectedPytestItem, collect_pytest_item_metadata
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import _disabled_set_matches_file
 
 
-def _effective_granularity(unit: str, granularity: RunnerGranularity) -> IsolationGranularity:
+def _effective_granularity(
+    unit: str, granularity: RunnerGranularity, group_units: Collection[str] = ()
+) -> IsolationGranularity:
     if granularity == "mixed":
-        return "test" if "::" in unit else "file"
+        return "test" if "::" in unit and unit not in group_units else "file"
     return granularity
+
+
+def _class_and_function_units(
+    units: Iterable[str], collected_items: Iterable[CollectedPytestItem]
+) -> set[str]:
+    """Return the ``path::node`` units that stand for the tests inside a class or function."""
+    tests_by_file: dict[str, set[str]] = {}
+    for item in collected_items:
+        test = normalize_nodeid(item.nodeid).partition("::")[2]
+        tests_by_file.setdefault(normalize_policy_file_key(item.file_path), set()).add(test)
+    groups = set()
+    for unit in units:
+        selector = normalize_nodeid(unit).partition("::")[2]
+        tests = tests_by_file.get(_unit_file_key(unit), set()) if selector else set()
+        if selector not in tests and any(
+            test.startswith((f"{selector}::", f"{selector}[")) for test in tests
+        ):
+            groups.add(unit)
+    return groups
 
 
 def _promote_crashing_unit(
@@ -433,14 +454,24 @@ def _refresh_state_plan(
     )
 
 
-def _count_test_level_crashes_for_file(state: FileRunState, file_key: str) -> int:
-    return sum(
-        1
-        for result in state.results
-        if "::" in result.target
-        and _unit_file_key(result.target) == file_key
-        and result.status in {"crashed", "timeout"}
-    )
+def _count_test_level_crashes_for_file(
+    state: FileRunState,
+    file_key: str,
+    details: Mapping[str, Mapping[str, Any]] | None = None,
+) -> int:
+    """Count the crashes of a file's ``path::node`` units.
+
+    A class or function unit goes on after a crash, so its ``details`` can have several.
+    """
+    total = 0
+    for result in state.results:
+        if "::" not in result.target or _unit_file_key(result.target) != file_key:
+            continue
+        if result.status in {"crashed", "timeout", "escalated"}:
+            counts = (details or {}).get(result.target, {}).get("counts", {})
+            found = int(counts.get("crashed", 0)) + int(counts.get("timeout", 0))
+            total += max(found, 0 if result.status == "escalated" else 1)
+    return total
 
 
 def _limit_remaining_units_for_file(
@@ -456,12 +487,13 @@ def _limit_remaining_units_for_file(
     max_crashes_per_file: int,
     baseline_fingerprint: str | None = None,
     shard_identity: Mapping[str, Any] | None = None,
+    details: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[str]:
     if max_crashes_per_file <= 0 or "::" not in unit:
         return []
 
     file_key = _unit_file_key(unit)
-    crash_count = _count_test_level_crashes_for_file(state, file_key)
+    crash_count = _count_test_level_crashes_for_file(state, file_key, details)
     if crash_count < max_crashes_per_file:
         return []
 

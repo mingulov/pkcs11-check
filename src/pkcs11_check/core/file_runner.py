@@ -77,6 +77,9 @@ from pkcs11_check.core._crash_classify import (
     crash_classification as crash_classification,
 )
 from pkcs11_check.core._escalation import (
+    _class_and_function_units,
+)
+from pkcs11_check.core._escalation import (
     _count_test_level_crashes_for_file as _count_test_level_crashes_for_file,
 )
 from pkcs11_check.core._escalation import (
@@ -3413,6 +3416,7 @@ def _run_isolated_pytest_units_impl(
             file_test_counts[k] = v
             file_test_counts[norm_k] = v
             file_test_counts[unit_k] = v
+    group_units = _class_and_function_units(units, collected_items or ())
     _shard_identity = shard_binding.fingerprint_payload() if shard_binding is not None else None
     if workers:
         # Several targets were used, so no single-target run may continue this one.
@@ -3643,6 +3647,24 @@ def _run_isolated_pytest_units_impl(
             # Units inserted by another worker may have moved this one.
             return index if lane is None else units.index(unit)
 
+        def limit_rest_of_file() -> None:
+            """Skip the other class, function and test units of a file with too many crashes."""
+            if _limit_remaining_units_for_file(
+                unit=unit,
+                units=units,
+                index=units.index(unit),
+                pending_units=pending_units,
+                state=state,
+                pytest_args=pytest_args,
+                env=env,
+                console=console,
+                max_crashes_per_file=max_crashes_per_file,
+                baseline_fingerprint=baseline_fingerprint,
+                shard_identity=_shard_identity,
+                details=per_unit_details,
+            ):
+                save_run_state(state_file, state)
+
         while (
             lane is not None
             or index < len(units)
@@ -3730,7 +3752,7 @@ def _run_isolated_pytest_units_impl(
             if (remaining := seconds_remaining()) is not None and remaining <= 0:
                 raise ProfileBudgetExpiredError
 
-            unit_granularity = _effective_granularity(unit, granularity)
+            unit_granularity = _effective_granularity(unit, granularity, group_units)
             executed_units.add(unit)
             prior_cache_snapshot: Path | None = None
             if resume:
@@ -4352,6 +4374,7 @@ def _run_isolated_pytest_units_impl(
 
                         if not escalate:
                             # Retry loop succeeded
+                            limit_rest_of_file()
                             continue
 
                         # Fall back: escalate remaining tests
@@ -4389,22 +4412,8 @@ def _run_isolated_pytest_units_impl(
                             index += 1
                             continue
 
-                    if granularity in {"mixed", "test"} and unit_granularity == "test":
-                        limited_units = _limit_remaining_units_for_file(
-                            unit=unit,
-                            units=units,
-                            index=here(),
-                            pending_units=pending_units,
-                            state=state,
-                            pytest_args=pytest_args,
-                            env=env,
-                            console=console,
-                            max_crashes_per_file=max_crashes_per_file,
-                            baseline_fingerprint=baseline_fingerprint,
-                            shard_identity=_shard_identity,
-                        )
-                        if limited_units:
-                            save_run_state(state_file, state)
+                    if granularity in {"mixed", "test"} and "::" in unit:
+                        limit_rest_of_file()
 
                     console.print(f"[red]TIMEOUT[/red] {unit} ({duration_s:.1f}s)")
                     exit_code = 1
@@ -4538,7 +4547,18 @@ def _run_isolated_pytest_units_impl(
                         # crash culprits, until the file passes or exit
                         # conditions are met.
                         deselect_set: set[str] = set(unit_disabled_nodeids)
-                        crash_count = 0
+                        # Other class, function and test units of the file count too.
+                        crash_count = (
+                            _count_test_level_crashes_for_file(
+                                replace(
+                                    state, results=[r for r in state.results if r.target != unit]
+                                ),
+                                _unit_file_key(unit),
+                                per_unit_details,
+                            )
+                            if "::" in unit
+                            else 0
+                        )
                         accumulated_detail: dict[str, Any] | None = None
                         total_retry_dur = 0.0
                         iter_jsonl_path: Path | None = crash_jsonl_path
@@ -4776,6 +4796,7 @@ def _run_isolated_pytest_units_impl(
                                                 ),
                                             ),
                                         )
+                                        unit_path = unit.partition("::")[0]
                                         collection_error: str | None
                                         try:
                                             collected_nodeids = discover_pytest_units(
@@ -4790,11 +4811,11 @@ def _run_isolated_pytest_units_impl(
                                             collection_error = str(exc) or type(exc).__name__
                                         else:
                                             collected_nodeids = [
-                                                _absolute_nodeid(unit, nodeid)
+                                                _absolute_nodeid(unit_path, nodeid)
                                                 for nodeid in collected_nodeids
                                             ]
                                             deselect_set = {
-                                                _absolute_nodeid(unit, nodeid)
+                                                _absolute_nodeid(unit_path, nodeid)
                                                 for nodeid in deselect_set
                                             }
                                             collection_error = (
@@ -5066,6 +5087,7 @@ def _run_isolated_pytest_units_impl(
 
                         if not escalate:
                             # Deselect loop broke via successful retry
+                            limit_rest_of_file()
                             continue
 
                         # Escalate: fall through to per-test isolation
@@ -5104,27 +5126,11 @@ def _run_isolated_pytest_units_impl(
 
                 if (
                     granularity in {"mixed", "test"}
-                    and unit_granularity == "test"
+                    and "::" in unit
                     and not stop_on_failure
                     and status in {"crashed", "timeout"}
                 ):
-                    limited_units = _limit_remaining_units_for_file(
-                        unit=unit,
-                        units=units,
-                        index=here(),
-                        pending_units=pending_units,
-                        state=state,
-                        pytest_args=pytest_args,
-                        env=env,
-                        console=console,
-                        max_crashes_per_file=max_crashes_per_file,
-                        baseline_fingerprint=baseline_fingerprint
-                        if shard_binding is not None
-                        else None,
-                        shard_identity=_shard_identity,
-                    )
-                    if limited_units:
-                        save_run_state(state_file, state)
+                    limit_rest_of_file()
 
                 exit_code = 1
                 console.print(f"[red]{status.upper()}[/red] {unit} ({duration_s:.1f}s)")

@@ -279,6 +279,9 @@ from pkcs11_check.core._unit_details import (
     _group_results_by_file as _group_results_by_file,
 )
 from pkcs11_check.core._unit_details import (
+    _is_found_inside,
+)
+from pkcs11_check.core._unit_details import (
     _mechanism_name_set as _mechanism_name_set,
 )
 from pkcs11_check.core._unit_details import (
@@ -536,6 +539,7 @@ def _build_isolated_json_payload(
             entry
             for result in file_results
             if (entry := _special_test_entry_from_result(result)) is not None
+            and not _is_found_inside(entry, merged_detail)
         ]
         detail = _merge_special_entries_into_detail(merged_detail, special_entries)
         counts = detail.get("counts")
