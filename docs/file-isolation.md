@@ -260,10 +260,19 @@ crash-limited runs. In JUnit, the same unit is an `<error type="incomplete">` wi
 Recovered runs may also include top-level `attempt_history` and `recovery_events`; those are
 evidence, not alternate current unit verdicts.
 
+You can inspect saved state or adaptive policy files directly:
+
+```bash
+uv run pkcs11-check state .pkcs11-check-isolation-state.json
+uv run pkcs11-check state .pkcs11-check-isolation-policy.json
+uv run pkcs11-check state --output json .pkcs11-check-isolation-state.json
+```
+
 ### Tests that did not run
 
-A test process that ends early can leave tests that never started. With `--isolation file` these
-are the tests after a crash or timeout. The run then says how many there are, and:
+A test process that ends early can leave tests that never started. With `--isolation file` or
+`--stop-on-failure` these are the tests after a crash or timeout. The run then says how many
+there are, and:
 
 - `unfinished_tests` in the JSON report has their names, and `unfinished_units` counts them;
 - `summary.incomplete` is `true`;
@@ -272,14 +281,6 @@ are the tests after a crash or timeout. The run then says how many there are, an
 If the tests of the file cannot be collected, their number is unknown. The file then counts as
 one unfinished unit. The exit code stays that of the crash or timeout. A resumed run does not run
 these tests and reports them again.
-
-You can inspect saved state or adaptive policy files directly:
-
-```bash
-uv run pkcs11-check state .pkcs11-check-isolation-state.json
-uv run pkcs11-check state .pkcs11-check-isolation-policy.json
-uv run pkcs11-check state --output json .pkcs11-check-isolation-state.json
-```
 
 ## Scope And Limits
 

@@ -3284,10 +3284,8 @@ def _print_tests_without_result(
         left = f"{len(without_result.tests)} test(s)"
     else:
         return
-    hint = " Use --isolation auto to run the tests after a crash." if isolation_hint else ""
-    console.print(
-        f"[red]INCOMPLETE[/red] {left} did not run, because the test process ended early.{hint}"
-    )
+    hint = "; use --isolation auto" if isolation_hint else ""
+    console.print(f"[red]INCOMPLETE[/red] {left} did not run: test process ended early{hint}")
 
 
 def _append_run_errors_to_junit(

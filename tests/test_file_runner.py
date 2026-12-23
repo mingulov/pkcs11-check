@@ -2243,7 +2243,13 @@ def test_failed_unit_with_empty_reportlog_gets_one_harness_error(
         assert payload["units"][0]["tests"][0]["outcome"] == "error"
     else:
         junit = results_path.read_text(encoding="utf-8")
-        assert 'errors="1"' in junit
+        # One error for the unit, and one that names the test without a result.
+        errors = {
+            str(case.get("name")): [str(error.get("message")) for error in case.iter("error")]
+            for case in ET.fromstring(junit).iter("testcase")
+        }
+        assert [len(messages) for messages in errors.values()] == [1, 1]
+        assert "test_benchmark.py::test_case" in errors["<run>"][0]
         assert 'type="incomplete"' in junit
         assert "pytest stderr diagnostic" in junit
 
