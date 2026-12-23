@@ -112,7 +112,6 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INVALID,
     CKR_PIN_LEN_RANGE,
     CKR_PIN_TOO_WEAK,
-    CKR_SESSION_COUNT,
     CKR_SESSION_READ_ONLY,
     CKR_SESSION_READ_ONLY_EXISTS,
     CKR_TEMPLATE_INCOMPLETE,
@@ -131,7 +130,6 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._further_session import (
-    check_session_count_refusal,
     further_or_own_session,
     open_in_place,
 )
@@ -538,20 +536,6 @@ def _create_access_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
     raise
 
 
-def _open_access_session_or_skip(rs: Any, flags: int) -> int:
-    """Open an extra session for access-level scenarios."""
-    try:
-        return raw_open_session(rs.raw, rs.slot_id, flags)
-    except CkrAssertionError as exc:
-        if is_known_error(exc, (CKR_SESSION_COUNT,)):
-            check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
-            pytest.skip(
-                "Cannot open additional session required by access-level test: "
-                f"{ckr_name(int(CKR_SESSION_COUNT))}"
-            )
-        raise
-
-
 def _skip_or_xfail_always_auth_keygen_reject(exc: CkrAssertionError) -> None:
     if is_known_error(exc, _ALWAYS_AUTH_TEMPLATE_REJECT_RVS):
         pytest.skip(f"Module does not support CKA_ALWAYS_AUTHENTICATE=True: {exc}")
@@ -694,7 +678,7 @@ class TestPublicSessionVisibility:
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256"):
             pytest.skip("CKM_SHA256 not supported")
-        pub_sh = _open_access_session_or_skip(rs, CKF_SERIAL_SESSION)
+        pub_sh = open_in_place(rs, CKF_SERIAL_SESSION, opener=raw_open_session)
         try:
             digest = digest_single(rs.raw, pub_sh, CKM_SHA256, b"public digest")
             assert len(digest) == 32
@@ -707,7 +691,7 @@ class TestPublicSessionVisibility:
         """Public session can generate random (no login needed)."""
         rs = p11_raw_session
         skip_unless_generate_random_supported(rs, length=16)
-        pub_sh = _open_access_session_or_skip(rs, CKF_SERIAL_SESSION)
+        pub_sh = open_in_place(rs, CKF_SERIAL_SESSION, opener=raw_open_session)
         try:
             rand = generate_random(rs.raw, pub_sh, 16)
             assert len(rand) == 16  # 128 bits = 16 bytes
@@ -2620,11 +2604,11 @@ class TestPublicSessionRestrictions:
         label = new_object_label()
 
         # Clear application-wide (token-wide) login so the probe session is public.
-        pre_sh = _open_access_session_or_skip(rs, flags_rw)
+        pre_sh = open_in_place(rs, flags_rw, opener=raw_open_session)
         rs.raw.C_Logout(pre_sh)
         close_session_quietly(rs.raw, pre_sh)
 
-        s1 = _open_access_session_or_skip(rs, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         created = None
         try:
             try:
@@ -2751,11 +2735,11 @@ class TestPublicSessionRestrictions:
         label = new_object_label()
 
         # Clear login
-        pre_sh = _open_access_session_or_skip(rs, flags_rw)
+        pre_sh = open_in_place(rs, flags_rw, opener=raw_open_session)
         rs.raw.C_Logout(pre_sh)
         close_session_quietly(rs.raw, pre_sh)
 
-        s1 = _open_access_session_or_skip(rs, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             try:
                 create_object(
@@ -2813,11 +2797,11 @@ class TestPublicSessionRestrictions:
         label = new_object_label()
 
         # Clear application-wide (token-wide) login so the probe session is public.
-        pre_sh = _open_access_session_or_skip(rs, flags_rw)
+        pre_sh = open_in_place(rs, flags_rw, opener=raw_open_session)
         rs.raw.C_Logout(pre_sh)
         close_session_quietly(rs.raw, pre_sh)
 
-        s1 = _open_access_session_or_skip(rs, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         created = None
         try:
             try:
