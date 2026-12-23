@@ -149,6 +149,7 @@ def test_always_auth_setup_ok_but_readback_false_is_a_finding(
 def test_user_trusted_creation_classifies_expected_rejection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(test_access_levels, "_session_user", lambda _rs: "USER")
     monkeypatch.setattr(test_access_levels, "require_operational_aes_keygen", lambda _rs: None)
     monkeypatch.setattr(
         test_access_levels,

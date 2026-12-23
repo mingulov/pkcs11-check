@@ -58,6 +58,8 @@ from pkcs11_check.raw.rv import (
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
+    CK_SESSION_INFO,
+    CK_TOKEN_INFO,
     CK_ULONG,
     CK_UTF8CHAR,
     CKA_ALWAYS_AUTHENTICATE,
@@ -78,11 +80,13 @@ from pkcs11_check.raw.types_std import (
     CKA_WRAP,
     CKA_WRAP_WITH_TRUSTED,
     CKF_DERIVE,
+    CKF_LOGIN_REQUIRED,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKF_UNWRAP,
     CKF_WRAP,
     CKK_AES,
+    CKK_GENERIC_SECRET,
     CKM_AES_CBC_PAD,
     CKM_AES_ECB_ENCRYPT_DATA,
     CKM_AES_KEY_WRAP,
@@ -118,6 +122,8 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
+    CKS_RO_PUBLIC_SESSION,
+    CKS_RW_PUBLIC_SESSION,
     CKU_CONTEXT_SPECIFIC,
     CKU_SO,
     CKU_USER,
@@ -135,6 +141,7 @@ from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     TRUSTED_USER_SET_REJECT_RVS,
     get_pin_bytes,
+    import_secret_key_negotiated,
     is_known_error,
     require_operational_aes_keygen,
     skip_unless_create_object_supported,
@@ -1005,6 +1012,29 @@ class TestSOSessionCapabilities:
 # ---------------------------------------------------------------------------
 
 
+def _session_user(rs: Any) -> str:
+    """Return who uses the session of the test: "USER", or "public" when nobody is logged in."""
+    info = CK_SESSION_INFO()
+    rv = rs.raw.C_GetSessionInfo(rs.sh, byref(info))
+    public = rv == CKR_OK and info.state in (CKS_RO_PUBLIC_SESSION, CKS_RW_PUBLIC_SESSION)
+    return "public" if public else "USER"
+
+
+def _skip_without_needed_login(rs: Any, pin: bytes | None) -> None:
+    """Skip when the token wants a login and there is no PIN; never after a login."""
+    if pin is not None or _session_user(rs) != "public":
+        return
+    info = CK_TOKEN_INFO()
+    if rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)) == CKR_OK and info.flags & CKF_LOGIN_REQUIRED:
+        pytest.skip("The token needs a login (CKF_LOGIN_REQUIRED) and no PIN is configured")
+
+
+@pytest.fixture
+def user_login(p11_raw_session: Any, p11_config: Any) -> None:
+    """For tests of what a normal user may do."""
+    _skip_without_needed_login(p11_raw_session, get_pin_bytes(p11_config))
+
+
 def _first_mechanism(rs: Any, candidates: dict[str, Any], *flags: int) -> tuple[str, Any]:
     """Return the first advertised mechanism with all *flags* and its parameters."""
     for name, mechanism in candidates.items():
@@ -1060,7 +1090,7 @@ def _key_maker(
             except CkrAssertionError as exc:
                 _classify_operation_unavailable(
                     exc,
-                    label="wrapping of the key to unwrap",
+                    label="CKA_TRUSTED was not tested for C_UnwrapKey: wrapping of the key",
                     operation="C_WrapKey",
                     mechanism=f"CKM_{name}",
                 )
@@ -1081,7 +1111,18 @@ def _key_maker(
                 },
                 CKF_DERIVE,
             )
-            base = setup_key(CKA_DERIVE)
+            if name == "HKDF_DERIVE":
+                # Section 6.62.3: a generic secret "the size of the underlying hash function".
+                base = import_secret_key_negotiated(
+                    rs,
+                    CKK_GENERIC_SECRET,
+                    bytes(range(32)),
+                    attrs={CKA_TOKEN: False, CKA_DERIVE: True},
+                    purpose="CKA_TRUSTED was not tested for C_DeriveKey: HKDF base key import",
+                )
+                cleanup.callback(destroy_quietly, rs.raw, rs.sh, base)
+            else:
+                base = setup_key(CKA_DERIVE)
             attrs[CKA_VALUE_LEN] = 16
             yield (
                 lambda extra: derive_key(
@@ -1171,6 +1212,7 @@ class TestTrustedAttribute:
             finally:
                 destroy_quietly(rs.raw, s1, key_h)
 
+    @pytest.mark.usefixtures("user_login")
     def test_user_cannot_set_trusted(self, p11_raw_session: Any) -> None:
         """USER session must not be able to gen a key with CKA_TRUSTED=True.
 
@@ -1179,6 +1221,7 @@ class TestTrustedAttribute:
         boundary used by CKA_WRAP_WITH_TRUSTED to gate sensitive wraps.
         """
         rs = p11_raw_session
+        who = _session_user(rs)
         require_operational_aes_keygen(rs)
         try:
             key_h = gen_aes_key(
@@ -1195,7 +1238,7 @@ class TestTrustedAttribute:
             _classify_operation_rejection(
                 exc,
                 expected_rvs=_TRUSTED_CREATE_REJECT_RVS,
-                label="C_GenerateKey CKA_TRUSTED=True from a USER session",
+                label=f"C_GenerateKey CKA_TRUSTED=True from a {who} session",
                 operation="C_GenerateKey",
                 mechanism="CKM_AES_KEY_GEN",
             )
@@ -1213,7 +1256,7 @@ class TestTrustedAttribute:
                 _classify_post_success_attribute_error(
                     e,
                     attr=CKA_TRUSTED,
-                    label="USER:create-CKA_TRUSTED readback",
+                    label=f"{who}:create-CKA_TRUSTED readback",
                     producer_operation="C_GenerateKey",
                     producer_mechanism="CKM_AES_KEY_GEN",
                 )
@@ -1221,7 +1264,7 @@ class TestTrustedAttribute:
             val = attr_or_record(
                 attrs,
                 CKA_TRUSTED,
-                label="USER:create-CKA_TRUSTED readback (producer_mechanism=CKM_AES_KEY_GEN)",
+                label=f"{who}:create-CKA_TRUSTED readback (producer_mechanism=CKM_AES_KEY_GEN)",
                 inherit_mechanism=False,
             )
             if val is MISSING_ATTRIBUTE:
@@ -1229,14 +1272,14 @@ class TestTrustedAttribute:
             _require_bool_attribute(
                 val,
                 attr=CKA_TRUSTED,
-                label="USER:create-CKA_TRUSTED readback",
+                label=f"{who}:create-CKA_TRUSTED readback",
                 mechanism="CKM_AES_KEY_GEN",
             )
             if val is True:
                 fail_as(
                     "self_contradiction",
                     kind="policy",
-                    label="USER:create-CKA_TRUSTED",
+                    label=f"{who}:create-CKA_TRUSTED",
                     operation="C_GenerateKey",
                     mechanism="CKM_AES_KEY_GEN",
                     expected=_TRUSTED_CREATE_REJECT_RVS,
@@ -1249,7 +1292,7 @@ class TestTrustedAttribute:
                         "producer_mechanism": "CKM_AES_KEY_GEN",
                     },
                     summary=(
-                        "SECURITY: USER session created and was granted "
+                        f"SECURITY: {who} session created and was granted "
                         "CKA_TRUSTED=True on a freshly-generated key — "
                         "trust boundary breached"
                     ),
@@ -1257,7 +1300,7 @@ class TestTrustedAttribute:
             xfail_as(
                 "honest_deviation",
                 kind="policy",
-                label="USER:create-CKA_TRUSTED-dropped",
+                label=f"{who}:create-CKA_TRUSTED-dropped",
                 operation="C_GenerateKey",
                 mechanism="CKM_AES_KEY_GEN",
                 expected=CKR_OK,
@@ -1270,13 +1313,14 @@ class TestTrustedAttribute:
                     "producer_mechanism": "CKM_AES_KEY_GEN",
                 },
                 summary=(
-                    "USER C_GenerateKey accepted CKA_TRUSTED=True but the provider "
+                    f"{who} C_GenerateKey accepted CKA_TRUSTED=True but the provider "
                     "did not grant the requested trust attribute"
                 ),
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
+    @pytest.mark.usefixtures("user_login")
     def test_user_cannot_setattr_trusted(self, p11_raw_session: Any) -> None:
         """USER session must not be able to set CKA_TRUSTED=True on an
         existing TRUSTED=False key via C_SetAttributeValue.
@@ -1286,6 +1330,7 @@ class TestTrustedAttribute:
         SetAttributeValue path was missing).
         """
         rs = p11_raw_session
+        who = _session_user(rs)
         # First generate a key without CKA_TRUSTED to avoid colliding with
         # modules that reject TRUSTED in templates entirely.
         key_h = _gen_access_aes_key(
@@ -1303,7 +1348,7 @@ class TestTrustedAttribute:
                 _classify_post_success_attribute_error(
                     e,
                     attr=CKA_TRUSTED,
-                    label="USER:setattr-CKA_TRUSTED initial readback",
+                    label=f"{who}:setattr-CKA_TRUSTED initial readback",
                     producer_operation="C_GenerateKey",
                     producer_mechanism="CKM_AES_KEY_GEN",
                     terminate=e.rv == CKR_OBJECT_HANDLE_INVALID,
@@ -1314,7 +1359,7 @@ class TestTrustedAttribute:
                     attrs,
                     CKA_TRUSTED,
                     label=(
-                        "USER:setattr-CKA_TRUSTED initial readback "
+                        f"{who}:setattr-CKA_TRUSTED initial readback "
                         "(producer_mechanism=CKM_AES_KEY_GEN)"
                     ),
                     inherit_mechanism=False,
@@ -1323,14 +1368,14 @@ class TestTrustedAttribute:
                     _require_bool_attribute(
                         val,
                         attr=CKA_TRUSTED,
-                        label="USER:setattr-CKA_TRUSTED initial readback",
+                        label=f"{who}:setattr-CKA_TRUSTED initial readback",
                         mechanism="CKM_AES_KEY_GEN",
                     )
                     if val is True:
                         fail_as(
                             "self_contradiction",
                             kind="policy",
-                            label="USER:create-CKA_TRUSTED-default",
+                            label=f"{who}:create-CKA_TRUSTED-default",
                             operation="C_GenerateKey",
                             mechanism="CKM_AES_KEY_GEN",
                             expected=_TRUSTED_CREATE_REJECT_RVS,
@@ -1343,7 +1388,7 @@ class TestTrustedAttribute:
                                 "producer_mechanism": "CKM_AES_KEY_GEN",
                             },
                             summary=(
-                                "USER C_GenerateKey returned a key with CKA_TRUSTED=True "
+                                f"{who} C_GenerateKey returned a key with CKA_TRUSTED=True "
                                 "by default; only the SO may grant trust"
                             ),
                         )
@@ -1356,7 +1401,7 @@ class TestTrustedAttribute:
                     e,
                     expected_rvs=_TRUSTED_SETATTR_REJECT_RVS,
                     attr=CKA_TRUSTED,
-                    label="C_SetAttributeValue CKA_TRUSTED=True from a USER session",
+                    label=f"C_SetAttributeValue CKA_TRUSTED=True from a {who} session",
                 )
                 return
 
@@ -1368,7 +1413,7 @@ class TestTrustedAttribute:
                 _classify_post_success_attribute_error(
                     exc,
                     attr=CKA_TRUSTED,
-                    label="USER:setattr-CKA_TRUSTED final readback",
+                    label=f"{who}:setattr-CKA_TRUSTED final readback",
                     producer_operation="C_SetAttributeValue",
                     producer_mechanism=None,
                 )
@@ -1377,7 +1422,7 @@ class TestTrustedAttribute:
                 attrs2,
                 CKA_TRUSTED,
                 inherit_mechanism=False,
-                label="USER:setattr-CKA_TRUSTED final readback",
+                label=f"{who}:setattr-CKA_TRUSTED final readback",
                 mechanism=None,
             )
             if val2 is MISSING_ATTRIBUTE:
@@ -1385,14 +1430,14 @@ class TestTrustedAttribute:
             _require_bool_attribute(
                 val2,
                 attr=CKA_TRUSTED,
-                label="USER:setattr-CKA_TRUSTED final readback",
+                label=f"{who}:setattr-CKA_TRUSTED final readback",
                 mechanism=None,
             )
             if val2 is True:
                 from pkcs11_check.compliance import ComplianceLevel, note
 
                 note(
-                    "USER session escalated CKA_TRUSTED=False → True via "
+                    f"{who} session escalated CKA_TRUSTED=False → True via "
                     "C_SetAttributeValue (should require SO)",
                     ComplianceLevel.CRITICAL,
                     reference="PKCS#11 v3.2: CKA_TRUSTED set by SO only",
@@ -1400,7 +1445,7 @@ class TestTrustedAttribute:
                 fail_as(
                     "self_contradiction",
                     kind="policy",
-                    label="USER:setattr-CKA_TRUSTED",
+                    label=f"{who}:setattr-CKA_TRUSTED",
                     operation="C_SetAttributeValue",
                     mechanism=None,
                     expected=_TRUSTED_SETATTR_REJECT_RVS,
@@ -1413,7 +1458,7 @@ class TestTrustedAttribute:
                         "producer_mechanism": None,
                     },
                     summary=(
-                        "SECURITY: USER session escalated a key's CKA_TRUSTED "
+                        f"SECURITY: {who} session escalated a key's CKA_TRUSTED "
                         "from False to True via C_SetAttributeValue — trust "
                         "boundary breached, opens CKA_WRAP_WITH_TRUSTED bypass"
                     ),
@@ -1421,7 +1466,7 @@ class TestTrustedAttribute:
             xfail_as(
                 "honest_deviation",
                 kind="lifecycle",
-                label="USER:setattr-CKA_TRUSTED-noop",
+                label=f"{who}:setattr-CKA_TRUSTED-noop",
                 operation="C_SetAttributeValue",
                 mechanism=None,
                 expected=CKR_OK,
@@ -1441,6 +1486,7 @@ class TestTrustedAttribute:
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
+    @pytest.mark.usefixtures("user_login")
     @pytest.mark.parametrize("way", ["copy", "create", "unwrap", "derive"])
     def test_user_cannot_make_trusted_key(self, p11_raw_session: Any, way: str) -> None:
         """No function that makes a key lets a user set CKA_TRUSTED to CK_TRUE.
@@ -1451,15 +1497,16 @@ class TestTrustedAttribute:
         """
         rs = p11_raw_session
         with _key_maker(rs, way) as (make, operation, mechanism):
-            label = f"{operation} with CKA_TRUSTED=True from a USER session"
+            label = f"{operation} with CKA_TRUSTED=True from a {_session_user(rs)} session"
+            untested = f"CKA_TRUSTED was not tested for {operation}"
             try:
                 destroy_quietly(rs.raw, rs.sh, make({}))
             except CkrAssertionError as exc:
                 if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-                    pytest.skip(f"{operation} is not supported")
+                    pytest.skip(f"{untested}: the function is not supported")
                 _classify_operation_unavailable(
                     exc,
-                    label=f"{operation} without CKA_TRUSTED",
+                    label=f"{untested}: the same call without the attribute",
                     operation=operation,
                     mechanism=mechanism,
                 )
@@ -1506,12 +1553,13 @@ class TestTrustedAttribute:
                 expected=_TRUSTED_CREATE_REJECT_RVS,
                 actual=CKR_OK,
                 summary=(
-                    f"{label}: the user got a trusted key"
+                    f"{label}: the caller got a trusted key"
                     if granted
                     else f"{label}: CKR_OK, but the key is not trusted"
                 ),
             )
 
+    @pytest.mark.usefixtures("user_login")
     def test_wrap_with_trusted_cannot_be_cleared_once_true(self, p11_raw_session: Any) -> None:
         """CKA_WRAP_WITH_TRUSTED can only move toward stricter wrapping policy."""
         rs = p11_raw_session
@@ -1663,6 +1711,7 @@ class TestTrustedAttribute:
         finally:
             destroy_quietly(rs.raw, rs.sh, target_h)
 
+    @pytest.mark.usefixtures("user_login")
     def test_wrap_with_trusted_rejects_untrusted(self, p11_raw_session: Any) -> None:
         """Without CKA_TRUSTED, wrapping a CKA_WRAP_WITH_TRUSTED key fails."""
         rs = p11_raw_session
