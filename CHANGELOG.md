@@ -199,9 +199,11 @@ These can move verdicts in an existing report.
   token: they logged in there with the selected token's PIN and spent its
   PIN attempts. They now use the selected token, so results for these tests
   can change.
-- The check that a session object disappears with its session deleted
-  every object the module's search returned. It now deletes only
-  the object it created.
+- Tests could delete, change or copy objects of the user when the module's
+  search ignores its template: they trusted every object the search
+  returned. They now touch a found object only if it shows the label of the
+  test, or proves in another way that the test created it. The same holds
+  for an object loaded by an external provisioning command.
 - A session handle that contains the byte `0xFF`, such as 255, is accepted.
   The suite used to stop the test with "`C_OpenSession` returned CKR_OK
   without a confirmed handle", so a correct module that counts its
@@ -313,7 +315,9 @@ These can move verdicts in an existing report.
 - The application mutex checks reported a very slow module as hung. The
   length of their messages now follows the speed of the module.
 - The private object access tests are skipped, with the reason, on a token
-  that allows one session or no write access.
+  that allows one session or no write access, and the test that opens many
+  sessions one after another on a token that allows no second one.
+- Three assertions could print the labels of all objects on the token.
 - A token without an SO user gives an expected failure in tests that log in
   as SO, not an error in the test.
 - An ML-KEM encapsulation that a module claims and then refuses with
