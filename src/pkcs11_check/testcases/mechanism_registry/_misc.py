@@ -478,7 +478,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         expected_flags=CKF_SIGN | CKF_VERIFY | CKF_GENERATE,
-        notes="SecurID OTP computation (RSA SecurID token algorithm), CK_OTP_PARAMS without entries",
+        notes="SecurID OTP computation, CK_OTP_PARAMS without entries",
         param_recipe=ParamRecipe("otp"),
     )
 
