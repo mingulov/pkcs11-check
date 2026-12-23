@@ -372,6 +372,7 @@ class TestKeyPairAttributes:
                     label="CKA_PUBLIC_EXPONENT:RSA-public",
                     operation="C_GetAttributeValue",
                     kind="metadata",
+                    mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
