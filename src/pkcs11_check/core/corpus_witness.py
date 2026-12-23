@@ -390,6 +390,21 @@ def missing_corpus_witnesses(
                     missing_witnesses.append(
                         f"cctv/ML-DSA/benchmark/{param}.json ({file_rel} consumes it)"
                     )
+        if basename == "test_cctv_mlkem.py":
+            relpaths = [
+                f"{kind}/ML-KEM-{bits}.txt{suffix}"
+                for kind, suffix in (
+                    ("strcmp", ""),
+                    ("unluckysample", ""),
+                    ("intermediate", ""),
+                    ("modulus", ".gz"),
+                )
+                for bits in (512, 768, 1024)
+            ]
+            for relpath in relpaths:
+                witness = data_dir / "cctv" / "ML-KEM" / relpath
+                if not witness.is_file() or not witness.stat().st_size:
+                    missing_witnesses.append(f"cctv/ML-KEM/{relpath} ({file_rel} consumes it)")
         if "WYCHEPROOF_DIR" in text:
             wp_dir = data_dir / "wycheproof" / "testvectors_v1"
             literals = sorted(set(re.findall(r"([A-Za-z0-9_]+_test\.json)", text)))

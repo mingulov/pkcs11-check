@@ -178,9 +178,13 @@ def test_mlkem_encaps_modulus_overflow(
     if not _raw_ek_import_supported(rs, ps_bits):
         pytest.skip("module does not support raw ML-KEM encapsulation-key import + encapsulate")
 
-    ek = bytes.fromhex(vec["ek"])
-    label = f"ML-KEM-{ps_bits} ModulusOverflow ek [{vec_id}]"
+    _reject_modulus_overflow_ek(
+        rs, ps_bits, bytes.fromhex(vec["ek"]), f"ML-KEM-{ps_bits} ModulusOverflow ek [{vec_id}]"
+    )
 
+
+def _reject_modulus_overflow_ek(rs: Any, ps_bits: int, ek: bytes, label: str) -> None:
+    """Import a non-canonical ek and, if that works, encapsulate with it."""
     exc: CkrAssertionError | None = None
     pub: int | None = None
     secret: int | None = None

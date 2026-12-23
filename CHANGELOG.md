@@ -53,6 +53,9 @@ verdicts you may be used to seeing change; see "Changed".
   the seed-to-key files (300 cases). A token that refuses a template with only
   the seed is not blamed. A refused decapsulation of a valid vector is now
   xfail; the `semi_expanded` replay passed it silently for some error codes.
+- CCTV ML-KEM vectors: `strcmp`, `unluckysample` and `intermediate`
+  decapsulation (9 vectors), and 24 non-canonical encapsulation keys with bad
+  coefficients at positions the Wycheproof modulus entries do not use.
 
 ### Changed
 
