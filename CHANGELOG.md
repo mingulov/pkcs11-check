@@ -49,10 +49,6 @@ verdicts you may be used to seeing change; see "Changed".
   result, output lengths of size queries and real calls, object size,
   operation state length and `C_GenerateRandom`.
 
-- `CKM_MD2`, `CKM_MD5`, `CKM_RIPEMD128` and `CKM_RIPEMD160` are compared
-  with published values. Before, only the length of the result and that it
-  repeats were checked.
-
 ### Changed
 
 These can move verdicts in an existing report.
