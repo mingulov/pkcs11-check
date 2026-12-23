@@ -16,6 +16,9 @@ _BROAD_JOBS = {
 #: Each file stays whole and in order on one process; a lost process is never replaced.
 #: A test that hangs prints its stack before the 60 s timeout ends its process.
 _PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50"
+#: Lanes that run the suite in two parts side by side. macOS runners are scarce: one job.
+_IN_PARTS = ("meta-tests", "meta-tests-ascii-locale", "smoke-windows")
+_PART = "--ci-part=${{ matrix.part }}/2"
 _WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
 
 
@@ -53,6 +56,16 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
         assert env["PYTHONUTF8"] == env["PYTHONCOERCECLOCALE"] == "0"
 
     command = f"uv run pytest tests/ {verbosity} --tb=short --timeout=60 -o addopts= {_PARALLEL}"
+    later = job["steps"][job["steps"].index(step) + 1 :]
+    if lane in _IN_PARTS:
+        # Every part runs, whatever the other does; what follows the suite runs once.
+        assert job["strategy"] == {"fail-fast": False, "matrix": {"part": [1, 2]}}
+        assert all(other.get("if") == "matrix.part == 1" for other in later)
+        command = f"{command} {_PART}"
+    else:
+        assert "strategy" not in job
+        assert all("if" not in other for other in later)
+    assert all("if" not in other for other in job["steps"][: job["steps"].index(step)])
     assert step["run"].strip() in (
         command,
         f"{command} --durations=25 --durations-min=0.25",

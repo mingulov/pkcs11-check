@@ -27,6 +27,11 @@ jobs:
 
   meta-tests:
     runs-on: ubuntu-latest
+    # The suite runs in two parts side by side (tests/_ci_parts.py).
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     # Some guards enumerate git-TRACKED files and skip where that is impossible (sdist
     # install, tarball lane). CI always has git and a real checkout, so demand they run:
     # without this a lost `git` would turn them into silent skips and drop real coverage.
@@ -44,20 +49,26 @@ jobs:
       # Every broad lane runs the whole suite on two processes. A file stays on
       # one process in its own order, and a lost process fails the job instead
       # of being replaced.
-      - run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50
+      - run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50 --ci-part=${{ matrix.part }}/2
       # Sentinel-value simulation: rerun the pinned contract files with
       # CK_UNAVAILABLE_INFORMATION collapsed to its 32-bit spelling, as on a
       # 4-byte CK_ULONG host. Value-level logic only -- not LLP64 ABI proof.
       # Local command: PKCS11_CHECK_SIM_LLP64=1 uv run pytest $(cat tests/_llp64_sim_files.txt)
       - name: Sentinel-value simulation (collapsed sentinel)
+        if: matrix.part == 1
         env:
           PKCS11_CHECK_SIM_LLP64: "1"
         run: uv run pytest $(cat tests/_llp64_sim_files.txt) -q --tb=short --timeout=60 -o addopts=
+      - name: The parts add up to the whole collection
+        if: matrix.part == 1
+        run: uv run python -m tests._ci_parts 2
       - name: Node-id guard (exact invocation, config-proof)
+        if: matrix.part == 1
         # Names the guard test outright with addopts cleared, so no
         # pytest-native config can silently drop it from this step.
         run: uv run pytest tests/test_node_id_stability.py::test_no_undeclared_test_removals -q --timeout=60 -o addopts=
       - name: Node-id rosters append-only (new files only)
+        if: matrix.part == 1
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             base="${{ github.event.pull_request.base.sha }}"
@@ -106,6 +117,11 @@ jobs:
     # PEP 540 UTF-8 mode doing the same. Verified to reproduce the original failure and to
     # pass once the encodings are explicit.
     runs-on: ubuntu-latest
+    # The suite runs in two parts side by side (tests/_ci_parts.py).
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     env:
       LC_ALL: C
       LANG: C
@@ -120,7 +136,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite under a non-UTF-8 locale
-        run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50
+        run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50 --ci-part=${{ matrix.part }}/2
 
   strict-markers:
     runs-on: ubuntu-latest
@@ -274,6 +290,11 @@ jobs:
     # registers and the isolated `test` runner works natively -- unlike the Wine
     # src-only mount. SoftHSM2-for-Windows (disig portable) is the provider.
     runs-on: windows-latest
+    # The suite runs in two parts side by side (tests/_ci_parts.py).
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -287,8 +308,9 @@ jobs:
         # Runs the framework's own meta-tests natively on Windows so portability
         # regressions surface here rather than only in a user's real run (issue #3).
         shell: pwsh
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50 --ci-part=${{ matrix.part }}/2
       - name: Install SoftHSM2 for Windows + provision a token
+        if: matrix.part == 1
         shell: pwsh
         run: |
           $url = 'https://github.com/disig/SoftHSM2-for-Windows/releases/download/v2.5.0/SoftHSM2-2.5.0-portable.zip'
@@ -306,11 +328,13 @@ jobs:
           "P11_MODULE=$module" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SOFTHSM2_CONF=$conf" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: doctor + info (real-Windows ABI smoke)
+        if: matrix.part == 1
         shell: pwsh
         run: |
           uv run pkcs11-check info   --module "$env:P11_MODULE"
           uv run pkcs11-check doctor --module "$env:P11_MODULE"
       - name: functional smoke (encrypt / sign / digest under the Windows ABI)
+        if: matrix.part == 1
         shell: pwsh
         run: |
           # Strict, like smoke-softhsm2: this clean functional subset passes on a

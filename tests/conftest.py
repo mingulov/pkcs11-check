@@ -10,6 +10,14 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
+from tests._ci_parts import (  # noqa: F401 -- pytest finds these hooks by name
+    pytest_addoption_ci_part,
+    pytest_collection_modifyitems_ci_part,
+    pytest_configure_ci_part,
+    pytest_report_header_ci_part,
+    pytest_terminal_summary_ci_part,
+    pytest_testnodedown_ci_part,
+)
 from tests._lost_worker_guard import (  # noqa: F401 -- pytest finds these hooks by name
     pytest_configure_node_lost_worker,
     pytest_sessionfinish_lost_worker,
