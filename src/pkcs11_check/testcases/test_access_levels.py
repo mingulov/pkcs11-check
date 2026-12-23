@@ -130,6 +130,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import (
     guard_so_lockout,
@@ -1138,12 +1139,19 @@ def _key_maker(
             )
             if name == "HKDF_DERIVE":
                 # Section 6.62.3: a generic secret "the size of the underlying hash function".
-                base = import_secret_key_negotiated(
+                derive_attrs = {CKA_TOKEN: False, CKA_DERIVE: True}
+                base = secret_key_or_generate(
                     rs,
-                    CKK_GENERIC_SECRET,
-                    bytes(range(32)),
-                    attrs={CKA_TOKEN: False, CKA_DERIVE: True},
-                    purpose="CKA_TRUSTED was not tested for C_DeriveKey: HKDF base key import",
+                    lambda: import_secret_key_negotiated(
+                        rs,
+                        CKK_GENERIC_SECRET,
+                        bytes(range(32)),
+                        attrs=derive_attrs,
+                        purpose="CKA_TRUSTED was not tested for C_DeriveKey: HKDF base key import",
+                    ),
+                    key_type=CKK_GENERIC_SECRET,
+                    size=32,
+                    attrs=derive_attrs,
                 )
                 cleanup.callback(destroy_quietly, rs.raw, rs.sh, base)
             else:

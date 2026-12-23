@@ -17,10 +17,11 @@ session and logged in only when a PIN was configured.  The PIN travels ONLY via 
 params (Invariant I3).  Session teardown + rv-trace are handled by ``probe_main`` atexit.
 
 Dispatch on ``extra["probe"]`` (one child body each):
-  ``"encrypt"`` -> key with CKA_ENCRYPT=False, then ``C_EncryptInit`` (CKM_AES_ECB)
+  ``"encrypt"`` -> key with CKA_ENCRYPT=False, then ``C_EncryptInit`` (an AES mode,
+                 AES-ECB first, see ``_block_cipher``)
   ``"sign"``    -> key with CKA_SIGN=False, then ``C_SignInit`` (CKM_SHA256_HMAC
                  on a generic-secret key; AES fallback, then setup-xfail)
-  ``"decrypt"`` -> key with CKA_DECRYPT=False, then ``C_DecryptInit`` (CKM_AES_ECB)
+  ``"decrypt"`` -> key with CKA_DECRYPT=False, then ``C_DecryptInit`` (the same mode)
 
 Output protocol (for ``assert_ckr_subprocess_ok`` plus the parent's
 permission-probe classifier):
@@ -54,7 +55,14 @@ from ctypes import byref, cast
 from typing import Any
 
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
-from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, mech_simple, template
+from pkcs11_check.raw.pack import (
+    PackedMechanism,
+    attr_bool,
+    attr_bytes,
+    attr_ulong,
+    mech_simple,
+    template,
+)
 from pkcs11_check.raw.recipes import read_attributes
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
@@ -70,7 +78,6 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKK_GENERIC_SECRET,
-    CKM_AES_ECB,
     CKM_AES_KEY_GEN,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_SHA256_HMAC,
@@ -79,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import delivery_unproved, refusal_for
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 
@@ -147,7 +155,7 @@ def _finish_flag_probe(
     key: int,
     *,
     false_attr: int,
-    op_mech: int,
+    op_mech: int | PackedMechanism,
     op_init: str,
     control: _ControlFactory | None = None,
 ) -> None:
@@ -161,7 +169,7 @@ def _finish_flag_probe(
     that aliases the disabled key or disclaims the flag proves nothing).
     """
     event = _claim(ctx, sh, key, false_attr, operation=op_init)
-    mech = mech_simple(op_mech)
+    mech = mech_simple(op_mech) if isinstance(op_mech, int) else op_mech
     init = getattr(ctx.raw, op_init)
     rv = init(sh, mech.byref(), key)
     if (
@@ -260,7 +268,7 @@ def _flag_not_permitted(
     *,
     false_attr: int,
     counterpart_attr: int,
-    op_mech: int,
+    op_mech: int | PackedMechanism,
     op_init: str,
     control: _ControlFactory | None = None,
 ) -> None:
@@ -323,7 +331,7 @@ def _encrypt(ctx: ProbeContext) -> None:
         ctx,
         false_attr=CKA_ENCRYPT,
         counterpart_attr=CKA_DECRYPT,
-        op_mech=CKM_AES_ECB,
+        op_mech=probe_block_cipher(ctx).packed(),
         op_init="C_EncryptInit",
     )
 
@@ -396,7 +404,7 @@ def _decrypt(ctx: ProbeContext) -> None:
         ctx,
         false_attr=CKA_DECRYPT,
         counterpart_attr=CKA_ENCRYPT,
-        op_mech=CKM_AES_ECB,
+        op_mech=probe_block_cipher(ctx).packed(),
         op_init="C_DecryptInit",
     )
 

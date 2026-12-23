@@ -24,7 +24,6 @@ from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template, template_ptr_count
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    encrypt_single,
     gen_aes_key,
     gen_keypair,
     read_attributes,
@@ -57,7 +56,6 @@ from pkcs11_check.raw.types_std import (
     CKA_WRAP,
     CKF_ENCRYPT,
     CKK_AES,
-    CKM_AES_ECB,
     CKM_ML_KEM,
     CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_RSA_X_509,
@@ -82,6 +80,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_rsa_keypair_or_xfail,
@@ -249,6 +248,7 @@ class TestAESKeyUsagePolicy:
     def test_encrypt_only_key_cannot_decrypt(self, p11_raw_session: Any) -> None:
         """AES key with ENCRYPT=True, DECRYPT=False cannot be used for decrypt."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         require_operational_aes_keygen(rs)
         key = gen_aes_key(
             rs.raw,
@@ -264,22 +264,22 @@ class TestAESKeyUsagePolicy:
         try:
             # Encrypt should succeed
             data = b"\x00" * 16
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+            ct = cipher.encrypt(rs, key, data)
             assert_correct(
                 actual=len(ct),
                 expected=16,
-                label="AES-ECB encryption output length",
+                label=f"{cipher.name.replace('_', '-')} encryption output length",
                 operation="C_Encrypt",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
             )
 
             # DecryptInit should fail with KEY_FUNCTION_NOT_PERMITTED
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
             _classify_policy_negative_rv(
                 rv,
                 operation="C_DecryptInit",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 label="C_DecryptInit on an AES key created CKA_DECRYPT=False",
             )
         finally:
@@ -288,6 +288,7 @@ class TestAESKeyUsagePolicy:
     def test_decrypt_only_key_cannot_encrypt(self, p11_raw_session: Any) -> None:
         """AES key with DECRYPT=True, ENCRYPT=False cannot be used for encrypt."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         require_operational_aes_keygen(rs)
         key = gen_aes_key(
             rs.raw,
@@ -322,12 +323,12 @@ class TestAESKeyUsagePolicy:
             if record is not None:
                 hard_records.append(record)
 
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             _classify_policy_negative_rv(
                 rv,
                 operation="C_EncryptInit",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 label="C_EncryptInit on an AES key created CKA_ENCRYPT=False",
             )
             classification.raise_strongest(hard_records)
@@ -337,6 +338,7 @@ class TestAESKeyUsagePolicy:
     def test_sign_only_key_cannot_encrypt(self, p11_raw_session: Any) -> None:
         """Key with SIGN=True but ENCRYPT=False cannot encrypt."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         require_operational_aes_keygen(rs)
         key = gen_aes_key(
             rs.raw,
@@ -350,12 +352,12 @@ class TestAESKeyUsagePolicy:
             },
         )
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             _classify_policy_negative_rv(
                 rv,
                 operation="C_EncryptInit",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 label="C_EncryptInit on a SIGN-only AES key created CKA_ENCRYPT=False",
             )
         finally:
@@ -364,6 +366,7 @@ class TestAESKeyUsagePolicy:
     def test_full_capabilities_key(self, p11_raw_session: Any) -> None:
         """Key with all capabilities can encrypt."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         require_operational_aes_keygen(rs)
         key = gen_aes_key(
             rs.raw,
@@ -379,13 +382,13 @@ class TestAESKeyUsagePolicy:
             },
         )
         try:
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"\x00" * 16)
+            ct = cipher.encrypt(rs, key, b"\x00" * 16)
             assert_correct(
                 actual=len(ct),
                 expected=16,
-                label="AES-ECB full-capability encryption output length",
+                label=f"{cipher.name.replace('_', '-')} full-capability encryption output length",
                 operation="C_Encrypt",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

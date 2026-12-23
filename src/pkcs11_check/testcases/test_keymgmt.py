@@ -119,6 +119,10 @@ from pkcs11_check.testcases._ec_export import (
     read_ec_public_key_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._generated_key import (
+    secret_key_or_generate,
+    secret_key_with_known_value,
+)
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
@@ -537,10 +541,20 @@ class TestKeyWrapUnwrap:
             pytest.skip("CKM_AES_KEY_WRAP not supported")
         key_bytes = bytes(range(16))
         wrapping_key = _aes_keymgmt_key(rs, attrs={CKA_WRAP: True, CKA_UNWRAP: True})
-        target = import_secret_key_negotiated(
+        target, key_bytes = secret_key_with_known_value(
             rs,
-            CKK_AES,
-            key_bytes,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_AES,
+                key_bytes,
+                attrs={
+                    CKA_TOKEN: False,
+                    CKA_EXTRACTABLE: True,
+                    CKA_SENSITIVE: False,
+                },
+            ),
+            key_type=CKK_AES,
+            value=key_bytes,
             attrs={
                 CKA_TOKEN: False,
                 CKA_EXTRACTABLE: True,
@@ -662,31 +676,39 @@ _QC3A_IDENTITY_CITATION = (
 )
 
 
-def _import_copy_mutability_source(rs: Any, *, sealed: bool = False) -> int:
+def _import_copy_mutability_source(
+    rs: Any, *, sealed: bool = False, any_value: bool = False
+) -> int:
     """Import the known-value AES source for the QC3a copy legs.
 
     The source sets CKA_COPYABLE so the copy premise is explicit; a
     module that cannot provide a copyable source fails setup visibly.
     ``sealed`` requests CKA_SENSITIVE/!CKA_EXTRACTABLE for the
     guess-confirm legs, which need a genuinely unreadable fixture.
+
+    ``any_value`` is for a leg that does not use the value: after a refused import it
+    takes a generated key with the same attributes.
     """
+    attrs = {
+        CKA_ENCRYPT: True,
+        CKA_DECRYPT: True,
+        CKA_EXTRACTABLE: not sealed,
+        CKA_SENSITIVE: sealed,
+        CKA_COPYABLE: True,
+        CKA_TOKEN: False,
+        # R4-F1: copies inherit the source label, which the
+        # guess/control/third adoption correlates against.
+        CKA_LABEL: "qc3a-copy-source-aes",
+    }
+
+    def import_it() -> int:
+        return import_secret_key(rs.raw, rs.sh, CKK_AES, PROBE_ORIGINAL_VALUE, attrs=attrs)
+
     try:
-        return import_secret_key(
-            rs.raw,
-            rs.sh,
-            CKK_AES,
-            PROBE_ORIGINAL_VALUE,
-            attrs={
-                CKA_ENCRYPT: True,
-                CKA_DECRYPT: True,
-                CKA_EXTRACTABLE: not sealed,
-                CKA_SENSITIVE: sealed,
-                CKA_COPYABLE: True,
-                CKA_TOKEN: False,
-                # R4-F1: copies inherit the source label, which the
-                # guess/control/third adoption correlates against.
-                CKA_LABEL: "qc3a-copy-source-aes",
-            },
+        if not any_value:
+            return import_it()
+        return secret_key_or_generate(
+            rs, import_it, key_type=CKK_AES, size=len(PROBE_ORIGINAL_VALUE), attrs=attrs
         )
     except CkrAssertionError as exc:
         # F8: validity first (undefined -> metadata FAIL; vendor -> alternate).
@@ -1987,7 +2009,7 @@ class TestCopyForbiddenMutation:
         """Compatibility observation: copy with an empty template."""
         rs = p11_raw_session
         block_cipher_or_skip(rs)
-        original = _import_copy_mutability_source(rs)
+        original = _import_copy_mutability_source(rs, any_value=True)
         try:
             try:
                 baseline_ct = block_cipher_or_skip(rs).encrypt(rs, original, PROBE_PLAINTEXT)

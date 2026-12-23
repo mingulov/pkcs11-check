@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._generated_key import probe_readable_instead
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
@@ -132,8 +133,20 @@ def _run_hmac_sha256(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         sh, ctypes.cast(attrs, ctypes.POINTER(CK_ATTRIBUTE)), 5, ctypes.byref(key)
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:HMAC key import rejected 0x{rv:08x}")
-        return
+        # The parent compares the HMAC with its own, so it needs the value of the key.
+        made = probe_readable_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_SIGN: True, CKA_TOKEN: False},
+        )
+        if made is None:
+            print(f"SETUP_XFAIL:HMAC key import rejected 0x{rv:08x}")
+            return
+        key = CK_OBJECT_HANDLE(made[0])
+        print(f"KEY_HEX:{made[1].hex()}")
 
     try:
         try:

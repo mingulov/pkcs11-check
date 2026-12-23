@@ -34,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases.conftest import import_secret_key_negotiated
 
 pytestmark = pytest.mark.keymgmt
@@ -240,16 +241,17 @@ def _mech_cbc_encrypt_data(iv: bytes, data: bytes) -> Any:
 
 
 def _create_base_key(rs: Any, key_bytes: bytes = _BASE_KEY_BYTES) -> int:
-    """Create an AES base key suitable for derivation."""
-    return import_secret_key_negotiated(
+    """Create an AES base key suitable for derivation.
+
+    No test compares with its value, so a generated key does where the import is refused.
+    """
+    attrs = {CKA_DERIVE: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
+    return secret_key_or_generate(
         rs,
-        CKK_AES,
-        key_bytes,
-        attrs={
-            CKA_DERIVE: True,
-            CKA_TOKEN: False,
-            CKA_SENSITIVE: False,
-        },
+        lambda: import_secret_key_negotiated(rs, CKK_AES, key_bytes, attrs=attrs),
+        key_type=CKK_AES,
+        size=len(key_bytes),
+        attrs=attrs,
     )
 
 

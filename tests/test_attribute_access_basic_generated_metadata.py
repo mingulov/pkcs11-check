@@ -19,6 +19,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import CKA_ENCRYPT, CKA_KEY_TYPE, CKA_TOKEN, CKA_VALUE, CKK_AES
 from pkcs11_check.testcases import (
+    _block_cipher,
     test_buffers,
     test_encrypt,
     test_errors,
@@ -274,8 +275,8 @@ def test_stateful_missing_key_type_on_one_key_continues_independent_work(
 
     monkeypatch.setattr(test_stateful, "require_operational_aes_keygen", lambda _rs: None)
     monkeypatch.setattr(test_stateful, "_gen_stateful_aes_key", lambda *_a, **_k: next(handles))
-    monkeypatch.setattr(test_stateful, "encrypt_single", lambda _raw, _sh, _key, _mech, pt: pt)
-    monkeypatch.setattr(test_stateful, "decrypt_single", lambda _raw, _sh, _key, _mech, ct: ct)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *a, **_p: a[4])
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *a, **_p: a[4])
     monkeypatch.setattr(test_stateful, "digest_single", lambda _raw, _sh, _mech, _data: bytes(32))
 
     def _fake_read_attributes(_raw: Any, _sh: Any, handle: int, _attrs: Any) -> dict[Any, Any]:

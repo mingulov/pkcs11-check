@@ -18,7 +18,6 @@ from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.raw.pack import mech_bytes, mech_oaep, mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    encrypt_single,
 )
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
@@ -42,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DECRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
@@ -282,10 +282,11 @@ class TestDecryptDataErrors:
     def test_key_handle_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Decrypt with destroyed key handle -> CKR_KEY_HANDLE_INVALID."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR destroyed-key setup")
-        encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"\x00" * 16)
+        cipher.encrypt(rs, key, b"\x00" * 16)
         destroy_rv = rs.raw.C_DestroyObject(rs.sh, key)
-        mech = mech_simple(CKM_AES_ECB)
+        mech = cipher.packed()
         rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
         if rv == CKR_OK:
             # lifecycle use-after-destroy: the destroy claimed success yet
@@ -301,6 +302,7 @@ class TestDecryptDataErrors:
     def test_key_function_not_permitted(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Key with CKA_DECRYPT=False -> CKR_KEY_FUNCTION_NOT_PERMITTED."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         key = gen_aes_key_or_xfail(
             rs,
             256,
@@ -309,7 +311,7 @@ class TestDecryptDataErrors:
         )
         try:
             exp = CKR_DECRYPT["init_key_function_not_permitted"]
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
             if rv == CKR_OK:
                 if not exp.allow_success:

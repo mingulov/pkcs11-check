@@ -25,6 +25,10 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKM_AES_GCM,
 )
+from pkcs11_check.testcases._generated_key import (
+    secret_key_or_generate,
+    secret_key_with_known_value,
+)
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
@@ -45,6 +49,17 @@ def _import_aes(rs: Any, key_bytes: bytes) -> int:
             CKA_DECRYPT: True,
             CKA_TOKEN: False,
         },
+    )
+
+
+def _import_aes_or_generate(rs: Any, key_bytes: bytes) -> int:
+    """`_import_aes` for a test that takes any AES key: nothing is compared with its value."""
+    return secret_key_or_generate(
+        rs,
+        lambda: _import_aes(rs, key_bytes),
+        key_type=CKK_AES,
+        size=len(key_bytes),
+        attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
     )
 
 
@@ -90,11 +105,17 @@ class TestAESGCMCrossVerify:
         if not rs.has_mechanism("AES_GCM"):
             pytest.skip("CKM_AES_GCM not supported")
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes(rs, key_bytes),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+        )
         nonce = bytes(12)  # 96-bit recommended IV
         plaintext = b"GCM cross-verify test data!!"
         aad = b"additional authenticated data"
 
-        p11_key = _import_aes(rs, key_bytes)
         try:
             p11_ct = encrypt_single(
                 rs.raw,
@@ -121,10 +142,16 @@ class TestAESGCMCrossVerify:
         if not rs.has_mechanism("AES_GCM"):
             pytest.skip("CKM_AES_GCM not supported")
         key_bytes = bytes(16)
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes(rs, key_bytes),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+        )
         nonce = bytes(range(12))
         plaintext = b"GCM-128 test!!"
 
-        p11_key = _import_aes(rs, key_bytes)
         try:
             p11_ct = encrypt_single(
                 rs.raw,
@@ -149,6 +176,13 @@ class TestAESGCMCrossVerify:
         if not rs.has_mechanism("AES_GCM"):
             pytest.skip("CKM_AES_GCM not supported")
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes(rs, key_bytes),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+        )
         nonce = bytes(12)
         plaintext = b"decrypt cross-verify"
         aad = b"aad data"
@@ -156,7 +190,6 @@ class TestAESGCMCrossVerify:
         aesgcm = AESGCM(key_bytes)
         crypto_ct = aesgcm.encrypt(nonce, plaintext, aad)
 
-        p11_key = _import_aes(rs, key_bytes)
         try:
             p11_pt = decrypt_single(
                 rs.raw,
@@ -175,6 +208,13 @@ class TestAESGCMCrossVerify:
         """Tampered GCM ciphertext must be rejected by PKCS#11."""
         rs = p11_raw_session
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes(rs, key_bytes),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+        )
         nonce = bytes(12)
         plaintext = b"tamper detection"
         aad = b"auth data"
@@ -186,7 +226,6 @@ class TestAESGCMCrossVerify:
         tampered = bytearray(crypto_ct)
         tampered[-1] ^= 0xFF
 
-        p11_key = _import_aes(rs, key_bytes)
         try:
             with pytest.raises(AssertionError):
                 decrypt_single(
@@ -204,13 +243,19 @@ class TestAESGCMCrossVerify:
         """Wrong AAD must cause decryption failure."""
         rs = p11_raw_session
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes(rs, key_bytes),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+        )
         nonce = bytes(12)
         plaintext = b"aad integrity"
 
         aesgcm = AESGCM(key_bytes)
         crypto_ct = aesgcm.encrypt(nonce, plaintext, b"correct aad")
 
-        p11_key = _import_aes(rs, key_bytes)
         try:
             with pytest.raises(AssertionError):
                 decrypt_single(
@@ -320,7 +365,7 @@ class TestAESGCMProviderGeneratedIV:
         key_bytes = bytes(range(32))
         plaintext = b"classic GCM generated IV strict"
         aad = b"generated-iv-aad"
-        key = _import_aes(rs, key_bytes)
+        key = _import_aes_or_generate(rs, key_bytes)
         try:
             mech = mech_gcm_generated_iv(
                 CKM_AES_GCM,
@@ -375,7 +420,7 @@ class TestAESGCMProviderGeneratedIV:
         key_bytes = bytes(range(32))
         plaintext = b"classic GCM generated IV zeroed"
         aad = b"generated-iv-aad"
-        key = _import_aes(rs, key_bytes)
+        key = _import_aes_or_generate(rs, key_bytes)
         try:
             mech = mech_gcm_generated_iv(
                 CKM_AES_GCM,

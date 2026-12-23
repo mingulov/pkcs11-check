@@ -2443,12 +2443,12 @@ def test_mech_wrap_kwp_uses_output_size_hint(
         lambda *_args, **_kwargs: {test_mech_wrap.CKA_VALUE: b"\x5a" * 16},
     )
     monkeypatch.setattr(
-        test_mech_wrap,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: b"ciphertext",
     )
     monkeypatch.setattr(
-        test_mech_wrap,
+        _block_cipher,
         "decrypt_single",
         lambda *_args, **_kwargs: b"\x5a\xa5\x5a\xa5" * 4,
     )
@@ -2495,7 +2495,7 @@ def test_mech_wrap_runtime_reject_is_xfail(
         "read_attributes",
         lambda *_args, **_kwargs: {test_mech_wrap.CKA_VALUE: b"\x5a" * 16},
     )
-    monkeypatch.setattr(test_mech_wrap, "encrypt_single", lambda *_args, **_kwargs: b"cipher")
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_args, **_kwargs: b"cipher")
     monkeypatch.setattr(test_mech_wrap, "destroy_quietly", lambda *_args, **_kwargs: None)
 
     def _wrap_reject(*_args: Any, **_kwargs: Any) -> bytes:

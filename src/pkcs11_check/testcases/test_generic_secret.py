@@ -34,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases.conftest import (
     create_object_negotiated,
     gen_aes_key_or_xfail,
@@ -167,20 +168,26 @@ class TestGenericSecretHMAC:
         if not rs.has_mechanism("SHA512_HMAC"):
             pytest.skip("CKM_SHA512_HMAC not supported")
         key_bytes = bytes(range(64))
+        key_h, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: create_object_negotiated(
+                rs,
+                {
+                    CKA_CLASS: CKO_SECRET_KEY,
+                    CKA_KEY_TYPE: CKK_SHA512_HMAC,
+                    CKA_VALUE: key_bytes,
+                    CKA_SIGN: True,
+                    CKA_VERIFY: True,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                },
+            ),
+            key_type=CKK_SHA512_HMAC,
+            value=key_bytes,
+            attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
+        )
         data = b"HMAC-SHA512 cross-verification test data"
 
-        key_h = create_object_negotiated(
-            rs,
-            {
-                CKA_CLASS: CKO_SECRET_KEY,
-                CKA_KEY_TYPE: CKK_SHA512_HMAC,
-                CKA_VALUE: key_bytes,
-                CKA_SIGN: True,
-                CKA_VERIFY: True,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-            },
-        )
         try:
             p11_mac = hmac_sign_or_xfail(rs, key_h, CKM_SHA512_HMAC, data, label="SHA512_HMAC")
             expected = hmac_mod.new(key_bytes, data, hashlib.sha512).digest()
