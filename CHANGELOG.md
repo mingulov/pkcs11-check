@@ -31,12 +31,6 @@ verdicts you may be used to seeing change; see "Changed".
   reviewed list against a run or planned merge without changing any raw
   outcome, and `--fail-on-now-passing` fails when a listed case now
   passes. See `docs/commands.md`.
-- New checks that a module rejects a part of a correct MAC, also a single
-  byte or nothing, and a MAC with one more byte: AES-CMAC, Poly1305 and
-  HMAC with SHA-1, SHA-2 and SHA-3, in one call and in several.
-- New checks that a cancelled encrypt, decrypt, sign or verify operation
-  leaves nothing behind, both with a NULL mechanism (v3.0 and later) and
-  with `C_SessionCancel`.
 - `merge-shards --record-vector-checks` and `--preserve-vector-checks`
   keep the exact vector cases that were checked, so a later plan with a
   different worker count or layout must still check each of them.
@@ -54,12 +48,6 @@ verdicts you may be used to seeing change; see "Changed".
   lists, session and object handles, search counts including the empty
   result, output lengths of size queries and real calls, object size,
   operation state length and `C_GenerateRandom`.
-- Several threads work in the module at the same time again, each with its own
-  session, after `C_Initialize` with `CKF_OS_LOCKING_OK`: digests, encryption, key
-  generation, random numbers and searches. The test was switched off before.
-  Each result is compared with the one that a single thread gets, so mixed-up
-  data, lost objects, equal handles and equal random numbers are found, not only
-  crashes. A module that returns `CKR_CANT_LOCK` is skipped.
 
 ### Changed
 
