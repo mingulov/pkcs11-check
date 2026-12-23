@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_WRAP,
     CKD_SHA256_KDF,
+    CKG_GENERATE,
     CKK_AES,
     CKM_AES_GCM,
     CKM_AES_KEY_WRAP,
@@ -63,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
 from pkcs11_check.testcases.conftest import (
@@ -517,9 +519,6 @@ class TestAuthenticatedWrap:
         if not rs.has_mechanism("AES_GCM"):
             pytest.skip("CKM_AES_GCM not supported")
 
-        from pkcs11_check.raw.pack import mech_gcm_message_generated_iv
-        from pkcs11_check.raw.types_std import CKG_GENERATE
-
         wrap_h = 0
         target = 0
         unwrapped = 0
@@ -559,22 +558,17 @@ class TestAuthenticatedWrap:
                     bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
                 )
             aad = b"authenticated generated gcm wrap"
-            wrap_mech = mech_gcm_message_generated_iv(
-                CKM_AES_GCM,
-                iv_len=12,
-                iv_generator=CKG_GENERATE,
-                tag_bits=128,
-            )
-            try:
-                wrapped = wrap_key_authenticated(
-                    rs.raw,
-                    rs.sh,
-                    wrap_h,
-                    target,
-                    CKM_AES_GCM,
-                    aad=aad,
-                    mech_param=wrap_mech,
+
+            def wrap() -> generated_iv.Wrapped:
+                params = generated_iv.GCM.params(CKG_GENERATE, 0)
+                output = wrap_key_authenticated(
+                    rs.raw, rs.sh, wrap_h, target, CKM_AES_GCM, aad=aad, mech_param=params
                 )
+                iv, tag = params.buffer_bytes("iv"), params.buffer_bytes("tag")
+                return generated_iv.Wrapped(iv, output + tag, params)
+
+            try:
+                first = wrap()
             except AssertionError as exc:
                 _skip_if_authenticated_wrap_not_implemented(exc, "C_WrapKeyAuthenticated")
                 if is_known_error(
@@ -595,18 +589,7 @@ class TestAuthenticatedWrap:
                         summary=f"AES-GCM authenticated generated-IV wrap rejected: {exc}",
                     )
                 raise
-            iv = wrap_mech.buffer_bytes("iv")
-            tag = wrap_mech.buffer_bytes("tag")
-            if not _has_nonzero_bytes(iv):
-                hard_results.append(
-                    _record_output_mismatch(
-                        label="CKM_AES_GCM:C_WrapKeyAuthenticated generated IV",
-                        expected="non-zero IV bytes",
-                        actual=repr(iv),
-                        operation="C_WrapKeyAuthenticated",
-                        mechanism="CKM_AES_GCM",
-                    )
-                )
+            tag = first.params.buffer_bytes("tag")
             if not _has_nonzero_bytes(tag):
                 hard_results.append(
                     _record_output_mismatch(
@@ -618,26 +601,55 @@ class TestAuthenticatedWrap:
                     )
                 )
 
-            if _has_nonzero_bytes(iv) and _has_nonzero_bytes(tag):
-                unwrap_mech = mech_gcm_message_inherit_tag(CKM_AES_GCM, iv, source=wrap_mech)
-                unwrapped = unwrap_key_authenticated(
-                    rs.raw,
-                    rs.sh,
-                    wrap_h,
-                    wrapped,
-                    CKM_AES_GCM,
-                    attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
-                    aad=aad,
-                    mech_param=unwrap_mech,
+            wraps: list[generated_iv.Wrapped] = []
+            if _has_nonzero_bytes(tag):
+                second, finding = generated_iv.check_second_wrap(
+                    "CKM_AES_GCM", CKG_GENERATE, "C_WrapKeyAuthenticated", "pIv", first, wrap
                 )
-                value = _read_attr_or_record(
-                    rs.raw,
-                    rs.sh,
-                    unwrapped,
-                    CKA_VALUE,
-                    label="CKM_AES_GCM:generated-IV unwrapped CKA_VALUE readback",
-                    mechanism="CKM_AES_GCM",
-                )
+                if finding is not None:
+                    hard_results.append(finding)
+                wraps = [first] if second is None else [first, second]
+            # Any first value is right, also zero: the unwrap shows whether it was used.
+            value: Any = None
+            for made in wraps:
+                try:
+                    unwrapped = unwrap_key_authenticated(
+                        rs.raw,
+                        rs.sh,
+                        wrap_h,
+                        made.output[: -generated_iv.TAG_LEN],
+                        CKM_AES_GCM,
+                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        aad=aad,
+                        mech_param=mech_gcm_message_inherit_tag(
+                            CKM_AES_GCM, made.iv, source=made.params
+                        ),
+                    )
+                except CkrAssertionError as exc:
+                    if exc.rv not in generated_iv.UNWRAP_INTEGRITY_RVS:
+                        raise
+                    hard_results.append(
+                        generated_iv.wrong_wrap_iv(
+                            "CKM_AES_GCM",
+                            CKG_GENERATE,
+                            "C_WrapKeyAuthenticated",
+                            "pIv",
+                            made.iv,
+                            exc.rv,
+                        )
+                    )
+                    break
+                if value is not MISSING_ATTRIBUTE:  # else the module does not tell it
+                    value = _read_attr_or_record(
+                        rs.raw,
+                        rs.sh,
+                        unwrapped,
+                        CKA_VALUE,
+                        label="CKM_AES_GCM:generated-IV unwrapped CKA_VALUE readback",
+                        mechanism="CKM_AES_GCM",
+                    )
+                destroy_quietly(rs.raw, rs.sh, unwrapped)
+                unwrapped = 0
                 mismatch = _check_aes128_value(
                     value,
                     label="CKM_AES_GCM:generated-IV unwrapped CKA_VALUE readback",
@@ -645,6 +657,7 @@ class TestAuthenticatedWrap:
                 )
                 if mismatch is not None:
                     hard_results.append(mismatch)
+                    break
                 if (
                     original_bytes is not None
                     and value is not MISSING_ATTRIBUTE
@@ -659,6 +672,7 @@ class TestAuthenticatedWrap:
                             operation="C_UnwrapKeyAuthenticated",
                         )
                     )
+                    break
         finally:
             if unwrapped:
                 destroy_quietly(rs.raw, rs.sh, unwrapped)

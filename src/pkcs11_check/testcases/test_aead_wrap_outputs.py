@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.pack import (
+    PackedMechanism,
     mech_ccm_wrap,
     mech_ccm_wrap_generated_nonce,
     mech_gcm_wrap,
@@ -21,6 +23,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     wrap_key,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -34,6 +37,9 @@ from pkcs11_check.raw.types_std import (
     CKA_WRAP,
     CKF_UNWRAP,
     CKF_WRAP,
+    CKG,
+    CKG_GENERATE,
+    CKG_GENERATE_RANDOM,
     CKK_AES,
     CKM,
     CKM_AES_CCM,
@@ -41,7 +47,18 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
+from pkcs11_check.testcases._generated_iv import (
+    IV_LEN,
+    PATTERN,
+    UNWRAP_INTEGRITY_RVS,
+    Wrapped,
+    check_second_wrap,
+    fill_pattern,
+    wrong_wrap_iv,
+)
 from pkcs11_check.testcases.conftest import (
+    is_known_error,
     skip_if_mech_param_unsupported,
     unwrap_key_for_mechanism_roundtrip,
 )
@@ -230,6 +247,177 @@ def _make_keys(rs: Any, mechanism: str = "CKM_AES_GCM") -> tuple[int, int, Any]:
         raise
 
 
+@dataclass(frozen=True)
+class _WrapCase:
+    """One AEAD mechanism whose C_WrapKey parameters have a generator."""
+
+    name: str
+    mechanism: CKM
+    buffer: str
+    parameter: str
+    #: Parameters for C_WrapKey with a generator, and for C_UnwrapKey with a given IV.
+    generate: Callable[[CKG], PackedMechanism]
+    given: Callable[[bytes], PackedMechanism]
+
+
+def _target_records(case: _WrapCase, original: Any, start: int) -> list[C.Classification]:
+    """What is wrong with the value of the target key; records since ``start`` count too."""
+    label = f"{case.name}:target CKA_VALUE readback"
+    mine = [record for record in C.get_records()[start:] if record.label == label]
+    if original is MISSING_ATTRIBUTE:
+        if not any(
+            record.reason == "not_operational" and record.operation == "C_GetAttributeValue"
+            for record in mine
+        ):
+            _read_attribute({}, CKA_VALUE, label=label, mechanism=case.name)
+        return []
+    wrong = [record for record in mine if record.reason == "wrong_result"]
+    if not wrong:
+        mismatch = _validate_value(
+            original, expected=None, expected_len=16, label=label, mechanism=case.name
+        )
+        wrong = [] if mismatch is None else [mismatch]
+    return wrong
+
+
+def _check_wrap(
+    rs: Any,
+    p11_config: Any,
+    case: _WrapCase,
+    generator: CKG,
+    wrap_h: int,
+    original: Any,
+    first: Wrapped,
+    again: Callable[[], Wrapped],
+) -> list[C.Classification]:
+    """Judge a wrapped key and a second one: is the IV new, and is it the reported one?"""
+
+    def not_written(iv: Any) -> C.Classification:
+        return _record_parameter_mismatch(
+            label=f"{case.name}:{case.parameter} ({generator})",
+            parameter=case.parameter,
+            expected="a generated IV, and not what the buffer held before",
+            actual=iv,
+            mechanism=case.name,
+        )
+
+    if not isinstance(first.iv, bytes) or first.iv == PATTERN:
+        return [not_written(first.iv)]
+    second, finding = check_second_wrap(
+        case.name, generator, "C_WrapKey", case.parameter, first, again
+    )
+    results = [] if finding is None else [finding]
+    readable = True
+    value: Any = MISSING_ATTRIBUTE
+    for made in (first, second):
+        if made is None:
+            break
+        if made.iv == PATTERN:
+            results.append(not_written(made.iv))
+            break
+        label = f"{case.name}:unwrapped CKA_VALUE readback"
+        unwrapped = 0
+        try:
+            unwrapped = unwrap_key_for_mechanism_roundtrip(
+                rs,
+                p11_config,
+                unwrapping_key=wrap_h,
+                wrapped_key=made.output,
+                mechanism=case.mechanism,
+                attrs={
+                    CKA_CLASS: CKO_SECRET_KEY,
+                    CKA_KEY_TYPE: CKK_AES,
+                    CKA_EXTRACTABLE: True,
+                    CKA_SENSITIVE: False,
+                },
+                mech_param=case.given(made.iv),
+                purpose=f"{case.name} generated-IV wrap roundtrip",
+            )
+            if readable:
+                value = _read_attribute(
+                    read_attributes(rs.raw, rs.sh, unwrapped, [CKA_VALUE]),
+                    CKA_VALUE,
+                    label=label,
+                    mechanism=case.name,
+                )
+                readable = value is not MISSING_ATTRIBUTE
+        except CkrAssertionError as exc:
+            if unwrapped or exc.rv not in UNWRAP_INTEGRITY_RVS:
+                raise
+            results.append(
+                wrong_wrap_iv(case.name, generator, "C_WrapKey", case.parameter, made.iv, exc.rv)
+            )
+            break
+        finally:
+            if unwrapped:
+                destroy_quietly(rs.raw, rs.sh, unwrapped)
+        mismatch = _validate_value(
+            value,
+            expected=original if _is_trustworthy_value(original) else None,
+            expected_len=16,
+            label=label,
+            mechanism=case.name,
+        )
+        if mismatch is not None:
+            results.append(mismatch)
+            break
+    return results
+
+
+def _check_generators(rs: Any, p11_config: Any, case: _WrapCase) -> None:
+    """Check CKG_GENERATE, which every module must have, and CKG_GENERATE_RANDOM."""
+    wrap_h = target = 0
+    results: list[C.Classification] = []
+    refused: dict[CKG, BaseException] = {}
+    try:
+        start = len(C.get_records())
+        wrap_h, target, original = _make_keys(rs, case.name)
+        results.extend(_target_records(case, original, start))
+        for generator in (CKG_GENERATE, CKG_GENERATE_RANDOM):
+
+            def wrap(generator: CKG = generator) -> Wrapped:
+                params = case.generate(generator)
+                fill_pattern(params, case.buffer)
+                output = wrap_key(rs.raw, rs.sh, wrap_h, target, case.mechanism, mech_param=params)
+                return Wrapped(params.buffer_bytes(case.buffer), output, params)
+
+            try:
+                first = wrap()
+            except CkrAssertionError as exc:
+                if not is_known_error(exc, MECH_PARAM_UNSUPPORTED_ERRORS):
+                    C.raise_strongest(results)
+                    raise
+                refused[generator] = exc
+                continue
+            results.extend(
+                _check_wrap(rs, p11_config, case, generator, wrap_h, original, first, wrap)
+            )
+    finally:
+        if wrap_h:
+            destroy_quietly(rs.raw, rs.sh, wrap_h)
+        if target:
+            destroy_quietly(rs.raw, rs.sh, target)
+    mandatory = refused.get(CKG_GENERATE)
+    if mandatory is not None and CKG_GENERATE_RANDOM not in refused:
+        results.append(
+            C.record_as(
+                "not_operational",
+                kind="crypto",
+                label=f"{case.name}:C_WrapKey with CKG_GENERATE",
+                operation="C_WrapKey",
+                mechanism=case.name,
+                actual=getattr(mandatory, "rv", None),
+                summary=(
+                    f"{case.name}: C_WrapKey takes CKG_GENERATE_RANDOM but refuses CKG_GENERATE, "
+                    "which modules must implement"
+                ),
+            )
+        )
+    C.raise_strongest(results)
+    if mandatory is not None and CKG_GENERATE_RANDOM in refused:
+        skip_if_mech_param_unsupported(mandatory, f"{case.name}: C_WrapKey with a generated IV")
+
+
 def test_gcm_wrap_generated_iv_roundtrip(
     p11_raw_session: Any, p11_config: Any, p11_interface_version: str
 ) -> None:
@@ -239,101 +427,21 @@ def test_gcm_wrap_generated_iv_roundtrip(
     if not rs.has_mechanism("AES_GCM"):
         pytest.skip("CKM_AES_GCM not supported")
     _require_wrap_flags(rs, CKM_AES_GCM, "CKM_AES_GCM")
-
-    wrap_h = target = unwrapped = 0
-    hard_results: list[C.Classification] = []
-    try:
-        setup_record_start = len(C.get_records())
-        wrap_h, target, original = _make_keys(rs, "CKM_AES_GCM")
-        target_label = "CKM_AES_GCM:target CKA_VALUE readback"
-        if original is MISSING_ATTRIBUTE and not any(
-            record.label == target_label
-            and record.reason == "not_operational"
-            and record.operation == "C_GetAttributeValue"
-            for record in C.get_records()[setup_record_start:]
-        ):
-            _read_attribute(
-                {},
-                CKA_VALUE,
-                label=target_label,
-                mechanism="CKM_AES_GCM",
-            )
-        target_records = [
-            record
-            for record in C.get_records()[setup_record_start:]
-            if record.label == target_label and record.reason == "wrong_result"
-        ]
-        if original is not MISSING_ATTRIBUTE and not target_records:
-            target_mismatch = _validate_value(
-                original,
-                expected=None,
-                expected_len=16,
-                label=target_label,
-                mechanism="CKM_AES_GCM",
-            )
-            if target_mismatch is not None:
-                target_records.append(target_mismatch)
-        hard_results.extend(target_records)
-        target_is_trustworthy = _is_trustworthy_value(original)
-        aad = b"gcm wrap generated iv"
-        wrap_mech = mech_gcm_wrap_generated_iv(CKM_AES_GCM, iv_len=12, aad=aad, tag_bits=128)
-        try:
-            wrapped = wrap_key(rs.raw, rs.sh, wrap_h, target, CKM_AES_GCM, mech_param=wrap_mech)
-        except AssertionError as exc:
-            skip_if_mech_param_unsupported(exc, "CK_GCM_WRAP_PARAMS generated IV C_WrapKey")
-
-        iv = wrap_mech.buffer_bytes("iv")
-        if not isinstance(iv, bytes) or not any(iv):
-            hard_results.append(
-                _record_parameter_mismatch(
-                    label="CKM_AES_GCM:pIv",
-                    parameter="pIv",
-                    expected="non-zero IV",
-                    actual=iv,
-                    mechanism="CKM_AES_GCM",
-                )
-            )
-
-        if isinstance(iv, bytes) and iv:
-            unwrap_mech = mech_gcm_wrap(CKM_AES_GCM, iv, aad=aad, tag_bits=128)
-            unwrapped = unwrap_key_for_mechanism_roundtrip(
-                rs,
-                p11_config,
-                unwrapping_key=wrap_h,
-                wrapped_key=wrapped,
-                mechanism=CKM_AES_GCM,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_AES,
-                    CKA_EXTRACTABLE: True,
-                    CKA_SENSITIVE: False,
-                },
-                mech_param=unwrap_mech,
-                purpose="AES-GCM generated-IV wrap roundtrip",
-            )
-            value = _read_attribute(
-                read_attributes(rs.raw, rs.sh, unwrapped, [CKA_VALUE]),
-                CKA_VALUE,
-                label="CKM_AES_GCM:unwrapped CKA_VALUE readback",
-                mechanism="CKM_AES_GCM",
-            )
-            mismatch = _validate_value(
-                value,
-                expected=original if target_is_trustworthy else None,
-                expected_len=16,
-                label="CKM_AES_GCM:unwrapped CKA_VALUE readback",
-                mechanism="CKM_AES_GCM",
-            )
-            if mismatch is not None:
-                hard_results.append(mismatch)
-    finally:
-        if unwrapped:
-            destroy_quietly(rs.raw, rs.sh, unwrapped)
-        if wrap_h:
-            destroy_quietly(rs.raw, rs.sh, wrap_h)
-        if target:
-            destroy_quietly(rs.raw, rs.sh, target)
-    C.raise_strongest(hard_results)
+    aad = b"gcm wrap generated iv"
+    _check_generators(
+        rs,
+        p11_config,
+        _WrapCase(
+            "CKM_AES_GCM",
+            CKM_AES_GCM,
+            "iv",
+            "pIv",
+            lambda generator: mech_gcm_wrap_generated_iv(
+                CKM_AES_GCM, iv_len=IV_LEN, iv_generator=generator, aad=aad, tag_bits=128
+            ),
+            lambda iv: mech_gcm_wrap(CKM_AES_GCM, iv, aad=aad, tag_bits=128),
+        ),
+    )
 
 
 def test_ccm_wrap_generated_nonce_roundtrip(
@@ -345,110 +453,23 @@ def test_ccm_wrap_generated_nonce_roundtrip(
     if not rs.has_mechanism("AES_CCM"):
         pytest.skip("CKM_AES_CCM not supported")
     _require_wrap_flags(rs, CKM_AES_CCM, "CKM_AES_CCM")
-
-    wrap_h = target = unwrapped = 0
-    hard_results: list[C.Classification] = []
-    try:
-        setup_record_start = len(C.get_records())
-        wrap_h, target, original = _make_keys(rs, "CKM_AES_CCM")
-        target_label = "CKM_AES_CCM:target CKA_VALUE readback"
-        if original is MISSING_ATTRIBUTE and not any(
-            record.label == target_label
-            and record.reason == "not_operational"
-            and record.operation == "C_GetAttributeValue"
-            for record in C.get_records()[setup_record_start:]
-        ):
-            _read_attribute(
-                {},
-                CKA_VALUE,
-                label=target_label,
-                mechanism="CKM_AES_CCM",
-            )
-        target_records = [
-            record
-            for record in C.get_records()[setup_record_start:]
-            if record.label == target_label and record.reason == "wrong_result"
-        ]
-        if original is not MISSING_ATTRIBUTE and not target_records:
-            target_mismatch = _validate_value(
-                original,
-                expected=None,
-                expected_len=16,
-                label=target_label,
-                mechanism="CKM_AES_CCM",
-            )
-            if target_mismatch is not None:
-                target_records.append(target_mismatch)
-        hard_results.extend(target_records)
-        target_is_trustworthy = _is_trustworthy_value(original)
-        aad = b"ccm wrap generated nonce"
-        wrap_mech = mech_ccm_wrap_generated_nonce(
+    aad = b"ccm wrap generated nonce"
+    _check_generators(
+        rs,
+        p11_config,
+        _WrapCase(
+            "CKM_AES_CCM",
             CKM_AES_CCM,
-            data_len=16,
-            nonce_len=12,
-            aad=aad,
-            mac_len=16,
-        )
-        try:
-            wrapped = wrap_key(rs.raw, rs.sh, wrap_h, target, CKM_AES_CCM, mech_param=wrap_mech)
-        except AssertionError as exc:
-            skip_if_mech_param_unsupported(exc, "CK_CCM_WRAP_PARAMS generated nonce C_WrapKey")
-
-        nonce = wrap_mech.buffer_bytes("nonce")
-        if not isinstance(nonce, bytes) or not any(nonce):
-            hard_results.append(
-                _record_parameter_mismatch(
-                    label="CKM_AES_CCM:pNonce",
-                    parameter="pNonce",
-                    expected="non-zero nonce",
-                    actual=nonce,
-                    mechanism="CKM_AES_CCM",
-                )
-            )
-
-        if isinstance(nonce, bytes) and nonce:
-            unwrap_mech = mech_ccm_wrap(
+            "nonce",
+            "pNonce",
+            lambda generator: mech_ccm_wrap_generated_nonce(
                 CKM_AES_CCM,
-                nonce,
                 data_len=16,
+                nonce_len=IV_LEN,
+                nonce_generator=generator,
                 aad=aad,
                 mac_len=16,
-            )
-            unwrapped = unwrap_key_for_mechanism_roundtrip(
-                rs,
-                p11_config,
-                unwrapping_key=wrap_h,
-                wrapped_key=wrapped,
-                mechanism=CKM_AES_CCM,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_AES,
-                    CKA_EXTRACTABLE: True,
-                    CKA_SENSITIVE: False,
-                },
-                mech_param=unwrap_mech,
-                purpose="AES-CCM generated-nonce wrap roundtrip",
-            )
-            value = _read_attribute(
-                read_attributes(rs.raw, rs.sh, unwrapped, [CKA_VALUE]),
-                CKA_VALUE,
-                label="CKM_AES_CCM:unwrapped CKA_VALUE readback",
-                mechanism="CKM_AES_CCM",
-            )
-            mismatch = _validate_value(
-                value,
-                expected=original if target_is_trustworthy else None,
-                expected_len=16,
-                label="CKM_AES_CCM:unwrapped CKA_VALUE readback",
-                mechanism="CKM_AES_CCM",
-            )
-            if mismatch is not None:
-                hard_results.append(mismatch)
-    finally:
-        if unwrapped:
-            destroy_quietly(rs.raw, rs.sh, unwrapped)
-        if wrap_h:
-            destroy_quietly(rs.raw, rs.sh, wrap_h)
-        if target:
-            destroy_quietly(rs.raw, rs.sh, target)
-    C.raise_strongest(hard_results)
+            ),
+            lambda nonce: mech_ccm_wrap(CKM_AES_CCM, nonce, data_len=16, aad=aad, mac_len=16),
+        ),
+    )

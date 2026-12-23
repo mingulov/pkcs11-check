@@ -943,6 +943,7 @@ class TestTemplateConstraintAttributes:
                 attr_bool(CKA_EXTRACTABLE, True),
                 attr_bool(CKA_SENSITIVE, False),
                 attr_bool(CKA_TOKEN, False),
+                attr_ulong(CKA_VALUE_LEN, len(base_value) + len(derive_data)),
                 attr_bytes(CKA_LABEL, allowed_label),
             )
             rv = rs.raw.C_DeriveKey(
@@ -968,6 +969,7 @@ class TestTemplateConstraintAttributes:
                 attr_bool(CKA_EXTRACTABLE, True),
                 attr_bool(CKA_SENSITIVE, False),
                 attr_bool(CKA_TOKEN, False),
+                attr_ulong(CKA_VALUE_LEN, len(base_value) + len(derive_data)),
                 attr_bytes(CKA_LABEL, denied_label),
             )
             rv = rs.raw.C_DeriveKey(

@@ -12,11 +12,13 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_VALUE,
+    CKR_ENCRYPTED_DATA_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
 )
 from pkcs11_check.testcases import test_authenticated_wrap as authenticated_wrap
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+from pkcs11_check.testcases._generated_iv import PATTERN
 from tests._skip_assert import assert_skips
 
 
@@ -588,3 +590,103 @@ def test_wrap_key_authenticated_generated_iv_fns_is_skip(monkeypatch: pytest.Mon
         "3.2",
         match="C_WrapKeyAuthenticated",
     )
+
+
+class _WrapModule:
+    """Wraps with a scripted IV per call and unwraps only what the reported IV opens."""
+
+    def __init__(self, used: list[bytes], reported: list[bytes] | None = None) -> None:
+        self.used = iter(used)
+        self.reported = iter(reported if reported is not None else used)
+        self.calls: list[str] = []
+        self.destroyed: list[int] = []
+        self.sealed: dict[bytes, bytes] = {}
+        self.second_rv = 0
+
+    def wrap(self, *_args: Any, mech_param: Any, **_kwargs: Any) -> bytes:
+        if self.second_rv and "wrap" in self.calls:
+            raise CkrAssertionError("refused", self.second_rv)
+        self.calls.append("wrap")
+        buffer, _ = mech_param.buffer_storage("iv")
+        assert bytes(buffer) == PATTERN, "the IV buffer must hold the pattern"
+        used = next(self.used)
+        buffer[:] = next(self.reported)
+        mech_param.buffer_storage("tag")[0][:] = b"\x07" * 16
+        output = b"wrapped with " + used
+        self.sealed[output] = used
+        return output
+
+    def unwrap(self, _raw: Any, _sh: int, _key: int, wrapped: bytes, *_a: Any, **kw: Any) -> int:
+        self.calls.append("unwrap")
+        used = self.sealed[wrapped]
+        if kw["mech_param"] != used:
+            raise CkrAssertionError("tag mismatch", int(CKR_ENCRYPTED_DATA_INVALID))
+        return 12
+
+
+def _run_generated_iv_wrap(monkeypatch: pytest.MonkeyPatch, module: _WrapModule) -> None:
+    handles = iter([10, 11])
+    monkeypatch.setattr(authenticated_wrap, "gen_aes_key", lambda *_a, **_k: next(handles))
+    monkeypatch.setattr(
+        authenticated_wrap, "read_attributes", lambda *_args: {CKA_VALUE: b"k" * 16}
+    )
+    monkeypatch.setattr(authenticated_wrap, "wrap_key_authenticated", module.wrap)
+    monkeypatch.setattr(authenticated_wrap, "unwrap_key_authenticated", module.unwrap)
+    monkeypatch.setattr(
+        authenticated_wrap, "mech_gcm_message_inherit_tag", lambda _mech, iv, **_kwargs: iv
+    )
+    monkeypatch.setattr(
+        authenticated_wrap, "destroy_quietly", lambda _raw, _sh, h: module.destroyed.append(h)
+    )
+    test = authenticated_wrap.TestAuthenticatedWrap()
+    test.test_aes_gcm_authenticated_wrap_generated_iv_and_tag(_rs(), "3.2")
+
+
+_ZERO, _ONE = bytes(12), bytes(11) + b"\x01"
+
+
+@pytest.mark.parametrize(
+    "ivs",
+    [[_ZERO, _ONE], [PATTERN, PATTERN[:-1] + b"\x00"], [b"r" * 12, b"s" * 12]],
+    ids=["counter-from-zero", "counter-xor-from-zero", "random"],
+)
+def test_authenticated_wrap_accepts_any_first_generated_iv(
+    monkeypatch: pytest.MonkeyPatch, ivs: list[bytes]
+) -> None:
+    module = _WrapModule(ivs)
+    _run_generated_iv_wrap(monkeypatch, module)
+    assert C.get_records() == []
+    assert module.calls == ["wrap", "wrap", "unwrap", "unwrap"]
+    assert module.destroyed == [12, 12, 10, 11]
+
+
+@pytest.mark.parametrize(
+    ("used", "reported", "label"),
+    [
+        ([_ZERO, _ZERO], None, "pIv used twice"),
+        ([_ZERO, _ONE], [PATTERN, PATTERN], "was not written to pIv"),
+        ([_ZERO, _ONE], [_ONE, _ZERO], "does not open with the reported tag and IV"),
+        ([_ZERO, _ONE], [_ZERO, PATTERN], "was not written to pIv"),
+        ([_ZERO, _ONE], [_ZERO, _ZERO], "does not open with the reported tag and IV"),
+    ],
+    ids=["reused", "never-written", "reports-another", "writes-only-first", "repeats-first"],
+)
+def test_authenticated_wrap_names_the_generated_iv_fault(
+    monkeypatch: pytest.MonkeyPatch, used: list[bytes], reported: list[bytes] | None, label: str
+) -> None:
+    module = _WrapModule(used, reported)
+    with pytest.raises(pytest.fail.Exception):
+        _run_generated_iv_wrap(monkeypatch, module)
+    (record,) = C.get_records()
+    assert (record.reason, record.kind) == ("wrong_result", "crypto")
+    assert label in record.label
+    assert module.destroyed[-2:] == [10, 11]
+
+
+def test_authenticated_wrap_notes_a_refused_second_wrap(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _WrapModule([_ZERO])
+    module.second_rv = int(CKR_MECHANISM_INVALID)
+    with pytest.raises(pytest.xfail.Exception):
+        _run_generated_iv_wrap(monkeypatch, module)
+    assert [r.reason for r in C.get_records()] == ["not_operational"]
+    assert module.calls == ["wrap", "unwrap"]
