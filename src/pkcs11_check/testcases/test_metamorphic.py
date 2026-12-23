@@ -51,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -124,7 +125,7 @@ class TestRoundTripInvariants:
         """RSA: verify(sign(data)) == True."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             data = b"sign-verify roundtrip"
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
@@ -137,7 +138,7 @@ class TestRoundTripInvariants:
         """RSA: verify(sign(data), different_data) must fail."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"original data")
             try:

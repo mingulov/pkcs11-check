@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives import hashes
 
 from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.pack_mechanisms import mech_pss
-from pkcs11_check.raw.recipes import destroy_quietly, gen_rsa_keypair, sign_single
+from pkcs11_check.raw.recipes import destroy_quietly, sign_single
 from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_VERIFY,
@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pss_local_recover_mgf
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._param_fidelity import (
@@ -90,6 +91,7 @@ def _gen_pss_keypair(rs: Any) -> tuple[int, int]:
         bits=2048,
         public_attrs={CKA_VERIFY: True},
         private_attrs={CKA_SIGN: True},
+        needs=KeyUse.SIGN,
     )
 
 

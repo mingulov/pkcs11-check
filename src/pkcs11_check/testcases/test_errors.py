@@ -24,7 +24,6 @@ from pkcs11_check.raw.recipes import (
     digest_single,
     encrypt_single,
     gen_aes_key,
-    gen_rsa_keypair,
     generate_random,
     input_random_bytes,
     read_attributes,
@@ -72,6 +71,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._rsa_rejection import (
     V15Attempt,
     assess_v15_samples,
@@ -179,6 +179,7 @@ def _gen_rsa_keypair_or_xfail(
     public_attrs: dict[Any, Any] | None = None,
     private_attrs: dict[Any, Any] | None = None,
     purpose: str,
+    needs: KeyUse | None = None,
 ) -> tuple[int, int]:
     skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
     try:
@@ -186,6 +187,7 @@ def _gen_rsa_keypair_or_xfail(
             rs.raw,
             rs.sh,
             bits,
+            needs,
             public_attrs=public_attrs,
             private_attrs=private_attrs,
         )
@@ -405,6 +407,7 @@ class TestInvalidOperations:
         pub, priv = _gen_rsa_keypair_or_xfail(
             rs,
             purpose="wrong-mechanism verification",
+            needs=KeyUse.SIGN,
         )
         try:
             data = b"mechanism mismatch test"
@@ -485,6 +488,7 @@ class TestInvalidOperations:
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
             purpose="decrypt-garbage check",
+            needs=KeyUse.DECRYPT,
         )
         try:
             garbage = bytes(_GARBAGE_CAPACITY)
@@ -777,7 +781,7 @@ class TestEmptyInputs:
         """Signing empty data should succeed (hash handles it)."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        pub, priv = _gen_rsa_keypair_or_xfail(rs, purpose="empty-data signing")
+        pub, priv = _gen_rsa_keypair_or_xfail(rs, purpose="empty-data signing", needs=KeyUse.SIGN)
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
@@ -941,7 +945,9 @@ class TestSessionEdgeCases:
         """Sign and verify a larger data payload (10 KB)."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        pub, priv = _gen_rsa_keypair_or_xfail(rs, purpose="large-data sign/verify")
+        pub, priv = _gen_rsa_keypair_or_xfail(
+            rs, purpose="large-data sign/verify", needs=KeyUse.SIGN
+        )
         try:
             data = b"x" * 10000
             sig = sign_single(

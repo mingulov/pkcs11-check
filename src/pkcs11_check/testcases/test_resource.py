@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_COUNT,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -174,7 +175,7 @@ class TestUseAfterDestroy:
         """Using a destroyed key for signing must fail, not crash."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         destroy_quietly(rs.raw, rs.sh, priv)
         with pytest.raises(AssertionError):
             sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"data")

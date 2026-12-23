@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import delivery_unproved
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_rejection import (
     V15Assessment,
     V15Attempt,
@@ -781,6 +782,7 @@ class TestRSAPaddingOracle:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
         )
@@ -831,6 +833,7 @@ class TestRSAPaddingOracle:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
         )
@@ -913,6 +916,7 @@ class TestRSAPaddingOracle:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
         )
@@ -1257,6 +1261,7 @@ class TestRSAPaddingOracle:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
         )
@@ -1697,6 +1702,7 @@ class TestTimingBasic:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
         )

@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import so_session
 from pkcs11_check.testcases.conftest import (
@@ -122,6 +123,7 @@ def _create(rs: Any, kind: str, label: str) -> tuple[int, list[int]]:
         rs,
         public_attrs={CKA_TOKEN: False, CKA_LABEL: label + "-public"},
         private_attrs={CKA_SIGN: True, **common},
+        needs=KeyUse.SIGN,
     )
     return private, [private, public]
 

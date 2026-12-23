@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -86,6 +87,7 @@ def _gen_rsa_sign_buffer_keypair(rs: Any) -> tuple[int, int]:
     return gen_rsa_keypair_or_xfail(
         rs,
         2048,
+        KeyUse.SIGN,
         public_attrs={CKA_VERIFY: True},
         private_attrs={CKA_SIGN: True},
     )

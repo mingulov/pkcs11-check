@@ -61,6 +61,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -338,7 +339,7 @@ class TestCKRVerifyCompliance:
     def test_bad_signature_returns_signature_invalid(self, p11_raw_session: Any) -> None:
         """Tampered signature -> CKR_SIGNATURE_INVALID (spec)."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             data = b"spec compliance test"
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)

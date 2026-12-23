@@ -52,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_UNEXTRACTABLE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -79,6 +80,7 @@ def _make_rsa_pair(rs: Any) -> tuple[int, int]:
     return gen_rsa_keypair_or_xfail(
         rs,
         2048,
+        KeyUse.WRAP,
         public_attrs={
             CKA_WRAP: True,
             CKA_ENCRYPT: True,
@@ -712,6 +714,7 @@ class TestNonExtractableWrapRefusal:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.WRAP,
             public_attrs={CKA_WRAP: True, CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_UNWRAP: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
