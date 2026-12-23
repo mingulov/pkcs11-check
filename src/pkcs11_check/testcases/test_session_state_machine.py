@@ -12,6 +12,7 @@ States:
 
 from __future__ import annotations
 
+import re
 import sys
 import uuid
 from ctypes import byref, c_ubyte
@@ -26,6 +27,7 @@ from pkcs11_check.classification import (
     fail_as,
     get_records,
     raise_for_record,
+    raise_strongest,
     record_as,
     xfail_as,
 )
@@ -64,13 +66,18 @@ from pkcs11_check.raw.types_std import (
     CKA_PRIVATE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_ENCRYPT,
+    CKF_GENERATE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKM_AES_ECB,
+    CKM_AES_KEY_GEN,
     CKM_SHA256,
     CKO_DATA,
     CKO_PRIVATE_KEY,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_KEY_HANDLE_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_SESSION_CLOSED,
@@ -96,11 +103,13 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
 )
 from pkcs11_check.testcases._probes import token_admin
+from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import (
     guard_so_lockout,
     resolve_so_pin,
     skip_if_so_pin_rejected,
 )
+from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     classify_lifecycle_effect,
@@ -108,11 +117,14 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     get_pin_bytes,
     is_known_error,
+    negative_rv_record,
     reject_or_classify,
     skip_unless_generate_random_supported,
     skip_unless_mechanism,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
+from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
 pytestmark = pytest.mark.access
 
@@ -1692,6 +1704,74 @@ class TestSessionCloseEffects:
             # If s1 wasn't closed yet, try closing
             close_session_quietly(rs.raw, s1)
             raise
+
+    @pytest.mark.subprocess
+    def test_closed_session_object_handle_is_refused(
+        self, p11_raw_session: Any, p11_config: Any
+    ) -> None:
+        """The handle of a session key is invalid in every session once its session is closed.
+
+        PKCS#11 v3.2 section 5.6.2: closing a session destroys its session objects "even if the
+        application has other sessions 'using' the objects". A child process uses the handle
+        from a second session before the close (control) and after it.
+        """
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_GEN), int(CKF_GENERATE))
+        skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_ENCRYPT))
+        label = "session key used after C_CloseSession of its session"
+        result = run_probe(
+            "operation_state_uaf",
+            {
+                "module_path": str(p11_config.module),
+                "slot_id": p11_config.slot,
+                "probe": "closed_session",
+            },
+            pin=pin_from_config(p11_config),
+            timeout=15,
+            coverage="session",
+            interface=getattr(p11_config, "interface", "auto"),
+        )
+        assert_subprocess_no_crash(
+            result.returncode,
+            result.stdout,
+            result.stderr,
+            context=label,
+            observation=result.observation,
+        )
+        reports = re.findall(r"^(C_\w+):0x([0-9a-f]+)$", result.stdout, re.MULTILINE)
+        codes = {operation: int(value, 16) for operation, value in reports}
+        completed = [op for op in ("C_GetAttributeValue", "C_Encrypt") if codes.get(op) == CKR_OK]
+        if completed:
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation=completed[-1],
+                actual=CKR_OK,
+                summary=f"{label}: {' and '.join(completed)} completed on the destroyed key",
+            )
+        for operation, expected in (
+            ("C_GetAttributeValue", CKR_OBJECT_HANDLE_INVALID),
+            ("C_EncryptInit", CKR_KEY_HANDLE_INVALID),
+            ("C_Encrypt", CKR_KEY_HANDLE_INVALID),
+        ):
+            rv = codes.get(operation)
+            if rv is None:  # C_Encrypt runs only after an accepted C_EncryptInit.
+                assert operation == "C_Encrypt", f"the child did not report {operation}"
+            elif rv == CKR_OK:  # C_Encrypt then refused, so the key was not used.
+                record_as(
+                    "honest_deviation",
+                    kind="lifecycle",
+                    label=f"{label}: refused only by C_Encrypt",
+                    operation=operation,
+                    expected=expected,
+                    actual=rv,
+                )
+            else:
+                negative_rv_record(
+                    rv, (expected,), label=label, kind="lifecycle", operation=operation
+                )
+        raise_strongest(get_records())
 
     def test_token_object_survives_session_close(
         self, p11_raw_session: Any, p11_config: Any

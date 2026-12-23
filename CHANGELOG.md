@@ -15,25 +15,27 @@ verdicts you may be used to seeing change; see "Changed".
   `pkcs11-check-report profile` reads the saved evidence offline into a
   profile that separates what was measured from what was only
   advertised or not measured. See `docs/profile.md`.
-- AES-GCM and ChaCha20-Poly1305 are tested on an empty message without an
-  Update call: `C_EncryptFinal` must deliver the tag, the tag alone must
-  decrypt to nothing, and a changed or missing tag must be refused.
-- A label search must return the key with exactly this label, once, when
-  another key has a label that starts the same way. A certificate whose
-  label was changed with CKR_OK must have the new label and be found by it.
-- A normal user must not get a key with `CKA_TRUSTED=CK_TRUE` from
-  `C_CopyObject`, `C_CreateObject`, `C_UnwrapKey` or `C_DeriveKey`.
-- The keys of `C_EncapsulateKey` and `C_DecapsulateKey` are checked for the
-  attributes that the standard sets, for the default of `CKA_EXTRACTABLE`
-  and for an unreadable value when the template makes them sensitive.
-- HSS private keys: every signature must use a new leaf, also in new
-  sessions, `CKA_HSS_KEYS_REMAINING` must go down, and `C_CopyObject` must
-  refuse the key.
 - The profile now explains a digest that was not attempted. When the
   slot's mechanism list was read successfully and does not contain the
   mechanism, the report says it is not advertised, the inventory check
   completed, the digest was not attempted and runtime support is
   unknown. A failed or inconsistent mechanism list is still an error.
+- New conformance checks for output buffers, key policy and object
+  lifetime. A provider that passed before can now get new failures or
+  expected failures from them:
+  - HMAC `C_Sign` and `C_SignFinal` with an output buffer that is too
+    small.
+  - `C_CopyObject` keeps the usage flags, `CKA_ALLOWED_MECHANISMS`,
+    `CKA_WRAP_TEMPLATE` and `CKA_UNWRAP_TEMPLATE` of the source key,
+    checked by reading them back and by using the copy.
+  - One attribute given twice with different values, in `C_CreateObject`
+    and in `C_UnwrapKey` with a key that has `CKA_UNWRAP_TEMPLATE`.
+  - `C_DeriveKey` with an HKDF base key, a second key to concatenate, or
+    an HKDF salt key that has `CKA_DERIVE` set to false. Using such a
+    salt key is only an expected failure, because the standard does not
+    name it.
+  - The handle of a session key, used from another session after the
+    session that created the key was closed.
 - Vector-case sharding no longer needs a calibration run:
   `plan-shards` splits files that declare independent vector cases (HMAC
   and SLH-DSA ACVP, and the AES CFB8, CFB128 and OFB cases) across
@@ -83,6 +85,9 @@ These can move verdicts in an existing report.
   decrypt flag for that mechanism.
 - On SoftHSM2, the AES key-wrap flag check moved from pass to expected
   failure for the same reason.
+- A `CKM_HKDF_DATA` case that gives the salt as a key is now skipped
+  instead of reported as an expected failure when the module answers
+  `CKR_MECHANISM_PARAM_INVALID`: it does not support that form of salt.
 - An interface entry outside the selected function table is skipped
   instead of passing. On SoftHSM2, 36 such entries moved from pass to
   skip.

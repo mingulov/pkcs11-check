@@ -12,6 +12,8 @@ from ctypes import byref, c_ubyte, sizeof
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.raw.pack import (
@@ -20,15 +22,19 @@ from pkcs11_check.raw.pack import (
     attr_bytes,
     attr_ulong,
     mech_simple,
+    mech_ulong,
     template,
 )
+from pkcs11_check.raw.pack_mechanisms import mech_hkdf
 from pkcs11_check.raw.recipes import (
     create_object,
+    derive_key,
     destroy_quietly,
     find_objects,
+    import_secret_key,
     read_attributes,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -36,7 +42,9 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_ALLOWED_MECHANISMS,
     CKA_CLASS,
+    CKA_DERIVE,
     CKA_ENCRYPT,
+    CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
@@ -44,13 +52,22 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKA_VALUE_LEN,
+    CKF_DERIVE,
+    CKF_HKDF_SALT_KEY,
     CKK_AES,
+    CKK_GENERIC_SECRET,
     CKK_RSA,
     CKM_AES_ECB,
+    CKM_CONCATENATE_BASE_AND_KEY,
     CKM_DH_PKCS_KEY_PAIR_GEN,
+    CKM_HKDF_DERIVE,
+    CKM_SHA256,
     CKO_DATA,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
@@ -63,11 +80,13 @@ from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_ulong_attr_with_length,
 )
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
     classify_lifecycle_effect,
     classify_negative_rv,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
     skip_unless_create_object_supported,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.access
@@ -821,6 +840,187 @@ class TestAllowedMechanismsDeriveAux:
     def test_derive_aux_policy_leg(self, p11_raw_session: Any, leg: str) -> None:
         """Included must complete verified; excluded must refuse and create nothing."""
         _qc4._run_derive_aux_policy_leg(p11_raw_session, leg)
+
+
+class TestDerivePermission:
+    """C_DeriveKey must not use a key that says CKA_DERIVE=FALSE."""
+
+    @pytest.mark.parametrize("use", ["hkdf-base-key", "concatenated-key", "hkdf-salt-key"])
+    def test_key_without_derive_is_refused(self, p11_raw_session: Any, use: str) -> None:
+        """Derive with one key whose CKA_DERIVE is false, after a control where it is true.
+
+        PKCS#11 v3.2 section 4.8.2: "The CKA_DERIVE attribute has the value CK_TRUE if and only
+        if it is possible to derive other keys from the key." This binds the base key, and both
+        keys of CKM_CONCATENATE_BASE_AND_KEY, which derives "from the concatenation of two
+        existing secret keys" (6.43.3): a completed derivation is a failure. No sentence binds
+        the salt key of HKDF, which 6.62.3 does not call a key that is derived from, so there a
+        completed derivation is only a deviation.
+        """
+        rs = p11_raw_session
+        base_value, other_value = bytes(range(32)), bytes(range(0x80, 0xA0))
+        if use == "concatenated-key":
+            mechanism = CKM_CONCATENATE_BASE_AND_KEY
+            expected = base_value + other_value
+        else:
+            mechanism = CKM_HKDF_DERIVE
+            expected = HKDF(hashes.SHA256(), 32, salt=other_value, info=b"info").derive(base_value)
+        name = str(mechanism)
+        label = f"{name}: {use} with CKA_DERIVE=FALSE"
+        skip_unless_mechanism_flag(rs, int(mechanism), int(CKF_DERIVE))
+        skip_unless_create_object_supported(rs)
+        handles: list[int] = []
+
+        def secret(value: bytes, derive: bool) -> int:
+            attrs = {
+                CKA_DERIVE: derive,
+                CKA_TOKEN: False,
+                CKA_SENSITIVE: False,
+                CKA_EXTRACTABLE: True,
+            }
+            try:
+                handle = import_secret_key(rs.raw, rs.sh, CKK_GENERIC_SECRET, value, attrs)
+            except CkrAssertionError as exc:
+                xfail_as(
+                    "not_operational",
+                    label=f"{label}: key import",
+                    operation="C_CreateObject",
+                    actual=exc.rv,
+                )
+            handles.append(handle)
+            return handle
+
+        def derive(base: int, other: int) -> Any:
+            """Derive from the two keys and return the readable value of the result."""
+            if use == "concatenated-key":
+                param = mech_ulong(mechanism, other)
+            elif use == "hkdf-salt-key":
+                param = mech_hkdf(
+                    mechanism,
+                    hash_mech=CKM_SHA256,
+                    salt_type=int(CKF_HKDF_SALT_KEY),
+                    salt_key=other,
+                    info=b"info",
+                )
+            else:
+                param = mech_hkdf(mechanism, hash_mech=CKM_SHA256, salt=other_value, info=b"info")
+            attrs = {
+                CKA_CLASS: CKO_SECRET_KEY,
+                CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                CKA_VALUE_LEN: len(expected),
+                CKA_TOKEN: False,
+                CKA_SENSITIVE: False,
+                CKA_EXTRACTABLE: True,
+            }
+            handle = derive_key(rs.raw, rs.sh, base, mechanism, attrs, mech_param=param)
+            handles.append(handle)
+            return attr_or_record(
+                read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE]),
+                CKA_VALUE,
+                label=f"{label}: derived value",
+                reason="not_operational",
+                inherit_mechanism=False,
+            )
+
+        try:
+            base, other = secret(base_value, True), secret(other_value, True)
+            is_base = use == "hkdf-base-key"
+            forbidden = secret(base_value if is_base else other_value, False)
+            claim = attr_or_record(
+                read_attributes(rs.raw, rs.sh, forbidden, [CKA_DERIVE]),
+                CKA_DERIVE,
+                label=f"{label}: CKA_DERIVE readback",
+                inherit_mechanism=False,
+            )
+            if claim is MISSING_ATTRIBUTE:
+                return
+            if claim is not False:
+                xfail_as(
+                    "honest_deviation",
+                    kind="metadata",
+                    label=f"{label}: key does not report CKA_DERIVE=FALSE",
+                    operation="C_GetAttributeValue",
+                    inherit_mechanism=False,
+                )
+
+            # Control: the same derivation works when every key permits it.
+            try:
+                value = derive(base, other)
+            except CkrAssertionError as exc:
+                if use == "hkdf-salt-key" and exc.rv == CKR_MECHANISM_PARAM_INVALID:
+                    pytest.skip(
+                        f"{name} does not support a salt key (CKF_HKDF_SALT_KEY): "
+                        "CKR_MECHANISM_PARAM_INVALID for a key with CKA_DERIVE=TRUE"
+                    )
+                xfail_as(
+                    "not_operational",
+                    label=f"{label}: control with CKA_DERIVE=TRUE",
+                    operation="C_DeriveKey",
+                    mechanism=name,
+                    actual=exc.rv,
+                )
+            if value is MISSING_ATTRIBUTE:
+                return
+            assert_correct(
+                actual=value,
+                expected=expected,
+                label=f"{label}: control value",
+                operation="C_DeriveKey",
+                mechanism=name,
+            )
+
+            refusals = [CKR_KEY_FUNCTION_NOT_PERMITTED]
+            if not is_base:  # The refused key is a mechanism parameter.
+                refusals.append(CKR_MECHANISM_PARAM_INVALID)
+            try:
+                value = derive(forbidden, other) if is_base else derive(base, forbidden)
+            except CkrAssertionError as exc:
+                classify_negative_rv(
+                    exc.rv,
+                    tuple(refusals),
+                    label=label,
+                    kind="policy",
+                    operation="C_DeriveKey",
+                    mechanism=name,
+                )
+                return
+            if value is MISSING_ATTRIBUTE:
+                return
+            assert_correct(
+                actual=value,
+                expected=expected,
+                label=f"{label}: derived value",
+                operation="C_DeriveKey",
+                mechanism=name,
+            )
+            if use == "hkdf-salt-key":
+                xfail_as(
+                    "honest_deviation",
+                    kind="policy",
+                    label=label,
+                    operation="C_DeriveKey",
+                    mechanism=name,
+                    actual=CKR_OK,
+                    summary=(
+                        f"{label}: C_DeriveKey used the salt key; the standard requires "
+                        "CKA_DERIVE for the base key and does not name the salt key"
+                    ),
+                )
+            fail_as(
+                "self_contradiction",
+                kind="policy",
+                label=label,
+                operation="C_DeriveKey",
+                mechanism=name,
+                expected=CKR_KEY_FUNCTION_NOT_PERMITTED,
+                actual=CKR_OK,
+                summary=(
+                    f"{label}: C_DeriveKey derived the expected key from it, although CKA_DERIVE "
+                    "is CK_TRUE if and only if other keys can be derived from the key"
+                ),
+            )
+        finally:
+            for handle in handles:
+                destroy_quietly(rs.raw, rs.sh, handle)
 
 
 class TestAllowedMechanismsWrap:
