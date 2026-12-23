@@ -66,8 +66,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
-    CKR_ENCRYPTED_DATA_INVALID,
-    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -79,10 +77,11 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_negative_rv,
-    is_known_error,
+    reject_or_classify,
     xfail_if_known_ckr,
 )
 
@@ -120,7 +119,6 @@ _KEM_OPERATION_REJECT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-_KEM_WRONG_KEY_CLEAN_REJECT_RVS = (CKR_ENCRYPTED_DATA_INVALID, CKR_ENCRYPTED_DATA_LEN_RANGE)
 _ML_KEM_PUBLIC_VALUE_UNAVAILABLE_RVS = (CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID)
 
 
@@ -904,12 +902,13 @@ class TestMLKEMEncapsulateDecapsulate:
                     )
             except CkrAssertionError as exc:
                 # An explicit rejection is also acceptable for this behavioral check.
-                if is_known_error(exc, _KEM_WRONG_KEY_CLEAN_REJECT_RVS):
-                    return
-                xfail_if_known_ckr(
+                reject_or_classify(
                     exc,
-                    _KEM_OPERATION_REJECT_RVS,
-                    "ML-KEM wrong-key decapsulate rejected with non-specific CKR",
+                    DECAPSULATE_BAD_CIPHERTEXT_RVS,
+                    label="ML-KEM wrong-key decapsulate",
+                    kind="crypto",
+                    operation="C_DecapsulateKey",
+                    mechanism="CKM_ML_KEM",
                 )
         finally:
             if pub_a:
@@ -1619,7 +1618,7 @@ class TestMLKEMNegative:
                 destroy_quietly(rs.raw, rs.sh, handle.value)
             classify_negative_rv(
                 rv,
-                (CKR_ENCRYPTED_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_INVALID),
+                DECAPSULATE_BAD_CIPHERTEXT_RVS,
                 label="ML-KEM invalid ciphertext length",
             )
         finally:
