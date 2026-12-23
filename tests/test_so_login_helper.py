@@ -9,15 +9,19 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_SESSION_HANDLE_PTR,
     CKF_SO_PIN_COUNT_LOW,
     CKF_SO_PIN_FINAL_TRY,
     CKF_SO_PIN_LOCKED,
+    CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
+    CKR_USER_TYPE_INVALID,
     CKU_SO,
 )
 from pkcs11_check.testcases import _so_login
@@ -204,6 +208,23 @@ class TestSoSession:
                 pass
 
         assert_skips(_enter, match="Another user already logged in")
+
+    @pytest.mark.parametrize(
+        ("rv", "outcome"),
+        [(CKR_USER_TYPE_INVALID, pytest.xfail.Exception), (CKR_FUNCTION_FAILED, CkrAssertionError)],
+    )
+    def test_login_refusals(self, rv: int, outcome: type[BaseException]) -> None:
+        raw = _FakeRaw(login_rv=int(rv))
+        rs = SimpleNamespace(raw=raw, slot_id=0)
+        C.clear()
+        with pytest.raises(outcome):
+            with _so_login.so_session(rs, _cfg(so_pin="so123")):
+                pass
+        assert raw.logout_calls >= 2
+        if outcome is pytest.xfail.Exception:
+            record = C.get_records()[-1]
+            assert (record.reason, record.operation) == ("not_operational", "C_Login")
+        C.clear()
 
     def test_lockout_flag_blocks_before_any_login(self) -> None:
         raw = _FakeRaw(token_flags=int(CKF_SO_PIN_LOCKED))
