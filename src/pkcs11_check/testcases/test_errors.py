@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_CBC_PAD,
     CKM_AES_ECB,
@@ -85,6 +86,7 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     skip_unless_generate_random_supported,
     skip_unless_mechanism,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -457,6 +459,9 @@ class TestInvalidOperations:
         try:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), priv)
+            if rv == CKR_MECHANISM_INVALID:
+                # Without CKF_ENCRYPT this refusal says nothing about the key.
+                skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_ENCRYPT)
             # A private key without CKA_ENCRYPT must be rejected: CKR_OK
             # bypasses the key-function gate (fail); the spec-preferred
             # reject passes; any other clean reject xfails.
