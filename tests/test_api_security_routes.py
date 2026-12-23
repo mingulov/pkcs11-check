@@ -31,9 +31,11 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CBC_PAD,
     CKM_AES_ECB,
     CKM_AES_KEY_WRAP,
+    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_UNEXTRACTABLE,
 )
+from pkcs11_check.testcases.ckr import _object_policy as policy
 from pkcs11_check.testcases.security import test_api_security as tas
 from tests.test_copy_attribute_contract import (
     _OK,
@@ -41,6 +43,12 @@ from tests.test_copy_attribute_contract import (
     _CopyFake,
     _decode_mech,
     _fill_ulong,
+)
+from tests.test_object_policy_effect_contract import (
+    _attempt_label,
+    _PolicyFake,
+    _qc4b_unwrap,
+    _rs,
 )
 
 _CBC = int(CKM_AES_CBC)
@@ -381,3 +389,86 @@ def test_downgrade_note_with_ecb_and_no_key_wrap_skips_as_before(
     rs = _session(object(), {"AES_KEY_GEN", "AES_ECB", "AES_CBC"}, {"AES_CBC": _WRAP_FLAGS})
     with pytest.raises(Skipped, match="AES_KEY_WRAP"):
         _downgrade(monkeypatch, rs)
+
+
+# --- RSA source size for the malformed-unwrap cells ------------------------
+
+
+def _source(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    accepted: set[int],
+    advertised: tuple[int, int],
+    refusal: int = int(CKR_ATTRIBUTE_VALUE_INVALID),
+) -> tuple[list[int], list[int]]:
+    sizes: list[int] = []
+    queries: list[int] = []
+
+    def gen(_raw: Any, _sh: int, bits: int, **_kw: Any) -> tuple[int, int]:
+        sizes.append(bits)
+        if bits not in accepted:
+            raise CkrAssertionError("C_GenerateKeyPair", refusal)
+        return 11, 12
+
+    def info(_raw: Any, _slot: int, mech: int) -> dict[str, int]:
+        queries.append(int(mech))
+        return {"min_key_size": advertised[0], "max_key_size": advertised[1], "flags": 0}
+
+    monkeypatch.setattr(policy, "gen_rsa_keypair", gen)
+    monkeypatch.setattr(policy, "get_mechanism_info", info)
+    rs = SimpleNamespace(raw=object(), sh=1, slot_id=0)
+    policy._generate_family_source(rs, "rsa", None, label="x", advertised_size=True)
+    return sizes, queries
+
+
+def test_rsa_source_keeps_2048_without_asking(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _source(monkeypatch, accepted={2048}, advertised=(512, 4096)) == ([2048], [])
+
+
+@pytest.mark.parametrize(
+    ("advertised", "bits"),
+    [((3072, 4096), 3072), ((4096, 8192), 4096), ((6144, 8192), 6144), ((512, 1024), 1024)],
+)
+def test_rsa_source_takes_an_advertised_size(
+    monkeypatch: pytest.MonkeyPatch, advertised: tuple[int, int], bits: int
+) -> None:
+    sizes, _queries = _source(monkeypatch, accepted={bits}, advertised=advertised)
+    assert sizes == [2048, bits]
+    assert any(str(bits) in n.description for n in get_notes())
+
+
+@pytest.mark.parametrize(
+    ("advertised", "refusal"),
+    [((512, 4096), int(CKR_ATTRIBUTE_VALUE_INVALID)), ((3072, 4096), 0x30)],
+)
+def test_rsa_source_refusal_of_an_advertised_size_or_a_device_error_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch, advertised: tuple[int, int], refusal: int
+) -> None:
+    with pytest.raises(XFailed):
+        _source(monkeypatch, accepted={3072}, advertised=advertised, refusal=refusal)
+
+
+@pytest.mark.parametrize("violating", [False, True])
+def test_unwrap_cell_with_another_rsa_size_still_judges_the_module(
+    monkeypatch: pytest.MonkeyPatch, violating: bool
+) -> None:
+    cell = ("rsa", "swap_secret_class_asym_type")
+    monkeypatch.setattr(policy, "_LABEL_NONCE_FACTORY", lambda: "t")
+    monkeypatch.setattr(
+        policy,
+        "get_mechanism_info",
+        lambda *_a: {"min_key_size": 3072, "max_key_size": 4096, "flags": 0},
+    )
+    fake = _PolicyFake(
+        keypair_script=[int(CKR_ATTRIBUTE_VALUE_INVALID), None],
+        unwrap_script=[None, 0xD1],  # CKR_TEMPLATE_INCONSISTENT
+        leak_labeled=_attempt_label("unwrap", *cell) if violating else None,
+    )
+    rs = _rs(fake)
+    rs.slot_id = 0
+    if violating:
+        _run_must_fail(_qc4b_unwrap, rs, *cell)
+    else:
+        _qc4b_unwrap(rs, *cell)
+    assert len(fake.keypair_calls) == 2
+    assert len(fake.unwrap_calls) == 2
