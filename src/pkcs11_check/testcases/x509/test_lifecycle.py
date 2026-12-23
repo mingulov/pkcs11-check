@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._exact_search import (
@@ -202,6 +203,8 @@ class TestCertificateLifecycle:
                 extra_attrs={CKA_LABEL: old, CKA_TOKEN: token},
             )
         except CkrAssertionError as exc:
+            if token and exc.rv == CKR_TOKEN_WRITE_PROTECTED:
+                pytest.skip("The token is write-protected, so there is no token certificate")
             classify_positive_ckr(
                 exc,
                 label="X509:certificate creation for a label change",

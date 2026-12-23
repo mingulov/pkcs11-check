@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import (
     CKA_LABEL,
+    CKA_TOKEN,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_FUNCTION_FAILED,
     CKR_OK,
+    CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases import test_search
 from pkcs11_check.testcases.x509 import conftest as x509_helpers
 from pkcs11_check.testcases.x509 import test_lifecycle
 from tests._scripted_objects import Attributes, ObjectStore, parse, session
+from tests._skip_assert import assert_skips
 
 NO_SKIP_OR_XFAIL = True
 
@@ -22,6 +27,8 @@ _LABEL = int(CKA_LABEL)
 
 
 class _Module(ObjectStore):
+    made_token_object = False
+
     def matches(self, wanted: Attributes) -> list[int]:
         found = super().matches(wanted)
         label = wanted.get(_LABEL, b"")
@@ -36,6 +43,13 @@ class _Module(ObjectStore):
         if self.fault == "found_never":
             return []
         return found
+
+    def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+        token = attributes.get(int(CKA_TOKEN)) == b"\1"
+        self.made_token_object |= token
+        if self.fault == ("write_protected" if token else "session_write_protected"):
+            return int(CKR_TOKEN_WRITE_PROTECTED)
+        return super().add(attributes, out, operation)
 
     def C_FindObjectsInit(self, session: int, template: object, count: int) -> int:  # noqa: N802
         if self.fault == "search_refused":
@@ -77,6 +91,7 @@ def _change(fault: str, token: bool) -> None:
         test_lifecycle.TestCertificateLifecycle().test_cert_label_change_takes_effect(
             session(module), x509_helpers._canonical_self_signed_cert_der(), "3.2", token
         )
+        assert module.made_token_object == token
     finally:
         x509_helpers._CERT_STORAGE_SUPPORTED.clear()
         assert not module.objects
@@ -102,6 +117,13 @@ def test_one_search_fault(fault: str, reasons: list[str]) -> None:
     with pytest.raises((pytest.fail.Exception, pytest.xfail.Exception)):
         _search(fault)
     assert [record.reason for record in C.get_records()] == reasons
+
+
+def test_no_token_certificate_on_a_write_protected_token() -> None:
+    _change("write_protected", False)
+    assert_skips(_change, "write_protected", True, match="write-protected")
+    with pytest.raises(pytest.xfail.Exception):
+        _change("session_write_protected", False)
 
 
 @pytest.mark.parametrize("token", [False, True])
