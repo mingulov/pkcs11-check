@@ -210,3 +210,15 @@ def test_a_hang_after_a_crash_is_a_timeout_of_the_test_that_hung(
     _run(tmp_path, "mixed", timeout=5, resume=True)
     assert _results(tmp_path)["summary"] == before
     assert _entry(tmp_path, "two") == entry
+
+
+def test_a_stopped_run_says_how_many_files_have_no_result(tmp_path: Path) -> None:
+    for name, body in (("test_a.py", CRASH), ("test_b.py", "pass"), ("test_c.py", "pass")):
+        _write(tmp_path, name, one=body, two="pass")
+    output = _run(tmp_path, "file", stop_on_failure=True)
+    lines = [line for line in output.splitlines() if line.startswith("INCOMPLETE")]
+    assert lines == [
+        "INCOMPLETE 2 test unit(s): no final result, the run stopped at a failure",
+        "INCOMPLETE 1 test(s): no final result, test process ended early",
+    ]
+    assert _results(tmp_path)["unfinished_units"] == 3
