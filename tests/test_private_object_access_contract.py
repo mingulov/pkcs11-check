@@ -23,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKA_PRIVATE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_RW_SESSION,
     CKF_WRITE_PROTECTED,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -100,6 +101,7 @@ class _Token:
     def C_GetSessionInfo(self, _sh: int, info: Any) -> int:  # noqa: N802
         states = {int(CKU_USER): CKS_RW_USER_FUNCTIONS, int(CKU_SO): CKS_RW_SO_FUNCTIONS}
         info._obj.state = int(states.get(-1 if self.user is None else self.user, 2))
+        info._obj.flags = CKF_RW_SESSION
         return int(CKR_OK)
 
     def _relogin_refused(self) -> bool:
@@ -383,11 +385,29 @@ def test_an_unproven_setup_xfails(bug: str) -> None:
 
 @pytest.mark.parametrize("kind", _KINDS)
 @pytest.mark.parametrize("viewer", _VIEWERS)
-@pytest.mark.parametrize("limit", ["one_session", "write_protected"])
-def test_a_restricted_token_is_skipped(viewer: str, kind: str, limit: str) -> None:
-    token = _Token(limit)
+def test_a_write_protected_token_is_skipped(viewer: str, kind: str) -> None:
+    token = _Token("write_protected")
     assert _run(token, viewer, kind) == "skip"
     assert not token.objects
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("viewer", _VIEWERS)
+def test_a_token_with_one_session_is_checked_in_it(viewer: str, kind: str) -> None:
+    token = _Token("one_session")
+    assert _run(token, viewer, kind) == "pass"
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("viewer", _VIEWERS)
+@pytest.mark.parametrize("way", ["search", "read"])
+def test_a_token_with_one_session_that_shows_private_objects_fails(
+    viewer: str, kind: str, way: str
+) -> None:
+    bugs = ["one_session", f"{viewer}_{way}"]
+    if way == "read":
+        bugs.append("handles_survive_logout")
+    assert _run(_Token(*bugs), viewer, kind) == "fail"
 
 
 def test_refused_private_data_xfails() -> None:
