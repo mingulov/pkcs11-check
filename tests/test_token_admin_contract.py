@@ -6586,3 +6586,53 @@ def test_concurrent_runner_prescan_fails_before_gate() -> None:
     assert [probe for probe, _ in calls] == ["qc11c_concurrent_pin"]
     (record,) = classification.get_records()
     assert record.reason == "accepted_invalid", record.summary
+
+
+# C_InitPIN returned CKR_OK: a login that then says the PIN is not there is a broken promise.
+
+_UNSET_PIN_ANSWERS = [int(CKR_USER_PIN_NOT_INITIALIZED), _PIN_INCORRECT]
+
+
+@pytest.mark.parametrize("rv", _UNSET_PIN_ANSWERS)
+def test_journey_login_that_denies_the_initialized_pin_fails(rv: int) -> None:
+    trace = _journey_trace(
+        [
+            ("init_token", _OK),
+            ("setup:open", _OK),
+            ("so_login", _OK),
+            ("init_pin", _OK),
+            ("user_login", rv),
+        ]
+    )
+    records, _reached = sopin_case._assess_provision_journey(trace)
+    assert [(rec.reason, rec.outcome) for rec in records] == [("self_contradiction", "fail")]
+    assert "C_InitPIN returned CKR_OK" in records[0].summary
+
+
+def _refused_login_trace(rv: int, refused: tuple[int, ...]) -> token_admin.AdminTrace:
+    """A race in which the ``refused`` threads cannot log in, so they never call C_SetPIN."""
+    base = _concurrent_trace(
+        {i: _OK if i == 1 else _PIN_INCORRECT for i in range(4) if i not in refused},
+        {f"P{i + 1}": _OK if i == 1 else _PIN_INCORRECT for i in range(4) if i not in refused}
+        | {"P0": _PIN_INCORRECT},
+    )
+    names = {f"thread:{i}:login" for i in refused}
+    return base._replace(
+        steps=tuple(
+            token_admin.AdminStep(step.name, rv) if step.name in names else step
+            for step in base.steps
+        )
+    )
+
+
+@pytest.mark.parametrize("rv", _UNSET_PIN_ANSWERS)
+def test_concurrent_login_that_denies_the_initialized_pin_fails(rv: int) -> None:
+    with pytest.raises(pytest.fail.Exception, match="C_InitPIN returned CKR_OK"):
+        sopin_case._judge_concurrent_pin_trace(_refused_login_trace(rv, (0, 1, 2, 3)))
+
+
+@pytest.mark.parametrize("refused", [(0, 1, 2, 3), (3,)])
+def test_concurrent_cleanly_refused_thread_login_is_named(refused: tuple[int, ...]) -> None:
+    trace = _refused_login_trace(_GENERAL_ERROR, refused)
+    with pytest.raises(pytest.xfail.Exception, match="C_Login refused"):
+        sopin_case._judge_concurrent_pin_trace(trace)
