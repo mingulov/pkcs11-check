@@ -71,7 +71,7 @@ class _Token:
         self.logouts = 0
 
     def has_mechanism(self, name: str) -> bool:
-        return name != self.absent
+        return name not in self.absent.split()
 
     # -- sessions ------------------------------------------------------------
     def C_OpenSession(  # noqa: N802
@@ -413,16 +413,20 @@ def test_refused_so_login_xfails() -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "mechanism"), [("secret_key", "AES_ECB"), ("private_key", "SHA256_RSA_PKCS")]
+    ("kind", "absent", "match"),
+    [
+        ("secret_key", "AES_ECB AES_CBC", "AES_ECB, AES_CBC not supported"),
+        ("private_key", "SHA256_RSA_PKCS", "CKM_SHA256_RSA_PKCS not supported"),
+    ],
 )
-def test_skips_without_the_use_mechanism(kind: str, mechanism: str) -> None:
+def test_skips_without_the_use_mechanism(kind: str, absent: str, match: str) -> None:
     assert_skips(
         subject.test_private_object_is_closed_to,
-        _Token(absent=mechanism),
+        _Token(absent=absent),
         _PIN,
         "public",
         kind,
-        match=f"CKM_{mechanism} not supported",
+        match=match,
     )
 
 
