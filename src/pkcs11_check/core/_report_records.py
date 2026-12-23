@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._durability_io import replace_when_free
 from pkcs11_check.core._run_units import (
     _DETAIL_COUNT_KEYS as _DETAIL_COUNT_KEYS,
 )
@@ -818,7 +819,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
                     out_fh.write(_line)
                     wrote = True
         if wrote:
-            tmp_path.replace(cache_path)
+            replace_when_free(tmp_path, cache_path)
         else:
             tmp_path.unlink(missing_ok=True)
             cache_path.unlink(missing_ok=True)
@@ -1354,7 +1355,7 @@ def _write_report_jsonl_from_record_sources(
             if provenance_record is not None and not provenance_seen and wrote:
                 out_fh.write(json.dumps(dict(provenance_record)) + "\n")
         if wrote:
-            tmp_path.replace(output_path)
+            replace_when_free(tmp_path, output_path)
         else:
             tmp_path.unlink(missing_ok=True)
     finally:
@@ -1954,7 +1955,7 @@ def _seed_missing_report_record_caches_from_jsonl(
                 for record in records:
                     out_fh.write(json.dumps(record) + "\n")
         for unit, tmp_path in tmp_paths.items():
-            tmp_path.replace(_report_record_cache_path(state_file, unit))
+            replace_when_free(tmp_path, _report_record_cache_path(state_file, unit))
     finally:
         for tmp_path in tmp_paths.values():
             tmp_path.unlink(missing_ok=True)

@@ -1,0 +1,88 @@
+"""Saving the state of a run waits for a program that reads the file at that moment."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.core import _durability_io as io
+from pkcs11_check.core._run_state import FileRunState, save_run_state
+
+
+def _state() -> FileRunState:
+    return FileRunState(fingerprint="f", units=[], results=[])
+
+
+def test_a_reader_does_not_end_the_run(tmp_path: Path) -> None:
+    """Real on Windows, where the open file cannot be replaced; elsewhere it always could."""
+    path = tmp_path / "state.json"
+    path.write_text("{}", encoding="utf-8")
+    opened = threading.Event()
+
+    def read() -> None:
+        with path.open(encoding="utf-8"):
+            opened.set()
+            time.sleep(0.4)
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    opened.wait()
+    save_run_state(path, _state())
+    reader.join()
+    assert json.loads(path.read_text(encoding="utf-8"))["fingerprint"] == "f"
+    assert [entry.name for entry in tmp_path.iterdir()] == ["state.json"]
+
+
+@pytest.fixture
+def refusals(monkeypatch: pytest.MonkeyPatch) -> list[OSError]:
+    """os.replace raises these in turn, then works."""
+    pending: list[OSError] = []
+    real = os.replace
+
+    def replace(source: Any, target: Any) -> None:
+        if pending:
+            raise pending.pop()
+        real(source, target)
+
+    monkeypatch.setattr(io.os, "replace", replace)
+    monkeypatch.setattr(io.time, "sleep", lambda _seconds: None)
+    return pending
+
+
+def _swap(tmp_path: Path) -> str:
+    source, target = tmp_path / "new", tmp_path / "old"
+    source.write_text("new", encoding="utf-8")
+    target.write_text("old", encoding="utf-8")
+    io.replace_when_free(source, target)
+    return target.read_text(encoding="utf-8")
+
+
+def test_a_short_refusal_is_tried_again(
+    tmp_path: Path, refusals: list[OSError], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(io.sys, "platform", "win32")
+    refusals.extend(PermissionError(errno.EACCES, "in use") for _ in range(39))
+    assert _swap(tmp_path) == "new"
+
+
+def test_a_lasting_refusal_is_reported(
+    tmp_path: Path, refusals: list[OSError], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(io.sys, "platform", "win32")
+    refusals.extend(PermissionError(errno.EACCES, "in use") for _ in range(40))
+    with pytest.raises(PermissionError):
+        _swap(tmp_path)
+
+
+def test_other_errors_are_reported_at_once(tmp_path: Path, refusals: list[OSError]) -> None:
+    refusals.extend(OSError(errno.ENOSPC, "full") for _ in range(2))
+    with pytest.raises(OSError, match="full"):
+        _swap(tmp_path)
+    assert len(refusals) == 1
