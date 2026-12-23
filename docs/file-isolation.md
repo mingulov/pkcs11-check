@@ -53,8 +53,8 @@ Mode summary:
 
 An explicit `path::node` target remains that exact node unit in `auto`, even if collection finds
 the module-level `subprocess` marker. After a crash or timeout in a class or function target with
-several tests, `auto` runs its other tests, as it does for a file. A bare file target remains file-isolated; a
-`subprocess_per_test` file is still expanded to one unit per collected node.
+several tests, `auto` runs its other tests, as it does for a file. A bare file target remains
+file-isolated; a `subprocess_per_test` file is still expanded to one unit per collected node.
 
 `test` mode is slower, but it gives much better crash attribution and lets the
 runner preserve each attempted test independently on resume.
