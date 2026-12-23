@@ -29,12 +29,17 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_HANDLE_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
+    CKR_PIN_INCORRECT,
+    CKR_PIN_LOCKED,
+    CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
+    CKS_RW_SO_FUNCTIONS,
     CKS_RW_USER_FUNCTIONS,
     CKU_SO,
     CKU_USER,
 )
+from pkcs11_check.testcases import _so_login
 from pkcs11_check.testcases import test_access_levels as access_levels
 from pkcs11_check.testcases import test_private_object_access as subject
 from tests._skip_assert import assert_skips
@@ -84,10 +89,13 @@ class _Token:
         return int(CKR_OK)
 
     def C_GetSessionInfo(self, _sh: int, info: Any) -> int:  # noqa: N802
-        info._obj.state = int(CKS_RW_USER_FUNCTIONS if self.user == CKU_USER else 2)
+        states = {int(CKU_USER): CKS_RW_USER_FUNCTIONS, int(CKU_SO): CKS_RW_SO_FUNCTIONS}
+        info._obj.state = int(states.get(-1 if self.user is None else self.user, 2))
         return int(CKR_OK)
 
     def _relogin_refused(self) -> bool:
+        if self.bugs & {"pin_incorrect", "pin_locked"}:
+            return True
         if "relogin_refused_once" in self.bugs:
             return not self.refused_logins
         if "relogin_needs_logout" in self.bugs:
@@ -99,7 +107,15 @@ class _Token:
     def C_Login(self, _sh: int, user: int, _pin: Any, _length: int) -> int:  # noqa: N802
         if user == CKU_USER and self.logged_out and self._relogin_refused():
             self.refused_logins += 1
+            if "pin_incorrect" in self.bugs:
+                return int(CKR_PIN_INCORRECT)
+            if "pin_locked" in self.bugs:
+                return int(CKR_PIN_LOCKED)
             return int(CKR_FUNCTION_FAILED)
+        if user == CKU_USER and self.user == CKU_SO:
+            return int(CKR_USER_ANOTHER_ALREADY_LOGGED_IN)
+        if user == CKU_SO and "so_skips" in self.bugs:
+            return int(CKR_USER_ANOTHER_ALREADY_LOGGED_IN)
         if user == CKU_SO and "no_so_login" in self.bugs:
             return int(CKR_USER_TYPE_INVALID)
         if user == CKU_SO and "so_login_broken" in self.bugs:
@@ -111,6 +127,8 @@ class _Token:
         if "logout_refused" in self.bugs:
             return int(CKR_FUNCTION_FAILED)
         if "logout_does_nothing" in self.bugs:
+            return int(CKR_OK)
+        if self.user == CKU_SO and "so_logout_does_nothing" in self.bugs:
             return int(CKR_OK)
         self.logouts += 1
         if self.user == CKU_USER:
@@ -220,6 +238,8 @@ class _Token:
         attrs = self._reach(handle, "read")
         if attrs is None:
             return self.refusal
+        if attr.type == CKA_PRIVATE and "private_readback_fails" in self.bugs:
+            return int(CKR_FUNCTION_FAILED)
         value = attrs.get(int(attr.type))
         if value is None or (attr.type == CKA_VALUE and "value_sealed" in self.bugs):
             return int(CKR_ATTRIBUTE_SENSITIVE)
@@ -253,6 +273,11 @@ class _Token:
 
     C_EncryptInit = C_SignInit = _init
     C_Encrypt = C_Sign = _run
+
+
+@pytest.fixture(autouse=True)
+def _fresh_so_pin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_so_login, "_SO_PIN_REJECTED", False)
 
 
 @pytest.fixture(autouse=True)
@@ -415,16 +440,38 @@ def test_a_refused_logout_is_not_a_policy_failure() -> None:
 
 def test_a_logout_that_does_nothing_fails() -> None:
     assert _run(_Token("logout_does_nothing"), "public", "secret_key") == "fail"
-    assert "still logged in" in C.get_records()[-1].label
+    assert "login is still in place" in C.get_records()[-1].label
 
 
 @pytest.mark.parametrize(
     "bug", ["relogin_refused_once", "relogin_needs_logout", "relogin_needs_close_all"]
 )
-def test_cleanup_retries_the_login(bug: str) -> None:
+def test_cleanup_retries_the_login_and_records_the_refusal(bug: str) -> None:
     token = _Token(bug)
-    assert _run(token, "public", "secret_key") == "pass"
+    assert _run(token, "public", "secret_key") == "xfail"
+    record = C.get_records()[-1]
+    assert (record.operation, record.actual_ckr) == ("C_Login", "CKR_FUNCTION_FAILED")
+    assert "stays on the token" not in record.label
     assert token.all_closed is (bug == "relogin_needs_close_all")
+
+
+@pytest.mark.parametrize("bug", ["pin_incorrect", "pin_locked"])
+def test_a_refused_pin_is_not_tried_again(bug: str) -> None:
+    token = _Token(bug, "relogin_refused")
+    assert _run(token, "public", "secret_key") == "xfail"
+    assert token.refused_logins == 1
+    assert not token.all_closed
+    assert "stays on the token" in C.get_records()[-1].label
+
+
+def test_an_officer_logout_that_does_nothing_fails() -> None:
+    assert _run(_Token("so_logout_does_nothing"), "so", "secret_key") == "fail"
+    assert "login is still in place" in C.get_records()[0].label
+
+
+def test_a_skip_does_not_hide_a_refused_relogin() -> None:
+    assert _run(_Token("so_skips"), "so", "secret_key") == "skip"
+    assert _run(_Token("so_skips", "relogin_refused"), "so", "secret_key") == "xfail"
 
 
 def test_a_refused_relogin_keeps_a_failure() -> None:
@@ -439,14 +486,26 @@ def test_a_refused_relogin_alone_xfails() -> None:
 
 @pytest.mark.parametrize(
     ("bugs", "outcome"),
-    [((), "pass"), (("so_search",), "fail"), (("so_search", "private_not_kept"), "pass")],
+    [
+        ((), "pass"),
+        # A token that makes the key public shows it to the officer.
+        (("private_not_kept",), "xfail"),
+        (("so_search",), "fail"),
+    ],
 )
 def test_the_access_level_so_test_agrees(bugs: tuple[str, ...], outcome: str) -> None:
     method = access_levels.TestSOSessionCapabilities().test_so_cannot_use_private_crypto_keys
     try:
         method(_Token(*bugs), _PIN)
     except pytest.fail.Exception as exc:
-        assert not isinstance(exc, pytest.xfail.Exception)
-        assert outcome == "fail"
+        assert outcome == ("xfail" if isinstance(exc, pytest.xfail.Exception) else "fail")
     else:
         assert outcome == "pass"
+
+
+def test_the_access_level_so_test_removes_its_key_when_the_readback_fails() -> None:
+    token = _Token("private_readback_fails")
+    method = access_levels.TestSOSessionCapabilities().test_so_cannot_use_private_crypto_keys
+    with pytest.raises(CkrAssertionError):
+        method(token, _PIN)
+    assert not [attrs for attrs in token.objects.values() if int(CKA_LABEL) in attrs]

@@ -907,40 +907,48 @@ class TestSOSessionCapabilities:
         label = new_object_label()
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        # Create a private key while logged in as USER
-        user_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
         try:
-            _login_user_raw(rs.raw, user_sh, pin_bytes)
-            owned = _gen_access_aes_key(
-                rs,
-                user_sh,
-                attrs={
-                    CKA_TOKEN: True,
-                    CKA_PRIVATE: True,
-                    CKA_ENCRYPT: True,
-                    CKA_LABEL: label,
-                },
-            )
-            claim = attr_or_record(
-                read_attributes(rs.raw, user_sh, owned, [CKA_PRIVATE]),
-                CKA_PRIVATE,
-                label="CKA_PRIVATE readback of the user's private key",
-                inherit_mechanism=False,
-            )
-        finally:
-            _logout_safe(rs.raw, user_sh)
-            close_session_quietly(rs.raw, user_sh)
+            # Create a private key while logged in as USER
+            user_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+            try:
+                _login_user_raw(rs.raw, user_sh, pin_bytes)
+                owned = _gen_access_aes_key(
+                    rs,
+                    user_sh,
+                    attrs={
+                        CKA_TOKEN: True,
+                        CKA_PRIVATE: True,
+                        CKA_ENCRYPT: True,
+                        CKA_LABEL: label,
+                    },
+                )
+                claim = attr_or_record(
+                    read_attributes(rs.raw, user_sh, owned, [CKA_PRIVATE]),
+                    CKA_PRIVATE,
+                    label="CKA_PRIVATE readback of the user's private key",
+                    inherit_mechanism=False,
+                )
+            finally:
+                _logout_safe(rs.raw, user_sh)
+                close_session_quietly(rs.raw, user_sh)
 
-        try:
             with so_session(rs, p11_config) as so_sh:
                 tmpl = template_from_dict({CKA_LABEL: label})
                 found = find_objects(rs.raw, so_sh, tmpl)
-                if found and claim is not MISSING_ATTRIBUTE and claim is True:
-                    fail_as(
-                        "self_contradiction",
-                        kind="policy",
-                        label="SO session finds a CKA_PRIVATE=TRUE object of the normal user",
-                        operation="C_FindObjects",
+                if found and claim is not MISSING_ATTRIBUTE:
+                    if claim is True:
+                        fail_as(
+                            "self_contradiction",
+                            kind="policy",
+                            label="SO session finds a CKA_PRIVATE=TRUE object of the normal user",
+                            operation="C_FindObjects",
+                        )
+                    xfail_as(
+                        "honest_deviation",
+                        kind="metadata",
+                        label="a key created CKA_PRIVATE=TRUE reports FALSE and the SO finds it",
+                        operation="C_GetAttributeValue",
+                        inherit_mechanism=False,
                     )
         finally:
             # Cleanup the key (also on the so_session skip paths)

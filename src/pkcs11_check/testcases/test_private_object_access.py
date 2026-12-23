@@ -43,9 +43,11 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS,
     CKO_DATA,
     CKR_OK,
+    CKR_PIN_INCORRECT,
+    CKR_PIN_LOCKED,
     CKR_USER_ALREADY_LOGGED_IN,
-    CKR_USER_TYPE_INVALID,
     CKS_RO_USER_FUNCTIONS,
+    CKS_RW_SO_FUNCTIONS,
     CKS_RW_USER_FUNCTIONS,
     CKU_USER,
 )
@@ -192,18 +194,8 @@ def test_private_object_is_closed_to(
         _logout(rs, context)
         logged_out = True
         if viewer == "so":
-            try:
-                with so_session(rs, p11_config) as other:
-                    breaches = _attempts(rs, other, kind, label, search, owned, expected)
-            except CkrAssertionError as exc:
-                if exc.rv != CKR_USER_TYPE_INVALID:
-                    raise
-                xfail_as(
-                    "not_operational",
-                    label=f"{context}: security officer login",
-                    operation="C_Login",
-                    actual=exc.rv,
-                )
+            with so_session(rs, p11_config) as other:
+                breaches = _attempts(rs, other, kind, label, search, owned, expected)
         else:
             other = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
             try:
@@ -217,6 +209,9 @@ def test_private_object_is_closed_to(
                 label=f"{context}: {'; '.join(breaches)}",
                 operation="C_FindObjects" if "search" in breaches[0] else "C_GetAttributeValue",
             )
+        if viewer == "so":
+            # A login that survived the officer's logout is visible on any session.
+            _assert_logged_out(rs, context, (CKS_RW_SO_FUNCTIONS,))
     finally:
         # After a logout the old private handle may be dead or reused, so search again.
         stale = {owned} if logged_out else set()
@@ -228,30 +223,36 @@ def _logout(rs: Any, context: str) -> None:
     rv = rs.raw.C_Logout(rs.sh)
     if rv != CKR_OK:
         xfail_as("not_operational", label=f"{context}: logout", operation="C_Logout", actual=rv)
+    _assert_logged_out(rs, context, (CKS_RO_USER_FUNCTIONS, CKS_RW_USER_FUNCTIONS))
+
+
+def _assert_logged_out(rs: Any, context: str, logged_in: tuple[int, ...]) -> None:
     info = CK_SESSION_INFO()
-    if rs.raw.C_GetSessionInfo(rs.sh, ctypes.byref(info)) == CKR_OK and info.state in (
-        CKS_RO_USER_FUNCTIONS,
-        CKS_RW_USER_FUNCTIONS,
-    ):
+    if rs.raw.C_GetSessionInfo(rs.sh, ctypes.byref(info)) == CKR_OK and info.state in logged_in:
         fail_as(
             "self_contradiction",
             kind="lifecycle",
-            label=f"{context}: C_Logout returned CKR_OK and the user is still logged in",
+            label=f"{context}: C_Logout returned CKR_OK and the login is still in place",
             operation="C_Logout",
         )
 
 
 def _cleanup(rs: Any, pin: bytes, search: Any, handles: set[int], context: str) -> None:
-    """Destroy the objects as the user, without replacing an outcome already decided."""
-    pending = sys.exc_info()[0] is not None
+    """Destroy the objects as the user; a refused re-login is recorded.
+
+    The record does not replace a failure already decided. A refused PIN is not tried
+    again, since every attempt counts towards locking it.
+    """
+    pending = sys.exc_info()[1]
     buffer = (ctypes.c_ubyte * len(pin)).from_buffer_copy(pin)
-    sh, extra = rs.sh, 0
     logged_in = (CKR_OK, CKR_USER_ALREADY_LOGGED_IN)
-    rv = rs.raw.C_Login(sh, CKU_USER, buffer, len(pin))
-    if rv not in logged_in:
+    pin_refused = (CKR_PIN_INCORRECT, CKR_PIN_LOCKED)
+    sh, extra = rs.sh, 0
+    rv = first = rs.raw.C_Login(sh, CKU_USER, buffer, len(pin))
+    if rv not in logged_in and rv not in pin_refused:
         rs.raw.C_Logout(sh)
         rv = rs.raw.C_Login(sh, CKU_USER, buffer, len(pin))
-    if rv not in logged_in:
+    if rv not in logged_in and rv not in pin_refused:
         # Closing every session ends whatever login state is stuck.
         rs.raw.C_CloseAllSessions(rs.slot_id)
         extra = sh = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
@@ -260,13 +261,19 @@ def _cleanup(rs: Any, pin: bytes, search: Any, handles: set[int], context: str) 
         destroy_quietly(rs.raw, sh, handle)
     if extra:
         rs.raw.C_CloseSession(extra)
-    if rv not in logged_in and not pending:
-        xfail_as(
-            "not_operational",
-            label=f"{context}: the user cannot log in again to remove the object",
-            operation="C_Login",
-            actual=rv,
-        )
+    if first in logged_in:
+        return
+    record = classification.record_as(
+        "not_operational",
+        label=f"{context}: the user cannot log in again after the logout"
+        + ("" if rv in logged_in else ", and the object stays on the token"),
+        operation="C_Login",
+        actual=first,
+        mechanism=None,
+        inherit_mechanism=False,
+    )
+    if pending is None or isinstance(pending, pytest.skip.Exception):
+        classification.raise_for_record(record)
 
 
 def _attempts(
