@@ -1075,6 +1075,24 @@ def _refusal(operation: Callable[[int], bytes], key: int) -> CkrAssertionError |
     return None
 
 
+def _read_or_record(rs: Any, key: int, attributes: tuple[int, ...], owner: str) -> Any:
+    """The attributes, or None after recording a module that refuses to read them."""
+    try:
+        return read_attributes(rs.raw, rs.sh, key, attributes)
+    except CkrAssertionError as exc:
+        names = ", ".join(ATTR_NAMES[int(attribute)] for attribute in attributes)
+        record_as(
+            "not_operational",
+            kind="metadata",
+            label=f"{names} on the {owner}",
+            operation="C_GetAttributeValue",
+            mechanism=None,
+            inherit_mechanism=False,
+            actual=exc.rv,
+        )
+        return None
+
+
 def _check_copies_keep_restriction(
     rs: Any,
     source: int,
@@ -1122,7 +1140,7 @@ def _check_copies_keep_restriction(
     elif report_source_code:
         negative_rv_record(refused.rv, refusals, label=f"{label}: forbidden use", **context)
 
-    before = read_attributes(rs.raw, rs.sh, source, attributes)
+    before = _read_or_record(rs, source, attributes, "source")
     for change, template_attrs in _COPY_CHANGES.items():
         label = f"C_CopyObject ({change}) of a restricted key"
         try:
@@ -1139,8 +1157,11 @@ def _check_copies_keep_restriction(
             )
             continue
         try:
-            after = read_attributes(rs.raw, rs.sh, copy, attributes)
-            for attribute in attributes:
+            # Without the attributes of the source, only the effect can be compared.
+            after: Any = None
+            if before is not None:
+                after = _read_or_record(rs, copy, attributes, "copy")
+            for attribute in attributes if after is not None else ():
                 name = ATTR_NAMES[int(attribute)]
                 wanted, copied = (
                     attr_or_record(

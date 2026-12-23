@@ -156,6 +156,11 @@ _COPY_TESTS: dict[str, tuple[str, tuple[Any, ...]]] = {
         # test_registry_decrypt_without_flag reports this code of the source key.
         ("flags", "flags_other_code", "pass"),
         ("wrap_template", "template_other_code", "xfail"),
+        # Kryoptic 1.5.5: without the attributes the effect still decides.
+        ("wrap_template", "nested_read_refused", "xfail"),
+        ("unwrap_template", "nested_read_refused", "xfail"),
+        ("wrap_template", "nested_read_refused+copy_not_enforced", "fail"),
+        ("unwrap_template", "nested_read_refused+copy_not_enforced", "fail"),
         # The refusal proves nothing when an unrestricted key is refused too.
         ("flags", "use_never_works", "xfail"),
         ("mechanisms", "use_never_works", "xfail"),
