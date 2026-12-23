@@ -13,6 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
 )
@@ -516,7 +517,7 @@ def save_run_state(path: Path, state: FileRunState) -> None:
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     try:
         tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        tmp_path.replace(path)
+        replace_when_free(tmp_path, path)
     finally:
         tmp_path.unlink(missing_ok=True)
     _recovery_attempts_path(path).unlink(missing_ok=True)

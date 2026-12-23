@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check import provenance as provenance_mod
+from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
@@ -383,7 +384,7 @@ def _promote_rv_traces_to_outcome_reports(
             out_fh.write((json.dumps(parsed_record) + "\n").encode("utf-8"))
             yielded += 1
     if changed:
-        tmp_path.replace(jsonl_path)
+        replace_when_free(tmp_path, jsonl_path)
         return frozenset(breaks)
     tmp_path.unlink(missing_ok=True)
     return frozenset()

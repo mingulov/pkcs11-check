@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.shard_plan import (
     ReconciliationProblem,
@@ -506,7 +507,7 @@ def publish_receipt_results(source: Path, expected: str) -> None:
                 raise ShardAdmissionError("results changed before receipt publication")
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, target)
+        replace_when_free(temporary, target)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
@@ -552,7 +553,7 @@ def write_shard_receipt(path: Path, receipt: ShardReceiptV2) -> None:
         else:
             # Terminal replace is safe only under the attempt artifact
             # guard (CI4 core contract); identity was verified above.
-            os.replace(tmp_name, path)
+            replace_when_free(tmp_name, path)
     except BaseException:
         try:
             os.unlink(tmp_name)

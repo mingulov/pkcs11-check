@@ -17,10 +17,11 @@ on POSIX (the output path is briefly absent); durability here means
 
 from __future__ import annotations
 
-import os
 import secrets
 import shutil
 from pathlib import Path
+
+from pkcs11_check.core._file_replace import replace_when_free
 
 
 def publish_bundle(staged_dir: Path, output_dir: Path) -> None:
@@ -49,15 +50,15 @@ def publish_bundle(staged_dir: Path, output_dir: Path) -> None:
             f"refusing to replace non-empty output without a results.json bundle: {output}"
         )
     if not output.exists():
-        os.replace(staged, output)
+        replace_when_free(staged, output)
         return
     backup = output.with_name(f".{output.name}.old-{secrets.token_hex(8)}")
-    os.replace(output, backup)
+    replace_when_free(output, backup)
     try:
-        os.replace(staged, output)
+        replace_when_free(staged, output)
     except BaseException:
         try:
-            os.replace(backup, output)
+            replace_when_free(backup, output)
         except OSError as restore_exc:
             raise ValueError(
                 f"publish failed and previous bundle could not be restored: "

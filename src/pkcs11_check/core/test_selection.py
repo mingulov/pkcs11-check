@@ -442,7 +442,11 @@ def build_disabled_selection_plan(
     baseline_fingerprint: str,
     collected_items: list[CollectedPytestItem] | None,
 ) -> DisabledSelectionPlan:
-    """Build the scheduled unit list and per-file deselect mapping.
+    """Build the scheduled unit list and per-unit deselect mapping.
+
+    A unit is a file, a class or function of a file, or one test. The first
+    three keep their enabled tests and list the disabled ones in
+    ``deselect_by_file`` under the unit; without an enabled test they are dropped.
 
     ``disabled_nodeids`` may arrive in either separator form. Every comparison below is
     made in normalized (forward-slash) space, so normalize the incoming set here rather
@@ -480,20 +484,27 @@ def build_disabled_selection_plan(
     matcher = prepare_selection_matcher(disabled_nodeids, item_forms, units)
 
     for unit in units:
+        file_key = _unit_file_key(unit)
+        unit_nodeids = items_by_file.get(file_key)
         if "::" in unit:
             canonical_nodeid = normalize_nodeid(unit)
+            selector = canonical_nodeid.partition("::")[2]
             if matcher.matches(
                 (canonical_nodeid, *raw_nodeids_by_unit.get(canonical_nodeid, set())),
-                file_key=_unit_file_key(unit),
-                tail=canonical_nodeid.partition("::")[2],
+                file_key=file_key,
+                tail=selector,
             ):
                 matched_items += 1
                 continue
-            planned_units.append(unit)
-            continue
-
-        file_key = _unit_file_key(unit)
-        unit_nodeids = items_by_file.get(file_key)
+            if canonical_nodeid in raw_nodeids_by_unit:
+                planned_units.append(unit)
+                continue
+            # A class or function target runs several tests, like a file does.
+            unit_nodeids = [
+                forms
+                for forms in unit_nodeids or ()
+                if forms[0].partition("::")[2].startswith((f"{selector}::", f"{selector}["))
+            ]
         if not unit_nodeids:
             planned_units.append(unit)
             continue
