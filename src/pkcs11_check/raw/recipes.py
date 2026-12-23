@@ -7,6 +7,7 @@ PKCS#11 operations. A recipe must be mentally expandable to its raw calls.
 from __future__ import annotations
 
 import ctypes
+import datetime
 import hashlib
 import os
 import sys
@@ -647,8 +648,13 @@ def _is_ordinary(value: bytes) -> bool:
 
 
 def _describe_value(attr: int, given: Any, is_key: bool) -> object:
+    """``given`` in one form, however it was written: a name of a number is that number."""
     if isinstance(given, ctypes.Structure | ctypes.Array | bytearray):
         given = bytes(given)
+    elif isinstance(given, str):
+        given = given.encode()
+    elif isinstance(given, datetime.date):
+        given = given.strftime("%Y%m%d").encode()
     if isinstance(given, bytes):
         if attr in _NAMES:
             return ("named", len(given) > 0, len(given) > 64)
@@ -656,6 +662,10 @@ def _describe_value(attr: int, given: Any, is_key: bool) -> object:
             return len(given)
         # Never the bytes themselves: they may be a key.
         return hashlib.sha256(given).hexdigest()
+    if isinstance(given, list | tuple):
+        return tuple(_describe_value(attr, each, is_key) for each in given)
+    if isinstance(given, int) and not isinstance(given, bool):
+        return int(given)
     return repr(given)
 
 
