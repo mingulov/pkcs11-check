@@ -207,9 +207,11 @@ def test_a_merge_adds_up_and_the_report_says_why(
     with pytest.raises(KeyboardInterrupt):
         _run(tmp_path, units)
     payload = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    payload["unfinished_tests"] = ["test_0.py::test_b"]
     other = json.loads(json.dumps(payload).replace("test_0.py", "test_9.py"))
     merged = merge_results_payloads([payload, other], coverage=None)
     assert merged["unfinished_units"] == 4 and merged["summary"]["incomplete"] is True
+    assert merged["unfinished_tests"] == ["test_0.py::test_b", "test_9.py::test_b"]
 
     report = ["--report-log", f"demo={tmp_path / 'report.jsonl'}"]
     report += ["--results-json", f"demo={tmp_path / 'results.json'}"]

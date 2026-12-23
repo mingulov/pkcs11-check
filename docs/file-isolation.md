@@ -46,14 +46,17 @@ Mode summary:
 
 - `--isolation auto`: CLI default and safe default, using per-file isolation unless a file is marked
   `subprocess_per_test` or was previously promoted by the adaptive policy file
-- `--isolation file`: one subprocess per file
+- `--isolation file`: one subprocess per file, without a retry. A crash or timeout ends the file:
+  its other tests do not run, and the run is incomplete (see
+  [below](#tests-without-a-final-result)). Use `auto` to run them.
 - `--isolation test`: one subprocess per collected pytest test nodeid
 - `--isolation none`: fastest path, but it falls back to in-process `pytest.main(...)` and is not
   crash-safe
 
 An explicit `path::node` target remains that exact node unit in `auto`, even if collection finds
-the module-level `subprocess` marker. A bare file target remains file-isolated; a
-`subprocess_per_test` file is still expanded to one unit per collected node.
+the module-level `subprocess` marker. After a crash or timeout in a class or function target with
+several tests, `auto` runs its other tests, as it does for a file. A bare file target remains
+file-isolated; a `subprocess_per_test` file is still expanded to one unit per collected node.
 
 `test` mode is slower, but it gives much better crash attribution and lets the
 runner preserve each attempted test independently on resume.
@@ -212,6 +215,10 @@ uv run pkcs11-check test \
 
 `0` disables the cap and keeps running every collected nodeid from an escalated file.
 
+Class, function and test targets of one file share its limit, also after `--resume`. The report
+names every test that the limit leaves out as `crash_limited`. A test that already has a result
+as a target of its own keeps that result.
+
 You can override it:
 
 ```bash
@@ -260,6 +267,22 @@ uv run pkcs11-check state .pkcs11-check-isolation-state.json
 uv run pkcs11-check state .pkcs11-check-isolation-policy.json
 uv run pkcs11-check state --output json .pkcs11-check-isolation-state.json
 ```
+
+### Tests without a final result
+
+A test process that ends early can leave tests that never started. With `--isolation file` or
+`--stop-on-failure` these are the tests after a crash or timeout. With every isolation mode they
+are also the tests after a module that ends the process with an exit code of its own. A test can
+also have run in a process whose report log was lost. The run says how many tests have no final
+result, and:
+
+- `unfinished_tests` in the JSON report has their names, and `unfinished_units` counts them;
+- `summary.incomplete` is `true`;
+- the JUnit report has an `<error type="incomplete">` with the names.
+
+If the tests of the file cannot be collected, their number is unknown. The file then counts as
+one unfinished unit. The exit code stays that of the crash or timeout. A resumed run does not run
+these tests and reports them again.
 
 ## Scope And Limits
 

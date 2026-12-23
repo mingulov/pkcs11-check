@@ -58,7 +58,8 @@ the evidence through resume and merge, which exit `1` the same way.
   "recovery_events": [ ... ],  // optional confirmed daemon deaths
   "coverage": { ... },         // optional, == coverage.json
   "run": { ... },              // optional invocation clock; not synthesized by merge
-  "unfinished_units": 2,       // optional, only when units have no result (see below)
+  "unfinished_units": 2,       // optional, only when units or tests have no result (see below)
+  "unfinished_tests": [ ... ], // optional, node-ids of tests without a final result
   "shards": { ... }            // present only for merged (pooled) runs
 }
 ```
@@ -69,6 +70,15 @@ the evidence through resume and merge, which exit `1` the same way.
   that was cut off while it was retried after a crash is listed with what is known, and stays
   incomplete after `--resume`. A merge adds the numbers up. The key is absent when every unit
   has a final result.
+- `unfinished_tests` names the tests without a final result because their test process crashed,
+  timed out or ended early and was not started again. This is what happens with `--isolation file`
+  and `--stop-on-failure`, and when a module ends the process with an exit code of its own.
+  Nearly always these tests did not run. Each of them counts in `unfinished_units` and none of them in
+  `summary.total`. A unit whose tests cannot be collected counts once and has no names. In a
+  planned shard the list has the same tests as `unaccounted_nodeids` of the receipt when a file
+  ends early. Only a test that was running when the module ended the process with an exit code is
+  not in the list: `summary` already counts it as the error or failure of its file. A merge joins
+  the lists.
 - `status` ∈ `passed | failed | crashed | timeout | empty | escalated | crash_limited`.
   `escalated` means a file-level crash was expanded to per-test isolation;
   `crash_limited` means remaining tests were abandoned after the configured crash budget.
@@ -525,8 +535,10 @@ at strict merge. The target comparison below has a different denominator.
 `pkcs11-check compare-results BASELINE CURRENT` compares two `results.json`
 files (per-target status crossings + summary-count deltas). Add `--output json`
 for the machine-readable verdict consumed by CI integrations (default `text`,
-whose rendering is byte-stable). `--verbose` affects text only; the JSON shape
-is fixed.
+whose rendering is byte-stable for complete runs). For an incomplete run the text
+has an `INCOMPLETE` line that counts the tests without a final result, and
+`NO REGRESSIONS` is followed by `(incomplete run)`. The exit code does not change.
+`--verbose` affects text only; the JSON shape is fixed.
 
 JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code

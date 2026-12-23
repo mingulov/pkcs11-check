@@ -5,7 +5,7 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -333,15 +333,32 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
+from pkcs11_check.core._unit_tests import is_inside, name_in_file, unit_deaths
 from pkcs11_check.core.collection import collect_pytest_item_metadata
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import _disabled_set_matches_file
 
 
-def _effective_granularity(unit: str, granularity: RunnerGranularity) -> IsolationGranularity:
+def _effective_granularity(
+    unit: str, granularity: RunnerGranularity, group_units: Collection[str] = ()
+) -> IsolationGranularity:
     if granularity == "mixed":
-        return "test" if "::" in unit else "file"
+        return "test" if "::" in unit and unit not in group_units else "file"
     return granularity
+
+
+def _class_and_function_units(
+    units: Iterable[str], tests_by_file: Mapping[str, Collection[str]]
+) -> set[str]:
+    """Return the ``path::node`` units that stand for the tests inside a class or function."""
+    known = {file_key: set(tests) for file_key, tests in tests_by_file.items()}
+    groups = set()
+    for unit in units:
+        selector = name_in_file(unit)
+        tests = known.get(_unit_file_key(unit), set()) if selector else set()
+        if selector not in tests and any(is_inside(test, selector) for test in tests):
+            groups.add(unit)
+    return groups
 
 
 def _promote_crashing_unit(
@@ -433,14 +450,32 @@ def _refresh_state_plan(
     )
 
 
-def _count_test_level_crashes_for_file(state: FileRunState, file_key: str) -> int:
-    return sum(
-        1
+def _count_test_level_crashes_for_file(
+    state: FileRunState, file_key: str, *, except_unit: str | None = None
+) -> int:
+    """Count the crashes of a file's ``path::node`` units, also those before a resume.
+
+    A class or function unit goes on after a crash or timeout, so it can have several.
+    """
+    ended = [
+        result
         for result in state.results
-        if "::" in result.target
+        if result.status in {"crashed", "timeout", "escalated"}
+        and "::" in result.target
+        and result.target != except_unit
         and _unit_file_key(result.target) == file_key
-        and result.status in {"crashed", "timeout"}
-    )
+    ]
+    deaths_by_unit = unit_deaths(state) if ended else {}
+    total = 0
+    for result in ended:
+        deaths = deaths_by_unit[result.target].total()
+        if result.status in {"crashed", "timeout"}:
+            total += max(deaths, 1)
+        else:
+            # The last crash could not be assigned to a test. That test runs alone now
+            # and counts there.
+            total += max(deaths - 1, 0)
+    return total
 
 
 def _limit_remaining_units_for_file(
@@ -456,7 +491,13 @@ def _limit_remaining_units_for_file(
     max_crashes_per_file: int,
     baseline_fingerprint: str | None = None,
     shard_identity: Mapping[str, Any] | None = None,
+    tests_left: Callable[[str], list[str] | None] = lambda _unit: None,
 ) -> list[str]:
+    """Give the file's waiting ``path::node`` units the result ``crash_limited``.
+
+    ``tests_left`` returns the tests of a class or function unit that have no result yet.
+    They take the unit's place, so the report has their names.
+    """
     if max_crashes_per_file <= 0 or "::" not in unit:
         return []
 
@@ -466,6 +507,7 @@ def _limit_remaining_units_for_file(
         return []
 
     limited_units: list[str] = []
+    replaced: dict[str, list[str]] = {}
     for candidate in units[index + 1 :]:
         if "::" not in candidate or _unit_file_key(candidate) != file_key:
             continue
@@ -473,21 +515,27 @@ def _limit_remaining_units_for_file(
             continue
 
         limited_units.append(candidate)
-        _record_result(
-            state,
-            FileRunResult(
-                target=candidate,
-                status="crash_limited",
-                returncode=0,
-                duration_s=0.0,
-            ),
-        )
+        tests = tests_left(candidate)
+        if tests is not None:
+            replaced[candidate] = tests
+        for target in [candidate] if tests is None else tests:
+            _record_result(
+                state,
+                FileRunResult(
+                    target=target,
+                    status="crash_limited",
+                    returncode=0,
+                    duration_s=0.0,
+                ),
+            )
 
     if not limited_units:
         return []
 
     limited_set = set(limited_units)
     pending_units[:] = [candidate for candidate in pending_units if candidate not in limited_set]
+    if replaced:
+        units[:] = dict.fromkeys(t for unit in units for t in replaced.get(unit, [unit]))
     _refresh_state_plan(
         state,
         units,
@@ -563,18 +611,16 @@ def _escalate_current_file(
         return []
 
     disabled_nodeids = {normalize_nodeid(nodeid) for nodeid in (disabled_nodeids or set())}
-    exclude_nodeids = {normalize_nodeid(nodeid) for nodeid in (exclude_nodeids or set())}
+    # All of them are in the unit's file, which a child process can spell differently.
+    finished = {name_in_file(nodeid) for nodeid in (exclude_nodeids or set())}
     filtered_nodeids = []
     for item in collected_items:
         raw_nodeid = item.nodeid
         normalized_nodeid = normalize_nodeid(raw_nodeid)
-        if normalized_nodeid in disabled_nodeids or normalized_nodeid in exclude_nodeids:
+        tail = name_in_file(raw_nodeid)
+        if normalized_nodeid in disabled_nodeids or tail in finished:
             continue
-        tail = normalized_nodeid.partition("::")[2]
-        if tail and (
-            _disabled_set_matches_file(disabled_nodeids, item.file_path, tail)
-            or _disabled_set_matches_file(exclude_nodeids, item.file_path, tail)
-        ):
+        if tail and _disabled_set_matches_file(disabled_nodeids, item.file_path, tail):
             # Proven-identity fallback: the file re-collected as sole
             # target under a degraded root spells ids differently than
             # the planner did, so the literal miss would re-schedule a

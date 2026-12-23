@@ -141,9 +141,15 @@ def _stable(value: Any) -> Any:
     if isinstance(value, str):
         value = re.sub(r"in \d+\.\d+s( \(\d+:\d+:\d+\))?", "in Ns", value)
         value = re.sub(r"0x[0-9a-f]{8,}", "0xN", value)  # thread ids in a crash trace
-        value = re.sub(r"(Stack of \S+) \(\d+\)", r"\1 (N)", value)  # and after a timeout
+        # After a timeout; the line is filled up with ~, so its ends depend on the number.
+        value = re.sub(r"~* (Stack of \S+) \(\d+\) ~*", r"~ \1 (N) ~", value)
         return re.sub(r"pkcs11-check-[\w-]+?-\w{8}\.(jsonl|txt)", r"tmp.\1", value)
     return value
+
+
+def test_a_shorter_thread_number_is_no_difference() -> None:
+    lines = [f"\n{f' Stack of MainThread ({n}) ':~^80}\n" for n in (812, 8123, 81234)]
+    assert len(set(map(_stable, lines))) == 1
 
 
 @pytest.mark.parametrize(

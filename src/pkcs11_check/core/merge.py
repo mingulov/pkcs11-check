@@ -1058,6 +1058,8 @@ def merge_results_payloads(
     merged["units"] = units
     if unfinished := sum(int(payload.get("unfinished_units", 0) or 0) for payload in payloads):
         merged["unfinished_units"] = unfinished
+    if names := [test for payload in payloads for test in payload.get("unfinished_tests") or ()]:
+        merged["unfinished_tests"] = names
     # Two shards can use the same worker names.
     names = [path.name for path in shard_dirs or ()]
     lost = [

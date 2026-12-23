@@ -441,7 +441,8 @@ uv run pkcs11-check compare-results base.json curr.json --output json # machine-
 previously-exercised target, an increase in the failure or crash/timeout count, or an
 unrecognized unit status). For release sign-off, require complete inputs in addition
 to a clean comparison. In JSON, check that `verdict` is `no-regressions` and that
-`incomplete` is `false`: an incomplete input can still yield exit 0. Check the original
+`incomplete` is `false`: an incomplete input can still yield exit 0. The text output has an
+`INCOMPLETE` line for such an input, with the number of tests without a final result. Check the original
 test or merge exit statuses as well. Use strict merge's vector reference to compare
 individual positive vectors; the result comparator compares targets, not vector IDs.
 Only for a test file that moved between the two versions does it also compare the test

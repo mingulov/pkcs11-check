@@ -154,8 +154,9 @@ def test_load_results_reads_statuses_the_writer_produces(tmp_path: Path) -> None
     )
 
     # One unit per real status, built and written by the framework's own writer.
+    # An escalated unit with the return code of a crash is reported as crashed.
     results = [
-        FileRunResult(f"{s}.py::t", s, 0 if s == "passed" else -1, 0.1)
+        FileRunResult(f"{s}.py::t", s, 0 if s in {"passed", "escalated"} else -1, 0.1)
         for s in UNIT_STATUS_PRIORITY
     ]
     state = FileRunState(units=[r.target for r in results], fingerprint="x", results=results)
@@ -1235,3 +1236,43 @@ def test_cli_text_g3_sentinel_byte_identical(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert result.stderr == ""
     assert result.stdout == _G3_SENTINEL_GOLDEN
+
+
+@pytest.mark.parametrize(
+    ("extra", "limited", "line"),
+    [
+        ({"unfinished_units": 10, "unfinished_tests": ["a.py::t"] * 10}, 0, "10 test(s) without"),
+        (
+            {"unfinished_units": 3, "unfinished_tests": ["a.py::t"]},
+            4,
+            "1 test(s) without a final result, 2 test unit(s) without a final result, "
+            "4 test(s) left out by the crash limit",
+        ),
+        (
+            {"shards": {"plan": {"missing_nodeids": ["b.py::t", "b.py::u"]}}},
+            0,
+            "2 test(s) in missing shards",
+        ),
+        ({}, 0, "the number of missing tests is not known"),
+    ],
+)
+def test_text_says_that_a_run_is_incomplete_and_what_is_missing(
+    tmp_path: Path, extra: dict[str, Any], limited: int, line: str
+) -> None:
+    complete, partial = tmp_path / "complete.json", tmp_path / "partial.json"
+    units = [{"target": "a.py", "status": "failed"}]
+    complete.write_text(
+        json.dumps({"units": units, "summary": {"failed": 1, "passed": 11, "total": 12}}),
+        encoding="utf-8",
+    )
+    summary = {"failed": 1, "passed": 1, "total": 2, "incomplete": True, "crash_limited": limited}
+    partial.write_text(json.dumps({"units": units, "summary": summary, **extra}), encoding="utf-8")
+    for args, side in (((complete, partial), "current"), ((partial, complete), "baseline")):
+        result = _plain_runner.invoke(app, ["compare-results", *map(str, args)])
+        assert result.exit_code == 0, result.output  # as documented
+        text = " ".join(result.stdout.split())
+        assert f"INCOMPLETE: {side} run: {line}" in text
+        assert text.count("INCOMPLETE:") == 1
+        assert "RESULT: NO REGRESSIONS (incomplete run)" in text
+    same = _plain_runner.invoke(app, ["compare-results", str(complete), str(complete)])
+    assert "ncomplete" not in same.stdout and "INCOMPLETE" not in same.stdout
