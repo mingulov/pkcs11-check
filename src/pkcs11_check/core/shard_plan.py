@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pkcs11_check.core._durability_io import replace_when_free
+from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core.preflight import (
     CapabilityCatalogEntryV1,
     CapabilityIdentityV1,

@@ -21,7 +21,7 @@ import secrets
 import shutil
 from pathlib import Path
 
-from pkcs11_check.core._durability_io import replace_when_free
+from pkcs11_check.core._file_replace import replace_when_free
 
 
 def publish_bundle(staged_dir: Path, output_dir: Path) -> None:

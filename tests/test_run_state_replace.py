@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ import pytest
 
 from pkcs11_check import provenance
 from pkcs11_check.cli import test_cmd
-from pkcs11_check.core import _durability_io as io
+from pkcs11_check.core import _file_replace
 from pkcs11_check.core._run_state import FileRunState, save_run_state
 
 
@@ -53,8 +54,8 @@ def refusals(monkeypatch: pytest.MonkeyPatch) -> list[OSError]:
             raise pending.pop()
         real(source, target)
 
-    monkeypatch.setattr(io.os, "replace", replace)
-    monkeypatch.setattr(io.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(_file_replace.time, "sleep", lambda _seconds: None)
     return pending
 
 
@@ -62,14 +63,14 @@ def _swap(tmp_path: Path) -> str:
     source, target = tmp_path / "new", tmp_path / "old"
     source.write_text("new", encoding="utf-8")
     target.write_text("old", encoding="utf-8")
-    io.replace_when_free(source, target)
+    _file_replace.replace_when_free(source, target)
     return target.read_text(encoding="utf-8")
 
 
 def test_a_short_refusal_is_tried_again(
     tmp_path: Path, refusals: list[OSError], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(io.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     refusals.extend(PermissionError(errno.EACCES, "in use") for _ in range(39))
     assert _swap(tmp_path) == "new"
 
@@ -77,7 +78,7 @@ def test_a_short_refusal_is_tried_again(
 def test_a_lasting_refusal_is_reported(
     tmp_path: Path, refusals: list[OSError], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(io.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     refusals.extend(PermissionError(errno.EACCES, "in use") for _ in range(40))
     with pytest.raises(PermissionError):
         _swap(tmp_path)
@@ -94,7 +95,7 @@ def test_results_in_use_for_a_moment_keep_their_run_block(
     tmp_path: Path, refusals: list[OSError], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A virus scanner opens results.json as soon as it is written."""
-    monkeypatch.setattr(io.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     results = tmp_path / "results.json"
     results.write_text("{}", encoding="utf-8")
     refusals.extend(PermissionError(errno.EACCES, "in use") for _ in range(4))

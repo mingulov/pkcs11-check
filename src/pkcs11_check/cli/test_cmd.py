@@ -56,7 +56,7 @@ from pkcs11_check.core._counters_durability import (
     sweep_orphans,
     unseal,
 )
-from pkcs11_check.core._durability_io import replace_when_free
+from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core._jsonl_extract import (
     _assemble_none_units,
     _scan_none_report_records,

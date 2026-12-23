@@ -21,7 +21,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from pkcs11_check.core._durability_io import replace_when_free
+from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core._secrets import redact_secret_args
 from pkcs11_check.core.report_log import SessionCompletionTracker
 
