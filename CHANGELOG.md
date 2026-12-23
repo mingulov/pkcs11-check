@@ -183,14 +183,28 @@ These can move verdicts in an existing report.
   no longer fails that test. A mechanism the token does not list is a skip,
   and one it lists but refuses is an expected failure that names the
   function, the mechanism and the code. A device error, a wrong result, a
-  key that may not be used for what it was made for, and a refusal of
-  something the module accepted earlier in the same test still fail.
+  key that may not be used for what it was made for, and a refusal of a
+  request that the module accepted earlier in the run still fail. For this,
+  a run keeps short notes about accepted requests in its own folder, without
+  any secret; each worker has its own.
 - A module that refuses every form of a key import gets an expected failure
   in each test that needs the key, and the end of the run says how many
   imports were refused. In the vector tests the same refused import is not
   sent again for every vector, which matters for a remote module.
 - Tests that need any cipher use AES-CBC on a token without AES-ECB, and
   say so in the report. They used to be skipped.
+- Tests that need just some key generate one if the module refuses to import
+  it, and say so in the report. Setup key pairs are asked for again with one
+  use if the module allows only one use per key.
+- A test that expects a broken request to be refused now sends the valid
+  request first. On a module that refuses both it used to pass; now the
+  result is "not tested".
+- A device or general error, or an undefined code, as the answer to a wrong
+  PIN or to a destroyed key is a failure. The wrong PIN has a length that the
+  token accepts, and is not sent when the token says it is the last try.
+- `CKR_SESSION_COUNT` is checked against the limits that the token declares.
+  A token that refuses below its own limit fails. On a token with one
+  session, tests use that one where the call does the same there.
 - Three tests that only need random numbers for one of several activities,
   or that check the generator in a particular session, no longer fail or
   disappear on a token without a random number generator.
@@ -299,6 +313,15 @@ These can move verdicts in an existing report.
   after a crash or timeout were not mentioned. They are now named in
   `unfinished_tests` and counted in `unfinished_units`, and the run is
   marked incomplete.
+- With `--isolation auto`, a test that hung again when it ran alone was
+  reported as `failed`, and could be counted twice. A test that crashes or
+  hangs in the process of its file is now always `crashed` or `timeout`, with
+  its name, and `isolation_outcome` says what it did alone.
+- A resumed run lost the names of crashed and hung tests, and could count one
+  crash twice. It now reports the same ones as the first run. A run that is
+  resumed after a crash exits 1, also when the crash does not happen again.
+- A refused resume names the test files that have moved, and the console says
+  how many targets never started and why.
 - A module that ends the test process with an exit code of its own left the
   remaining tests of the file unmentioned. They are now named in
   `unfinished_tests`.
