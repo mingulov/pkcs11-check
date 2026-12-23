@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
     attr_array,
     attr_bool,
@@ -31,6 +32,8 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     find_objects,
+    gen_ec_keypair,
+    gen_rsa_keypair,
     import_secret_key,
     read_attributes,
 )
@@ -48,6 +51,9 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
+    CKA_PRIME_1,
+    CKA_PRIME_2,
+    CKA_PRIVATE_EXPONENT,
     CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
     CKA_TOKEN,
@@ -67,6 +73,8 @@ from pkcs11_check.raw.types_std import (
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
@@ -85,11 +93,15 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
+    gen_ec_keypair_or_xfail,
+    gen_rsa_keypair_or_xfail,
     skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.access
+
+_RSA_SECRET_PARTS = (CKA_PRIVATE_EXPONENT, CKA_PRIME_1, CKA_PRIME_2)
 
 
 class TestCreateObjectErrors:
@@ -1017,6 +1029,150 @@ class TestDerivePermission:
                     f"{label}: C_DeriveKey derived the expected key from it, although CKA_DERIVE "
                     "is CK_TRUE if and only if other keys can be derived from the key"
                 ),
+            )
+        finally:
+            for handle in handles:
+                destroy_quietly(rs.raw, rs.sh, handle)
+
+
+class TestConcatenateSecondKeyClass:
+    """CKM_CONCATENATE_BASE_AND_KEY takes two secret keys, never a private key."""
+
+    @pytest.mark.parametrize("family", ["ec", "rsa"])
+    def test_private_key_as_second_key_is_refused(self, p11_raw_session: Any, family: str) -> None:
+        """Concatenate a secret key with a private key, after a control with a secret key.
+
+        PKCS#11 v3.2 section 6.43.3: the mechanism "derives a secret key from the
+        concatenation of two existing secret keys". A completed derivation fails, and more so
+        when the new secret key holds the private key's values.
+        """
+        rs = p11_raw_session
+        mechanism = CKM_CONCATENATE_BASE_AND_KEY
+        name = str(mechanism)
+        label = f"{name}: {family.upper()} private key as the second key"
+        skip_unless_mechanism_flag(rs, int(mechanism), int(CKF_DERIVE))
+        skip_unless_create_object_supported(rs)
+        base_value, other_value = bytes(range(32)), bytes(range(0x80, 0xA0))
+        readable = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
+        handles: list[int] = []
+
+        def secret(value: bytes) -> int:
+            try:
+                handle = import_secret_key(
+                    rs.raw, rs.sh, CKK_GENERIC_SECRET, value, {CKA_DERIVE: True, **readable}
+                )
+            except CkrAssertionError as exc:
+                xfail_as(
+                    "not_operational",
+                    label=f"{label}: key import",
+                    operation="C_CreateObject",
+                    actual=exc.rv,
+                )
+            handles.append(handle)
+            return handle
+
+        def derive(base: int, other: int) -> Any:
+            attrs = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_GENERIC_SECRET, **readable}
+            param = mech_ulong(mechanism, other)
+            handle = derive_key(rs.raw, rs.sh, base, mechanism, attrs, mech_param=param)
+            handles.append(handle)
+            return attr_or_record(
+                read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE]),
+                CKA_VALUE,
+                label=f"{label}: derived value",
+                reason="not_operational",
+                inherit_mechanism=False,
+            )
+
+        def private_key() -> int:
+            """A readable private key, with CKA_DERIVE where the module allows it."""
+            wanted = {CKA_DERIVE: True, **readable}
+            try:
+                if family == "ec":
+                    curve = encode_named_curve_parameters("secp256r1")
+                    pair = gen_ec_keypair(
+                        rs.raw, rs.sh, curve, {CKA_TOKEN: False}, private_attrs=wanted
+                    )
+                else:
+                    pair = gen_rsa_keypair(
+                        rs.raw,
+                        rs.sh,
+                        2048,
+                        public_attrs={CKA_TOKEN: False},
+                        private_attrs=wanted,
+                    )
+            except CkrAssertionError:
+                if family == "ec":
+                    curve = encode_named_curve_parameters("secp256r1")
+                    pair = gen_ec_keypair_or_xfail(
+                        rs, curve, {CKA_TOKEN: False}, private_attrs=readable
+                    )
+                else:
+                    pair = gen_rsa_keypair_or_xfail(
+                        rs, public_attrs={CKA_TOKEN: False}, private_attrs=readable
+                    )
+            handles.extend(pair)
+            return pair[1]
+
+        try:
+            base, other = secret(base_value), secret(other_value)
+            try:
+                value = derive(base, other)
+            except CkrAssertionError as exc:
+                xfail_as(
+                    "not_operational",
+                    label=f"{label}: control with a secret second key",
+                    operation="C_DeriveKey",
+                    mechanism=name,
+                    actual=exc.rv,
+                )
+            if value is MISSING_ATTRIBUTE:
+                return
+            assert_correct(
+                actual=value,
+                expected=base_value + other_value,
+                label=f"{label}: control value",
+                operation="C_DeriveKey",
+                mechanism=name,
+            )
+
+            private = private_key()
+            try:
+                value = derive(base, private)
+            except CkrAssertionError as exc:
+                classify_negative_rv(
+                    exc.rv,
+                    (
+                        CKR_KEY_TYPE_INCONSISTENT,
+                        CKR_KEY_HANDLE_INVALID,
+                        CKR_KEY_FUNCTION_NOT_PERMITTED,
+                        CKR_MECHANISM_PARAM_INVALID,
+                    ),
+                    label=label,
+                    kind="policy",
+                    operation="C_DeriveKey",
+                    mechanism=name,
+                )
+                return
+            leaked = False
+            if value is not MISSING_ATTRIBUTE:
+                for part in (CKA_VALUE,) if family == "ec" else _RSA_SECRET_PARTS:
+                    held = attr_or_record(
+                        read_attributes(rs.raw, rs.sh, private, [part]),
+                        part,
+                        label=f"{label}: private key value",
+                        inherit_mechanism=False,
+                    )
+                    if held is not MISSING_ATTRIBUTE and len(held) >= 16:
+                        leaked = leaked or held in value
+            fail_as(
+                "accepted_invalid",
+                kind="crypto" if leaked else "policy",
+                label=f"{label}: derived a secret key"
+                + (" that holds the private key value" if leaked else ""),
+                operation="C_DeriveKey",
+                mechanism=name,
+                actual=CKR_OK,
             )
         finally:
             for handle in handles:

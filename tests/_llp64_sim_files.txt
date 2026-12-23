@@ -6,6 +6,7 @@ tests/test_byte_recovery_contract.py
 tests/test_call_counters_contracts.py
 tests/test_ccm_ecma_b0_contract.py
 tests/test_cli_selection_contract.py
+tests/test_concatenate_private_key_contract.py
 tests/test_context_auth_transition_contract.py
 tests/test_copy_attribute_contract.py
 tests/test_copy_guess_confirm_contract.py
