@@ -107,6 +107,9 @@ from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
 )
 from pkcs11_check.core._jsonl_extract import (
+    announce_provisioning as announce_provisioning,
+)
+from pkcs11_check.core._jsonl_extract import (
     extract_call_counters_from_jsonl as extract_call_counters_from_jsonl,
 )
 from pkcs11_check.core._jsonl_extract import (
@@ -477,7 +480,7 @@ from pkcs11_check.core.collection_errors import (
 from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
-from pkcs11_check.core.provider_workers import RunWorker, WorkerLane, WorkerPool
+from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker, WorkerLane, WorkerPool
 from pkcs11_check.core.recovery import (
     Liveness,
     RecoveryConfig,
@@ -2898,10 +2901,7 @@ def _exit_code_for_no_pending_units(
                         provisioning_path.write_text(
                             json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
                         )
-                        if provisioning_data["totals"].get("ran_via_external", 0) > 0:
-                            _emit_external_provision_banner(
-                                provisioning_data["totals"]["ran_via_external"]
-                            )
+                        announce_provisioning(provisioning_data["totals"])
             if report_config.output_format == "json":
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
@@ -3189,10 +3189,7 @@ def _write_final_reports(
                     provisioning_path.write_text(
                         json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
                     )
-                    if provisioning_data["totals"].get("ran_via_external", 0) > 0:
-                        _emit_external_provision_banner(
-                            provisioning_data["totals"]["ran_via_external"]
-                        )
+                    announce_provisioning(provisioning_data["totals"])
             else:
                 merged_details = _build_per_unit_details_from_record_sources(
                     state_file,
@@ -3371,7 +3368,7 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
 
 
 def _worker_environment(env: Mapping[str, str], worker: RunWorker) -> dict[str, str]:
-    merged: dict[str, str | None] = {**env, **worker.env}
+    merged: dict[str, str | None] = {**env, **worker.env, WORKER_ENV: worker.id}
     return {name: value for name, value in merged.items() if value is not None}
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -575,3 +576,14 @@ def test_requests_are_told_apart_and_keys_are_not_kept() -> None:
     assert one != two, "a certificate may be refused for what it says"
     labels = [describe(_key(CKA_LABEL=label)) for label in (b"a", b"other", b"", b"x" * 300)]
     assert labels[0] == labels[1] and len(set(labels)) == 3
+
+
+def test_every_way_to_run_announces_what_the_token_refused() -> None:
+    """Whoever writes provisioning.json also tells the reader of the run about it."""
+    from pkcs11_check.cli import test_cmd
+    from pkcs11_check.core import file_runner
+
+    for module, ways in ((test_cmd, 1), (file_runner, 2)):
+        text = Path(str(module.__file__)).read_text(encoding="utf-8")
+        assert text.count("provisioning_path.write_text(") == ways
+        assert text.count('announce_provisioning(provisioning_data["totals"])') == ways
