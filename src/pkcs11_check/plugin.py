@@ -38,6 +38,9 @@ from pkcs11_check._plugin_report_attach import (
     _append_missing_rv_trace as _append_missing_rv_trace,
 )
 from pkcs11_check._plugin_report_attach import (
+    _attach_check_evidence_to_report as _attach_check_evidence_to_report,
+)
+from pkcs11_check._plugin_report_attach import (
     _attach_claimed_op_to_report as _attach_claimed_op_to_report,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -1037,6 +1040,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         _convert_missing_function_to_skip(report, call)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
+    _attach_check_evidence_to_report(item, report)
     _attach_classification_to_report(item, report, call=call)
     if getattr(report, "when", None) == "teardown":
         item.stash[_CLASSIFICATION_CURSOR] = 0
