@@ -43,7 +43,6 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
-    decrypt_single,
     destroy_quietly,
     encrypt_single,
     find_objects,
@@ -78,7 +77,6 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKA_WRAP,
     CKA_WRAP_TEMPLATE,
-    CKF_DECRYPT,
     CKF_ENCRYPT,
     CKF_SERIAL_SESSION,
     CKF_UNWRAP,
@@ -106,6 +104,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     token_default_property,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip, requires_encrypt_and_decrypt
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -1225,8 +1224,8 @@ class TestCopyKeepsRestrictions:
     def test_copy_keeps_usage_flags(self, p11_raw_session: Any) -> None:
         """The copy of an encrypt-only key has the same usage flags and cannot decrypt."""
         rs = p11_raw_session
-        skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_ENCRYPT))
-        skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_DECRYPT))
+        cipher = block_cipher_or_skip(rs)
+        requires_encrypt_and_decrypt(rs, cipher)
         source = _gen_restricted_aes_key(
             rs, *(attr_bool(flag, flag == CKA_ENCRYPT) for flag in _COPIED_USAGE_FLAGS)
         )
@@ -1240,11 +1239,11 @@ class TestCopyKeepsRestrictions:
                 source,
                 unrestricted,
                 attributes=_COPIED_USAGE_FLAGS,
-                permitted=lambda key: encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
-                forbidden=lambda key: decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
+                permitted=lambda key: cipher.encrypt(rs, key, _COPY_BLOCK),
+                forbidden=lambda key: cipher.decrypt(rs, key, _COPY_BLOCK),
                 refusals=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
                 operation="C_DecryptInit",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 # test_registry_decrypt_without_flag reports the code of such a key.
                 report_source_code=False,
             )

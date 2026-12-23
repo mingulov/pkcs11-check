@@ -25,9 +25,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.pack import attr_bytes, template
 from pkcs11_check.raw.recipes import (
     create_object,
-    decrypt_single,
     destroy_quietly,
-    encrypt_single,
     find_objects,
     read_attributes,
 )
@@ -40,10 +38,10 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
-    CKM_AES_ECB,
     CKO_DATA,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     skip_if_data_objects_unsupported,
@@ -137,8 +135,7 @@ class TestConcurrentSessions:
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("CKM_AES_KEY_GEN not supported")
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
 
         label = _unique_label("use")
         plaintext = b"concurrent-test!" * 2  # 32 bytes
@@ -161,8 +158,8 @@ class TestConcurrentSessions:
             assert len(keys) >= 1
             key2 = keys[0]
 
-            ct = encrypt_single(rs.raw, sh2, key2, CKM_AES_ECB, plaintext)
-            pt = decrypt_single(rs.raw, sh2, key2, CKM_AES_ECB, ct)
+            ct = cipher.encrypt(rs, key2, plaintext, session=sh2)
+            pt = cipher.decrypt(rs, key2, ct, session=sh2)
             assert pt == plaintext
         finally:
             close_session_quietly(rs.raw, sh2)

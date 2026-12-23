@@ -20,7 +20,6 @@ from pkcs11_check.classification import Classification, classify, raise_for_reco
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     create_object,
-    decrypt_single,
     destroy_quietly,
     digest_single,
     encrypt_single,
@@ -72,6 +71,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._rsa_rejection import (
     V15Attempt,
     assess_v15_samples,
@@ -839,10 +839,10 @@ class TestKeyLifecycle:
     def test_use_destroyed_key(self, p11_raw_session: Any) -> None:
         """Using a key after destroy should fail."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        cipher = block_cipher_or_skip(rs)
         key = _gen_aes_key_or_xfail(rs, bits=128, purpose="destroyed-key check")
         destroy_quietly(rs.raw, rs.sh, key)
-        mech = mech_simple(CKM_AES_ECB)
+        mech = cipher.packed()
         rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
         classify_negative_rv(
             rv,
@@ -969,24 +969,12 @@ class TestSessionEdgeCases:
     def test_multiple_operations_same_key(self, p11_raw_session: Any) -> None:
         """Multiple sequential operations on the same key."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        cipher = block_cipher_or_skip(rs)
         key = _gen_aes_key_or_xfail(rs, bits=128, purpose="multiple-operations check")
         try:
             for _ in range(100):
-                ct = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    CKM_AES_ECB,
-                    b"0123456789abcdef",
-                )
-                pt = decrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    CKM_AES_ECB,
-                    ct,
-                )
+                ct = cipher.encrypt(rs, key, b"0123456789abcdef")
+                pt = cipher.decrypt(rs, key, ct)
                 assert pt == b"0123456789abcdef"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

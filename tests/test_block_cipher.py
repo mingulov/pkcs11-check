@@ -1,0 +1,109 @@
+"""Tests that need any cipher run on a module without AES-ECB, and say so."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import compliance
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases import _block_cipher
+from pkcs11_check.testcases._block_cipher import (
+    AES_ECB,
+    block_cipher_or_skip,
+    probe_block_cipher,
+)
+
+_PROBES = Path(_block_cipher.__file__).parent / "_probes"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_notes() -> Any:
+    compliance.clear_notes()
+    yield
+    compliance.clear_notes()
+
+
+def _session(*names: str) -> Any:
+    return SimpleNamespace(has_mechanism=lambda name: name in names, sh=1, raw=None)
+
+
+def test_a_module_with_ecb_sees_ecb_and_no_note() -> None:
+    assert block_cipher_or_skip(_session("AES_CBC", "AES_ECB")) is AES_ECB
+    assert compliance.get_notes() == []
+    assert AES_ECB.packed().ck.ulParameterLen == 0
+
+
+def test_a_module_without_ecb_uses_cbc_and_says_so_once() -> None:
+    for _ in range(3):
+        mode = block_cipher_or_skip(_session("AES_CBC"))
+    assert mode.mechanism == ck.CKM_AES_CBC and mode.packed().ck.ulParameterLen == 16
+    (only,) = compliance.get_notes()
+    assert "does not offer AES_ECB" in only.description and "AES_CBC" in only.description
+
+
+def test_a_module_without_any_mode_is_skipped_with_every_name() -> None:
+    with pytest.raises(pytest.skip.Exception, match="AES_ECB, AES_CBC not supported"):
+        block_cipher_or_skip(_session("AES_GCM"))
+
+
+@pytest.mark.parametrize(
+    ("offered", "wanted"),
+    [
+        ({ck.CKM_AES_ECB, ck.CKM_AES_CBC}, ck.CKM_AES_ECB),
+        ({ck.CKM_AES_CBC}, ck.CKM_AES_CBC),
+        (set(), ck.CKM_AES_ECB),  # the parent has skipped; the module then refuses the mode
+    ],
+)
+def test_a_probe_process_makes_the_same_choice(
+    monkeypatch: pytest.MonkeyPatch, offered: set[int], wanted: int
+) -> None:
+    from pkcs11_check.testcases._probes import session
+
+    monkeypatch.setattr(session, "mechanism_advertised", lambda _ctx, mech: mech in offered)
+    assert probe_block_cipher(SimpleNamespace()).mechanism == wanted  # type: ignore[arg-type]
+
+
+def test_a_failed_list_query_keeps_the_first_choice() -> None:
+    from pkcs11_check.testcases._probes.session import ProbeContext
+
+    raw: Any = SimpleNamespace(C_GetMechanismList=lambda *_args: ck.CKR_DEVICE_ERROR)
+    ctx = ProbeContext(raw=raw, sh=1, slot_id=0, cleanup=lambda: None, module_path="")
+    assert probe_block_cipher(ctx) is AES_ECB
+
+
+def test_the_chosen_mode_reaches_the_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[Any, ...]] = []
+
+    def record(_raw: Any, sh: int, key: int, mech: int, data: bytes, *, mech_param: Any) -> bytes:
+        calls.append((sh, key, mech, mech_param is not None))
+        return data
+
+    monkeypatch.setattr(_block_cipher, "encrypt_single", record)
+    monkeypatch.setattr(_block_cipher, "decrypt_single", record)
+    ecb, cbc = block_cipher_or_skip(_session("AES_ECB")), block_cipher_or_skip(_session("AES_CBC"))
+    ecb.encrypt(_session(), 7, bytes(16))
+    cbc.decrypt(_session(), 7, bytes(16), session=9)
+    assert calls == [(1, 7, ck.CKM_AES_ECB, False), (9, 7, ck.CKM_AES_CBC, True)]
+
+
+def test_probes_that_name_ecb_are_about_ecb() -> None:
+    """Pinned, and only to go down: a probe that names AES-ECB needs a module that offers it."""
+    names = {
+        path.name: len(re.findall(r"CKM_AES_ECB(?!,?$)", path.read_text(), re.MULTILINE))
+        for path in _PROBES.glob("*.py")
+    }
+    # Zero length per mode; key policy; a sign, verify or KEM call with a cipher; unwrap by mode.
+    assert {name: n for name, n in names.items() if n} == {
+        "api_boundary.py": 1,
+        "ckr_raw_attrs.py": 2,
+        "ckr_raw_state.py": 1,
+        "ckr_v30_raw.py": 2,
+        "ckr_v32_raw.py": 5,
+        "operation_state_uaf.py": 3,
+        "secret_key_value_len.py": 2,
+    }

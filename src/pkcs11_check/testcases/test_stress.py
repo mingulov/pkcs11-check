@@ -37,10 +37,8 @@ from pkcs11_check.raw.bootstrap import (
     open_session as _raw_open_session,
 )
 from pkcs11_check.raw.recipes import (
-    decrypt_single,
     destroy_quietly,
     digest_single,
-    encrypt_single,
     generate_random,
     get_session_info,
     sign_single,
@@ -51,7 +49,6 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
-    CKM_AES_ECB,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
     CKR_ARGUMENTS_BAD,
@@ -67,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_COUNT,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -119,20 +117,20 @@ def _digest_or_xfail(rs: Any, data: bytes) -> bytes:
 
 
 def _encrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
-    skip_unless_mechanism(rs, "AES_ECB")
+    cipher = block_cipher_or_skip(rs)
     try:
-        return encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.encrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _STRESS_OPERATION_REJECT_RVS, "AES_ECB encrypt rejected")
+        xfail_if_known_ckr(exc, _STRESS_OPERATION_REJECT_RVS, f"{cipher.name} encrypt rejected")
     raise
 
 
 def _decrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
-    skip_unless_mechanism(rs, "AES_ECB")
+    cipher = block_cipher_or_skip(rs)
     try:
-        return decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.decrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _STRESS_OPERATION_REJECT_RVS, "AES_ECB decrypt rejected")
+        xfail_if_known_ckr(exc, _STRESS_OPERATION_REJECT_RVS, f"{cipher.name} decrypt rejected")
     raise
 
 
@@ -222,7 +220,7 @@ class TestRapidOperations:
     def test_rapid_encrypt_decrypt_1000(self, p11_raw_session: Any) -> None:
         """1000 encrypt/decrypt cycles in quick succession."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         key = _aes_stress_key(rs)
         plaintext = b"rapid cycling!!!"  # 16 bytes
 

@@ -52,11 +52,11 @@ from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
-    CKM_AES_ECB,
     CKM_SHA256,
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.session import (
     Level,
     ProbeContext,
@@ -202,12 +202,9 @@ def _encrypt_update_after_final(ctx: ProbeContext) -> None:
         # so exc.rv is exactly the refusing call's CK_RV.
         print(f"SETUP_REFUSED:C_GenerateKey:0x{exc.rv:08x}")
     if key_handle:
-        mech_enc = CK_MECHANISM()
-        mech_enc.mechanism = int(CKM_AES_ECB)
-        mech_enc.pParameter = None
-        mech_enc.ulParameterLen = 0
+        mech_enc = probe_block_cipher(ctx).packed()
 
-        rv_init = ctx.raw.C_EncryptInit(sh, ctypes.byref(mech_enc), key_handle)
+        rv_init = ctx.raw.C_EncryptInit(sh, mech_enc.byref(), key_handle)
         if rv_init != CKR_OK:
             destroy_quietly(ctx.raw, sh, key_handle)
             print(f"SETUP_REFUSED:C_EncryptInit:0x{rv_init:08x}")

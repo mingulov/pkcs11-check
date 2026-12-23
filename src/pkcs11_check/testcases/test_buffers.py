@@ -17,10 +17,8 @@ import pytest
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
-    decrypt_single,
     destroy_quietly,
     digest_single,
-    encrypt_single,
     gen_aes_key,
     generate_random,
     import_secret_key,
@@ -42,7 +40,6 @@ from pkcs11_check.raw.types_std import (
     CKF_GENERATE_KEY_PAIR,
     CKF_SIGN,
     CKK_AES,
-    CKM_AES_ECB,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
@@ -51,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -63,16 +61,16 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = pytest.mark.boundary
 
 
-def _gen_aes_ecb_buffer_key(rs: Any) -> int:
-    if not rs.has_mechanism("AES_ECB"):
-        pytest.skip("CKM_AES_ECB not supported")
+def _gen_aes_buffer_key(rs: Any) -> tuple[BlockCipher, int]:
+    cipher = block_cipher_or_skip(rs)
     require_operational_aes_keygen(rs)
-    return gen_aes_key(
+    key = gen_aes_key(
         rs.raw,
         rs.sh,
         128,
         attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True},
     )
+    return cipher, key
 
 
 def _require_sha256(rs: Any) -> None:
@@ -99,12 +97,12 @@ class TestEncryptBufferSizes:
     def test_single_block(self, p11_raw_session: Any) -> None:
         """Encrypt exactly one AES block (16 bytes)."""
         rs = p11_raw_session
-        key = _gen_aes_ecb_buffer_key(rs)
+        cipher, key = _gen_aes_buffer_key(rs)
         try:
             pt = b"X" * 16
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, pt)
+            ct = cipher.encrypt(rs, key, pt)
             assert len(ct) == 16
-            dt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
+            dt = cipher.decrypt(rs, key, ct)
             assert dt == pt
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -112,12 +110,12 @@ class TestEncryptBufferSizes:
     def test_two_blocks(self, p11_raw_session: Any) -> None:
         """Encrypt exactly two blocks."""
         rs = p11_raw_session
-        key = _gen_aes_ecb_buffer_key(rs)
+        cipher, key = _gen_aes_buffer_key(rs)
         try:
             pt = b"Y" * 32
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, pt)
+            ct = cipher.encrypt(rs, key, pt)
             assert len(ct) == 32
-            dt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
+            dt = cipher.decrypt(rs, key, ct)
             assert dt == pt
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -125,12 +123,12 @@ class TestEncryptBufferSizes:
     def test_100_blocks(self, p11_raw_session: Any) -> None:
         """Encrypt 100 blocks (1600 bytes)."""
         rs = p11_raw_session
-        key = _gen_aes_ecb_buffer_key(rs)
+        cipher, key = _gen_aes_buffer_key(rs)
         try:
             pt = b"Z" * 1600
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, pt)
+            ct = cipher.encrypt(rs, key, pt)
             assert len(ct) == 1600
-            dt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
+            dt = cipher.decrypt(rs, key, ct)
             assert dt == pt
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -138,12 +136,12 @@ class TestEncryptBufferSizes:
     def test_64kb(self, p11_raw_session: Any) -> None:
         """Encrypt 64KB payload."""
         rs = p11_raw_session
-        key = _gen_aes_ecb_buffer_key(rs)
+        cipher, key = _gen_aes_buffer_key(rs)
         try:
             pt = bytes(range(256)) * 256  # 64KB, block-aligned
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, pt)
+            ct = cipher.encrypt(rs, key, pt)
             assert len(ct) == 65536
-            dt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
+            dt = cipher.decrypt(rs, key, ct)
             assert dt == pt
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -151,12 +149,12 @@ class TestEncryptBufferSizes:
     def test_1mb(self, p11_raw_session: Any) -> None:
         """Encrypt 1MB payload - tests streaming/chunking."""
         rs = p11_raw_session
-        key = _gen_aes_ecb_buffer_key(rs)
+        cipher, key = _gen_aes_buffer_key(rs)
         try:
             pt = b"\xab" * (1024 * 1024)  # 1MB
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, pt)
+            ct = cipher.encrypt(rs, key, pt)
             assert len(ct) == 1024 * 1024
-            dt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
+            dt = cipher.decrypt(rs, key, ct)
             assert dt == pt
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

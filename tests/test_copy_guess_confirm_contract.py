@@ -1698,13 +1698,16 @@ def test_preserves_use_refusal_names_failing_stage() -> None:
 
     from pkcs11_check.raw.types_std import CKR_DEVICE_ERROR, CKR_OK
 
-    init_fail = SimpleNamespace(raw=_UseRaw(int(CKR_DEVICE_ERROR), int(CKR_OK)), sh=1)
+    def session(raw: _UseRaw) -> SimpleNamespace:
+        return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda name: name == "AES_ECB")
+
+    init_fail = session(_UseRaw(int(CKR_DEVICE_ERROR), int(CKR_OK)))
     outcome = km._copy_preserves_aes_material(init_fail, 5, b"baseline")
     assert outcome.preserved is None
     assert outcome.use_rv == int(CKR_DEVICE_ERROR)
     assert outcome.operation == "C_EncryptInit", outcome.operation
 
-    op_fail = SimpleNamespace(raw=_UseRaw(int(CKR_OK), int(CKR_DEVICE_ERROR)), sh=1)
+    op_fail = session(_UseRaw(int(CKR_OK), int(CKR_DEVICE_ERROR)))
     outcome = km._copy_preserves_aes_material(op_fail, 5, b"baseline")
     assert outcome.preserved is None
     assert outcome.operation == "C_Encrypt", outcome.operation

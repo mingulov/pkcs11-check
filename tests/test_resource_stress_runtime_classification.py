@@ -109,7 +109,7 @@ def test_stress_missing_aes_ecb_is_skip(
     assert_skips(
         test_stress.TestRapidOperations().test_rapid_encrypt_decrypt_1000,
         rs,
-        match="AES_ECB not supported",
+        match="AES_ECB, AES_CBC not supported",
     )
 
 

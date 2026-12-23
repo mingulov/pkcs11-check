@@ -48,10 +48,10 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_TOKEN,
     CKA_VALUE_LEN,
-    CKM_AES_ECB,
     CKM_AES_KEY_GEN,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 # Child->parent wire marker: the probe executed the provider call with
@@ -151,12 +151,9 @@ def _run_misaligned_mechanism_ptr(ctx: ProbeContext, _extra: dict[str, Any]) -> 
         flush=True,
     )
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
+        mech = probe_block_cipher(ctx).packed()
         storages: list[Any] = []
-        mech_storage, mech_ptr = _misaligned_ptr_to_struct(mech)
+        mech_storage, mech_ptr = _misaligned_ptr_to_struct(mech.ck)
         storages.append(mech_storage)
         rv = raw.C_EncryptInit(sh, mech_ptr, key)
         print(f"TARGET_RV:C_EncryptInit:{rv}", flush=True)

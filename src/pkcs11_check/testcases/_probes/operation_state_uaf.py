@@ -47,7 +47,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh
 from pkcs11_check.raw.recipes import (
     RSAUsage,
@@ -93,6 +92,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._ec_export import (
     InvalidProviderECPointError,
     ProviderECPointEncodingError,
@@ -733,13 +733,15 @@ def _run_closed_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         print(f"SETUP_XFAIL:session key in a second session: {ckr_name(exc.rv)}")
         return
 
+    cipher = probe_block_cipher(ctx)
+
     def use_key() -> Iterator[tuple[str, int]]:
         """Yield each call and its CKR; a refused C_EncryptInit ends the sequence."""
         key_class = CK_ULONG(0)
         address = ctypes.cast(ctypes.byref(key_class), ctypes.c_void_p)
         attrs = (CK_ATTRIBUTE * 1)(CK_ATTRIBUTE(CKA_CLASS, address, ctypes.sizeof(key_class)))
         yield "C_GetAttributeValue", raw.C_GetAttributeValue(sh, key, attrs, 1)
-        rv = raw.C_EncryptInit(sh, mech_simple(CKM_AES_ECB).byref(), key)
+        rv = raw.C_EncryptInit(sh, cipher.packed().byref(), key)
         yield "C_EncryptInit", rv
         if rv == CKR_OK:
             block = (ctypes.c_ubyte * 16)()

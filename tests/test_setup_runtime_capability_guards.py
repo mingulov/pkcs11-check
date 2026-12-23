@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_COUNT,
 )
 from pkcs11_check.testcases import (
+    _block_cipher,
     _rsa_export,
     conftest,
     test_access,
@@ -631,9 +632,9 @@ def test_buffer_encrypt_uses_operational_aes128_setup_key(
     monkeypatch.setattr(test_buffers, "require_operational_aes_keygen", lambda _rs: None)
     monkeypatch.setattr(test_buffers, "gen_aes_key", _gen_aes_key)
     monkeypatch.setattr(
-        test_buffers, "encrypt_single", lambda *args, **_kwargs: b"x" * len(args[4])
+        _block_cipher, "encrypt_single", lambda *args, **_kwargs: b"x" * len(args[4])
     )
-    monkeypatch.setattr(test_buffers, "decrypt_single", lambda *_args, **_kwargs: b"X" * 16)
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *_args, **_kwargs: b"X" * 16)
     monkeypatch.setattr(test_buffers, "destroy_quietly", lambda *_args, **_kwargs: None)
     rs = _session_with_mechanisms("AES_ECB", "AES_KEY_GEN")
 

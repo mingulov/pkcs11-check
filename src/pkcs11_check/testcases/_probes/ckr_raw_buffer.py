@@ -133,7 +133,6 @@ from pkcs11_check.raw.types_std import (
     CKK_EC,
     CKK_GENERIC_SECRET,
     CKM_AES_CBC_PAD,
-    CKM_AES_ECB,
     CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKM_EC_KEY_PAIR_GEN,
@@ -154,6 +153,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_STATE_UNSAVEABLE,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._ec_export import (
     InvalidProviderECPointError,
     ProviderECPointEncodingError,
@@ -378,7 +378,7 @@ def _encrypt_buffer_too_small(ctx: ProbeContext) -> None:
         print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
     else:
         # EncryptInit
-        mech = mech_simple(CKM_AES_ECB)
+        mech = probe_block_cipher(ctx).packed()
         rv = raw.C_EncryptInit(sh, mech.byref(), key.value)
         if rv != CKR_OK:
             print(f"SETUP_REFUSED:C_EncryptInit:0x{rv:08x}")

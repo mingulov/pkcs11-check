@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DATA_LEN_RANGE,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._probes.arithmetic_overflow import HOSTILE_CALLER_PREFIX
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
@@ -193,8 +194,7 @@ class TestDataLengthOverflow:
         init_func: str,
     ) -> None:
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        block_cipher_or_skip(rs)
         setup_key = gen_aes_key_or_xfail(
             rs,
             256,
@@ -529,9 +529,8 @@ class TestTemplateCountOverflow:
         rs = p11_raw_session
         if op == "C_GenerateKey" and not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("CKM_AES_KEY_GEN not supported")
-        if op == "C_UnwrapKey" and not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
         if op == "C_UnwrapKey":
+            block_cipher_or_skip(rs)
             setup_key = gen_aes_key_or_xfail(
                 rs,
                 256,

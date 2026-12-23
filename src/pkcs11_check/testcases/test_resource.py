@@ -13,10 +13,8 @@ import pytest
 
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
-    decrypt_single,
     destroy_quietly,
     digest_single,
-    encrypt_single,
     find_objects,
     sign_single,
 )
@@ -24,7 +22,6 @@ from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
-    CKM_AES_ECB,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
     CKO_SECRET_KEY,
@@ -40,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_SESSION_COUNT,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -98,20 +96,20 @@ def _digest_or_xfail(rs: Any, data: bytes) -> bytes:
 
 
 def _encrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
-    skip_unless_mechanism(rs, "AES_ECB")
+    cipher = block_cipher_or_skip(rs)
     try:
-        return encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.encrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _RESOURCE_OPERATION_REJECT_RVS, "AES_ECB encrypt rejected")
+        xfail_if_known_ckr(exc, _RESOURCE_OPERATION_REJECT_RVS, f"{cipher.name} encrypt rejected")
     raise
 
 
 def _decrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
-    skip_unless_mechanism(rs, "AES_ECB")
+    cipher = block_cipher_or_skip(rs)
     try:
-        return decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.decrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _RESOURCE_OPERATION_REJECT_RVS, "AES_ECB decrypt rejected")
+        xfail_if_known_ckr(exc, _RESOURCE_OPERATION_REJECT_RVS, f"{cipher.name} decrypt rejected")
     raise
 
 
@@ -133,7 +131,7 @@ class TestMemoryLeaks:
     def test_encrypt_cycle_no_leak(self, p11_raw_session: Any) -> None:
         """1000 encrypt/decrypt cycles - RSS should not grow significantly."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         key = _aes_resource_key(rs)
         plaintext = b"leak test data!!"  # 16 bytes
         try:
@@ -165,12 +163,12 @@ class TestUseAfterDestroy:
     def test_encrypt_after_destroy(self, p11_raw_session: Any) -> None:
         """Using a destroyed key for encryption must fail, not crash."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        cipher = block_cipher_or_skip(rs)
         key = _aes_resource_key(rs)
         destroy_quietly(rs.raw, rs.sh, key)
         # Raw C_EncryptInit with destroyed handle should return error CKR
         with pytest.raises(AssertionError):
-            encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"0123456789abcdef")
+            cipher.encrypt(rs, key, b"0123456789abcdef")
 
     def test_sign_after_destroy(self, p11_raw_session: Any) -> None:
         """Using a destroyed key for signing must fail, not crash."""

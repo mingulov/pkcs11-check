@@ -141,8 +141,8 @@ class TestUpdateAfterFinal:
 
     Two probe variants are covered:
     - Digest (CKM_SHA_256): stateless, no key required — widest module support.
-    - Encrypt (CKM_AES_ECB): requires a setup key; skips if AES_KEY_GEN or
-      CKM_AES_ECB are not operational on this module.
+    - Encrypt (AES-ECB, or AES-CBC without it): requires a setup key; skips if AES_KEY_GEN or
+      the cipher are not operational on this module.
 
     CKR_OK from C_*Update after C_*Final means the module continued an already-
     completed operation — a lifecycle self-contradiction (accepted_invalid).
