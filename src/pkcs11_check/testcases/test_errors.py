@@ -711,7 +711,9 @@ class TestEmptyInputs:
                 None,
                 byref(out_len),
             )
-            if rv == CKR_OK and out_len.value == 16:
+            # A length query may somewhat exceed the need (PKCS#11 5.2). One
+            # block more is allowed; the call that writes must give 16 bytes.
+            if rv == CKR_OK and 16 <= out_len.value <= 32:
                 out_buf = (ctypes.c_ubyte * out_len.value)()
                 rv = rs.raw.C_Encrypt(
                     rs.sh,
