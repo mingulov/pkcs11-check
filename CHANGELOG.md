@@ -130,6 +130,11 @@ These can move verdicts in an existing report.
 - Wrong results that passed before now fail: wrong output of
   `C_EncryptUpdate` in modes other than ECB, and a `C_FindObjects` that
   reports more objects than asked for.
+- Login tests now ask the module. Tests of a second login, a login after a
+  logout and a wrong PIN returned early, were skipped or accepted
+  `CKR_USER_ALREADY_LOGGED_IN` without the module judging the request. A
+  token without `CKF_LOGIN_REQUIRED` gets a skip. Five duplicate tests are
+  removed.
 - A mechanism key-size range that contains no AES key size, such as sizes
   in bits, no longer switches off the cipher tests. They run.
 - Generated IVs and nonces: any first value is accepted, also zero, as
