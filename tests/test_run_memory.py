@@ -308,6 +308,7 @@ def test_a_run_with_a_module_uses_the_folder_of_the_run(tmp_path: Path) -> None:
             env={**os.environ, COUNTERS_DIR_ENV: str(tmp_path / "run")},
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=120,
         )
         assert f"SHARED {shared}" in done.stdout, done.stdout + done.stderr
