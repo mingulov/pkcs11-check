@@ -12,14 +12,16 @@ operation with CKR_OPERATION_ACTIVE (0x90) because they only allow one
 active operation type per session.  Tests skip gracefully in both cases.
 
 These operations are only available via the raw C API - python-pkcs11 has no
-high-level wrappers.  The C-level init/update/final steps run in an isolated
-subprocess via the ``_probes/dual_function.py`` probe module, launched with
+high-level wrappers.  The two digest operations run their init/update/final steps in an
+isolated subprocess via the ``_probes/dual_function.py`` probe module, launched with
 ``run_probe`` (same pattern as test_operation_state.py).
 """
 
 from __future__ import annotations
 
-from typing import Any
+import ctypes
+from ctypes import byref
+from typing import Any, NoReturn
 
 import pytest
 
@@ -29,13 +31,37 @@ from pkcs11_check.classification import (
     fail_as,
     raise_for_record,
     record,
+    xfail_as,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.recipes import destroy_quietly, sign_single, to_ubyte_buf
+from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.types_std import (
+    CK_TOKEN_INFO,
+    CKA_SIGN,
+    CKA_TOKEN,
+    CKA_VERIFY,
+    CKF_DUAL_CRYPTO_OPERATIONS,
+    CKK_GENERIC_SECRET,
+    CKM_SHA256_HMAC,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
+    CKR_OPERATION_ACTIVE,
+    CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
+)
+from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
-from pkcs11_check.testcases.conftest import assert_correct
+from pkcs11_check.testcases.conftest import (
+    assert_correct,
+    gen_aes_key_or_xfail,
+    import_secret_key_negotiated,
+)
 
 pytestmark = pytest.mark.full
 
@@ -404,3 +430,163 @@ class TestDecryptDigestUpdate:
             label="C_DecryptDigestUpdate:digest vs reference SHA-256",
             operation="C_DecryptDigestUpdate",
         )
+
+
+#: Two blocks; every call to an Update function gets one of them.
+_TEXT = b"Sign and encrypt" + b"or decrypt+check"
+
+
+def _not_operational(function: str, called: str, rv: int) -> NoReturn:
+    xfail_as(
+        "not_operational",
+        kind="crypto",
+        label=function,
+        operation=called,
+        actual=rv,
+        summary=f"{function}: {called} is not operational ({ckr_name(rv)})",
+    )
+
+
+def _refused(rs: Any, function: str, called: str, rv: int) -> NoReturn:
+    """End the test: a call was refused while the session had two operations, or got a second.
+
+    A session need not do two operations at once; a token that does says so with
+    CKF_DUAL_CRYPTO_OPERATIONS.
+    """
+    if rv in (CKR_OPERATION_ACTIVE, CKR_FUNCTION_NOT_SUPPORTED):
+        info = CK_TOKEN_INFO()
+        expect_rv(rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)), CKR_OK)
+        if not info.flags & CKF_DUAL_CRYPTO_OPERATIONS:
+            pytest.skip(
+                f"{called} returned {ckr_name(rv)}: the token does not do two operations at "
+                "once, and has no CKF_DUAL_CRYPTO_OPERATIONS"
+            )
+    _not_operational(function, called, rv)
+
+
+def _output(rs: Any, function: str, called: str, *data: bytes) -> bytes:
+    """Call an Update function with ``data`` or a Final function, and return its output."""
+    out, size = (ctypes.c_ubyte * 64)(), ctypes.c_ulong(64)
+    given = [each for part in data for each in (to_ubyte_buf(part), len(part))]
+    rv = int(getattr(rs.raw, called)(rs.sh, *given, out, byref(size)))
+    if rv != CKR_OK:
+        _refused(rs, function, called, rv)
+    return bytes(out[: size.value])
+
+
+@pytest.fixture
+def dual_keys(p11_raw_session: Any) -> Any:
+    """A block cipher with its key, and a key for HMAC."""
+    rs = p11_raw_session
+    _skip_missing_mechanisms(rs, ("SHA256_HMAC",))
+    cipher = block_cipher_or_skip(rs)
+    attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+    keys = [gen_aes_key_or_xfail(rs, 128, purpose="dual operation")]
+    try:
+        keys.append(
+            secret_key_or_generate(
+                rs,
+                lambda: import_secret_key_negotiated(
+                    rs, CKK_GENERIC_SECRET, bytes(range(32)), attrs=attrs
+                ),
+                key_type=CKK_GENERIC_SECRET,
+                size=32,
+                attrs=attrs,
+            )
+        )
+        yield cipher, *keys
+    finally:
+        for key in keys:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+
+def _start_both(
+    rs: Any, function: str, first: tuple[str, Any, int], second: tuple[str, Any, int]
+) -> None:
+    for called, mech, key in (first, second):
+        rv = int(getattr(rs.raw, called)(rs.sh, mech.byref(), key))
+        if rv != CKR_OK and called == first[0]:
+            _not_operational(function, called, rv)
+        if rv != CKR_OK:
+            _refused(rs, function, called, rv)
+
+
+@pytest.mark.needs_function("C_SignEncryptUpdate")
+def test_sign_encrypt_update_gives_the_results_of_separate_operations(
+    p11_raw_session: Any, dual_keys: tuple[BlockCipher, int, int]
+) -> None:
+    """C_SignEncryptUpdate gives the ciphertext of C_Encrypt and the MAC of C_Sign."""
+    rs, function = p11_raw_session, "C_SignEncryptUpdate"
+    cipher, key, mac_key = dual_keys
+    mac_mech = mech_simple(CKM_SHA256_HMAC)
+    _start_both(
+        rs,
+        function,
+        ("C_SignInit", mac_mech, mac_key),
+        ("C_EncryptInit", cipher.packed(), key),
+    )
+    ciphertext = b"".join(_output(rs, function, function, part) for part in _halves(_TEXT))
+    ciphertext += _output(rs, function, "C_EncryptFinal")
+    mac = _output(rs, function, "C_SignFinal")
+    assert_correct(
+        actual=ciphertext,
+        expected=cipher.encrypt(rs, key, _TEXT),
+        label=f"{function}: ciphertext, compared with C_Encrypt",
+        operation=function,
+        mechanism=ckm_name(cipher.mechanism),
+    )
+    assert_correct(
+        actual=mac,
+        expected=sign_single(rs.raw, rs.sh, mac_key, CKM_SHA256_HMAC, _TEXT),
+        label=f"{function}: MAC, compared with C_Sign",
+        operation=function,
+        mechanism="CKM_SHA256_HMAC",
+    )
+
+
+@pytest.mark.needs_function("C_DecryptVerifyUpdate")
+def test_decrypt_verify_update_gives_the_text_and_verifies_it(
+    p11_raw_session: Any, dual_keys: tuple[BlockCipher, int, int]
+) -> None:
+    """C_DecryptVerifyUpdate opens the output of C_Encrypt and checks the MAC of C_Sign."""
+    rs, function = p11_raw_session, "C_DecryptVerifyUpdate"
+    cipher, key, mac_key = dual_keys
+    ciphertext = cipher.encrypt(rs, key, _TEXT)
+    mac = sign_single(rs.raw, rs.sh, mac_key, CKM_SHA256_HMAC, _TEXT)
+    mac_mech = mech_simple(CKM_SHA256_HMAC)
+    _start_both(
+        rs,
+        function,
+        ("C_VerifyInit", mac_mech, mac_key),
+        ("C_DecryptInit", cipher.packed(), key),
+    )
+    text = b"".join(_output(rs, function, function, part) for part in _halves(ciphertext))
+    rest = _output(rs, function, "C_DecryptFinal")
+    if rest:  # what C_DecryptFinal returns is not verified yet (PKCS#11 v3.2, 5.17.4)
+        rv = int(rs.raw.C_VerifyUpdate(rs.sh, to_ubyte_buf(rest), len(rest)))
+        if rv != CKR_OK:
+            _refused(rs, function, "C_VerifyUpdate", rv)
+    rv = int(rs.raw.C_VerifyFinal(rs.sh, to_ubyte_buf(mac), len(mac)))
+    assert_correct(
+        actual=text + rest,
+        expected=_TEXT,
+        label=f"{function}: text, compared with the input of C_Encrypt",
+        operation=function,
+        mechanism=ckm_name(cipher.mechanism),
+    )
+    if rv in (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE):
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"{function}: MAC from C_Sign",
+            operation=function,
+            mechanism="CKM_SHA256_HMAC",
+            actual=rv,
+            summary=f"{function} gave the right text, but C_VerifyFinal refuses the MAC of it",
+        )
+    if rv != CKR_OK:
+        _refused(rs, function, "C_VerifyFinal", rv)
+
+
+def _halves(data: bytes) -> tuple[bytes, bytes]:
+    return data[: len(data) // 2], data[len(data) // 2 :]
