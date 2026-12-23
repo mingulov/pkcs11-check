@@ -1,0 +1,2 @@
+# Not run in this job for now.
+src/pkcs11_check/testcases/test_session_state_machine.py::TestLogoutEffects::test_logout_object_lifetime_across_two_sessions

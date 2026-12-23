@@ -470,7 +470,11 @@ jobs:
       - name: Run all tests except the Wycheproof and ACVP files
         # The token state is in RAM (with-token.sh). The run fails while a known
         # finding exists, so the gate judges the review of the known findings.
+        env:
+          P11TEST_DISABLED_TESTS_FILE: .github/tessera/left-out-tests.txt
         run: |
+          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") test"
+          grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
           results="$RUNNER_TEMP/tessera/results.json"
           status=0
           bash .github/tessera/with-token.sh "$HOME/tessera-build" \

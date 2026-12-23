@@ -58,3 +58,20 @@ def test_known_findings_name_existing_tests(name: str) -> None:
             found = [n for n in scope if getattr(n, "name", None) == part]
             assert found, node
             scope = getattr(found[0], "body", [])
+
+
+def test_exactly_one_test_is_left_out_and_the_job_says_so() -> None:
+    step = _job("provider-tessera")["steps"][-1]
+    listing = step["env"]["P11TEST_DISABLED_TESTS_FILE"]
+    lines = (_ROOT / listing).read_text(encoding="utf-8").splitlines()
+    nodes = [line for line in lines if line and not line.startswith("#")]
+    # Adding a second one is a decision, not an edit of the list.
+    assert len(nodes) == 1
+    path, *parts = nodes[0].split("::")
+    scope: list[ast.stmt] = ast.parse((_ROOT / path).read_text(encoding="utf-8")).body
+    for part in parts:
+        found = [n for n in scope if getattr(n, "name", None) == part]
+        assert found, nodes[0]
+        scope = getattr(found[0], "body", [])
+    assert "Not run in this job for now" in step["run"]
+    assert 'grep -v \'^#\' "$P11TEST_DISABLED_TESTS_FILE"' in step["run"]
