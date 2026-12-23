@@ -421,7 +421,30 @@ def test_a_module_that_changes_over_time_is_no_oracle(monkeypatch: pytest.Monkey
 
     samples = _answers(subject._NO_PREFIX, 40) + _answers(subject._PREFIX, 40, 40)
     assert len(subject._look_alike_or_fail(samples, one)) == 160
-    assert asked == [subject._PREFIX, subject._NO_PREFIX] * 80
+    turns = [frozenset(asked[i : i + 2]) for i in range(0, 160, 2)]
+    assert set(turns) == {frozenset({subject._PREFIX, subject._NO_PREFIX})}
+
+
+def test_a_module_that_answers_in_turns_is_no_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two servers behind one module, for example, each with its own code."""
+    module = _Module(lambda _b: (_OTHER if module.calls % 2 else _BAD, b""))
+    for _ in range(3):
+        _run(monkeypatch, module)
+    calls = iter(range(160))
+
+    def one(kind: str) -> Any:
+        return _answers(kind, 1, odd=next(calls) % 2)[0]
+
+    samples = _answers(subject._NO_PREFIX, 40) + _answers(subject._PREFIX, 40, 40)
+    assert len(subject._look_alike_or_fail(samples, one)) == 160
+
+
+def test_unreadable_keys_do_not_hide_another_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    def bad(_block: bytes) -> Answer:
+        return CKR_OK, secrets.token_bytes(1 + secrets.randbelow(200))
+
+    with pytest.raises(pytest.xfail.Exception, match="when the same block came again"):
+        _run(monkeypatch, _Module(bad, only_sensitive=True))
 
 
 def test_an_exposed_key_in_the_second_look_fails() -> None:

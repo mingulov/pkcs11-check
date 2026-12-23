@@ -219,13 +219,16 @@ def _seen(attempt: _Attempt, usual_length: int, repeated: frozenset[bytes]) -> f
 
 
 def _in_turns(counts: Mapping[str, int], one: Callable[[str], _Sample]) -> list[_Sample]:
-    """One block of each kind after the other, so a module that changes changes for all."""
-    return [
-        one(category)
-        for turn in range(max(counts.values()))
-        for category, count in counts.items()
-        if turn < count
-    ]
+    """One block of each kind per turn, so a module that changes changes for all.
+
+    The order in a turn is random: a module can also give its answers in turns.
+    """
+    samples = []
+    for turn in range(max(counts.values())):
+        kinds = [category for category, count in counts.items() if turn < count]
+        secrets.SystemRandom().shuffle(kinds)
+        samples += [one(category) for category in kinds]
+    return samples
 
 
 def _look_alike_or_fail(samples: list[_Sample], one: Callable[[str], _Sample]) -> list[_Sample]:
@@ -314,20 +317,21 @@ def _judge_codes_and_keys(samples: list[_Sample], repeats: list[tuple[_Attempt, 
     accepted = [sample.attempt for sample in samples if sample.attempt.rv == CKR_OK]
     if not accepted:
         return
-    if any(attempt.value is None for attempt in accepted):
-        note(
-            "C_UnwrapKey with CKM_RSA_PKCS gives a key for a block with bad padding. The key "
-            "cannot be read, so it was not checked that it is no part of that block.",
-            ComplianceLevel.EXTENDED,
-        )
-        return
-    if 2 * len({attempt.value for attempt in accepted}) <= len(accepted):
+    readable = [attempt.value for attempt in accepted if attempt.value is not None]
+    if readable and 2 * len(set(readable)) <= len(readable):
         deviation("returned CKR_OK and often the same key, which an attacker then knows")
     if any(one != other for one, other in repeats):
         deviation(
             "returned another answer when the same block came again. A correct block always "
             "gives the same key, so this tells them apart"
         )
+    if len(readable) < len(accepted):
+        note(
+            "C_UnwrapKey with CKM_RSA_PKCS gives a key for a block with bad padding. The key "
+            "cannot be read, so it was not checked that it is no part of that block.",
+            ComplianceLevel.EXTENDED,
+        )
+        return
     note(
         "C_UnwrapKey with CKM_RSA_PKCS gives an unrelated key for a block with bad padding "
         "(implicit rejection). The timing was not checked.",
