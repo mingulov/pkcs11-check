@@ -30,6 +30,7 @@ _WRONG = {
     "local": {int(CKA_LOCAL): _YES},
     "not_extractable": {int(CKA_EXTRACTABLE): _NO},
     "extractable": {int(CKA_EXTRACTABLE): _YES},
+    "not_sensitive": {int(CKA_SENSITIVE): _NO},
 }
 
 
@@ -94,29 +95,49 @@ def test_correct_module_passes(side: str, sealed: bool) -> None:
 
 @pytest.mark.parametrize("side", _SIDES)
 @pytest.mark.parametrize(
-    ("fault", "sealed", "outcome", "attribute"),
+    ("fault", "sealed", "verdict", "attribute"),
     [
-        ("always_sensitive", True, "fail", "CKA_ALWAYS_SENSITIVE"),
-        ("never_extractable", True, "fail", "CKA_NEVER_EXTRACTABLE"),
-        ("local", False, "fail", "CKA_LOCAL"),
-        ("not_extractable", False, "fail", "CKA_EXTRACTABLE"),
-        ("value_readable", True, "fail", "CKA_VALUE"),
-        ("refused", True, "xfail", ""),
+        ("always_sensitive", True, "fail metadata", "CKA_ALWAYS_SENSITIVE"),
+        ("never_extractable", True, "fail metadata", "CKA_NEVER_EXTRACTABLE"),
+        ("local", False, "xfail metadata", "CKA_LOCAL"),
+        ("local", True, "xfail metadata", "CKA_LOCAL"),
+        ("not_extractable", False, "xfail metadata", "CKA_EXTRACTABLE"),
+        ("value_readable", True, "fail policy", "CKA_VALUE"),
+        ("refused", True, "xfail None", ""),
     ],
 )
-def test_one_fault(side: str, fault: str, sealed: bool, outcome: str, attribute: str) -> None:
+def test_one_fault(side: str, fault: str, sealed: bool, verdict: str, attribute: str) -> None:
     with pytest.raises((pytest.fail.Exception, pytest.xfail.Exception)):
         _run(fault, side, sealed)
     (record,) = _deviations()
-    assert record.outcome == outcome
+    assert f"{record.outcome} {record.kind}" == verdict
     assert record.label is not None and attribute in record.label
 
 
-def test_flags_of_a_sealed_decapsulated_key_are_reported_by_the_older_test_only() -> None:
+@pytest.mark.parametrize(
+    ("fault", "attributes"),
+    # A key that is not sensitive also delivers its value.
+    [("extractable", ["CKA_EXTRACTABLE"]), ("not_sensitive", ["CKA_SENSITIVE", "CKA_VALUE"])],
+)
+def test_ignored_template_value_of_an_encapsulated_key(fault: str, attributes: list[str]) -> None:
     with pytest.raises(pytest.fail.Exception):
-        _run("extractable", "C_EncapsulateKey", True)
-    _run("extractable", "C_DecapsulateKey", True)
-    assert not _deviations()
+        _run(fault, "C_EncapsulateKey", True)
+    found = _deviations()
+    assert [record.kind for record in found] == ["policy"] * len(attributes)
+    assert [str(record.label).split(": ")[-1] for record in found] == attributes
+
+
+@pytest.mark.parametrize("fault", ["extractable", "not_sensitive"])
+def test_ignored_template_value_of_a_decapsulated_key(fault: str) -> None:
+    """The older test reports the two flags, the new one only what they do not say."""
+    if fault == "extractable":
+        _run(fault, "C_DecapsulateKey", True)
+        assert not _deviations()
+    C.clear()
+    with pytest.raises(pytest.fail.Exception):
+        KemTests().test_decapsulate_extractability_flags(session(_Module(fault, _SIDES[1])))
+    (record,) = _deviations()
+    assert (record.outcome, record.kind) == ("fail", "policy")
 
 
 @pytest.mark.parametrize("side", _SIDES)

@@ -1397,6 +1397,7 @@ class TestMLKEMDecapsulation:
                 expected=False,
                 label="CKM_ML_KEM:decapsulated CKA_EXTRACTABLE readback",
                 mechanism="CKM_ML_KEM",
+                kind="policy",
             )
             if mismatch is not None:
                 hard_results.append(mismatch)
@@ -1405,6 +1406,7 @@ class TestMLKEMDecapsulation:
                 expected=True,
                 label="CKM_ML_KEM:decapsulated CKA_SENSITIVE readback",
                 mechanism="CKM_ML_KEM",
+                kind="policy",
             )
             if mismatch is not None:
                 hard_results.append(mismatch)
@@ -1441,6 +1443,9 @@ class TestMLKEMDecapsulation:
             CKA_LOCAL: False,
             CKA_EXTRACTABLE: not sealed,
         }
+        # A wrong value that contradicts nothing and that nobody asked for is a deviation. A
+        # false history or an ignored template value promises a protection that is not there.
+        deviations = {CKA_LOCAL} if sealed else {CKA_LOCAL, CKA_EXTRACTABLE}
         if sealed and function == "C_DecapsulateKey":
             # test_decapsulate_extractability_flags reports the two flags of this key.
             del expected[CKA_EXTRACTABLE]
@@ -1472,8 +1477,27 @@ class TestMLKEMDecapsulation:
                     inherit_mechanism=False,
                     strict_delivery=True,
                 )
+                if actual is MISSING_ATTRIBUTE:
+                    continue
+                if attribute in deviations and actual is not flag and type(actual) is bool:
+                    hard_results.append(
+                        C.record_as(
+                            "honest_deviation",
+                            kind="metadata",
+                            label=name,
+                            operation=function,
+                            mechanism="CKM_ML_KEM",
+                            summary=f"{name} is {actual}; the standard sets it to {flag}",
+                        )
+                    )
+                    continue
+                requested = attribute in (CKA_SENSITIVE, CKA_EXTRACTABLE)
                 mismatch = _check_equal_attribute(
-                    actual, expected=flag, label=name, mechanism="CKM_ML_KEM"
+                    actual,
+                    expected=flag,
+                    label=name,
+                    mechanism="CKM_ML_KEM",
+                    kind="policy" if requested else "metadata",
                 )
                 if mismatch is not None:
                     hard_results.append(mismatch)
