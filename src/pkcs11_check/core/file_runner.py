@@ -3756,6 +3756,9 @@ def _run_isolated_pytest_units_impl(
         nonlocal profile_unstarted, profile_limit_reason, stop_profile_user
         index = 0
         retrying: str | None = None
+        # A confirmation reports a hang as a timeout, as the process of a unit does. Without
+        # the mark, its hang looks like a failure of the report log.
+        confirmation_env = {**env, _UNIT_CHILD_ENV: "1"}
 
         def settle_retry() -> None:
             """The retried unit is finished: its result is no longer provisional."""
@@ -4238,7 +4241,7 @@ def _run_isolated_pytest_units_impl(
                                                 "--report-log",
                                                 str(confirm_jsonl_path),
                                             ],
-                                            env=env,
+                                            env=confirmation_env,
                                             timeout=_unit_timeout_seconds(timeout, "test"),
                                             state=state,
                                             state_file=state_file,
@@ -4339,20 +4342,23 @@ def _run_isolated_pytest_units_impl(
                                         "returncode": confirm_rc,
                                         "completion_verified": confirm_completion_verified,
                                     }
-                                    if iter_status == "crashed" and confirm_status not in {
-                                        "crashed",
-                                        "timeout",
-                                    }:
+                                    timed_out_alone = (
+                                        ", its confirmation timed out"
+                                        if confirm_status == "timeout"
+                                        else ""
+                                    )
+                                    if iter_status == "crashed" and confirm_status != "crashed":
                                         # The crash stays a finding of the test that ran.
                                         to_culprit_entry["outcome"] = culprit_outcome = "crashed"
                                         to_culprit_entry["isolation_outcome"] = (
-                                            "passed-in-isolation"
-                                            if confirm_status == "passed"
+                                            f"{confirm_status}-in-isolation"
+                                            if confirm_status in {"passed", "timeout"}
                                             else "failed-in-isolation"
                                         )
                                         to_culprit_entry["longrepr"] = (
                                             "The test process crashed while this test was active; "
-                                            "the test did not crash in isolation. "
+                                            "the test did not crash in isolation"
+                                            f"{timed_out_alone}. "
                                             f"Original crash detail: {to_crash_output}"
                                         )
                                     elif culprit_outcome in {
@@ -4896,7 +4902,7 @@ def _run_isolated_pytest_units_impl(
                                                 "--report-log",
                                                 str(confirm_jsonl_path),
                                             ],
-                                            env=env,
+                                            env=confirmation_env,
                                             timeout=_unit_timeout_seconds(timeout, "test"),
                                             state=state,
                                             state_file=state_file,
@@ -4982,12 +4988,13 @@ def _run_isolated_pytest_units_impl(
                                         and confirm_completion_verified
                                     )
                                     # Record culprit as a standalone result
-                                    if confirm_status in {"crashed", "timeout"}:
-                                        culprit_outcome = confirm_status
+                                    if confirm_status == "crashed":
+                                        culprit_outcome = "crashed"
                                     elif not confirm_completion_verified:
                                         culprit_outcome = "error"
                                     else:
-                                        culprit_outcome = "crashed"
+                                        # What the file's process did stays the finding.
+                                        culprit_outcome = iter_status
                                     culprit_entry: dict[str, Any] = {
                                         "nodeid": culprit,
                                         "outcome": culprit_outcome,
@@ -4999,8 +5006,9 @@ def _run_isolated_pytest_units_impl(
                                         "returncode": confirm_rc,
                                         "completion_verified": confirm_completion_verified,
                                     }
-                                    if confirm_status in {"crashed", "timeout"} or (
-                                        not confirm_completion_verified
+                                    if (
+                                        confirm_status in {"crashed", iter_status}
+                                        or not confirm_completion_verified
                                     ):
                                         culprit_entry["longrepr"] = (
                                             confirm_err.strip()
@@ -5008,17 +5016,21 @@ def _run_isolated_pytest_units_impl(
                                             or f"confirmation exited with code {confirm_rc}"
                                         )
                                     else:
-                                        crash_detail = (
-                                            captured_stderr.strip()
-                                            or captured_stdout.strip()
-                                            or f"file-level pytest run crashed with rc={returncode}"
+                                        ended = "crash" if iter_status == "crashed" else "timeout"
+                                        alone = (
+                                            confirm_err
+                                            if confirm_status == "timeout"
+                                            else f"the test {confirm_status} in isolation"
                                         )
                                         culprit_entry["longrepr"] = (
-                                            "File-level pytest run crashed while this test was "
-                                            "active; the test passed in isolation. "
-                                            f"Original crash detail: {crash_detail}"
+                                            "File-level pytest run "
+                                            f"{'crashed' if ended == 'crash' else 'timed out'} "
+                                            f"while this test was active; {alone}. "
+                                            f"Original {ended} detail: {iter_crash_output}"
                                         )
-                                        culprit_entry["isolation_outcome"] = "passed-in-isolation"
+                                        culprit_entry["isolation_outcome"] = (
+                                            f"{confirm_status}-in-isolation"
+                                        )
                                     if confirm_out.strip():
                                         culprit_entry["stdout"] = confirm_out
                                     if confirm_err.strip():
@@ -5030,9 +5042,9 @@ def _run_isolated_pytest_units_impl(
                                         accumulated_detail["incomplete"] = True
                                         accumulated_detail["harness_error"] = True
                                     if culprit_outcome == "error":
-                                        # The file-level crash remains a finding even when
-                                        # confirmation itself only produced harness evidence.
-                                        _increment_diagnostic_count(accumulated_detail, "crashed")
+                                        # The file-level crash or timeout remains a finding even
+                                        # when confirmation only produced harness evidence.
+                                        _increment_diagnostic_count(accumulated_detail, iter_status)
                                     remember_dead_tests(state, unit, accumulated_detail)
                                     deselect_set.add(culprit)
                                     crash_count += 1

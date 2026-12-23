@@ -7482,12 +7482,15 @@ def test_run_isolated_pytest_units_records_crash_confirmation_timeout(
     report = json.loads(results_path.read_text(encoding="utf-8"))
     unit = report["units"][0]
     assert unit["target"] == "test_a.py"
-    assert unit["status"] == "timeout"
-    assert unit["counts"]["timeout"] == 1
-    assert report["summary"]["timeout"] == 1
+    # The crash that the run saw stays the finding; the hang alone is part of its detail.
+    assert unit["status"] == "crashed"
+    assert unit["counts"]["crashed"] == 1
+    assert report["summary"]["crashed"] == 1
     by_nodeid = {entry["nodeid"]: entry for entry in unit["tests"]}
     culprit = by_nodeid["test_a.py::test_culprit"]
-    assert culprit["outcome"] == "timeout"
+    assert culprit["outcome"] == "crashed"
+    assert culprit["isolation_outcome"] == "timeout-in-isolation"
+    assert "fatal python error" in culprit["longrepr"]
     assert "confirmation timed out" in culprit["longrepr"]
 
 

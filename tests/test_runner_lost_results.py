@@ -22,6 +22,7 @@ from tests._child_crash import CRASH
 pytestmark = pytest.mark.timeout(300)  # every test starts many processes
 
 _ARGS = ["-q", "-p", "no:cacheprovider", "--timeout-method=thread"]
+_HANG = "__import__('time').sleep(60)"
 
 
 @pytest.fixture(autouse=True)
@@ -157,3 +158,55 @@ def test_a_resumed_run_reports_what_the_first_run_reported(tmp_path: Path) -> No
     after = _results(tmp_path)
     assert after["summary"] == before["summary"]
     assert after["units"][0]["tests"] == before["units"][0]["tests"]
+
+
+#: Crashes the first time and hangs the second time, when the test runs alone.
+_CRASH_THEN_HANG = f"RAN.read_text().split().count('two') > 1 and {_HANG}; {CRASH}"
+#: Hangs in the process of the file and passes alone.
+_HANG_ONCE = f"RAN.read_text().split().count('two') > 1 or {_HANG}"
+
+
+def _entry(tmp_path: Path, test: str) -> dict[str, Any]:
+    """The one entry that the report has for the test."""
+    entries = [
+        entry
+        for unit in _results(tmp_path)["units"]
+        for entry in unit.get("tests", [])
+        if entry["nodeid"].endswith(f"::test_{test}")
+    ]
+    assert len(entries) == 1
+    found: dict[str, Any] = entries[0]
+    return found
+
+
+@pytest.mark.parametrize("before", ["pass", _HANG], ids=["crash", "crash-after-a-timeout"])
+def test_a_confirmation_that_hangs_does_not_hide_the_crash(tmp_path: Path, before: str) -> None:
+    _write(tmp_path, "test_a.py", one=before, two=_CRASH_THEN_HANG, three="pass")
+    _run(tmp_path, "mixed", timeout=5)
+    entry = _entry(tmp_path, "two")
+    assert entry["outcome"] == "crashed" and entry["evidence_type"] == "provider"
+    assert entry["isolation_outcome"] == "timeout-in-isolation"
+    assert "confirmation timed out" in entry["longrepr"]
+    summary = _results(tmp_path)["summary"]
+    hangs = 0 if before == "pass" else 1
+    assert (summary["crashed"], summary["timeout"], summary["error"]) == (1, hangs, 0)
+    assert _ran(tmp_path)[-1] == "three"
+
+
+@pytest.mark.parametrize(
+    ("body", "alone"), [(_HANG, None), (_HANG_ONCE, "passed-in-isolation")], ids=["hang", "once"]
+)
+def test_a_hang_after_a_crash_is_a_timeout_of_the_test_that_hung(
+    tmp_path: Path, body: str, alone: str | None
+) -> None:
+    _write(tmp_path, "test_a.py", one=CRASH, two=body, three="pass")
+    _run(tmp_path, "mixed", timeout=5)
+    entry = _entry(tmp_path, "two")
+    assert entry["outcome"] == "timeout" and entry["evidence_type"] == "provider"
+    assert entry.get("isolation_outcome") == alone
+    assert _named(tmp_path, "crashed") == ["test_one"]
+    before = _results(tmp_path)["summary"]
+    assert (before["crashed"], before["timeout"], before["error"]) == (1, 1, 0)
+    _run(tmp_path, "mixed", timeout=5, resume=True)
+    assert _results(tmp_path)["summary"] == before
+    assert _entry(tmp_path, "two") == entry
