@@ -19,7 +19,10 @@ experimentation, not enforcing anything.
 - `pkcs11-check evidence-compare <baseline.jsonl> <candidate.jsonl>` --
   compare two ledgers for one lane under rotation deltas. Repeat
   attempts combine under a fixed fail-closed policy (any disagreement
-  gates red).
+  gates red). A whole test file that moved between the two versions is
+  compared under its new name; the verdict without that mapping stays in
+  the output (`raw` in JSON). When a recorded move is not used, the output
+  says why (`unmapped_files` in JSON).
 
 ## Receipt checks: what `verify_round_receipt.py` actually verifies
 

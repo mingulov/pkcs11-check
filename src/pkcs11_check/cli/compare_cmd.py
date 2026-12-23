@@ -74,11 +74,13 @@ def compare_results_command(
     """Compare two pkcs11-check results.json files and report regressions."""
     from pkcs11_check.core.compare_results import (
         compare_results,
-        load_results,
-        load_results_snapshot,
+        follow_moved_files,
+        project_results,
+        project_side_info,
         render_json,
         render_text,
     )
+    from pkcs11_check.core.moved_tests import MovedTestsError
 
     if output not in ("text", "json"):
         console.print(f"[red]Error:[/red] Unknown output format: {output!r}")
@@ -91,21 +93,24 @@ def compare_results_command(
             console.print(f"[red]Error:[/red] {path} not found")
             raise typer.Exit(code=2)
     try:
-        if output == "json":
-            base_map, base_summary, base_side = load_results_snapshot(baseline)
-            curr_map, curr_summary, curr_side = load_results_snapshot(current)
-        else:
-            base_map, base_summary = load_results(baseline)
-            curr_map, curr_summary = load_results(current)
-        comparison = compare_results(base_map, base_summary, curr_map, curr_summary)
+        # One read for each file: an input can be a pipe.
+        base_data = json.loads(baseline.read_text(encoding="utf-8"))
+        curr_data = json.loads(current.read_text(encoding="utf-8"))
+        base_map, base_summary = project_results(base_data)
+        curr_map, curr_summary = project_results(curr_data)
+        comparison, base_map, curr_map = follow_moved_files(
+            compare_results(base_map, base_summary, curr_map, curr_summary),
+            (baseline, base_data, base_map, base_summary),
+            (current, curr_data, curr_map, curr_summary),
+        )
         if output == "json":
             typer.echo(
                 render_json(
                     comparison,
                     base_map=base_map,
                     curr_map=curr_map,
-                    base_side=base_side,
-                    curr_side=curr_side,
+                    base_side=project_side_info(base_data),
+                    curr_side=project_side_info(curr_data),
                 )
             )
         else:
@@ -122,6 +127,11 @@ def compare_results_command(
         if output == "json":
             _die_json(2, f"invalid results JSON: {exc}")
         console.print(f"[red]Error:[/red] invalid results JSON: {exc}")
+        raise typer.Exit(code=2) from exc
+    except MovedTestsError as exc:
+        if output == "json":
+            _die_json(2, exc)
+        console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=2) from exc
     except Exception as exc:
         # Structurally-invalid-but-parseable payloads: text mode re-raises the

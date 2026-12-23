@@ -321,6 +321,10 @@ def pytest_terminal_summary(
     )
 
 
+# Taken here, because some tests replace pytest.skip.
+_SKIP_OR_XFAIL = (pytest.skip.Exception, pytest.xfail.Exception)
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_pyfunc_call(pyfuncitem: pytest.Function) -> Any:
     """Fail a test of a file with ``NO_SKIP_OR_XFAIL = True`` that skips or xfails.
@@ -330,7 +334,7 @@ def pytest_pyfunc_call(pyfuncitem: pytest.Function) -> Any:
     """
     try:
         return (yield)
-    except (pytest.skip.Exception, pytest.xfail.Exception) as outcome:
+    except _SKIP_OR_XFAIL as outcome:
         if getattr(pyfuncitem.module, "NO_SKIP_OR_XFAIL", False):
             raise AssertionError(f"unexpected {type(outcome).__name__}: {outcome}") from outcome
         raise
