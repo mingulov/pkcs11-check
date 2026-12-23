@@ -64,6 +64,12 @@ runner preserve each attempted test independently on resume.
 per-test cost across the entire target set.
 If a file crashes or times out during an `auto` run, the runner now escalates that
 same file to per-test isolation immediately for the rest of the current run.
+
+With `--isolation auto` a test that was active when its file crashed or hung runs once more alone.
+What the file did is always reported for that test, as `crashed` or `timeout`. When the test does
+something else alone, `isolation_outcome` in the JSON report says what, for example
+`passed-in-isolation`. A result that the test has alone is counted too, so the total can be higher
+than the number of tests. A resumed run reports the same results as the first one.
 Once an escalated file reaches the configured per-file crash budget, the runner
 marks the remaining test units from that file as `crash_limited` and moves on.
 

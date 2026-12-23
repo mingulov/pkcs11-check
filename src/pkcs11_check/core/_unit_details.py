@@ -5,6 +5,7 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -974,6 +975,20 @@ def _resume_exit_code(state_file: Path, existing_exit_code: int) -> int:
     return _final_state_exit_code(state, existing_exit_code, details)
 
 
+def supplemental_counts(detail: Mapping[str, Any]) -> dict[str, int]:
+    """Count the findings of a detail that are not outcomes of its report log."""
+    counts = detail.get("counts")
+    outcomes = detail.get(_LOGICAL_TEST_OUTCOMES)
+    logical = Counter(outcomes.values() if isinstance(outcomes, Mapping) else ())
+    explicit = detail.get(_DIAGNOSTIC_COUNTS)
+    found = {}
+    for outcome in ("failed", "error", "crashed", "timeout", "crash_limited"):
+        total = int(counts.get(outcome, 0)) if isinstance(counts, Mapping) else 0
+        diagnostic = int(explicit.get(outcome, 0)) if isinstance(explicit, Mapping) else 0
+        found[outcome] = diagnostic + max(total - logical[outcome] - diagnostic, 0)
+    return found
+
+
 def _merge_supplemental_special_details(
     base_details: Mapping[str, dict[str, Any]],
     supplemental_details: Mapping[str, dict[str, Any]],
@@ -1033,35 +1048,17 @@ def _merge_supplemental_special_details(
         source_counts = detail.get("counts")
         if isinstance(source_counts, Mapping):
             target = merged[unit]
-            source_logical_counts = _empty_counts()
-            source_logical_outcomes = detail.get(_LOGICAL_TEST_OUTCOMES)
-            if isinstance(source_logical_outcomes, Mapping):
-                for outcome in source_logical_outcomes.values():
-                    if isinstance(outcome, str) and outcome in source_logical_counts:
-                        source_logical_counts[outcome] += 1
-            source_diagnostic_counts = detail.get(_DIAGNOSTIC_COUNTS)
             target_diagnostic_counts = target.get(_DIAGNOSTIC_COUNTS)
-            for outcome in {"failed", "error", "crashed", "timeout", "crash_limited"}:
-                try:
-                    source_count = int(source_counts.get(outcome, 0))
-                except (TypeError, ValueError):
-                    continue
-                explicit_diagnostic_count = (
-                    int(source_diagnostic_counts.get(outcome, 0))
-                    if isinstance(source_diagnostic_counts, Mapping)
-                    else 0
-                )
-                supplemental_count = explicit_diagnostic_count + max(
-                    source_count - source_logical_counts[outcome] - explicit_diagnostic_count,
-                    0,
-                )
+            for outcome, supplemental_count in supplemental_counts(detail).items():
                 if isinstance(target_diagnostic_counts, dict):
                     current_count = target_diagnostic_counts.get(outcome, 0)
                     if supplemental_count > current_count:
                         target["counts"][outcome] += supplemental_count - current_count
                         target_diagnostic_counts[outcome] = supplemental_count
                 else:
-                    target["counts"][outcome] = max(target["counts"].get(outcome, 0), source_count)
+                    target["counts"][outcome] = max(
+                        target["counts"].get(outcome, 0), int(source_counts.get(outcome, 0))
+                    )
 
     return merged
 

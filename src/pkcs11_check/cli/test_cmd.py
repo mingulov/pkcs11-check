@@ -88,7 +88,7 @@ from pkcs11_check.core._run_guard import (
 )
 from pkcs11_check.core._run_state import state_derived_sibling_paths
 from pkcs11_check.core._run_units import _nodeid_spellings
-from pkcs11_check.core._unit_tests import restore_crash_counts
+from pkcs11_check.core._unit_tests import restore_deaths
 from pkcs11_check.core.call_counters import (
     ISOLATION_ENV,
     RUN_ID_ENV,
@@ -1515,7 +1515,7 @@ def _write_early_failure_results(
             units=list(report_state.units),
             inline_records_by_unit=inline_records_by_unit,
         )
-        restore_crash_counts(report_state, details)
+        restore_deaths(report_state, details)
         retain_ok, retain_blob = retain
         history_ok = True
         if _early_jsonl_collides(output_file):
@@ -2249,7 +2249,7 @@ def _persist_collection_failure(
             consult_cache=not prior_refused,
         )
         if not prior_refused:
-            restore_crash_counts(reporting_state, details)
+            restore_deaths(reporting_state, details)
         if report_config.output_format == "json":
             payload = write_isolated_json_report(
                 output_path,
