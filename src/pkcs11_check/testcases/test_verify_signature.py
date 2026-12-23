@@ -160,6 +160,57 @@ class TestVerifySignatureRoundtrip:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
 
+    def test_verify_signature_multipart_wrong_sig(self, p11_raw_session: Any) -> None:
+        """C_VerifySignatureFinal (or Init) rejects a signature with one changed bit."""
+        rs = p11_raw_session
+        self._skip_unless_available(rs, "C_VerifySignatureUpdate", "C_VerifySignatureFinal")
+        skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
+        skip_unless_mechanism_flag(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, int(CKF_GENERATE_KEY_PAIR))
+        skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
+        skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, int(CKF_SIGN))
+        skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, int(CKF_VERIFY))
+        pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048, usage=RSAUsage.SIGN)
+        label = "multipart C_VerifySignature of a wrong signature (CKR_OK accepts a forgery)"
+        try:
+            chunks = [b"chunk one ", b"chunk two "]
+            sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(chunks))
+            sig_ptr, sig_len = _sig_buf(bytes([sig[0] ^ 0x01]) + sig[1:])
+            mech = mech_simple(CKM_SHA256_RSA_PKCS)
+            function = "C_VerifySignatureInit"
+            rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
+            if rv == CKR_FUNCTION_NOT_SUPPORTED:
+                pytest.skip("C_VerifySignatureInit listed but not operational")
+            for chunk in chunks:
+                if rv != CKR_OK:
+                    break
+                function = "C_VerifySignatureUpdate"
+                chunk_ptr, chunk_len = _data_buf(chunk)
+                rv = rs.raw.C_VerifySignatureUpdate(rs.sh, chunk_ptr, chunk_len)
+            if rv == CKR_OK:
+                function = "C_VerifySignatureFinal"
+                rv = rs.raw.C_VerifySignatureFinal(rs.sh)
+            if rv in NON_CLEAN_SIGNATURE_REJECT_RVS:
+                classify(
+                    "nonspec_reject",
+                    kind="crypto",
+                    label=label,
+                    operation=function,
+                    mechanism="CKM_SHA256_RSA_PKCS",
+                    actual=rv,
+                    summary=f"{function} rejected wrong signature with non-clean CKR: "
+                    f"{ckr_name(rv)}",
+                )
+            classify_negative_rv(
+                rv,
+                SIGNATURE_REJECT_RVS,
+                label=label,
+                operation=function,
+                mechanism="CKM_SHA256_RSA_PKCS",
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, pub)
+            destroy_quietly(rs.raw, rs.sh, priv)
+
     def test_verify_signature_wrong_key(self, p11_raw_session: Any) -> None:
         """A signature created with a different key must not verify.
 
