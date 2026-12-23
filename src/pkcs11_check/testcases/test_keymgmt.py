@@ -1816,7 +1816,7 @@ class TestCopyForbiddenMutation:
         rs = p11_raw_session
         block_cipher_or_skip(rs)
         label = "C_CopyObject CKA_KEY_TYPE override (QC3a identity)"
-        original = _import_copy_mutability_source(rs, any_value=True)
+        original = _import_copy_mutability_source(rs)
         try:
             baseline_ct = _encrypt_baseline_or_xfail(rs, original, label=label)
             try:
@@ -1849,7 +1849,7 @@ class TestCopyForbiddenMutation:
         rs = p11_raw_session
         block_cipher_or_skip(rs)
         label = "C_CopyObject CKA_CLASS override (QC3a identity)"
-        original = _import_copy_mutability_source(rs, any_value=True)
+        original = _import_copy_mutability_source(rs)
         try:
             baseline_ct = _encrypt_baseline_or_xfail(rs, original, label=label)
             try:
@@ -1882,7 +1882,7 @@ class TestCopyForbiddenMutation:
         rs = p11_raw_session
         block_cipher_or_skip(rs)
         label = "C_CopyObject sealed CKA_KEY_TYPE override (QC3a identity)"
-        original = _import_copy_mutability_source(rs, sealed=True, any_value=True)
+        original = _import_copy_mutability_source(rs, sealed=True)
         try:
             _sealed_value_unreadable_or_skip(rs, original, label=label)
             baseline_ct = _encrypt_baseline_or_xfail(rs, original, label=label)
@@ -1917,7 +1917,7 @@ class TestCopyForbiddenMutation:
         rs = p11_raw_session
         block_cipher_or_skip(rs)
         label = "C_CopyObject sealed CKA_CLASS override (QC3a identity)"
-        original = _import_copy_mutability_source(rs, sealed=True, any_value=True)
+        original = _import_copy_mutability_source(rs, sealed=True)
         try:
             _sealed_value_unreadable_or_skip(rs, original, label=label)
             baseline_ct = _encrypt_baseline_or_xfail(rs, original, label=label)

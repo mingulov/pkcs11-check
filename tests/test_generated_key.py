@@ -167,3 +167,34 @@ def test_a_probe_process_tells_its_parent(capsys: pytest.CaptureFixture[str]) ->
     assert gk.take_generated_key_of_probe(f"a\n{out}b\n") == "a\nb\n"
     (only,) = compliance.get_notes()
     assert "CKR_TEMPLATE_INCONSISTENT" in only.description
+
+
+@pytest.mark.parametrize(
+    "leg",
+    [
+        "test_copy_key_type_override_ignored_or_refused",
+        "test_copy_class_override_ignored_or_refused",
+        "test_copy_sealed_key_type_override_ignored_or_refused",
+        "test_copy_sealed_class_override_ignored_or_refused",
+    ],
+)
+def test_copy_identity_legs_never_take_a_generated_source(
+    monkeypatch: pytest.MonkeyPatch, leg: str
+) -> None:
+    """Their baseline is checked against the known value, which a generated key lacks."""
+    from pkcs11_check.testcases import test_keymgmt
+
+    def refuse(*_args: Any, **_kwargs: Any) -> int:
+        raise CkrAssertionError(
+            "refused", int(ck.CKR_TEMPLATE_INCONSISTENT), operation="C_CreateObject"
+        )
+
+    def generate(*_args: Any, **_kwargs: Any) -> int:
+        pytest.fail("generated a source for a leg that compares with the value")
+
+    monkeypatch.setattr(test_keymgmt, "block_cipher_or_skip", lambda _rs: None)
+    monkeypatch.setattr(test_keymgmt, "import_secret_key", refuse)
+    monkeypatch.setattr(gk, "generated_instead", generate)
+
+    with pytest.raises(pytest.xfail.Exception, match="copy-mutability source setup"):
+        getattr(test_keymgmt.TestCopyForbiddenMutation(), leg)(SimpleNamespace(raw=None, sh=1))
