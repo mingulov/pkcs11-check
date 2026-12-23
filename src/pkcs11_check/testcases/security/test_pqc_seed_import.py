@@ -26,13 +26,13 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify, set_params
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
-    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_OK,
-    CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._pqc_import_policy import skip_if_import_refused
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.acvp._mldsa_helpers import load_mldsa_keygen_vectors
@@ -43,12 +43,6 @@ from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 pytestmark = [pytest.mark.security, pytest.mark.subprocess, pytest.mark.pqc]
 
 _REJECT_RVS = (CKR_ATTRIBUTE_VALUE_INVALID, CKR_TEMPLATE_INCONSISTENT)
-# A token may require both attributes ("may reject creation requests that only specify one").
-_SEED_ONLY_POLICY_RVS = (
-    CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-)
 _SEED_BYTES = {"ML-KEM": 64, "ML-DSA": 32}
 _WRONG_LENGTHS = ("1", "short", "long")
 _PROBES = (
@@ -131,10 +125,13 @@ def test_pqc_bad_seed_import(
         context=label,
         observation=result.observation,
     )
-    _judge(_facts(result.stdout), label, family, template)
+    _judge(_facts(result.stdout), label, param_set, template)
 
 
-def _judge(facts: dict[str, Any], label: str, family: str, template: dict[str, str | None]) -> None:
+def _judge(
+    facts: dict[str, Any], label: str, param_set: str, template: dict[str, str | None]
+) -> None:
+    family = param_set.rsplit("-", 1)[0]
     mechanism = f"CKM_{family.replace('-', '_')}"
     where: dict[str, Any] = {
         "label": label,
@@ -148,8 +145,9 @@ def _judge(facts: dict[str, Any], label: str, family: str, template: dict[str, s
         classify("probe_incomplete", summary=f"{label}: the probe reported nothing", **where)
         return
     if control_rv != CKR_OK:
-        if seed_only and control_rv in _SEED_ONLY_POLICY_RVS:
-            pytest.skip("token does not import a key from CKA_SEED alone (permitted)")
+        skip_if_import_refused(
+            control_rv, parameter_set=param_set, only="CKA_SEED" if seed_only else None
+        )
         classify(
             "not_operational",
             summary=f"{label}: the import of a consistent key is refused",
@@ -164,11 +162,14 @@ def _judge(facts: dict[str, Any], label: str, family: str, template: dict[str, s
             actual=facts["control_use_rv"],
             **where,
         )
-    if facts.get("control_use") != "A":
+    if "control_use" not in facts:
+        classify("probe_incomplete", summary=f"{label}: no control result", **where)
+        return
+    if facts["control_use"] != "A":
         classify(
             "wrong_result",
             kind="crypto",
-            summary=f"{label}: the imported consistent key behaves as {facts.get('control_use')}",
+            summary=f"{label}: the imported consistent key behaves as {facts['control_use']}",
             **where,
         )
 
@@ -198,16 +199,19 @@ def _judge(facts: dict[str, Any], label: str, family: str, template: dict[str, s
             summary=f"{label}: accepted, and the key matches neither public key",
             **where,
         )
-    # A read-back seed must derive the key of this object.
+    behaviour = use or (f"unusable ({ckr_name(facts['use_rv'])})" if "use_rv" in facts else None)
+    # A read-back seed must derive the key of this object, and a read-back value must be it.
     other_keys = {name for name in (value, use) if name in ("A", "B") and name != seed}
-    if seed not in (None, "empty") and (seed not in ("A", "B") or other_keys):
+    wrong_seed = seed not in (None, "empty") and (seed not in ("A", "B") or bool(other_keys))
+    wrong_value = value in ("A", "B") and use in ("A", "B") and value != use
+    if wrong_seed or wrong_value:
         classify(
             "self_contradiction",
             kind="metadata",
             summary=(
                 f"{label}: accepted; CKA_SEED reads back as {seed} "
                 f"({facts.get('seed_bytes')} bytes), CKA_VALUE as {value}, "
-                f"the key behaves as {use or 'unusable'}"
+                f"the key behaves as {behaviour or 'not known'}"
             ),
             **where,
         )
@@ -218,12 +222,15 @@ def _judge(facts: dict[str, Any], label: str, family: str, template: dict[str, s
             summary=f"{label}: accepted; CKA_VALUE reads back altered",
             **where,
         )
+    if behaviour is None:
+        classify("probe_incomplete", summary=f"{label}: no result of the use", **where)
+        return
     classify(
         "honest_deviation",
         kind="metadata",
         summary=(
             f"{label}: accepted an invalid template and stayed consistent (CKA_SEED {seed}, "
-            f"CKA_VALUE {value}, behaves as {use or 'unusable'})"
+            f"CKA_VALUE {value}, behaves as {behaviour})"
         ),
         expected=_REJECT_RVS,
         actual="CKR_OK",

@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_SIGNATURE_INVALID,
+    CKR_TEMPLATE_INCOMPLETE,
 )
 from pkcs11_check.testcases._probes import pqc_import as probe_module
 from pkcs11_check.testcases._probes.runner import ProbeResult
@@ -38,13 +39,14 @@ from pkcs11_check.testcases.security import test_pqc_value_import as subject
 
 NO_SKIP_OR_XFAIL = True
 
-_LENGTHS = {1: 100, 2: 140}  # Parameter set -> CKA_VALUE length, both classes.
+_LENGTHS = {1: 100, 2: 140}  # Parameter set -> CKA_VALUE length of the private key.
+_PUBLIC_LENGTHS = {1: 60, 2: 80}
 _OWNER = 0x0A
 
 
 def _keys(family: str) -> dict[str, tuple[int, dict[str, str]]]:
     return {
-        f"{family}-{ps}": (ps, {"value": "0a" * size, "public": "0a" * size})
+        f"{family}-{ps}": (ps, {"value": "0a" * size, "public": "0a" * _PUBLIC_LENGTHS[ps]})
         for ps, size in _LENGTHS.items()
     }
 
@@ -56,6 +58,7 @@ class _Module:
         self.behaviour = behaviour
         self.objects: dict[int, dict[str, Any]] = {}
         self.next = 0
+        self.wrong: list[tuple[int, int]] = []  # (parameter set, length) of each bad import
 
     def _new(self, handle: Any, **attrs: Any) -> int:
         self.next += 1
@@ -71,12 +74,19 @@ class _Module:
         public = int.from_bytes(attrs[int(CKA_CLASS)], "little") == CKO_PUBLIC_KEY
         ps = int.from_bytes(attrs[int(CKA_PARAMETER_SET)], "little")
         value = attrs[int(CKA_VALUE)]
-        if len(value) == _LENGTHS[ps]:
+        if self.behaviour == "private needs a seed" and not public:
+            return int(CKR_TEMPLATE_INCOMPLETE)
+        if self.behaviour == "private value called bad" and not public:
+            return int(CKR_ATTRIBUTE_VALUE_INVALID)
+        if self.behaviour == "public template refused" and public:
+            return int(CKR_TEMPLATE_INCOMPLETE)
+        if len(value) == (_PUBLIC_LENGTHS if public else _LENGTHS)[ps]:
             if self.behaviour == "no such set":
                 return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
             if self.behaviour == "refuses the right key":
                 return int(CKR_DEVICE_ERROR)
             return self._new(handle, ps=ps, value=value, public=public, good=True)
+        self.wrong.append((ps, len(value)))
         refusals = {
             "": CKR_ATTRIBUTE_VALUE_INVALID,
             "refuses oddly": CKR_KEY_SIZE_RANGE,
@@ -188,7 +198,7 @@ def _run(
     probe: str,
     behaviour: str = "",
     returncode: int = 0,
-) -> None:
+) -> _Module:
     module = _Module(behaviour)
     monkeypatch.setattr(subject, "_KEYS", _keys(family))
 
@@ -206,6 +216,7 @@ def _run(
     config = SimpleNamespace(module="m", slot=0)
     classification.clear()
     subject.test_pqc_bad_value_import(session, config, f"{family}-1", object_class, probe)
+    return module
 
 
 _FAMILIES = pytest.mark.parametrize("family", ["ML-KEM", "ML-DSA", "SLH-DSA"])
@@ -298,13 +309,81 @@ def test_the_name_of_an_unsupported_set_may_be_refused_as_such(
     assert classification.get_records() == []
 
 
-def test_an_unsupported_set_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+def _skip_of(
+    monkeypatch: pytest.MonkeyPatch, family: str, object_class: str, behaviour: str
+) -> str:
     try:
-        _run(monkeypatch, "SLH-DSA", "private", "short", "no such set")
+        _run(monkeypatch, family, object_class, "short", behaviour)
     except pytest.skip.Exception as skipped:
-        assert "not supported" in str(skipped)
-    else:
-        raise AssertionError("not skipped")
+        assert classification.get_records() == []
+        return str(skipped)
+    raise AssertionError("not skipped")
+
+
+@_FAMILIES
+@_CLASSES
+def test_an_unsupported_set_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, family: str, object_class: str
+) -> None:
+    message = _skip_of(monkeypatch, family, object_class, "no such set")
+    assert f"{family}-1" in message and "CKR_PARAMETER_SET_NOT_SUPPORTED" in message
+
+
+@pytest.mark.parametrize("family", ["ML-KEM", "ML-DSA"])
+@_CLASSES
+def test_a_token_that_needs_the_seed_too_is_not_blamed(
+    monkeypatch: pytest.MonkeyPatch, family: str, object_class: str
+) -> None:
+    message = _skip_of(monkeypatch, family, object_class, "private needs a seed")
+    assert f"{family}-1" in message and "CKA_VALUE alone" in message
+    assert "CKR_TEMPLATE_INCOMPLETE" in message
+
+
+@pytest.mark.parametrize(
+    ("family", "behaviour"),
+    [
+        ("SLH-DSA", "private needs a seed"),  # There is no seed to require.
+        ("ML-DSA", "private value called bad"),
+        ("ML-DSA", "public template refused"),
+    ],
+)
+def test_other_control_refusals_are_reported(
+    monkeypatch: pytest.MonkeyPatch, family: str, behaviour: str
+) -> None:
+    with pytest.raises(_XFAIL):
+        _run(monkeypatch, family, "public", "short", behaviour)
+    assert classification.get_records()[-1].reason == "not_operational"
+
+
+@_CLASSES
+@_PROBES
+def test_the_bad_value_is_made_from_the_key_of_the_class(
+    monkeypatch: pytest.MonkeyPatch, object_class: str, probe: str
+) -> None:
+    lengths = _PUBLIC_LENGTHS if object_class == "public" else _LENGTHS
+    expected = {
+        "short": (1, lengths[1] - 1),
+        "long": (1, lengths[1] + 1),
+        "other-set": (2, lengths[1]),
+    }[probe]
+    assert _run(monkeypatch, "ML-DSA", object_class, probe).wrong == [expected]
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {},
+        {"control_rv": 0},
+        {"control_rv": 0, "control_use": True},
+        {"control_rv": 0, "control_use": True, "import_rv": 0, "value": "given"},
+    ],
+    ids=["nothing", "no-control-use", "no-import", "no-use"],
+)
+def test_a_missing_result_is_reported(facts: dict[str, Any]) -> None:
+    classification.clear()
+    with pytest.raises(_FAIL):
+        subject._judge(facts, "label", "ML-DSA-44", "private", 1, "short")
+    assert classification.get_records()[-1].reason == "probe_incomplete"
 
 
 def test_a_crash_after_the_facts_is_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -16,7 +16,8 @@ seen before a crash still reaches the parent.
 ``"value_import"`` (ML-KEM, ML-DSA and SLH-DSA public or private key with a ``CKA_VALUE``
 of another length than the parameter set of the template):
 
-* ``control_rv`` / ``control_use``: the import of the right key pair, and whether it works.
+* ``private_rv`` / ``control_rv`` / ``control_use``: the import of the private key, of the
+  right key pair, and whether it works.
 * ``import_rv``: the import of the template under test.
 * ``value``: ``given``, ``altered`` or null; ``param``: ``CKA_PARAMETER_SET`` read back.
 * ``used``: true when the accepted key performed its operation (signed, verified,
@@ -278,6 +279,7 @@ def _value_control(
     pair = extra["key"]
     private = _import_private(ctx, extra, {"value": pair["value"]})
     owned.append(private)
+    _fact(private_rv=int(CKR_OK))
     public = _import_public(ctx, family, extra["parameter_set"], pair["public"])
     owned.append(public)
     _fact(control_rv=int(CKR_OK))

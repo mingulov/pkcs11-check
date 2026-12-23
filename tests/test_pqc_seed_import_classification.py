@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_OK,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -78,7 +79,11 @@ class _Module:
         if self.behaviour == "needs both" and value is None:
             return int(CKR_TEMPLATE_INCOMPLETE)
         if self.behaviour == "refuses control":
-            return int(CKR_TEMPLATE_INCOMPLETE)
+            return int(CKR_DEVICE_ERROR)
+        if self.behaviour == "no such set":
+            return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
+        if self.behaviour == "refuses seed alone as a bad value" and value is None:
+            return int(CKR_ATTRIBUTE_VALUE_INVALID)
         assert seed is not None
         right_length = len(seed) == self.n
         consistent = value is None or seed[0] == value[0]
@@ -87,6 +92,8 @@ class _Module:
         if right_length and consistent:
             if self.behaviour == "control behaves as B":
                 owner = 0x0B
+            if self.behaviour == "control cannot be used":
+                owner = None
             return self._new(handle, owner=owner, seed=seed, value=stored_value)
         if behaviour in ("", "needs both"):
             return int(
@@ -106,6 +113,10 @@ class _Module:
             owner = seed[0]
         elif behaviour == "empties the seed":
             seed = b""
+        elif behaviour == "works as the seed, hides it":
+            seed, owner = None, seed[0]
+        elif behaviour == "works as the seed, empties it":
+            seed, owner = b"", seed[0]
         elif behaviour == "cannot use":
             seed, owner = None, None
         elif behaviour == "hides the value":  # Only the behaviour shows which key it is.
@@ -249,6 +260,10 @@ def test_a_correct_module_passes(monkeypatch: pytest.MonkeyPatch, family: str, p
         ("seed-length-long", "keeps the seed", _FAIL, "accepted_invalid"),
         ("pair-mismatch", "control behaves as B", _FAIL, "wrong_result"),
         ("pair-mismatch", "refuses control", _XFAIL, "not_operational"),
+        ("pair-mismatch", "control cannot be used", _XFAIL, "not_operational"),
+        ("pair-mismatch", "works as the seed, hides it", _FAIL, "self_contradiction"),
+        ("pair-mismatch", "works as the seed, empties it", _FAIL, "self_contradiction"),
+        ("seed-length-long", "refuses seed alone as a bad value", _XFAIL, "not_operational"),
     ],
 )
 def test_each_fault_is_reported(
@@ -268,15 +283,48 @@ def test_each_fault_is_reported(
 
 
 @_FAMILIES
-def test_a_token_that_needs_both_attributes_is_not_blamed(
-    monkeypatch: pytest.MonkeyPatch, family: str
+@pytest.mark.parametrize(
+    ("probe", "behaviour", "words"),
+    [
+        ("seed-length-1", "needs both", ("CKA_SEED alone", "CKR_TEMPLATE_INCOMPLETE")),
+        ("seed-length-1", "no such set", ("CKR_PARAMETER_SET_NOT_SUPPORTED",)),
+        ("pair-mismatch", "no such set", ("CKR_PARAMETER_SET_NOT_SUPPORTED",)),
+    ],
+)
+def test_a_refusal_the_token_may_make_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+    family: str,
+    probe: str,
+    behaviour: str,
+    words: tuple[str, ...],
 ) -> None:
     try:
-        _run(monkeypatch, family, "seed-length-1", "needs both")
+        _run(monkeypatch, family, probe, behaviour)
     except pytest.skip.Exception as skipped:
-        assert "CKA_SEED alone" in str(skipped)
+        assert all(word in str(skipped) for word in (f"{family}-x", *words))
     else:
         raise AssertionError("not skipped")
+    assert classification.get_records() == []
+
+
+_CONTROL: dict[str, Any] = {"control_rv": 0, "control_use": "A"}
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {},
+        {"control_rv": 0},
+        _CONTROL,
+        {**_CONTROL, "import_rv": 0, "seed": None, "value": "A"},
+    ],
+    ids=["nothing", "no-control-use", "no-import", "no-use"],
+)
+def test_a_missing_result_is_reported(facts: dict[str, Any]) -> None:
+    classification.clear()
+    with pytest.raises(_FAIL):
+        subject._judge(facts, "label", "ML-DSA-x", {"seed": "00", "value": "00"})
+    assert classification.get_records()[-1].reason == "probe_incomplete"
 
 
 def test_a_crash_after_the_facts_is_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:

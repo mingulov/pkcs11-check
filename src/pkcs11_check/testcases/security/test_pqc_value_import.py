@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._pqc_import_policy import skip_if_import_refused
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.acvp._mldsa_helpers import load_mldsa_keygen_vectors
@@ -138,10 +139,19 @@ def test_pqc_bad_value_import(
         context=label,
         observation=result.observation,
     )
-    _judge(_facts(result.stdout), label, f"CKM_{mechanism}", labelled, probe)
+    _judge(_facts(result.stdout), label, param_set, object_class, labelled, probe)
 
 
-def _judge(facts: dict[str, Any], label: str, mechanism: str, labelled: int, probe: str) -> None:
+def _judge(
+    facts: dict[str, Any],
+    label: str,
+    param_set: str,
+    object_class: str,
+    labelled: int,
+    probe: str,
+) -> None:
+    family = _family(param_set)
+    mechanism = f"CKM_{family.replace('-', '_')}"
     where: dict[str, Any] = {
         "label": label,
         "operation": "C_CreateObject",
@@ -149,8 +159,12 @@ def _judge(facts: dict[str, Any], label: str, mechanism: str, labelled: int, pro
     }
     failed_rv = facts.get("control_failed_rv")
     if failed_rv is not None:
-        if "control_rv" not in facts and failed_rv == CKR_PARAMETER_SET_NOT_SUPPORTED:
-            pytest.skip("parameter set not supported by the token")
+        if "control_rv" not in facts:
+            # The private key is imported first. SLH-DSA has no CKA_SEED to require.
+            value_only = "private_rv" not in facts and family != "SLH-DSA"
+            skip_if_import_refused(
+                failed_rv, parameter_set=param_set, only="CKA_VALUE" if value_only else None
+            )
         step = "used" if "control_rv" in facts else "imported"
         classify(
             "not_operational",
