@@ -195,22 +195,27 @@ These can move verdicts in an existing report.
   say so in the report. They used to be skipped.
 - Tests that need just some key generate one if the module refuses to import
   it, and say so in the report. Setup key pairs are asked for again with one
-  use if the module allows only one use per key.
+  use if the module allows only one use per key. A generated key of another
+  size than asked for is a failure.
 - A test that expects a broken request to be refused now sends the valid
   request first. On a module that refuses both it used to pass; now the
   result is "not tested".
 - A device or general error, or an undefined code, as the answer to a wrong
   PIN or to a destroyed key is a failure. The wrong PIN has a length that the
   token accepts, and is not sent when the token says it is the last try.
-- `CKR_SESSION_COUNT` is checked against the limits that the token declares.
-  A token that refuses below its own limit fails. On a token with one
-  session, tests use that one where the call does the same there.
+- `CKR_SESSION_COUNT` is compared with the limits that the token declares. A
+  token that declares no practical limit and refuses a second session fails
+  one new test. Other refusals that the limits do not explain get a note,
+  because other applications can hold sessions too. On a token with one or
+  few sessions, tests use the ones it has where the call does the same there.
 - Three tests that only need random numbers for one of several activities,
   or that check the generator in a particular session, no longer fail or
   disappear on a token without a random number generator.
 
 ### Fixed
 
+- Under `pytest -n`, a finding that held a named PKCS#11 constant could end
+  the whole run with an internal error.
 - A run that was interrupted, ended with an error, stopped at a failure
   or left out a file on `--resume` could still report
   `"incomplete": false`. It is now incomplete in every report format,
