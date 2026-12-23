@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,15 +18,38 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_kdf
 
+_BASE = b"SHA3/SHAKE derive base key material!"
+
 
 def _session() -> SimpleNamespace:
     return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
+
+
+def test_a_derived_key_that_is_not_the_hash_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(test_kdf, "_import_generic_secret", lambda *_a, **_k: 1)
+    monkeypatch.setattr(test_kdf, "derive_key", lambda *_a, **_k: 2)
+    monkeypatch.setattr(test_kdf, "destroy_quietly", lambda *_a: None)
+    run = test_kdf.TestSHA3ShakeKeyDerive().test_derive_produces_key
+    for name, right in (
+        ("SHA3_224_KEY_DERIVE", hashlib.sha3_224(_BASE).digest()),
+        ("SHA3_512_KEY_DERIVE", hashlib.sha3_512(_BASE).digest()),
+        ("SHAKE_128_KEY_DERIVE", hashlib.shake_128(_BASE).digest(32)),
+        ("SHAKE_256_KEY_DERIVE", hashlib.shake_256(_BASE).digest(32)),
+    ):
+        mechanism = dict(test_kdf._SHA3_SHAKE_DERIVE_MECHS)[name]
+        monkeypatch.setattr(test_kdf, "read_attributes", lambda *_a, v=right: {CKA_VALUE: v})
+        run(_session(), name, mechanism)
+        wrong = right[:-1] + bytes([right[-1] ^ 1])
+        monkeypatch.setattr(test_kdf, "read_attributes", lambda *_a, v=wrong: {CKA_VALUE: v})
+        with pytest.raises(pytest.fail.Exception, match="does not match known answer"):
+            run(_session(), name, mechanism)
 
 
 def test_sha3_224_key_derive_uses_no_params_and_digest_output_length(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[dict[str, Any]] = []
+    value = hashlib.sha3_224(_BASE).digest()
 
     def _derive_key(*_args: Any, **kwargs: Any) -> int:
         calls.append(kwargs)
@@ -35,7 +59,7 @@ def test_sha3_224_key_derive_uses_no_params_and_digest_output_length(
 
     monkeypatch.setattr(test_kdf, "_import_generic_secret", lambda *_args, **_kwargs: 1)
     monkeypatch.setattr(test_kdf, "derive_key", _derive_key)
-    monkeypatch.setattr(test_kdf, "read_attributes", lambda *_args: {CKA_VALUE: b"x" * 28})
+    monkeypatch.setattr(test_kdf, "read_attributes", lambda *_args: {CKA_VALUE: value})
     monkeypatch.setattr(test_kdf, "destroy_quietly", lambda *_args: None)
 
     test_kdf.TestSHA3ShakeKeyDerive().test_derive_produces_key(
