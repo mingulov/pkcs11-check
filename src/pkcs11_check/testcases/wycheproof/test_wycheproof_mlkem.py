@@ -20,7 +20,12 @@ from pkcs11_check.raw.recipes import (
     import_pqc_private_key,
     read_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECAPSULATE,
@@ -481,13 +486,16 @@ def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session:
         try:
             attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_VALUE])
         except CkrAssertionError as exc:
-            reject_or_classify(
-                exc,
-                (),
+            defined = is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)
+            classify(
+                "nonspec_reject" if defined else "self_contradiction",
+                kind="lifecycle" if defined else "metadata",
                 label=label,
-                kind="lifecycle",
                 operation="C_GetAttributeValue",
-                mechanism="CKM_ML_KEM",
+                mechanism=None,
+                inherit_mechanism=False,
+                actual=exc.rv,
+                summary=f"{label} cannot be read ({ckr_name(exc.rv)})",
             )
             return
         value = attr_or_record(

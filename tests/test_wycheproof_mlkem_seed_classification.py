@@ -117,6 +117,8 @@ class _Module:
         )
 
     def C_GetAttributeValue(self, _sh: int, handle: int, template: Any, count: int) -> int:
+        if self.behaviour in ("cannot be read", "is read with an undefined code"):
+            return int(CKR_DEVICE_ERROR) if "cannot" in self.behaviour else 0x00012345
         for i in range(count):
             value = self.objects[handle][int(template[i].type)]
             if template[i].pValue:
@@ -185,6 +187,14 @@ def test_a_correct_module_passes_the_key_derivation_vector() -> None:
         (_DECAPS, _BAD_CT, "accepts any ciphertext", pytest.fail.Exception, "accepted_invalid"),
         (_KEYGEN, _vector(), "wrong dk", pytest.fail.Exception, "wrong_result"),
         (_KEYGEN, _vector(), "keeps no value", pytest.xfail.Exception, "honest_deviation"),
+        (_KEYGEN, _vector(), "cannot be read", pytest.xfail.Exception, "nonspec_reject"),
+        (
+            _KEYGEN,
+            _vector(),
+            "is read with an undefined code",
+            pytest.fail.Exception,
+            "self_contradiction",
+        ),
         (_KEYGEN, _vector(), "refuses all", pytest.xfail.Exception, "nonspec_reject"),
         (_KEYGEN, _OTHER_SEED, "refuses other seeds", pytest.xfail.Exception, "nonspec_reject"),
         (

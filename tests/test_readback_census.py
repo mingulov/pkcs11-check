@@ -156,34 +156,34 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The post-quantum import tests (seed, value, CCTV vectors) add their own sites. The 22
 # unsafe states keep their identities.
 _PINNED = CensusDigest(
-    total=2708,
-    candidate_total=2142,
+    total=2709,
+    candidate_total=2143,
     file_total=309,
     statuses=(
         ("explicit_mechanism_grouping", 799),
         ("explicit_mechanism_readback", 59),
         ("non_readback", 566),
-        ("safe_mechanism_free_readback", 318),
+        ("safe_mechanism_free_readback", 319),
         ("unresolved", 966),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2269),
-        ("explicit_mechanism_readback", 330),
+        ("explicit_mechanism_readback", 328),
         ("non_readback", 1900),
-        ("safe_mechanism_free_readback", 3483),
+        ("safe_mechanism_free_readback", 3484),
         ("unresolved", 2856),
-        ("unsafe_inherited_readback", 24),
+        ("unsafe_inherited_readback", 22),
     ),
-    mixed_unsafe_states=24,
-    digest="1436359b47f17dff8fe0ad09e73bf433639267559853506d54845936f7704a76",
-    candidate_digest="3e76f0ee973af45d13a654b03f913e7261bf0b92abc3759ffeaecd468c301110",
+    mixed_unsafe_states=22,
+    digest="68f7f7205aca31eeb4170003aaf87ffbdffa1e95dc41cecf8f37cabc493e8f84",
+    candidate_digest="4a113cd4d6809875bc672b0946464ba6986adffde6e3d9c69087bd72a43d5a39",
     direct_emitter_census=(
         ("assert_correct", 301),
         ("classify", 613),
         ("fail_as", 537),
         ("record_as", 506),
-        ("xfail_as", 436),
+        ("xfail_as", 437),
     ),
 )
 
