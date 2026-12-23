@@ -10,7 +10,7 @@ import pytest
 
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import expect_rv
-from pkcs11_check.testcases import test_sha3 as suite
+from pkcs11_check.testcases.digest import test_sha3 as suite
 
 _VARIANTS = {
     "SHA3_224": (ck.CKM_SHA3_224, hashlib.sha3_224),
