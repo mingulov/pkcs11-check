@@ -31,9 +31,11 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
+    CKS_RW_USER_FUNCTIONS,
     CKU_SO,
     CKU_USER,
 )
+from pkcs11_check.testcases import test_access_levels as access_levels
 from pkcs11_check.testcases import test_private_object_access as subject
 from tests._skip_assert import assert_skips
 
@@ -50,11 +52,16 @@ class _Token:
         self.raw, self.sh, self.slot_id = self, 1, 0
         self.user: int | None = None
         self.objects: dict[int, dict[int, bytes]] = {}
-        self.stale: set[int] = set()
         self.handles = itertools.count(100)
         self.sessions = itertools.count(2)
         self.found: list[int] = []
-        self.operation = 0
+        self.key = 0
+        self.materials = itertools.count(1)
+        self.material: dict[int, int] = {}
+        self.logged_out = False
+        self.all_closed = False
+        self.refused_logins = 0
+        self.logouts = 0
 
     def has_mechanism(self, name: str) -> bool:
         return name != self.absent
@@ -72,7 +79,27 @@ class _Token:
     def C_GetTokenInfo(self, _slot: int, _info: Any) -> int:  # noqa: N802
         return int(CKR_OK)
 
+    def C_CloseAllSessions(self, _slot: int) -> int:  # noqa: N802
+        self.all_closed, self.user = True, None
+        return int(CKR_OK)
+
+    def C_GetSessionInfo(self, _sh: int, info: Any) -> int:  # noqa: N802
+        info._obj.state = int(CKS_RW_USER_FUNCTIONS if self.user == CKU_USER else 2)
+        return int(CKR_OK)
+
+    def _relogin_refused(self) -> bool:
+        if "relogin_refused_once" in self.bugs:
+            return not self.refused_logins
+        if "relogin_needs_logout" in self.bugs:
+            return self.logouts < 2
+        if "relogin_needs_close_all" in self.bugs:
+            return not self.all_closed
+        return "relogin_refused" in self.bugs
+
     def C_Login(self, _sh: int, user: int, _pin: Any, _length: int) -> int:  # noqa: N802
+        if user == CKU_USER and self.logged_out and self._relogin_refused():
+            self.refused_logins += 1
+            return int(CKR_FUNCTION_FAILED)
         if user == CKU_SO and "no_so_login" in self.bugs:
             return int(CKR_USER_TYPE_INVALID)
         if user == CKU_SO and "so_login_broken" in self.bugs:
@@ -81,11 +108,27 @@ class _Token:
         return int(CKR_OK)
 
     def C_Logout(self, _sh: int) -> int:  # noqa: N802
-        if self.user == CKU_USER and "handles_survive_logout" not in self.bugs:
+        if "logout_refused" in self.bugs:
+            return int(CKR_FUNCTION_FAILED)
+        if "logout_does_nothing" in self.bugs:
+            return int(CKR_OK)
+        self.logouts += 1
+        if self.user == CKU_USER:
+            self.logged_out = True
+        if self.user == CKU_USER and "handle_reused" in self.bugs:
+            # The owner's handle now names another, public object.
+            for handle in [h for h, attrs in self.objects.items() if self._private(attrs)]:
+                moved = next(self.handles)
+                self.objects[moved] = self.objects.pop(handle)
+                self.material[moved] = self.material.pop(handle)
+                self.objects[handle] = {int(CKA_VALUE): b"another object"}
+                self.material[handle] = next(self.materials)
+        elif self.user == CKU_USER and "handles_survive_logout" not in self.bugs:
             # The handles die; a search after the next login gives new ones.
             for handle in [h for h, attrs in self.objects.items() if self._private(attrs)]:
-                self.stale.add(handle)
-                self.objects[next(self.handles)] = self.objects.pop(handle)
+                moved = next(self.handles)
+                self.objects[moved] = self.objects.pop(handle)
+                self.material[moved] = self.material.pop(handle)
         self.user = None
         return int(CKR_OK)
 
@@ -115,6 +158,7 @@ class _Token:
             attrs[int(CKA_PRIVATE)] = b"\x00"
         handle = next(self.handles)
         self.objects[handle] = attrs
+        self.material[handle] = next(self.materials)
         out._obj.value = handle
         return int(CKR_OK)
 
@@ -172,7 +216,7 @@ class _Token:
     def C_GetAttributeValue(  # noqa: N802
         self, _sh: int, handle: int, tmpl: Any, _count: int
     ) -> int:
-        attr = tmpl._obj
+        attr = tmpl._obj if hasattr(tmpl, "_obj") else tmpl[0]
         attrs = self._reach(handle, "read")
         if attrs is None:
             return self.refusal
@@ -194,12 +238,17 @@ class _Token:
     def _init(self, _sh: int, _mech: Any, handle: int) -> int:
         if "owner_cannot_use" in self.bugs or self._reach(handle, "use") is None:
             return int(CKR_KEY_HANDLE_INVALID)
+        self.key = handle
         return int(CKR_OK)
 
-    def _run(self, _sh: int, _data: Any, _length: int, _out: Any, size: Any) -> int:
+    def _run(self, _sh: int, _data: Any, _length: int, out: Any, size: Any) -> int:
         if "use_refused_late" in self.bugs and self.user != CKU_USER:
             return int(CKR_USER_NOT_LOGGED_IN)
-        size._obj.value = CK_ULONG(16).value
+        result = bytes([self.material[self.key]]) * 16
+        if "output_differs" in self.bugs and self.user != CKU_USER:
+            result = bytes(16)
+        ctypes.memmove(out, result, len(result))
+        size._obj.value = CK_ULONG(len(result)).value
         return int(CKR_OK)
 
     C_EncryptInit = C_SignInit = _init
@@ -223,8 +272,9 @@ def _run(token: _Token, viewer: str, kind: str) -> str:
         outcome = "xfail" if isinstance(exc, pytest.xfail.Exception) else "fail"
     else:
         outcome = "pass"
-    # Nothing that carries a test label stays on the token.
-    assert not [attrs for attrs in token.objects.values() if int(CKA_LABEL) in attrs]
+    # Nothing that carries a test label stays on the token, unless no login is possible.
+    if "relogin_refused" not in token.bugs:
+        assert not [attrs for attrs in token.objects.values() if int(CKA_LABEL) in attrs]
     return outcome
 
 
@@ -332,3 +382,71 @@ def test_skips_without_the_use_mechanism(kind: str, mechanism: str) -> None:
         kind,
         match=f"CKM_{mechanism} not supported",
     )
+
+
+@pytest.mark.parametrize("kind", ["secret_key", "private_key"])
+@pytest.mark.parametrize("viewer", _VIEWERS)
+def test_old_handle_that_still_works_fails_without_a_label(viewer: str, kind: str) -> None:
+    token = _Token("handles_survive_logout", f"{viewer}_use")
+    assert _run(token, viewer, kind) == "fail"
+    assert C.get_records()[-1].label.endswith(": the old handle can use it")
+
+
+@pytest.mark.parametrize("kind", ["secret_key", "private_key"])
+@pytest.mark.parametrize("viewer", _VIEWERS)
+def test_a_reused_handle_that_works_passes(viewer: str, kind: str) -> None:
+    assert _run(_Token("handle_reused"), viewer, kind) == "pass"
+
+
+@pytest.mark.parametrize("kind", ["secret_key", "private_key"])
+def test_use_of_a_labelled_object_fails_whatever_it_gives(kind: str) -> None:
+    token = _Token("handles_survive_logout", "public_read", "public_use", "output_differs")
+    assert _run(token, "public", kind) == "fail"
+    assert "the old handle can use it" in C.get_records()[-1].label
+    token = _Token("public_search", "public_use", "output_differs")
+    assert _run(token, "public", kind) == "fail"
+    assert "a found handle can use it" in C.get_records()[-1].label
+
+
+def test_a_refused_logout_is_not_a_policy_failure() -> None:
+    assert _run(_Token("logout_refused"), "public", "secret_key") == "xfail"
+    assert C.get_records()[-1].operation == "C_Logout"
+
+
+def test_a_logout_that_does_nothing_fails() -> None:
+    assert _run(_Token("logout_does_nothing"), "public", "secret_key") == "fail"
+    assert "still logged in" in C.get_records()[-1].label
+
+
+@pytest.mark.parametrize(
+    "bug", ["relogin_refused_once", "relogin_needs_logout", "relogin_needs_close_all"]
+)
+def test_cleanup_retries_the_login(bug: str) -> None:
+    token = _Token(bug)
+    assert _run(token, "public", "secret_key") == "pass"
+    assert token.all_closed is (bug == "relogin_needs_close_all")
+
+
+def test_a_refused_relogin_keeps_a_failure() -> None:
+    token = _Token("public_search", "relogin_refused")
+    assert _run(token, "public", "secret_key") == "fail"
+
+
+def test_a_refused_relogin_alone_xfails() -> None:
+    assert _run(_Token("relogin_refused"), "public", "secret_key") == "xfail"
+    assert C.get_records()[-1].operation == "C_Login"
+
+
+@pytest.mark.parametrize(
+    ("bugs", "outcome"),
+    [((), "pass"), (("so_search",), "fail"), (("so_search", "private_not_kept"), "pass")],
+)
+def test_the_access_level_so_test_agrees(bugs: tuple[str, ...], outcome: str) -> None:
+    method = access_levels.TestSOSessionCapabilities().test_so_cannot_use_private_crypto_keys
+    try:
+        method(_Token(*bugs), _PIN)
+    except pytest.fail.Exception as exc:
+        assert not isinstance(exc, pytest.xfail.Exception)
+        assert outcome == "fail"
+    else:
+        assert outcome == "pass"
