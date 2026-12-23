@@ -30,7 +30,9 @@ def _session(encrypt_init_rv: int) -> SimpleNamespace:
         return int(encrypt_init_rv)
 
     raw = SimpleNamespace(C_EncryptInit=_encrypt_init)
-    return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda n: True)
+    return SimpleNamespace(
+        raw=raw, sh=1, has_mechanism=lambda n: True, has_mechanism_flag=lambda *_: True
+    )
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, encrypt_init_rv: int) -> None:

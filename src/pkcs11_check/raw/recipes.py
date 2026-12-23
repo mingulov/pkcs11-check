@@ -2013,6 +2013,15 @@ def _merge_success_reread(
     result[at] = single[at]
 
 
+def told_attribute(raw: Any, sh: int, handle: int, attribute: int) -> Any:
+    """The value of one attribute, or None if the module does not tell it.
+
+    For setup code that can go on without the value. A test that is about the attribute reads
+    it with `read_attributes` and has to record that it is missing. Errors are raised.
+    """
+    return read_attributes(raw, sh, handle, [attribute]).get(attribute)
+
+
 def read_attributes(
     raw: RawPKCS11,
     session: int,

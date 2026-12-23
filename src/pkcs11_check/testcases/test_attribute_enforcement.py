@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, NoReturn
 
 import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification
 from pkcs11_check.classification import fail_as
@@ -56,6 +57,7 @@ from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
 )
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -1260,18 +1262,25 @@ class TestCheckValue:
         """A supported KCV is supplied even when CKA_ENCRYPT is false."""
         rs = p11_raw_session
         key_material = b"\x00" * 16
-        expected_kcv = bytes.fromhex("66e94b")
+        zero_key_kcv = bytes.fromhex("66e94b")
         support: list[bool] = []
         hard_results: list[classification.Classification] = []
 
         for encrypt_enabled in (True, False):
             policy = "enabled" if encrypt_enabled else "disabled"
-            key = import_secret_key_negotiated(
+            sent = {CKA_ENCRYPT: encrypt_enabled, CKA_DECRYPT: True}
+            key, value = secret_key_with_known_value(
                 rs,
-                CKK_AES,
-                key_material,
-                attrs={CKA_ENCRYPT: encrypt_enabled, CKA_DECRYPT: True},
+                lambda: import_secret_key_negotiated(rs, CKK_AES, key_material, attrs=sent),
+                key_type=CKK_AES,
+                value=key_material,
+                attrs=sent,
             )
+            expected_kcv, oracle = zero_key_kcv, "AES-128(key=00..00, plaintext=00..00)[:3]"
+            if value != key_material:
+                encryptor = Cipher(algorithms.AES(value), modes.ECB()).encryptor()  # nosec B305
+                expected_kcv = encryptor.update(bytes(16))[:3]
+                oracle = "AES-128(key=CKA_VALUE of the generated key, plaintext=00..00)[:3]"
             kcv: Any = MISSING_ATTRIBUTE
             try:
                 attrs: dict[int, Any]
@@ -1333,7 +1342,7 @@ class TestCheckValue:
                                     "producer_operation": "C_CreateObject",
                                     "producer_mechanism": None,
                                     "comparison_mechanism": "CKM_AES_ECB",
-                                    "oracle": "AES-128(key=00..00, plaintext=00..00)[:3]",
+                                    "oracle": oracle,
                                     "expected_hex": expected_kcv.hex(),
                                     "actual_hex": kcv.hex(),
                                     "cka_encrypt": encrypt_enabled,

@@ -882,13 +882,14 @@ def test_access_levels_public_session_capacity_reject_is_skip(
         )
 
     monkeypatch.setattr(test_access_levels, "raw_open_session", _open_session_limit)
-    rs = SimpleNamespace(raw=object(), slot_id=1, has_mechanism=lambda *_a: True)
+    raw = SimpleNamespace(C_CloseSession=lambda _sh: int(CKR_OK))
+    rs = SimpleNamespace(raw=raw, sh=1, slot_id=1, has_mechanism=lambda *_a: True)
 
     assert_skips(
         test_access_levels.TestPublicSessionVisibility().test_public_session_can_digest,
         rs,
         SimpleNamespace(),
-        match="additional session",
+        match="no further session",
     )
 
 
@@ -1304,19 +1305,15 @@ def test_session_state_machine_extra_session_capacity_reject_is_skip(
             int(CKR_SESSION_COUNT),
         )
 
-    open_attr = (
-        "_raw_open_session"
-        if hasattr(test_session_state_machine, "_raw_open_session")
-        else "raw_open_session"
-    )
-    monkeypatch.setattr(test_session_state_machine, open_attr, _open_session_limit)
-    rs = SimpleNamespace(raw=object(), slot_id=1)
+    monkeypatch.setattr(test_session_state_machine, "raw_open_session", _open_session_limit)
+    raw = SimpleNamespace(C_CloseSession=lambda _sh: int(CKR_OK))
+    rs = SimpleNamespace(raw=raw, sh=1, slot_id=1)
 
     assert_skips(
         test_session_state_machine.TestSessionFlags().test_rw_session_flag,
         rs,
         SimpleNamespace(),
-        match="additional session",
+        match="no further session",
     )
 
 
@@ -2443,12 +2440,12 @@ def test_mech_wrap_kwp_uses_output_size_hint(
         lambda *_args, **_kwargs: {test_mech_wrap.CKA_VALUE: b"\x5a" * 16},
     )
     monkeypatch.setattr(
-        test_mech_wrap,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: b"ciphertext",
     )
     monkeypatch.setattr(
-        test_mech_wrap,
+        _block_cipher,
         "decrypt_single",
         lambda *_args, **_kwargs: b"\x5a\xa5\x5a\xa5" * 4,
     )
@@ -2495,7 +2492,7 @@ def test_mech_wrap_runtime_reject_is_xfail(
         "read_attributes",
         lambda *_args, **_kwargs: {test_mech_wrap.CKA_VALUE: b"\x5a" * 16},
     )
-    monkeypatch.setattr(test_mech_wrap, "encrypt_single", lambda *_args, **_kwargs: b"cipher")
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_args, **_kwargs: b"cipher")
     monkeypatch.setattr(test_mech_wrap, "destroy_quietly", lambda *_args, **_kwargs: None)
 
     def _wrap_reject(*_args: Any, **_kwargs: Any) -> bytes:

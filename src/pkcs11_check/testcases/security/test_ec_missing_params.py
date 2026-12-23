@@ -18,6 +18,12 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
+    CKA_EC_PARAMS,
+    CKA_KEY_TYPE,
+    CKA_VALUE,
+    CKK_EC,
+    CKO_PRIVATE_KEY,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
@@ -28,6 +34,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY, require_import
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
@@ -45,6 +52,15 @@ _CURVELESS_REJECT_RVS = (
 )
 
 
+#: The private key of the probes with its curve, for `require_import`.
+_PRIVATE_KEY = {
+    CKA_CLASS: CKO_PRIVATE_KEY,
+    CKA_KEY_TYPE: CKK_EC,
+    CKA_EC_PARAMS: EC_PUBLIC_KEY[CKA_EC_PARAMS],
+    CKA_VALUE: bytes(range(1, 33)),
+}
+
+
 def _parse_rv(output: str, prefix: str) -> int | None:
     for line in output.splitlines():
         if line.startswith(prefix):
@@ -58,6 +74,7 @@ class TestEcMissingParams:
     def test_public_key_import_no_ec_params_does_not_crash(
         self,
         p11_config: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
         """C_CreateObject with CKA_EC_POINT but no CKA_EC_PARAMS must not crash.
 
@@ -88,10 +105,12 @@ class TestEcMissingParams:
             _CURVELESS_REJECT_RVS,
             label="C_CreateObject EC public no EC_PARAMS",
         )
+        require_import(request, rv, EC_PUBLIC_KEY, "EC public key")
 
     def test_get_ec_params_on_curveless_private_key_does_not_crash(
         self,
         p11_config: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
         """C_GetAttributeValue(CKA_EC_PARAMS) on a curve-less key must not crash.
 
@@ -122,6 +141,7 @@ class TestEcMissingParams:
             _CURVELESS_REJECT_RVS,
             label="C_CreateObject EC private no EC_PARAMS",
         )
+        require_import(request, rv, _PRIVATE_KEY, "EC private key")
 
     @pytest.mark.parametrize(
         ("cls_name", "include_value"),
@@ -135,6 +155,7 @@ class TestEcMissingParams:
         p11_config: Any,
         cls_name: str,
         include_value: bool,
+        request: pytest.FixtureRequest,
     ) -> None:
         """C_GetAttributeValue(CKA_EC_POINT) on a curve-less key must not crash.
 
@@ -172,11 +193,16 @@ class TestEcMissingParams:
             _CURVELESS_REJECT_RVS,
             label=f"C_CreateObject {cls_name} no EC_PARAMS",
         )
+        if include_value:
+            require_import(request, rv, _PRIVATE_KEY, "EC private key")
+        else:
+            require_import(request, rv, EC_PUBLIC_KEY, "EC public key")
 
     def test_ecdh_derive_curveless_base_does_not_crash(
         self,
         p11_raw_session: Any,
         p11_config: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
         """C_DeriveKey(CKM_ECDH1_DERIVE) with a curve-less base key must not crash.
 
@@ -210,11 +236,13 @@ class TestEcMissingParams:
             _CURVELESS_REJECT_RVS,
             label="C_CreateObject EC private no EC_PARAMS (ECDH probe)",
         )
+        require_import(request, rv, _PRIVATE_KEY, "EC private key")
 
     def test_sign_with_curveless_private_key_does_not_crash(
         self,
         p11_raw_session: Any,
         p11_config: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
         """C_Sign(CKM_ECDSA) with a curve-less private key must not crash.
 
@@ -250,10 +278,12 @@ class TestEcMissingParams:
             _CURVELESS_REJECT_RVS,
             label="C_CreateObject EC private no EC_PARAMS (sign probe)",
         )
+        require_import(request, rv, _PRIVATE_KEY, "EC private key")
 
     def test_verify_with_curveless_public_key_does_not_crash(
         self,
         p11_config: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
         """C_Verify(CKM_ECDSA) with a curve-less public key must not crash — conditional probe.
 
@@ -290,3 +320,4 @@ class TestEcMissingParams:
             _CURVELESS_REJECT_RVS,
             label="C_CreateObject EC public no EC_PARAMS (verify probe)",
         )
+        require_import(request, rv, EC_PUBLIC_KEY, "EC public key")

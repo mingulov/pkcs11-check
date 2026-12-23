@@ -26,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_KEY_SIZE_RANGE,
 )
+from pkcs11_check.testcases import _block_cipher
 from pkcs11_check.testcases import test_dh_key_agreement as dh
 
 
@@ -365,7 +366,7 @@ def test_encrypt_path_keeps_alice_derive_and_encrypt_when_alice_public_missing(
         encrypt_calls.append(key)
         return b"cipher"
 
-    monkeypatch.setattr(dh, "encrypt_single", _encrypt)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", _encrypt)
     monkeypatch.setattr(dh, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
     dh.TestDHKeyAgreement().test_dh_derived_key_encrypts(_session())
@@ -389,7 +390,7 @@ def test_encrypt_noop_remains_hard_failure_after_missing_public_metadata(
     )
     monkeypatch.setattr(dh, "_dh_derive_or_xfail", lambda *_a, **_k: 101)
     monkeypatch.setattr(
-        dh,
+        _block_cipher,
         "encrypt_single",
         lambda _raw, _sh, _key, _mechanism, plaintext: plaintext,
     )
@@ -914,11 +915,11 @@ def _install_encrypt_public_case(
         return b"cipher"
 
     monkeypatch.setattr(
-        dh,
+        _block_cipher,
         "encrypt_single",
         _encrypt,
     )
-    monkeypatch.setattr(dh, "decrypt_single", lambda *_a, **_k: b"plaintext")
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *_a, **_k: b"plaintext")
     monkeypatch.setattr(dh, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle))
     return derive_calls, encrypt_calls, destroyed
 

@@ -19,6 +19,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKR_WRAPPED_KEY_INVALID
+from pkcs11_check.testcases import _block_cipher
 from pkcs11_check.testcases import test_mech_wrap as wrap
 
 _IV = b"\x01\x02\x03\x04\x05\x06\x07\x08"
@@ -32,7 +33,9 @@ def _clear_classifications() -> Generator[None, None, None]:
 
 
 def _rs() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
+    return SimpleNamespace(
+        raw=object(), sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=lambda *_a: True
+    )
 
 
 def _packed_bytes(mech_param: Any) -> bytes | None:
@@ -47,8 +50,8 @@ def _stub_key_setup(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     captured: dict[str, Any] = {"destroyed": []}
     handles = iter([11, 12])
     monkeypatch.setattr(wrap, "gen_aes_key", lambda *_a, **_k: next(handles))
-    monkeypatch.setattr(wrap, "encrypt_single", lambda *_a, **_k: b"C" * 16)
-    monkeypatch.setattr(wrap, "decrypt_single", lambda *_a, **_k: b"\x5a\xa5\x5a\xa5" * 4)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"C" * 16)
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *_a, **_k: b"\x5a\xa5\x5a\xa5" * 4)
     monkeypatch.setattr(wrap, "destroy_quietly", lambda _r, _s, h: captured["destroyed"].append(h))
     return captured
 

@@ -17,14 +17,13 @@ from pkcs11_check.core.process_observation import SUBPROCESS_ABRUPT_EXIT_MARKER
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
-    encrypt_single,
     sign_single,
 )
 from pkcs11_check.raw.types_std import (
-    CKM_AES_ECB,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -55,14 +54,15 @@ class TestOperationStateWrapper:
         call requires a new C_EncryptInit.
         """
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         key = gen_aes_key_or_xfail(
             rs,
             128,
             purpose="operation-state encrypt wrapper setup",
         )
         try:
-            ct1 = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"\x00" * 16)
-            ct2 = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"\x11" * 16)
+            ct1 = cipher.encrypt(rs, key, b"\x00" * 16)
+            ct2 = cipher.encrypt(rs, key, b"\x11" * 16)
             assert len(ct1) == 16
             assert len(ct2) == 16
             assert ct1 != ct2  # Different plaintext -> different ciphertext
@@ -83,6 +83,7 @@ class TestOperationStateWrapper:
     def test_sign_then_encrypt(self, p11_raw_session: Any) -> None:
         """Sign then encrypt with same session - no conflict."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         key = gen_aes_key_or_xfail(
             rs,
@@ -91,7 +92,7 @@ class TestOperationStateWrapper:
         )
         try:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"data")
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"\x00" * 16)
+            ct = cipher.encrypt(rs, key, b"\x00" * 16)
             assert len(sig) == 256
             assert len(ct) == 16
         finally:

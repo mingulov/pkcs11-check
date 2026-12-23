@@ -68,6 +68,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
 )
+from pkcs11_check.testcases._well_formed import require_generator
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     destroy_returned_handles,
@@ -1213,6 +1214,7 @@ class TestRandomIsizeLength:
         self,
         p11_config: Any,
         data_len: int,
+        request: pytest.FixtureRequest,
     ) -> None:
         """``C_SeedRandom`` with an un-mappable claimed seed length (hostile-caller)."""
         result = run_probe(
@@ -1237,6 +1239,9 @@ class TestRandomIsizeLength:
             label_op=f"C_SeedRandom(ulSeedLen={data_len:#x})",
             test_id="test_seed_random_isize_length_rejects_cleanly",
         )
+        if "TARGET_RV:" in stdout:  # a hostile length may end the probe before
+            rv = _parse_prefixed_int(stdout, "TARGET_RV:")
+            require_generator(request, rv, "C_SeedRandom")
 
 
 # ---------------------------------------------------------------------------

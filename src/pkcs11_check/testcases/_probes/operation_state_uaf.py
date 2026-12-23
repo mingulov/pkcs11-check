@@ -45,7 +45,6 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
-from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh
 from pkcs11_check.raw.recipes import (
@@ -60,9 +59,7 @@ from pkcs11_check.raw.types_std import (
     CK_AES_GCM_PARAMS,
     CK_ATTRIBUTE,
     CK_MECHANISM,
-    CK_NOTIFY,
     CK_OBJECT_HANDLE,
-    CK_SESSION_HANDLE,
     CK_ULONG,
     CKA_CLASS,
     CKA_DECRYPT,
@@ -77,8 +74,6 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VERIFY,
     CKD_NULL,
-    CKF_RW_SESSION,
-    CKF_SERIAL_SESSION,
     CKK_GENERIC_SECRET,
     CKM_AES_CBC,
     CKM_AES_CTR,
@@ -98,6 +93,8 @@ from pkcs11_check.testcases._ec_export import (
     ProviderECPointEncodingError,
     parse_provider_ec_point,
 )
+from pkcs11_check.testcases._further_session import open_in_probe
+from pkcs11_check.testcases._generated_key import probe_generated_instead
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -197,9 +194,19 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:HMAC key import rejected: {ckr_name(rv)}")
-        cleanup()
-        raise SystemExit(0)
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_TOKEN: False, CKA_SIGN: True},
+        )
+        if generated is None:
+            print(f"SETUP_XFAIL:HMAC key import rejected: {ckr_name(rv)}")
+            cleanup()
+            raise SystemExit(0)
+        key = CK_OBJECT_HANDLE(generated)
 
     # --- C_SignInit ---
     mech = CK_MECHANISM()
@@ -350,9 +357,19 @@ def _run_digest(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:key import rejected: {ckr_name(rv)}")
-        cleanup()
-        raise SystemExit(0)
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True},
+        )
+        if generated is None:
+            print(f"SETUP_XFAIL:key import rejected: {ckr_name(rv)}")
+            cleanup()
+            raise SystemExit(0)
+        key = CK_OBJECT_HANDLE(generated)
 
     if "C_DigestKey" not in raw.available_function_names():
         print("SETUP_XFAIL:C_DigestKey is not exposed by this interface")
@@ -422,9 +439,19 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:HMAC verify key import rejected: {ckr_name(rv)}")
-        cleanup()
-        raise SystemExit(0)
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_TOKEN: False, CKA_VERIFY: True},
+        )
+        if generated is None:
+            print(f"SETUP_XFAIL:HMAC verify key import rejected: {ckr_name(rv)}")
+            cleanup()
+            raise SystemExit(0)
+        key = CK_OBJECT_HANDLE(generated)
 
     # --- C_VerifyInit ---
     mech = CK_MECHANISM()
@@ -669,55 +696,67 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(token_key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:TOKEN HMAC key creation not operational: {ckr_name(rv)}")
-        cleanup()
-        raise SystemExit(0)
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_TOKEN: True, CKA_SIGN: True},
+        )
+        if generated is None:
+            print(f"SETUP_XFAIL:TOKEN HMAC key creation not operational: {ckr_name(rv)}")
+            cleanup()
+            raise SystemExit(0)
+        token_key = CK_OBJECT_HANDLE(generated)
 
     # --- open session B on the same slot ---
-    sh_b = CK_SESSION_HANDLE(0)
-    rv_b = raw.C_OpenSession(
-        slot_id,
-        CKF_SERIAL_SESSION | CKF_RW_SESSION,
-        None,
-        CK_NOTIFY(),
-        ctypes.byref(sh_b),
-    )
-    if rv_b != CKR_OK:
-        print(f"SETUP_XFAIL:C_OpenSession(session B) failed: {ckr_name(rv_b)}")
+    try:
+        further = open_in_probe(raw, slot_id)
+    except CkrAssertionError as exc:
+        print(f"SETUP_XFAIL:C_OpenSession(session B) failed: {ckr_name(exc.rv)}")
+        raw.C_DestroyObject(sh, token_key.value)
+        cleanup()
+        raise SystemExit(0) from None
+    if further is None:
         raw.C_DestroyObject(sh, token_key.value)
         cleanup()
         raise SystemExit(0)
+    sh_b, can_write = further
+    # Only a read/write session may destroy a token object: where session B cannot write,
+    # it signs and the session of the probe destroys.
+    signer, destroyer = (sh, sh_b) if can_write else (sh_b, sh)
 
     # --- C_SignInit in session A with the token key ---
     mech = CK_MECHANISM()
     mech.mechanism = CKM_SHA256_HMAC
     mech.pParameter = None
     mech.ulParameterLen = 0
-    rv = raw.C_SignInit(sh, ctypes.byref(mech), token_key.value)
+    rv = raw.C_SignInit(signer, ctypes.byref(mech), token_key.value)
     if rv != CKR_OK:
         print(f"SETUP_XFAIL:C_SignInit(CKM_SHA256_HMAC) in session A failed: {ckr_name(rv)}")
         raw.C_DestroyObject(sh, token_key.value)
-        raw.C_CloseSession(sh_b.value)
+        raw.C_CloseSession(sh_b)
         cleanup()
         raise SystemExit(0)
 
     # --- C_DestroyObject from session B ---
-    destroy_rv = raw.C_DestroyObject(sh_b.value, token_key.value)
+    destroy_rv = raw.C_DestroyObject(destroyer, token_key.value)
     print(f"DESTROY_RV:0x{destroy_rv:08x}")
 
     # --- C_Sign in session A (operation may reference freed/invalid key) ---
     data = (ctypes.c_ubyte * 16)(*range(16))
     sig_len = CK_ULONG(0)
-    xsession_rv = raw.C_Sign(sh, data, 16, None, ctypes.byref(sig_len))
+    xsession_rv = raw.C_Sign(signer, data, 16, None, ctypes.byref(sig_len))
     print(f"XSESSION_SIGN_RV:0x{xsession_rv:08x}")
     if xsession_rv == CKR_OK:
         sig_buf = (ctypes.c_ubyte * sig_len.value)()
-        xsession_rv2 = raw.C_Sign(sh, data, 16, sig_buf, ctypes.byref(sig_len))
+        xsession_rv2 = raw.C_Sign(signer, data, 16, sig_buf, ctypes.byref(sig_len))
         print(f"XSESSION_SIGN_RV2:0x{xsession_rv2:08x}")
 
     # --- clean up session B and token object (best-effort; may already be gone) ---
-    raw.C_DestroyObject(sh_b.value, token_key.value)
-    raw.C_CloseSession(sh_b.value)
+    raw.C_DestroyObject(destroyer, token_key.value)
+    raw.C_CloseSession(sh_b)
 
     cleanup()
 
@@ -727,7 +766,11 @@ def _run_closed_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     raw, sh = ctx.raw, ctx.sh
     assert sh is not None and ctx.slot_id is not None, "probe requires Level.LOGIN"
     try:
-        owner = open_session(raw, ctx.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+        # A session key can be made in a read-only session, so either kind can own it.
+        further = open_in_probe(raw, ctx.slot_id)
+        if further is None:
+            return
+        owner = further[0]
         key = gen_aes_key(raw, owner, attrs={CKA_TOKEN: False})
     except CkrAssertionError as exc:
         print(f"SETUP_XFAIL:session key in a second session: {ckr_name(exc.rv)}")

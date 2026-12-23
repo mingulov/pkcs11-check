@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -58,6 +59,7 @@ def raw_open_session(raw: Any, slot_id: int, flags: int) -> int:
         return _raw_open_session(raw, slot_id, flags)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(raw, slot_id, flags=flags)
             pytest.skip(
                 "Cannot open additional session required by session-info test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"
@@ -67,6 +69,20 @@ def raw_open_session(raw: Any, slot_id: int, flags: int) -> int:
 
 class TestSessionInfo:
     """Test C_GetSessionInfo via raw PKCS#11 calls."""
+
+    def test_a_second_session_is_refused_only_with_a_limit(self, p11_raw_session: Any) -> None:
+        """CKR_SESSION_COUNT contradicts a token info that declares no practical limit."""
+        rs = p11_raw_session
+        for flags in (CKF_SERIAL_SESSION | CKF_RW_SESSION, CKF_SERIAL_SESSION):
+            try:
+                test_sh = _raw_open_session(rs.raw, rs.slot_id, flags)
+            except AssertionError as exc:
+                if not is_known_error(exc, (CKR_SESSION_COUNT,)):
+                    raise
+                check_session_count_refusal(rs.raw, rs.slot_id, flags=flags, about_limits=True)
+            else:
+                close_session_quietly(rs.raw, test_sh)
+                return
 
     def test_rw_session_is_rw(self, p11_raw_session: Any, p11_config: Any) -> None:
         """R/W session reports correct state."""

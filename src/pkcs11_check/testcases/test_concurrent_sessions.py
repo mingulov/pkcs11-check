@@ -14,6 +14,8 @@ We open the second session RW without re-logging.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -36,12 +38,11 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_TOKEN,
     CKA_VALUE,
-    CKF_RW_SESSION,
-    CKF_SERIAL_SESSION,
     CKO_DATA,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     skip_if_data_objects_unsupported,
@@ -55,10 +56,22 @@ def _unique_label(prefix: str = "conc") -> bytes:
     return f"{prefix}-{uuid.uuid4().hex[:8]}".encode()
 
 
-def _open_second_session(rs: Any) -> int:
-    """Open a second RW session, login is already active at token level."""
-    flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-    return open_session(rs.raw, rs.slot_id, flags)
+def _open_second_session(rs: Any, *, read_only_ok: bool = True) -> int:
+    """Open a second session, login is already active at token level.
+
+    A read-only one will do for a test that only reads in it.
+    """
+    return open_alongside(rs, read_only_ok=read_only_ok, opener=open_session)
+
+
+@contextmanager
+def _removed_on_failure(rs: Any, made: int) -> Iterator[None]:
+    """Destroy the object made so far when there is no second session."""
+    try:
+        yield
+    except BaseException:
+        destroy_quietly(rs.raw, rs.sh, made)
+        raise
 
 
 class TestConcurrentSessions:
@@ -81,7 +94,8 @@ class TestConcurrentSessions:
         )
 
         # Open a second session (already logged in at token level)
-        sh2 = _open_second_session(rs)
+        with _removed_on_failure(rs, key):
+            sh2 = _open_second_session(rs)
         try:
             tmpl = template(attr_bytes(CKA_LABEL, label))
             found = find_objects(rs.raw, sh2, tmpl)
@@ -108,7 +122,8 @@ class TestConcurrentSessions:
             attrs={CKA_TOKEN: True, CKA_LABEL: label},
         )
 
-        sh2 = _open_second_session(rs)
+        with _removed_on_failure(rs, key):
+            sh2 = _open_second_session(rs)
         try:
             # Visible in s2
             tmpl = template(attr_bytes(CKA_LABEL, label))
@@ -151,7 +166,8 @@ class TestConcurrentSessions:
             },
         )
 
-        sh2 = _open_second_session(rs)
+        with _removed_on_failure(rs, key):
+            sh2 = _open_second_session(rs)
         try:
             tmpl = template(attr_bytes(CKA_LABEL, label))
             keys = find_objects(rs.raw, sh2, tmpl)
@@ -214,7 +230,8 @@ class TestConcurrentObjectCreation:
             attrs={CKA_TOKEN: True, CKA_LABEL: label_a},
         )
 
-        sh2 = _open_second_session(rs)
+        with _removed_on_failure(rs, key_a):
+            sh2 = _open_second_session(rs, read_only_ok=False)
         try:
             key_b = gen_aes_key_or_xfail(
                 rs,
@@ -263,7 +280,8 @@ class TestConcurrentDataObjects:
             },
         )
 
-        sh2 = _open_second_session(rs)
+        with _removed_on_failure(rs, obj):
+            sh2 = _open_second_session(rs)
         try:
             tmpl = template(attr_bytes(CKA_LABEL, label))
             found = find_objects(rs.raw, sh2, tmpl)

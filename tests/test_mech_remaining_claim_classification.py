@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_VALIDATED,
     CKR_SESSION_HANDLE_INVALID,
 )
+from pkcs11_check.testcases import _block_cipher
 from pkcs11_check.testcases import _capability_claims as cc
 from pkcs11_check.testcases import test_mech_derive as tmder
 from pkcs11_check.testcases import test_mech_wrap as tmw
@@ -33,7 +34,9 @@ def _fresh_validation_cache() -> None:
 
 
 def _rs() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda name: True)
+    return SimpleNamespace(
+        raw=object(), sh=1, has_mechanism=lambda name: True, has_mechanism_flag=lambda *_a: True
+    )
 
 
 def _notes_spy(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -116,7 +119,7 @@ def _wire_wrap(monkeypatch: pytest.MonkeyPatch, *, wrap: Any) -> None:
     monkeypatch.setattr(tmw, "gen_aes_key", lambda *a, **k: 1)
     monkeypatch.setattr(tmw, "destroy_quietly", lambda *a, **k: None)
     monkeypatch.setattr(tmw, "read_attributes", lambda *a, **k: {})
-    monkeypatch.setattr(tmw, "encrypt_single", lambda *a, **k: b"\x00" * 16)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *a, **k: b"\x00" * 16)
     monkeypatch.setattr(tmw, "wrap_key", wrap)
 
 

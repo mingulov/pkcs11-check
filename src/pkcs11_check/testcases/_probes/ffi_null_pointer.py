@@ -90,6 +90,7 @@ from pkcs11_check.raw.types_std import (
     CKU_SO,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
+from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 # ---------------------------------------------------------------------------
@@ -152,12 +153,14 @@ def _run_update_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
-    key = import_secret_key(
+    attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+    key = probe_secret_key_or_generate(
         raw,
         sh,
-        CKK_GENERIC_SECRET,
-        b"\x00" * 32,
-        attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
+        lambda: import_secret_key(raw, sh, CKK_GENERIC_SECRET, b"\x00" * 32, attrs=attrs),
+        key_type=CKK_GENERIC_SECRET,
+        size=32,
+        attrs=attrs,
     )
     try:
         mech = CK_MECHANISM()
@@ -180,12 +183,14 @@ def _run_update_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
-    key = import_secret_key(
+    attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+    key = probe_secret_key_or_generate(
         raw,
         sh,
-        CKK_GENERIC_SECRET,
-        b"\x00" * 32,
-        attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
+        lambda: import_secret_key(raw, sh, CKK_GENERIC_SECRET, b"\x00" * 32, attrs=attrs),
+        key_type=CKK_GENERIC_SECRET,
+        size=32,
+        attrs=attrs,
     )
     try:
         mech = CK_MECHANISM()
@@ -295,12 +300,14 @@ def _run_final_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
-    key = import_secret_key(
+    attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+    key = probe_secret_key_or_generate(
         raw,
         sh,
-        CKK_GENERIC_SECRET,
-        b"\x00" * 32,
-        attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
+        lambda: import_secret_key(raw, sh, CKK_GENERIC_SECRET, b"\x00" * 32, attrs=attrs),
+        key_type=CKK_GENERIC_SECRET,
+        size=32,
+        attrs=attrs,
     )
     try:
         mech = CK_MECHANISM()
@@ -361,7 +368,7 @@ def _run_seed_random(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
     rv = raw.C_SeedRandom(sh, None, 32)
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 def _run_generate_random(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -370,7 +377,7 @@ def _run_generate_random(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
     rv = raw.C_GenerateRandom(sh, None, 32)
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------
@@ -478,12 +485,14 @@ def _run_hmac_general_null_param(ctx: ProbeContext, _extra: dict[str, Any]) -> N
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
-    key = import_secret_key(
+    attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+    key = probe_secret_key_or_generate(
         raw,
         sh,
-        CKK_GENERIC_SECRET,
-        b"\x00" * 32,
-        attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
+        lambda: import_secret_key(raw, sh, CKK_GENERIC_SECRET, b"\x00" * 32, attrs=attrs),
+        key_type=CKK_GENERIC_SECRET,
+        size=32,
+        attrs=attrs,
     )
     try:
         mech = CK_MECHANISM()
@@ -548,12 +557,14 @@ def _run_oneshot_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
-    key = import_secret_key(
+    attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+    key = probe_secret_key_or_generate(
         raw,
         sh,
-        CKK_GENERIC_SECRET,
-        b"\x00" * 32,
-        attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
+        lambda: import_secret_key(raw, sh, CKK_GENERIC_SECRET, b"\x00" * 32, attrs=attrs),
+        key_type=CKK_GENERIC_SECRET,
+        size=32,
+        attrs=attrs,
     )
     try:
         mech = CK_MECHANISM()
@@ -578,12 +589,14 @@ def _run_oneshot_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
-    key = import_secret_key(
+    attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+    key = probe_secret_key_or_generate(
         raw,
         sh,
-        CKK_GENERIC_SECRET,
-        b"\x00" * 32,
-        attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
+        lambda: import_secret_key(raw, sh, CKK_GENERIC_SECRET, b"\x00" * 32, attrs=attrs),
+        key_type=CKK_GENERIC_SECRET,
+        size=32,
+        attrs=attrs,
     )
     try:
         mech = CK_MECHANISM()

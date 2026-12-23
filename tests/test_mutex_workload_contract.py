@@ -176,6 +176,13 @@ class _Library:
         with self._locked():
             return int(CKR_OK)
 
+    token_reads = 0
+
+    def C_GetTokenInfo(self, _slot: int, info: Any) -> int:  # noqa: N802
+        self.token_reads += 1
+        info._obj.ulMaxSessionCount = info._obj.ulMaxRwSessionCount = self.limit
+        return int(CKR_OK)
+
     def C_DigestInit(self, _session: int, _mechanism: Any) -> int:  # noqa: N802
         if "never_unlocks" in self.bugs:
             # Takes the second mutex for this thread and keeps it.
@@ -193,7 +200,7 @@ class _Library:
         if threaded and session not in self.met:
             # Every thread is inside C_Digest at once before any of them goes on.
             self.met.add(session)
-            self.rendezvous.wait(timeout=5)
+            self.rendezvous.wait(timeout=60)
         with self._locked():
             message = bytes(data)[:length]
             self.messages.append((session, len(message), message[:40]))
@@ -234,6 +241,17 @@ def _clean_records() -> Iterator[None]:
     compliance.clear_notes()
 
 
+class _Request:
+    """Hands out the module, as the parent test loads it only after a refused session."""
+
+    def __init__(self, library: _Library) -> None:
+        self.library = library
+
+    def getfixturevalue(self, name: str) -> Any:
+        assert name == "p11_module"
+        return SimpleNamespace(raw=self.library)
+
+
 def _run(
     monkeypatch: pytest.MonkeyPatch,
     library: _Library,
@@ -254,7 +272,9 @@ def _run(
     monkeypatch.setattr(probe, "LOCK_TIMEOUT", lock_timeout)
     config = SimpleNamespace(module="fake", slot=0, pin=None)
     try:
-        subject.TestMutexCallbackUse().test_threaded_digests_with_application_mutexes(config)
+        subject.TestMutexCallbackUse().test_threaded_digests_with_application_mutexes(
+            config, _Request(library)
+        )
     except pytest.skip.Exception as exc:
         _SKIPS.append(str(exc))
         return "skip"
@@ -448,3 +468,81 @@ def test_a_slow_library_with_one_lock_is_not_blamed(monkeypatch: pytest.MonkeyPa
     # A thread that waits for three others waits longer than the limit, and one digest
     # may still take 1.5 s longer than planned on a busy machine.
     assert _run(monkeypatch, _Library("slow"), digests=1, lock_timeout=2.5) == "pass"
+
+
+class _Limited(_Library):
+    """A token with a real limit on the open sessions; ``together`` threads must meet."""
+
+    def __init__(self, *bugs: str, most: int, together: int, declares: int = 0) -> None:
+        super().__init__(*bugs)
+        self.rendezvous = threading.Barrier(1)  # the base one counts session numbers
+        self.most, self.declares = most, declares or most
+        self.open: set[int] = set()
+        self.closed = 0
+        self.workers: set[int] = set()
+        self.arrived = threading.Barrier(together) if together > 1 else None
+
+    def C_OpenSession(  # noqa: N802
+        self, _slot: int, _flags: int, _app: Any, _notify: Any, out: Any
+    ) -> int:
+        if len(self.open) >= self.most:
+            return int(CKR_SESSION_COUNT)
+        out._obj.value = next(self.sessions)
+        self.open.add(out._obj.value)
+        return int(CKR_OK)
+
+    def C_CloseSession(self, session: int) -> int:  # noqa: N802
+        self.open.remove(session)
+        self.closed += 1
+        return int(CKR_OK)
+
+    def C_GetTokenInfo(self, _slot: int, info: Any) -> int:  # noqa: N802
+        self.token_reads += 1
+        info._obj.ulMaxSessionCount = info._obj.ulMaxRwSessionCount = self.declares
+        return int(CKR_OK)
+
+    def C_Digest(self, session: int, *args: Any) -> int:  # noqa: N802
+        ident = threading.get_ident()
+        # The barrier is for the threaded phase, which starts once every control session is
+        # closed: one, or two with a login. Counting threads would include foreign ones,
+        # such as the timer of pytest-timeout on Windows.
+        threaded = self.closed > ("needs_login" in self.bugs)
+        if self.arrived is not None and threaded and ident not in self.workers:
+            self.workers.add(ident)
+            self.arrived.wait(timeout=60)
+        assert session in self.open
+        return int(super().C_Digest(session, *args))
+
+
+@pytest.mark.parametrize("login", [False, True], ids=["no-login", "login"])
+def test_the_login_session_works_too_where_the_token_has_few(
+    monkeypatch: pytest.MonkeyPatch, login: bool
+) -> None:
+    monkeypatch.setenv("_P11CHECK_PIN", "1234")
+    library = _Limited(*(["needs_login"] if login else []), most=2, together=2)
+    assert _run(monkeypatch, library) == "pass"
+    assert len(library.workers) == 2
+    assert library.token_reads == 1
+
+
+@pytest.mark.parametrize("login", [False, True], ids=["no-login", "login"])
+def test_one_session_is_a_checked_skip(monkeypatch: pytest.MonkeyPatch, login: bool) -> None:
+    monkeypatch.setenv("_P11CHECK_PIN", "1234")
+    compliance.clear_notes()
+    library = _Limited(*(["needs_login"] if login else []), most=1, together=1, declares=9)
+    assert _run(monkeypatch, library) == "skip"
+    assert "only one session" in _SKIPS[-1]
+    assert any("but the token declares" in note.description for note in compliance.get_notes())
+    compliance.clear_notes()
+
+
+def test_no_session_at_all_is_not_called_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    library = _Limited(most=0, together=1)
+    assert _run(monkeypatch, library) == "skip"
+    assert library.token_reads == 1
+
+
+def test_the_token_info_is_read_only_after_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    library = _Library()
+    assert _run(monkeypatch, library) == "pass"
+    assert library.token_reads == 0

@@ -42,6 +42,8 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE,
     CKK_AES,
+    CKM_AES_KEY_GEN,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_DATA,
     CKO_SECRET_KEY,
     CKR_DATA_LEN_RANGE,
@@ -52,6 +54,12 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
+from pkcs11_check.testcases._well_formed import (
+    AES_KEY,
+    DATA_OBJECT,
+    require_import,
+    skip_if_not_offered,
+)
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -69,6 +77,13 @@ def _is_template_error(e: BaseException) -> bool:
 
 def _is_key_size_error(e: BaseException) -> bool:
     return is_known_error(e, KEY_SIZE_ERRORS)
+
+
+def _require_import(rs: Any, refusal: BaseException, template: dict[Any, Any]) -> None:
+    """The refusal counts only if the module takes ``template``, which has no defect."""
+    assert isinstance(refusal, CkrAssertionError)
+    what = "data object" if template is DATA_OBJECT else "AES key"
+    require_import(rs, refusal.rv, template, what)
 
 
 class TestMalformedAttributes:
@@ -100,7 +115,7 @@ class TestMalformedAttributes:
             )
         except AssertionError as e:
             if _is_template_error(e):
-                pass  # Correct rejection
+                _require_import(rs, e, DATA_OBJECT)  # Correct rejection
             else:
                 raise
 
@@ -123,7 +138,7 @@ class TestMalformedAttributes:
             destroy_quietly(rs.raw, rs.sh, h)
         except AssertionError as e:
             if _is_template_error(e) or is_known_error(e, {CKR_KEY_SIZE_RANGE}):
-                pass  # Correct to reject empty key value
+                _require_import(rs, e, AES_KEY)  # Correct to reject empty key value
             else:
                 raise
 
@@ -145,7 +160,7 @@ class TestMalformedAttributes:
             destroy_quietly(rs.raw, rs.sh, h)
         except AssertionError as e:
             if _is_template_error(e) or is_known_error(e, {CKR_DATA_LEN_RANGE, CKR_KEY_SIZE_RANGE}):
-                pass  # Correct to reject wrong key size
+                _require_import(rs, e, AES_KEY)  # Correct to reject wrong key size
             else:
                 raise
 
@@ -165,7 +180,8 @@ class TestMalformedAttributes:
             )
         except AssertionError as e:
             if _is_key_size_error(e):
-                pass  # Correct rejection
+                assert isinstance(e, CkrAssertionError)
+                skip_if_not_offered(rs, e.rv, CKM_RSA_PKCS_KEY_PAIR_GEN)  # Correct rejection
             else:
                 raise
 
@@ -183,6 +199,7 @@ class TestMalformedAttributes:
                 label="C_GenerateKey impossible AES key length",
                 kind="metadata",
             )
+            skip_if_not_offered(rs, exc.rv, CKM_AES_KEY_GEN)
             return
         except (OverflowError, ValueError) as exc:
             pytest.skip(f"Host ABI cannot represent the oversized key-length probe: {exc}")
@@ -219,7 +236,7 @@ class TestMalformedAttributes:
             )
         except AssertionError as e:
             if _is_template_error(e):
-                pass  # Correct rejection
+                _require_import(rs, e, DATA_OBJECT)  # Correct rejection
             else:
                 raise
 
@@ -242,7 +259,7 @@ class TestMalformedAttributes:
             destroy_quietly(rs.raw, rs.sh, h)
         except AssertionError as e:
             if _is_template_error(e):
-                pass  # Correct to reject inconsistent template
+                _require_import(rs, e, DATA_OBJECT)  # Correct to reject this template
             else:
                 raise
 
@@ -272,7 +289,7 @@ class TestLargeAttributes:
             destroy_quietly(rs.raw, rs.sh, h)
         except AssertionError as e:
             if _is_template_error(e) or is_known_error(e, {CKR_DEVICE_MEMORY}):
-                pass  # Acceptable: reject large label or out of memory
+                _require_import(rs, e, DATA_OBJECT)  # Acceptable: reject large label
             else:
                 raise
 
@@ -294,7 +311,7 @@ class TestLargeAttributes:
             destroy_quietly(rs.raw, rs.sh, h)
         except AssertionError as e:
             if _is_template_error(e) or is_known_error(e, {CKR_DEVICE_MEMORY}):
-                pass  # Acceptable: reject large value or out of memory
+                _require_import(rs, e, DATA_OBJECT)  # Acceptable: reject large value
             else:
                 raise
 

@@ -20,13 +20,17 @@ from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
 )
-from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD
+from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD, CKR_OK
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     SUBPROCESS_TIMEOUT_RC,
 )
 from pkcs11_check.testcases.security import test_random_length_truncation as rlt
+
+#: A session of a module whose random generator works.
+_RANDOM = {name: lambda *_a: int(CKR_OK) for name in ("C_GenerateRandom", "C_SeedRandom")}
+_SESSION: Any = SimpleNamespace(raw=SimpleNamespace(**_RANDOM), sh=1, slot_id=0)
 
 
 @pytest.fixture(autouse=True)
@@ -146,7 +150,7 @@ def test_underfill_branch_still_reaches_accepted_invalid(
     cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=0)
     with pytest.raises(pytest.fail.Exception):
         rlt.TestGenerateRandomLengthTruncation().test_generate_random_oversized_length_rejects_or_honors(
-            cfg
+            cfg, _SESSION
         )
     (rec,) = C.get_records()
     assert rec.reason == "accepted_invalid"
@@ -275,7 +279,7 @@ def test_product_node_completed_underfill_ignores_copied_marker(
     cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=0)
     with pytest.raises(pytest.fail.Exception):
         rlt.TestGenerateRandomLengthTruncation().test_generate_random_oversized_length_rejects_or_honors(
-            cfg
+            cfg, _SESSION
         )
     (rec,) = C.get_records()
     assert rec.reason == "accepted_invalid"
@@ -296,7 +300,9 @@ def test_product_node_clean_reject_ignores_copied_marker(
     monkeypatch.setattr(rlt, "run_probe", _stub_probe_with(result))
     cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=0)
     try:
-        rlt.TestSeedRandomLengthTruncation().test_seed_random_oversized_length_return_code(cfg)
+        rlt.TestSeedRandomLengthTruncation().test_seed_random_oversized_length_return_code(
+            cfg, _SESSION
+        )
     except pytest.fail.Exception:
         pytest.fail("copied timeout marker turned a clean reject into a crash verdict")
     assert [rec for rec in C.get_records() if rec.outcome == "fail"] == []
@@ -317,7 +323,7 @@ def test_product_node_signal_keeps_termination_despite_copied_marker(
     cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=0)
     with pytest.raises(pytest.fail.Exception):
         rlt.TestGenerateRandomLengthTruncation().test_generate_random_oversized_length_rejects_or_honors(
-            cfg
+            cfg, _SESSION
         )
     (rec,) = C.get_records()
     assert rec.reason == "crash"
@@ -338,7 +344,9 @@ def test_product_node_windows_exception_keeps_termination_despite_copied_marker(
     monkeypatch.setattr(rlt, "run_probe", _stub_probe_with(result))
     cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=0)
     with pytest.raises(pytest.fail.Exception):
-        rlt.TestSeedRandomLengthTruncation().test_seed_random_oversized_length_return_code(cfg)
+        rlt.TestSeedRandomLengthTruncation().test_seed_random_oversized_length_return_code(
+            cfg, _SESSION
+        )
     (rec,) = C.get_records()
     assert rec.reason == "crash"
     assert _termination_kind(rec) == "exception"
@@ -360,7 +368,7 @@ def test_product_node_abrupt_exit_keeps_termination_despite_copied_marker(
     cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=0)
     with pytest.raises(pytest.fail.Exception):
         rlt.TestGenerateRandomLengthTruncation().test_generate_random_oversized_length_rejects_or_honors(
-            cfg
+            cfg, _SESSION
         )
     (rec,) = C.get_records()
     assert rec.reason == "crash"
@@ -381,7 +389,9 @@ def test_product_node_genuine_timeout_stays_probe_incomplete(
     monkeypatch.setattr(rlt, "run_probe", _stub_probe_with(result))
     cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=0)
     with pytest.raises(pytest.fail.Exception):
-        rlt.TestSeedRandomLengthTruncation().test_seed_random_oversized_length_return_code(cfg)
+        rlt.TestSeedRandomLengthTruncation().test_seed_random_oversized_length_return_code(
+            cfg, _SESSION
+        )
     (rec,) = C.get_records()
     assert rec.reason == "probe_incomplete"
     assert _termination_kind(rec) == "timeout"

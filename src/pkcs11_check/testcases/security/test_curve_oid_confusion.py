@@ -58,6 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     ec_public_key_binding_defect,
@@ -115,6 +116,7 @@ def _probe_malformed_ec_params(
 
     See module docstring for the full three-way classification logic.
     """
+    refused = int(CKR_OK)
     try:
         handle = import_ec_public_key_negotiated(
             rs,
@@ -131,6 +133,11 @@ def _probe_malformed_ec_params(
             label=f"EC public-key import rejects a short/ambiguous EC_PARAMS OID ({label})",
             kind="crypto",
         )
+        refused = exc.rv
+        handle = 0
+    if refused != CKR_OK:
+        well_formed = {**EC_PUBLIC_KEY, CKA_EC_POINT: valid_point, CKA_VERIFY: True}
+        require_import(rs, refused, well_formed, "EC public key", negotiated=True)
         return
 
     # The module accepted. Inspect the stored object.

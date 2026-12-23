@@ -88,6 +88,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
@@ -128,8 +129,7 @@ class TestAESWrapUnwrapUse:
         rs = p11_module_session
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("CKM_AES_KEY_GEN not supported")
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("CKM_AES_KEY_WRAP not supported")
 
@@ -163,7 +163,7 @@ class TestAESWrapUnwrapUse:
 
         try:
             plaintext = b"\xde\xad\xbe\xef" * 4  # 16 bytes
-            ciphertext = encrypt_single(rs.raw, rs.sh, target, CKM_AES_ECB, plaintext)
+            ciphertext = cipher.encrypt(rs, target, plaintext)
 
             # Wrap the target key
             wrapped = wrap_key(rs.raw, rs.sh, wrap_key_handle, target, CKM_AES_KEY_WRAP)
@@ -192,7 +192,7 @@ class TestAESWrapUnwrapUse:
             )
             assert unwrapped_key != 0, "unwrap returned handle 0"
 
-            recovered = decrypt_single(rs.raw, rs.sh, unwrapped_key, CKM_AES_ECB, ciphertext)
+            recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)
             assert recovered == plaintext, (
                 f"wrap/unwrap key mismatch: expected {plaintext.hex()!r}, got {recovered.hex()!r}"
             )
@@ -401,8 +401,7 @@ class TestRSAOAEPWrapLifecycle:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("RSA_PKCS_OAEP"):
             pytest.skip("CKM_RSA_PKCS_OAEP not supported")
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
 
         try:
             from pkcs11_check.raw.types_std import CKM_RSA_PKCS_OAEP
@@ -436,7 +435,7 @@ class TestRSAOAEPWrapLifecycle:
 
             # Encrypt a block to verify key identity later
             plaintext = b"\x11\x22\x33\x44" * 4
-            ciphertext = encrypt_single(rs.raw, rs.sh, target, CKM_AES_ECB, plaintext)
+            ciphertext = cipher.encrypt(rs, target, plaintext)
 
             # OAEP param
             oaep_param = mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA256, mgf=CKG_MGF1_SHA256)
@@ -481,7 +480,7 @@ class TestRSAOAEPWrapLifecycle:
                     return
             assert unwrapped_key != 0
 
-            recovered = decrypt_single(rs.raw, rs.sh, unwrapped_key, CKM_AES_ECB, ciphertext)
+            recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)
             assert recovered == plaintext, (
                 f"RSA-OAEP wrapped/unwrapped key mismatch: "
                 f"expected {plaintext.hex()!r}, got {recovered.hex()!r}"
@@ -612,8 +611,7 @@ class TestExportReimportAES:
     def test_export_reimport_aes_roundtrip(self, p11_module_session: RawSession) -> None:
         """Generate extractable AES key, export raw bytes, re-import, verify enc/dec."""
         rs = p11_module_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("CKM_AES_KEY_GEN not supported")
 
@@ -639,7 +637,7 @@ class TestExportReimportAES:
 
             # Encrypt with original key
             plaintext = b"\xfe\xed\xfa\xce" * 8
-            ct = encrypt_single(rs.raw, rs.sh, key1, CKM_AES_ECB, plaintext)
+            ct = cipher.encrypt(rs, key1, plaintext)
 
             # Missing/refused/malformed export disables only the dependent
             # import/reimport oracle.  It must not suppress this independent
@@ -659,7 +657,7 @@ class TestExportReimportAES:
             assert key2 != 0
 
             # Decrypt with re-imported key -- must recover original plaintext
-            pt = decrypt_single(rs.raw, rs.sh, key2, CKM_AES_ECB, ct)
+            pt = cipher.decrypt(rs, key2, ct)
             assert pt == plaintext, (
                 f"export/reimport key mismatch: expected {plaintext.hex()!r}, got {pt.hex()!r}"
             )
@@ -781,8 +779,7 @@ class TestBatchAESKeys:
     def test_batch_keygen_encrypt_destroy(self, p11_module_session: RawSession) -> None:
         """Generate 5 AES keys, encrypt with each, then clean up all."""
         rs = p11_module_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("CKM_AES_KEY_GEN not supported")
 
@@ -799,8 +796,8 @@ class TestBatchAESKeys:
 
             plaintext = b"\xca\xfe\xba\xbe" * 4  # 16 bytes
             for i, k in enumerate(keys):
-                ct = encrypt_single(rs.raw, rs.sh, k, CKM_AES_ECB, plaintext)
-                pt = decrypt_single(rs.raw, rs.sh, k, CKM_AES_ECB, ct)
+                ct = cipher.encrypt(rs, k, plaintext)
+                pt = cipher.decrypt(rs, k, ct)
                 assert pt == plaintext, f"Key {i}: decrypt mismatch"
         finally:
             for k in keys:

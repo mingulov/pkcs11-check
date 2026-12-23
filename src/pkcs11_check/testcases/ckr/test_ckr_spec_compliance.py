@@ -62,6 +62,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._well_formed import DATA_OBJECT, require_import, skip_if_not_offered
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -108,6 +109,7 @@ class TestCKRTemplateCompliance:
                 summary="Should have raised for missing CKA_CLASS",
             )
         _check_ckr("C_CreateObject(missing CLASS)", CKR_TEMPLATE_INCOMPLETE, rv)
+        require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_invalid_class_returns_attribute_value_invalid(self, p11_raw_session: Any) -> None:
         """CKA_CLASS=0xDEADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID (spec)."""
@@ -129,6 +131,7 @@ class TestCKRTemplateCompliance:
                 summary="Should have raised for invalid CLASS",
             )
         _check_ckr("C_CreateObject(bad CLASS)", CKR_ATTRIBUTE_VALUE_INVALID, rv)
+        require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_rsa_zero_size_returns_attribute_value_invalid(self, p11_raw_session: Any) -> None:
         """RSA key size 0 -> CKR_ATTRIBUTE_VALUE_INVALID (spec)."""
@@ -160,6 +163,7 @@ class TestCKRTemplateCompliance:
                 actual=rv,
                 summary="Should have raised for RSA size 0",
             )
+        skip_if_not_offered(rs, rv, CKM_RSA_PKCS_KEY_PAIR_GEN)
         _check_ckr("C_GenerateKeyPair(RSA, 0)", CKR_ATTRIBUTE_VALUE_INVALID, rv)
 
     def test_create_object_with_read_write_policy_attrs(self, p11_raw_session: Any) -> None:

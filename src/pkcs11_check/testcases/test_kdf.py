@@ -65,6 +65,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -186,18 +187,24 @@ class TestKeyDeriveSoftware:
         """Use HMAC as a KDF - cross-verify against Python hmac."""
         rs = p11_raw_session
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_SHA256_HMAC,
+                key_bytes,
+                attrs={
+                    CKA_SIGN: True,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                },
+            ),
+            key_type=CKK_SHA256_HMAC,
+            value=key_bytes,
+            attrs={CKA_SIGN: True, CKA_TOKEN: False, CKA_SENSITIVE: False},
+        )
         data = b"KDF input data for derivation"
 
-        p11_key = import_secret_key_negotiated(
-            rs,
-            CKK_SHA256_HMAC,
-            key_bytes,
-            attrs={
-                CKA_SIGN: True,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-            },
-        )
         try:
             p11_mac = hmac_sign_or_xfail(rs, p11_key, CKM_SHA256_HMAC, data, label="SHA256_HMAC")
             py_mac = hmac_mod.new(key_bytes, data, hashlib.sha256).digest()
@@ -215,18 +222,24 @@ class TestKeyDeriveSoftware:
         """HMAC-SHA512 as KDF - cross-verify."""
         rs = p11_raw_session
         key_bytes = bytes(range(64))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_SHA512_HMAC,
+                key_bytes,
+                attrs={
+                    CKA_SIGN: True,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                },
+            ),
+            key_type=CKK_SHA512_HMAC,
+            value=key_bytes,
+            attrs={CKA_SIGN: True, CKA_TOKEN: False, CKA_SENSITIVE: False},
+        )
         data = b"HMAC-SHA512 KDF test"
 
-        p11_key = import_secret_key_negotiated(
-            rs,
-            CKK_SHA512_HMAC,
-            key_bytes,
-            attrs={
-                CKA_SIGN: True,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-            },
-        )
         try:
             p11_mac = hmac_sign_or_xfail(rs, p11_key, CKM_SHA512_HMAC, data, label="SHA512_HMAC")
             py_mac = hmac_mod.new(key_bytes, data, hashlib.sha512).digest()

@@ -28,8 +28,8 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_OPERATION_NOT_VALIDATED,
 )
+from pkcs11_check.testcases import _block_cipher, test_mech_lifecycle
 from pkcs11_check.testcases import _capability_claims as cc
-from pkcs11_check.testcases import test_mech_lifecycle
 
 
 def _rs() -> SimpleNamespace:
@@ -123,7 +123,7 @@ def test_lifecycle_wrap_sanctioned_refusal_uses_wrap_probe_key(
     monkeypatch.setattr(test_mech_lifecycle, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(test_mech_lifecycle, "gen_aes_key_or_xfail", lambda *_a, **_k: 3)
     # Initial AES-ECB encrypt succeeds (needed to reach the wrap call)
-    monkeypatch.setattr(test_mech_lifecycle, "encrypt_single", lambda *_a, **_k: b"\xcc" * 16)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"\xcc" * 16)
 
     # wrap_key raises CKR_OPERATION_NOT_VALIDATED (sanctioned policy refusal)
     def _wrap_not_validated(*_a: Any, **_k: Any) -> bytes:

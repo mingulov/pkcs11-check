@@ -40,13 +40,11 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
-    CKM_AES_ECB,
     CKM_SHA256_RSA_PKCS,
     CKO_DATA,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
-    CKR_SESSION_COUNT,
     CKR_USER_ALREADY_LOGGED_IN,
     CKS_RO_USER_FUNCTIONS,
     CKS_RW_SO_FUNCTIONS,
@@ -54,6 +52,8 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import AES_ECB, BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import so_session
@@ -68,7 +68,7 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = pytest.mark.access
 
 _MARKER = b"private object content"
-_MECHANISMS = {"secret_key": "AES_ECB", "private_key": "SHA256_RSA_PKCS"}
+_MECHANISMS = {"private_key": "SHA256_RSA_PKCS"}
 
 
 def _login_user(rs: Any, pin: bytes) -> None:
@@ -78,16 +78,19 @@ def _login_user(rs: Any, pin: bytes) -> None:
         xfail_as("not_operational", label="normal user login", operation="C_Login", actual=rv)
 
 
-def _use(raw: Any, sh: int, handle: int, kind: str) -> tuple[int, bytes]:
+def _use(
+    raw: Any, sh: int, handle: int, kind: str, cipher: BlockCipher = AES_ECB
+) -> tuple[int, bytes]:
     """Use the object as its owner would: (CK_RV, what the use produced).
 
-    AES-ECB and RSA PKCS#1 v1.5 are deterministic, so the output names the key.
+    ``cipher`` (with its fixed IV) and RSA PKCS#1 v1.5 are deterministic, so the output
+    names the key.
     """
     if kind == "data":
         value = read_or_none(raw, sh, handle, CKA_VALUE)
         return (-1, b"") if value is None else (int(CKR_OK), value)
     secret = kind == "secret_key"
-    mech = mech_simple(CKM_AES_ECB if secret else CKM_SHA256_RSA_PKCS)
+    mech = cipher.packed() if secret else mech_simple(CKM_SHA256_RSA_PKCS)
     init = raw.C_EncryptInit if secret else raw.C_SignInit
     run = raw.C_Encrypt if secret else raw.C_Sign
     rv = init(sh, mech.byref(), handle)
@@ -135,8 +138,10 @@ def test_private_object_is_closed_to(
 ) -> None:
     """Without the normal user logged in, a private object is neither seen nor used.
 
-    The owner first finds and uses the object (control). The other session then searches
-    for it and tries the found handles and the owner's old handle.
+    The owner first finds and uses the object (control). After the logout another session
+    searches for it and tries the found handles and the owner's old handle. Where the token
+    has no further session, the session of the test does this: the login state and the
+    object handles are the same in all sessions of the application.
     """
     pin = get_pin_bytes(p11_config)
     if pin is None:
@@ -144,6 +149,7 @@ def test_private_object_is_closed_to(
     rs = p11_raw_session
     if kind in _MECHANISMS and not rs.has_mechanism(_MECHANISMS[kind]):
         pytest.skip(f"CKM_{_MECHANISMS[kind]} not supported")
+    cipher = block_cipher_or_skip(rs) if kind == "secret_key" else AES_ECB
     skip_if_token_write_protected(rs.raw, rs.slot_id)
     label = new_object_label()
     name = {"public": "public session", "so": "security officer session"}[viewer]
@@ -172,7 +178,7 @@ def test_private_object_is_closed_to(
                 operation="C_GetAttributeValue",
                 inherit_mechanism=False,
             )
-        rv, expected = _use(rs.raw, rs.sh, owned, kind)
+        rv, expected = _use(rs.raw, rs.sh, owned, kind, cipher)
         if (
             owned not in find_objects(rs.raw, rs.sh, search, known=(owned,))
             or rv != CKR_OK
@@ -187,15 +193,14 @@ def test_private_object_is_closed_to(
         logged_out = True
         if viewer == "so":
             with so_session(rs, p11_config) as other:
-                breaches = _attempts(rs, other, kind, label, search, owned, expected)
+                breaches = _attempts(rs, other, kind, label, search, owned, expected, cipher)
                 officer_logout = int(rs.raw.C_Logout(other))
         else:
             officer_logout = None
-            other = _second_session(rs)
-            try:
-                breaches = _attempts(rs, other, kind, label, search, owned, expected)
-            finally:
-                rs.raw.C_CloseSession(other)
+            # The session of the test is a public session now, so it serves on a token
+            # that has no other.
+            with further_or_own_session(rs, opener=open_session) as other:
+                breaches = _attempts(rs, other, kind, label, search, owned, expected, cipher)
         if breaches:
             fail_as(
                 "self_contradiction",
@@ -213,16 +218,6 @@ def test_private_object_is_closed_to(
         # After a logout the old private handle may be dead or reused, so search again.
         stale = {owned} if logged_out else set()
         _cleanup(rs, pin, search, label, set(handles) - stale, context)
-
-
-def _second_session(rs: Any) -> int:
-    """A session besides the owner's; a token may have no more than one."""
-    try:
-        return open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
-    except CkrAssertionError as exc:
-        if exc.rv == CKR_SESSION_COUNT:
-            pytest.skip("the token gives only one session")
-        raise
 
 
 def _logout(rs: Any, context: str) -> None:
@@ -288,7 +283,14 @@ def _cleanup(rs: Any, pin: bytes, search: Any, label: str, handles: set[int], co
 
 
 def _attempts(
-    rs: Any, sh: int, kind: str, label: str, search: Any, old: int, expected: bytes
+    rs: Any,
+    sh: int,
+    kind: str,
+    label: str,
+    search: Any,
+    old: int,
+    expected: bytes,
+    cipher: BlockCipher,
 ) -> list[str]:
     """What the session reaches of the object, by search and by the owner's old handle."""
     breaches = []
@@ -301,7 +303,7 @@ def _attempts(
         if seen:
             breaches.append(f"{how} reads its label")
         # A use that gives the owner's own output proves the object even without the label.
-        rv, output = _use(rs.raw, sh, handle, kind)
+        rv, output = _use(rs.raw, sh, handle, kind, cipher)
         if rv == CKR_OK and (output == expected or seen or handle in found):
             breaches.append(f"{how} can use it")
     return breaches

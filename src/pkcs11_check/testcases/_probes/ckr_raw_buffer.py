@@ -160,6 +160,7 @@ from pkcs11_check.testcases._ec_export import (
     _alternate_curve_for_point,
     decode_provider_ec_point,
 )
+from pkcs11_check.testcases._generated_key import probe_readable_instead
 from pkcs11_check.testcases._probes.session import (
     Level,
     ProbeContext,
@@ -797,7 +798,6 @@ def _hmac_buffer_too_small(ctx: ProbeContext, *, general: bool, multipart: bool)
     message = b"pkcs11-check undersized HMAC output"
     data = to_ubyte_buf(message)
     mac_len = 16 if general else 32
-    mac = hmac.digest(secret, message, "sha256")[:mac_len]
     mech = mech_ulong(CKM_SHA256_HMAC_GENERAL, 16) if general else mech_simple(CKM_SHA256_HMAC)
     final_op = "C_SignFinal" if multipart else "C_Sign"
 
@@ -818,8 +818,19 @@ def _hmac_buffer_too_small(ctx: ProbeContext, *, general: bool, multipart: bool)
             raw, sh, CKK_GENERIC_SECRET, secret, {CKA_SIGN: True, CKA_TOKEN: False}
         )
     except CkrAssertionError as exc:
-        print(f"SETUP_REFUSED:C_CreateObject:0x{exc.rv:08x}")
-        return
+        made = probe_readable_instead(
+            exc.rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=len(secret),
+            attrs={CKA_SIGN: True, CKA_TOKEN: False},
+        )
+        if made is None:
+            print(f"SETUP_REFUSED:C_CreateObject:0x{exc.rv:08x}")
+            return
+        key, secret = made
+    mac = hmac.digest(secret, message, "sha256")[:mac_len]
 
     # Control: with enough room the same calls return the MAC computed locally.
     operation, rv = start(key)

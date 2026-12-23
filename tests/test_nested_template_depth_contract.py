@@ -115,7 +115,11 @@ def _clean_records() -> Iterator[None]:
     C.clear()
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, module: _Module, depth: int) -> str:
+def _run(
+    monkeypatch: pytest.MonkeyPatch, module: _Module, depth: int, *, plain: int = int(CKR_OK)
+) -> str:
+    """Run the test; ``plain`` is the answer to an AES key without a nested template."""
+
     def run_probe(_name: str, extra: dict[str, Any], **_kw: Any) -> ProbeResult:
         out, rc, err = io.StringIO(), 0, ""
         context = ProbeContext(module, 1, 0, lambda: None, "fake")  # type: ignore[arg-type]
@@ -130,12 +134,21 @@ def _run(monkeypatch: pytest.MonkeyPatch, module: _Module, depth: int) -> str:
 
     monkeypatch.setattr(subject, "run_probe", run_probe)
     config = SimpleNamespace(module="fake", slot=0, pin=None)
+    taken = {"C_CreateObject": lambda *_a: plain, "C_DestroyObject": lambda *_a: int(CKR_OK)}
+    session: Any = SimpleNamespace(raw=SimpleNamespace(**taken), sh=1)
     try:
-        subject.TestDeeplyNestedTemplates().test_nested_template_depth(config, depth)
+        subject.TestDeeplyNestedTemplates().test_nested_template_depth(config, depth, session)
     except pytest.fail.Exception as exc:
         return "xfail" if isinstance(exc, pytest.xfail.Exception) else "fail"
     assert not module.objects
     return "pass"
+
+
+def test_a_module_that_takes_no_key_at_all_shows_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = int(CKR_TEMPLATE_INCONSISTENT)
+    assert _run(monkeypatch, _Module(refusal=refusal), 8, plain=refusal) == "xfail"
 
 
 @pytest.mark.parametrize("depth", [1, 8, 80])

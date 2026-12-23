@@ -19,12 +19,16 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DEVICE_ERROR,
+    CKR_OK,
 )
 from pkcs11_check.testcases.security import test_cve_regression
 
 
 def _session() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda name: True)
+    """A session of a module that takes every import the test does not script."""
+    taken = {"C_CreateObject": lambda *_a: int(CKR_OK), "C_DestroyObject": lambda *_a: int(CKR_OK)}
+    raw = SimpleNamespace(**taken)
+    return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda name: True)
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, *, accepted: bool, reject_rv: int = 0) -> None:

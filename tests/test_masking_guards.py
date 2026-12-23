@@ -81,10 +81,12 @@ def test_access_session_open_does_not_route_generic_assertion_to_skip(
         "raw_open_session",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("binding bug")),
     )
-    rs = SimpleNamespace(raw=object(), slot_id=1)
+    rs = SimpleNamespace(raw=object(), sh=1, slot_id=1, has_mechanism=lambda *_a: True)
 
     with pytest.raises(AssertionError, match="binding bug"):
-        test_access_levels._open_access_session_or_skip(rs, 0)
+        test_access_levels.TestPublicSessionVisibility().test_public_session_can_digest(
+            rs, SimpleNamespace()
+        )
 
 
 def test_so_trusted_setup_ok_but_readback_false_is_a_finding(
