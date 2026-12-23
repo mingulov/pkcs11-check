@@ -443,6 +443,14 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
+from pkcs11_check.core._unit_tests import (
+    UNCOLLECTED,
+    WithoutResult,
+    name_in_file,
+    restore_crash_counts,
+    tests_in_unit,
+    tests_with_a_result,
+)
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
 from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
@@ -455,7 +463,7 @@ from pkcs11_check.core.cleanup_evidence import (
     cleanup_sidecar_for,
     read_cleanup_evidence,
 )
-from pkcs11_check.core.collection import CollectedPytestItem
+from pkcs11_check.core.collection import CollectedPytestItem, collect_pytest_item_metadata
 from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
@@ -2722,6 +2730,8 @@ def _exit_code_for_no_pending_units(
     provenance: dict[str, Any] | None,
     parent_provenance_record: dict[str, Any],
     on_summary_saved: Callable[[], None] | None = None,
+    without_result: WithoutResult = WithoutResult(),  # noqa: B008  # frozen
+    isolation_hint: bool = False,
 ) -> int:
     """Report and exit when no units are pending (fresh empty run or full resume).
 
@@ -2741,7 +2751,6 @@ def _exit_code_for_no_pending_units(
     )
     # Nothing is pending, yet a unit can be without a result: the counter barrier of a
     # resumed run refuses to rerun a unit whose earlier process may still be alive.
-    unfinished_units = len(units_without_final_result(units, state))
     reports_incomplete = False
     if report_config is not None:
         coverage_data: dict[str, Any] | None = None
@@ -2783,15 +2792,7 @@ def _exit_code_for_no_pending_units(
             units=output_state.units,
             inline_records_by_unit=inline_report_records_by_unit,
         )
-        for result in state.results:
-            if result.status not in {"crashed", "timeout"}:
-                continue
-            resume_detail = merged_details.setdefault(
-                result.target,
-                {"counts": _empty_counts(), "tests": []},
-            )
-            counts = resume_detail.setdefault("counts", _empty_counts())
-            counts[result.status] = max(counts.get(result.status, 0), 1)
+        restore_crash_counts(state, merged_details)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
         # 039: snapshot the publication set BEFORE the first write below
         # (JSON arms only -- other formats keep today's raw behavior).
@@ -2876,7 +2877,8 @@ def _exit_code_for_no_pending_units(
                     owner_aliases=owner_aliases,
                     selection=report_config.selection if report_config else None,
                     disabled_baseline=report_config.disabled_baseline if report_config else None,
-                    unfinished_units=unfinished_units,
+                    unfinished_units=without_result.total,
+                    unfinished_tests=without_result.tests,
                 )
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
@@ -2906,7 +2908,7 @@ def _exit_code_for_no_pending_units(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
-                _append_run_errors_to_junit(report_config.junit_path, unfinished_units, None)
+                _append_run_errors_to_junit(report_config.junit_path, without_result, None)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
@@ -2916,7 +2918,7 @@ def _exit_code_for_no_pending_units(
                 owner_aliases=owner_aliases,
             )
             if report_config.output_format == "junit":
-                _append_run_errors_to_junit(report_config.output_path, unfinished_units, None)
+                _append_run_errors_to_junit(report_config.output_path, without_result, None)
             reports_incomplete = _payload_incomplete_for_details(
                 output_state, merged_details, owner_aliases, console=console
             )
@@ -2953,15 +2955,16 @@ def _exit_code_for_no_pending_units(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
-    reports_incomplete = reports_incomplete or unfinished_units > 0
+    _print_tests_without_result(console, without_result, isolation_hint=isolation_hint)
+    reports_incomplete = reports_incomplete or without_result.total > 0
     if reports_incomplete and resume_exit_code == 0 and report_config is None:
         console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
     if reports_incomplete:
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details, True)
     if units:
-        if unfinished_units:
+        if without_result.units:
             console.print(
-                f"[red]Nothing was run[/red] - {unfinished_units} test unit(s) still have no "
+                f"[red]Nothing was run[/red] - {without_result.units} test unit(s) still have no "
                 "final result, because an earlier run was cut off. Run without --resume to test "
                 "them again."
             )
@@ -3025,7 +3028,7 @@ def _write_final_reports(
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
     workers: Mapping[str, Any] | None = None,
-    unfinished_units: int = 0,
+    without_result: WithoutResult = WithoutResult(),  # noqa: B008  # frozen
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
@@ -3172,6 +3175,8 @@ def _write_final_reports(
                     merged_details,
                     per_unit_details,
                 )
+            if resume:
+                restore_crash_counts(state, merged_details, executed_units)
             if report_config.output_format == "json":
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
@@ -3186,7 +3191,8 @@ def _write_final_reports(
                     profile_unstarted_units=profile_unstarted_units,
                     profile_limit_reason=profile_limit_reason,
                     workers=workers,
-                    unfinished_units=unfinished_units,
+                    unfinished_units=without_result.total,
+                    unfinished_tests=without_result.tests,
                 )
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
@@ -3216,7 +3222,7 @@ def _write_final_reports(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
-                _append_run_errors_to_junit(report_config.junit_path, unfinished_units, workers)
+                _append_run_errors_to_junit(report_config.junit_path, without_result, workers)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
@@ -3226,7 +3232,7 @@ def _write_final_reports(
                 owner_aliases=owner_aliases,
             )
             if report_config.output_format == "junit":
-                _append_run_errors_to_junit(report_config.output_path, unfinished_units, workers)
+                _append_run_errors_to_junit(report_config.output_path, without_result, workers)
             reports_incomplete = _payload_incomplete_for_details(
                 output_state, merged_details, owner_aliases, console=console
             )
@@ -3263,11 +3269,29 @@ def _write_final_reports(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
-    return merged_details, reports_incomplete or unfinished_units > 0
+    return merged_details, reports_incomplete or without_result.total > 0
+
+
+def _print_tests_without_result(
+    console: Console, without_result: WithoutResult, *, isolation_hint: bool
+) -> None:
+    """Say in one line that the end of a test process left tests that did not run."""
+    if without_result.uncollected:
+        left = f"tests in {without_result.uncollected} target(s) that could not be collected" + (
+            f" and {len(without_result.tests)} other test(s)" if without_result.tests else ""
+        )
+    elif without_result.tests:
+        left = f"{len(without_result.tests)} test(s)"
+    else:
+        return
+    hint = " Use --isolation auto to run the tests after a crash." if isolation_hint else ""
+    console.print(
+        f"[red]INCOMPLETE[/red] {left} did not run, because the test process ended early.{hint}"
+    )
 
 
 def _append_run_errors_to_junit(
-    path: Path, unfinished_units: int, workers: Mapping[str, Any] | None
+    path: Path, without_result: WithoutResult, workers: Mapping[str, Any] | None
 ) -> None:
     for target in (workers or {}).get("targets", ()):
         if lost := target.get("lost"):
@@ -3276,9 +3300,16 @@ def _append_run_errors_to_junit(
                 f"the token of worker {target['id']} was lost ({lost['reason']}); results can"
                 f" be wrong in: {', '.join(lost['unconfirmed_units'])}",
             )
-    if unfinished_units:
+    if without_result.units:
         append_junit_incomplete_case(
-            path, f"the run ended before {unfinished_units} test unit(s) had a result"
+            path, f"the run ended before {without_result.units} test unit(s) had a result"
+        )
+    if without_result.tests or without_result.uncollected:
+        names = [*without_result.tests]
+        if without_result.uncollected:
+            names.append(f"tests in {without_result.uncollected} target(s) without a list of tests")
+        append_junit_incomplete_case(
+            path, f"did not run, because the test process ended early: {', '.join(names)}"
         )
 
 
@@ -3410,10 +3441,11 @@ def _run_isolated_pytest_units_impl(
         unit: {normalize_nodeid(_absolute_nodeid(_unit_file_key(unit), n)) for n in nodeids}
         for unit, nodeids in (deselect_by_file or {}).items()
     }
-    file_test_counts: dict[str, int] = {}
+    tests_by_file: dict[str, list[str]] = {}
     for item in collected_items or ():
         file_key = normalize_policy_file_key(item.file_path)
-        file_test_counts[file_key] = file_test_counts.get(file_key, 0) + 1
+        tests_by_file.setdefault(file_key, []).append(name_in_file(item.nodeid))
+    file_test_counts = {file_key: len(tests) for file_key, tests in tests_by_file.items()}
     if unit_test_counts:
         for k, v in unit_test_counts.items():
             norm_k = normalize_policy_file_key(k)
@@ -3421,7 +3453,7 @@ def _run_isolated_pytest_units_impl(
             file_test_counts[k] = v
             file_test_counts[norm_k] = v
             file_test_counts[unit_k] = v
-    group_units = _class_and_function_units(units, collected_items or ())
+    group_units = _class_and_function_units(units, tests_by_file)
     _shard_identity = shard_binding.fingerprint_payload() if shard_binding is not None else None
     if workers:
         # Several targets were used, so no single-target run may continue this one.
@@ -3590,6 +3622,65 @@ def _run_isolated_pytest_units_impl(
 
     per_unit_details: dict[str, dict[str, Any]] = {}
     executed_units: set[str] = set()
+    known_tests: dict[str, list[str] | None] = {}
+    shard_tests = dict(shard_binding.raw_nodeids_by_file) if shard_binding is not None else {}
+
+    def tests_of(unit: str, *, collect: bool = False) -> list[str] | None:
+        """Return the enabled tests of a unit, by their name in the file, or None."""
+        if unit not in known_tests:
+            tests = [name_in_file(nodeid) for nodeid in shard_tests.get(unit, ())]
+            tests = tests or tests_in_unit(unit, tests_by_file)
+            if not tests and not collect:
+                return None
+            if not tests:
+                collection_env = {**env, "PKCS11_CHECK_NO_COLLECTION_CACHE": "1"}
+                with contextlib.suppress(OSError, ValueError):
+                    found = collect_pytest_item_metadata([unit], pytest_args, env=collection_env)
+                    tests = [name_in_file(item.nodeid) for item in found]
+            disabled = {name_in_file(nodeid) for nodeid in deselect_by_file.get(unit, ())}
+            known_tests[unit] = [t for t in tests if t not in disabled] if tests else None
+        return known_tests[unit]
+
+    def ended_early(result: FileRunResult) -> bool:
+        """Whether the test process may have left tests that did not run."""
+        if result.status in {"crashed", "timeout"}:
+            return True
+        # Exit codes 2 to 4 are errors of pytest itself, which has reported them.
+        return not result.completion_verified and result.returncode not in {2, 3, 4}
+
+    def tests_left(unit: str) -> list[str]:
+        """Return the tests of a unit that have no result and are no units themselves."""
+        done = tests_with_a_result(state, state_file, unit)
+        file_key = _unit_file_key(unit)
+        done.update(name_in_file(u) for u in units if _unit_file_key(u) == file_key)
+        path = unit.partition("::")[0]
+        return [f"{path}::{test}" for test in tests_of(unit) or () if test not in done]
+
+    def without_result() -> WithoutResult:
+        open_units = units_without_final_result(units, state)
+        targets = {result.target for result in state.results}
+        tests: dict[str, None] = {}
+        uncollected = set()
+        for result in state.results:
+            unit = result.target
+            single = "::" in unit and unit not in group_units and granularity != "file"
+            if single or not ended_early(result):
+                continue
+            if f"{unit}::{UNCOLLECTED}" in targets:
+                continue
+            if tests_of(unit) is None:
+                # With another granularity the unit was tried again until it was finished.
+                if granularity == "file" and unit not in open_units:
+                    uncollected.add(unit)
+            elif left := tests_left(unit):
+                tests.update(dict.fromkeys(left))
+                open_units.discard(unit)
+        return WithoutResult(len(open_units), tuple(tests), len(uncollected))
+
+    if resume and granularity == "file":
+        for result in state.results:
+            if ended_early(result):
+                tests_of(result.target, collect=True)
     available_mechanisms = _load_available_mechanisms(pytest_args)
     recovery_controller = _build_recovery_controller(recovery_config, pytest_args)
     recovery_enabled = isinstance(recovery_controller, RecoveryController)
@@ -3611,6 +3702,8 @@ def _run_isolated_pytest_units_impl(
             provenance=provenance,
             parent_provenance_record=parent_provenance_record,
             on_summary_saved=on_summary_saved,
+            without_result=without_result(),
+            isolation_hint=granularity == "file",
         )
 
     exit_code = max(
@@ -3666,9 +3759,83 @@ def _run_isolated_pytest_units_impl(
                 max_crashes_per_file=max_crashes_per_file,
                 baseline_fingerprint=baseline_fingerprint,
                 shard_identity=_shard_identity,
-                details=per_unit_details,
+                tests_left=lambda other: tests_left(other) if other in group_units else None,
             ):
                 save_run_state(state_file, state)
+
+        def stop_at_crash_limit(
+            crash_count: int,
+            detail: dict[str, Any] | None,
+            left_out: set[str],
+            *,
+            returncode: int,
+            duration_s: float,
+            verified: bool,
+        ) -> None:
+            """Finish a unit with too many crashes and name its tests that did not run."""
+            if detail is not None:
+                per_unit_details[unit] = detail
+            _record_result(
+                state,
+                FileRunResult(
+                    target=unit,
+                    status="crashed",
+                    returncode=returncode,
+                    duration_s=duration_s,
+                    completion_verified=verified,
+                    stderr=f"per-file crash limit reached after {crash_count} confirmed crashes",
+                ),
+            )
+            unit_path = unit.partition("::")[0]
+            error = "direct pytest collection returned no node IDs after crash limit"
+            try:
+                collected = discover_pytest_units(
+                    [unit],
+                    Path(unit).parent,
+                    granularity="test",
+                    pytest_args=pytest_args,
+                    env=env,
+                )
+            except (OSError, ValueError) as exc:
+                collected = []
+                error = str(exc) or type(exc).__name__
+            if collected:
+                # A test that is also a target of its own has a result or gets one.
+                done = tests_with_a_result(state, state_file, unit)
+                done.update(name_in_file(nodeid) for nodeid in left_out)
+                file_key = _unit_file_key(unit)
+                done.update(name_in_file(u) for u in units if _unit_file_key(u) == file_key)
+                limited = [
+                    _absolute_nodeid(unit_path, nodeid)
+                    for nodeid in collected
+                    if name_in_file(nodeid) not in done
+                ]
+                error = ""
+            else:
+                limited = [f"{unit}::{UNCOLLECTED}"]
+            for target in limited:
+                _record_result(
+                    state,
+                    FileRunResult(
+                        target=target,
+                        status="crash_limited",
+                        returncode=0,
+                        duration_s=0.0,
+                        stderr=error,
+                    ),
+                )
+            save_run_state(state_file, state)
+            console.print(
+                "[yellow]Adaptive isolation:[/yellow] reached the per-file crash limit for "
+                f"{Path(unit).name} ({crash_count}/{max_crashes_per_file}); "
+                "moving to the next unit."
+            )
+
+        def crashes_of_other_units() -> int:
+            """Count the crashes of the file's other class, function and test units."""
+            if "::" not in unit:
+                return 0
+            return _count_test_level_crashes_for_file(state, _unit_file_key(unit), except_unit=unit)
 
         while (
             lane is not None
@@ -3974,6 +4141,9 @@ def _run_isolated_pytest_units_impl(
                         escalate = False
                         retry_count = 0
                         confirmed_crash_returncode: int | None = None
+                        to_crash_output = ""
+                        # The first timeout counts for the crash limit too.
+                        to_crash_count = crashes_of_other_units() + 1
                         all_confirmation_completion_verified = True
 
                         try:
@@ -4136,7 +4306,23 @@ def _run_isolated_pytest_units_impl(
                                         "returncode": confirm_rc,
                                         "completion_verified": confirm_completion_verified,
                                     }
-                                    if culprit_outcome in {
+                                    if iter_status == "crashed" and confirm_status not in {
+                                        "crashed",
+                                        "timeout",
+                                    }:
+                                        # The crash stays a finding of the test that ran.
+                                        to_culprit_entry["outcome"] = culprit_outcome = "crashed"
+                                        to_culprit_entry["isolation_outcome"] = (
+                                            "passed-in-isolation"
+                                            if confirm_status == "passed"
+                                            else "failed-in-isolation"
+                                        )
+                                        to_culprit_entry["longrepr"] = (
+                                            "The test process crashed while this test was active; "
+                                            "the test did not crash in isolation. "
+                                            f"Original crash detail: {to_crash_output}"
+                                        )
+                                    elif culprit_outcome in {
                                         "crashed",
                                         "timeout",
                                         "failed",
@@ -4158,8 +4344,44 @@ def _run_isolated_pytest_units_impl(
                                         to_accum_detail["incomplete"] = True
                                         to_accum_detail["harness_error"] = True
                                     if culprit_outcome == "crashed":
-                                        confirmed_crash_returncode = confirm_rc
+                                        confirmed_crash_returncode = (
+                                            confirm_rc
+                                            if confirm_status == "crashed"
+                                            else iter_returncode
+                                        )
                                     to_deselect.add(culprit)
+                                elif iter_status == "crashed":
+                                    # No test was running, as in the final C_Finalize.
+                                    confirmed_crash_returncode = iter_returncode
+                                    to_accum_detail = _merge_special_entries_into_detail(
+                                        to_accum_detail,
+                                        [
+                                            {
+                                                "nodeid": unit,
+                                                "outcome": "crashed",
+                                                "evidence_type": "provider",
+                                                "returncode": iter_returncode,
+                                                "longrepr": (
+                                                    "The test process crashed while no test was "
+                                                    f"running. Detail: {to_crash_output}"
+                                                ),
+                                            }
+                                        ],
+                                    )
+                                if iter_status == "crashed" and (
+                                    0 < max_crashes_per_file <= to_crash_count
+                                ):
+                                    stop_at_crash_limit(
+                                        to_crash_count,
+                                        _ensure_timeout_recorded(to_accum_detail, unit),
+                                        to_deselect,
+                                        returncode=iter_returncode,
+                                        duration_s=duration_s + total_retry_dur,
+                                        verified=all_confirmation_completion_verified,
+                                    )
+                                    exit_code = 1
+                                    index += 1
+                                    break
 
                                 # -- check exit conditions --
                                 if not culprit and not completed:
@@ -4232,7 +4454,7 @@ def _run_isolated_pytest_units_impl(
                                 iter_status = retry_status
                                 iter_returncode = retry_rc
 
-                                if retry_status != "timeout":
+                                if retry_status not in {"timeout", "crashed"}:
                                     # Retry completed (pass or fail) - merge
                                     (
                                         final_detail,
@@ -4350,10 +4572,16 @@ def _run_isolated_pytest_units_impl(
                                     index += 1
                                     break  # exit retry loop
 
-                                # Retry also timed out - loop
+                                # Retry also timed out or crashed - loop
                                 retry_count += 1
+                                to_crash_count += 1
+                                to_crash_output = (
+                                    retry_err.strip()
+                                    or retry_out.strip()
+                                    or f"exit code {retry_rc}"
+                                )
                                 console.print(
-                                    f"[red]RETRY TIMEOUT[/red] {unit} "
+                                    f"[red]RETRY {retry_status.upper()}[/red] {unit} "
                                     f"(attempt {retry_count}/{_MAX_TIMEOUT_RETRIES})"
                                 )
                                 to_iter_jsonl = retry_jsonl_path
@@ -4413,6 +4641,8 @@ def _run_isolated_pytest_units_impl(
 
                     if granularity in {"mixed", "test"} and "::" in unit:
                         limit_rest_of_file()
+                    if granularity == "file":
+                        tests_of(unit, collect=True)
 
                     console.print(f"[red]TIMEOUT[/red] {unit} ({duration_s:.1f}s)")
                     exit_code = 1
@@ -4503,6 +4733,8 @@ def _run_isolated_pytest_units_impl(
                 save_run_state(state_file, state)
                 if detail is not None:
                     per_unit_details[unit] = detail
+                if granularity == "file" and ended_early(result):
+                    tests_of(unit, collect=True)
 
                 if not completion_verified:
                     console.print(
@@ -4546,18 +4778,7 @@ def _run_isolated_pytest_units_impl(
                         # crash culprits, until the file passes or exit
                         # conditions are met.
                         deselect_set: set[str] = set(unit_disabled_nodeids)
-                        # Other class, function and test units of the file count too.
-                        crash_count = (
-                            _count_test_level_crashes_for_file(
-                                replace(
-                                    state, results=[r for r in state.results if r.target != unit]
-                                ),
-                                _unit_file_key(unit),
-                                per_unit_details,
-                            )
-                            if "::" in unit
-                            else 0
-                        )
+                        crash_count = crashes_of_other_units()
                         accumulated_detail: dict[str, Any] | None = None
                         total_retry_dur = 0.0
                         iter_jsonl_path: Path | None = crash_jsonl_path
@@ -4777,85 +4998,13 @@ def _run_isolated_pytest_units_impl(
                                         max_crashes_per_file > 0
                                         and crash_count >= max_crashes_per_file
                                     ):
-                                        if accumulated_detail is not None:
-                                            per_unit_details[unit] = accumulated_detail
-                                        _record_result(
-                                            state,
-                                            FileRunResult(
-                                                target=unit,
-                                                status="crashed",
-                                                returncode=returncode,
-                                                duration_s=(duration_s + total_retry_dur),
-                                                completion_verified=(
-                                                    all_confirmation_completion_verified
-                                                ),
-                                                stderr=(
-                                                    "per-file crash limit reached after "
-                                                    f"{crash_count} confirmed crashes"
-                                                ),
-                                            ),
-                                        )
-                                        unit_path = unit.partition("::")[0]
-                                        collection_error: str | None
-                                        try:
-                                            collected_nodeids = discover_pytest_units(
-                                                [unit],
-                                                Path(unit).parent,
-                                                granularity="test",
-                                                pytest_args=pytest_args,
-                                                env=env,
-                                            )
-                                        except (OSError, ValueError) as exc:
-                                            collected_nodeids = []
-                                            collection_error = str(exc) or type(exc).__name__
-                                        else:
-                                            collected_nodeids = [
-                                                _absolute_nodeid(unit_path, nodeid)
-                                                for nodeid in collected_nodeids
-                                            ]
-                                            deselect_set = {
-                                                _absolute_nodeid(unit_path, nodeid)
-                                                for nodeid in deselect_set
-                                            }
-                                            collection_error = (
-                                                "direct pytest collection returned no node IDs "
-                                                "after crash limit"
-                                                if not collected_nodeids
-                                                else None
-                                            )
-                                        if collection_error is not None:
-                                            _record_result(
-                                                state,
-                                                FileRunResult(
-                                                    target=(
-                                                        f"{unit}::[pkcs11-check-crash-limited-"
-                                                        "uncollected]"
-                                                    ),
-                                                    status="crash_limited",
-                                                    returncode=0,
-                                                    duration_s=0.0,
-                                                    stderr=collection_error,
-                                                ),
-                                            )
-                                        else:
-                                            for nodeid in collected_nodeids:
-                                                if nodeid not in deselect_set:
-                                                    _record_result(
-                                                        state,
-                                                        FileRunResult(
-                                                            target=nodeid,
-                                                            status="crash_limited",
-                                                            returncode=0,
-                                                            duration_s=0.0,
-                                                        ),
-                                                    )
-                                        save_run_state(state_file, state)
-                                        console.print(
-                                            "[yellow]Adaptive isolation:[/yellow] "
-                                            f"reached the per-file crash limit for "
-                                            f"{Path(unit).name} "
-                                            f"({crash_count}/{max_crashes_per_file}); "
-                                            "moving to the next unit."
+                                        stop_at_crash_limit(
+                                            crash_count,
+                                            accumulated_detail,
+                                            deselect_set,
+                                            returncode=returncode,
+                                            duration_s=duration_s + total_retry_dur,
+                                            verified=all_confirmation_completion_verified,
                                         )
                                         exit_code = 1
                                         index += 1
@@ -5130,7 +5279,6 @@ def _run_isolated_pytest_units_impl(
                     and status in {"crashed", "timeout"}
                 ):
                     limit_rest_of_file()
-
                 exit_code = 1
                 console.print(f"[red]{status.upper()}[/red] {unit} ({duration_s:.1f}s)")
                 if stop_on_failure:
@@ -5181,6 +5329,10 @@ def _run_isolated_pytest_units_impl(
         if pool is not None:
             _order_by_unit(state)
             save_run_state(state_file, state)
+        left = without_result()
+        if profile_unstarted:
+            left = replace(left, units=0)  # the report counts these as unstarted
+        _print_tests_without_result(console, left, isolation_hint=granularity == "file")
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,
@@ -5196,9 +5348,7 @@ def _run_isolated_pytest_units_impl(
             profile_unstarted_units=profile_unstarted,
             profile_limit_reason=profile_limit_reason,
             workers=pool.report() if pool is not None else None,
-            unfinished_units=0
-            if profile_unstarted
-            else len(units_without_final_result(units, state)),
+            without_result=left,
         )
 
     if exit_code == 0 and reports_incomplete and report_config is None:

@@ -773,11 +773,11 @@ def _special_test_entry_from_result(result: FileRunResult) -> dict[str, Any] | N
 
 
 def _is_found_inside(entry: Mapping[str, Any], detail: Mapping[str, Any]) -> bool:
-    """Whether the crash of a class or function unit is recorded for a test inside it."""
-    selector = normalize_nodeid(str(entry["nodeid"])).partition("::")[2]
+    """Whether ``detail`` of a class or function unit has its crash at a test inside it."""
+    selector = str(entry["nodeid"]).partition("::")[2]
     return bool(selector) and any(
         record.get("outcome") == entry["outcome"]
-        and normalize_nodeid(str(record.get("nodeid", "")))
+        and str(record.get("nodeid", ""))
         .partition("::")[2]
         .startswith((f"{selector}::", f"{selector}["))
         for record in detail.get("tests", ())

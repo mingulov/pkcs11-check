@@ -46,7 +46,9 @@ Mode summary:
 
 - `--isolation auto`: CLI default and safe default, using per-file isolation unless a file is marked
   `subprocess_per_test` or was previously promoted by the adaptive policy file
-- `--isolation file`: one subprocess per file
+- `--isolation file`: one subprocess per file, without a retry. A crash or timeout ends the file:
+  its other tests do not run, and the run is incomplete (see
+  [below](#tests-that-did-not-run)). Use `auto` to run them.
 - `--isolation test`: one subprocess per collected pytest test nodeid
 - `--isolation none`: fastest path, but it falls back to in-process `pytest.main(...)` and is not
   crash-safe
@@ -213,6 +215,10 @@ uv run pkcs11-check test \
 
 `0` disables the cap and keeps running every collected nodeid from an escalated file.
 
+Class, function and test targets of one file share its limit, also after `--resume`. The report
+names every test that the limit leaves out as `crash_limited`. A test that already has a result
+as a target of its own keeps that result.
+
 You can override it:
 
 ```bash
@@ -253,6 +259,19 @@ crash-limited runs. In JUnit, the same unit is an `<error type="incomplete">` wi
 `report log completion could not be verified` and counts as an error, not a failure or skip.
 Recovered runs may also include top-level `attempt_history` and `recovery_events`; those are
 evidence, not alternate current unit verdicts.
+
+### Tests that did not run
+
+A test process that ends early can leave tests that never started. With `--isolation file` these
+are the tests after a crash or timeout. The run then says how many there are, and:
+
+- `unfinished_tests` in the JSON report has their names, and `unfinished_units` counts them;
+- `summary.incomplete` is `true`;
+- the JUnit report has an `<error type="incomplete">` with the names.
+
+If the tests of the file cannot be collected, their number is unknown. The file then counts as
+one unfinished unit. The exit code stays that of the crash or timeout. A resumed run does not run
+these tests and reports them again.
 
 You can inspect saved state or adaptive policy files directly:
 

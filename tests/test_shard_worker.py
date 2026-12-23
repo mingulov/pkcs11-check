@@ -1399,6 +1399,11 @@ def test_worker_file_crash_unstarted_remainder_unaccounted(tmp_path, qe3_so, mon
     receipt = _receipt(attempt_dir)
     assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert "test_pair.py::test_after" in receipt.unaccounted_nodeids
+    # results.json names the same tests as the receipt.
+    results = json.loads((attempt_dir / "results.json").read_text(encoding="utf-8"))
+    names = [name.rpartition("/")[2] for name in results["unfinished_tests"]]
+    assert names == list(receipt.unaccounted_nodeids)
+    assert results["unfinished_units"] == 1 and results["summary"]["incomplete"] is True
     outcomes = _outcomes_map(attempt_dir)
     assert outcomes.get("test_pair.py::test_sess") in {"passed", "crashed"}
     assert "test_pair.py::test_after" not in outcomes

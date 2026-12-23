@@ -9,7 +9,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from xml.etree import ElementTree as ET  # nosec B405
@@ -360,6 +360,7 @@ def write_isolated_json_report(
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
     workers: Mapping[str, Any] | None = None,
     unfinished_units: int = 0,
+    unfinished_tests: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Write an aggregated JSON report for an isolated run in unified format."""
     payload = _build_isolated_json_payload(
@@ -376,6 +377,7 @@ def write_isolated_json_report(
         profile_limit_reason=profile_limit_reason,
         workers=workers,
         unfinished_units=unfinished_units,
+        unfinished_tests=unfinished_tests,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -402,6 +404,7 @@ def _build_isolated_json_payload(
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
     workers: Mapping[str, Any] | None = None,
     unfinished_units: int = 0,
+    unfinished_tests: Sequence[str] = (),
 ) -> dict[str, Any]:
     details = per_unit_details or {}
 
@@ -539,7 +542,7 @@ def _build_isolated_json_payload(
             entry
             for result in file_results
             if (entry := _special_test_entry_from_result(result)) is not None
-            and not _is_found_inside(entry, merged_detail)
+            and not _is_found_inside(entry, details.get(result.target, {}))
         ]
         detail = _merge_special_entries_into_detail(merged_detail, special_entries)
         counts = detail.get("counts")
@@ -726,6 +729,8 @@ def _build_isolated_json_payload(
         }
     if unfinished_units:
         payload["unfinished_units"] = unfinished_units
+    if unfinished_tests:
+        payload["unfinished_tests"] = list(unfinished_tests)
     if selection is not None:
         payload["selection"] = selection.to_dict()
     if disabled_baseline is not None:

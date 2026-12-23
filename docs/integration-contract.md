@@ -58,7 +58,8 @@ the evidence through resume and merge, which exit `1` the same way.
   "recovery_events": [ ... ],  // optional confirmed daemon deaths
   "coverage": { ... },         // optional, == coverage.json
   "run": { ... },              // optional invocation clock; not synthesized by merge
-  "unfinished_units": 2,       // optional, only when units have no result (see below)
+  "unfinished_units": 2,       // optional, only when units or tests have no result (see below)
+  "unfinished_tests": [ ... ], // optional, node-ids of tests that did not run (see below)
   "shards": { ... }            // present only for merged (pooled) runs
 }
 ```
@@ -69,6 +70,12 @@ the evidence through resume and merge, which exit `1` the same way.
   that was cut off while it was retried after a crash is listed with what is known, and stays
   incomplete after `--resume`. A merge adds the numbers up. The key is absent when every unit
   has a final result.
+- `unfinished_tests` names the tests that did not run because their test process crashed, timed
+  out or ended early and was not started again. This is what happens with `--isolation file`
+  and `--stop-on-failure`. Each of them counts in `unfinished_units` and none of them in
+  `summary.total`. A unit whose tests cannot be collected counts once and has no names. In a
+  planned shard the list has the same tests as `unaccounted_nodeids` of the receipt when a file
+  ends early. A merge joins the lists.
 - `status` ∈ `passed | failed | crashed | timeout | empty | escalated | crash_limited`.
   `escalated` means a file-level crash was expanded to per-test isolation;
   `crash_limited` means remaining tests were abandoned after the configured crash budget.
