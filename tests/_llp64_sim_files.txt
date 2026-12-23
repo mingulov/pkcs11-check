@@ -21,6 +21,7 @@ tests/test_honest_region_contract.py
 tests/test_keygen_template_contract.py
 tests/test_logout_object_lifetime_contract.py
 tests/test_native_contract_fixture.py
+tests/test_nested_template_depth_contract.py
 tests/test_object_identity_contract.py
 tests/test_object_membership_contract.py
 tests/test_object_policy_effect_contract.py

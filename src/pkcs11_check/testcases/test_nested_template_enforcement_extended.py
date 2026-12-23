@@ -114,6 +114,8 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
@@ -121,6 +123,7 @@ from pkcs11_check.testcases.conftest import (
     negative_rv_record,
     skip_unless_mechanism_flag,
 )
+from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
 pytestmark = pytest.mark.compliance
 
@@ -987,3 +990,41 @@ class TestUnwrapTemplateRepeatedAttributes:
                 if handle:
                     destroy_quietly(rs.raw, rs.sh, handle)
         C.raise_strongest(C.get_records())
+
+
+class TestDeeplyNestedTemplates:
+    """A well-formed template nested several levels deep must not crash or hang the module."""
+
+    pytestmark = [pytest.mark.security, pytest.mark.subprocess]
+
+    @pytest.mark.parametrize("depth", [1, 8, 80])
+    def test_nested_template_depth(self, p11_config: Any, depth: int) -> None:
+        """Search and create with CKA_WRAP_TEMPLATE nested inside itself (depth 1 is the control).
+
+        PKCS#11 v3.2 defines CKA_WRAP_TEMPLATE as an array of attributes and names no depth
+        limit, so any return code is accepted. A crash or a hang fails, and so does a module
+        whose ordinary search no longer works afterwards.
+        """
+        result = run_probe(
+            "nested_template_depth",
+            {"module_path": str(p11_config.module), "depth": depth},
+            pin=pin_from_config(p11_config),
+            timeout=30,
+            coverage="session",
+            interface=getattr(p11_config, "interface", "auto"),
+        )
+        context = f"attribute template nested {depth} deep"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        after = [line for line in result.stdout.splitlines() if line.startswith("AFTER_RV:")]
+        if not after:
+            classify("probe_incomplete", label=f"{context}: the probe did not finish")
+        rv = int(after[0].removeprefix("AFTER_RV:"), 0)
+        if rv != CKR_OK:
+            classify(
+                "self_contradiction",
+                kind="lifecycle",
+                label=f"{context}: an ordinary object search fails afterwards",
+                operation="C_FindObjectsInit",
+                expected=CKR_OK,
+                actual=rv,
+            )
