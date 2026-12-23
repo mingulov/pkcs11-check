@@ -185,7 +185,12 @@ def test_functional_smoke_policy_is_gating(job: str) -> None:
         assert "pkcs11-check test" not in info["run"]
         assert "check_smoke_results.py" not in info["run"]
     assert not jobs[job].get("continue-on-error") and not step.get("continue-on-error")
-    assert "if" not in step
+    # The Windows job runs the meta suite in two parts; the smoke runs once, with part 1.
+    if job == "smoke-windows":
+        assert 1 in jobs[job]["strategy"]["matrix"]["part"]
+        assert step["if"] == "matrix.part == 1"
+    else:
+        assert "if" not in step
     run = step["run"]
     marker = '--marker "not security"'
     if job == "smoke-windows":

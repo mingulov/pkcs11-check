@@ -30,7 +30,7 @@ from pkcs11_check.core.test_selection import (
 from tests._child_crash import CRASH
 
 # Real child processes: slow to start on Windows.
-pytestmark = pytest.mark.timeout(300)
+pytestmark = [pytest.mark.timeout(300), pytest.mark.independent_tests]
 
 Mode = Literal["auto", "file", "test"]
 
