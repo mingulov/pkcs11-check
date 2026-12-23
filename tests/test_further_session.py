@@ -21,7 +21,12 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_ALREADY_LOGGED_IN,
 )
 from pkcs11_check.testcases import _further_session as further
-from pkcs11_check.testcases import test_access, test_concurrent_sessions, test_pin
+from pkcs11_check.testcases import (
+    test_access,
+    test_concurrent_sessions,
+    test_pin,
+    test_session_info,
+)
 from pkcs11_check.testcases import test_finalize_live_threads as finalize
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from tests._skip_assert import assert_skips
@@ -30,9 +35,9 @@ from tests.test_limited_sessions import FIXTURE_SESSION, INFINITE, UNKNOWN, Limi
 RO = int(CKF_SERIAL_SESSION)
 RW = int(CKF_SERIAL_SESSION | CKF_RW_SESSION)
 
-# Declarations that cannot explain the refusal of a second session.
-BROKEN = [(INFINITE, INFINITE)]
-BROKEN_IDS = ["declares-no-limit"]
+# Declarations that do not explain the refusal of a second session.
+ODD = [(5, 5), (INFINITE, INFINITE)]
+ODD_IDS = ["declares-more", "declares-no-limit"]
 
 
 @pytest.fixture(autouse=True)
@@ -62,10 +67,11 @@ def _rs(token: Token) -> Any:
     return SimpleNamespace(raw=token, sh=FIXTURE_SESSION, slot_id=0)
 
 
-def _reported_as_broken() -> None:
-    (record,) = classification.get_records()
-    assert (record.reason, record.kind) == ("self_contradiction", "metadata")
-    assert record.operation == "C_OpenSession"
+def _only_noted() -> None:
+    """A test about something else leaves the judgement to the test about the limits."""
+    assert classification.get_records() == []
+    notes = [each.description for each in compliance.get_notes()]  # one for each kind of session
+    assert notes and all("CKR_SESSION_COUNT, but the token declares" in each for each in notes)
 
 
 def _only_own(token: Token) -> None:
@@ -111,24 +117,39 @@ def test_any_other_code_keeps_its_verdict(open_one: Callable[[Any], object]) -> 
     _only_own(token)
 
 
-@pytest.mark.parametrize("says", BROKEN, ids=BROKEN_IDS)
-@pytest.mark.parametrize(
-    "open_one",
-    [
-        lambda rs: further.further_or_own_session(rs).__enter__(),
-        further.open_alongside,
-        further.open_in_place,
-    ],
-    ids=["own", "alongside", "in-place"],
-)
-def test_a_refusal_without_a_declared_maximum_fails(
-    open_one: Callable[[Any], object], says: tuple[int, int]
-) -> None:
+@pytest.mark.parametrize("says", ODD, ids=ODD_IDS)
+def test_an_odd_refusal_is_noted_and_the_test_goes_on(says: tuple[int, int]) -> None:
     token = Token(1, says=says)
-    with pytest.raises(pytest.fail.Exception, match="CKR_SESSION_COUNT"):
-        open_one(_rs(token))
-    _reported_as_broken()
+    with further.further_or_own_session(_rs(token)) as sh:
+        assert sh == FIXTURE_SESSION
+    assert_skips(further.open_alongside, _rs(token))
     _only_own(token)
+    _only_noted()
+
+
+def _judge_limits(token: Token) -> None:
+    test_session_info.TestSessionInfo().test_a_second_session_is_refused_only_with_a_limit(
+        _rs(token)
+    )
+    _only_own(token)
+
+
+def test_the_test_about_the_limits_judges_a_token_that_declares_none() -> None:
+    with pytest.raises(pytest.fail.Exception, match="CKR_SESSION_COUNT"):
+        _judge_limits(Token(1, says=(INFINITE, INFINITE)))
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind) == ("self_contradiction", "metadata")
+    assert record.operation == "C_OpenSession"
+
+
+@pytest.mark.parametrize(
+    "token",
+    [Token(9), Token(1), Token(9, 1), Token(1, says=(5, 5)), Token(1, says=(UNKNOWN, UNKNOWN))],
+    ids=["many", "one", "one-writer", "shared", "unknown"],
+)
+def test_the_test_about_the_limits_accepts_every_possible_refusal(token: Token) -> None:
+    _judge_limits(token)
+    assert classification.get_records() == []
 
 
 def test_an_unknown_count_may_have_reached_the_maximum() -> None:
@@ -140,18 +161,6 @@ def test_an_unknown_count_may_have_reached_the_maximum() -> None:
 
     further.check_session_count_refusal(NoCount(9), 0, flags=RW)
     assert classification.get_records() == []
-
-
-def test_other_applications_may_hold_the_rest_of_the_sessions() -> None:
-    """The maximum and the count are those of one application, the refusal is of the token."""
-    token = Token(1, says=(5, 5))
-    with further.further_or_own_session(_rs(token)) as sh:
-        assert sh == FIXTURE_SESSION
-    assert_skips(further.open_alongside, _rs(token))
-    _only_own(token)
-    assert classification.get_records() == []
-    (only,) = compliance.get_notes()
-    assert "at most 5 with 1 open" in only.description
 
 
 def test_the_writer_maximum_does_not_explain_a_read_only_refusal() -> None:
@@ -166,7 +175,7 @@ def test_the_finding_can_be_sent_to_another_process() -> None:
     token = Token(1, says=(INFINITE, INFINITE))
     flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
     with pytest.raises(pytest.fail.Exception):
-        further.check_session_count_refusal(token, 0, flags=flags)
+        further.check_session_count_refusal(token, 0, flags=flags, about_limits=True)
     (record,) = classification.get_records()
     assert record.detail is not None and type(record.detail["flags"]) is int
 
@@ -227,11 +236,10 @@ def test_pin_tests_run_in_the_only_session(cls: type, name: str) -> None:
     assert classification.get_records() == []
 
 
-@pytest.mark.parametrize("says", BROKEN, ids=BROKEN_IDS)
-def test_pin_tests_report_a_broken_limit(says: tuple[int, int]) -> None:
-    with pytest.raises(pytest.fail.Exception):
-        test_pin.TestWrongPIN().test_wrong_pin_rejected(_rs(Token(1, says=says)))
-    _reported_as_broken()
+@pytest.mark.parametrize("says", ODD, ids=ODD_IDS)
+def test_pin_tests_go_on_after_an_odd_refusal(says: tuple[int, int]) -> None:
+    test_pin.TestWrongPIN().test_wrong_pin_rejected(_rs(Token(1, says=says)))
+    _only_noted()
 
 
 def _concurrent(monkeypatch: pytest.MonkeyPatch, token: Token) -> list[int]:
@@ -253,21 +261,20 @@ def test_a_test_about_two_sessions_is_skipped(monkeypatch: pytest.MonkeyPatch) -
     assert classification.get_records() == []
 
 
-@pytest.mark.parametrize("says", BROKEN, ids=BROKEN_IDS)
-def test_a_test_about_two_sessions_reports_a_broken_limit(
+@pytest.mark.parametrize("says", ODD, ids=ODD_IDS)
+def test_a_test_about_two_sessions_notes_an_odd_refusal(
     monkeypatch: pytest.MonkeyPatch, says: tuple[int, int]
 ) -> None:
-    with pytest.raises(pytest.fail.Exception):
-        _concurrent(monkeypatch, Token(1, says=says))
-    _reported_as_broken()
+    assert_skips(_concurrent, monkeypatch, Token(1, says=says))
+    _only_noted()
 
 
 def test_an_earlier_skip_stays_only_for_a_possible_refusal() -> None:
     skipped = assert_skips(test_access.raw_open_session, Token(1), 0, RW)
     assert "CKR_SESSION_COUNT" in str(skipped)
-    with pytest.raises(pytest.fail.Exception):
-        test_access.raw_open_session(Token(1, says=(5, 5)), 0, RW)
-    _reported_as_broken()
+    assert compliance.get_notes() == []
+    assert_skips(test_access.raw_open_session, Token(1, says=(5, 5)), 0, RW)
+    _only_noted()
 
 
 def _child(workers: int, fit: int, *, extra: str = "", rc: int = 0) -> ProbeResult:
@@ -326,7 +333,7 @@ def test_a_finalize_leg_uses_the_sessions_there_are(monkeypatch: pytest.MonkeyPa
     assert any("instead of 4" in note.description for note in compliance.get_notes())
 
 
-def test_a_finalize_leg_reports_a_broken_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(pytest.fail.Exception):
-        _finalize(monkeypatch, Token(9, says=(INFINITE, INFINITE)))
-    _reported_as_broken()
+def test_a_finalize_leg_notes_an_odd_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    _finalize(monkeypatch, Token(9, says=(INFINITE, INFINITE)))
+    assert classification.get_records() == []
+    assert any("no practical limit" in note.description for note in compliance.get_notes())

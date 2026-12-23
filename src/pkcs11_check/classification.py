@@ -392,7 +392,25 @@ def drop_records(records: list[Classification]) -> None:
 
 def serialize(records: list[Classification]) -> list[dict[str, Any]]:
     """Serialize classification records into JSON-safe artifact dicts."""
-    return [asdict(r) for r in records]
+    return [_plain(asdict(r)) for r in records]
+
+
+def _plain(value: Any) -> Any:
+    """``value`` with numbers and text of the basic types only.
+
+    Named constants such as ``CKR_OK`` are subclasses of int, which pytest-xdist cannot send.
+    """
+    if isinstance(value, dict):
+        return {_plain(key): _plain(each) for key, each in value.items()}
+    if isinstance(value, list):
+        return [_plain(each) for each in value]
+    if isinstance(value, tuple):
+        return tuple(_plain(each) for each in value)
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return int(value)
+    return value
 
 
 def _ckr_names(codes: object) -> list[str] | None:
