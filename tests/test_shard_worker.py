@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -1401,7 +1402,7 @@ def test_worker_file_crash_unstarted_remainder_unaccounted(tmp_path, qe3_so, mon
     assert "test_pair.py::test_after" in receipt.unaccounted_nodeids
     # results.json names the same tests as the receipt.
     results = json.loads((attempt_dir / "results.json").read_text(encoding="utf-8"))
-    names = [name.rpartition("/")[2] for name in results["unfinished_tests"]]
+    names = [re.split(r"[\\/]", name)[-1] for name in results["unfinished_tests"]]
     assert names == list(receipt.unaccounted_nodeids)
     assert results["unfinished_units"] == 1 and results["summary"]["incomplete"] is True
     outcomes = _outcomes_map(attempt_dir)
