@@ -122,6 +122,7 @@ from pkcs11_check.testcases._copy_mutability import (
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases._ec_export import parse_raw_dss_or_classify
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
+from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._signature_policy import (
     signature_rejected_or_xfail,
     xfail_if_op_not_operational,
@@ -1617,7 +1618,8 @@ class TestDSABoundedWidth:
                 mechanism="CKM_DSA",
             )
             try:
-                control = verify_single(rs.raw, rs.sh, pub, CKM_DSA, digest, sig)
+                with use_of_imported_key("DSA public key"):
+                    control = verify_single(rs.raw, rs.sh, pub, CKM_DSA, digest, sig)
             except CkrAssertionError as exc:
                 # A clean refusal of the control never evaluated it -> the
                 # premise is unestablished, not_operational xfail (original RV
@@ -1939,7 +1941,8 @@ def _qc6b_baseline_signature(rs: Any, pub: int, priv: int, *, label: str) -> byt
         mechanism="CKM_DSA",
     )
     try:
-        control = verify_single(rs.raw, rs.sh, pub, CKM_DSA, _QC6B_DIGEST, sig)
+        with use_of_imported_key("DSA public key"):
+            control = verify_single(rs.raw, rs.sh, pub, CKM_DSA, _QC6B_DIGEST, sig)
     except CkrAssertionError as exc:
         xfail_if_op_not_operational(exc, f"{label}: baseline verify")
     assert_correct(

@@ -97,6 +97,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
@@ -308,7 +309,8 @@ def test_c_verify_terminates_after_rejected_dsa_signature(p11_raw_session: Any) 
     try:
         good_sig = _dsa_probe_signature()
         wrong = good_sig[:-1] + bytes([good_sig[-1] ^ 1])
-        _assert_verify_terminates(rs, pub, mechanism, msg, good_sig, wrong, "DSA")
+        with use_of_imported_key("DSA public key"):
+            _assert_verify_terminates(rs, pub, mechanism, msg, good_sig, wrong, "DSA")
     except CkrAssertionError as exc:
         xfail_if_known_ckr(
             exc, _DSA_RUNTIME_REJECT_RVS, "DSA: advertised verification is not operational"
