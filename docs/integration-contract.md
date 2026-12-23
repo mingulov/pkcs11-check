@@ -676,8 +676,9 @@ spelling only (see the version-stamp gate below).
   run did not use the set, which was fetched afterwards. `test --resume` warns
   when a run used two commits. `differential` refuses results with
   `used_commits`, also when the data never changed, as for any resume from an
-  earlier release's state file: run that provider again without `--resume`, or
-  pass `--allow-unverified-provenance`. `test` warns once when a fetched
+  earlier release's state file: run that provider again without `--resume`.
+  `--allow-unverified-provenance` also gets past the refusal, but it skips every
+  provenance check, so it can hide a real difference in test data. `test` warns once when a fetched
   commit differs from the pinned one. `framework` is `{version, dirty, source}` with `source`
   one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin),
   `git-describe`, or `package`; `environment` carries preflight facts only

@@ -211,5 +211,7 @@ def test_differential_says_what_to_do_about_a_resumed_run(tmp_path: Path) -> Non
     )
     log = tmp_path / "report.jsonl"
     log.write_text("", encoding="utf-8")
-    with pytest.raises(ValueError, match="without --resume.*--allow-unverified-provenance"):
+    with pytest.raises(
+        ValueError, match="without --resume.*--allow-unverified-provenance.*every provenance check"
+    ):
         _check_sibling(log, verify_provenance=True)

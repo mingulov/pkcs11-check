@@ -230,8 +230,9 @@ def _check_sibling(report_path: Path, *, verify_provenance: bool) -> ProvenanceF
         if _names_resumed_data(payload):
             raise ValueError(
                 f"a resumed run does not have one known test data version for all of its "
-                f"results: {results_path}. Run that provider again without --resume, or "
-                "pass --allow-unverified-provenance."
+                f"results: {results_path}. Run that provider again without --resume. "
+                "The other way, --allow-unverified-provenance, skips every provenance "
+                "check, so it can hide a real difference in test data."
             )
         raise ValueError(f"incomplete framework/test-data provenance: {results_path}")
     return fingerprint
