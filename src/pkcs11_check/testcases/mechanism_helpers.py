@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE_LEN,
     CKA_VERIFY,
+    CKF_GENERATE,
     CKK_AES,
     CKK_CDMF,
     CKK_DES,
@@ -816,6 +817,13 @@ def needs_domain_params(config: MechConfig) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _generates_own_key(entry: MechEntry, config: MechConfig) -> bool:
+    """True when the mechanism in ``entry`` is the generator of its own key."""
+    if config.keygen_mech is not None:
+        return int(config.keygen_mech) == int(entry.mech_id)
+    return not config.expected_flags or bool(config.expected_flags & CKF_GENERATE)
+
+
 def gen_symmetric_key(
     rs: Any,
     entry: MechEntry,
@@ -823,14 +831,21 @@ def gen_symmetric_key(
     *,
     extra_attrs: dict[int, Any] | None = None,
 ) -> int:
-    """Generate a symmetric (secret) key using the mechanism's keygen.
+    """Generate a symmetric (secret) key for the mechanism in ``entry``.
 
+    A key generation mechanism generates its own key. Every other mechanism takes the
+    key from the registry's generator: the mechanism under test is not a generator.
     Handles both fixed-length (DES, SEED) and variable-length (AES, Camellia)
     key types. Returns the key handle. Asserts CKR_OK.
 
     Raises pytest.skip if key size cannot be determined.
     """
     from ctypes import byref
+
+    if not _generates_own_key(entry, config):
+        handle_value, private = generate_key_from_recipe(rs, entry, config, extra_attrs=extra_attrs)
+        assert private is None, f"{entry.mech_name}: setup needs a secret key"
+        return handle_value
 
     from pkcs11_check.raw.pack import attr_ulong, template
 
