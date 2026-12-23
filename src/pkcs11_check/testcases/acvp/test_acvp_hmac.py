@@ -1,7 +1,7 @@
 """NIST ACVP HMAC test vectors - SHA-2, SHA-3 MACs.
 
 Tests HMAC signature generation using official NIST ACVP vectors.
-Requires: scripts/fetch-optional-data.sh acvp
+Requires: pkcs11-check fetch-data acvp
 
 Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 """
@@ -70,7 +70,7 @@ pytestmark = [pytest.mark.kat, pytest.mark.acvp]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
-        "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+        "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
         allow_module_level=True,
     )
 

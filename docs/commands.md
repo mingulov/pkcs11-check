@@ -510,7 +510,7 @@ pkcs11-check-report \
 Flags: `--report-log` (path, or `NAME=path`, repeatable), `--results-json` (optional, same
 forms, for crash/timeout findings), `--provider` (names the provider for the single bare-path
 form), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
-`PKCS11_CHECK_MODULE_ISSUES` env). Writes `<provider>.md` + `<provider>.jsonl` per provider, and
+`PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2). Writes `<provider>.md` + `<provider>.jsonl` per provider, and
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 

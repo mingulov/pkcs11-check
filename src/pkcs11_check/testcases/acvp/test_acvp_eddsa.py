@@ -6,7 +6,7 @@ Tests Ed25519 and Ed448:
 - Signature verification (EDDSA-SigVer-1.0)
 - Signature generation (EDDSA-SigGen-1.0)
 
-Requires: scripts/fetch-optional-data.sh acvp
+Requires: pkcs11-check fetch-data acvp
 
 Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 """
@@ -76,7 +76,7 @@ pytestmark = [pytest.mark.kat, pytest.mark.acvp]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
-        "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+        "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
         allow_module_level=True,
     )
 
