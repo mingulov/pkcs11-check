@@ -159,14 +159,14 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # private objects, second concatenation key) add their own sites, no unsafe state.
 _PINNED = CensusDigest(
     total=2745,
-    candidate_total=2166,
+    candidate_total=2167,
     file_total=311,
     statuses=(
         ("explicit_mechanism_grouping", 802),
         ("explicit_mechanism_readback", 59),
-        ("non_readback", 579),
+        ("non_readback", 578),
         ("safe_mechanism_free_readback", 323),
-        ("unresolved", 982),
+        ("unresolved", 983),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -175,11 +175,11 @@ _PINNED = CensusDigest(
         ("non_readback", 1923),
         ("safe_mechanism_free_readback", 3514),
         ("unresolved", 2882),
-        ("unsafe_inherited_readback", 22),
+        ("unsafe_inherited_readback", 23),
     ),
-    mixed_unsafe_states=22,
-    digest="b2ff2cd05a5b619d440120476847ea76782f7b492324c37afc191f3c6fcac49b",
-    candidate_digest="bec20bea3457844e88cacb4234888da3234441a61f5aa9659ea9b93c515a4628",
+    mixed_unsafe_states=23,
+    digest="8c753a0589b7b408b33cc96c95abd0e6760dd71286a43640056345bb148d5f96",
+    candidate_digest="4c6d91cc0e4cee7ce21c90c2a11306e274bf250cd3a7695c21ba266cfa1778cd",
     direct_emitter_census=(
         ("assert_correct", 302),
         ("classify", 616),

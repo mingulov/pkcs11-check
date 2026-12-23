@@ -156,5 +156,8 @@ def test_a_foreign_object_is_never_taken_for_the_staged_one() -> None:
     kept = {**_key(b"unique"), CKA_TOKEN: b"\x01"}
     module = _Module({5: user, 6: kept, 7: ours})
     assert _staged_among(module, 1, [5, 6], "unique") is None
-    assert _staged_among(module, 1, [5, 6, 7], "unique") == (7, False)
-    assert _staged_among(module, 1, [5, 99], "unique") == (99, True)
+    assert _staged_among(module, 1, [5, 6, 7], "unique") == (7, "ours")
+    assert _staged_among(module, 1, [5, 99], "unique") == (99, "gone")
+    del user[CKA_LABEL]
+    assert _staged_among(module, 1, [5, 6], "unique") == (5, "unknown")
+    assert _staged_among(module, 1, [5, 7], "unique") == (7, "ours")

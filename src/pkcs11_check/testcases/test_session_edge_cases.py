@@ -8,7 +8,7 @@ from __future__ import annotations
 import uuid
 from ctypes import byref
 from dataclasses import dataclass, field
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 import pytest
 
@@ -760,20 +760,26 @@ class TestStaleSessionHandles:
         )
 
 
-def _staged_among(raw: Any, sh: int, found: list[int], label: str) -> tuple[int, bool] | None:
-    """The hit that is the staged session object, or a handle that names nothing (True).
+def _staged_among(
+    raw: Any, sh: int, hits: list[int], label: str
+) -> tuple[int, Literal["ours", "gone", "unknown"]] | None:
+    """The hit that is the staged session object, one that names nothing, or one not shown.
 
-    For modules that number found objects anew. A search that ignores its template returns
-    objects of the user, so a hit counts as ours only by its unique label.
+    A handle number proves nothing: it may be reused, and a search that ignores its template
+    returns objects of the user. Only the unique label makes an object ours to destroy.
     """
-    for handle in found:
+    unknown: int | None = None
+    for handle in hits:
         attr = CK_ATTRIBUTE(CKA_CLASS, None, 0)
         if raw.C_GetAttributeValue(sh, handle, byref(attr), 1) == CKR_OBJECT_HANDLE_INVALID:
-            return handle, True
-        session_object = read_or_none(raw, sh, handle, CKA_TOKEN) == b"\x00"
-        if session_object and read_or_none(raw, sh, handle, CKA_LABEL) == label.encode():
-            return handle, False
-    return None
+            return handle, "gone"
+        token = read_or_none(raw, sh, handle, CKA_TOKEN)
+        shown = read_or_none(raw, sh, handle, CKA_LABEL)
+        if token == b"\x00" and shown == label.encode():
+            return handle, "ours"
+        if token is None or shown is None:
+            unknown = handle
+    return None if unknown is None else (unknown, "unknown")
 
 
 class TestActiveSearchInvalidation:
@@ -1140,13 +1146,26 @@ class TestActiveSearchInvalidation:
                             "final_rv": ckr_name(rv_fresh_final),
                         },
                     )
-                dead = False
-                if new_numbers and staged not in found:
-                    staged, dead = _staged_among(rs.raw, s2, found, search_label) or (staged, False)
-                if staged in found:
-                    # Only our own object is ever destroyed; a dead handle is not touched.
+                hits = [staged] if staged in found else found if new_numbers else []
+                if (hit := _staged_among(rs.raw, s2, hits, search_label)) is not None:
+                    staged, state = hit
+                    if state == "unknown":
+                        _xfail_stale_staging(
+                            label=label,
+                            operation="C_GetAttributeValue",
+                            expected="CKA_TOKEN and CKA_LABEL of the found object",
+                            actual="refused",
+                            summary=(
+                                f"{label}: object {staged} found after the reopen does not show "
+                                "whether it is the staged one"
+                            ),
+                            detail={"fresh_handle": s2, "staged_handle": staged, "found": found},
+                        )
+                    # Only our own object is ever destroyed.
                     liveness_rv = int(
-                        CKR_OBJECT_HANDLE_INVALID if dead else rs.raw.C_DestroyObject(s2, staged)
+                        rs.raw.C_DestroyObject(s2, staged)
+                        if state == "ours"
+                        else CKR_OBJECT_HANDLE_INVALID
                     )
                     if liveness_rv == CKR_OK:
                         _fail_stale_search(
