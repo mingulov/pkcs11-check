@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import datetime
 import os
 import subprocess
 import sys
@@ -520,3 +521,23 @@ def test_a_process_tells_about_a_few_sizes_only(tmp_path: Path) -> None:
     for size in range(16, 64):
         recipes.import_secret_key(module, 1, ck.CKK_GENERIC_SECRET, bytes(range(size)))
     assert len(rv.run_objects() or []) == shared_objects._MOST_SIZES
+
+
+def test_an_object_is_sent_again_as_it_was(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever a template may hold: numbers, bytes, text, dates and lists of mechanisms."""
+    _another_process(tmp_path)
+    module: Any = _Importer()
+    sent = {
+        ck.CKA_CLASS: ck.CKO_PUBLIC_KEY,
+        ck.CKA_KEY_TYPE: ck.CKK_RSA,
+        ck.CKA_TOKEN: False,
+        ck.CKA_LABEL: "a name",
+        ck.CKA_VALUE: b"\x00\xff" * 20,
+        ck.CKA_START_DATE: datetime.date(2026, 1, 2),
+        ck.CKA_ALLOWED_MECHANISMS: [int(ck.CKM_RSA_PKCS)],
+    }
+    recipes.create_object(module, 1, sent)
+    monkeypatch.setattr(os, "getpid", lambda: -1)
+    found = shared_objects.find_object(module, 1, sent)
+    assert found == {**sent, ck.CKA_START_DATE: "20260102"}
+    recipes.pack_attrs(found)

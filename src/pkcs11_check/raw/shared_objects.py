@@ -10,6 +10,7 @@ The value of a secret key is never written down: another ordinary one of its siz
 from __future__ import annotations
 
 import ctypes
+import datetime
 import json
 import os
 from collections.abc import Mapping
@@ -71,6 +72,19 @@ def _session_state(raw: Any, session: int) -> int | None:
     return int(info.state)
 
 
+def _written(value: Any) -> Any:
+    """``value`` of an attribute as JSON takes it. The kinds are those of ``pack.attr_auto``."""
+    if isinstance(value, bytes | bytearray | memoryview):
+        return {"hex": bytes(value).hex()}
+    if isinstance(value, datetime.date):
+        return value.strftime("%Y%m%d")
+    if isinstance(value, list | tuple):
+        return [int(each) for each in value]
+    if isinstance(value, str | bool):
+        return value
+    return int(value)
+
+
 def _entry(attrs: Mapping[Any, Any], size: int) -> dict[str, Any] | None:
     """What is written down about ``attrs``, or None if it could not be sent again."""
     kept = {attr: value for attr, value in attrs.items() if attr != CKA_CHECK_VALUE}
@@ -82,12 +96,10 @@ def _entry(attrs: Mapping[Any, Any], size: int) -> dict[str, Any] | None:
         length = len(value)
     elif kept.get(CKA_TOKEN):
         return None  # it may still exist then, and be refused as a duplicate
-    if not all(isinstance(value, bytes | int) for value in kept.values()):
+    try:
+        pairs = [[int(attr), _written(value)] for attr, value in kept.items()]
+    except TypeError:
         return None
-    pairs = [
-        [int(attr), value.hex() if isinstance(value, bytes) else value]
-        for attr, value in kept.items()
-    ]
     return {"process": os.getpid(), "size": size, "secret": length, "attrs": pairs}
 
 
@@ -124,7 +136,7 @@ def find_object(raw: Any, session: int, attrs: Mapping[Any, Any]) -> dict[Any, A
         if entry["secret"] is None and entry["process"] == os.getpid():
             continue
         its = {
-            attr: bytes.fromhex(value) if isinstance(value, str) else value
+            attr: bytes.fromhex(value["hex"]) if isinstance(value, dict) else value
             for attr, value in entry["attrs"]
         }
         if its.get(CKA_CLASS) == attrs.get(CKA_CLASS):
