@@ -28,7 +28,6 @@ _ROOT = Path(__file__).resolve().parents[1]
 #: ``token_init``: initializes a token.
 #: ``so_login``: logs in as the security officer; a wrong SO PIN can lock the token for good.
 #: ``stored_object``: creates objects that stay on the token if the test is interrupted.
-#: ``switched_off``: skipped unconditionally; review the mark before enabling the test.
 _REASONS = {
     "ckr/test_ckr_destructive.py::TestInitPINErrors": (
         "pin",
@@ -190,10 +189,6 @@ _REASONS = {
         "pin",
         ("test_set_pin_changes_pin",),
     ),
-    "test_threading.py::TestConcurrentUnderOSLocking": (
-        "switched_off",
-        ("test_concurrent_workload_os_locking",),
-    ),
     "test_token_objects.py::TestTokenObjectAttributes": (
         "stored_object",
         ("test_token_flag_readable",),
@@ -220,6 +215,7 @@ _HARMLESS = (
     "test_interface_negotiation.py::",
     "test_mutex_callback_safety.py::",
     "test_reinitialize.py::",
+    "test_threading.py::",
     "test_token_objects.py::TestTokenObjectLifecycle::test_session_object_not_visible_after_close",
 )
 

@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import hmac
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
@@ -17,8 +20,12 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
     Prehashed,
     encode_dss_signature,
 )
+from cryptography.hazmat.primitives.ciphers import algorithms
+from cryptography.hazmat.primitives.cmac import CMAC
+from cryptography.hazmat.primitives.poly1305 import Poly1305
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
@@ -36,15 +43,41 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKF_RW_SESSION,
+    CKF_SERIAL_SESSION,
     CKF_SIGN,
     CKF_VERIFY,
+    CKK_AES,
     CKK_GENERIC_SECRET,
+    CKK_POLY1305,
+    CKK_SHA3_224_HMAC,
+    CKK_SHA3_256_HMAC,
+    CKK_SHA3_384_HMAC,
+    CKK_SHA3_512_HMAC,
+    CKK_SHA224_HMAC,
     CKK_SHA256_HMAC,
+    CKK_SHA384_HMAC,
+    CKK_SHA512_224_HMAC,
+    CKK_SHA512_256_HMAC,
+    CKK_SHA512_HMAC,
+    CKK_SHA_1_HMAC,
+    CKM_AES_CMAC,
     CKM_AES_ECB,
     CKM_ECDSA,
     CKM_EDDSA,
+    CKM_POLY1305,
+    CKM_SHA3_224_HMAC,
+    CKM_SHA3_256_HMAC,
+    CKM_SHA3_384_HMAC,
+    CKM_SHA3_512_HMAC,
+    CKM_SHA224_HMAC,
     CKM_SHA256_HMAC,
     CKM_SHA256_RSA_PKCS,
+    CKM_SHA384_HMAC,
+    CKM_SHA512_224_HMAC,
+    CKM_SHA512_256_HMAC,
+    CKM_SHA512_HMAC,
+    CKM_SHA_1_HMAC,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -54,6 +87,8 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_OK,
+    CKR_OPERATION_ACTIVE,
+    CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -178,6 +213,11 @@ def _control_verify_or_classify(rs: Any, digest: bytes, sig: bytes, *, label: st
     data_buf = (ctypes.c_ubyte * len(digest))(*digest)
     sig_buf = (ctypes.c_ubyte * len(sig))(*sig)
     rv = rs.raw.C_Verify(rs.sh, data_buf, len(digest), sig_buf, len(sig))
+    _judge_control(rv, label=label, operation="C_Verify", mechanism="CKM_ECDSA")
+
+
+def _judge_control(rv: int, *, label: str, operation: str, mechanism: str) -> None:
+    """Classify the answer to a control signature or tag that must verify."""
     if rv == CKR_OK:
         return
     if rv in SIGNATURE_REJECT_RVS:
@@ -185,12 +225,12 @@ def _control_verify_or_classify(rs: Any, digest: bytes, sig: bytes, *, label: st
             "wrong_result",
             kind="crypto",
             label=label,
-            operation="C_Verify",
-            mechanism="CKM_ECDSA",
+            operation=operation,
+            mechanism=mechanism,
             expected=CKR_OK,
             actual=rv,
             summary=(
-                f"{label}: C_Verify evaluated and rejected a control signature "
+                f"{label}: {operation} evaluated and rejected a control signature "
                 f"that must verify ({ckr_name(rv)})"
             ),
         )
@@ -198,33 +238,126 @@ def _control_verify_or_classify(rs: Any, digest: bytes, sig: bytes, *, label: st
         xfail_as(
             "not_operational",
             label=label,
-            operation="C_Verify",
-            mechanism="CKM_ECDSA",
+            operation=operation,
+            mechanism=mechanism,
             actual=rv,
-            summary=f"{label}: C_Verify refused the control without evaluating ({ckr_name(rv)})",
+            summary=f"{label}: {operation} refused the control without evaluating ({ckr_name(rv)})",
         )
     if not is_standard_ckr(rv) and not is_vendor_defined_ckr(rv):
         fail_as(
             "self_contradiction",
             kind="metadata",
             label=label,
-            operation="C_Verify",
-            mechanism="CKM_ECDSA",
+            operation=operation,
+            mechanism=mechanism,
             actual=rv,
-            summary=f"{label}: C_Verify on the control returned an undefined CK_RV {ckr_name(rv)}",
+            summary=(
+                f"{label}: {operation} on the control returned an undefined CK_RV {ckr_name(rv)}"
+            ),
         )
     xfail_as(
         "nonspec_reject",
         label=label,
-        operation="C_Verify",
-        mechanism="CKM_ECDSA",
+        operation=operation,
+        mechanism=mechanism,
         expected=CKR_OK,
         actual=rv,
         summary=(
-            f"{label}: C_Verify on the control refused with defined-but-unrecognized "
+            f"{label}: {operation} on the control refused with defined-but-unrecognized "
             f"{ckr_name(rv)}; expected CKR_OK"
         ),
     )
+
+
+@dataclass(frozen=True)
+class _Mac:
+    """A MAC with one fixed length, and its tag from an independent implementation."""
+
+    name: str
+    mechanism: int
+    key_types: tuple[int, ...]
+    key: bytes
+    tag: Callable[[bytes, bytes], bytes]
+
+
+def _hmac(name: str, mechanism: int, key_type: int, digest: str) -> _Mac:
+    def tag(key: bytes, data: bytes) -> bytes:
+        return hmac.digest(key, data, digest)
+
+    return _Mac(name, mechanism, (key_type, CKK_GENERIC_SECRET), bytes(range(64)), tag)
+
+
+def _aes_cmac(key: bytes, data: bytes) -> bytes:
+    mac = CMAC(algorithms.AES(key))
+    mac.update(data)
+    return mac.finalize()
+
+
+#: Only mechanisms whose tag length is fixed. The ``_GENERAL`` ones take shorter tags.
+_MACS = (
+    _Mac("AES_CMAC", CKM_AES_CMAC, (CKK_AES,), bytes(range(16)), _aes_cmac),
+    _Mac("POLY1305", CKM_POLY1305, (CKK_POLY1305,), bytes(range(32)), Poly1305.generate_tag),
+    _hmac("SHA_1_HMAC", CKM_SHA_1_HMAC, CKK_SHA_1_HMAC, "sha1"),
+    _hmac("SHA224_HMAC", CKM_SHA224_HMAC, CKK_SHA224_HMAC, "sha224"),
+    _hmac("SHA256_HMAC", CKM_SHA256_HMAC, CKK_SHA256_HMAC, "sha256"),
+    _hmac("SHA384_HMAC", CKM_SHA384_HMAC, CKK_SHA384_HMAC, "sha384"),
+    _hmac("SHA512_HMAC", CKM_SHA512_HMAC, CKK_SHA512_HMAC, "sha512"),
+    _hmac("SHA512_224_HMAC", CKM_SHA512_224_HMAC, CKK_SHA512_224_HMAC, "sha512_224"),
+    _hmac("SHA512_256_HMAC", CKM_SHA512_256_HMAC, CKK_SHA512_256_HMAC, "sha512_256"),
+    _hmac("SHA3_224_HMAC", CKM_SHA3_224_HMAC, CKK_SHA3_224_HMAC, "sha3_224"),
+    _hmac("SHA3_256_HMAC", CKM_SHA3_256_HMAC, CKK_SHA3_256_HMAC, "sha3_256"),
+    _hmac("SHA3_384_HMAC", CKM_SHA3_384_HMAC, CKK_SHA3_384_HMAC, "sha3_384"),
+    _hmac("SHA3_512_HMAC", CKM_SHA3_512_HMAC, CKK_SHA3_512_HMAC, "sha3_512"),
+)
+_MAC_DATA = b"data for a tag of the wrong length"
+
+
+def _import_mac_key(rs: Any, mac: _Mac) -> int:
+    """Import the fixed key; the module advertises the MAC, so a refusal is recorded."""
+    refusal: CkrAssertionError | None = None
+    for key_type in mac.key_types:
+        try:
+            return import_secret_key(
+                rs.raw,
+                rs.sh,
+                key_type,
+                mac.key,
+                attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
+            )
+        except CkrAssertionError as exc:
+            if not is_standard_ckr(exc.rv) and not is_vendor_defined_ckr(exc.rv):
+                raise
+            refusal = exc
+    assert refusal is not None
+    xfail_as(
+        "not_operational",
+        label=f"CKM_{mac.name}: key import",
+        operation="C_CreateObject",
+        mechanism=f"CKM_{mac.name}",
+        actual=refusal.rv,
+        summary=f"CKM_{mac.name}: the key was refused with {ckr_name(refusal.rv)}",
+    )
+
+
+def _verify_mac(
+    raw: Any, session: int, mac: _Mac, key: int, tag: bytes, *, multipart: bool
+) -> tuple[str, int]:
+    """Verify one tag; return the function that gave the answer, and the answer."""
+    mech = mech_simple(mac.mechanism)
+    rv = raw.C_VerifyInit(session, mech.byref(), key)
+    if rv != CKR_OK:
+        return "C_VerifyInit", rv
+    data = (ctypes.c_ubyte * len(_MAC_DATA)).from_buffer_copy(_MAC_DATA)
+    # Never a NULL pointer: an empty tag is one of the cases.
+    tag_buf = (ctypes.c_ubyte * (len(tag) + 1)).from_buffer_copy(tag + b"\x00")
+    if not multipart:
+        return "C_Verify", raw.C_Verify(session, data, len(data), tag_buf, len(tag))
+    for start, end in ((0, 5), (5, len(_MAC_DATA))):
+        part = (ctypes.c_ubyte * (end - start)).from_buffer_copy(_MAC_DATA[start:end])
+        rv = raw.C_VerifyUpdate(session, part, end - start)
+        if rv != CKR_OK:
+            return "C_VerifyUpdate", rv
+    return "C_VerifyFinal", raw.C_VerifyFinal(session, tag_buf, len(tag))
 
 
 class TestVerifyInitErrors:
@@ -661,6 +794,108 @@ class TestVerifyErrors:
             assert_ckr(CKR_VERIFY["hmac_signature_len_range"], rv, ckr_strict)
         finally:
             destroy_quietly(rs.raw, rs.sh, hmac_key)
+
+    @pytest.mark.parametrize("multipart", [False, True], ids=["single", "multipart"])
+    @pytest.mark.parametrize("mac", _MACS, ids=[mac.name for mac in _MACS])
+    def test_mac_with_another_length(
+        self, p11_raw_session: Any, ckr_strict: bool, mac: _Mac, multipart: bool
+    ) -> None:
+        """A part of the correct tag, or the tag and one more byte, must not verify.
+
+        A module that compares only the bytes it was given accepts the first byte of a tag,
+        and an attacker finds that one with at most 256 attempts. A wrong tag of a wrong
+        length does not show this.
+        """
+        rs = p11_raw_session
+        name = f"CKM_{mac.name}"
+        skip_unless_mechanism_flag(rs, mac.mechanism, int(CKF_VERIFY))
+        skip_unless_create_object_supported(rs)
+        tag = mac.tag(mac.key, _MAC_DATA)
+        lengths = {
+            "without its last byte": tag[:-1],
+            "first eight bytes": tag[:8],
+            "first byte": tag[:1],
+            "empty": b"",
+            "with one more byte": tag + b"\x00",
+        }
+        key = _import_mac_key(rs, mac)
+        spare: list[int] = []
+        try:
+            operation, rv = _verify_mac(rs.raw, rs.sh, mac, key, tag, multipart=multipart)
+            _judge_control(rv, label=f"{name}: correct tag", operation=operation, mechanism=name)
+            session, answers = rs.sh, {}
+            previous, stuck = (operation, rv), None
+            for shown, wrong in lengths.items():
+                operation, rv = _verify_mac(rs.raw, session, mac, key, wrong, multipart=multipart)
+                if operation == "C_VerifyInit" and rv == CKR_OPERATION_ACTIVE:
+                    # Judged below; it must not hide the lengths that were not tried yet.
+                    stuck = stuck or previous
+                    try:
+                        session = open_session(
+                            rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION
+                        )
+                    except CkrAssertionError:  # audit-ok: the stuck operation is judged below
+                        break  # The findings so far must not get lost.
+                    spare.append(session)
+                    operation, rv = _verify_mac(
+                        rs.raw, session, mac, key, wrong, multipart=multipart
+                    )
+                answers[shown] = previous = (operation, rv)
+        finally:
+            for session in spare:
+                rs.raw.C_CloseSession(session)
+            destroy_quietly(rs.raw, rs.sh, key)
+
+        accepted = [
+            shown
+            for shown, (operation, rv) in answers.items()
+            if rv == CKR_OK and operation in ("C_Verify", "C_VerifyFinal")
+        ]
+        if accepted:
+            # A shorter tag can be guessed. A longer one still needs the whole tag.
+            forgeable = accepted != ["with one more byte"]
+            fail_as(
+                "accepted_invalid",
+                kind="crypto" if forgeable else "policy",
+                label=f"{name}: tag of a wrong length",
+                operation="C_VerifyFinal" if multipart else "C_Verify",
+                mechanism=name,
+                expected=CKR_SIGNATURE_LEN_RANGE,
+                actual=CKR_OK,
+                summary=f"{name}: a tag of the wrong length was accepted: {', '.join(accepted)}",
+                detail={"accepted": accepted, "tag_length": len(tag)},
+            )
+        if stuck:
+            operation, rv = stuck
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=f"{name}: end of the operation",
+                operation=operation,
+                mechanism=name,
+                actual=rv,
+                summary=f"{name}: {operation} returned {ckr_name(rv)} but left the operation "
+                "active (next C_VerifyInit -> CKR_OPERATION_ACTIVE); it must always end it",
+            )
+
+        def known(rv: int) -> bool:
+            return is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
+
+        # The worst answer first: only one of them becomes the verdict.
+        for shown, (operation, rv) in sorted(
+            answers.items(), key=lambda item: (known(item[1][1]), "Init" in item[1][0])
+        ):
+            if known(rv) and operation not in ("C_Verify", "C_VerifyFinal"):
+                xfail_as(
+                    "not_operational",
+                    label=f"{name}: tag of a wrong length",
+                    operation=operation,
+                    mechanism=name,
+                    actual=rv,
+                    summary=f"{name}: {operation} refused with {ckr_name(rv)} before the tag "
+                    f"({shown}) was compared, although the correct tag verified",
+                )
+            assert_ckr(replace(CKR_VERIFY["mac_length_range"], function=operation), rv, ckr_strict)
 
     def test_eddsa_signature_wrong_length(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """EdDSA (Ed25519) signature with wrong length -> CKR_SIGNATURE_LEN_RANGE."""
