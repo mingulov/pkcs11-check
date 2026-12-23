@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -61,22 +62,25 @@ _DISCLAIMER = (
 )
 
 
-def _is_direct_ctypes_crash_test(test: object) -> bool:
-    """Recognize only a direct caught ctypes access violation in a test detail."""
-    if not isinstance(test, dict) or test.get("outcome") != "crashed":
-        return False
+def _is_direct_ctypes_crash_test(test: Mapping[str, Any]) -> bool:
+    """Whether pytest itself caught this crash as an exception, so the report log has it."""
     from pkcs11_check.core.crash_codes import ctypes_access_violation_from_stderr
 
     longrepr = test.get("longrepr")
-    return isinstance(longrepr, str) and ctypes_access_violation_from_stderr(longrepr) is not None
+    return (
+        "evidence_type" not in test  # set by the runner for a process that died
+        and isinstance(longrepr, str)
+        and ctypes_access_violation_from_stderr(longrepr) is not None
+    )
 
 
 def crashes_from_results(results_json: Path | None) -> list[dict[str, Any]]:
     """Build Classification-shaped crash findings from a ``results.json`` file.
 
-    Crashed/timed-out units are converted with
+    Each crashed or hung test gets one finding, and so does each crash or hang of a
+    unit that no test has. They are made with
     :func:`pkcs11_check.core.file_runner.crash_classification`. The stored
-    ``returncode`` is an absolute value, so it is re-negated for signal lookup.
+    ``returncode`` of a unit is an absolute value, so it is re-negated for signal lookup.
     """
     if results_json is None:
         return []
@@ -89,51 +93,66 @@ def crashes_from_results(results_json: Path | None) -> list[dict[str, Any]]:
     return _crashes_from_payload(payload)
 
 
-def _crashes_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
+def _crashes_from_payload(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Build crash findings from one already-parsed results payload."""
-    units = payload.get("units", [])
+    units = payload.get("units")
+    crashes: list[dict[str, Any]] = []
+    for unit in units if isinstance(units, list) else ():
+        if isinstance(unit, dict) and str(unit.get("target", "")).strip():
+            for kind in ("crashed", "timeout"):
+                crashes.extend(_unit_deaths(unit, kind))
+    return crashes
 
+
+def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
+    """Return one finding for each crash (or hang) of a unit: by its test, if it has one."""
+    from pkcs11_check.core.crash_codes import is_crash_returncode
     from pkcs11_check.core.file_runner import crash_classification
 
-    crashes: list[dict[str, Any]] = []
-    for unit in units:
-        if not isinstance(unit, dict):
-            continue
-        status = str(unit.get("status", "")).strip()
-        target = str(unit.get("target", "")).strip()
-        if not target:
-            continue
-        if status == "crashed":
-            rc_raw = unit.get("returncode")
-            rc = -abs(int(rc_raw)) if isinstance(rc_raw, int) and rc_raw else None
-            observation = _outer_execution(unit.get("executions"), status=status)
-            tests = unit.get("tests")
-            if (
-                type(rc_raw) is int
-                and rc_raw == 1
-                and observation is None
-                and isinstance(tests, list)
-                and any(_is_direct_ctypes_crash_test(test) for test in tests)
-            ):
-                continue
-            if observation is not None:
-                termination = observation.get("termination")
-                raw_code = termination.get("raw_code") if isinstance(termination, dict) else None
-                if isinstance(raw_code, int):
-                    rc = raw_code
-            crashes.append(
-                crash_classification(returncode=rc, target=target, observation=observation)
-            )
-        elif status == "timeout":
-            crashes.append(
-                crash_classification(
-                    returncode=None,
-                    target=target,
-                    timed_out=True,
-                    observation=_outer_execution(unit.get("executions"), status=status),
-                )
-            )
-    return crashes
+    target = str(unit["target"]).strip()
+    status = str(unit.get("status", "")).strip()
+    raw_tests, raw_counts = unit.get("tests"), unit.get("counts")
+    listed = [
+        test
+        for test in (raw_tests if isinstance(raw_tests, list) else ())
+        if isinstance(test, dict) and test.get("outcome") == kind
+    ]
+    in_log = [test for test in listed if _is_direct_ctypes_crash_test(test)]
+    dead = [test for test in listed if not _is_direct_ctypes_crash_test(test)]
+    counted = raw_counts.get(kind) if isinstance(raw_counts, dict) else 0
+    # Crashes that no test has, as those in a results.json without per-test entries.
+    unnamed = max((counted if type(counted) is int else 0) - len(listed), 0)
+
+    observation = _outer_execution(unit.get("executions"), status=kind)
+    unit_code = unit.get("returncode")
+    if status == kind and not dead and not unnamed:
+        if not (in_log and unit_code == 1 and observation is None):
+            unnamed = 1
+    # With several deaths, nothing says which process belongs to which of them.
+    own = observation if len(dead) + unnamed == 1 else None
+
+    returncode: int | None = None
+    if kind == "crashed":
+        termination = observation.get("termination") if observation is not None else None
+        raw_code = termination.get("raw_code") if isinstance(termination, dict) else None
+        if type(raw_code) is int:
+            returncode = raw_code
+        elif status == kind and type(unit_code) is int and unit_code:
+            returncode = -abs(unit_code)
+
+    def finding(name: str, code: int | None) -> dict[str, Any]:
+        return crash_classification(
+            returncode=code, target=name, timed_out=kind == "timeout", observation=own
+        )
+
+    found = []
+    for test in dead:
+        # The code is of the test's run alone, which can have passed.
+        code = test.get("returncode")
+        crashed_alone = kind == "crashed" and type(code) is int and is_crash_returncode(code)
+        name = str(test.get("nodeid", "")).strip() or target
+        found.append(finding(name, code if crashed_alone else returncode))
+    return found + [finding(target, returncode) for _ in range(unnamed)]
 
 
 def _outer_execution(value: Any, *, status: str | None = None) -> dict[str, Any] | None:
@@ -258,7 +277,9 @@ def _recovered_run(payload: dict[str, Any]) -> bool:
     )
 
 
-def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str | None]:
+def _check_report_log(
+    provider: str, path: Path, *, has_crashes: bool = False
+) -> tuple[int, str | None, str | None]:
     """Stream one explicit report log, counting skipped lines.
 
     Returns ``(invalid, gap, None)`` when the log holds at least one record
@@ -269,6 +290,8 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str |
     tracker rejects it -- and no modern session header is mandated for
     old logs (their well-formed ``TestReport`` records count directly) --
     else ``(0, None, diagnostic)`` naming the provider and input kind.
+    With ``has_crashes`` the results name a crash or hang, which is evidence
+    too: a test that crashes in its setup leaves no record in the log.
     ``gap`` says why tests may be missing from the log, if they may be.
     Parsed-but-uninterpretable objects (a bare ``{}``, a ``when``-only
     fragment) satisfy nothing and are ignored beside real evidence. Only
@@ -318,7 +341,7 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str |
             None,
             f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})",
         )
-    if state["records"] == 0 and not completion.complete:
+    if state["records"] == 0 and not completion.complete and not has_crashes:
         return (
             0,
             None,
@@ -530,19 +553,23 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     payloads: dict[str, dict[str, Any]] = {}
+    crashes: dict[str, list[dict[str, Any]]] = {}
     skipped_lines: dict[str, int] = {}
     for provider, report_path in report_logs.items():
-        invalid, gap, error = _check_report_log(provider, report_path)
+        results_json = results_jsons.get(provider)
+        payload, results_error = (
+            (None, None) if results_json is None else _read_results_payload(provider, results_json)
+        )
+        crashes[provider] = _crashes_from_payload(payload or {})
+        invalid, gap, error = _check_report_log(
+            provider, report_path, has_crashes=bool(crashes[provider])
+        )
+        error = error or results_error
         if error is not None:
             print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
             return 2
         skipped_lines[provider] = invalid
-        results_json = results_jsons.get(provider)
-        if results_json is not None:
-            payload, error = _read_results_payload(provider, results_json)
-            if payload is None:
-                print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
-                return 2
+        if payload is not None:
             payloads[provider] = payload
             if gap == _OPEN_SESSION_GAP and _recovered_run(payload):
                 # The crash left its session open, and the run then recovered.
@@ -577,8 +604,7 @@ def main(argv: list[str] | None = None) -> int:
     for provider, report_path in report_logs.items():
         results_json = results_jsons.get(provider)
         payload = payloads.get(provider, {})
-        crashes = _crashes_from_payload(payload)
-        groups = extract_groups(report_path, crashes=crashes)
+        groups = extract_groups(report_path, crashes=crashes[provider])
         enrich(groups, module_issues_text=module_issues, provider=provider)
         provider_groups[provider] = groups
         provenance = payload.get("provenance") or None
