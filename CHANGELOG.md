@@ -26,6 +26,9 @@ verdicts you may be used to seeing change; see "Changed".
 - The keys of `C_EncapsulateKey` and `C_DecapsulateKey` are checked for the
   attributes that the standard sets, for the default of `CKA_EXTRACTABLE`
   and for an unreadable value when the template makes them sensitive.
+- HSS private keys: every signature must use a new leaf, also in new
+  sessions, `CKA_HSS_KEYS_REMAINING` must go down, and `C_CopyObject` must
+  refuse the key.
 - The profile now explains a digest that was not attempted. When the
   slot's mechanism list was read successfully and does not contain the
   mechanism, the report says it is not advertised, the inventory check
