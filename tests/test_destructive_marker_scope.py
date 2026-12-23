@@ -153,7 +153,6 @@ _REASONS = {
             "test_correct_pin_after_wrong_attempt",
             "test_empty_pin_rejected",
             "test_wrong_pin_does_not_reveal_objects",
-            "test_wrong_pin_rejected",
         ),
     ),
     "test_session_exhaustion.py::TestPinLengthPolicyOnDisposableToken": (
@@ -169,10 +168,7 @@ _REASONS = {
     ),
     "test_session_state_machine.py::TestSOLoginState": (
         "so_login",
-        (
-            "test_so_login_succeeds",
-            "test_so_logout_returns_to_public",
-        ),
+        ("test_so_logout_returns_to_public",),
     ),
     "test_so_pin.py::TestSOLogin": (
         "so_login",

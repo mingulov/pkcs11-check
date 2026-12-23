@@ -20,6 +20,46 @@
       "reassess": true,
       "release": "0.3.5",
       "type": "split"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_session_state_machine.py::TestSOLoginState::test_so_login_succeeds",
+      "reason": "duplicate of testcases/test_access_levels.py::TestSOSessionCapabilities::test_so_login_succeeds_on_rw_session, which checks the same",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_session_state_machine.py::TestLoginConflicts::test_double_user_login_rejected",
+      "reason": "duplicate of testcases/ckr/test_ckr_session.py::TestLoginErrors::test_already_logged_in, which checks the same",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/ckr/test_ckr_codes.py::TestCKRSessionErrors::test_ckr_user_already_logged_in",
+      "reason": "duplicate of testcases/ckr/test_ckr_session.py::TestLoginErrors::test_already_logged_in, which checks the same",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/ckr/test_ckr_codes.py::TestCKRPinErrors::test_ckr_pin_incorrect",
+      "reason": "duplicate of testcases/ckr/test_ckr_session.py::TestLoginErrors::test_wrong_pin, which checks the same",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_pin.py::TestWrongPIN::test_wrong_pin_rejected",
+      "reason": "duplicate of testcases/ckr/test_ckr_session.py::TestLoginErrors::test_wrong_pin, which checks the same",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
     }
   ],
   "schema": 1
