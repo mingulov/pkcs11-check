@@ -478,6 +478,7 @@ class _Limited(_Library):
         self.rendezvous = threading.Barrier(1)  # the base one counts session numbers
         self.most, self.declares = most, declares or most
         self.open: set[int] = set()
+        self.closed = 0
         self.workers: set[int] = set()
         self.arrived = threading.Barrier(together) if together > 1 else None
 
@@ -492,6 +493,7 @@ class _Limited(_Library):
 
     def C_CloseSession(self, session: int) -> int:  # noqa: N802
         self.open.remove(session)
+        self.closed += 1
         return int(CKR_OK)
 
     def C_GetTokenInfo(self, _slot: int, info: Any) -> int:  # noqa: N802
@@ -501,10 +503,11 @@ class _Limited(_Library):
 
     def C_Digest(self, session: int, *args: Any) -> int:  # noqa: N802
         ident = threading.get_ident()
-        main = threading.current_thread() is threading.main_thread()
-        # The control runs one thread; the barrier is for the threaded phase only.
-        threaded = threading.active_count() > 2
-        if self.arrived is not None and threaded and not main and ident not in self.workers:
+        # The barrier is for the threaded phase, which starts once every control session is
+        # closed: one, or two with a login. Counting threads would include foreign ones,
+        # such as the timer of pytest-timeout on Windows.
+        threaded = self.closed > ("needs_login" in self.bugs)
+        if self.arrived is not None and threaded and ident not in self.workers:
             self.workers.add(ident)
             self.arrived.wait(timeout=60)
         assert session in self.open
