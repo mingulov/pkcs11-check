@@ -48,7 +48,7 @@ def require_acvp_vectors() -> None:
     """
     if not ACVP_AVAILABLE:
         pytest.skip(
-            "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+            "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
             allow_module_level=True,
         )
 

@@ -5,7 +5,7 @@ Tests ML-KEM-512, ML-KEM-768, and ML-KEM-1024 parameter sets:
 - Encapsulation (ML-KEM-encapDecap-FIPS203 encapsulation)
 - Decapsulation (ML-KEM-encapDecap-FIPS203 decapsulation)
 
-Requires: scripts/fetch-optional-data.sh acvp
+Requires: pkcs11-check fetch-data acvp
 
 Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 """
@@ -74,7 +74,7 @@ pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
-        "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+        "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
         allow_module_level=True,
     )
 
