@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
@@ -101,10 +101,9 @@ def _result(child: ProbeResult, context: str) -> dict[str, Any]:
     )
     lines = [line for line in child.stdout.splitlines() if line.startswith("RESULT:")]
     if len(lines) != 1:
-        classify(
+        fail_as(
             "harness_error", label=context, summary=f"{context}: {len(lines)} results, expected 1"
         )
-        pytest.fail(f"{context}: no single result")
     result = dict(json.loads(lines[0].removeprefix("RESULT:")))
     for line in child.stdout.splitlines():
         if line.startswith("FINALIZE:") and (rv := int(line.removeprefix("FINALIZE:"))) != CKR_OK:

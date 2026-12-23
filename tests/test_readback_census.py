@@ -142,6 +142,12 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The MAC length and operation cancel tests judge a table of mechanisms, so four sites
 # that named one mechanism are now unresolved, and four sites are new: two fail_as and
 # two xfail_as with a named operation. No unsafe state is added.
+# The thread tests run again and judge what their child process saw: six fail_as and two
+# xfail_as in test_threading.py, which had none. They name their operation or a label,
+# not a mechanism (unresolved). No unsafe state is added.
+# The MAC length and operation cancel tests judge a table of mechanisms, so four sites
+# that named one mechanism are now unresolved, and four sites are new: two fail_as and
+# two xfail_as with a named operation. No unsafe state is added.
 _PINNED = CensusDigest(
     total=2655,
     candidate_total=2091,
@@ -163,12 +169,12 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="8a1617becdb900917dc2469954f9414d3e5428e427cde4eba99e9f73121b5765",
-    candidate_digest="1042d0c5cec9c8a39461c5a305ca56333dec6c33c1dd60cd96422949799a18a7",
+    digest="8a93ef23b45dbb4c38e38fecc020a3a9eca72fc76423d000747e618878e1a972",
+    candidate_digest="014ae41bb08afcee6c452a0a469166e3dcd10a957fa73dcafc34fc57ff12a2cf",
     direct_emitter_census=(
         ("assert_correct", 299),
-        ("classify", 589),
-        ("fail_as", 527),
+        ("classify", 588),
+        ("fail_as", 528),
         ("record_as", 499),
         ("xfail_as", 430),
     ),

@@ -834,7 +834,7 @@ class TestVerifyErrors:
                         session = open_session(
                             rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION
                         )
-                    except CkrAssertionError:
+                    except CkrAssertionError:  # audit-ok: the stuck operation is judged below
                         break  # The findings so far must not get lost.
                     spare.append(session)
                     operation, rv = _verify_mac(
