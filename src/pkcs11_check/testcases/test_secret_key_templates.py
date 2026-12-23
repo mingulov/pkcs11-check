@@ -45,7 +45,16 @@ from pkcs11_check.raw.types_std import (
 )
 
 _KEY_TYPES = {"generic_secret": CKK_GENERIC_SECRET, "aes": CKK_AES}
-_AES_MECHANISMS = ("AES_KEY_GEN", "AES_ECB", "AES_CBC", "AES_GCM")
+_AES_MECHANISMS = (
+    "AES_KEY_GEN",
+    "AES_ECB",
+    "AES_CBC",
+    "AES_CTR",
+    "AES_GCM",
+    "AES_CCM",
+    "AES_CMAC",
+    "AES_KEY_WRAP",
+)
 _VALUE = bytes(range(32))
 _OTHER_LENGTH = 16
 #: Section 4.1.1, rules 3, 5 and 6. A false length is also a wrong value (rule 2).
@@ -110,7 +119,7 @@ def _read_and_destroy(rs: Any, handle: int, label: str) -> dict[Any, Any]:
             label=label,
             operation="C_GetAttributeValue",
             actual=error.rv,
-            summary=f"{label}: the new key cannot be read ({ckr_name(error.rv)})",
+            summary=f"{label} was accepted, but the new key cannot be read ({ckr_name(error.rv)})",
             **_COMMON,
         )
     finally:

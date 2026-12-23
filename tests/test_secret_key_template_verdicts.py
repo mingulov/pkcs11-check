@@ -233,6 +233,11 @@ def test_a_wrong_key_is_not_accepted(
     assert _run(test, _Module(CKR_OK, CKR_OK, CKR_OK, **faults)) == expected
 
 
+def test_an_unreadable_key_does_not_hide_that_the_false_length_was_accepted() -> None:
+    assert _run(FALSE, _Module(CKR_OK, CKR_OK, CKR_OK, read=OTHER)) == NO_WAY
+    assert "false CKA_VALUE_LEN was accepted" in str(get_records()[-1].summary)
+
+
 def test_a_hidden_value_does_not_hide_that_the_false_length_was_accepted() -> None:
     module = _Module(CKR_OK, CKR_OK, CKR_OK, hidden=int(CKA_VALUE))
     assert _run(FALSE, module) == ("xfail", "honest_deviation")
