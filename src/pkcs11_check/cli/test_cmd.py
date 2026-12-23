@@ -5435,6 +5435,17 @@ def test_command(
         raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
     marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
 
+    if resume:
+        try:
+            load_run_state(state_file)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            console.print(
+                f"[red]Error:[/red] state file {escape(str(state_file))} cannot be read "
+                f"({exc.__class__.__name__}); it is left in place. Run again without "
+                "--resume to start over."
+            )
+            raise typer.Exit(code=2) from None
+
     # H-10: a provided-but-dead setting (documented layer that never applies)
     # warns instead of silently mis-scoping the run.
     for ignored in find_ignored_settings(env=os.environ, toml=read_toml_settings()):
