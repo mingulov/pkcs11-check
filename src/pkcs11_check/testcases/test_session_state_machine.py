@@ -60,6 +60,7 @@ from pkcs11_check.raw.rv import (
 )
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
+    CK_SESSION_INFO,
     CK_ULONG,
     CK_UTF8CHAR,
     CKA_CLASS,
@@ -1982,8 +1983,8 @@ class TestSessionContextManager:
         CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED per the PKCS#11 spec
         session-management functions.
 
-        Observed deviation: some modules return CKR_OK on C_GenerateRandom with a stale
-        session handle (handle reuse or session ID recycling).
+        Asked with C_GetSessionInfo, which every module has. A module that takes a closed
+        handle (handle reuse or session ID recycling) contradicts its own C_CloseSession.
         """
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
@@ -1992,15 +1993,12 @@ class TestSessionContextManager:
         close_session_quietly(rs.raw, test_sh)
 
         # Session should be closed - operations should fail
-        import ctypes
-
-        buf = (ctypes.c_ubyte * 8)()
-        rv2 = rs.raw.C_GenerateRandom(test_sh, buf, 8)
+        rv2 = rs.raw.C_GetSessionInfo(test_sh, byref(CK_SESSION_INFO()))
         if rv2 == CKR_OK:
             from pkcs11_check.compliance import ComplianceLevel, note
 
             note(
-                "C_GenerateRandom returned CKR_OK on a closed session handle "
+                "C_GetSessionInfo returned CKR_OK on a closed session handle "
                 "(spec requires CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED)",
                 ComplianceLevel.NOT_RECOMMENDED,
                 reference="PKCS#11 spec session-management functions",
@@ -2008,12 +2006,12 @@ class TestSessionContextManager:
             fail_as(
                 "self_contradiction",
                 kind="lifecycle",
-                label="C_GenerateRandom:stale-session-handle",
-                operation="C_GenerateRandom",
+                label="C_GetSessionInfo:stale-session-handle",
+                operation="C_GetSessionInfo",
                 actual=rv2,
                 expected=[CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED],
                 summary=(
-                    "Module returns CKR_OK on C_GenerateRandom with a stale (closed) "
+                    "Module returns CKR_OK on C_GetSessionInfo with a stale (closed) "
                     "session handle (spec requires CKR_SESSION_HANDLE_INVALID or "
                     "CKR_SESSION_CLOSED)"
                 ),
