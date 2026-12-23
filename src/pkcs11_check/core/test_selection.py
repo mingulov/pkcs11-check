@@ -8,7 +8,7 @@ import os
 import re
 import statistics
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from dataclasses import dataclass
@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.collection import CollectedPytestItem
-from pkcs11_check.core.moved_tests import shipped_moved_tests
+from pkcs11_check.core.moved_tests import clean_path, shipped_moved_tests
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
@@ -341,15 +341,27 @@ def _follow_moved_entries(
 
     An entry whose old path is still collected keeps its owner. When the new
     file exists but is not part of this selection, there is nothing to exclude
-    and nothing to report. A list made inside the ``testcases`` directory has
-    paths below it, so an entry is also read as one of those.
+    and nothing to report. An entry is read in every way that found the file at
+    its old place: also below ``testcases/`` and relative to other directories.
     """
     moved = shipped_moved_tests()
+    if not moved.files:
+        return set(), ()
+    root = get_testcases_root()
+    old_files = {(root.parent / old).resolve(): old for old in moved.files}
+
+    def old_spelling(entry: str) -> str | None:
+        for nodeid in (entry, f"testcases/{entry}"):
+            if moved.new_file(nodeid) is not None:
+                return clean_path(nodeid)
+        head, sep, case = entry.partition("::")
+        old = next((old_files[p] for p in _candidate_files(head, root) if p in old_files), None)
+        return f"{old}{sep}{case}" if old else None
+
     waiting = {
-        entry: (old_nodeid, new_file)
+        entry: old_nodeid
         for entry in _entries_without_exact_owner(disabled_nodeids, form_sets)
-        for old_nodeid in (entry, f"testcases/{entry}")
-        if (new_file := moved.new_file(old_nodeid)) is not None
+        if (old_nodeid := old_spelling(entry)) is not None
     }
     if not waiting:
         return set(), ()
@@ -357,13 +369,18 @@ def _follow_moved_entries(
     files = {tail.partition("::")[0] for tail in tails}
     found: set[str] = set()
     unresolved: list[tuple[str, str]] = []
-    for entry, (old_nodeid, new_file) in sorted(waiting.items()):
-        if testcases_tail(old_nodeid) in tails:
-            continue
+    for entry, old_nodeid in sorted(waiting.items()):
+        old_tail = testcases_tail(old_nodeid)
+        old_file = old_tail.partition("::")[0]
+        new_file = moved.files[old_file]
         new_entry = moved.new_nodeid(old_nodeid)
+        # Another file, for example one of the user, can have a test at the old path.
+        elsewhere = old_tail in tails
+        if elsewhere and (root.parent / old_file).is_file():
+            continue
         if new_entry is not None and testcases_tail(new_entry) in tails:
             found.add(new_entry)
-        elif new_file in files or not (get_testcases_root().parent / new_file).is_file():
+        elif not elsewhere and (new_file in files or not (root.parent / new_file).is_file()):
             unresolved.append((entry, new_file))
     return found, tuple(unresolved)
 
@@ -935,42 +952,26 @@ def _validate_source_path(source: str, root: Path) -> Path:
     return target_path
 
 
-def _resolve_candidate_file(head: str, expected_file: Path, root: Path) -> Path | None:
+def _candidate_files(head: str, root: Path) -> Iterator[Path]:
+    """Every file that the path of a disabled entry can mean, in any spelling."""
     norm_head = head.replace("\\", "/")
-    # Direct match or relative to testcases root
-    try:
-        if (root / norm_head).resolve() == expected_file:
-            return expected_file
-    except OSError:
-        pass
-    p = Path(head)
-    try:
-        if p.is_absolute() and p.resolve() == expected_file:
-            return expected_file
-    except OSError:
-        pass
+    # Relative to the testcases root
+    candidates = [root / norm_head]
+    if Path(head).is_absolute():
+        candidates.append(Path(head))
     # Slash-less absolute path (e.g. 'usr/lib/.../testcases/test_encrypt.py')
-    try:
-        if Path("/" + norm_head).resolve() == expected_file:
-            return expected_file
-    except OSError:
-        pass
+    candidates.append(Path("/" + norm_head))
     # Relative to project / repo root (walk up from root)
-    curr: Path | None = root.parent
-    while curr is not None and curr != curr.parent:
-        try:
-            if (curr / norm_head).resolve() == expected_file:
-                return expected_file
-        except OSError:
-            pass
-        curr = curr.parent
-    # Check relative to CWD if not resolved yet
-    try:
-        if p.resolve() == expected_file:
-            return expected_file
-    except OSError:
-        pass
-    return None
+    candidates.extend(parent / norm_head for parent in root.parents if parent != parent.parent)
+    # Relative to CWD
+    candidates.append(Path(head))
+    for candidate in candidates:
+        with suppress(OSError):
+            yield candidate.resolve()
+
+
+def _resolve_candidate_file(head: str, expected_file: Path, root: Path) -> Path | None:
+    return expected_file if expected_file in _candidate_files(head, root) else None
 
 
 def _disabled_entry_matches_file(entry: str, item_file: str, item_tail: str) -> bool:

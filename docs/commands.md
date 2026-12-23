@@ -255,14 +255,18 @@ old paths keep working in these places:
 - A disabled-tests entry with the old path still excludes its test, in `test`,
   `list-tests` and `plan-shards`. If the moved file has no such test in the
   selection, a warning names the entry before anything runs. Entries for other
-  files behave as before.
+  files behave as before. If a file of your own also has a test at the old
+  `testcases/...` path, the entry excludes both.
 - An old path or node-id given to `test` or `list-tests` selects the test at its
   new place, and one line says so.
 - `compare-results` and `evidence-compare` compare the file under its new name
-  and also show the difference without that mapping.
+  and also show the difference without that mapping. `compare-results` needs the
+  `report.jsonl` of both runs for this. Without it the file stays lost, the exit
+  code is 1, and the output names the file that is missing or not usable.
+  `evidence-compare` says why when it does not use a recorded move.
 
-Only a move of a whole file is followed. A renamed, split or removed test needs
-an updated entry. A saved plan or `--resume` state from before the move is
+Only a move of a whole file is followed, also when the file moves again or back.
+A renamed, split or removed test needs an updated entry. A saved plan or `--resume` state from before the move is
 refused: make a new plan or start a new run. An `--expected-failures` file is not
 translated: an old ID there is reported as `not_observed` until you update it.
 
@@ -402,8 +406,10 @@ to a clean comparison. In JSON, check that `verdict` is `no-regressions` and tha
 test or merge exit statuses as well. Use strict merge's vector reference to compare
 individual positive vectors; the result comparator compares targets, not vector IDs.
 Only for a test file that moved between the two versions does it also compare the test
-cases, from the `report.jsonl` next to each `results.json`. Without matching case records
-it says that the cases are `unknown`.
+cases, from the `report.jsonl` next to each `results.json`. A lost case is a regression.
+Keep each `report.jsonl` in the directory of its own `results.json`: when one is missing,
+damaged, or does not name as many cases as the results count, the cases are `unknown`, the
+moved file stays lost and the exit code is 1.
 `--output json` reports the same verdict as machine-readable JSON on stdout (schema, exit
 codes, and error envelope: [integration-contract.md](integration-contract.md), "Results
 comparison"); `--verbose` affects text only. Each side's verdict, tool version and

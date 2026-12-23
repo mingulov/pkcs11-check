@@ -40,8 +40,10 @@ verdicts you may be used to seeing change; see "Changed".
   file. An old path given to `test` or `list-tests` selects the file at its
   new place. `compare-results` and `evidence-compare` no longer report such
   a file as lost: they compare it under its new name, show lost, added and
-  changed cases, and keep the difference without the mapping. No test file
-  moves in this release. See `docs/commands.md`.
+  changed cases, and keep the difference without the mapping.
+  `compare-results` needs the `report.jsonl` of both runs for this; without
+  it the file stays a regression. No test file moves in this release. See
+  `docs/commands.md`.
 - `test`, `profile` and `doctor` select the token with a PKCS#11 URI:
   `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
   it still has the same token before it uses it. `info --show-uri` prints a

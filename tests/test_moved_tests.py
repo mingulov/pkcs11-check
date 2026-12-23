@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,7 @@ from tests.test_evidence_compare import _hb_header, _hb_row
 
 OLD = "testcases/test_sha3.py"
 NEW = "testcases/digest/test_sha3.py"
+THIRD = "testcases/hash/test_sha3.py"
 STAYS = "testcases/test_digest.py"
 VARIANTS = ("SHA3_224", "SHA3_256", "SHA3_384", "SHA3_512")
 CASES = tuple(
@@ -77,8 +79,10 @@ class TestSHA3Digest:
 _RUN_WITH_LEDGER = """
 import sys
 from pathlib import Path
-from pkcs11_check.core import moved_tests
+from pkcs11_check.core import moved_tests, test_selection
 moved_tests._LEDGER = Path(sys.argv[1])
+root = Path("src/pkcs11_check/testcases").resolve()
+test_selection.get_testcases_root = lambda: root
 import pytest
 sys.exit(pytest.main(sys.argv[2:]))
 """
@@ -272,8 +276,31 @@ def test_a_case_with_its_own_record_is_not_covered(
                 [_move(), _move()],
                 [_move(), _move(f"{OLD}::", "testcases/b/test_sha3.py::")],
                 [_move(), _move("testcases/test_other.py::", f"{NEW}::")],
-                [_move(), _move(f"{NEW}::", "testcases/c/test_sha3.py::")],
                 [_move(f"{OLD}::", f"{OLD}::")],
+                # The old name is given to another file.
+                [_move(), _move("testcases/test_other.py::", f"{OLD}::")],
+                # There and back in one release is no move, and has no last place.
+                [_move(), _move(f"{NEW}::", f"{OLD}::")],
+                [
+                    _move(release="1"),
+                    _move(f"{NEW}::", f"{THIRD}::", release="2"),
+                    _move(f"{THIRD}::", f"{OLD}::", release="2"),
+                ],
+                *(
+                    [_move(old, new)]
+                    for old, new in (
+                        (f"{OLD}::", "testcases/../../evil/test_sha3.py::"),
+                        (f"{OLD}::", "testcases/digest/../test_sha3b.py::"),
+                        (f"{OLD}::", "testcases/./digest/test_sha3.py::"),
+                        (f"{OLD}::", "testcases//digest/test_sha3.py::"),
+                        (f"{OLD}::", "testcases/digest\\test_sha3.py::"),
+                        (f"{OLD}::", "tests/test_sha3.py::"),
+                        (f"{OLD}::", "/abs/testcases/test_sha3.py::"),
+                        ("testcases/./test_sha3.py::", f"{NEW}::"),
+                        ("testcases/a/", "testcases/../b/"),
+                        (f"{OLD}::T::", "testcases/../x.py::T::"),
+                    )
+                ),
             )
         ),
     ],
@@ -281,6 +308,42 @@ def test_a_case_with_its_own_record_is_not_covered(
 def test_a_damaged_or_conflicting_ledger_is_an_error(data: object) -> None:
     with pytest.raises(MovedTestsError):
         parse_moved_tests(data)
+
+
+def test_a_file_can_move_twice(ledger: Callable[..., Path], new_tree: Path) -> None:
+    records = [_move(f"{OLD}::", f"{THIRD}::"), _move(f"{THIRD}::", f"{NEW}::")]
+    ledger(*records)
+    moved = shipped_moved_tests()
+    assert moved.files == {OLD: NEW, THIRD: NEW}
+    # In the other order the first path would belong to two files.
+    with pytest.raises(MovedTestsError):
+        parse_moved_tests({"schema": 1, "records": records[::-1]})
+    disabled = (f"{OLD}::{CASES[0]}", f"{THIRD}::{CASES[1]}", f"{THIRD}::gone")
+    plan = _plan(new_tree, *disabled)
+    assert plan.matched_items == 2
+    assert plan.unresolved_moves == ((f"{THIRD}::gone", NEW),)
+
+
+def test_a_record_for_a_case_counts_at_every_place_on_the_way() -> None:
+    moves = [_move(f"{OLD}::", f"{THIRD}::"), _move(f"{THIRD}::", f"{NEW}::")]
+    retired = {**_move(f"{THIRD}::t"), "type": "retire", "new": []}
+    moved = parse_moved_tests({"schema": 1, "records": [*moves, retired]})
+    assert moved.new_nodeid(f"{OLD}::t") is None
+    assert moved.new_nodeid(f"{OLD}::u") == f"{NEW}::u"
+
+
+def test_a_file_can_move_back(ledger: Callable[..., Path], old_tree: Path) -> None:
+    ledger(_move(release="1"), _move(f"{NEW}::", f"{OLD}::", release="2"))
+    assert shipped_moved_tests().files == {NEW: OLD}
+    plan = _plan(old_tree, f"{OLD}::{CASES[0]}", f"{NEW}::{CASES[1]}")
+    assert plan.matched_items == 2
+    # Through a third place.
+    ledger(
+        _move(f"{OLD}::", f"{THIRD}::", release="1"),
+        _move(f"{THIRD}::", f"{NEW}::", release="2"),
+        _move(f"{NEW}::", f"{OLD}::", release="3"),
+    )
+    assert shipped_moved_tests().files == {THIRD: OLD, NEW: OLD}
 
 
 @pytest.mark.parametrize("content", [None, b"{", b"\xff"], ids=["missing", "not-json", "not-utf8"])
@@ -398,6 +461,170 @@ def test_list_made_inside_the_testcases_directory(
     assert _plan(new_tree, "test_sha3.py::gone").unresolved_moves == (("test_sha3.py::gone", NEW),)
     ledger()
     assert _plan(new_tree, *disabled).matched_items == 1
+
+
+SPELLINGS = (
+    "./test_sha3.py",
+    ".\\test_sha3.py",
+    ".//test_sha3.py",
+    "testcases//test_sha3.py",
+    "testcases/./test_sha3.py",
+    "src/pkcs11_check/testcases/./test_sha3.py",
+    "acvp/../test_sha3.py",
+    "src/pkcs11_check/testcases/acvp/../test_sha3.py",
+    "src\\pkcs11_check\\testcases\\.\\test_sha3.py",
+    "../testcases/test_sha3.py",
+)
+
+
+def _excluded(tree: Path, disabled: set[str], mode: str) -> set[str]:
+    """The cases one mode leaves out: whole-file units, one unit per test, or a shard plan."""
+    items = _items(tree)
+    if mode == "shards":
+        forms = [
+            (
+                f"{Path(item.file_path).relative_to(tree).as_posix()}::{case}",
+                item.nodeid,
+                f"{item.file_path}::{case}",
+                (),
+            )
+            for item in items
+            for case in [item.nodeid.partition("::")[2]]
+        ]
+        found = admission_exclusions(forms, disabled=disabled, destructive_enabled=False, root=tree)
+        return {nodeid.partition("::")[2] for nodeid in found}
+    cases = [item.nodeid.partition("::")[2] for item in items]
+    units = [
+        item.file_path if mode == "files" else f"{item.file_path}::{case}"
+        for item, case in zip(items, cases, strict=True)
+    ]
+    plan = build_disabled_selection_plan(
+        units=sorted(set(units)),
+        disabled_nodeids=disabled,
+        baseline_fingerprint="fp",
+        collected_items=items,
+    )
+    assert plan.unresolved_moves == ()
+    if mode == "files":
+        return {n.partition("::")[2] for ids in plan.deselect_by_file.values() for n in ids}
+    return set(cases) - {unit.partition("::")[2] for unit in plan.units}
+
+
+@pytest.mark.parametrize("mode", ["files", "tests", "shards"])
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_every_spelling_that_worked_before_the_move_still_works(
+    ledger: Callable[..., Path],
+    old_tree: Path,
+    new_tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spelling: str,
+    mode: str,
+) -> None:
+    for tree in (old_tree, new_tree):
+        monkeypatch.setattr(test_selection, "get_testcases_root", lambda tree=tree: tree)
+        assert _excluded(tree, {f"{spelling}::{CASES[0]}"}, mode) == {CASES[0]}
+    # Control: the same spelling of another file is not taken for the moved one.
+    other = spelling.replace("test_sha3", "test_sha3_more")
+    assert _excluded(new_tree, {f"{other}::{CASES[0]}"}, mode) == set()
+
+
+def test_every_spelling_in_an_in_process_run(
+    ledger: Callable[..., Path], tmp_path: Path, old_tree: Path, new_tree: Path
+) -> None:
+    disabled = tmp_path / "disabled.txt"
+    entries = [f"{path}::{case}" for path, case in zip(SPELLINGS, CASES, strict=False)]
+    assert len(entries) == len(SPELLINGS)
+    disabled.write_text("\n".join(entries), encoding="utf-8")
+    for tree in (old_tree, new_tree):
+        output = _pytest(
+            tree,
+            "--collect-only",
+            ledger=ledger(_move()),
+            PKCS11_CHECK_DESELECT_FILE=str(disabled),
+        )
+        assert _collected(output) == len(CASES) - len(SPELLINGS), output
+
+
+def test_an_entry_relative_to_the_working_directory(
+    ledger: Callable[..., Path], old_tree: Path, new_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for tree in (old_tree, new_tree):
+        monkeypatch.setattr(test_selection, "get_testcases_root", lambda tree=tree: tree)
+        inside = tree / "acvp"
+        inside.mkdir()
+        monkeypatch.chdir(inside)
+        assert _excluded(tree, {f"../test_sha3.py::{CASES[0]}"}, "files") == {CASES[0]}
+
+
+def test_an_odd_spelling_from_another_installation(
+    ledger: Callable[..., Path], new_tree: Path
+) -> None:
+    """The path does not exist here, so only its text can be followed."""
+    entry = f"/venv/lib/site-packages/pkcs11_check/testcases/.//test_sha3.py::{CASES[0]}"
+    assert _excluded(new_tree, {entry}, "files") == {CASES[0]}
+
+
+def test_a_shipped_old_file_that_is_still_there_wins_in_any_spelling(
+    ledger: Callable[..., Path], new_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved = _items(new_tree)
+    old_file = new_tree / "test_sha3.py"
+    old_file.write_text(_SHA3_BODY, encoding="utf-8")
+    monkeypatch.setattr(test_selection, "get_testcases_root", lambda: new_tree)
+    raw = f"src/pkcs11_check/{OLD}::{CASES[0]}"
+    old = CollectedPytestItem(nodeid=raw, file_path=str(old_file), markers=[])
+    more = replace(old, nodeid=f"src/pkcs11_check/{OLD}::{CASES[1]}")
+    items = [*moved, old, more]
+    plan = build_disabled_selection_plan(
+        units=sorted({item.file_path for item in items}),
+        disabled_nodeids={f"{OLD}::{CASES[0]}"},
+        baseline_fingerprint="fp",
+        collected_items=items,
+    )
+    assert plan.deselect_by_file == {str(old_file): {raw}}
+
+
+def _own_file(tmp_path: Path, nodeid: str) -> CollectedPytestItem:
+    """A test of the user that has the old name of a moved file."""
+    return CollectedPytestItem(
+        nodeid=nodeid, file_path=str(tmp_path / "own" / nodeid.partition("::")[0]), markers=[]
+    )
+
+
+def test_a_users_file_with_the_old_name_does_not_hide_the_moved_one(
+    ledger: Callable[..., Path], tmp_path: Path, new_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(test_selection, "get_testcases_root", lambda: new_tree)
+    items = [*_items(new_tree), _own_file(tmp_path, f"{OLD}::{CASES[0]}")]
+
+    def excluded(entry: str) -> dict[str, set[str]]:
+        plan = build_disabled_selection_plan(
+            units=sorted({item.file_path for item in items} | {str(new_tree / "test_digest.py")}),
+            disabled_nodeids={entry},
+            baseline_fingerprint="fp",
+            collected_items=items,
+        )
+        assert plan.unresolved_moves == ()
+        assert plan.matched_items == (len(plan.deselect_by_file) + (own not in plan.units))
+        gone = {own: {CASES[0]}} if own not in plan.units else {}
+        return gone | {
+            unit: {nodeid.partition("::")[2] for nodeid in ids}
+            for unit, ids in plan.deselect_by_file.items()
+        }
+
+    own = items[-1].file_path
+    moved = str(new_tree / "digest" / "test_sha3.py")
+    # The entry names the shipped file; by its tail it also fits the user's file.
+    assert excluded(f"src/pkcs11_check/{OLD}::{CASES[0]}") == {
+        own: {CASES[0]},
+        moved: {CASES[0]},
+    }
+    # Without such a test in the moved file it still excludes the user's one: no warning.
+    items[-1] = _own_file(tmp_path, f"{OLD}::gone")
+    assert excluded(f"src/pkcs11_check/{OLD}::gone") == {own: {CASES[0]}}
+    items[-1] = _own_file(tmp_path, f"{OLD}::{CASES[0]}")
+    # The entry is exactly the user's test, as before the move: only that one.
+    assert excluded(f"{OLD}::{CASES[0]}") == {own: {CASES[0]}}
 
 
 def test_every_mode_decides_the_same(ledger: Callable[..., Path], new_tree: Path) -> None:
@@ -663,6 +890,7 @@ def test_moved_file_is_not_lost(ledger: Callable[..., Path], tmp_path: Path) -> 
             "lost": [],
             "added": [],
             "changed": [],
+            "problems": [],
         }
     ]
     # The raw difference stays next to it.
@@ -810,17 +1038,53 @@ def test_case_with_its_own_record_stays_lost(ledger: Callable[..., Path], tmp_pa
     assert len(report["moved_files"][0]["lost"]) == 4 * 3
 
 
-@pytest.mark.parametrize("problem", ["no-log", "other-log", "one-log-for-both"])
-def test_without_matching_case_records_equivalence_is_unknown(
-    ledger: Callable[..., Path], tmp_path: Path, problem: str
+def _edit_log(results: Path, edit: Callable[[list[str]], list[str]]) -> None:
+    log = results.with_name("report.jsonl")
+    lines = log.read_text(encoding="utf-8").splitlines(keepends=True)
+    log.write_text("".join(edit(lines)), encoding="utf-8")
+
+
+@pytest.mark.parametrize("side", ["baseline", "current"])
+@pytest.mark.parametrize(
+    ("problem", "says"),
+    [
+        ("missing", "not found"),
+        ("truncated", "names 1 of 12 test cases"),
+        ("garbled", "has damaged lines"),
+        ("cut-line", "has damaged lines"),
+        ("from-the-other-side", "names 0 of 12 test cases"),
+        ("no-counts", "no test counts"),
+    ],
+)
+def test_without_the_cases_a_moved_file_stays_lost(
+    ledger: Callable[..., Path], tmp_path: Path, side: str, problem: str, says: str
 ) -> None:
-    base = _run(tmp_path / "a", OLD, None if problem == "no-log" else _RECORDS)
-    # Only the summary shows the smaller file here.
-    curr = _run(tmp_path / "b", NEW, _RECORDS if problem == "other-log" else _RECORDS[3:], total=11)
-    if problem == "one-log-for-both":
-        curr = curr.rename(base.with_name("current.json"))
+    """A lost case can hide behind each of these, so none of them may be clean."""
+    base, curr = _run(tmp_path / "a", OLD), _run(tmp_path / "b", NEW)
+    broken, other = (base, curr) if side == "baseline" else (curr, base)
+    log = broken.with_name("report.jsonl")
+    if problem == "missing":
+        log.unlink()
+    elif problem == "truncated":
+        _edit_log(broken, lambda lines: lines[:4])
+    elif problem == "garbled":
+        _edit_log(broken, lambda lines: ["{broken\n", *lines])
+    elif problem == "cut-line":
+        _edit_log(broken, lambda lines: [*lines, lines[-1][:40]])
+    elif problem == "from-the-other-side":
+        log.write_bytes(other.with_name("report.jsonl").read_bytes())
+    else:
+        data = json.loads(broken.read_text(encoding="utf-8"))
+        del data["units"][0]["counts"]
+        broken.write_text(json.dumps(data), encoding="utf-8")
     code, report, text = _compare(base, curr)
+    assert code == 1
+    assert report["verdict"] == "regressions"
+    assert report["lost"] == ["test_sha3.py"]
+    assert report["added"] == ["digest/test_sha3.py"]
     (moved,) = report["moved_files"]
+    (reason,) = moved.pop("problems")
+    assert str(broken if problem == "no-counts" else log) in reason and says in reason
     assert moved == {
         "old": "test_sha3.py",
         "new": "digest/test_sha3.py",
@@ -829,23 +1093,90 @@ def test_without_matching_case_records_equivalence_is_unknown(
         "added": None,
         "changed": None,
     }
-    assert "test cases unknown" in text
-    assert report["counts"]["total"]["delta"] == -1
-    assert code == 0  # like any file that did not move: only its status is compared
+    assert "test cases unknown" in text and reason in text
+    assert "LOST COVERAGE" in text and "REGRESSIONS DETECTED" in text
+
+
+def test_one_log_for_both_sides_is_not_a_comparison(
+    ledger: Callable[..., Path], tmp_path: Path
+) -> None:
+    base = _run(tmp_path / "a", OLD)
+    curr = _run(tmp_path / "b", NEW, _RECORDS[3:]).rename(base.with_name("current.json"))
+    code, report, _ = _compare(base, curr)
+    assert code == 1
+    assert report["moved_files"][0]["cases"] == "unknown"
+
+
+def test_a_lost_case_behind_equal_counts_is_not_clean(
+    ledger: Callable[..., Path], tmp_path: Path
+) -> None:
+    """One case is gone and another ran twice: the counts are the same."""
+    records = [(CASES[2] if r[0] == CASES[3] else r[0], *r[1:]) for r in _RECORDS]
+    base = _run(tmp_path / "a", OLD)
+    code, report, text = _compare(base, _run(tmp_path / "b", NEW, records, total=len(CASES)))
+    assert report["counts"]["total"]["delta"] == 0
+    assert code == 1
+    assert report["moved_files"][0]["cases"] == "unknown"
+    assert "names 11 of 12 test cases" in text
+
+
+def test_unknown_cases_are_a_regression_for_a_file_that_failed_before(
+    ledger: Callable[..., Path], tmp_path: Path
+) -> None:
+    """Without the move a failed file that is gone is no regression by itself."""
+    base = _run(tmp_path / "a", OLD, status="failed")
+    code, report, text = _compare(base, _run(tmp_path / "b", NEW, None))
+    assert code == 1
+    assert report["raw"]["verdict"] == "no-regressions"
+    assert "1 moved file(s) with unknown test cases" in text
+
+
+def test_a_file_that_ran_nothing_is_compared(ledger: Callable[..., Path], tmp_path: Path) -> None:
+    base, curr = _run(tmp_path / "a", OLD, [], total=0), _run(tmp_path / "b", NEW, [], total=0)
+    code, report, _ = _compare(base, curr)
+    assert (code, report["moved_files"][0]["cases"]) == (0, "same")
+    code, report, _ = _compare(_run(tmp_path / "c", OLD), curr)
+    assert code == 1
+    assert len(report["moved_files"][0]["lost"]) == len(_RECORDS)
+
+
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_each_results_file_is_read_once(
+    ledger: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    """A shell can give a pipe, which has nothing left for a second read."""
+    base, curr = _run(tmp_path / "a", OLD), _run(tmp_path / "b", NEW)
+    reads: list[Path] = []
+    original = Path.open
+
+    def counting(self: Path, *args: Any, **kwargs: Any) -> Any:
+        reads.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", counting)
+    result = PIPED.invoke(app, ["compare-results", str(base), str(curr), "--output", output])
+    assert result.exit_code == 0, result.output
+    assert (reads.count(base), reads.count(curr)) == (1, 1)
 
 
 def test_per_test_targets_follow_the_move(ledger: Callable[..., Path], tmp_path: Path) -> None:
-    def write(name: str, file: str, cases: tuple[str, ...]) -> Path:
-        path = tmp_path / name
-        units = [{"target": f"src/pkcs11_check/{file}::{c}", "status": "passed"} for c in cases]
+    def write(name: str, file: str, cases: tuple[str, ...], *, log: bool = True) -> Path:
+        path = _run(tmp_path / name, file, [r for r in _RECORDS if r[0] in cases])
+        target = f"src/pkcs11_check/{file}"
+        units = [
+            {"target": f"{target}::{c}", "status": "passed", "counts": {"passed": 1}} for c in cases
+        ]
         path.write_text(json.dumps({"units": units, "summary": {}}), encoding="utf-8")
+        if not log:
+            path.with_name("report.jsonl").unlink()
         return path
 
-    base = write("a.json", OLD, CASES)
-    assert _compare(base, write("b.json", NEW, CASES))[0] == 0
-    code, report, _ = _compare(base, write("c.json", NEW, CASES[1:]))
+    base = write("a", OLD, CASES)
+    assert _compare(base, write("b", NEW, CASES))[0] == 0
+    code, report, _ = _compare(base, write("c", NEW, CASES[1:]))
     assert code == 1
     assert report["lost"] == [f"digest/test_sha3.py::{CASES[0]}"]
+    assert _compare(base, write("d", NEW, CASES, log=False))[0] == 1
 
 
 def test_compare_results_reports_a_damaged_ledger(
@@ -894,7 +1225,27 @@ def test_ledger_with_both_files_on_one_side_is_not_mapped(
 ) -> None:
     sides = [_rows(OLD), _rows(NEW)]
     sides[both_sides] = _rows(OLD) + _rows(NEW)
-    assert _lanes(*sides).raw is None
+    verdict = _lanes(*sides)
+    assert verdict.raw is None
+    assert "both paths" in verdict.unmapped_files[OLD]
+
+
+def test_ledger_says_nothing_about_a_file_that_did_not_move(ledger: Callable[..., Path]) -> None:
+    both = _rows(OLD) + _rows(NEW)
+    for base, cand in ((_rows(OLD), _rows(OLD)), (both, both), (_rows(OLD), _rows(STAYS))):
+        assert _lanes(base, cand).unmapped_files == {}
+
+
+def test_ledger_ids_without_the_testcases_directory_are_explained(
+    ledger: Callable[..., Path],
+) -> None:
+    sides = [
+        [replace(row, node_id=row.node_id.partition("testcases/")[2]) for row in _rows(file)]
+        for file in (OLD, NEW)
+    ]
+    verdict = _lanes(*sides)
+    assert len(verdict.regressions) == 12
+    assert "testcases/" in verdict.unmapped_files[OLD]
 
 
 def test_ledger_changes_in_a_moved_file_stay_visible(ledger: Callable[..., Path]) -> None:
@@ -932,6 +1283,7 @@ def test_deltas_for_a_moved_file(ledger: Callable[..., Path]) -> None:
     by_hand = _lanes(base, cand, removal(OLD))
     assert by_hand.raw is None
     assert len(by_hand.regressions) == 11
+    assert "delta" in by_hand.unmapped_files[OLD]
 
 
 def test_evidence_compare_command(ledger: Callable[..., Path], tmp_path: Path) -> None:
@@ -957,6 +1309,16 @@ def test_evidence_compare_command(ledger: Callable[..., Path], tmp_path: Path) -
     assert len(report["raw"]["regressions"]) == 12
     result = PIPED.invoke(app, ["evidence-compare", base, base, "--output", "json"])
     assert set(json.loads(result.stdout)) == {"regressions", "improvements", "unstable", "counts"}
+    # A reason is printed when a known move could not be used.
+    both = tmp_path / "both.jsonl"
+    both_rows = sorted(_rows(OLD) + _rows(NEW), key=lambda row: row.node_id)
+    records = [_hb_header(both_rows).to_record(), *(row.to_record() for row in both_rows)]
+    both.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    result = PlainCliRunner().invoke(app, ["evidence-compare", str(both), same])
+    assert result.exit_code == 1
+    assert f"moved test file not mapped: {OLD} -> {NEW}: " in result.output
+    result = PIPED.invoke(app, ["evidence-compare", str(both), same, "--output", "json"])
+    assert set(json.loads(result.stdout)["unmapped_files"]) == {OLD}
 
 
 def test_plain_ledger_comparison_does_not_map(ledger: Callable[..., Path]) -> None:

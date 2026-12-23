@@ -111,6 +111,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core import nodeids
+from pkcs11_check.core.moved_tests import parse_moved_tests
 from tests._git_guard import requires_git_tracked_files
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -297,7 +298,7 @@ def undeclared_removals(
     for source, dest, idx in claimed:
         by_dest.setdefault(dest, []).append((source, idx))
     for dest in sorted(by_dest):
-        sources = by_dest[dest]
+        sources = _without_earlier_places(by_dest[dest], records, rosters_by_tag)
         distinct = sorted({s for s, _ in sources})
         if len(distinct) >= 2:
             idxs = sorted({i for _, i in sources})
@@ -306,6 +307,51 @@ def undeclared_removals(
                 f"{len(distinct)} historical sources {distinct} (records {idxs})"
             )
     return missing
+
+
+def _without_earlier_places(
+    sources: list[tuple[str, int]],
+    records: list[dict[str, Any]],
+    rosters_by_tag: dict[str, frozenset[str]],
+) -> list[tuple[str, int]]:
+    """``sources`` without a test's own earlier place in a file that moved twice.
+
+    Only a record from :func:`_follow_repeated_moves` names later places, and
+    two ids that one roster holds together are two tests, never one.
+    """
+    ids = {source for source, _idx in sources}
+    kept: list[tuple[str, int]] = []
+    for source, idx in sources:
+        rec = records[idx]
+        later = {prefix + source.removeprefix(rec["old"]) for prefix in rec.get("via", ())}
+        if not any(_cooccurrence_tag(source, i, rosters_by_tag) is None for i in later & ids):
+            kept.append((source, idx))
+    return kept
+
+
+def _follow_repeated_moves(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The records with every whole-file move leading to the file's last place.
+
+    A file can move again, or back. Its older records then name a place that is
+    gone, so they are checked against where the product says the file is now.
+    The record of a file that is back at its old path has nothing to explain.
+    """
+    moved = parse_moved_tests({"schema": 1, "records": records})
+    followed: list[dict[str, Any]] = []
+    for rec in records:
+        old = rec["old"].removesuffix("::")
+        if rec["type"] != "move" or old not in moved.steps:
+            followed.append(rec)
+            continue
+        if old not in moved.files:
+            continue
+        via: list[str] = []
+        place = moved.steps[old]
+        while place != moved.files[old]:
+            via.append(f"{place}::")
+            place = moved.steps[place]
+        followed.append({**rec, "new": [f"{place}::"], "via": via} if via else rec)
+    return followed
 
 
 def _load_rosters(glob_pattern: str = ROSTER_GLOB) -> dict[str, set[str]]:
@@ -954,6 +1000,54 @@ def test_ledger_accepts_the_split_next_to_a_file_move(move_first: bool) -> None:
         check_record_live(move, stored_ids, stored_ids, rosters_by_tag)
 
 
+_FIRST, _SECOND, _THIRD = (f"testcases/{place}test_a.py::" for place in ("", "x/", "y/"))
+
+
+def _file_move(old: str, new: str, release: str) -> dict[str, Any]:
+    return {
+        "type": "move",
+        "old": old,
+        "new": [new],
+        "reason": "synthetic",
+        "release": release,
+        "reassess": False,
+    }
+
+
+def _guard(records: list[dict[str, Any]], current: str, *stored: str) -> list[str]:
+    """Run the guard for a file with two tests; ``stored`` has one place per release."""
+    names = ("t1", "t2")
+    rosters = {f"v{n}": frozenset(p + t for t in names) for n, p in enumerate(stored)}
+    stored_ids = set().union(*rosters.values())
+    current_ids = {current + t for t in names}
+    records = _follow_repeated_moves(records)
+    for rec in records:
+        check_record_live(rec, stored_ids, current_ids, rosters)
+    return undeclared_removals(stored_ids, current_ids, records, rosters)
+
+
+def test_ledger_accepts_a_file_that_moved_twice() -> None:
+    records = [_file_move(_FIRST, _SECOND, "1"), _file_move(_SECOND, _THIRD, "2")]
+    assert _guard(records, _THIRD, _FIRST, _SECOND) == []
+    # A test that is lost on the way is still reported, at both of its places.
+    followed = _follow_repeated_moves(records)
+    rosters = {"v0": frozenset({_FIRST + "t"}), "v1": frozenset({_SECOND + "t"})}
+    stored = {_FIRST + "t", _SECOND + "t"}
+    assert undeclared_removals(stored, {_THIRD + "u"}, followed, rosters) == sorted(stored)
+    # Two tests that existed side by side did not become one.
+    together = {"v0": frozenset(stored)}
+    with pytest.raises(AssertionError, match="reverse collision"):
+        undeclared_removals(stored, {_THIRD + "t"}, followed, together)
+
+
+def test_ledger_accepts_a_file_that_moved_back() -> None:
+    records = [_file_move(_FIRST, _SECOND, "1"), _file_move(_SECOND, _FIRST, "2")]
+    assert _guard(records, _FIRST, _FIRST, _SECOND) == []
+    # The records in the wrong order name the wrong last place.
+    with pytest.raises(AssertionError):
+        _guard(records[::-1], _FIRST, _FIRST, _SECOND)
+
+
 def _assert_tree_import() -> None:
     # The guard must run against the working tree: a stale non-editable
     # install would validate old code and pass. (tests/ never ships in
@@ -1188,6 +1282,7 @@ def test_no_undeclared_test_removals() -> None:
     # ledger must fail THIS node, not a droppable side test.
     for rec in records:
         check_record_wellformed(rec)
+    records = _follow_repeated_moves(records)
     stored_ids = set().union(*rosters.values())
     assert stored_ids, "pinned rosters are empty"
     rosters_by_tag = {tag: frozenset(ids) for tag, ids in rosters.items()}

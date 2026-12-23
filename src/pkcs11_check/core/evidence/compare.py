@@ -127,6 +127,7 @@ class ComparisonVerdict:
     # unstable/deltas_applied/deltas_stale
     moved_files: Mapping[str, str] = field(default_factory=dict)  # old -> new
     raw: ComparisonVerdict | None = None  # without that mapping
+    unmapped_files: Mapping[str, str] = field(default_factory=dict)  # old -> why not mapped
 
 
 def fingerprint(row: LedgerRow) -> tuple[str, ...]:
@@ -595,19 +596,20 @@ def compare_moved_lanes(
     Rows keep their phase, attempt, parameters and outcome; the inputs are not
     changed. Without a moved file the plain verdict is returned. A file whose
     old case ids are named by a delta is left alone, because the reviewer has
-    then declared these cases one by one.
+    then declared these cases one by one. ``unmapped_files`` says why a recorded
+    move was not used.
     """
     raw = compare_lanes(baseline, candidate, deltas, quorum)
     declared = {testcases_tail(entry.case_id).partition("::")[0] for entry in deltas.entries}
-    rename = {
-        old: new
-        for old, new in shipped_moved_tests()
-        .between({row.node_id for row in baseline[1]}, {row.node_id for row in candidate[1]})
-        .items()
-        if old not in declared
-    }
+    moved = shipped_moved_tests()
+    sides = [{row.node_id for row in rows} for _header, rows in (baseline, candidate)]
+    rename = moved.between(*sides)
+    unmapped = moved.not_between(*sides)
+    for old in declared & rename.keys():
+        del rename[old]
+        unmapped[old] = "a delta names a case at the old path"
     if not rename:
-        return raw
+        return replace(raw, unmapped_files=unmapped)
 
     def view(rows: list[LedgerRow]) -> list[LedgerRow]:
         return [replace(row, node_id=view_node_id(row.node_id, rename)) for row in rows]
@@ -615,4 +617,4 @@ def compare_moved_lanes(
     mapped = compare_lanes(
         (baseline[0], view(baseline[1])), (candidate[0], view(candidate[1])), deltas, quorum
     )
-    return replace(mapped, moved_files=rename, raw=raw)
+    return replace(mapped, moved_files=rename, raw=raw, unmapped_files=unmapped)

@@ -37,6 +37,7 @@ from pkcs11_check.core.evidence.compare import (
 from pkcs11_check.core.evidence.export import export_ledger, load_ledger
 from pkcs11_check.core.evidence.obligations import compile_obligations
 from pkcs11_check.core.evidence.schema import LedgerHeader, LedgerRow
+from pkcs11_check.core.moved_tests import shipped_moved_tests
 from pkcs11_check.core.report_log import iter_report_log_records
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
@@ -840,6 +841,13 @@ def _print_compare_summary(
             f"unstable={verdict.raw.counts['unstable']} (all entries: --output json)"
         )
 
+    for old, reason in verdict.unmapped_files.items():
+        new = shipped_moved_tests().files[old]
+        console.print(
+            f"moved test file not mapped: {escape(old)} -> {escape(new)}: {escape(reason)}",
+            soft_wrap=True,
+        )
+
     for regression in verdict.regressions:
         if not regression.node_id:
             console.print(
@@ -969,6 +977,8 @@ def evidence_compare_command(
         if verdict.raw is not None:
             document["moved_files"] = dict(verdict.moved_files)
             document["raw"] = _verdict_to_json(verdict.raw)
+        if verdict.unmapped_files:
+            document["unmapped_files"] = dict(verdict.unmapped_files)
         typer.echo(json.dumps(document, indent=2))
     else:
         _print_compare_summary(verdict, base_header, base_rows, cand_header, cand_rows, quorum)

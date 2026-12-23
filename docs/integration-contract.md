@@ -552,14 +552,19 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   structurally distinct from the status STRING `"absent"`.
 
 - `moved_files` and `raw`: present only when a whole test file moved between the
-  two versions and the package records that move. All fields above then use the
-  new file name. `moved_files` is `[{old, new, cases, lost, added, changed}]`.
-  `cases` is `same`, `different` or `unknown`. The three lists name
+  two versions and the package records that move. `moved_files` is
+  `[{old, new, cases, lost, added, changed, problems}]`. `cases` is `same`,
+  `different` or `unknown`. The lists `lost`, `added` and `changed` name
   `case (phase)`: only in the baseline, only in the current run, or in both with
-  another attempt, outcome or number of occurrences. They are null when `cases`
-  is `unknown`, which means that a side has no `report.jsonl` whose cases add up
-  to its counts. A `lost` case fires the verdict; `added`, `changed` and
-  `unknown` do not. `raw` is `{verdict, transitions}` without the mapping.
+  another attempt, outcome or number of occurrences. A `lost` case fires the
+  verdict; `added` and `changed` do not. When `cases` is `same` or `different`,
+  the fields above use the new name of the file.
+  `unknown` means that the test cases could not be compared. It fires the
+  verdict, the three lists are null, and the fields above keep the old name in
+  `lost` and the new name in `added`. `problems` then says what to fix: the
+  `report.jsonl` next to a `results.json` is missing, damaged, or names another
+  number of cases than the results count, or the results have no counts.
+  `raw` is `{verdict, transitions}` without any mapping.
 
 Exit codes: 1 on regressions (unless `--no-fail`), 0 when clean; 2 on usage
 errors (missing input file, malformed JSON, invalid `--output` value); 1 on

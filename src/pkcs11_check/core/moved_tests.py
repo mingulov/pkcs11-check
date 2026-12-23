@@ -4,14 +4,16 @@ Users keep old test paths in disabled lists, in commands and in saved results.
 Only a reviewed ``move`` record of one whole file to one other file makes an
 old path and a new path the same tests. Directory moves, splits, renames and
 retirements never do, and equal outcomes never do. A case or class that has a
-record of its own is not covered by the move of its file.
+record of its own is not covered by the move of its file. A file can move again:
+every old path then means the last place.
 """
 
 from __future__ import annotations
 
 import json
+import posixpath
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
@@ -29,28 +31,60 @@ def _file_part(nodeid: str) -> str:
     return testcases_tail(nodeid).partition("::")[0]
 
 
+def clean_path(nodeid: str) -> str:
+    """``nodeid`` with forward slashes and without ``.``, ``..`` and ``//`` in its path."""
+    head, sep, case = normalize_nodeid(nodeid).partition("::")
+    return f"{posixpath.normpath(head)}{sep}{case}"
+
+
+def _way(steps: Mapping[str, str], start: str, end: str) -> list[str]:
+    """The places a file left on its way from ``start`` to ``end``."""
+    way = []
+    while start != end:
+        way.append(start)
+        start = steps[start]
+    return way
+
+
+def _is_place(path: str) -> bool:
+    """A canonical path below ``testcases/``, as a directory or with a selector."""
+    head, sep, _names = path.partition("::")
+    if not sep:
+        head = head.removesuffix("/")
+    return (
+        path.endswith(("/", "::"))
+        and head.startswith("testcases/")
+        and "\\" not in head
+        and posixpath.normpath(head) == head
+    )
+
+
 @dataclass(frozen=True)
 class MovedTests:
-    """Old file to new file, both as ``testcases/...`` paths."""
+    """Old file to the file's last place, both as ``testcases/...`` paths."""
 
     files: Mapping[str, str]
     own_records: frozenset[str]
+    #: Each single move; ``files`` is where following these ends.
+    steps: Mapping[str, str] = field(default_factory=dict)
 
     def new_file(self, nodeid: str) -> str | None:
         """The ``testcases/...`` path that the file of ``nodeid`` moved to."""
-        return self.files.get(_file_part(nodeid))
+        return self.files.get(_file_part(clean_path(nodeid)))
 
     def new_nodeid(self, nodeid: str) -> str | None:
         """``nodeid`` (or a bare path) at its new place, or None without an exact mapping.
 
-        Everything before ``testcases/`` and after ``::`` stays as it is.
+        ``./``, ``//`` and ``x/..`` in the path are resolved first. Everything
+        before ``testcases/`` and after ``::`` stays as it is.
         """
-        head, sep, case = normalize_nodeid(nodeid).partition("::")
+        head, sep, case = clean_path(nodeid).partition("::")
         old = testcases_tail(head)
         new = self.files.get(old)
         if new is None:
             return None
-        names = [test_level(f"{path}{sep}{case}") for path in (old, new)]
+        places = (*_way(self.steps, old, new), new)
+        names = [test_level(f"{path}{sep}{case}") for path in places]
         if any(
             name == record or (record.endswith("::") and name.startswith(record))
             for record in self.own_records
@@ -73,6 +107,22 @@ class MovedTests:
             == [(False, True), (True, False)]
         }
 
+    def not_between(self, baseline: Iterable[str], current: Iterable[str]) -> dict[str, str]:
+        """Old file to the reason why :meth:`between` left out a likely move."""
+        first, second = ({_file_part(nodeid) for nodeid in ids} for ids in (baseline, current))
+        reasons: dict[str, str] = {}
+        for old, new in self.files.items():
+            sides = [(old in side, new in side) for side in (first, second)]
+            bare = [
+                tuple(path.removeprefix("testcases/") in side for path in (old, new))
+                for side in (first, second)
+            ]
+            if (True, True) in sides and sides[0] != sides[1]:
+                reasons[old] = "one side has tests at both paths"
+            elif sorted(bare) == [(False, True), (True, False)]:
+                reasons[old] = "the test ids do not name the testcases/ directory"
+        return reasons
+
 
 def parse_moved_tests(data: object) -> MovedTests:
     """Read schema 1; raise :class:`MovedTestsError` for anything unclear."""
@@ -81,7 +131,9 @@ def parse_moved_tests(data: object) -> MovedTests:
     records = data.get("records")
     if not isinstance(records, list):
         raise MovedTestsError("the ledger of moved tests has no list of records")
+    steps: dict[str, str] = {}
     files: dict[str, str] = {}
+    releases: dict[str, object] = {}
     owners: dict[str, str] = {}
     own_records: set[str] = set()
     for index, record in enumerate(records):
@@ -100,7 +152,7 @@ def parse_moved_tests(data: object) -> MovedTests:
             own_records.update((old, *new))
             continue
         for path in (old, *new):
-            if not path.startswith("testcases/") or not path.endswith(("/", "::")):
+            if not _is_place(path):
                 raise MovedTestsError(f"move record {index} has a bad path: {path!r}")
         if not old.endswith(".py::"):
             own_records.update(path for path in (old, *new) if path.count("::") > 1)
@@ -112,10 +164,19 @@ def parse_moved_tests(data: object) -> MovedTests:
                 raise MovedTestsError(f"{path!r} is the new place of two files")
             owners[path] = old
         if len(new) == 1 and new[0].endswith(".py::"):
-            files[old.removesuffix("::")] = new[0].removesuffix("::")
-    if chained := sorted(set(owners) & set(owners.values())):
-        raise MovedTestsError(f"{chained[0]!r} is both an old and a new place")
-    return MovedTests(files, frozenset(own_records))
+            file, place = old.removesuffix("::"), new[0].removesuffix("::")
+            # The ledger is in time order, so a path that was left can only be
+            # taken again by the same file, in a later release.
+            if place == file or place in files:
+                if files.get(place) != file:
+                    raise MovedTestsError(f"{place!r} is the old name of a moved file")
+                if record.get("release") in [releases[p] for p in _way(steps, place, file)]:
+                    raise MovedTestsError(f"{place!r} moves in a circle within one release")
+                del files[place]
+            files.update({left: place for left, now in files.items() if now == file})
+            files[file] = steps[file] = place
+            releases[file] = record.get("release")
+    return MovedTests(files, frozenset(own_records), steps)
 
 
 @cache
