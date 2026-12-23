@@ -17,13 +17,23 @@ invoked (or invoked with ``claimed=False``), instead of failing hard.
 
 from __future__ import annotations
 
+import ctypes
+import sys
 from typing import Any
 
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.raw.types_std import CKR_OK
+from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
+    CKA_DERIVE_TEMPLATE,
+    CKA_LABEL,
+    CKA_VALUE_LEN,
+    CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+)
 from pkcs11_check.testcases import test_remaining_gaps as gaps_case
 
 
@@ -168,4 +178,30 @@ def test_derive_template_missing_readback_still_fails_on_successful_derive(
     records = C.get_records()
     assert records[0].reason == "honest_deviation"
     assert records[-1].reason == "self_contradiction"
+    assert raw.derive_calls == 2
+
+
+def test_derive_template_check_asks_for_the_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A generic secret has no fixed length, so a module may refuse a request without one."""
+
+    class NeedsLength(_DeriveTemplateRaw):
+        def C_DeriveKey(  # noqa: N802
+            self, _sh: int, _mech: Any, _base: int, tmpl_ptr: Any, count: int, handle: Any
+        ) -> int:
+            entries = ctypes.cast(tmpl_ptr, ctypes.POINTER(CK_ATTRIBUTE))
+            sent = {int(e.type): ctypes.string_at(e.pValue, e.ulValueLen) for e in entries[:count]}
+            if int.from_bytes(sent.get(int(CKA_VALUE_LEN), b""), sys.byteorder) != 32:
+                return int(CKR_TEMPLATE_INCOMPLETE)
+            self.derive_calls += 1
+            handle._obj.value = 940
+            allowed = sent[int(CKA_LABEL)].endswith(b"allowed")
+            return int(CKR_OK if allowed else CKR_TEMPLATE_INCONSISTENT)
+
+    raw = NeedsLength()
+    rs = _session(mechanisms={"CONCATENATE_BASE_AND_DATA"}, raw=raw)
+    monkeypatch.setattr(gaps_case, "read_attributes", lambda *_a, **_k: {CKA_DERIVE_TEMPLATE: b""})
+    monkeypatch.setattr(gaps_case, "destroy_quietly", lambda *_a, **_k: None)
+    gaps_case.TestTemplateConstraintAttributes().test_derive_template_enforces_created_object_attributes(
+        rs
+    )
     assert raw.derive_calls == 2
