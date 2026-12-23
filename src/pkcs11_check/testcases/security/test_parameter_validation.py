@@ -100,6 +100,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_use import first_cipher_use
 from pkcs11_check.testcases._local_verify import rsa_pss_local
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
@@ -312,15 +313,16 @@ class TestGcmFullTagEnforcedOnVerify:
             pt = b"F" * 32
             # Encrypt with a 128-bit tag; output = ciphertext || 16-byte tag.
             mech_enc = mech_gcm(CKM_AES_GCM, iv, tag_bits=128)
-            ct = encrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_GCM,
-                pt,
-                mech_param=mech_enc,
-                output_overhead=16,
-            )
+            with first_cipher_use():
+                ct = encrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_GCM,
+                    pt,
+                    mech_param=mech_enc,
+                    output_overhead=16,
+                )
             # Corrupt the trailing 4 bytes of the tag (the suffix of the 16-byte tag).
             # A full-tag-verifying module will always reject this; a prefix-only
             # verifier may accept it.
@@ -522,15 +524,16 @@ class TestGcmIvReuse:
             pt1 = b"A" * 32
             pt2 = b"B" * 32
             mech1 = mech_gcm(CKM_AES_GCM, iv, tag_bits=128)
-            ct1 = encrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_GCM,
-                pt1,
-                mech_param=mech1,
-                output_overhead=16,
-            )
+            with first_cipher_use():
+                ct1 = encrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_GCM,
+                    pt1,
+                    mech_param=mech1,
+                    output_overhead=16,
+                )
             # Second encrypt with SAME key + SAME IV.
             mech2 = mech_gcm(CKM_AES_GCM, iv, tag_bits=128)
             reject_exc: AssertionError | None = None

@@ -95,6 +95,7 @@ from pkcs11_check.testcases._ec_export import (
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_use import first_cipher_use
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
@@ -748,23 +749,25 @@ class TestAESGCMFullCycle:
             iv = os.urandom(12)
             gcm_param = mech_gcm(CKM_AES_GCM, iv, tag_bits=128)
 
-            ct = encrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_GCM,
-                plaintext,
-                mech_param=gcm_param,
-                output_overhead=16,
-            )
-            pt = decrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_GCM,
-                ct,
-                mech_param=gcm_param,
-            )
+            with first_cipher_use():
+                ct = encrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_GCM,
+                    plaintext,
+                    mech_param=gcm_param,
+                    output_overhead=16,
+                )
+            with first_cipher_use():
+                pt = decrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_GCM,
+                    ct,
+                    mech_param=gcm_param,
+                )
             assert pt == plaintext, (
                 f"AES-GCM decrypt mismatch: expected {plaintext.hex()!r}, got {pt.hex()!r}"
             )

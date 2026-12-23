@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
+from pkcs11_check.testcases._key_use import first_cipher_use
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._param_fidelity import build_gcm_fidelity, classify_fidelity
 from pkcs11_check.testcases.conftest import is_known_error
@@ -84,20 +85,21 @@ class TestGcmParameterFidelity:
                 raise
             mech_param = mech_gcm(CKM_AES_GCM, _NONCE, aad=_AAD, tag_bits=96)
             try:
-                out = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    CKM_AES_GCM,
-                    _PLAINTEXT,
-                    mech_param=mech_param,
-                    output_overhead=16,  # fit a larger-than-requested tag
-                    # Some modules under-report the GCM output length on the size
-                    # query (or use an IV-prefixed layout); re-read the module's
-                    # required size and retry rather than mis-reading a sizing
-                    # protocol response (CKR_BUFFER_TOO_SMALL) as a failure.
-                    retry_on_buffer_too_small=True,
-                )
+                with first_cipher_use():
+                    out = encrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
+                        CKM_AES_GCM,
+                        _PLAINTEXT,
+                        mech_param=mech_param,
+                        output_overhead=16,  # fit a larger-than-requested tag
+                        # Some modules under-report the GCM output length on the size
+                        # query (or use an IV-prefixed layout); re-read the module's
+                        # required size and retry rather than mis-reading a sizing
+                        # protocol response (CKR_BUFFER_TOO_SMALL) as a failure.
+                        retry_on_buffer_too_small=True,
+                    )
             except CkrAssertionError as exc:
                 if is_known_error(exc, _GCM_REFUSED):
                     xfail_as(

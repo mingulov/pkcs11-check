@@ -33,6 +33,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
 )
+from pkcs11_check.testcases._key_use import first_cipher_use
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
@@ -109,16 +110,17 @@ def _encrypt_gcm_generated_iv(
     other AEAD path instead of reimplementing it.
     """
     try:
-        return encrypt_single(
-            rs.raw,
-            rs.sh,
-            key,
-            CKM_AES_GCM,
-            plaintext,
-            mech_param=mech,
-            output_overhead=16,
-            retry_on_buffer_too_small=True,
-        )
+        with first_cipher_use():
+            return encrypt_single(
+                rs.raw,
+                rs.sh,
+                key,
+                CKM_AES_GCM,
+                plaintext,
+                mech_param=mech,
+                output_overhead=16,
+                retry_on_buffer_too_small=True,
+            )
     except AssertionError as exc:
         skip_if_mech_param_unsupported(
             exc,
@@ -148,15 +150,16 @@ class TestAESGCMCrossVerify:
         aad = b"additional authenticated data"
 
         try:
-            p11_ct = encrypt_single(
-                rs.raw,
-                rs.sh,
-                p11_key,
-                CKM_AES_GCM,
-                plaintext,
-                mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
-                output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
-            )
+            with first_cipher_use():
+                p11_ct = encrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    p11_key,
+                    CKM_AES_GCM,
+                    plaintext,
+                    mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
+                    output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
+                )
 
             # p11 returns ciphertext + tag concatenated
             # cryptography returns the same format
@@ -184,15 +187,16 @@ class TestAESGCMCrossVerify:
         plaintext = b"GCM-128 test!!"
 
         try:
-            p11_ct = encrypt_single(
-                rs.raw,
-                rs.sh,
-                p11_key,
-                CKM_AES_GCM,
-                plaintext,
-                mech_param=mech_gcm(CKM_AES_GCM, nonce, tag_bits=128),
-                output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
-            )
+            with first_cipher_use():
+                p11_ct = encrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    p11_key,
+                    CKM_AES_GCM,
+                    plaintext,
+                    mech_param=mech_gcm(CKM_AES_GCM, nonce, tag_bits=128),
+                    output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
+                )
 
             aesgcm = AESGCM(key_bytes)
             crypto_ct = aesgcm.encrypt(nonce, plaintext, None)
@@ -222,14 +226,15 @@ class TestAESGCMCrossVerify:
         crypto_ct = aesgcm.encrypt(nonce, plaintext, aad)
 
         try:
-            p11_pt = decrypt_single(
-                rs.raw,
-                rs.sh,
-                p11_key,
-                CKM_AES_GCM,
-                crypto_ct,
-                mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
-            )
+            with first_cipher_use():
+                p11_pt = decrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    p11_key,
+                    CKM_AES_GCM,
+                    crypto_ct,
+                    mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
+                )
 
             assert p11_pt == plaintext
         finally:
@@ -318,15 +323,16 @@ class TestAESGCMProperties:
         nonce2 = b"\x01" * 12
 
         try:
-            ct1 = encrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_GCM,
-                plaintext,
-                mech_param=mech_gcm(CKM_AES_GCM, nonce1, tag_bits=128),
-                output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
-            )
+            with first_cipher_use():
+                ct1 = encrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_GCM,
+                    plaintext,
+                    mech_param=mech_gcm(CKM_AES_GCM, nonce1, tag_bits=128),
+                    output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
+                )
             ct2 = encrypt_single(
                 rs.raw,
                 rs.sh,
@@ -350,24 +356,26 @@ class TestAESGCMProperties:
         aad = b"authenticated but not encrypted"
 
         try:
-            ct = encrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_GCM,
-                plaintext,
-                mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
-                output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
-            )
+            with first_cipher_use():
+                ct = encrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_GCM,
+                    plaintext,
+                    mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
+                    output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
+                )
 
-            pt = decrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_GCM,
-                ct,
-                mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
-            )
+            with first_cipher_use():
+                pt = decrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_GCM,
+                    ct,
+                    mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
+                )
 
             assert pt == plaintext
         finally:
@@ -421,15 +429,16 @@ class TestAESGCMProviderGeneratedIV:
                     "provider-generated IV writeback was observed"
                 )
 
-            decrypted = decrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_GCM,
-                ciphertext,
-                mech_param=mech_gcm(CKM_AES_GCM, iv, aad=aad, tag_bits=128),
-                retry_on_buffer_too_small=True,
-            )
+            with first_cipher_use():
+                decrypted = decrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_GCM,
+                    ciphertext,
+                    mech_param=mech_gcm(CKM_AES_GCM, iv, aad=aad, tag_bits=128),
+                    retry_on_buffer_too_small=True,
+                )
             assert decrypted == plaintext
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -476,15 +485,16 @@ class TestAESGCMProviderGeneratedIV:
                     "no provider-generated IV writeback observed"
                 )
 
-            decrypted = decrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_GCM,
-                ciphertext,
-                mech_param=mech_gcm(CKM_AES_GCM, iv, aad=aad, tag_bits=128),
-                retry_on_buffer_too_small=True,
-            )
+            with first_cipher_use():
+                decrypted = decrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_GCM,
+                    ciphertext,
+                    mech_param=mech_gcm(CKM_AES_GCM, iv, aad=aad, tag_bits=128),
+                    retry_on_buffer_too_small=True,
+                )
             assert decrypted == plaintext
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

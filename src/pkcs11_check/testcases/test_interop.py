@@ -52,6 +52,7 @@ from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._key_use import first_cipher_use
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases.conftest import (
@@ -413,15 +414,16 @@ class TestAESInterop:
 
         try:
             gcm_param = mech_gcm(CKM_AES_GCM, nonce)
-            ct_tag = encrypt_single(
-                rs.raw,
-                rs.sh,
-                key_h,
-                CKM_AES_GCM,
-                plaintext,
-                mech_param=gcm_param,
-                output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
-            )
+            with first_cipher_use():
+                ct_tag = encrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key_h,
+                    CKM_AES_GCM,
+                    plaintext,
+                    mech_param=gcm_param,
+                    output_overhead=16,  # GCM appends a 128-bit (16-byte) authentication tag
+                )
 
             aesgcm = AESGCM(key_bytes)
             pt = aesgcm.decrypt(nonce, ct_tag, b"")
