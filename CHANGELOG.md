@@ -60,6 +60,9 @@ verdicts you may be used to seeing change; see "Changed".
   or a seed that does not derive the given `CKA_VALUE` (42 cases, child
   process). Accepting one fails when the object then states a seed that cannot
   derive its key, or when its key is wrong.
+- Post-quantum key import with a `CKA_VALUE` one byte short or long, or under
+  the name of another parameter set: ML-KEM, ML-DSA and SLH-DSA, public and
+  private (54 cases, child process).
 
 ### Changed
 

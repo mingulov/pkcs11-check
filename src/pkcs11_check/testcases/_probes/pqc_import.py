@@ -1,7 +1,9 @@
-"""Probe: ``C_CreateObject`` of an ML-KEM or ML-DSA private key with a bad seed.
+"""Probe: ``C_CreateObject`` of a post-quantum key with bad key material.
 
 The child only measures. It prints one ``FACT:{json}`` line per step, so that what was
-seen before a crash still reaches the parent:
+seen before a crash still reaches the parent.
+
+``"seed_import"`` (ML-KEM and ML-DSA private key with a bad ``CKA_SEED``):
 
 * ``control_rv`` / ``control_use``: the import of the consistent pair A, and which key the
   imported object behaves as.
@@ -11,7 +13,15 @@ seen before a crash still reaches the parent:
   (``A``, ``B``, ``other``, ``empty``, or null when it cannot be read).
 * ``use`` / ``use_rv``: which key the accepted object behaves as, or the CKR that refused it.
 
-Dispatch on ``params.extra["probe"]``: ``"seed_import"``.
+``"value_import"`` (ML-KEM, ML-DSA and SLH-DSA public or private key with a ``CKA_VALUE``
+of another length than the parameter set of the template):
+
+* ``control_rv`` / ``control_use``: the import of the right key pair, and whether it works.
+* ``import_rv``: the import of the template under test.
+* ``value``: ``given``, ``altered`` or null; ``param``: ``CKA_PARAMETER_SET`` read back.
+* ``used``: true when the accepted key performed its operation (signed, verified,
+  encapsulated or decapsulated); ``use_rv``: the CKR that refused it; ``used`` false: the
+  signature was rejected as invalid.
 """
 
 from __future__ import annotations
@@ -33,6 +43,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
+    CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
     CKA_DECAPSULATE,
@@ -50,8 +61,10 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKK_ML_DSA,
     CKK_ML_KEM,
+    CKK_SLH_DSA,
     CKM_ML_DSA,
     CKM_ML_KEM,
+    CKM_SLH_DSA,
     CKO_PRIVATE_KEY,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
@@ -59,8 +72,14 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
-_KEY_TYPES = {"ML-KEM": int(CKK_ML_KEM), "ML-DSA": int(CKK_ML_DSA)}
-_USAGE = {"ML-KEM": CKA_DECAPSULATE, "ML-DSA": CKA_SIGN}
+_KEY_TYPES = {
+    "ML-KEM": int(CKK_ML_KEM),
+    "ML-DSA": int(CKK_ML_DSA),
+    "SLH-DSA": int(CKK_SLH_DSA),
+}
+_USAGE = {"ML-KEM": CKA_DECAPSULATE, "ML-DSA": CKA_SIGN, "SLH-DSA": CKA_SIGN}
+_PUBLIC_USAGE = {"ML-KEM": CKA_ENCAPSULATE, "ML-DSA": CKA_VERIFY, "SLH-DSA": CKA_VERIFY}
+_SIGNATURES = {"ML-DSA": CKM_ML_DSA, "SLH-DSA": CKM_SLH_DSA}
 _MESSAGE = b"pkcs11-check seed import"
 _SECRET = {
     CKA_CLASS: CKO_SECRET_KEY,
@@ -226,8 +245,149 @@ def _run_seed_import(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             destroy_quietly(raw, sh, handle)
 
 
+def _import_public(ctx: ProbeContext, family: str, parameter_set: int, value: str) -> int:
+    assert ctx.sh is not None
+    return import_pqc_public_key(
+        ctx.raw,
+        ctx.sh,
+        key_type=_KEY_TYPES[family],
+        value=bytes.fromhex(value),
+        parameter_set=parameter_set,
+        attrs={_PUBLIC_USAGE[family]: True},
+    )
+
+
+def _ulong(ctx: ProbeContext, key: int, attribute: int) -> int | None:
+    found = _read(ctx, key, attribute)
+    if found is None or len(found) != ctypes.sizeof(CK_ULONG):
+        return None
+    return int(CK_ULONG.from_buffer_copy(found).value)
+
+
+def _value_control(
+    ctx: ProbeContext, extra: dict[str, Any], owned: list[int]
+) -> tuple[list[bytes], bytes]:
+    """Import the right key pair and use it.
+
+    Returns the ciphertexts to try on a private key, and the signature to try on a public
+    key.
+    """
+    raw, sh = ctx.raw, ctx.sh
+    assert sh is not None
+    family = extra["family"]
+    pair = extra["key"]
+    private = _import_private(ctx, extra, {"value": pair["value"]})
+    owned.append(private)
+    public = _import_public(ctx, family, extra["parameter_set"], pair["public"])
+    owned.append(public)
+    _fact(control_rv=int(CKR_OK))
+    if family != "ML-KEM":
+        signature = sign_single(raw, sh, private, _SIGNATURES[family], _MESSAGE)
+        works = verify_single(raw, sh, public, _SIGNATURES[family], _MESSAGE, signature)
+        _fact(control_use=works)
+        return [], signature
+    key, ciphertext = encapsulate_key(raw, sh, public, CKM_ML_KEM, attrs=_SECRET)
+    secret = _shared_secret(ctx, key)
+    key = decapsulate_key(raw, sh, private, CKM_ML_KEM, ciphertext, attrs=_SECRET)
+    _fact(control_use=_shared_secret(ctx, key) == secret)
+    ciphertexts = [ciphertext]
+    other = extra.get("labelled_key")
+    if other is not None:
+        # A ciphertext of the set the template names, in case the module follows the label.
+        try:
+            public = _import_public(ctx, family, extra["labelled"], other["public"])
+            owned.append(public)
+            key, ciphertext = encapsulate_key(raw, sh, public, CKM_ML_KEM, attrs=_SECRET)
+            destroy_quietly(raw, sh, key)
+            ciphertexts.append(ciphertext)
+        except CkrAssertionError:
+            pass  # The token may not support that set.
+    return ciphertexts, b""
+
+
+def _use_bad_key(
+    ctx: ProbeContext,
+    extra: dict[str, Any],
+    key: int,
+    ciphertexts: list[bytes],
+    signature: bytes,
+) -> None:
+    """Report whether the key that should not exist performs its operation."""
+    raw, sh = ctx.raw, ctx.sh
+    assert sh is not None
+    family = extra["family"]
+    public = extra["object_class"] == "public"
+    try:
+        if family != "ML-KEM":
+            mechanism = _SIGNATURES[family]
+            if public:
+                _fact(used=verify_single(raw, sh, key, mechanism, _MESSAGE, signature))
+            else:
+                sign_single(raw, sh, key, mechanism, _MESSAGE)
+                _fact(used=True)
+            return
+        if public:
+            secret, _ = encapsulate_key(raw, sh, key, CKM_ML_KEM, attrs=_SECRET)
+            destroy_quietly(raw, sh, secret)
+            _fact(used=True)
+            return
+        refused: CkrAssertionError | None = None
+        for ciphertext in ciphertexts:
+            try:
+                secret = decapsulate_key(raw, sh, key, CKM_ML_KEM, ciphertext, attrs=_SECRET)
+            except CkrAssertionError as exc:
+                refused = exc
+                continue
+            destroy_quietly(raw, sh, secret)
+            _fact(used=True)
+            return
+        assert refused is not None
+        raise refused
+    except CkrAssertionError as exc:
+        _fact(use_rv=int(exc.rv))
+
+
+def _run_value_import(ctx: ProbeContext, extra: dict[str, Any]) -> None:
+    raw, sh = ctx.raw, ctx.sh
+    assert sh is not None, "probe requires a session (Level.LOGIN)"
+    owned: list[int] = []
+    try:
+        try:
+            ciphertexts, signature = _value_control(ctx, extra, owned)
+        except CkrAssertionError as exc:
+            # Before the control_rv fact this is the import; after it, the use.
+            _fact(control_failed_rv=int(exc.rv))
+            return
+
+        family = extra["family"]
+        try:
+            if extra["object_class"] == "public":
+                key = _import_public(ctx, family, extra["labelled"], extra["bad_value"])
+            else:
+                key = _import_private(
+                    ctx,
+                    {**extra, "parameter_set": extra["labelled"]},
+                    {"value": extra["bad_value"]},
+                )
+        except CkrAssertionError as exc:
+            _fact(import_rv=int(exc.rv))
+            return
+        owned.append(key)
+        _fact(import_rv=int(CKR_OK))
+        found = _read(ctx, key, CKA_VALUE)
+        value = None
+        if found is not None:
+            value = "given" if found.hex() == extra["bad_value"] else "altered"
+        _fact(value=value, param=_ulong(ctx, key, CKA_PARAMETER_SET))
+        _use_bad_key(ctx, extra, key, ciphertexts, signature)
+    finally:
+        for handle in owned:
+            destroy_quietly(raw, sh, handle)
+
+
 _DISPATCH: dict[str, Callable[[ProbeContext, dict[str, Any]], None]] = {
     "seed_import": _run_seed_import,
+    "value_import": _run_value_import,
 }
 
 
