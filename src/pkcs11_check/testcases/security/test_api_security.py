@@ -125,6 +125,7 @@ from pkcs11_check.testcases._copy_mutability import (
     validate_wrap_chain,
     xfail_qc3_setup_refusal,
 )
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._wrap_choice import (
     AES_CBC_PAD_WRAP,
     AES_CBC_WRAP,
@@ -197,6 +198,7 @@ def raw_open_session(raw: Any, slot_id: int, flags: int) -> int:
         return _raw_open_session(raw, slot_id, flags)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(raw, slot_id, flags=flags)
             pytest.skip(
                 "Cannot open additional session required by API security test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"

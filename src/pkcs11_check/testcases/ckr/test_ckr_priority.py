@@ -17,7 +17,6 @@ from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.types_std import (
-    CKM_AES_ECB,
     CKM_RSA_PKCS,
     CKM_SHA256,
     CKR_KEY_HANDLE_INVALID,
@@ -26,7 +25,9 @@ from pkcs11_check.raw.types_std import (
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._well_formed import require_mechanism, skip_if_not_offered
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
@@ -74,31 +75,39 @@ class TestErrorPriority:
         # Other errors acceptable
 
     def test_wrong_key_type_with_nonaligned_data(self, p11_raw_session: Any) -> None:
-        """RSA key + AES-ECB + non-aligned data -> KEY_TYPE_INCONSISTENT has priority.
+        """RSA key + AES + non-aligned data -> KEY_TYPE_INCONSISTENT has priority.
 
         Key type check happens at Init time, data length at Encrypt time.
         KEY_TYPE_INCONSISTENT should be returned at Init before data is checked.
         """
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), pub)
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",
                     kind="policy",
-                    label="C_EncryptInit:RSA-key-AES-ECB",
+                    label=f"C_EncryptInit:RSA-key-{cipher.name.replace('_', '-')}",
                     operation="C_EncryptInit",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                     actual=rv,
-                    summary="Should have rejected RSA key with AES-ECB",
+                    summary=f"Should have rejected RSA key with {cipher.name.replace('_', '-')}",
                 )
             classify_negative_rv(
                 rv,
                 (CKR_KEY_TYPE_INCONSISTENT, CKR_MECHANISM_INVALID),
-                label="C_EncryptInit:RSA-key-AES-ECB:rejection",
+                label=f"C_EncryptInit:RSA-key-{cipher.name.replace('_', '-')}:rejection",
             )
+            if rv == CKR_MECHANISM_INVALID:  # says nothing about the key
+
+                def with_aes_key() -> int:
+                    key = gen_aes_key_or_xfail(rs, 128)
+                    return int(rs.raw.C_EncryptInit(rs.sh, cipher.packed().byref(), key))
+
+                require_mechanism(rs, rv, "C_EncryptInit", cipher.mechanism, with_aes_key)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, _priv)
@@ -129,5 +138,6 @@ class TestErrorPriority:
                 (CKR_MECHANISM_INVALID, CKR_KEY_TYPE_INCONSISTENT),
                 label="C_EncryptInit:AES-key-RSA-mechanism:rejection",
             )
+            skip_if_not_offered(rs, rv, CKM_RSA_PKCS)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

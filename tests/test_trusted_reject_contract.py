@@ -20,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_OK,
 )
 
 
@@ -48,7 +49,9 @@ def _assert_passes(fn: Any, *args: Any) -> None:
 
 
 def _cve_rs() -> Any:
-    return SimpleNamespace(raw=object(), sh=1)
+    """A session of a module that takes every import the test does not script."""
+    taken = {"C_CreateObject": lambda *_a: int(CKR_OK), "C_DestroyObject": lambda *_a: int(CKR_OK)}
+    return SimpleNamespace(raw=SimpleNamespace(**taken), sh=1)
 
 
 def test_trusted_data_object_accepts_read_only(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._generated_key import readable_instead, secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -138,21 +139,22 @@ def _gen_rsa_keypair_or_xfail(rs: Any) -> tuple[int, int]:
     raise
 
 
-def _import_aes_key(rs: Any, key_bytes: bytes) -> int:
-    """Import AES key bytes via raw API."""
+def _import_aes_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
+    """Import AES key bytes; return the handle and the value of the key."""
     _require_mechanism(rs, "AES_ECB")
     try:
-        return import_secret_key(
-            rs.raw,
-            rs.sh,
-            CKK_AES,
-            key_bytes,
-            attrs={
-                CKA_ENCRYPT: True,
-                CKA_DECRYPT: True,
-                CKA_TOKEN: False,
-                CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
-            },
+        attrs = {
+            CKA_ENCRYPT: True,
+            CKA_DECRYPT: True,
+            CKA_TOKEN: False,
+            CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
+        }
+        return secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key(rs.raw, rs.sh, CKK_AES, key_bytes, attrs=attrs),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs=attrs,
         )
     except AssertionError as exc:
         xfail_if_known_ckr(
@@ -163,12 +165,12 @@ def _import_aes_key(rs: Any, key_bytes: bytes) -> int:
     raise
 
 
-def _import_hmac_key(rs: Any, key_bytes: bytes) -> int:
+def _import_hmac_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
     _require_mechanism(rs, "SHA256_HMAC")
     last_reject: AssertionError | None = None
     for key_type in (CKK_SHA256_HMAC, CKK_GENERIC_SECRET):
         try:
-            return create_object(
+            handle = create_object(
                 rs.raw,
                 rs.sh,
                 {
@@ -181,11 +183,23 @@ def _import_hmac_key(rs: Any, key_bytes: bytes) -> int:
                     CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
                 },
             )
+            return handle, key_bytes
         except AssertionError as exc:
             if not is_known_error(exc, _IMPORT_KEY_REJECT_RVS):
                 raise
             last_reject = exc
     if last_reject is not None:
+        attrs = {
+            CKA_SIGN: True,
+            CKA_TOKEN: False,
+            CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
+        }
+        for key_type in (CKK_SHA256_HMAC, CKK_GENERIC_SECRET):
+            made = readable_instead(
+                rs, last_reject, key_type=key_type, size=len(key_bytes), attrs=attrs
+            )
+            if made is not None:
+                return made
         xfail_if_known_ckr(
             last_reject,
             _IMPORT_KEY_REJECT_RVS,
@@ -223,7 +237,7 @@ class TestMultipartEncrypt:
         key_bytes = bytes(range(32))
         data = b"\xab" * size
 
-        p11_key = _import_aes_key(rs, key_bytes)
+        p11_key, key_bytes = _import_aes_key(rs, key_bytes)
         try:
             try:
                 ct_p11 = encrypt_single(rs.raw, rs.sh, p11_key, CKM_AES_ECB, data)
@@ -332,7 +346,7 @@ class TestMultipartSign:
         key_bytes = bytes(range(32))
         data = b"\x77" * 65536
 
-        p11_key = _import_hmac_key(rs, key_bytes)
+        p11_key, key_bytes = _import_hmac_key(rs, key_bytes)
         try:
             try:
                 p11_mac = sign_single(rs.raw, rs.sh, p11_key, CKM_SHA256_HMAC, data)

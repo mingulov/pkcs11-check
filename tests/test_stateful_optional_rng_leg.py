@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_RANDOM_NO_RNG,
 )
+from pkcs11_check.testcases import _block_cipher
 from pkcs11_check.testcases import test_stateful as stateful
 
 _RNG_CASES = {
@@ -74,14 +75,14 @@ def _recording_session(
         raw=raw,
         sh=29,
         slot_id=7,
-        has_mechanism=lambda name: name == "SHA256" and mode != "no-sha256",
+        has_mechanism=lambda name: name == "AES_ECB" or (name == "SHA256" and mode != "no-sha256"),
     )
     keys = iter(range(31, 36))
     events: list[tuple[str, int]] = []
     monkeypatch.setattr(stateful, "require_operational_aes_keygen", lambda _rs: None)
     monkeypatch.setattr(stateful, "_gen_stateful_aes_key", lambda _rs, attrs: next(keys))
-    monkeypatch.setattr(stateful, "encrypt_single", lambda _raw, _sh, _key, _m, b: b[::-1])
-    monkeypatch.setattr(stateful, "decrypt_single", lambda _raw, _sh, _key, _m, b: b[::-1])
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *a, **_p: a[4][::-1])
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *a, **_p: a[4][::-1])
     monkeypatch.setattr(stateful, "read_attributes", lambda *_args: {CKA_KEY_TYPE: CKK_AES})
     monkeypatch.setattr(
         stateful, "destroy_quietly", lambda _raw, _sh, key: events.append(("destroy", key))

@@ -95,6 +95,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import DATA_OBJECT, EC_PUBLIC_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -251,6 +252,7 @@ class TestCKATrusted:
         """CKA_TRUSTED on data object - accept or reject, not crash."""
         rs = p11_raw_session
         skip_unless_create_object_supported(rs)
+        refused = int(CKR_OK)
         try:
             obj = create_object(
                 rs.raw,
@@ -272,6 +274,9 @@ class TestCKATrusted:
                 kind="policy",
                 label="C_CreateObject CKA_TRUSTED=True data object on a user session",
             )
+            refused = exc.rv
+        if refused != CKR_OK:
+            require_import(rs, refused, DATA_OBJECT, "data object")
             return
         reject_or_classify(
             None,
@@ -1176,6 +1181,9 @@ class TestInvalidECCurve:
             label="import EC public key with invalid curve OID",
             kind="crypto",
         )
+        assert reject_exc is not None  # acceptance failed above
+        well_formed = {**EC_PUBLIC_KEY, CKA_VERIFY: True, CKA_TOKEN: False}
+        require_import(rs, reject_exc.rv, well_formed, "EC public key")
 
 
 class TestWrapUnsupportedMechanismRegression:

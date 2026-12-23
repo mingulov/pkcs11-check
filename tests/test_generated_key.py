@@ -1,0 +1,259 @@
+"""A refused import of a key that a test only needs is answered by a generated key."""
+
+from __future__ import annotations
+
+import ctypes
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification, compliance
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError, ever_accepted, expect_rv
+from pkcs11_check.testcases import _generated_key as gk
+from pkcs11_check.testcases._import_negotiation import RefusedImportError
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    compliance.clear_notes()
+    classification.clear()
+    before = set(ever_accepted)
+    monkeypatch.setattr(gk, "told_attribute", lambda *_a: {ck.CKA_VALUE_LEN: 32})
+    yield
+    classification.clear()
+    compliance.clear_notes()
+    ever_accepted.clear()
+    ever_accepted.update(before)
+
+
+class _Raw:
+    def __init__(self, generate_rv: int = ck.CKR_OK, value: bytes | None = None) -> None:
+        self.generate_rv, self.value = generate_rv, value
+        self.generated: list[int] = []
+        self.destroyed: list[int] = []
+
+    def C_GenerateKey(self, _sh: int, mech: Any, _t: Any, _n: int, key: Any) -> int:  # noqa: N802
+        self.generated.append(ctypes.cast(mech, ctypes.POINTER(ck.CK_MECHANISM))[0].mechanism)
+        ctypes.cast(key, ctypes.POINTER(ck.CK_OBJECT_HANDLE))[0] = 77
+        return int(self.generate_rv)
+
+    def C_DestroyObject(self, _sh: int, key: int) -> int:  # noqa: N802
+        self.destroyed.append(key)
+        return int(ck.CKR_OK)
+
+
+def _rs(raw: _Raw) -> Any:
+    return SimpleNamespace(raw=raw, sh=1)
+
+
+def _refusal(rv: int = ck.CKR_TEMPLATE_INCONSISTENT, **facts: Any) -> CkrAssertionError:
+    exc = CkrAssertionError("refused", rv, "C_CreateObject")
+    exc.wanted_ok = True
+    for name, value in facts.items():
+        setattr(exc, name, value)
+    return exc
+
+
+def _raising(exc: BaseException) -> Any:
+    def import_key() -> int:
+        raise exc
+
+    return import_key
+
+
+def _get(raw: _Raw, import_key: Any, key_type: int = ck.CKK_AES) -> int:
+    return gk.secret_key_or_generate(_rs(raw), import_key, key_type=key_type, size=32)
+
+
+def test_an_accepted_import_adds_nothing() -> None:
+    raw = _Raw()
+    assert _get(raw, lambda: 5) == 5
+    assert raw.generated == [] and compliance.get_notes() == []
+
+
+@pytest.mark.parametrize(
+    ("key_type", "mechanism"),
+    [
+        (ck.CKK_AES, ck.CKM_AES_KEY_GEN),
+        (ck.CKK_GENERIC_SECRET, ck.CKM_GENERIC_SECRET_KEY_GEN),
+        (ck.CKK_SHA256_HMAC, ck.CKM_SHA256_KEY_GEN),
+    ],
+)
+def test_a_refused_import_uses_a_generated_key_and_says_so(key_type: int, mechanism: int) -> None:
+    raw = _Raw()
+    assert _get(raw, _raising(_refusal()), key_type) == 77
+    assert raw.generated == [mechanism]
+    (only,) = compliance.get_notes()
+    assert "CKR_TEMPLATE_INCONSISTENT" in only.description
+
+
+def test_the_helper_of_the_negotiation_counts_as_a_refusal() -> None:
+    refused = RefusedImportError(ck.CKR_TEMPLATE_INCONSISTENT, "key import")
+    assert _get(_Raw(), _raising(refused)) == 77
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        _refusal(ck.CKR_DEVICE_ERROR),
+        _refusal(0x7FFFFFF0),
+        _refusal(accepted_before=True),
+    ],
+    ids=["device", "undefined", "worked-before"],
+)
+def test_what_is_no_clean_refusal_is_not_routed_around(exc: CkrAssertionError) -> None:
+    raw = _Raw()
+    with pytest.raises(CkrAssertionError) as caught:
+        _get(raw, _raising(exc))
+    assert caught.value is exc and raw.generated == []
+
+
+def test_a_refused_generation_keeps_the_verdict_of_the_import() -> None:
+    exc = _refusal()
+    with pytest.raises(CkrAssertionError) as caught:
+        _get(_Raw(ck.CKR_MECHANISM_INVALID), _raising(exc))
+    assert caught.value is exc and compliance.get_notes() == []
+
+
+def test_a_broken_generation_is_not_hidden_by_the_refusal() -> None:
+    with pytest.raises(CkrAssertionError) as caught:
+        _get(_Raw(ck.CKR_DEVICE_ERROR), _raising(_refusal()))
+    assert caught.value.rv == ck.CKR_DEVICE_ERROR
+
+
+def test_a_key_type_without_generation_keeps_the_verdict() -> None:
+    raw, exc = _Raw(), _refusal()
+    with pytest.raises(CkrAssertionError) as caught:
+        _get(raw, _raising(exc), ck.CKK_RSA)
+    assert caught.value is exc and raw.generated == []
+
+
+def test_the_value_is_read_back_when_a_test_compares_with_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        gk, "told_attribute", lambda *a: b"v" * 32 if a[-1] == ck.CKA_VALUE else None
+    )
+    given = gk.secret_key_with_known_value(
+        _rs(_Raw()), lambda: 5, key_type=ck.CKK_AES, value=b"i" * 32
+    )
+    assert given == (5, b"i" * 32)
+    got = gk.secret_key_with_known_value(
+        _rs(_Raw()), _raising(_refusal()), key_type=ck.CKK_AES, value=b"i" * 32
+    )
+    assert got == (77, b"v" * 32)
+
+
+@pytest.mark.parametrize("known_value", [True, False])
+def test_a_generated_key_of_another_size_fails(
+    monkeypatch: pytest.MonkeyPatch, known_value: bool
+) -> None:
+    made = {ck.CKA_VALUE: b"v" * 16} if known_value else {ck.CKA_VALUE_LEN: 16}
+    monkeypatch.setattr(gk, "told_attribute", lambda *a: made.get(a[-1]))
+    raw = _Raw()
+    with pytest.raises(pytest.fail.Exception, match="a key of 16 bytes, but was asked for 32"):
+        if known_value:
+            gk.secret_key_with_known_value(
+                _rs(raw), _raising(_refusal()), key_type=ck.CKK_AES, value=b"i" * 32
+            )
+        else:
+            _get(raw, _raising(_refusal()))
+    (record,) = classification.get_records()
+    assert (record.reason, record.mechanism) == ("wrong_result", "CKM_AES_KEY_GEN")
+    assert raw.destroyed == [77]
+
+
+def test_a_length_that_the_module_does_not_tell_proves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gk, "told_attribute", lambda *_a: None)
+    assert _get(_Raw(), _raising(_refusal())) == 77
+
+
+def test_a_broken_read_of_the_length_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_a: Any) -> Any:
+        expect_rv(ck.CKR_DEVICE_ERROR, ck.CKR_OK, operation="C_GetAttributeValue")
+
+    monkeypatch.setattr(gk, "told_attribute", refuse)
+    raw = _Raw()
+    with pytest.raises(CkrAssertionError) as caught:
+        _get(raw, _raising(_refusal()))
+    assert caught.value.rv == ck.CKR_DEVICE_ERROR and raw.destroyed == [77]
+
+
+def test_an_unreadable_value_keeps_the_verdict_of_the_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gk, "told_attribute", lambda *_a: None)
+    raw, exc = _Raw(), _refusal()
+    with pytest.raises(CkrAssertionError) as caught:
+        gk.secret_key_with_known_value(
+            _rs(raw), _raising(exc), key_type=ck.CKK_AES, value=b"i" * 32
+        )
+    assert caught.value is exc and raw.destroyed == [77]
+
+
+def test_a_probe_process_tells_its_parent(capsys: pytest.CaptureFixture[str]) -> None:
+    raw: Any = _Raw()
+    rv = ck.CKR_TEMPLATE_INCONSISTENT
+    assert gk.probe_generated_instead(rv, raw, 1, key_type=ck.CKK_AES, size=32) == 77
+    assert (
+        gk.probe_generated_instead(ck.CKR_DEVICE_ERROR, raw, 1, key_type=ck.CKK_AES, size=32)
+        is None
+    )
+    out = capsys.readouterr().out
+    compliance.clear_notes()
+    assert gk.take_generated_key_of_probe(f"a\n{out}b\n") == "a\nb\n"
+    (only,) = compliance.get_notes()
+    assert "CKR_TEMPLATE_INCONSISTENT" in only.description
+
+
+@pytest.mark.parametrize("known_value", [True, False])
+def test_a_probe_process_leaves_a_wrong_size_to_its_parent(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], known_value: bool
+) -> None:
+    made = {ck.CKA_VALUE: b"v" * 16} if known_value else {ck.CKA_VALUE_LEN: 16}
+    monkeypatch.setattr(gk, "told_attribute", lambda *a: made.get(a[-1]))
+    generate = gk.probe_readable_instead if known_value else gk.probe_generated_instead
+    raw: Any = _Raw()
+    with pytest.raises(SystemExit) as ended:
+        generate(ck.CKR_TEMPLATE_INCONSISTENT, raw, 1, key_type=ck.CKK_AES, size=32)
+    assert ended.value.code == 0 and classification.get_records() == []
+    with pytest.raises(pytest.fail.Exception, match="a key of 16 bytes, but was asked for 32"):
+        gk.take_generated_key_of_probe(capsys.readouterr().out)
+    (record,) = classification.get_records()
+    assert (record.operation, record.mechanism) == ("C_GenerateKey", "CKM_AES_KEY_GEN")
+
+
+@pytest.mark.parametrize(
+    "leg",
+    [
+        "test_copy_key_type_override_ignored_or_refused",
+        "test_copy_class_override_ignored_or_refused",
+        "test_copy_sealed_key_type_override_ignored_or_refused",
+        "test_copy_sealed_class_override_ignored_or_refused",
+    ],
+)
+def test_copy_identity_legs_never_take_a_generated_source(
+    monkeypatch: pytest.MonkeyPatch, leg: str
+) -> None:
+    """Their baseline is checked against the known value, which a generated key lacks."""
+    from pkcs11_check.testcases import test_keymgmt
+
+    def refuse(*_args: Any, **_kwargs: Any) -> int:
+        raise CkrAssertionError(
+            "refused", int(ck.CKR_TEMPLATE_INCONSISTENT), operation="C_CreateObject"
+        )
+
+    def generate(*_args: Any, **_kwargs: Any) -> int:
+        pytest.fail("generated a source for a leg that compares with the value")
+
+    monkeypatch.setattr(test_keymgmt, "block_cipher_or_skip", lambda _rs: None)
+    monkeypatch.setattr(test_keymgmt, "import_secret_key", refuse)
+    monkeypatch.setattr(gk, "generated_instead", generate)
+
+    with pytest.raises(pytest.xfail.Exception, match="copy-mutability source setup"):
+        getattr(test_keymgmt.TestCopyForbiddenMutation(), leg)(SimpleNamespace(raw=None, sh=1))

@@ -51,6 +51,8 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import (
@@ -174,10 +176,20 @@ class TestRoundTripInvariants:
             purpose="AES key-wrap metamorphic invariant",
         )
         key_bytes = bytes(range(16))
-        original = import_secret_key_negotiated(
+        original, key_bytes = secret_key_with_known_value(
             rs,
-            CKK_AES,
-            key_bytes,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_AES,
+                key_bytes,
+                attrs={
+                    CKA_TOKEN: False,
+                    CKA_EXTRACTABLE: True,
+                    CKA_SENSITIVE: False,
+                },
+            ),
+            key_type=CKK_AES,
+            value=key_bytes,
             attrs={
                 CKA_TOKEN: False,
                 CKA_EXTRACTABLE: True,
@@ -249,23 +261,24 @@ class TestDeterminismInvariants:
         assert d1 == d2
 
     def test_different_keys_different_ciphertext(self, p11_raw_session: Any) -> None:
-        """AES-ECB with different keys must produce different ciphertext."""
+        """One AES mode with different keys must produce different ciphertext."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         k1 = gen_aes_key_or_xfail(rs, 256, purpose="different-key invariant")
         k2 = gen_aes_key_or_xfail(rs, 256, purpose="different-key invariant")
         try:
             plaintext = b"different keys!!"
-            ct1 = encrypt_single(rs.raw, rs.sh, k1, CKM_AES_ECB, plaintext)
-            ct2 = encrypt_single(rs.raw, rs.sh, k2, CKM_AES_ECB, plaintext)
+            ct1 = cipher.encrypt(rs, k1, plaintext)
+            ct2 = cipher.encrypt(rs, k2, plaintext)
             if ct1 == ct2:
                 classify(
                     "wrong_result",
                     kind="crypto",
-                    label="AES_ECB:distinct keys produce identical ciphertext",
+                    label=f"{cipher.name}:distinct keys produce identical ciphertext",
                     operation="C_Encrypt",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                     summary=(
-                        "AES_ECB: two different keys produced identical ciphertext for the "
+                        f"{cipher.name}: two different keys produced identical ciphertext for the "
                         "same plaintext -- encryption ignores the key (crypto break)"
                     ),
                 )
@@ -280,6 +293,7 @@ class TestCopyEquivalence:
     def test_copy_produces_same_ciphertext(self, p11_raw_session: Any) -> None:
         """Encrypting with original and copy produces identical output."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         original = gen_aes_key_or_xfail(rs, 256, purpose="copy equivalence invariant")
         try:
             try:
@@ -296,8 +310,8 @@ class TestCopyEquivalence:
 
             try:
                 plaintext = b"copy equivalence"
-                ct_orig = encrypt_single(rs.raw, rs.sh, original, CKM_AES_ECB, plaintext)
-                ct_copy = encrypt_single(rs.raw, rs.sh, copy, CKM_AES_ECB, plaintext)
+                ct_orig = cipher.encrypt(rs, original, plaintext)
+                ct_copy = cipher.encrypt(rs, copy, plaintext)
                 assert ct_orig == ct_copy
             finally:
                 destroy_quietly(rs.raw, rs.sh, copy)
@@ -307,6 +321,7 @@ class TestCopyEquivalence:
     def test_copy_can_decrypt_original(self, p11_raw_session: Any) -> None:
         """Copy can decrypt what original encrypted."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         original = gen_aes_key_or_xfail(rs, 256, purpose="copy decrypt invariant")
         try:
             try:
@@ -323,14 +338,14 @@ class TestCopyEquivalence:
 
             try:
                 plaintext = b"cross-decrypt!!!"
-                ct = encrypt_single(rs.raw, rs.sh, original, CKM_AES_ECB, plaintext)
-                pt = decrypt_single(rs.raw, rs.sh, copy, CKM_AES_ECB, ct)
+                ct = cipher.encrypt(rs, original, plaintext)
+                pt = cipher.decrypt(rs, copy, ct)
                 assert_correct(
                     actual=pt,
                     expected=plaintext,
-                    label="AES_ECB:copy decrypts original's ciphertext",
+                    label=f"{cipher.name}:copy decrypts original's ciphertext",
                     operation="C_Decrypt",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                 )
             finally:
                 destroy_quietly(rs.raw, rs.sh, copy)

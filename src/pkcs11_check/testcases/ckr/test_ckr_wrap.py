@@ -34,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_UNWRAP,
+    CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_WRAP,
     CKK_AES,
@@ -57,6 +58,8 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
+from pkcs11_check.testcases._generated_key import generated_instead
+from pkcs11_check.testcases._well_formed import require_import
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_WRAP, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import make_bool_attr_overlong
 from pkcs11_check.testcases.ckr._object_policy import _find_all
@@ -689,8 +692,18 @@ class TestWrapKeyErrors:
                 CKR_TEMPLATE_INCOMPLETE,
                 CKR_TEMPLATE_INCONSISTENT,
             ):
-                pytest.skip(f"Module rejected generic-secret key import for wrap test: {exc}")
-            raise
+                generated = generated_instead(
+                    rs,
+                    exc,
+                    key_type=CKK_GENERIC_SECRET,
+                    size=32,
+                    attrs={CKA_WRAP: True, CKA_EXTRACTABLE: True},
+                )
+                if generated is None:
+                    pytest.skip(f"Module rejected generic-secret key import for wrap test: {exc}")
+                wrap_key = generated
+            else:
+                raise
 
         target = gen_aes_key(
             rs.raw,
@@ -759,6 +772,8 @@ class TestWrapKeyErrors:
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("AES_KEY_WRAP not supported")
 
+        refused = int(CKR_OK)
+        undersized_wrap = 0
         try:
             undersized_wrap = import_secret_key(
                 rs.raw,
@@ -768,18 +783,28 @@ class TestWrapKeyErrors:
                 attrs={CKA_WRAP: True, CKA_EXTRACTABLE: True},
             )
         except CkrAssertionError as exc:
-            if exc.rv in (
+            if exc.rv not in (
                 CKR_ATTRIBUTE_TYPE_INVALID,
                 CKR_ATTRIBUTE_VALUE_INVALID,
                 CKR_KEY_SIZE_RANGE,
                 CKR_TEMPLATE_INCOMPLETE,
                 CKR_TEMPLATE_INCONSISTENT,
             ):
-                pytest.skip(
-                    "Module rejected import of undersized AES wrap key "
-                    "(itself a valid size-range enforcement)"
-                )
-            raise
+                raise
+            refused = exc.rv
+        if refused != CKR_OK:
+            well_formed = {
+                CKA_CLASS: CKO_SECRET_KEY,
+                CKA_KEY_TYPE: CKK_AES,
+                CKA_VALUE: bytes(range(16)),
+                CKA_WRAP: True,
+                CKA_EXTRACTABLE: True,
+            }
+            require_import(rs, refused, well_formed, "128-bit AES wrapping key")
+            pytest.skip(
+                "Module rejected import of undersized AES wrap key "
+                "(itself a valid size-range enforcement)"
+            )
 
         target = gen_aes_key(
             rs.raw,

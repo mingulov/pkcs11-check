@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA_1_HMAC,
 )
 from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
@@ -279,21 +280,32 @@ class TestAESInterop:
         rs = p11_raw_session
         _require_mechanisms(rs, "AES_ECB")
         key_bytes = bytes(range(32))
-        plaintext = b"AES interop test"  # 16 bytes
-
-        key_h = import_secret_key_negotiated(
+        key_h, key_bytes = secret_key_with_known_value(
             rs,
-            CKK_AES,
-            key_bytes,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_AES,
+                key_bytes,
+                attrs={
+                    CKA_ENCRYPT: True,
+                    CKA_DECRYPT: True,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                    CKA_EXTRACTABLE: True,
+                    CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
+                },
+            ),
+            key_type=CKK_AES,
+            value=key_bytes,
             attrs={
                 CKA_ENCRYPT: True,
                 CKA_DECRYPT: True,
                 CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-                CKA_EXTRACTABLE: True,
                 CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
             },
         )
+        plaintext = b"AES interop test"  # 16 bytes
+
         try:
             try:
                 ct = encrypt_single(rs.raw, rs.sh, key_h, CKM_AES_ECB, plaintext)
@@ -320,6 +332,30 @@ class TestAESInterop:
         rs = p11_raw_session
         _require_mechanisms(rs, "AES_ECB")
         key_bytes = bytes(range(32))
+        key_h, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_AES,
+                key_bytes,
+                attrs={
+                    CKA_ENCRYPT: True,
+                    CKA_DECRYPT: True,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                    CKA_EXTRACTABLE: True,
+                    CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
+                },
+            ),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={
+                CKA_ENCRYPT: True,
+                CKA_DECRYPT: True,
+                CKA_TOKEN: False,
+                CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
+            },
+        )
         plaintext = b"reverse interop!"  # 16 bytes
 
         # Intentional CKM_AES_ECB reference vector for PKCS#11 interoperability.
@@ -327,19 +363,6 @@ class TestAESInterop:
         enc = cipher.encryptor()
         ct = enc.update(plaintext) + enc.finalize()
 
-        key_h = import_secret_key_negotiated(
-            rs,
-            CKK_AES,
-            key_bytes,
-            attrs={
-                CKA_ENCRYPT: True,
-                CKA_DECRYPT: True,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-                CKA_EXTRACTABLE: True,
-                CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
-            },
-        )
         try:
             try:
                 pt = decrypt_single(rs.raw, rs.sh, key_h, CKM_AES_ECB, ct)
@@ -361,22 +384,33 @@ class TestAESInterop:
         rs = p11_raw_session
         _require_mechanisms(rs, "AES_GCM")
         key_bytes = bytes(range(32))
-        plaintext = b"GCM interop test data!!"
-        nonce = b"\x00" * 12
-
-        key_h = import_secret_key_negotiated(
+        key_h, key_bytes = secret_key_with_known_value(
             rs,
-            CKK_AES,
-            key_bytes,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_AES,
+                key_bytes,
+                attrs={
+                    CKA_ENCRYPT: True,
+                    CKA_DECRYPT: True,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                    CKA_EXTRACTABLE: True,
+                    CKA_ALLOWED_MECHANISMS: [CKM_AES_GCM],
+                },
+            ),
+            key_type=CKK_AES,
+            value=key_bytes,
             attrs={
                 CKA_ENCRYPT: True,
                 CKA_DECRYPT: True,
                 CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-                CKA_EXTRACTABLE: True,
                 CKA_ALLOWED_MECHANISMS: [CKM_AES_GCM],
             },
         )
+        plaintext = b"GCM interop test data!!"
+        nonce = b"\x00" * 12
+
         try:
             gcm_param = mech_gcm(CKM_AES_GCM, nonce)
             ct_tag = encrypt_single(
@@ -415,21 +449,27 @@ class TestHMACInterop:
         rs = p11_raw_session
         _require_mechanisms(rs, "SHA256_HMAC")
         key_bytes = bytes(range(32))
+        key_h, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_GENERIC_SECRET,
+                key_bytes,
+                attrs={
+                    CKA_SIGN: True,
+                    CKA_VERIFY: True,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                    CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
+                },
+            ),
+            key_type=CKK_GENERIC_SECRET,
+            value=key_bytes,
+            attrs={CKA_SIGN: True, CKA_TOKEN: False, CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC]},
+        )
         data = b"HMAC interop test data"
 
         # PKCS#11
-        key_h = import_secret_key_negotiated(
-            rs,
-            CKK_GENERIC_SECRET,
-            key_bytes,
-            attrs={
-                CKA_SIGN: True,
-                CKA_VERIFY: True,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-                CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
-            },
-        )
         try:
             try:
                 p11_mac = sign_single(rs.raw, rs.sh, key_h, CKM_SHA256_HMAC, data)
@@ -457,19 +497,25 @@ class TestHMACInterop:
         rs = p11_raw_session
         _require_mechanisms(rs, "SHA_1_HMAC")
         key_bytes = b"secret key for hmac!!"  # >= 20 bytes for SHA-1 HMAC
+        key_h, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_GENERIC_SECRET,
+                key_bytes,
+                attrs={
+                    CKA_SIGN: True,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                    CKA_ALLOWED_MECHANISMS: [CKM_SHA_1_HMAC],
+                },
+            ),
+            key_type=CKK_GENERIC_SECRET,
+            value=key_bytes,
+            attrs={CKA_SIGN: True, CKA_TOKEN: False, CKA_ALLOWED_MECHANISMS: [CKM_SHA_1_HMAC]},
+        )
         data = b"message to authenticate"
 
-        key_h = import_secret_key_negotiated(
-            rs,
-            CKK_GENERIC_SECRET,
-            key_bytes,
-            attrs={
-                CKA_SIGN: True,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-                CKA_ALLOWED_MECHANISMS: [CKM_SHA_1_HMAC],
-            },
-        )
         try:
             try:
                 p11_mac = sign_single(rs.raw, rs.sh, key_h, CKM_SHA_1_HMAC, data)

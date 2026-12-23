@@ -40,6 +40,11 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
+from pkcs11_check.testcases._well_formed import (
+    require_generator,
+    require_import,
+    skip_if_no_generator,
+)
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -161,12 +166,16 @@ class TestFunctionRobustness:
         try:
             data = generate_random(rs.raw, rs.sh, 0)
             assert len(data) == 0
+            return
         except CkrAssertionError as exc:
-            reject_or_classify(
-                exc,
-                (CKR_ARGUMENTS_BAD,),
-                label="C_GenerateRandom with zero length",
-            )
+            refusal = exc
+        skip_if_no_generator(rs, refusal.rv)
+        reject_or_classify(
+            refusal,
+            (CKR_ARGUMENTS_BAD,),
+            label="C_GenerateRandom with zero length",
+        )
+        require_generator(rs, refusal.rv)
 
     def test_digest_all_hash_mechanisms(
         self,
@@ -481,19 +490,17 @@ class TestMechanismLimitProbing:
 
         rs = p11_raw_session
         key = 0
+        attrs: dict[Any, Any] = {
+            CKA_CLASS: CKO_SECRET_KEY,
+            CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+            CKA_VALUE: b"\x42",
+            CKA_SIGN: True,
+            CKA_TOKEN: False,
+            CKA_SENSITIVE: False,
+        }
+        refused_import = int(CKR_OK)
         try:
-            key = create_object(
-                rs.raw,
-                rs.sh,
-                {
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                    CKA_VALUE: b"\x42",
-                    CKA_SIGN: True,
-                    CKA_TOKEN: False,
-                    CKA_SENSITIVE: False,
-                },
-            )
+            key = create_object(rs.raw, rs.sh, attrs)
             mac = sign_single(
                 rs.raw,
                 rs.sh,
@@ -512,8 +519,12 @@ class TestMechanismLimitProbing:
                 TEMPLATE_ERRORS + HMAC_OP_RUNTIME_REJECT_RVS,
                 label="SHA256_HMAC 1-byte key",
             )
+            if exc.operation == "C_CreateObject":
+                refused_import = exc.rv
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+        ordinary = {**attrs, CKA_VALUE: bytes(range(32))}
+        require_import(rs, refused_import, ordinary, "HMAC key")
 
     def test_rsa_oversize_key(self, p11_raw_session: Any) -> None:
         """Try RSA key larger than max."""

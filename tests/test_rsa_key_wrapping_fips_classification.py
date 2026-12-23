@@ -24,11 +24,18 @@ from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKR_DEVICE_ERROR
+from pkcs11_check.testcases import _block_cipher
 from pkcs11_check.testcases import test_rsa_key_wrapping as rw
 
 
 def _rs() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1, slot_id=0, has_mechanism=lambda _n: True)
+    return SimpleNamespace(
+        raw=object(),
+        sh=1,
+        slot_id=0,
+        has_mechanism=lambda _n: True,
+        has_mechanism_flag=lambda *_a: True,
+    )
 
 
 def _p11_config() -> SimpleNamespace:
@@ -76,7 +83,7 @@ def test_usability_unwrap_clean_refusal_xfails(monkeypatch: pytest.MonkeyPatch) 
         "gen_aes_key",
         lambda *_a, **_k: 3,
     )
-    monkeypatch.setattr(rw, "encrypt_single", lambda *_a, **_k: b"ct")
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"ct")
     monkeypatch.setattr(rw, "wrap_key_recipe", lambda *_a, **_k: b"\x00" * 256)
     monkeypatch.setattr(rw, "unwrap_key_for_mechanism_roundtrip", _device_error)
     monkeypatch.setattr(rw, "destroy_quietly", lambda *_a, **_k: None)
@@ -126,10 +133,10 @@ def test_usability_roundtrip_ok_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     plaintext = b"wrap-test-data!!" * 2
     monkeypatch.setattr(rw, "_make_rsa_pair", lambda rs: (1, 2))
     monkeypatch.setattr(rw, "gen_aes_key", lambda *_a, **_k: 3)
-    monkeypatch.setattr(rw, "encrypt_single", lambda *_a, **_k: b"ct")
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"ct")
     monkeypatch.setattr(rw, "wrap_key_recipe", lambda *_a, **_k: b"\x00" * 256)
     monkeypatch.setattr(rw, "unwrap_key_for_mechanism_roundtrip", lambda *_a, **_k: 99)
-    monkeypatch.setattr(rw, "decrypt_single", lambda *_a, **_k: plaintext)
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *_a, **_k: plaintext)
     monkeypatch.setattr(rw, "destroy_quietly", lambda *_a, **_k: None)
     rw.TestWrappedKeyUsability().test_unwrapped_key_encrypts(_rs(), _p11_config())
 
@@ -168,10 +175,10 @@ def test_usability_wrong_plaintext_after_unwrap_hard_fails(
     """Unwrap OK but decrypt produces wrong plaintext -> hard fail."""
     monkeypatch.setattr(rw, "_make_rsa_pair", lambda rs: (1, 2))
     monkeypatch.setattr(rw, "gen_aes_key", lambda *_a, **_k: 3)
-    monkeypatch.setattr(rw, "encrypt_single", lambda *_a, **_k: b"ct")
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"ct")
     monkeypatch.setattr(rw, "wrap_key_recipe", lambda *_a, **_k: b"\x00" * 256)
     monkeypatch.setattr(rw, "unwrap_key_for_mechanism_roundtrip", lambda *_a, **_k: 99)
-    monkeypatch.setattr(rw, "decrypt_single", lambda *_a, **_k: b"WRONG-PLAINTEXT")
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *_a, **_k: b"WRONG-PLAINTEXT")
     monkeypatch.setattr(rw, "destroy_quietly", lambda *_a, **_k: None)
     # The wrong decrypted plaintext is now typed via assert_correct -> a
     # wrong_result classification (pytest.fail / Failed), not a bare assert.
@@ -204,7 +211,7 @@ def test_usability_non_ckr_unwrap_error_propagates(monkeypatch: pytest.MonkeyPat
     """A plain AssertionError (no .rv) from unwrap must propagate unchanged."""
     monkeypatch.setattr(rw, "_make_rsa_pair", lambda rs: (1, 2))
     monkeypatch.setattr(rw, "gen_aes_key", lambda *_a, **_k: 3)
-    monkeypatch.setattr(rw, "encrypt_single", lambda *_a, **_k: b"ct")
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"ct")
     monkeypatch.setattr(rw, "wrap_key_recipe", lambda *_a, **_k: b"\x00" * 256)
 
     def _bug(*_a: Any, **_k: Any) -> Any:

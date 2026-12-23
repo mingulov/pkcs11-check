@@ -57,6 +57,7 @@ from pkcs11_check.raw.types_std import (
     CKU_CONTEXT_SPECIFIC,
     CKU_USER,
 )
+from pkcs11_check.testcases._further_session import open_in_place
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -639,7 +640,7 @@ class TestLoginLogoutCycle:
 
         # Open a fresh session for this test.
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        sh2 = raw_open_session(rs.raw, rs.slot_id, flags)
+        sh2 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             rv = _raw_login(rs.raw, sh2, CKU_USER, pin)
             assert rv in (  # audit-ok: positive-op login idempotency
@@ -675,7 +676,7 @@ class TestLoginLogoutCycle:
             pytest.skip("Module does not implement C_LoginUser (not in function list)")
 
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        sh2 = raw_open_session(rs.raw, rs.slot_id, flags)
+        sh2 = open_in_place(rs, flags, opener=raw_open_session)
         logged_in = False
         try:
             rv = _raw_login_user(rs.raw, sh2, CKU_USER, pin, b"")
@@ -725,7 +726,7 @@ class TestLoginLogoutCycle:
             pytest.skip("Module does not implement C_LoginUser (not in function list)")
 
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        sh2 = raw_open_session(rs.raw, rs.slot_id, flags)
+        sh2 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             # First login.
             rv = _raw_login(rs.raw, sh2, CKU_USER, pin)

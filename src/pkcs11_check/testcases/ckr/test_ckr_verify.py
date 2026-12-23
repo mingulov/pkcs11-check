@@ -97,6 +97,7 @@ from pkcs11_check.testcases._ec_export import (
     assert_exact_dss_width_or_classify,
     parse_raw_dss_or_classify,
 )
+from pkcs11_check.testcases._generated_key import generated_instead, readable_instead
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import (
     OP_NOT_OPERATIONAL_RVS,
@@ -313,23 +314,26 @@ _MACS = (
 _MAC_DATA = b"data for a tag of the wrong length"
 
 
-def _import_mac_key(rs: Any, mac: _Mac) -> int:
-    """Import the fixed key; the module advertises the MAC, so a refusal is recorded."""
+def _import_mac_key(rs: Any, mac: _Mac) -> tuple[int, bytes]:
+    """Import the fixed key and return its handle and value.
+
+    A refused import is answered by a generated key whose value can be read. Without one
+    the refusal is recorded: the module advertises the MAC.
+    """
+    attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
     refusal: CkrAssertionError | None = None
     for key_type in mac.key_types:
         try:
-            return import_secret_key(
-                rs.raw,
-                rs.sh,
-                key_type,
-                mac.key,
-                attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
-            )
+            return import_secret_key(rs.raw, rs.sh, key_type, mac.key, attrs=attrs), mac.key
         except CkrAssertionError as exc:
             if not is_standard_ckr(exc.rv) and not is_vendor_defined_ckr(exc.rv):
                 raise
             refusal = exc
     assert refusal is not None
+    for key_type in mac.key_types:
+        made = readable_instead(rs, refusal, key_type=key_type, size=len(mac.key), attrs=attrs)
+        if made is not None:
+            return made
     xfail_as(
         "not_operational",
         label=f"CKM_{mac.name}: key import",
@@ -759,6 +763,8 @@ class TestVerifyErrors:
         skip_unless_mechanism_flag(rs, CKM_SHA256_HMAC, int(CKF_VERIFY))
         key_bytes = bytes(range(32))
         hmac_key = 0
+        attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+        refusal: AssertionError | None = None
         for key_type in (CKK_SHA256_HMAC, CKK_GENERIC_SECRET):
             try:
                 hmac_key = import_secret_key(
@@ -766,7 +772,7 @@ class TestVerifyErrors:
                     rs.sh,
                     key_type,
                     key_bytes,
-                    attrs={CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
+                    attrs=attrs,
                 )
                 break
             except AssertionError as exc:
@@ -774,8 +780,14 @@ class TestVerifyErrors:
                     exc,
                     {CKR_MECHANISM_INVALID, CKR_KEY_SIZE_RANGE, CKR_TEMPLATE_INCONSISTENT},
                 ):
+                    refusal = exc
                     continue
                 raise
+        if hmac_key == 0 and refusal is not None:
+            generated = generated_instead(
+                rs, refusal, key_type=CKK_GENERIC_SECRET, size=len(key_bytes), attrs=attrs
+            )
+            hmac_key = generated or 0
         if hmac_key == 0:
             pytest.skip("Cannot create HMAC key for SHA256_HMAC verify")
         try:
@@ -811,7 +823,8 @@ class TestVerifyErrors:
         name = f"CKM_{mac.name}"
         skip_unless_mechanism_flag(rs, mac.mechanism, int(CKF_VERIFY))
         skip_unless_create_object_supported(rs)
-        tag = mac.tag(mac.key, _MAC_DATA)
+        key, value = _import_mac_key(rs, mac)
+        tag = mac.tag(value, _MAC_DATA)
         lengths = {
             "without its last byte": tag[:-1],
             "first eight bytes": tag[:8],
@@ -819,7 +832,6 @@ class TestVerifyErrors:
             "empty": b"",
             "with one more byte": tag + b"\x00",
         }
-        key = _import_mac_key(rs, mac)
         spare: list[int] = []
         try:
             operation, rv = _verify_mac(rs.raw, rs.sh, mac, key, tag, multipart=multipart)

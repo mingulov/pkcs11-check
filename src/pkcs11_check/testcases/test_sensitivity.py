@@ -123,6 +123,7 @@ from pkcs11_check.testcases._attribute_values import (
     delivery_unproved,
     refusal_for,
 )
+from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     EC_CURVE_UNSUPPORTED_RVS,
@@ -701,12 +702,13 @@ class TestSensitiveKeyValue:
         secret = bytes.fromhex("2031425364758697a8b9cadbecfd0e1f")
         label = b"p11chk-mixed-sensitive"
         try:
-            key = import_secret_key(
-                rs.raw,
-                rs.sh,
-                CKK_AES,
-                secret,
-                attrs={CKA_SENSITIVE: True, CKA_EXTRACTABLE: False, CKA_LABEL: label},
+            attrs = {CKA_SENSITIVE: True, CKA_EXTRACTABLE: False, CKA_LABEL: label}
+            key = secret_key_or_generate(
+                rs,
+                lambda: import_secret_key(rs.raw, rs.sh, CKK_AES, secret, attrs=attrs),
+                key_type=CKK_AES,
+                size=len(secret),
+                attrs=attrs,
             )
         except CkrAssertionError as exc:
             xfail_if_known_ckr(

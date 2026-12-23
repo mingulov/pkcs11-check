@@ -50,6 +50,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -662,6 +663,7 @@ class TestOutputBufferEdgeCases:
         rs = p11_raw_session
         buf = (ctypes.c_ubyte * 1)()
         rv = int(rs.raw.C_GenerateRandom(rs.sh, buf, 0))
+        skip_if_no_generator(rs, rv)
         # Either CKR_OK (zero-length read is a no-op) or CKR_ARGUMENTS_BAD
         # (some modules treat 0-length as bad arg) is acceptable.
         # Spec §5.19 does not carve out zero-length; allow_ok=True since success is spec-legal.
@@ -671,3 +673,4 @@ class TestOutputBufferEdgeCases:
             label="C_GenerateRandom zero length",
             allow_ok=True,
         )
+        require_generator(rs, rv)

@@ -78,6 +78,7 @@ from pkcs11_check.raw.types_std import (
     CKZ_DATA_SPECIFIED,
     CKZ_SALT_SPECIFIED,
 )
+from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
 from pkcs11_check.testcases._probes._ffi_length_base import (
     HOSTILE_CALLER_PREFIX,
     _demand_readable_or_hostile,
@@ -119,12 +120,14 @@ def _run_aes_cbc_encrypt_data_malformed(ctx: ProbeContext, extra: dict[str, Any]
             return
 
     try:
-        base_key = import_secret_key(
+        attrs = {CKA_DERIVE: True, CKA_TOKEN: False}
+        base_key = probe_secret_key_or_generate(
             raw,
             sh,
-            CKK_AES,
-            bytes(range(32)),
-            attrs={CKA_DERIVE: True, CKA_TOKEN: False},
+            lambda: import_secret_key(raw, sh, CKK_AES, bytes(range(32)), attrs=attrs),
+            key_type=CKK_AES,
+            size=32,
+            attrs=attrs,
         )
     except AssertionError as exc:
         print(f"{SETUP_XFAIL_PREFIX}AES derive base-key import rejected: {exc}")

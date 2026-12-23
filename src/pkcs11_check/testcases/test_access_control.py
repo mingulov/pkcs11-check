@@ -43,6 +43,7 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
+    destroy_labeled,
     destroy_quietly,
     encrypt_single,
     find_objects,
@@ -106,6 +107,11 @@ from pkcs11_check.testcases._attribute_values import (
     token_default_property,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._further_session import (
+    logged_in_session,
+    open_in_place,
+    own_session_replaced,
+)
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -241,7 +247,7 @@ class TestPrivateAttribute:
 
         try:
             # Open R/O session WITHOUT login - non-private object should be visible
-            ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
+            ro_sh = open_in_place(rs, CKF_SERIAL_SESSION, opener=raw_open_session)
             try:
                 tmpl = template_from_dict(
                     {
@@ -261,8 +267,13 @@ class TestPrivateAttribute:
             finally:
                 close_session_quietly(rs.raw, ro_sh)
         finally:
-            # Cleanup
-            destroy_quietly(rs.raw, rs.sh, obj_h)
+            # Cleanup. A session that was opened anew looks the object up by its label.
+            with logged_in_session(rs, pin_bytes) as sh:
+                if not own_session_replaced(rs):
+                    destroy_quietly(rs.raw, sh, obj_h)
+                else:
+                    tmpl = template_from_dict({CKA_LABEL: label})
+                    destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, tmpl), label)
 
 
 class TestModifiableAttribute:

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     login_user,
@@ -25,6 +26,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     find_objects,
     generate_random,
+    read_attributes,
 )
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
@@ -33,12 +35,16 @@ from pkcs11_check.raw.types_std import (
     CKA_PRIVATE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKO_DATA,
     CKO_PRIVATE_KEY,
     CKR_SESSION_COUNT,
     CKU_USER,
 )
+from pkcs11_check.testcases._attribute_values import attr_or_record
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
+from pkcs11_check.testcases._well_formed import token_has_no_generator
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -57,6 +63,7 @@ def raw_open_session(raw: Any, slot_id: int, flags: int) -> int:
         return _raw_open_session(raw, slot_id, flags)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(raw, slot_id, flags=flags)
             pytest.skip(
                 "Cannot open additional session required by access test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"
@@ -128,15 +135,27 @@ class TestSessionTypes:
             close_session_quietly(rs.raw, ro_sh)
 
     def test_ro_session_can_read(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """R/O session can still read objects and generate random."""
+        """R/O session can still generate random, or search if there is no generator."""
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs, length=32)
         pin_bytes = get_pin_bytes(p11_config)
         flags = CKF_SERIAL_SESSION  # RO
         ro_sh = raw_open_session(rs.raw, rs.slot_id, flags)
         if pin_bytes is not None:
             login_user(rs.raw, ro_sh, CKU_USER, pin_bytes)
         try:
+            if token_has_no_generator(rs):
+                note("no generator: searched for objects instead", ComplianceLevel.STANDARD)
+                data = template_from_dict({CKA_CLASS: CKO_DATA})
+                for handle in find_objects(rs.raw, ro_sh, data)[:1]:
+                    attrs = read_attributes(rs.raw, ro_sh, handle, [CKA_CLASS])
+                    attr_or_record(
+                        attrs,
+                        CKA_CLASS,
+                        label="CKA_CLASS in a read-only session",
+                        inherit_mechanism=False,
+                    )
+                return
+            skip_unless_generate_random_supported(rs, length=32)
             random_data = generate_random(rs.raw, ro_sh, 32)
             assert len(random_data) == 32
         finally:

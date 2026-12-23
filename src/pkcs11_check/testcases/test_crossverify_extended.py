@@ -47,6 +47,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._rsa_export import (
@@ -89,11 +90,22 @@ class TestAESCBCCrossVerify:
         """AES-CBC encryption matches cryptography library output."""
         rs = p11_raw_session
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_CBC),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={
+                CKA_ENCRYPT: True,
+                CKA_DECRYPT: True,
+                CKA_TOKEN: False,
+                CKA_ALLOWED_MECHANISMS: [CKM_AES_CBC],
+            },
+        )
         iv = bytes(range(16))
         data = b"\xaa" * 64  # 4 blocks
 
         # PKCS#11
-        p11_key = _import_aes_key_raw(rs, key_bytes, CKM_AES_CBC)
         try:
             try:
                 ct_p11 = encrypt_single(
@@ -127,6 +139,18 @@ class TestAESCBCCrossVerify:
         """AES-CBC decryption of cryptography-generated ciphertext works."""
         rs = p11_raw_session
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_CBC),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={
+                CKA_ENCRYPT: True,
+                CKA_DECRYPT: True,
+                CKA_TOKEN: False,
+                CKA_ALLOWED_MECHANISMS: [CKM_AES_CBC],
+            },
+        )
         iv = b"\x00" * 16
         data = b"\xbb" * 48
 
@@ -136,7 +160,6 @@ class TestAESCBCCrossVerify:
         ct = enc.update(data) + enc.finalize()
 
         # Decrypt with PKCS#11
-        p11_key = _import_aes_key_raw(rs, key_bytes, CKM_AES_CBC)
         try:
             try:
                 pt = decrypt_single(
@@ -171,6 +194,18 @@ class TestAESGCMCrossVerify:
             pytest.skip("CKM_AES_GCM not supported")
 
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_GCM),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={
+                CKA_ENCRYPT: True,
+                CKA_DECRYPT: True,
+                CKA_TOKEN: False,
+                CKA_ALLOWED_MECHANISMS: [CKM_AES_GCM],
+            },
+        )
         plaintext = b"AES-GCM cross-verify test data!!"
         iv = bytes(range(12))  # 96-bit nonce
 
@@ -180,7 +215,6 @@ class TestAESGCMCrossVerify:
         # ct_tag = ciphertext || tag (16 bytes)
 
         # Decrypt with PKCS#11
-        p11_key = _import_aes_key_raw(rs, key_bytes, CKM_AES_GCM)
         try:
             gcm = mech_gcm(CKM_AES_GCM, iv, tag_bits=128)
             try:

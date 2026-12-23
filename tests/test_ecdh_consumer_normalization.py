@@ -33,7 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
-from pkcs11_check.testcases import _ec_export
+from pkcs11_check.testcases import _block_cipher, _ec_export
 from pkcs11_check.testcases import test_mech_derive as derive_case
 from pkcs11_check.testcases import test_mech_lifecycle as lifecycle_case
 from pkcs11_check.testcases import test_nested_template_enforcement_extended as nested_case
@@ -515,7 +515,7 @@ def test_lifecycle_ckavalue_malformed_is_hard_but_original_key_continues(
         lambda *_args, **_kwargs: {CKA_VALUE: malformed},
     )
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: _record_encryption(continuation),
     )
@@ -525,7 +525,7 @@ def test_lifecycle_ckavalue_malformed_is_hard_but_original_key_continues(
         lambda *_args, **_kwargs: pytest.fail("malformed export must not be imported"),
     )
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "decrypt_single",
         lambda *_args, **_kwargs: pytest.fail("malformed export must not be decrypted"),
     )
@@ -562,7 +562,7 @@ def test_lifecycle_ckavalue_omission_is_not_operational_and_cleans_up(
     monkeypatch.setattr(lifecycle_case, "gen_aes_key_or_xfail", lambda *_a, **_k: 11)
     monkeypatch.setattr(lifecycle_case, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: _record_encryption(continuation),
     )
@@ -604,7 +604,7 @@ def test_lifecycle_ckavalue_typed_refusal_is_attributed_and_continues(
 
     monkeypatch.setattr(lifecycle_case, "read_attributes", _read)
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: _record_encryption(continuation),
     )
@@ -649,7 +649,7 @@ def test_lifecycle_ckavalue_undefined_refusal_is_hard_but_continues(
         lambda *_a, **_k: (_ for _ in ()).throw(CkrAssertionError("undefined", 0x7FFFFFFE)),
     )
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: _record_encryption(continuation),
     )
@@ -679,7 +679,7 @@ def test_lifecycle_ckavalue_refusal_drops_stale_active_mechanism(
 
     monkeypatch.setattr(lifecycle_case, "read_attributes", _read)
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: _record_encryption(continuation),
     )
@@ -718,7 +718,7 @@ def test_lifecycle_ckavalue_omission_drops_stale_active_mechanism(
     monkeypatch.setattr(lifecycle_case, "gen_aes_key_or_xfail", lambda *_a, **_k: 11)
     monkeypatch.setattr(lifecycle_case, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: _record_encryption(continuation),
     )
@@ -759,7 +759,7 @@ def test_lifecycle_ckavalue_malformed_drops_stale_active_mechanism(
         lambda *_args, **_kwargs: {CKA_VALUE: b"short"},
     )
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: _record_encryption(continuation),
     )
@@ -769,7 +769,7 @@ def test_lifecycle_ckavalue_malformed_drops_stale_active_mechanism(
         lambda *_args, **_kwargs: pytest.fail("malformed export must not be imported"),
     )
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "decrypt_single",
         lambda *_args, **_kwargs: pytest.fail("malformed export must not be decrypted"),
     )
@@ -827,7 +827,7 @@ def test_lifecycle_ckavalue_valid_export_keeps_reimport_path_without_generic_key
         lifecycle_case, "read_attributes", lambda *_a, **_k: {CKA_VALUE: b"\x01" * 32}
     )
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: _record_encryption(continuation),
     )
@@ -837,7 +837,7 @@ def test_lifecycle_ckavalue_valid_export_keeps_reimport_path_without_generic_key
         lambda *_args, **_kwargs: _record_import(continuation),
     )
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "decrypt_single",
         lambda *_args, **_kwargs: _record_reimport_decryption(continuation),
     )
@@ -862,7 +862,7 @@ def test_lifecycle_ckavalue_prior_record_survives_original_encrypt_failure(
     monkeypatch.setattr(lifecycle_case, "gen_aes_key_or_xfail", lambda *_a, **_k: 11)
     monkeypatch.setattr(lifecycle_case, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(
-        lifecycle_case,
+        _block_cipher,
         "encrypt_single",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(error),
     )

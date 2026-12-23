@@ -53,7 +53,9 @@ class _FakeRaw:
 
 
 def _session(rv: int) -> SimpleNamespace:
-    return SimpleNamespace(raw=_FakeRaw(rv), sh=1, has_mechanism=lambda name: True)
+    return SimpleNamespace(
+        raw=_FakeRaw(rv), sh=1, has_mechanism=lambda name: True, has_mechanism_flag=lambda *_: True
+    )
 
 
 # --- op-without-init (_NOT_INIT_RVCS) ------------------------------------
@@ -105,7 +107,9 @@ def _run_double_init(second_rv: int) -> SimpleNamespace:
         def __getattr__(self, name: str):  # type: ignore[no-untyped-def]
             return _dispatch(name)
 
-    return SimpleNamespace(raw=_Raw(), sh=1, has_mechanism=lambda name: True)
+    return SimpleNamespace(
+        raw=_Raw(), sh=1, has_mechanism=lambda name: True, has_mechanism_flag=lambda *_: True
+    )
 
 
 def test_double_init_ckr_ok_fails() -> None:
@@ -191,7 +195,9 @@ class _ZeroDataRaw:
 
 
 def _zero_data_session(raw: _ZeroDataRaw) -> SimpleNamespace:
-    return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda name: True)
+    return SimpleNamespace(
+        raw=raw, sh=1, has_mechanism=lambda name: True, has_mechanism_flag=lambda *_: True
+    )
 
 
 def _run_encrypt_final(raw: _ZeroDataRaw, monkeypatch: pytest.MonkeyPatch) -> None:

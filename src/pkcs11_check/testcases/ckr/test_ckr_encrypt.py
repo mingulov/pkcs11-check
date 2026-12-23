@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_ENCRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
@@ -110,6 +111,7 @@ class TestEncryptInitErrors:
     def test_key_function_not_permitted(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Key with CKA_ENCRYPT=False -> CKR_KEY_FUNCTION_NOT_PERMITTED."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         key = gen_aes_key_or_xfail(
             rs,
             256,
@@ -118,7 +120,7 @@ class TestEncryptInitErrors:
         )
         try:
             exp = CKR_ENCRYPT["init_key_function_not_permitted"]
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             if rv == CKR_OK:
                 if not exp.allow_success:
@@ -138,9 +140,10 @@ class TestEncryptInitErrors:
     def test_key_type_inconsistent(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """RSA public key with AES mechanism -> CKR_KEY_TYPE_INCONSISTENT."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), pub)
             if rv == CKR_OK:
                 classify(
@@ -255,16 +258,17 @@ class TestEncryptDataErrors:
             destroy_quietly(rs.raw, rs.sh, key)
 
     def test_empty_data(self, p11_raw_session: Any, ckr_strict: bool) -> None:
-        """AES-ECB with empty data must return empty ciphertext (positive test).
+        """A block mode of AES with empty data must return empty ciphertext (positive test).
 
         H-2: 0 bytes are block-aligned, so empty plaintext is valid input and
         CKR_OK with 0-byte output is the only correct outcome. A clean
         refusal is a deviation (xfail); nonzero output is wrong output (fail).
         """
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-ECB empty-data setup")
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             if rv != CKR_OK:
                 pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
@@ -276,19 +280,19 @@ class TestEncryptDataErrors:
                     classify(
                         "wrong_result",
                         kind="crypto",
-                        label="C_Encrypt of empty data under AES-ECB",
+                        label=f"C_Encrypt of empty data under {cipher.name.replace('_', '-')}",
                         operation="C_Encrypt",
-                        mechanism="AES_ECB",
+                        mechanism=cipher.name,
                         actual=f"{out_len.value} bytes",
-                        summary="ECB encryption of empty input must yield empty "
+                        summary=f"{cipher.name[4:]} encryption of empty input must yield empty "
                         f"ciphertext, got {out_len.value} bytes",
                     )
             else:
                 _xfail_on_valid_input_reject(
                     rv,
-                    label="C_Encrypt of empty data under AES-ECB",
+                    label=f"C_Encrypt of empty data under {cipher.name.replace('_', '-')}",
                     operation="C_Encrypt",
-                    mechanism="AES_ECB",
+                    mechanism=cipher.name,
                     input_desc="empty input",
                 )
         finally:
@@ -387,6 +391,7 @@ class TestEncryptDataErrors:
         )
 
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         if not rs.has_mechanism("DES3_ECB"):
             pytest.skip("DES3 not supported - can't create wrong-type key")
         # Generate DES3 key
@@ -400,15 +405,15 @@ class TestEncryptDataErrors:
         if rv != CKR_OK:
             pytest.skip(f"DES3 keygen failed: {ckr_name(rv)}")
         try:
-            mech_ecb = mech_simple(CKM_AES_ECB)
-            rv = rs.raw.C_EncryptInit(rs.sh, mech_ecb.byref(), des_key.value)
+            mech_aes = cipher.packed()
+            rv = rs.raw.C_EncryptInit(rs.sh, mech_aes.byref(), des_key.value)
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",
                     kind="policy",
                     label="C_EncryptInit:DES3-key-AES-mechanism",
                     operation="C_EncryptInit",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                     actual=rv,
                     summary="Should have rejected DES3 key with AES mechanism",
                 )
