@@ -103,7 +103,7 @@ def _every_fake_module_is_new() -> None:
     from pkcs11_check.raw import rv
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
 
-    rv.accepted.clear()
+    rv.key_facts.clear()
     rv.ever_accepted.clear()
     reset_import_negotiation_cache()
 

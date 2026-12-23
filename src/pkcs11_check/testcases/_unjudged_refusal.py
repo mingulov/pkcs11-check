@@ -14,7 +14,7 @@ from typing import Literal
 
 from pkcs11_check.classification import record_as
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, was_accepted
+from pkcs11_check.raw.rv import Asked, CkrAssertionError, ckr_name, was_accepted
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
@@ -79,12 +79,12 @@ Verdict = tuple[Literal["skip", "xfail"], str]
 def is_clean_refusal(exc: BaseException) -> bool:
     """Whether the module cleanly refused a valid request, going by the call itself.
 
-    A module that accepted the same request earlier in the test does offer it. Its
+    A module that accepted the same request earlier does offer it. Its
     refusal then comes from what happened in between, which is what a test may be
     looking for. A refusal during the cleanup after another error does not replace
     that error either.
     """
-    if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok or exc.accepted_before:
+    if not isinstance(exc, CkrAssertionError):
         return False
     if exc.called is not None and exc.operation not in (None, exc.called):
         return False  # the code of one call, judged after another
@@ -98,7 +98,7 @@ def is_clean_refusal(exc: BaseException) -> bool:
 
 def _says_no(exc: BaseException) -> bool:
     """Whether ``exc`` is a refusal of a valid request with a code that means just that."""
-    if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok:
+    if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok or exc.accepted_before:
         return False
     if exc.operation == "C_CreateObject":
         return exc.rv in IMPORT_STORAGE_SHAPE_REJECTS
@@ -134,6 +134,7 @@ def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict |
     )
 
 
+_ANOTHER_PROCESS = object()
 _REFUSED_CALL_MARKER = "REFUSED_CALL:"
 
 
@@ -164,7 +165,8 @@ def refused_call_from(stdout: str) -> CkrAssertionError | None:
         return None
     exc = CkrAssertionError(f"probe process: {function} returned {ckr_name(rv)}", rv, function)
     exc.called, exc.mechanism, exc.wanted_ok = function, mechanism, True
-    exc.accepted_before = was_accepted(function, mechanism, rv)
+    # The key of the probe is unknown here, so only a mechanism as a whole can contradict.
+    exc.accepted_before = was_accepted(Asked(function, mechanism, (_ANOTHER_PROCESS,)), rv)
     setattr(exc, "offered", facts.get("offered"))
     return exc if is_clean_refusal(exc) else None
 

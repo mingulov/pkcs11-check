@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import threading
+from typing import NamedTuple
 
 from . import metadata_std
 from .extensions import lookup_symbol_name
 from .types_std import (
     CKR,
-    CKR_CURVE_NOT_SUPPORTED,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_VENDOR_DEFINED,
 )
@@ -38,7 +38,7 @@ class CkrAssertionError(AssertionError):
     mechanism: int | None = None
     #: The caller asked for CKR_OK: a valid request, not a check that something is refused.
     wanted_ok: bool = False
-    #: The module accepted the same request earlier (see ``accepted``).
+    #: The module accepted the same kind of request earlier (see ``ever_accepted``).
     accepted_before: bool = False
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
@@ -47,34 +47,53 @@ class CkrAssertionError(AssertionError):
         self.operation = operation
 
 
-class _LastCall(threading.local):
-    """The last module call of this thread: function, mechanism and return value."""
+class Asked(NamedTuple):
+    """What a call asked for, as far as the call layer can tell."""
 
-    seen: tuple[str, int | None, int] | None = None
+    function: str
+    mechanism: int | None
+    #: ``key_facts`` of the keys it used, None for a key that no recipe made.
+    keys: tuple[object, ...] = ()
+    #: Lengths and the like from the mechanism parameter.
+    params: tuple[object, ...] = ()
+
+
+class _LastCall(threading.local):
+    """The last module call of this thread and its return value."""
+
+    seen: tuple[Asked, int] | None = None
 
 
 last_call = _LastCall()
 
-#: Functions with their mechanism that returned CKR_OK in this test. The call layer fills it.
-accepted: set[tuple[str, object]] = set()
+#: Type and size of the keys that exist, by handle. The recipes fill it.
+key_facts: dict[int, tuple[object, ...]] = {}
 
-#: The same for the whole process, and requests that a recipe described in full. A module
-#: that accepted a request once and refuses the same one later contradicts itself, however
-#: many tests lie between.
+#: Every kind of request that the module accepted in this process. A module that accepted
+#: a request once and refuses the same kind later contradicts itself, however many tests
+#: lie between. Kinds differ in key size, so a refused size contradicts nothing.
 ever_accepted: set[tuple[object, ...]] = set()
 
-#: Codes about the mechanism as a whole. The others may be about the key or a parameter,
-#: which the call layer does not know.
+#: Codes about the mechanism as a whole, whatever the key.
 _ABOUT_THE_MECHANISM = frozenset({int(CKR_MECHANISM_INVALID), int(CKR_FUNCTION_NOT_SUPPORTED)})
-_ABOUT_THE_KEY = frozenset({int(CKR_KEY_SIZE_RANGE), int(CKR_CURVE_NOT_SUPPORTED)})
 
 
-def was_accepted(function: str, mechanism: object, rv: int) -> bool:
-    """Whether a refusal with ``rv`` contradicts an earlier success of the same call."""
-    call = (function, mechanism)
+def note_accepted(asked: Asked) -> None:
+    """Note that a call returned CKR_OK."""
+    ever_accepted.update({asked[:2], asked[:3], tuple(asked)})
+
+
+def was_accepted(asked: Asked, rv: int) -> bool:
+    """Whether a refusal with ``rv`` contradicts an earlier success.
+
+    What is not known, such as the template of a call without a recipe, counts as equal:
+    the refusal is then not excused.
+    """
     if int(rv) in _ABOUT_THE_MECHANISM:
-        return call in ever_accepted
-    return int(rv) not in _ABOUT_THE_KEY and call in accepted
+        return asked[:2] in ever_accepted
+    if int(rv) == int(CKR_MECHANISM_PARAM_INVALID):
+        return tuple(asked) in ever_accepted
+    return asked[:3] in ever_accepted
 
 
 def ckr_name(rv: int) -> str:
@@ -117,9 +136,9 @@ def expect_rv(
     error = CkrAssertionError(f"{msg}; expected one of: {allowed_names}", rv, operation)
     error.wanted_ok = CKR_OK in allowed
     seen, last_call.seen = last_call.seen, None
-    if seen is not None and seen[2] == int(rv):
-        error.called, error.mechanism = seen[0], seen[1]
-        error.accepted_before = was_accepted(seen[0], seen[1], rv)
+    if seen is not None and seen[1] == int(rv):
+        error.called, error.mechanism = seen[0][:2]
+        error.accepted_before = was_accepted(seen[0], rv)
     if request is not None:
         error.accepted_before = request in ever_accepted
     raise error
@@ -127,12 +146,14 @@ def expect_rv(
 
 __all__ = [
     "CkrAssertionError",
-    "accepted",
+    "Asked",
     "ckr_name",
     "ever_accepted",
     "expect_rv",
     "is_standard_ckr",
+    "key_facts",
     "last_call",
+    "note_accepted",
     "is_vendor_defined_ckr",
     "was_accepted",
 ]

@@ -17,7 +17,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 from . import metadata_std
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .rv import accepted, ckr_name, ever_accepted, last_call
+from .rv import Asked, ckr_name, key_facts, last_call, note_accepted
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
 
@@ -170,6 +170,55 @@ OPTIONAL_XOF_EXPORTS = (
     "C_DigestXofFinal",
     "C_DigestXofKeyValue",
 )
+
+
+#: Where the handles of the used keys are among the arguments.
+_KEY_ARGS: dict[str, tuple[int, ...]] = {
+    "C_CopyObject": (1,),
+    "C_WrapKey": (2, 3),
+    "C_WrapKeyAuthenticated": (2, 3),
+    **dict.fromkeys(
+        (
+            "C_DecapsulateKey",
+            "C_DecryptInit",
+            "C_DeriveKey",
+            "C_EncapsulateKey",
+            "C_EncryptInit",
+            "C_MessageDecryptInit",
+            "C_MessageEncryptInit",
+            "C_MessageSignInit",
+            "C_MessageVerifyInit",
+            "C_SignInit",
+            "C_SignRecoverInit",
+            "C_UnwrapKey",
+            "C_UnwrapKeyAuthenticated",
+            "C_VerifyInit",
+            "C_VerifyRecoverInit",
+            "C_VerifySignatureInit",
+        ),
+        (2,),
+    ),
+}
+
+
+def _handle(value: Any) -> int:
+    """The number of an object handle argument, or -1 if it is none."""
+    value = getattr(value, "value", value)
+    return value if isinstance(value, int) else -1
+
+
+def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
+    """What this call asks for, from arguments that are safe to read."""
+    places = _KEY_ARGS.get(name)
+    if places is None:
+        return Asked(name, mechanism)
+    keys = tuple(key_facts.get(_handle(args[i])) if i < len(args) else None for i in places)
+    params: tuple[object, ...] = ()
+    if mechanism is not None:
+        used = getattr(args[1], "_obj", None)
+        sub = getattr(used, "_rv_trace_sub", None) or {}
+        params = (getattr(used, "ulParameterLen", None), *sorted(sub.items()))
+    return Asked(name, mechanism, keys, params)
 
 
 _MECHANISM_ARG_FUNCS = frozenset(
@@ -878,16 +927,19 @@ class RawPKCS11:
             else None
         )
         record_call(name, bucket=bucket, module=self._module_id, mech=counter_mech_id)
+        # Before the call: C_DestroyObject ends what is known about its key.
+        asked = _asked(name, args, counter_mech_id)
         result = int(func(*args))
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1
             if name != "C_CreateObject":  # only its recipes know which object it was
-                accepted.add((name, counter_mech_id))
-                ever_accepted.add((name, counter_mech_id))
+                note_accepted(asked)
+            if name == "C_DestroyObject":
+                key_facts.pop(_handle(args[1]), None)
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
-        last_call.seen = (name, counter_mech_id, result)
+        last_call.seen = (asked, result)
         ckr = _to_ckr(result)
         out_len = _read_out_len(name, args, result) if tracing else None
         if journal_i is not None and self._journal is not None:

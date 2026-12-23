@@ -39,6 +39,7 @@ from .rv import (
     expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
+    key_facts,
 )
 from .same_object import read_or_none, with_known_handles
 from .struct_evidence import observe_written_members
@@ -628,6 +629,8 @@ _KEY_NUMBERS = frozenset(
     )
 )
 _NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
+#: What tells one kind of key from another: its type, and its size or curve.
+_KEY_KIND = (CKA_KEY_TYPE, CKA_EC_PARAMS, CKA_PARAMETER_SET)
 
 
 def looks_random(value: bytes) -> bool:
@@ -635,20 +638,59 @@ def looks_random(value: bytes) -> bool:
     return len(set(value)) * 4 > len(value)
 
 
-def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]:
-    """What a module decides on when it is asked for a key with ``templates``."""
-
-    def value(attr: Any, given: Any) -> object:
-        if int(attr) in _NAMES:
-            return "named"
-        if int(attr) in _KEY_NUMBERS and isinstance(given, bytes) and looks_random(given):
+def _describe_value(attr: int, given: Any, is_key: bool) -> object:
+    if isinstance(given, ctypes.Structure | ctypes.Array | bytearray):
+        given = bytes(given)
+    if isinstance(given, bytes):
+        if attr in _NAMES:
+            return ("named", len(given) > 0, len(given) > 64)
+        if is_key and attr in _KEY_NUMBERS and looks_random(given):
             return len(given)
-        return repr(given)
+        # Never the bytes themselves: they may be a key.
+        return hashlib.sha256(given).hexdigest()
+    return repr(given)
 
+
+def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]:
+    """What a module decides on when it is asked for a key or object with ``templates``.
+
+    Two ordinary keys of one type, size and set of attributes are the same request.
+    """
     return tuple(
-        tuple(sorted((int(attr), value(attr, given)) for attr, given in (each or {}).items()))
+        tuple(
+            sorted(
+                (int(attr), _describe_value(int(attr), given, CKA_KEY_TYPE in (each or {})))
+                for attr, given in (each or {}).items()
+            )
+        )
         for each in templates
     )
+
+
+def _plain(value: Any) -> object:
+    """``value`` as a number or bytes, however it was written; None for anything else."""
+    if isinstance(value, bytes):
+        return value
+    return int(value) if isinstance(value, int) else None
+
+
+def _note_key(handle: int, *templates: Mapping[Any, Any] | None) -> None:
+    """Remember type and size of a new key, for ``Asked.keys``."""
+    attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
+    size: object = None
+    for attr, bits in ((CKA_MODULUS_BITS, 1), (CKA_VALUE_LEN, 8)):
+        given = attrs.get(attr)
+        if isinstance(given, bytes):
+            given = int.from_bytes(given, sys.byteorder)
+        if isinstance(given, int):
+            size = given * bits
+    for attr in (CKA_MODULUS, CKA_VALUE):
+        given = attrs.get(attr)
+        if size is None and isinstance(given, bytes):
+            size = len(given) * 8
+    if CKA_EC_PARAMS in attrs:
+        size = None  # the curve says it, for both keys of a pair
+    key_facts[int(handle)] = (*(attrs.get(attr) for attr in _KEY_KIND), size)
 
 
 def gen_aes_key(
@@ -674,8 +716,9 @@ def gen_aes_key(
     key = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    asked = describe_request({**_defaults, CKA_VALUE_LEN: bits // 8})
-    expect_rv(rv, CKR_OK, request=("C_GenerateKey", int(mechanism), asked))
+    attrs = {**_defaults, CKA_VALUE_LEN: bits // 8}
+    expect_rv(rv, CKR_OK, request=("C_GenerateKey", int(mechanism), describe_request(attrs)))
+    _note_key(key.value, attrs)
     return key.value
 
 
@@ -719,6 +762,8 @@ def gen_keypair(
     ]
     asked = describe_request(*fixed, public_attrs, private_attrs)
     expect_rv(rv, CKR_OK, request=("C_GenerateKeyPair", int(mechanism), asked))
+    _note_key(pub_handle.value, {CKA_KEY_TYPE: int(mechanism)}, fixed[0], public_attrs)
+    _note_key(priv_handle.value, {CKA_KEY_TYPE: int(mechanism)}, fixed[0], public_attrs)
     return pub_handle.value, priv_handle.value
 
 
@@ -838,10 +883,10 @@ def import_secret_key(
     handle = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    asked = describe_request(
-        {**(attrs or {}), CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
-    )
-    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=("C_CreateObject", asked))
+    sent = {**(attrs or {}), CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
+    asked = ("C_CreateObject", describe_request(sent))
+    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    _note_key(handle.value, sent)
 
     return handle.value
 
@@ -1110,6 +1155,7 @@ def create_object(
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
     asked = ("C_CreateObject", describe_request(attrs))
     expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    _note_key(handle.value, attrs)
     return handle.value
 
 
@@ -3043,7 +3089,10 @@ def unwrap_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    expect_rv(rv, CKR_OK)
+    used = key_facts.get(int(unwrapping_key))
+    asked = ("C_UnwrapKey", int(mech.ck.mechanism), used, describe_request(attrs))
+    expect_rv(rv, CKR_OK, request=asked)
+    _note_key(handle.value, attrs)
     return handle.value
 
 
@@ -3068,7 +3117,10 @@ def derive_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    expect_rv(rv, CKR_OK)
+    used = key_facts.get(int(base_key))
+    asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
+    expect_rv(rv, CKR_OK, request=asked)
+    _note_key(handle.value, attrs)
     return handle.value
 
 
