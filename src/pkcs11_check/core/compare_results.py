@@ -30,6 +30,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
 
+from pkcs11_check.core._report_records import _static_skip_from_markers
 from pkcs11_check.core._run_units import UNIT_STATUS_PRIORITY
 from pkcs11_check.core.moved_tests import MovedTests, shipped_moved_tests
 from pkcs11_check.core.nodeids import testcases_tail
@@ -361,12 +362,14 @@ _Occurrences = dict[tuple[str, str], Counter[tuple[int, str]]]
 
 def _case_records(
     results_path: Path, units: list[dict[str, Any]], files: Mapping[str, str], moved: MovedTests
-) -> tuple[dict[str, _Occurrences], dict[str, str]]:
+) -> tuple[dict[str, tuple[_Occurrences, int]], dict[str, str]]:
     """Case records beside a results file, and why there are none for a file.
 
     ``files`` maps each file as this side names it to its new name, which is the
     key of both results. Records are used only when they name exactly as many
-    cases as the results count: another log, or a part of one, does not.
+    cases as the results count: another log, or a part of one, does not. A unit
+    that was skipped before it started has one record with the number of its
+    tests; that number is returned next to the named cases.
     """
     totals: dict[str, int] = dict.fromkeys(files, 0)
     problems: dict[str, str] = {}
@@ -382,6 +385,7 @@ def _case_records(
     log = results_path.with_name("report.jsonl")
     log_problems: list[str] = []
     found: dict[str, _Occurrences] = {file: {} for file in files}
+    skipped_units: dict[str, int] = {}
     attempt = 0
     try:
         for record in iter_report_log_records(
@@ -394,6 +398,8 @@ def _case_records(
             kind = record.get("$report_type")
             if kind == "IsolatedUnitReport":
                 attempt = marker_attempt_scope(record)[1] or 0
+                if (skip := _static_skip_from_markers([record])) is not None:
+                    skipped_units[normalize_target(str(record.get("target", "")))] = skip[1]
             if kind != "TestReport":
                 continue
             nodeid = f"testcases/{normalize_target(str(record.get('nodeid', '')))}"
@@ -405,8 +411,12 @@ def _case_records(
             occurrences.setdefault(key, Counter())[(attempt, outcome)] += 1
     except OSError as exc:
         log_problems.append(f"cannot be read ({exc})")
+    unnamed = dict.fromkeys(files, 0)
+    for target, number in skipped_units.items():
+        if (file := f"testcases/{target}".partition("::")[0]) in files:
+            unnamed[file] += number
     for file, occurrences in found.items():
-        cases = len({case for case, _phase in occurrences})
+        cases = len({case for case, _phase in occurrences}) + unnamed[file]
         if log_problems:
             problems.setdefault(file, f"{log}: {log_problems[0]}")
         elif cases != totals[file]:
@@ -415,7 +425,11 @@ def _case_records(
                 f"{log}: names {cases} of {totals[file]} test cases in {normalize_target(file)}",
             )
     return (
-        {files[file]: occurrences for file, occurrences in found.items() if file not in problems},
+        {
+            files[file]: (occurrences, unnamed[file])
+            for file, occurrences in found.items()
+            if file not in problems
+        },
         {files[file]: problem for file, problem in problems.items()},
     )
 
@@ -467,12 +481,17 @@ def follow_moved_files(
     files: list[MovedFile] = []
     for old, new in sorted(rename.items()):
         moved_file = MovedFile(normalize_target(old), normalize_target(new))
-        if new in base_cases and new in curr_cases:
-            moved_file = _compare_cases(moved_file, base_cases[new], curr_cases[new])
-        else:
+        problems = [side[new] for side in (base_problems, curr_problems) if new in side]
+        if not problems and base_cases[new][1] != curr_cases[new][1]:
+            problems = [
+                f"tests skipped without names: {base_cases[new][1]} in the baseline, "
+                f"{curr_cases[new][1]} in the current run"
+            ]
+        if problems:
             del rename[old]
-            problems = (side[new] for side in (base_problems, curr_problems) if new in side)
             moved_file = replace(moved_file, problems=tuple(problems))
+        else:
+            moved_file = _compare_cases(moved_file, base_cases[new][0], curr_cases[new][0])
         files.append(moved_file)
 
     def view(targets: dict[str, str]) -> dict[str, str]:

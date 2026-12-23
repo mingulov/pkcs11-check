@@ -12,7 +12,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from pathlib import Path
 from typing import Any, Literal
 
@@ -350,19 +350,18 @@ def _follow_moved_entries(
     root = get_testcases_root()
     old_files = {(root.parent / old).resolve(): old for old in moved.files}
 
-    def old_spelling(entry: str) -> str | None:
-        for nodeid in (entry, f"testcases/{entry}"):
-            if moved.new_file(nodeid) is not None:
-                return clean_path(nodeid)
-        head, sep, case = entry.partition("::")
-        old = next((old_files[p] for p in _candidate_files(head, root) if p in old_files), None)
-        return f"{old}{sep}{case}" if old else None
+    @cache  # a list can have thousands of entries for one file
+    def old_path(head: str) -> str | None:
+        for path in (head, f"testcases/{head}"):
+            if moved.new_file(path) is not None:
+                return clean_path(path)
+        return next((old_files[p] for p in _candidate_files(head, root) if p in old_files), None)
 
-    waiting = {
-        entry: old_nodeid
-        for entry in _entries_without_exact_owner(disabled_nodeids, form_sets)
-        if (old_nodeid := old_spelling(entry)) is not None
-    }
+    waiting = {}
+    for entry in _entries_without_exact_owner(disabled_nodeids, form_sets):
+        head, sep, case = entry.partition("::")
+        if (path := old_path(head)) is not None:
+            waiting[entry] = f"{path}{sep}{case}"
     if not waiting:
         return set(), ()
     tails = {testcases_tail(form) for forms in form_sets for form in forms}

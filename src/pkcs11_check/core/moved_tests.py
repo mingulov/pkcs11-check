@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import posixpath
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -65,8 +65,6 @@ class MovedTests:
 
     files: Mapping[str, str]
     own_records: frozenset[str]
-    #: Each single move; ``files`` is where following these ends.
-    steps: Mapping[str, str] = field(default_factory=dict)
 
     def new_file(self, nodeid: str) -> str | None:
         """The ``testcases/...`` path that the file of ``nodeid`` moved to."""
@@ -83,7 +81,8 @@ class MovedTests:
         new = self.files.get(old)
         if new is None:
             return None
-        places = (*_way(self.steps, old, new), new)
+        # Every place this file has been at: a record of the case counts at each.
+        places = (new, *(left for left, now in self.files.items() if now == new))
         names = [test_level(f"{path}{sep}{case}") for path in places]
         if any(
             name == record or (record.endswith("::") and name.startswith(record))
@@ -157,18 +156,19 @@ def parse_moved_tests(data: object) -> MovedTests:
         if not old.endswith(".py::"):
             own_records.update(path for path in (old, *new) if path.count("::") > 1)
             continue
-        if old in owners.values():
+        file, place = old.removesuffix("::"), new[0].removesuffix("::")
+        if old in owners.values() and (file in files or file not in steps):
             raise MovedTestsError(f"two move records for {old!r}")
+        comes_back = len(new) == 1 and files.get(place) == file
         for path in new:
-            if path in owners:
+            if path in owners and not comes_back:
                 raise MovedTestsError(f"{path!r} is the new place of two files")
             owners[path] = old
         if len(new) == 1 and new[0].endswith(".py::"):
-            file, place = old.removesuffix("::"), new[0].removesuffix("::")
             # The ledger is in time order, so a path that was left can only be
             # taken again by the same file, in a later release.
             if place == file or place in files:
-                if files.get(place) != file:
+                if not comes_back:
                     raise MovedTestsError(f"{place!r} is the old name of a moved file")
                 if record.get("release") in [releases[p] for p in _way(steps, place, file)]:
                     raise MovedTestsError(f"{place!r} moves in a circle within one release")
@@ -176,7 +176,7 @@ def parse_moved_tests(data: object) -> MovedTests:
             files.update({left: place for left, now in files.items() if now == file})
             files[file] = steps[file] = place
             releases[file] = record.get("release")
-    return MovedTests(files, frozenset(own_records), steps)
+    return MovedTests(files, frozenset(own_records))
 
 
 @cache

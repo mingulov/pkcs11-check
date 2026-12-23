@@ -576,7 +576,9 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   verdict, the three lists are null, and the fields above keep the old name in
   `lost` and the new name in `added`. `problems` then says what to fix: the
   `report.jsonl` next to a `results.json` is missing, damaged, or names another
-  number of cases than the results count, or the results have no counts.
+  number of cases than the results count, or the results have no counts. A file
+  that was skipped before it started has no names, only a number of tests: it is
+  the `same` when that number is equal on both sides, and `unknown` otherwise.
   `raw` is `{verdict, transitions}` without any mapping.
 
 Exit codes: 1 on regressions (unless `--no-fail`), 0 when clean; 2 on usage

@@ -336,21 +336,19 @@ def _follow_repeated_moves(records: list[dict[str, Any]]) -> list[dict[str, Any]
     gone, so they are checked against where the product says the file is now.
     The record of a file that is back at its old path has nothing to explain.
     """
-    moved = parse_moved_tests({"schema": 1, "records": records})
+    files = parse_moved_tests({"schema": 1, "records": records}).files
     followed: list[dict[str, Any]] = []
-    for rec in records:
+    later: dict[str, list[str]] = {}  # last place -> the old paths of later records
+    for rec in reversed(records):
         old = rec["old"].removesuffix("::")
-        if rec["type"] != "move" or old not in moved.steps:
-            followed.append(rec)
-            continue
-        if old not in moved.files:
-            continue
-        via: list[str] = []
-        place = moved.steps[old]
-        while place != moved.files[old]:
-            via.append(f"{place}::")
-            place = moved.steps[place]
-        followed.append({**rec, "new": [f"{place}::"], "via": via} if via else rec)
+        single = rec["type"] == "move" and rec["old"].endswith(".py::") and len(rec["new"]) == 1
+        if not single:
+            followed.insert(0, rec)
+        elif old in files:
+            via = later.setdefault(files[old], [])
+            if rec["old"] not in via:  # else a later record has the same old path
+                followed.insert(0, {**rec, "new": [f"{files[old]}::"], "via": list(via)})
+                via.append(rec["old"])
     return followed
 
 
@@ -1046,6 +1044,29 @@ def test_ledger_accepts_a_file_that_moved_back() -> None:
     # The records in the wrong order name the wrong last place.
     with pytest.raises(AssertionError):
         _guard(records[::-1], _FIRST, _FIRST, _SECOND)
+
+
+def test_ledger_accepts_a_move_after_a_move_back() -> None:
+    records = [
+        _file_move(_FIRST, _SECOND, "1"),
+        _file_move(_SECOND, _FIRST, "2"),
+        _file_move(_FIRST, _THIRD, "3"),
+    ]
+    assert _guard(records, _THIRD, _FIRST, _SECOND, _FIRST) == []
+
+
+def test_ledger_rejects_a_move_to_an_unrelated_file() -> None:
+    """The product reads such a record; this guard keeps it out of a release."""
+    rosters = _load_rosters()
+    stored = set().union(*rosters.values())
+    old, unrelated = "testcases/test_sha3.py::", "testcases/test_digest.py::"
+    record = _file_move(old, unrelated, "x")
+    current = {i for i in stored if not i.startswith(old)}
+    by_tag = {tag: frozenset(ids) for tag, ids in rosters.items()}
+    records = _follow_repeated_moves([record])
+    with pytest.raises(AssertionError):
+        check_record_live(records[0], stored, current, by_tag)
+    assert undeclared_removals(stored, current, records, by_tag) == sorted(stored - current)
 
 
 def _assert_tree_import() -> None:

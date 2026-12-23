@@ -22,6 +22,7 @@ from rich.console import Console
 from pkcs11_check.cli._selection import follow_moved_targets
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import moved_tests, test_selection
+from pkcs11_check.core._report_records import _isolated_unit_report
 from pkcs11_check.core._run_state import build_state_fingerprint, save_run_state
 from pkcs11_check.core._run_units import FileRunResult, FileRunState
 from pkcs11_check.core.collection import CollectedPytestItem
@@ -346,6 +347,29 @@ def test_a_file_can_move_back(ledger: Callable[..., Path], old_tree: Path) -> No
     assert shipped_moved_tests().files == {THIRD: OLD, NEW: OLD}
 
 
+@pytest.mark.parametrize("third", [NEW, THIRD])
+def test_a_file_can_move_again_after_it_came_back(third: str) -> None:
+    records = [
+        _move(release="1"),
+        _move(f"{NEW}::", f"{OLD}::", release="2"),
+        _move(f"{OLD}::", f"{third}::", release="3"),
+    ]
+    moved = parse_moved_tests({"schema": 1, "records": records})
+    assert moved.files == {path: third for path in (OLD, NEW) if path != third}
+    # A case that was renamed at the place in between is not followed past it.
+    renamed = _move(f"{NEW}::t", f"{NEW}::u", type="rename")
+    moved = parse_moved_tests({"schema": 1, "records": [*records, renamed]})
+    assert moved.new_nodeid(f"{OLD}::t") is None
+    assert moved.new_nodeid(f"{OLD}::other") == f"{third}::other"
+    # Another file cannot take the name, and the way back needs a new release.
+    for record in (
+        _move("testcases/test_other.py::", f"{OLD}::", release="4"),
+        _move(f"{third}::", f"{OLD}::", release="3"),
+    ):
+        with pytest.raises(MovedTestsError):
+            parse_moved_tests({"schema": 1, "records": [*records, record]})
+
+
 @pytest.mark.parametrize("content", [None, b"{", b"\xff"], ids=["missing", "not-json", "not-utf8"])
 def test_an_unreadable_ledger_is_an_error(
     ledger: Callable[..., Path], new_tree: Path, content: bytes | None
@@ -625,6 +649,22 @@ def test_a_users_file_with_the_old_name_does_not_hide_the_moved_one(
     items[-1] = _own_file(tmp_path, f"{OLD}::{CASES[0]}")
     # The entry is exactly the user's test, as before the move: only that one.
     assert excluded(f"{OLD}::{CASES[0]}") == {own: {CASES[0]}}
+
+
+def test_the_path_of_many_unmatched_entries_is_looked_up_once(
+    ledger: Callable[..., Path], new_tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heads: list[str] = []
+    original = test_selection._candidate_files
+
+    def counting(head: str, root: Path) -> Iterator[Path]:
+        heads.append(head)
+        return original(head, root)
+
+    monkeypatch.setattr(test_selection, "_candidate_files", counting)
+    entries = {f"{STAYS}::gone[{number}]" for number in range(50)}
+    test_selection._follow_moved_entries(entries, [{STAYING_CASE}])
+    assert heads == [STAYS]
 
 
 def test_every_mode_decides_the_same(ledger: Callable[..., Path], new_tree: Path) -> None:
@@ -1138,6 +1178,53 @@ def test_a_file_that_ran_nothing_is_compared(ledger: Callable[..., Path], tmp_pa
     code, report, _ = _compare(_run(tmp_path / "c", OLD), curr)
     assert code == 1
     assert len(report["moved_files"][0]["lost"]) == len(_RECORDS)
+
+
+def _skip_as_a_whole(results: Path, number: int) -> Path:
+    """A file whose mechanism is missing never starts: one record has the number of tests."""
+    data = json.loads(results.read_text(encoding="utf-8"))
+    unit = data["units"][0]
+    unit["counts"] = {"passed": 0, "skipped": len(CASES)}
+    unit["file_skip"] = True
+    results.write_text(json.dumps(data), encoding="utf-8")
+    reason = "SHA3_256 not supported by module"
+    marker = _isolated_unit_report(unit["target"], 0, reason=reason, skipped=number)
+    results.with_name("report.jsonl").write_text(json.dumps(marker) + "\n", encoding="utf-8")
+    return results
+
+
+def test_a_file_that_was_skipped_as_a_whole_is_compared(
+    ledger: Callable[..., Path], tmp_path: Path
+) -> None:
+    base = _skip_as_a_whole(_run(tmp_path / "a", OLD), 12)
+    curr = _skip_as_a_whole(_run(tmp_path / "b", NEW), 12)
+    code, report, text = _compare(base, curr)
+    assert code == 0, text
+    assert report["moved_files"][0]["cases"] == "same"
+    assert report["moved_files"][0]["problems"] == []
+
+
+def test_another_number_of_whole_file_skips_is_unknown(
+    ledger: Callable[..., Path], tmp_path: Path
+) -> None:
+    base = _skip_as_a_whole(_run(tmp_path / "a", OLD), 12)
+    # The record and the counts of the same run do not agree.
+    code, _report, text = _compare(base, _skip_as_a_whole(_run(tmp_path / "b", NEW), 11))
+    assert code == 1
+    assert "names 11 of 12 test cases" in text
+    # Both agree with their own counts, but not with each other.
+    fewer = _skip_as_a_whole(_run(tmp_path / "c", NEW), 11)
+    data = json.loads(fewer.read_text(encoding="utf-8"))
+    data["units"][0]["counts"]["skipped"] = 11
+    fewer.write_text(json.dumps(data), encoding="utf-8")
+    code, report, text = _compare(base, fewer)
+    assert code == 1
+    assert report["moved_files"][0]["cases"] == "unknown"
+    assert "tests skipped without names: 12 in the baseline, 11 in the current run" in text
+    # One run has no names for the cases of the other.
+    code, report, _text = _compare(base, _run(tmp_path / "d", NEW))
+    assert code == 1
+    assert report["moved_files"][0]["cases"] == "unknown"
 
 
 @pytest.mark.parametrize("output", ["text", "json"])
