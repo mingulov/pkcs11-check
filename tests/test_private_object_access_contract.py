@@ -73,6 +73,9 @@ class _Token:
     def has_mechanism(self, name: str) -> bool:
         return name not in self.absent.split()
 
+    def has_mechanism_flag(self, name: str, _flag: int) -> bool:
+        return self.has_mechanism(name)
+
     # -- sessions ------------------------------------------------------------
     def C_OpenSession(  # noqa: N802
         self, _slot: int, _flags: int, _app: Any, _notify: Any, out: Any

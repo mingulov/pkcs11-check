@@ -29,7 +29,13 @@ from pkcs11_check.testcases import test_rsa_key_wrapping as rw
 
 
 def _rs() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1, slot_id=0, has_mechanism=lambda _n: True)
+    return SimpleNamespace(
+        raw=object(),
+        sh=1,
+        slot_id=0,
+        has_mechanism=lambda _n: True,
+        has_mechanism_flag=lambda *_a: True,
+    )
 
 
 def _p11_config() -> SimpleNamespace:

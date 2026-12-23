@@ -274,7 +274,11 @@ def test_wrap_template_enforcement_missing_readback_stays_claimed_true(
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(rg, "classify_policy_enforcement", lambda **kw: calls.append(kw))
 
-    rs = _raw_session(raw=_WrapEnforcementRaw(), has_mechanism=lambda _n: True)
+    rs = _raw_session(
+        raw=_WrapEnforcementRaw(),
+        has_mechanism=lambda _n: True,
+        has_mechanism_flag=lambda *_a: True,
+    )
 
     rg.TestTemplateConstraintAttributes().test_wrap_template_enforces_target_attributes(rs)
 
@@ -339,7 +343,11 @@ def test_unwrap_template_enforcement_missing_readback_stays_claimed_true(
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(rg, "classify_policy_enforcement", lambda **kw: calls.append(kw))
 
-    rs = _raw_session(raw=_UnwrapEnforcementRaw(), has_mechanism=lambda _n: True)
+    rs = _raw_session(
+        raw=_UnwrapEnforcementRaw(),
+        has_mechanism=lambda _n: True,
+        has_mechanism_flag=lambda *_a: True,
+    )
 
     rg.TestTemplateConstraintAttributes().test_unwrap_template_enforces_created_object_attributes(
         rs
@@ -388,7 +396,11 @@ def test_derive_template_enforcement_missing_readback_stays_claimed_true(
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(rg, "classify_policy_enforcement", lambda **kw: calls.append(kw))
 
-    rs = _raw_session(raw=_DeriveEnforcementRaw(), has_mechanism=lambda _n: True)
+    rs = _raw_session(
+        raw=_DeriveEnforcementRaw(),
+        has_mechanism=lambda _n: True,
+        has_mechanism_flag=lambda *_a: True,
+    )
 
     rg.TestTemplateConstraintAttributes().test_derive_template_enforces_created_object_attributes(
         rs
@@ -422,7 +434,7 @@ def test_wrap_template_readable_missing_is_recorded_and_key_destroyed(
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 555)
     monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
-    rs = _raw_session(has_mechanism=lambda _n: True)
+    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
     rg.TestTemplateConstraintAttributes().test_wrap_template_attribute_readable(rs)
 
@@ -444,7 +456,7 @@ def test_wrap_template_readable_present_passes_without_recording(
         rg, "read_attributes", lambda *_a, **_k: {CKA_WRAP_TEMPLATE: b"template-bytes"}
     )
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
-    rs = _raw_session(has_mechanism=lambda _n: True)
+    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
     rg.TestTemplateConstraintAttributes().test_wrap_template_attribute_readable(rs)
 
@@ -463,7 +475,7 @@ def test_unwrap_template_readable_missing_is_recorded_and_key_destroyed(
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 556)
     monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
-    rs = _raw_session(has_mechanism=lambda _n: True)
+    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
     rg.TestTemplateConstraintAttributes().test_unwrap_template_attribute_readable(rs)
 
@@ -484,7 +496,7 @@ def test_derive_template_readable_missing_is_recorded_and_key_destroyed(
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 557)
     monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
-    rs = _raw_session(has_mechanism=lambda _n: True)
+    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
     rg.TestTemplateConstraintAttributes().test_derive_template_attribute_readable(rs)
 
@@ -516,7 +528,9 @@ def test_otp_attribute_loop_missing_both_records_each_and_completes(
     destroyed: list[int] = []
     monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
-    rs = _raw_session(raw=_HotpRaw(), has_mechanism=lambda _n: True)
+    rs = _raw_session(
+        raw=_HotpRaw(), has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True
+    )
 
     rg.TestOtpKeyAttributes().test_otp_key_format_attribute(rs)
 
@@ -540,7 +554,9 @@ def test_otp_attribute_loop_present_values_pass_without_recording(
         lambda _raw, _sh, _handle, attr_types: {attr_types[0]: 4},
     )
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
-    rs = _raw_session(raw=_HotpRaw(), has_mechanism=lambda _n: True)
+    rs = _raw_session(
+        raw=_HotpRaw(), has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True
+    )
 
     rg.TestOtpKeyAttributes().test_otp_key_format_attribute(rs)
 
@@ -593,7 +609,7 @@ def test_wrap_original_value_missing_still_completes_roundtrip(
     monkeypatch.setattr(mw, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(mw, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
-    rs = _raw_session(has_mechanism=lambda _n: True)
+    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
     p11_config = SimpleNamespace()
 
     mw.TestMechWrapRoundtrip().test_wrap_unwrap_aes_key(rs, p11_config, entry)
@@ -642,7 +658,7 @@ def test_wrap_unwrapped_value_missing_in_diagnostic_path_is_recorded_and_cleans_
     monkeypatch.setattr(mw, "decrypt_single", _decrypt)  # the diagnostic block
     monkeypatch.setattr(mw, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
-    rs = _raw_session(has_mechanism=lambda _n: True)
+    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
     p11_config = SimpleNamespace()
 
     with pytest.raises(AssertionError):

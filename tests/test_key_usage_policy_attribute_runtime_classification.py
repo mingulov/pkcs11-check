@@ -36,6 +36,7 @@ def _session(raw: object | None = None) -> SimpleNamespace:
         raw=SimpleNamespace() if raw is None else raw,
         sh=1,
         has_mechanism=lambda _name: True,
+        has_mechanism_flag=lambda *_a: True,
     )
 
 

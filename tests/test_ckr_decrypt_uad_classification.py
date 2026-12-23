@@ -27,7 +27,9 @@ def _session(destroy_rv: int, init_rv: int) -> SimpleNamespace:
         C_DestroyObject=lambda *_a, **_k: int(destroy_rv),
         C_DecryptInit=lambda *_a, **_k: int(init_rv),
     )
-    return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda n: True)
+    return SimpleNamespace(
+        raw=raw, sh=1, has_mechanism=lambda n: True, has_mechanism_flag=lambda *_a: True
+    )
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, *, destroy_rv: int, init_rv: int) -> None:

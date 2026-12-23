@@ -33,7 +33,9 @@ def _clear_classifications() -> Generator[None, None, None]:
 
 
 def _rs() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
+    return SimpleNamespace(
+        raw=object(), sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=lambda *_a: True
+    )
 
 
 def _packed_bytes(mech_param: Any) -> bytes | None:

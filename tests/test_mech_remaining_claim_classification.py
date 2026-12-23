@@ -34,7 +34,9 @@ def _fresh_validation_cache() -> None:
 
 
 def _rs() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda name: True)
+    return SimpleNamespace(
+        raw=object(), sh=1, has_mechanism=lambda name: True, has_mechanism_flag=lambda *_a: True
+    )
 
 
 def _notes_spy(monkeypatch: pytest.MonkeyPatch) -> list[str]:

@@ -244,7 +244,9 @@ def test_sign_missing_dsa_domain_params_blocks_keypair_gen_and_cleans_up(
     monkeypatch.setattr(test_sign, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
     raw = _RawDSAParamGen()
-    session = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
+    session = SimpleNamespace(
+        raw=raw, sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=lambda *_a: True
+    )
     test_sign.TestDSASignature().test_dsa_generate_and_sign(session)
 
     # all three domain-parameter attributes were resolved independently before the
@@ -288,7 +290,9 @@ def test_stateful_missing_key_type_on_one_key_continues_independent_work(
     monkeypatch.setattr(test_stateful, "read_attributes", _fake_read_attributes)
     monkeypatch.setattr(test_stateful, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
-    session = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda *_a: True)
+    session = SimpleNamespace(
+        raw=object(), sh=1, has_mechanism=lambda *_a: True, has_mechanism_flag=lambda *_a: True
+    )
     # No exception: the CKA_KEY_TYPE loop, the encrypt/decrypt continuation,
     # and the digest check all ran to completion.
     test_stateful.test_generate_use_destroy_cycle(session)
