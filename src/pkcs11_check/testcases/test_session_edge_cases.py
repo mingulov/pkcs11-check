@@ -1150,9 +1150,12 @@ class TestActiveSearchInvalidation:
                 if (hit := _staged_among(rs.raw, s2, hits, search_label)) is not None:
                     staged, state = hit
                     if state == "unknown":
-                        _xfail_stale_staging(
+                        xfail_as(
+                            "not_operational",
                             label=label,
                             operation="C_GetAttributeValue",
+                            mechanism=None,
+                            inherit_mechanism=False,
                             expected="CKA_TOKEN and CKA_LABEL of the found object",
                             actual="refused",
                             summary=(
