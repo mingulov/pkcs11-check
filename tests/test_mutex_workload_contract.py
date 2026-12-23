@@ -13,6 +13,7 @@ import hashlib
 import io
 import itertools
 import threading
+import time
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -195,6 +196,9 @@ class _Library:
         with self._locked():
             message = bytes(data)[:length]
             self.messages.append((session, len(message), message[:40]))
+            if "slow" in self.bugs:
+                # Longer than the lock timeout for a thread that waits for three others.
+                time.sleep(0.03)
             if "thread_dies" in self.bugs and threaded:
                 raise _DeathError
             if "shared_buffer" in self.bugs:
@@ -397,3 +401,7 @@ def test_a_dead_workload_thread_is_not_a_result(monkeypatch: pytest.MonkeyPatch)
 def test_real_runs_repeat_on_several_threads() -> None:
     assert _REAL_DIGESTS >= 20
     assert _REAL_THREADS >= 4
+
+
+def test_a_slow_library_with_one_lock_is_not_blamed(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _run(monkeypatch, _Library("slow")) == "pass"

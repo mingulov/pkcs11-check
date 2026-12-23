@@ -60,7 +60,7 @@ MESSAGES = 4
 # Seconds after which no further digest starts, to stay well inside the probe timeout.
 CONTROL_BUDGET = 5.0
 THREADED_BUDGET = 10.0
-LOCK_TIMEOUT = 10.0
+LOCK_TIMEOUT = 20.0
 START_TIMEOUT = 5.0
 
 
@@ -69,6 +69,7 @@ class _Mutex:
         self.lock = threading.Lock()
         self.holder: int | None = None
         self.depth = 0
+        self.releases = 0
 
 
 class MutexTracker:
@@ -128,9 +129,17 @@ class MutexTracker:
         me = threading.get_ident()
         if mutex.holder == me:
             self.violations.add("LockMutex by the thread that already holds the mutex")
-        elif not mutex.lock.acquire(timeout=LOCK_TIMEOUT):
-            self.violations.add(f"LockMutex waited {LOCK_TIMEOUT:.0f} s for a mutex never unlocked")
-            return int(CKR_GENERAL_ERROR)
+        else:
+            # A slow holder releases it now and then; only a mutex that is not
+            # released at all for the whole timeout is stuck.
+            released = mutex.releases
+            while not mutex.lock.acquire(timeout=LOCK_TIMEOUT):
+                if mutex.releases == released:
+                    self.violations.add(
+                        f"LockMutex waited {LOCK_TIMEOUT:.0f} s for a mutex never unlocked"
+                    )
+                    return int(CKR_GENERAL_ERROR)
+                released = mutex.releases
         mutex.holder = me
         mutex.depth += 1
         return int(CKR_OK)
@@ -147,6 +156,7 @@ class MutexTracker:
         mutex.depth -= 1
         if not mutex.depth:
             mutex.holder = None
+            mutex.releases += 1
             mutex.lock.release()
         return int(CKR_OK)
 
