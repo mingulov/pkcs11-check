@@ -262,7 +262,8 @@ class TestDataObjectSearch:
                     continue
                 labels.append(found_label)
             if not label_omitted:
-                assert label in labels
+                listed = label in labels
+                assert listed, f"{label} is missing from the search"
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
 

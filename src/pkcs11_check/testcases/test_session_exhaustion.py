@@ -303,8 +303,13 @@ class TestSessionExhaustion:
         pin = p11_config.pin.get_secret_value() if p11_config.pin else None
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        for _ in range(50):
-            sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        for opened in range(50):
+            try:
+                sh = raw_open_session(rs.raw, rs.slot_id, flags)
+            except CkrAssertionError as exc:
+                if exc.rv == CKR_SESSION_COUNT and not opened:
+                    pytest.skip("the token allows no second session")
+                raise
             if pin is not None:
                 login_user(
                     rs.raw,

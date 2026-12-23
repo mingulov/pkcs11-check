@@ -27,6 +27,10 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search
+from pkcs11_check.testcases.security.test_public_session_private_creation import (
+    _qc10a_sweep_restored_user,
+)
+from pkcs11_check.testcases.test_ro_session_restrictions import _find_ours
 from pkcs11_check.testcases.test_session_edge_cases import _staged_among
 
 
@@ -194,20 +198,74 @@ def test_only_objects_with_our_label_are_destroyed(monkeypatch: pytest.MonkeyPat
     assert destroyed == [6]
 
 
+def test_a_read_only_session_risks_only_our_object() -> None:
+    module = _Module({5: _key(b"payroll"), 6: _key(b"ours")}, [[5, 6]])
+    assert _find_ours(SimpleNamespace(raw=module), 1, "ours") == [6]
+
+
+def test_the_sweep_knows_the_objects_from_before() -> None:
+    module = _Module({5: _key(b"old"), 9: _key(b"old")}, [[9]])
+    _qc10a_sweep_restored_user(SimpleNamespace(raw=module), 1, [], before=[5], label="x")
+
+
+_SEARCHES = ("find_objects", "find_objects_exhaustive", "find_object_witnesses")
+
+
+def _is_search(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    name = ast.unparse(node.func).rsplit(".", 1)[-1]
+    return name in _SEARCHES or name.endswith("_by_label")
+
+
+def _is_result(node: ast.AST, results: set[str]) -> bool:
+    if isinstance(node, (ast.Subscript, ast.Starred)):
+        return _is_result(node.value, results)
+    if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+        return any(_is_result(item, results) for item in node.elts)
+    return _is_search(node) or (isinstance(node, ast.Name) and node.id in results)
+
+
+def _unseen_destroys(source: str) -> list[int]:
+    """Lines that destroy a search result, directly or through variables of one function."""
+    lines = []
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        nodes, results = list(ast.walk(function)), set[str]()
+        for node in nodes * 2:
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign) and _is_result(node.value, results):
+                targets = node.targets
+            elif isinstance(node, (ast.For, ast.comprehension)) and _is_result(node.iter, results):
+                targets = [node.target]
+            results |= {target.id for target in targets if isinstance(target, ast.Name)}
+        for node in nodes:
+            if isinstance(node, ast.Call) and node.args and _is_result(node.args[-1], results):
+                name = ast.unparse(node.func).rsplit(".", 1)[-1]
+                if name in ("destroy_quietly", "C_DestroyObject"):
+                    lines.append(node.lineno)
+    return lines
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "for h in find_objects(raw, sh, t): destroy_quietly(raw, sh, h)",
+        "[destroy_quietly(raw, sh, h) for h in find_objects(raw, sh, t)]",
+        "hits = find_objects(raw, sh, t)\n    raw.C_DestroyObject(sh, hits[0])",
+        "hits = _by_label(raw, sh, 'x')\n    for h in {*hits, 1}: destroy_quietly(raw, sh, h)",
+    ],
+)
+def test_the_guard_sees_every_form(body: str) -> None:
+    assert _unseen_destroys(f"def f(raw, sh, t):\n    {body}\n")
+
+
 def test_no_test_destroys_search_results_unseen() -> None:
     """A search that ignores its template returns the objects of the user."""
-    bad = []
-    for path in Path(pkcs11_check.testcases.__path__[0]).rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
-                continue
-            source = ast.unparse(node.iter)
-            if "find" not in source and "found" not in source and "_search" not in source:
-                continue
-            for call in ast.walk(node):
-                if isinstance(call, ast.Call) and call.args:
-                    name = ast.unparse(call.func).rsplit(".", 1)[-1]
-                    if name in ("destroy_quietly", "C_DestroyObject"):
-                        if ast.unparse(call.args[-1]) == node.target.id:
-                            bad.append(f"{path.name}:{node.lineno}")
-    assert bad == []
+    bad = {
+        f"{path.name}:{line}"
+        for path in Path(pkcs11_check.testcases.__path__[0]).rglob("*.py")
+        for line in _unseen_destroys(path.read_text(encoding="utf-8"))
+    }
+    assert bad == set()

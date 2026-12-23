@@ -535,6 +535,8 @@ def test_surviving_explicit_private_session_object_fails(
     # The cleanup after the last find reads the label of what it may destroy.
     probes = [i for i in reads if i < max(finds)]
     assert probes and finds and max(probes) < min(finds)
+    late = raw.reads[len(raw.reads) - (len(reads) - len(probes)) :]
+    assert all(types == [int(CKA_LABEL)] for _session_id, _handle, types in late)
 
 
 def test_old_private_handle_usable_after_logout_fails() -> None:

@@ -176,8 +176,9 @@ class TestObjectSearch:
             # (it cannot know which of the 50 requested labels the omitted handle held) --
             # the omission itself is already recorded above via attr_or_record.
             if not label_omitted:
-                for i in range(50):
-                    assert f"bulk-{i:03d}" in found_labels
+                # Not the labels found: they may be those of the user.
+                missing = {f"bulk-{i:03d}" for i in range(50)} - found_labels
+                assert missing == set(), "objects missing from the search"
         finally:
             for k in keys:
                 destroy_quietly(rs.raw, rs.sh, k)

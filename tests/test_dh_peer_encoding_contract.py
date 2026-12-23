@@ -631,6 +631,7 @@ def test_malformed_leg_acceptance_with_unproved_handle_fails_without_touching(
     _assert_fails(_run_leg, method, _rs(fake))
     _assert_fail_record("accepted_invalid", None)
     assert 9999 not in fake.destroyed
+    assert 9999 in fake.attr_reads  # it might be a new number for a listed object
     assert len(fake.derived_handles) == 1
     assert fake.derived_handles[0] not in fake.destroyed
     assert sorted(fake.destroyed) == sorted(fake.setup_handles)

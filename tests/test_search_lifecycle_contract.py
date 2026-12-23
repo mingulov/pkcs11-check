@@ -154,6 +154,7 @@ class _SearchRaw:
         self._destroy_script = list(destroy_script) if destroy_script is not None else None
         self.label = ""  # shown instead of the one the key was generated with
         self.refused: set[int] = set()
+        self.also_key: int | None = None  # another number of the generated key
         self.ops: list[str] = []
         self.closed: list[int] = []
         self.destroyed: list[tuple[int, int]] = []
@@ -199,8 +200,9 @@ class _SearchRaw:
     ) -> int:
         """The generated key shows its token flag and label; _OTHER is a live foreign object."""
         gone = self._destroy_script is not None and self._destroy_script[:1] == [_OBJECT_INVALID]
-        foreign = handle == _OTHER
-        if not foreign and (handle != self._gen_handle or gone or not self.genkey_calls):
+        foreign = handle == _OTHER != self.also_key
+        ours = handle in (self._gen_handle, self.also_key)
+        if not foreign and (not ours or gone or not self.genkey_calls):
             return _OBJECT_INVALID
         entry = attr._obj if hasattr(attr, "_obj") else attr[0]
         label = self.label or "foreign"
@@ -1125,6 +1127,17 @@ def test_reuse_unrelated_object_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert get_records() == []
     assert raw.closed == [_S1, _S2_REUSED]
     assert raw.destroyed == []
+
+
+def test_reuse_survivor_under_a_new_number_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = _reuse_raw((_OTHER,))
+    raw.also_key = _OTHER
+    _patch_no_open(monkeypatch)
+    with pytest.raises(Failed) as ei:
+        _run_reuse(raw)
+    assert not isinstance(ei.value, XFailed)
+    assert "persist" in _assert_fail_record("self_contradiction", "lifecycle").summary.lower()
+    assert raw.destroyed == [(_S2_REUSED, _OTHER)]
 
 
 def test_reuse_foreign_object_under_the_staged_number_is_left_alone(

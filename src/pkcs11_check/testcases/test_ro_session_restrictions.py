@@ -457,6 +457,12 @@ class TestROSessionObjectsAllowed:
             close_session_quietly(rs.raw, ro_sh)
 
 
+def _find_ours(rs: Any, sh: int, label: str) -> list[int]:
+    """The found objects that show ``label``: no other object may be put at risk."""
+    found = find_objects(rs.raw, sh, template_from_dict({CKA_LABEL: label}))
+    return [h for h in found if read_or_none(rs.raw, sh, h, CKA_LABEL) == label.encode()]
+
+
 class TestROTokenObjectMutation:
     """RO sessions must reject mutation of token objects."""
 
@@ -475,13 +481,7 @@ class TestROTokenObjectMutation:
         try:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: label})
-                # Only an object that shows our label may be risked.
-                found = [
-                    handle
-                    for handle in find_objects(rs.raw, ro_sh, tmpl)
-                    if read_or_none(rs.raw, ro_sh, handle, CKA_LABEL) == label.encode()
-                ]
+                found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
                 classify_negative_rv(
@@ -513,8 +513,7 @@ class TestROTokenObjectMutation:
         try:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: label})
-                found = find_objects(rs.raw, ro_sh, tmpl)
+                found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 try:
                     set_attributes(rs.raw, ro_sh, found[0], {CKA_LABEL: "ro-setattr-changed"})
@@ -551,8 +550,7 @@ class TestROTokenObjectMutation:
         try:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: label})
-                found = find_objects(rs.raw, ro_sh, tmpl)
+                found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 try:
                     copy_object(
@@ -746,13 +744,7 @@ class TestROExactCKR:
         try:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: label})
-                # Only an object that shows our label may be risked.
-                found = [
-                    handle
-                    for handle in find_objects(rs.raw, ro_sh, tmpl)
-                    if read_or_none(rs.raw, ro_sh, handle, CKA_LABEL) == label.encode()
-                ]
+                found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
                 classify_negative_rv(

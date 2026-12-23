@@ -177,7 +177,7 @@ class TestTokenObjectLifecycle:
             pt = decrypt_single(rs.raw, s2, key2_h, CKM_AES_ECB, ct)
             assert pt == plaintext
 
-            destroy_quietly(rs.raw, s2, key2_h)
+            destroy_labeled(rs.raw, s2, [key2_h], label)
         finally:
             close_session_quietly(rs.raw, s2)
 

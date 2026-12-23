@@ -71,6 +71,32 @@ def _make_cfg(
     )()
 
 
+@pytest.fixture(autouse=True)
+def _found_objects_show_their_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Object 7 belongs to someone else."""
+    monkeypatch.setattr(
+        "pkcs11_check.raw.same_object.read_or_none",
+        lambda _raw, _sh, handle, _attribute: b"payroll" if handle == 7 else b"mykey",
+    )
+
+
+def test_an_object_with_another_label_is_not_the_loaded_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: MagicMock(returncode=0))
+    for hits, expected in (([7], None), ([7, 42], 42)):
+        monkeypatch.setattr("pkcs11_check.raw.recipes.find_objects", lambda *_a, _h=hits: _h)
+        found = external_provision(
+            _make_rs(),
+            _make_cfg(),
+            material=_MATERIAL,
+            label="mykey",
+            key_type=3,
+            obj_class="secret",
+        )
+        assert found == expected
+
+
 # ---------------------------------------------------------------------------
 # (a) Happy path: command succeeds, find returns a handle
 # ---------------------------------------------------------------------------
@@ -418,7 +444,7 @@ def test_temp_file_mode_0600_while_exists(monkeypatch: pytest.MonkeyPatch) -> No
     rs = _make_rs()
     cfg = _make_cfg()
     result = external_provision(
-        rs, cfg, material=_MATERIAL, label="k", key_type=3, obj_class="secret"
+        rs, cfg, material=_MATERIAL, label="mykey", key_type=3, obj_class="secret"
     )
 
     assert result == 99
