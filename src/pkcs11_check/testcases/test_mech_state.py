@@ -17,14 +17,21 @@ mechanism-specific test files.
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
 from ctypes import byref
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.pack import (
+    PackedMechanism,
+    mech_chacha20_poly1305,
+    mech_gcm,
+    mech_simple,
+)
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     import_secret_key,
@@ -33,16 +40,27 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKA_DECRYPT,
+    CKA_ENCRYPT,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
+    CKF_DECRYPT,
+    CKF_ENCRYPT,
+    CKK_AES,
+    CKK_CHACHA20,
     CKK_SHA256_HMAC,
     CKM_AES_ECB,
+    CKM_AES_GCM,
+    CKM_CHACHA20_POLY1305,
     CKM_SHA256,
     CKM_SHA256_HMAC,
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
@@ -60,7 +78,9 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
     gen_aes_key_or_xfail,
+    import_secret_key_negotiated,
     skip_unless_create_object_supported,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -712,3 +732,180 @@ class TestZeroDataFinal:
             operation="C_DigestFinal",
             mechanism="CKM_SHA256",
         )
+
+
+class _Aead(NamedTuple):
+    mechanism: int
+    key_type: int
+    pack: Callable[[bytes], PackedMechanism]
+    reference: AESGCM | ChaCha20Poly1305
+
+
+_AEAD_KEY = bytes(range(32))
+_AEAD_AAD = b"data that is only authenticated"
+_AEAD_DATA = b"control message!"
+_AEADS = {
+    "AES_GCM": _Aead(
+        CKM_AES_GCM,
+        CKK_AES,
+        lambda nonce: mech_gcm(CKM_AES_GCM, nonce, aad=_AEAD_AAD),
+        AESGCM(_AEAD_KEY),
+    ),
+    "CHACHA20_POLY1305": _Aead(
+        CKM_CHACHA20_POLY1305,
+        CKK_CHACHA20,
+        lambda nonce: mech_chacha20_poly1305(CKM_CHACHA20_POLY1305, nonce, aad=_AEAD_AAD),
+        ChaCha20Poly1305(_AEAD_KEY),
+    ),
+}
+_AEAD_REFUSALS = (
+    CKR_AEAD_DECRYPT_FAILED,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
+)
+
+
+@pytest.mark.parametrize("name", list(_AEADS))
+class TestAeadWithoutData:
+    """Multi-part AEAD operations on an empty message.
+
+    PKCS#11 v3.2 sections 5.8.1 and 5.10.1: the Update function is called "zero or more
+    times". An empty message still has an authentication tag, which C_EncryptFinal must
+    deliver and which C_DecryptFinal must not do without. The same multi-part operation on a
+    message with data is the control.
+    """
+
+    @staticmethod
+    def _run(
+        rs: RawSession, direction: str, key: int, param: PackedMechanism, *parts: bytes
+    ) -> tuple[str, int, bytes]:
+        """Return the last function called, its CK_RV and the output of all parts.
+
+        Raw calls: a recipe adds length queries and cancels an operation that is left active.
+        """
+        operation = f"C_{direction}Init"
+        rv = getattr(rs.raw, operation)(rs.sh, param.byref(), key)
+        output = b""
+        for part in (*parts, None):
+            if rv != CKR_OK:
+                break
+            buffer = (ctypes.c_ubyte * 64)()
+            length = CK_ULONG(len(buffer))
+            if part is None:
+                operation = f"C_{direction}Final"
+                rv = getattr(rs.raw, operation)(rs.sh, buffer, byref(length))
+            else:
+                operation = f"C_{direction}Update"
+                rv = getattr(rs.raw, operation)(
+                    rs.sh, to_ubyte_buf(part), len(part), buffer, byref(length)
+                )
+            if rv == CKR_OK:
+                output += bytes(buffer[: length.value])
+        return operation, rv, output
+
+    def _require(
+        self,
+        rs: RawSession,
+        direction: str,
+        key: int,
+        name: str,
+        nonce: bytes,
+        *parts: bytes,
+        expected: bytes,
+        label: str,
+    ) -> None:
+        """Run a valid operation: a refusal is an xfail, a wrong output a failure."""
+        label = f"CKM_{name} multi-part {direction} of {label}"
+        operation, rv, output = self._run(rs, direction, key, _AEADS[name].pack(nonce), *parts)
+        if rv != CKR_OK:
+            _classify_positive_rejection(
+                rv, label=label, operation=operation, mechanism=f"CKM_{name}"
+            )
+        assert_correct(
+            actual=output,
+            expected=expected,
+            label=label,
+            operation=operation,
+            mechanism=f"CKM_{name}",
+        )
+
+    def _refuse(
+        self, rs: RawSession, key: int, name: str, nonce: bytes, *parts: bytes, label: str
+    ) -> None:
+        label = f"CKM_{name} multi-part Decrypt of {label}"
+        operation, rv, _ = self._run(rs, "Decrypt", key, _AEADS[name].pack(nonce), *parts)
+        if operation == "C_DecryptInit":
+            _classify_positive_rejection(
+                rv, label=label, operation=operation, mechanism=f"CKM_{name}"
+            )
+        classify_negative_rv(
+            rv,
+            _AEAD_REFUSALS,
+            label=label,
+            kind="crypto",
+            operation=operation,
+            mechanism=f"CKM_{name}",
+        )
+
+    @staticmethod
+    def _import_key(rs: RawSession, name: str, flag: int, usage: int) -> int:
+        skip_unless_mechanism_flag(rs, _AEADS[name].mechanism, flag)
+        skip_unless_create_object_supported(rs)
+        return import_secret_key_negotiated(
+            rs,
+            _AEADS[name].key_type,
+            _AEAD_KEY,
+            attrs={usage: True, CKA_TOKEN: False},
+            purpose=f"CKM_{name} key import",
+        )
+
+    def test_encrypt_final_without_update(self, p11_raw_session: RawSession, name: str) -> None:
+        """C_EncryptInit and C_EncryptFinal alone deliver the tag of the empty message."""
+        rs = p11_raw_session
+        key = self._import_key(rs, name, int(CKF_ENCRYPT), CKA_ENCRYPT)
+        try:
+            for nonce, parts in ((bytes(12), (_AEAD_DATA,)), (bytes(11) + b"\1", ())):
+                self._require(
+                    rs,
+                    "Encrypt",
+                    key,
+                    name,
+                    nonce,
+                    *parts,
+                    expected=_AEADS[name].reference.encrypt(nonce, b"".join(parts), _AEAD_AAD),
+                    label="a message with data" if parts else "no data",
+                )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    @pytest.mark.parametrize("sent", ["tag", "nothing"])
+    def test_decrypt_of_empty_message(
+        self, p11_raw_session: RawSession, name: str, sent: str
+    ) -> None:
+        """The tag alone gives an empty plaintext; a changed or missing tag is refused."""
+        rs = p11_raw_session
+        key = self._import_key(rs, name, int(CKF_DECRYPT), CKA_DECRYPT)
+        nonce = bytes(12)
+        sealed = _AEADS[name].reference.encrypt(nonce, _AEAD_DATA, _AEAD_AAD)
+        tag = _AEADS[name].reference.encrypt(nonce, b"", _AEAD_AAD)
+        try:
+            self._require(
+                rs,
+                "Decrypt",
+                key,
+                name,
+                nonce,
+                sealed,
+                expected=_AEAD_DATA,
+                label="a message with data",
+            )
+            if sent == "nothing":
+                self._refuse(rs, key, name, nonce, label="nothing, not even a tag")
+                return
+            self._require(
+                rs, "Decrypt", key, name, nonce, tag, expected=b"", label="the tag of no data"
+            )
+            changed = bytes([tag[0] ^ 1]) + tag[1:]
+            self._refuse(rs, key, name, nonce, changed, label="a changed tag of no data")
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)

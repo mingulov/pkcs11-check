@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
     CKR_VENDOR_DEFINED,
+    CKS_RW_USER_FUNCTIONS,
     CKU_CONTEXT_SPECIFIC,
 )
 from pkcs11_check.testcases import test_access_levels as tal
@@ -109,7 +110,12 @@ class _GetForbiddenMapping(dict[int, object]):
 
 
 def _access_session() -> SimpleNamespace:
-    return SimpleNamespace(raw=SimpleNamespace(), sh=1, slot_id=0, has_mechanism=lambda _: True)
+    def _user_session_info(_session: object, info_ref: object) -> int:
+        info_ref._obj.state = CKS_RW_USER_FUNCTIONS  # type: ignore[attr-defined]
+        return int(CKR_OK)
+
+    raw = SimpleNamespace(C_GetSessionInfo=_user_session_info)
+    return SimpleNamespace(raw=raw, sh=1, slot_id=0, has_mechanism=lambda _: True)
 
 
 def test_presence_helper_preserves_false_like_values() -> None:

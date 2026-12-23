@@ -16,6 +16,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     attr_bytes,
     attr_ulong,
@@ -35,12 +36,15 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
+    CKA_ALWAYS_SENSITIVE,
     CKA_CLASS,
     CKA_DECAPSULATE,
     CKA_DERIVE,
     CKA_ENCAPSULATE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_LOCAL,
+    CKA_NEVER_EXTRACTABLE,
     CKA_PARAMETER_SET,
     CKA_SENSITIVE,
     CKA_TOKEN,
@@ -1392,6 +1396,7 @@ class TestMLKEMDecapsulation:
                 expected=False,
                 label="CKM_ML_KEM:decapsulated CKA_EXTRACTABLE readback",
                 mechanism="CKM_ML_KEM",
+                kind="policy",
             )
             if mismatch is not None:
                 hard_results.append(mismatch)
@@ -1400,6 +1405,7 @@ class TestMLKEMDecapsulation:
                 expected=True,
                 label="CKM_ML_KEM:decapsulated CKA_SENSITIVE readback",
                 mechanism="CKM_ML_KEM",
+                kind="policy",
             )
             if mismatch is not None:
                 hard_results.append(mismatch)
@@ -1410,6 +1416,114 @@ class TestMLKEMDecapsulation:
                 destroy_quietly(rs.raw, rs.sh, encap_handle)
             if decap_handle:
                 destroy_quietly(rs.raw, rs.sh, decap_handle)
+        C.raise_strongest(hard_results)
+
+    @pytest.mark.parametrize("function", ["C_EncapsulateKey", "C_DecapsulateKey"])
+    @pytest.mark.parametrize("sealed", [True, False], ids=["sealed", "default"])
+    def test_output_key_attributes(
+        self, p11_module_session: Any, function: str, sealed: bool
+    ) -> None:
+        """The key of either side has the attributes that the standard and the template give it.
+
+        PKCS#11 v3.2 sections 5.18.8 and 5.18.9: the new key has CKA_ALWAYS_SENSITIVE,
+        CKA_NEVER_EXTRACTABLE and CKA_LOCAL set to CK_FALSE, and CKA_EXTRACTABLE as in the
+        template "with a default of CK_TRUE if not provided". The value of a key that is
+        sensitive and not extractable must stay unreadable.
+        """
+        rs = p11_module_session
+        _skip_if_no_ml_kem(rs)
+        attrs = _encap_attrs()
+        del attrs[CKA_SENSITIVE], attrs[CKA_EXTRACTABLE]
+        if sealed:
+            attrs |= {CKA_SENSITIVE: True, CKA_EXTRACTABLE: False}
+        expected: dict[int, bool] = {
+            CKA_ALWAYS_SENSITIVE: False,
+            CKA_NEVER_EXTRACTABLE: False,
+            CKA_LOCAL: False,
+            CKA_EXTRACTABLE: not sealed,
+        }
+        # A wrong value that contradicts nothing and that nobody asked for is a deviation. A
+        # false history or an ignored template value promises a protection that is not there.
+        deviations = {CKA_LOCAL} if sealed else {CKA_LOCAL, CKA_EXTRACTABLE}
+        if sealed and function == "C_DecapsulateKey":
+            # test_decapsulate_extractability_flags reports the two flags of this key.
+            del expected[CKA_EXTRACTABLE]
+        elif sealed:
+            expected[CKA_SENSITIVE] = True
+        pub, priv = _generate_ml_kem_keypair(rs)
+        handles = [pub, priv]
+        label = f"CKM_ML_KEM:{function} key ({'sealed' if sealed else 'default'} template)"
+        hard_results: list[C.Classification] = []
+        try:
+            # The control for the decapsulation is an encapsulation with the usual template.
+            encapsulated = function == "C_EncapsulateKey"
+            key, ciphertext = _encapsulate_ml_kem_or_xfail(
+                rs, pub, attrs if encapsulated else _encap_attrs(), "encapsulate"
+            )
+            handles.append(key)
+            if not encapsulated:
+                key = _decapsulate_ml_kem_or_xfail(rs, priv, ciphertext, attrs, "decapsulate")
+                handles.append(key)
+            wanted = [*expected, CKA_VALUE] if sealed else [*expected]
+            values = read_attributes(rs.raw, rs.sh, key, wanted)
+            for attribute, flag in expected.items():
+                name = f"{label}: {ATTR_NAMES[attribute]}"
+                actual = attr_or_record(
+                    values,
+                    attribute,
+                    label=name,
+                    reason="not_operational",
+                    inherit_mechanism=False,
+                    strict_delivery=True,
+                )
+                if actual is MISSING_ATTRIBUTE:
+                    continue
+                if attribute in deviations and actual is not flag and type(actual) is bool:
+                    hard_results.append(
+                        C.record_as(
+                            "honest_deviation",
+                            kind="metadata",
+                            label=name,
+                            operation=function,
+                            mechanism="CKM_ML_KEM",
+                            summary=f"{name} is {actual}; the standard sets it to {flag}",
+                        )
+                    )
+                    continue
+                requested = attribute in (CKA_SENSITIVE, CKA_EXTRACTABLE)
+                mismatch = _check_equal_attribute(
+                    actual,
+                    expected=flag,
+                    label=name,
+                    mechanism="CKM_ML_KEM",
+                    kind="policy" if requested else "metadata",
+                )
+                if mismatch is not None:
+                    hard_results.append(mismatch)
+            if sealed:
+                value = attr_or_record(
+                    values,
+                    CKA_VALUE,
+                    label=f"{label}: CKA_VALUE",
+                    inherit_mechanism=False,
+                    strict_delivery=True,
+                    sensitive_is_conformant=True,
+                )
+                if value is not MISSING_ATTRIBUTE and len(value) > 0:
+                    hard_results.append(
+                        C.record_as(
+                            "self_contradiction",
+                            kind="policy",
+                            label=f"{label}: CKA_VALUE",
+                            operation="C_GetAttributeValue",
+                            mechanism="CKM_ML_KEM",
+                            summary=f"{label}: the value of a sensitive key was delivered",
+                            detail={"delivered_bytes": len(value)},
+                        )
+                    )
+        finally:
+            for handle in handles:
+                destroy_quietly(rs.raw, rs.sh, handle)
         C.raise_strongest(hard_results)
 
 
