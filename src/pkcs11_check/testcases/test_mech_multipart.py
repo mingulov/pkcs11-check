@@ -239,9 +239,17 @@ class TestMultipartEncrypt:
                     if claim_refusal_passes(exc, rs, probe_key=f"{name}:one-shot-control"):
                         return
                 assert control == plaintext, f"{name}: one-shot round trip mismatch"
-                pytest.fail(
-                    f"{name}: C_Decrypt takes one-shot ciphertext, but refuses the multipart "
-                    f"ciphertext of the same input with {ckr_name(refused.rv)}"
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label=f"{name}: multipart ciphertext",
+                    operation="C_EncryptUpdate",
+                    mechanism=name,
+                    actual=refused.rv,
+                    summary=(
+                        f"{name}: C_Decrypt takes one-shot ciphertext, but refuses the multipart "
+                        f"ciphertext of the same input with {ckr_name(refused.rv)}"
+                    ),
                 )
             assert recovered == plaintext, f"{name}: multipart ciphertext decrypts to other data"
         finally:
