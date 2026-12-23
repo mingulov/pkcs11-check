@@ -106,6 +106,7 @@ def _every_fake_module_is_new() -> None:
     from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
 
     rv.key_facts.clear()
+    rv.key_uses.clear()
     rv.ever_accepted.clear()
     rv.share_accepted(None)
     reset_import_negotiation_cache()

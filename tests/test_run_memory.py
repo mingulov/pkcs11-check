@@ -37,6 +37,7 @@ def _another_process(folder: Path | None) -> None:
     """Forget everything that a new process does not know, and use the folder of the run."""
     rv.ever_accepted.clear()
     rv.key_facts.clear()
+    rv.key_uses.clear()
     rv.last_call.seen = None
     negotiation.reset_import_negotiation_cache()
     shared_objects.forget_told_objects()
@@ -541,3 +542,68 @@ def test_an_object_is_sent_again_as_it_was(tmp_path: Path, monkeypatch: pytest.M
     found = shared_objects.find_object(module, 1, sent)
     assert found == {**sent, ck.CKA_START_DATE: "20260102"}
     recipes.pack_attrs(found)
+
+
+def _made(**attrs: Any) -> int:
+    """A generated AES key with ``attrs``; returns its handle."""
+
+    def generate(_sh: int, _mech: Any, _attrs: Any, _count: int, out: Any) -> int:
+        out._obj.value = 7
+        return int(ck.CKR_OK)
+
+    raw: Any = SimpleNamespace(C_GenerateKey=generate)
+    return recipes.gen_aes_key(raw, 1, 256, {getattr(ck, name): v for name, v in attrs.items()})
+
+
+def _use(code: int, mechanism: Any = None, function: str = "C_EncryptInit") -> Any:
+    """`_init` with the key that exists already."""
+    return _init(code, mechanism or ECB, rv.key_facts.get(7), function)
+
+
+def test_a_key_that_forbids_a_mechanism_contradicts_nothing() -> None:
+    _another_process(None)
+    _made()
+    assert _use(ck.CKR_OK) is None
+    _made(CKA_ALLOWED_MECHANISMS=[int(ck.CKM_AES_CBC)])
+    assert not _use(ck.CKR_MECHANISM_INVALID).contradicts
+    _made()
+    assert _use(ck.CKR_MECHANISM_INVALID).contradicts
+
+
+@pytest.mark.parametrize("function", ["C_EncryptInit", "C_WrapKey", "C_DeriveKey", "C_SignInit"])
+def test_a_key_without_the_use_contradicts_nothing(function: str) -> None:
+    needed = rv._NEEDED_USE[function][0]
+    other = int(ck.CKA_DECRYPT)
+    rv.key_facts[7] = AES
+    rv.key_uses[7] = frozenset({needed})
+    allowed = rv.key_for(function, 7)
+    rv.key_uses[7] = frozenset({needed, other})
+    assert rv.key_for(function, 7) == allowed
+    rv.key_uses[7] = frozenset({other})
+    assert rv.key_for(function, 7) != allowed
+
+
+def test_changed_attributes_end_what_is_known_about_a_key() -> None:
+    _another_process(None)
+    _made()
+    _call("C_SetAttributeValue", 1, 7, None, 1)
+    assert rv.key_for("C_EncryptInit", 7) is None
+
+
+def test_a_private_key_is_noted_with_its_own_uses() -> None:
+    _another_process(None)
+
+    def generate(*args: Any) -> int:
+        args[6]._obj.value, args[7]._obj.value = 7, 8
+        return int(ck.CKR_OK)
+
+    raw: Any = SimpleNamespace(C_GenerateKeyPair=generate)
+    recipes.gen_rsa_keypair(
+        raw,
+        1,
+        public_attrs={ck.CKA_VERIFY: True, ck.CKA_ENCRYPT: False},
+        private_attrs={ck.CKA_SIGN: True, ck.CKA_DECRYPT: False},
+    )
+    assert int(ck.CKA_SIGN) in rv.key_uses[8] and int(ck.CKA_VERIFY) not in rv.key_uses[8]
+    assert int(ck.CKA_VERIFY) in rv.key_uses[7] and int(ck.CKA_SIGN) not in rv.key_uses[7]
+    assert rv.key_facts[7][:4] == rv.key_facts[8][:4]
