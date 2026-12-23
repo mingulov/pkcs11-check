@@ -296,6 +296,9 @@ from pkcs11_check.core._run_state import (
     load_run_state as load_run_state,
 )
 from pkcs11_check.core._run_state import (
+    moved_units_hint,
+)
+from pkcs11_check.core._run_state import (
     save_run_state as save_run_state,
 )
 from pkcs11_check.core._run_state import (
@@ -3568,6 +3571,7 @@ def _run_isolated_pytest_units_impl(
             _apply_counters_barrier_plan(state_file, counters_barrier_plan, units, console)
         msg = (
             f"state file {state_file} belongs to a different isolated run; "
+            f"{moved_units_hint(previous_state.units)}"
             "use a different --state-file or remove the old one"
         )
         raise StateFingerprintMismatchError(msg)
