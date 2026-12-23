@@ -113,7 +113,7 @@ def _generate(raw: Any, sh: int, key_type: int, size: int, attrs: Mapping[Any, A
         if is_clean_refusal(exc):
             return None
         raise
-    _note_key(key.value, asked)
+    _note_key("C_GenerateKey", key.value, asked)
     return key.value
 
 

@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import attr_or_record
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._well_formed import token_has_no_generator
@@ -62,6 +63,7 @@ def raw_open_session(raw: Any, slot_id: int, flags: int) -> int:
         return _raw_open_session(raw, slot_id, flags)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(raw, slot_id, flags=flags)
             pytest.skip(
                 "Cannot open additional session required by access test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"

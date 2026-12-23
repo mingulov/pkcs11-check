@@ -74,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
@@ -539,14 +540,13 @@ class TestMultiPartCrossSession:
         regardless of session A's state.
         """
         from pkcs11_check.raw.bootstrap import close_session_quietly
-        from pkcs11_check.raw.bootstrap import open_session as raw_open_session
         from pkcs11_check.raw.types_std import CKF_SERIAL_SESSION
 
         rs = p11_raw_session
         cipher = block_cipher_or_skip(rs)
 
         key = gen_aes_key_or_xfail(rs, 256)
-        sh_b = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
+        sh_b = open_alongside(rs, flags=CKF_SERIAL_SESSION)
 
         try:
             mech = cipher.packed()
@@ -580,14 +580,13 @@ class TestMultiPartCrossSession:
     def test_digest_update_from_other_session(self, p11_raw_session: RawSession) -> None:
         """C_DigestInit in session A; C_DigestUpdate from session B must fail."""
         from pkcs11_check.raw.bootstrap import close_session_quietly
-        from pkcs11_check.raw.bootstrap import open_session as raw_open_session
         from pkcs11_check.raw.types_std import CKF_SERIAL_SESSION
 
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256"):
             pytest.skip("CKM_SHA256 not supported")
 
-        sh_b = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
+        sh_b = open_alongside(rs, flags=CKF_SERIAL_SESSION)
         try:
             mech = mech_simple(CKM_SHA256)
             rv1 = rs.raw.C_DigestInit(rs.sh, mech.byref())

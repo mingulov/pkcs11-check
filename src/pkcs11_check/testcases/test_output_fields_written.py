@@ -90,6 +90,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_COUNT,
 )
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -501,6 +502,8 @@ class TestCountAndHandleOutputsWritten:
                 byref(handle),
             )
             if rv == CKR_SESSION_COUNT:
+                flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+                check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
                 pytest.skip("no additional session available")
             if rv:
                 return rv, {}

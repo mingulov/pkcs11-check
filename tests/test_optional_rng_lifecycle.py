@@ -78,6 +78,8 @@ class _Ledger:
     def C_GetTokenInfo(self, slot: int, info: Any) -> int:  # noqa: N802
         assert slot == 7
         info._obj.flags = int(CKF_RNG) if self.rng else 0
+        if self.limit is not None:
+            info._obj.ulMaxSessionCount = self.limit
         return int(CKR_OK)
 
     def _responds(self, handle: int) -> bool:

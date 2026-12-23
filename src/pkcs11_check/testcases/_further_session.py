@@ -1,0 +1,177 @@
+"""Open a session besides the one of the test, on tokens that may have none to give.
+
+A token may allow one open session, very few, or only read-only ones (``CK_TOKEN_INFO``
+``ulMaxSessionCount`` / ``ulMaxRwSessionCount``). Every helper here acts only after
+``CKR_SESSION_COUNT``; any other answer keeps its meaning. The refusal is checked against
+the token info first: a token that refuses below its own declared maximum, or declares no
+practical limit, is recorded as a failure.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from ctypes import byref
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification
+from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.types_std import (
+    CK_EFFECTIVELY_INFINITE,
+    CK_TOKEN_INFO,
+    CK_UNAVAILABLE_INFORMATION,
+    CK_UNAVAILABLE_INFORMATION_32,
+    CKF_RW_SESSION,
+    CKF_SERIAL_SESSION,
+    CKR_OK,
+    CKR_SESSION_COUNT,
+    CKU_USER,
+)
+
+NO_FURTHER_SESSION = "the token allows no further session"
+READ_WRITE = int(CKF_SERIAL_SESSION | CKF_RW_SESSION)
+READ_ONLY = int(CKF_SERIAL_SESSION)
+
+_UNKNOWN = (int(CK_UNAVAILABLE_INFORMATION), int(CK_UNAVAILABLE_INFORMATION_32))
+# Set on the RawSession of a test whose own session was closed to make room.
+_OWN_CLOSED = "_own_session_closed"
+
+
+def check_session_count_refusal(raw: Any, slot_id: int, *, flags: int, held: int = 1) -> None:
+    """Return when ``CKR_SESSION_COUNT`` can be true; otherwise record a failure.
+
+    ``held`` is the number of sessions that the test knows to be open. A maximum that is
+    not declared, or a count that is not known, may be the reason for the refusal.
+    """
+    read = getattr(raw, "C_GetTokenInfo", None)
+    info = CK_TOKEN_INFO()
+    if read is None or read(slot_id, byref(info)) != CKR_OK:
+        return  # nothing contradicts the refusal
+    limits = [(int(info.ulMaxSessionCount), int(info.ulSessionCount))]
+    if flags & CKF_RW_SESSION:
+        limits.append((int(info.ulMaxRwSessionCount), int(info.ulRwSessionCount)))
+    for most, now in limits:
+        if most in _UNKNOWN:
+            return
+        if most != int(CK_EFFECTIVELY_INFINITE) and (now in _UNKNOWN or max(now, held) >= most):
+            return
+    declared = ", ".join(
+        "no practical limit"
+        if most == int(CK_EFFECTIVELY_INFINITE)
+        else f"at most {most} with {now} open"
+        for most, now in limits
+    )
+    classification.fail_as(
+        "self_contradiction",
+        kind="metadata",
+        label="session limit",
+        operation="C_OpenSession",
+        mechanism=None,
+        inherit_mechanism=False,
+        expected=CKR_OK,
+        actual=int(CKR_SESSION_COUNT),
+        summary=f"C_OpenSession returned CKR_SESSION_COUNT, but the token declares {declared}",
+        detail={"limits": limits, "held": held, "flags": flags},
+    )
+
+
+#: A caller passes the function that its module opens sessions with.
+Opener = Callable[[Any, int, int], int]
+
+
+def _try_open(
+    raw: Any, slot_id: int, flags: int, *, held: int, opener: Opener | None
+) -> int | None:
+    """A new session, or None when the token credibly has none to give."""
+    try:
+        return (opener or open_session)(raw, slot_id, flags)
+    except CkrAssertionError as exc:
+        if exc.rv != int(CKR_SESSION_COUNT):
+            raise
+    check_session_count_refusal(raw, slot_id, flags=flags, held=held)
+    return None
+
+
+def open_alongside(
+    rs: Any, *, flags: int = READ_WRITE, read_only_ok: bool = False, opener: Opener | None = None
+) -> int:
+    """For a test about two sessions at once: a further session, or skip.
+
+    ``read_only_ok``: a read-only session will do where no further read/write one fits.
+    """
+    sh = _try_open(rs.raw, rs.slot_id, flags, held=1, opener=opener)
+    if sh is None and read_only_ok:
+        sh = _try_open(rs.raw, rs.slot_id, READ_ONLY, held=1, opener=opener)
+    if sh is None:
+        pytest.skip(NO_FURTHER_SESSION)
+    return sh
+
+
+@contextmanager
+def further_or_own_session(
+    rs: Any,
+    *,
+    held: int = 1,
+    opener: Opener | None = None,
+    closer: Callable[[Any, int], object] | None = None,
+) -> Iterator[int]:
+    """A further read/write session; the one of the test where the token has no other.
+
+    For calls that do the same in either session: login state is shared by all sessions.
+    Only a session opened here is closed here.
+    """
+    sh = _try_open(rs.raw, rs.slot_id, READ_WRITE, held=held, opener=opener)
+    if sh is None:
+        yield rs.sh
+        return
+    try:
+        yield sh
+    finally:
+        (closer or close_session_quietly)(rs.raw, sh)
+
+
+def open_in_place(
+    rs: Any, flags: int = READ_WRITE, *, held: int = 0, opener: Opener | None = None
+) -> int:
+    """A further session; where the token has no other, the test's own makes room for it.
+
+    Closing the last session ends the login and destroys the session objects, so the
+    caller logs in as if the session were its first. ``rs.sh`` then names the new session,
+    and the caller closes it. ``held`` counts the sessions that the test holds besides
+    ``rs.sh``. Skips when even that gives no room.
+    """
+    own = not own_session_replaced(rs)
+    sh = _try_open(rs.raw, rs.slot_id, flags, held=held + own, opener=opener)
+    if sh is not None:
+        return sh
+    if own:
+        expect_rv(rs.raw.C_CloseSession(rs.sh), CKR_OK)
+        setattr(rs, _OWN_CLOSED, True)
+        sh = _try_open(rs.raw, rs.slot_id, flags, held=held, opener=opener)
+        if sh is not None:
+            rs.sh = sh
+            return sh
+    pytest.skip(NO_FURTHER_SESSION)
+
+
+def own_session_replaced(rs: Any) -> bool:
+    """Whether ``open_in_place`` closed the session of the test."""
+    return getattr(rs, _OWN_CLOSED, False)
+
+
+@contextmanager
+def logged_in_session(rs: Any, pin: bytes | None) -> Iterator[int]:
+    """The session of the test, or a new one with the login when that was closed."""
+    if not own_session_replaced(rs):
+        yield rs.sh
+        return
+    sh = open_session(rs.raw, rs.slot_id, READ_WRITE)
+    try:
+        if pin is not None:
+            login_user(rs.raw, sh, CKU_USER, pin)
+        yield sh
+    finally:
+        close_session_quietly(rs.raw, sh)
