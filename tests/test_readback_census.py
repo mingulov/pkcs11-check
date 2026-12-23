@@ -133,6 +133,9 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # fail_as with a named operation; no unsafe state is added.
 # The check that a token URI still names the opened token adds one fail_as and one
 # unresolved site (three states). Nothing is removed and no unsafe state changes.
+# The buffer, copy, repeated-attribute, derive-permission and closed-session checks
+# add their own findings. Findings of shared helpers only gain the new callers: no
+# earlier state is lost, and the 22 unsafe states keep their identities.
 # The thread tests run again and judge what their child process saw: six fail_as and two
 # xfail_as in test_threading.py, which had none. They name their operation or a label,
 # not a mechanism (unresolved). No unsafe state is added.
@@ -140,34 +143,34 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # that named one mechanism are now unresolved, and four sites are new: two fail_as and
 # two xfail_as with a named operation. No unsafe state is added.
 _PINNED = CensusDigest(
-    total=2628,
-    candidate_total=2070,
+    total=2655,
+    candidate_total=2091,
     file_total=304,
     statuses=(
-        ("explicit_mechanism_grouping", 791),
+        ("explicit_mechanism_grouping", 796),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 558),
-        ("safe_mechanism_free_readback", 313),
-        ("unresolved", 908),
+        ("non_readback", 564),
+        ("safe_mechanism_free_readback", 314),
+        ("unresolved", 923),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2174),
+        ("explicit_mechanism_grouping", 2243),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1852),
-        ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2733),
+        ("non_readback", 1871),
+        ("safe_mechanism_free_readback", 3426),
+        ("unresolved", 2785),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="508274e430f8477b84fb4df8d8d2c8b0243924128d95787e116ad7a2c0993852",
-    candidate_digest="7fd6204261ecc61b747490f1c763e84ae550ae9468f0879b1a4d19d868c57349",
+    digest="8a1617becdb900917dc2469954f9414d3e5428e427cde4eba99e9f73121b5765",
+    candidate_digest="1042d0c5cec9c8a39461c5a305ca56333dec6c33c1dd60cd96422949799a18a7",
     direct_emitter_census=(
-        ("assert_correct", 297),
-        ("classify", 587),
-        ("fail_as", 525),
-        ("record_as", 490),
-        ("xfail_as", 420),
+        ("assert_correct", 299),
+        ("classify", 589),
+        ("fail_as", 527),
+        ("record_as", 499),
+        ("xfail_as", 430),
     ),
 )
 

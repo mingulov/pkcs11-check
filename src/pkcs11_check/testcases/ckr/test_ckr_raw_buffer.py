@@ -21,8 +21,13 @@ from pkcs11_check.classification import (
     record,
     record_as,
 )
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
+    CKF_SIGN,
+    CKM,
+    CKM_SHA256_HMAC,
+    CKM_SHA256_HMAC_GENERAL,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
@@ -37,6 +42,10 @@ from pkcs11_check.testcases._subprocess_result import assert_subprocess_complete
 from pkcs11_check.testcases.ckr._subprocess import (
     parse_setup_refused_payload,
     setup_refused_record,
+)
+from pkcs11_check.testcases.conftest import (
+    skip_unless_create_object_supported,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
@@ -641,7 +650,7 @@ def _parse_ec_facts(
     )
 
 
-def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:
+def _run_probe(p11_config: Any, probe: str, *, slot_id: int | None = None) -> tuple[int, str, str]:
     """Launch the ``ckr_raw_buffer`` probe (Level.LOGIN) and return (rc, out, err).
 
     The PIN travels solely through ``_P11CHECK_PIN`` (via ``pin_from_config`` ->
@@ -649,7 +658,7 @@ def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:
     """
     result = run_probe(
         "ckr_raw_buffer",
-        {"module_path": str(p11_config.module), "probe": probe},
+        {"module_path": str(p11_config.module), "slot_id": slot_id, "probe": probe},
         pin=pin_from_config(p11_config),
         timeout=15,
         coverage="session",
@@ -1430,6 +1439,34 @@ class TestBufferTooSmall:
             count_mode="exact",
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
+        )
+
+    @pytest.mark.parametrize("operation", ["C_Sign", "C_SignFinal"])
+    @pytest.mark.parametrize("mechanism", [CKM_SHA256_HMAC, CKM_SHA256_HMAC_GENERAL], ids=str)
+    def test_hmac_buffer_too_small(
+        self, p11_raw_session: Any, p11_config: Any, mechanism: CKM, operation: str
+    ) -> None:
+        """An HMAC with a 1-byte output must return CKR_BUFFER_TOO_SMALL and stay retryable.
+
+        PKCS#11 v3.2 section 5.2: a buffer that is too small gives CKR_BUFFER_TOO_SMALL and
+        a length of at least the size needed. CKR_OK, a byte written past the declared length,
+        or a retry that does not return the MAC is a failure.
+        """
+        skip_unless_mechanism_flag(p11_raw_session, int(mechanism), int(CKF_SIGN))
+        skip_unless_create_object_supported(p11_raw_session)
+        family = "hmac_general" if mechanism == CKM_SHA256_HMAC_GENERAL else "hmac"
+        step = "sign_final" if operation == "C_SignFinal" else "sign"
+        rc, out, err = _run_probe(
+            p11_config, f"{family}_{step}_buffer_too_small", slot_id=p11_config.slot
+        )
+        _check_buffer_probe(
+            rc,
+            out,
+            err,
+            context=f"{operation}: {ckm_name(mechanism)} undersized buffer",
+            require_initial_count=True,
+            retry_usable=True,
+            success_effect_fields=("OUTPUT_LENGTH_WITHIN_DECLARED",),
         )
 
 
