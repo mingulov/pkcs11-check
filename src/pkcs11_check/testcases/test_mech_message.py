@@ -23,13 +23,19 @@ import pytest
 from pkcs11_check.classification import classify, raise_strongest, xfail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, to_ubyte_buf
+from pkcs11_check.raw.recipes import (
+    _cancel_operation,
+    destroy_quietly,
+    read_attributes,
+    to_ubyte_buf,
+)
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
     CKF_MESSAGE_SIGN,
     CKF_MESSAGE_VERIFY,
@@ -50,11 +56,13 @@ from pkcs11_check.raw.types_std import (
     CKM_BLAKE2B_512_HMAC_GENERAL,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKR_ARGUMENTS_BAD,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_OPERATION_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -145,6 +153,23 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
         )
 
 
+_MESSAGE_FLAGS = {
+    "C_MessageEncryptFinal": CKF_MESSAGE_ENCRYPT,
+    "C_MessageDecryptFinal": CKF_MESSAGE_DECRYPT,
+    "C_MessageSignFinal": CKF_MESSAGE_SIGN,
+    "C_MessageVerifyFinal": CKF_MESSAGE_VERIFY,
+}
+
+
+def _end_message_operation(rs: RawSession, final_name: str) -> int:
+    """End the operation with its final function, or cancel it if that does not work."""
+    final = getattr(rs.raw, final_name, None)
+    rv = int(CKR_FUNCTION_NOT_SUPPORTED) if final is None else int(final(rs.sh))
+    if rv not in (CKR_OK, CKR_OPERATION_NOT_INITIALIZED):
+        _cancel_operation(rs.raw, rs.sh, int(_MESSAGE_FLAGS[final_name]))
+    return rv
+
+
 @contextmanager
 def _ended_on_failure(rs: RawSession, final_name: str) -> Iterator[None]:
     """End the message operation when the body does not get there itself.
@@ -156,7 +181,7 @@ def _ended_on_failure(rs: RawSession, final_name: str) -> Iterator[None]:
     try:
         yield
     except BaseException:
-        getattr(rs.raw, final_name)(rs.sh)
+        _end_message_operation(rs, final_name)
         raise
 
 
@@ -332,8 +357,7 @@ def _message_init_or_xfail(
 
 
 def _message_final_or_fail(rs: RawSession, entry: MechEntry, *, final_name: str) -> None:
-    final = getattr(rs.raw, final_name)
-    rv = final(rs.sh)
+    rv = _end_message_operation(rs, final_name)
     assert rv == CKR_OK, f"{final_name}(CKM_{entry.mech_name}) failed: 0x{rv:08x}"
 
 
@@ -352,7 +376,7 @@ def _message_permission_init_must_reject(
     mech = _message_init_mech_or_skip(entry)
     rv = init(rs.sh, mech.byref(), key)
     if rv == CKR_OK:
-        getattr(rs.raw, final_name)(rs.sh)
+        _end_message_operation(rs, final_name)
         classify_policy_enforcement(claimed=True, violated=True, label=label)
         return
     classify_negative_rv(rv, _MESSAGE_PERMISSION_RVS, label=label)
@@ -371,7 +395,7 @@ def _message_wrong_key_init_must_reject(
     mech = _message_init_mech_or_skip(entry)
     rv = init(rs.sh, mech.byref(), key)
     if rv == CKR_OK:
-        getattr(rs.raw, final_name)(rs.sh)
+        _end_message_operation(rs, final_name)
     classify_negative_rv(rv, _MESSAGE_WRONG_KEY_TYPE_RVS, label=label)
 
 
@@ -389,7 +413,7 @@ def _message_bad_param_init_must_reject(
     mech = mech_bytes(entry.mech_id, b"\x00") if malformed else mech_simple(CKM(entry.mech_id))
     rv = init(rs.sh, mech.byref(), key)
     if rv == CKR_OK:
-        getattr(rs.raw, final_name)(rs.sh)
+        _end_message_operation(rs, final_name)
     expected = (
         _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS if malformed else _MESSAGE_MISSING_REQUIRED_PARAM_RVS
     )
@@ -701,7 +725,8 @@ class TestRegistryMessageBlake2GenericSecret:
             assert rv == CKR_OK, f"C_MessageSignInit(CKM_{case.name}) failed: 0x{rv:08x}"
             _message_final_or_fail(rs, entry, final_name="C_MessageSignFinal")
 
-            actual = _message_sign(rs, key, _message_init_mech_or_skip(entry), data)
+            with _ended_on_failure(rs, "C_MessageSignFinal"):
+                actual = _message_sign(rs, key, _message_init_mech_or_skip(entry), data)
             expected = _blake2_message_expected(case, data, key_bytes)
             assert_correct(
                 actual=actual,
@@ -1782,9 +1807,7 @@ class TestMessageEncrypt:
                     ComplianceLevel.CRITICAL,
                     reference="PKCS#11 v3.2 (CKA_ENCRYPT enforcement for message-based encryption)",
                 )
-                # Try to clean up — if MessageEncryptFinal exists, cancel.
-                if hasattr(rs.raw, "C_MessageEncryptFinal"):
-                    rs.raw.C_MessageEncryptFinal(rs.sh)
+                _end_message_operation(rs, "C_MessageEncryptFinal")
                 classify(
                     "self_contradiction",
                     kind="policy",
@@ -1860,8 +1883,8 @@ class TestMessageEncrypt:
             _xfail_if_message_init_rejected(rv, label="C_MessageSignInit (CKM_AES_GMAC)")
             assert rv == CKR_OK, f"C_MessageSignInit failed: 0x{rv:08x}"
 
+            rv = _end_message_operation(rs, "C_MessageSignFinal")
             if hasattr(rs.raw, "C_MessageSignFinal"):
-                rv = rs.raw.C_MessageSignFinal(rs.sh)
                 assert rv == CKR_OK, f"C_MessageSignFinal failed: 0x{rv:08x}"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

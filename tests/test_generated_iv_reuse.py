@@ -330,6 +330,24 @@ def test_device_errors_and_undefined_codes_are_no_clean_refusal(
         run(monkeypatch, module, ck.CKG_GENERATE_COUNTER)
 
 
+def test_an_operation_that_the_final_function_leaves_open_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FinalFails(Module):
+        def C_MessageEncryptFinal(self, session: int) -> int:  # noqa: N802
+            return int(ck.CKR_FUNCTION_FAILED)
+
+        def C_SessionCancel(self, session: int, flags: int) -> int:  # noqa: N802
+            assert flags == ck.CKF_MESSAGE_ENCRYPT
+            self.active.remove(session)
+            return 0
+
+    module = FinalFails(giv.GCM)
+    with pytest.raises(AssertionError):
+        run(monkeypatch, module)
+    assert not module.active
+
+
 def test_reuse_is_reported_before_a_later_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     module = RestartsAtInit(giv.GCM)
     module.init_rv = lambda session, *_args: 0x70 if session == 2 else 0  # type: ignore[method-assign]

@@ -31,7 +31,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm_message_generated_nonce,
     mech_gcm_message_generated_iv,
 )
-from pkcs11_check.raw.recipes import read_attributes, to_ubyte_buf
+from pkcs11_check.raw.recipes import _cancel_operation, read_attributes, to_ubyte_buf
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -47,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_MESSAGE_ENCRYPT,
     CKF_SERIAL_SESSION,
     CKG,
     CKG_GENERATE,
@@ -262,6 +263,8 @@ def _encrypt(
         output = bytes(out[: length.value]) + packed.buffer_bytes(case.tag_buffer)
         messages.append(Message(session, operation, packed.buffer_bytes(case.iv_buffer), output))
     final = int(rs.raw.C_MessageEncryptFinal(session))
+    if final != CKR_OK:
+        _cancel_operation(rs.raw, session, int(CKF_MESSAGE_ENCRYPT))
     if refused is not None:
         raise refused
     expect_rv(final, CKR_OK, operation="C_MessageEncryptFinal")
