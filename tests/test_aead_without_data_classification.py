@@ -11,8 +11,10 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import (
     CKR_AEAD_DECRYPT_FAILED,
     CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_TEMPLATE_INCOMPLETE,
 )
 from pkcs11_check.testcases import test_mech_state as state_tests
 
@@ -28,13 +30,18 @@ class _Module:
         self.reference = state_tests._AEADS[name].reference
         self.fault = fault
         self.nonces = 0
+        self.keys = 0
         self.received: bytes | None = None
 
     def C_CreateObject(self, *args: Any) -> int:  # noqa: N802
+        if not args[2]:
+            return int(CKR_TEMPLATE_INCOMPLETE)
+        self.keys += 1
         args[-1]._obj.value = 7
         return int(CKR_OK)
 
     def C_DestroyObject(self, *args: Any) -> int:  # noqa: N802
+        self.keys -= 1
         return int(CKR_OK)
 
     def _init(self) -> int:
@@ -98,6 +105,8 @@ class _Module:
                 return self._deliver(b"", out, length)
             if self.fault == "other_code":
                 return int(CKR_FUNCTION_FAILED)
+            if self.fault == "general_error":
+                return int(CKR_GENERAL_ERROR)
             return int(CKR_AEAD_DECRYPT_FAILED)
         if self.fault == "wrong_control":
             output = output[:-1]
@@ -116,11 +125,14 @@ def _session(module: _Module) -> Any:
 
 def _run(name: str, fault: str, leg: str) -> None:
     C.clear()
-    rs = _session(_Module(name, fault))
-    if leg == "encrypt":
-        _CASES.test_encrypt_final_without_update(rs, name)
-    else:
-        _CASES.test_decrypt_of_empty_message(rs, name, leg)
+    module = _Module(name, fault)
+    try:
+        if leg == "encrypt":
+            _CASES.test_encrypt_final_without_update(_session(module), name)
+        else:
+            _CASES.test_decrypt_of_empty_message(_session(module), name, leg)
+    finally:
+        assert module.keys == 0
     assert not C.get_records()
 
 
@@ -143,6 +155,8 @@ def test_correct_module_passes(name: str, leg: str) -> None:
         ("tag", "bad_tag_accepted", "accepted_invalid", "Decrypt of a changed tag"),
         ("tag", "empty_refused", "not_operational", "Decrypt of the tag of no data"),
         ("tag", "other_code", "nonspec_reject", "Decrypt of a changed tag"),
+        ("tag", "general_error", "nonspec_reject", "Decrypt of a changed tag"),
+        ("nothing", "general_error", "nonspec_reject", "Decrypt of nothing"),
         ("tag", "wrong_control", "wrong_result", "Decrypt of a message with data"),
         ("nothing", "missing_tag_accepted", "accepted_invalid", "Decrypt of nothing"),
         ("nothing", "other_code", "nonspec_reject", "Decrypt of nothing"),
