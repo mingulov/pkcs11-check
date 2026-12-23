@@ -94,7 +94,9 @@ def test_the_chosen_mode_reaches_the_module(monkeypatch: pytest.MonkeyPatch) -> 
 def test_probes_that_name_ecb_are_about_ecb() -> None:
     """Pinned, and only to go down: a probe that names AES-ECB needs a module that offers it."""
     names = {
-        path.name: len(re.findall(r"CKM_AES_ECB(?!,?$)", path.read_text(), re.MULTILINE))
+        path.name: len(
+            re.findall(r"CKM_AES_ECB(?!,?$)", path.read_text(encoding="utf-8"), re.MULTILINE)
+        )
         for path in _PROBES.glob("*.py")
     }
     # Zero length per mode; key policy; a sign, verify or KEM call with a cipher; unwrap by mode.
