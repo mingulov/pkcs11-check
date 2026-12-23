@@ -49,11 +49,6 @@ verdicts you may be used to seeing change; see "Changed".
   result, output lengths of size queries and real calls, object size,
   operation state length and `C_GenerateRandom`.
 
-- `C_CreateObject` for secret keys is tested without `CKA_VALUE_LEN`, as the
-  standard asks, with the true length and with a false one. Each result is
-  reported on its own, also when other tests can import their keys with
-  another template.
-
 ### Changed
 
 These can move verdicts in an existing report.

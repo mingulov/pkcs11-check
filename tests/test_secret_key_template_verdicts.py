@@ -11,14 +11,26 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import get_records
+from pkcs11_check.compliance import get_notes
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
+    CKA_CLASS,
+    CKA_EXTRACTABLE,
+    CKA_KEY_TYPE,
+    CKA_SENSITIVE,
+    CKA_TOKEN,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKK_AES,
     CKK_GENERIC_SECRET,
+    CKO_SECRET_KEY,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -40,12 +52,18 @@ class _Module:
         self.faults = faults
         self.objects: dict[int, tuple[bytes, int]] = {}
         self.requests: list[int | None] = []
+        self.key_types: list[int] = []
 
     def C_CreateObject(self, _session: int, attrs: Any, count: int, out: Any) -> int:
         given = {
             int(attrs[i].type): ctypes.string_at(attrs[i].pValue, attrs[i].ulValueLen)
             for i in range(count)
         }
+        self.key_types.append(int.from_bytes(given[int(CKA_KEY_TYPE)], "little"))
+        assert int.from_bytes(given[int(CKA_CLASS)], "little") == CKO_SECRET_KEY
+        # A session object that can be read; anything else would test another thing.
+        flags = {int(CKA_TOKEN): 0, int(CKA_SENSITIVE): 0, int(CKA_EXTRACTABLE): 1}
+        assert {name: given[name][0] for name in flags} == flags
         raw = given.get(int(CKA_VALUE_LEN))
         length = None if raw is None else int.from_bytes(raw, "little")
         self.requests.append(length)
@@ -59,17 +77,23 @@ class _Module:
         shown = length if self.faults.get("echo") and length else len(value)
         handle = len(self.requests)
         self.objects[handle] = (value, self.faults.get("shown", shown))
+        if self.faults.get("lost"):
+            del self.objects[handle]
         out._obj.value = handle
         return CKR_OK
 
     def C_GetAttributeValue(self, _session: int, handle: int, attrs: Any, count: int) -> int:
+        if handle not in self.objects:
+            return int(CKR_OBJECT_HANDLE_INVALID)
+        if rv := self.faults.get("read"):
+            return int(rv)
         value, length = self.objects[handle]
         worst = CKR_OK
         for i in range(count):
             hidden = self.faults.get("hidden") == int(attrs[i].type)
             data = value if attrs[i].type == CKA_VALUE else bytes(CK_ULONG(length))
             if hidden:
-                attrs[i].ulValueLen = CK_ULONG(-1).value
+                attrs[i].ulValueLen = CK_UNAVAILABLE_INFORMATION
                 worst = CKR_ATTRIBUTE_TYPE_INVALID
                 continue
             if attrs[i].pValue:
@@ -78,12 +102,14 @@ class _Module:
         return int(worst)
 
     def C_DestroyObject(self, _session: int, handle: int) -> int:
-        del self.objects[handle]
+        self.objects.pop(handle, None)
         return CKR_OK
 
 
-def _run(test: Any, module: _Module, name: str = "generic_secret") -> tuple[str, str]:
-    session = SimpleNamespace(raw=module, sh=1, has_mechanism=lambda _name: True)
+def _run(
+    test: Any, module: _Module, name: str = "generic_secret", mechanisms: Any = ("AES_KEY_GEN",)
+) -> tuple[str, str]:
+    session = SimpleNamespace(raw=module, sh=1, has_mechanism=mechanisms.__contains__)
     before = len(get_records())
     try:
         test(session, name)
@@ -104,25 +130,65 @@ WITHOUT = tests.test_create_without_value_len
 WITH = tests.test_create_with_the_true_value_len
 FALSE = tests.test_create_with_a_false_value_len
 NO, BAD = int(CKR_ATTRIBUTE_READ_ONLY), int(CKR_TEMPLATE_INCONSISTENT)
-MISSING = int(CKR_TEMPLATE_INCOMPLETE)
+MISSING, OTHER = int(CKR_TEMPLATE_INCOMPLETE), int(CKR_FUNCTION_FAILED)
+VENDOR = 0x80000001
+REFUSED, VAGUE = ("pass", "sanctioned_refusal"), ("xfail", "nonspec_reject")
+SKIP, QUIET = ("skip", ""), ("pass", "")
+NO_WAY = ("xfail", "not_operational")
 
 
 @pytest.mark.parametrize("name", ["generic_secret", "aes"])
 @pytest.mark.parametrize(
-    ("answers", "without", "with_it", "false"),
+    ("answers", "expected"),
     [
-        pytest.param((CKR_OK, NO, NO), "pass", "pass", "pass", id="standard only"),
-        pytest.param((MISSING, CKR_OK, BAD), "xfail", "pass", "pass", id="older only"),
-        pytest.param((CKR_OK, CKR_OK, BAD), "pass", "pass", "pass", id="both"),
-        pytest.param((MISSING, NO, NO), "xfail", "pass", "skip", id="neither"),
-        pytest.param((CKR_OK, CKR_OK, CKR_OK), "pass", "pass", "xfail", id="ignores the length"),
+        pytest.param((CKR_OK, NO, NO), (QUIET, REFUSED, REFUSED), id="standard only"),
+        pytest.param((MISSING, CKR_OK, BAD), (NO_WAY, QUIET, REFUSED), id="older only"),
+        pytest.param((CKR_OK, CKR_OK, BAD), (QUIET, QUIET, REFUSED), id="both"),
+        pytest.param((MISSING, NO, NO), (NO_WAY, SKIP, SKIP), id="neither"),
+        pytest.param(
+            (CKR_OK, CKR_OK, CKR_OK),
+            (QUIET, QUIET, ("xfail", "honest_deviation")),
+            id="ignores the length",
+        ),
+        pytest.param((CKR_OK, OTHER, OTHER), (QUIET, VAGUE, VAGUE), id="vague codes"),
+        pytest.param((CKR_OK, VENDOR, VENDOR), (QUIET, VAGUE, VAGUE), id="vendor codes"),
+        pytest.param(
+            (CKR_OK, int(CKR_ATTRIBUTE_VALUE_INVALID), int(CKR_ATTRIBUTE_VALUE_INVALID)),
+            (QUIET, VAGUE, REFUSED),
+            id="wrong value",
+        ),
     ],
 )
 def test_each_template_has_its_own_result(
-    name: str, answers: tuple[int, int, int], without: str, with_it: str, false: str
+    name: str, answers: tuple[int, int, int], expected: tuple[tuple[str, str], ...]
 ) -> None:
-    results = [_run(test, _Module(*answers), name)[0] for test in (WITHOUT, WITH, FALSE)]
-    assert results == [without, with_it, false]
+    for test, result in zip((WITHOUT, WITH, FALSE), expected, strict=True):
+        module = _Module(*answers)
+        assert _run(test, module, name) == result
+        wanted = CKK_AES if name == "aes" else CKK_GENERIC_SECRET
+        assert set(module.key_types) == {int(wanted)}
+
+
+def test_an_accepted_older_template_is_noted() -> None:
+    before = len(get_notes())
+    _run(WITH, _Module(CKR_OK, CKR_OK, BAD))
+    (added,) = get_notes()[before:]
+    assert added.description == (
+        "generic_secret: C_CreateObject with the true CKA_VALUE_LEN was accepted"
+    )
+
+
+def test_the_refusal_says_whether_the_length_is_the_reason() -> None:
+    _run(WITHOUT, _Module(MISSING, CKR_OK, BAD))
+    assert "with it, it was accepted" in str(get_records()[-1].summary)
+    _run(WITHOUT, _Module(MISSING, OTHER, BAD))
+    assert "refused too (CKR_FUNCTION_FAILED)" in str(get_records()[-1].summary)
+
+
+def test_the_comparison_never_replaces_the_result() -> None:
+    """The second call may do anything; the first one is what the test is about."""
+    for second in (UNDEFINED, int(CKR_FUNCTION_NOT_SUPPORTED)):
+        assert _run(WITHOUT, _Module(MISSING, second, second)) == NO_WAY
 
 
 def test_a_refused_template_is_reported_although_the_work_goes_on() -> None:
@@ -130,18 +196,21 @@ def test_a_refused_template_is_reported_although_the_work_goes_on() -> None:
 
     class NeedsLabel(_Module):
         def C_CreateObject(self, session: int, attrs: Any, count: int, out: Any) -> int:
-            if count < 7:
+            if count - any(attrs[i].type == CKA_VALUE_LEN for i in range(count)) < 7:
                 return MISSING
             return super().C_CreateObject(session, attrs, count, out)
 
     module = NeedsLabel(CKR_OK, CKR_OK, BAD)
     session = SimpleNamespace(raw=module, sh=1)
-    attrs = {tests.CKA_TOKEN: False, tests.CKA_SENSITIVE: False, tests.CKA_EXTRACTABLE: True}
+    attrs = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
     handle = import_secret_key_negotiated(session, CKK_GENERIC_SECRET, bytes(TRUE), attrs=attrs)
     module.C_DestroyObject(1, handle)
 
-    assert _run(WITHOUT, module) == ("xfail", "not_operational")
-    assert get_records()[-1].actual_ckr == "CKR_TEMPLATE_INCOMPLETE"
+    assert _run(WITHOUT, module) == NO_WAY
+    record = get_records()[-1]
+    assert record.actual_ckr == "CKR_TEMPLATE_INCOMPLETE" and "refused too" in str(record.summary)
+    # The length is not the reason here, so the other two tests say nothing about it.
+    assert _run(WITH, module)[0] == _run(FALSE, module)[0] == "skip"
 
 
 @pytest.mark.parametrize(
@@ -152,6 +221,10 @@ def test_a_refused_template_is_reported_although_the_work_goes_on() -> None:
         (FALSE, {"echo": True}, ("fail", "self_contradiction")),
         (FALSE, {"cut": True}, ("fail", "wrong_result")),
         (WITHOUT, {"hidden": int(CKA_VALUE_LEN)}, ("xfail", "honest_deviation")),
+        (WITH, {"hidden": int(CKA_VALUE)}, ("xfail", "honest_deviation")),
+        (WITHOUT, {"lost": True}, ("fail", "self_contradiction")),
+        (WITHOUT, {"read": OTHER}, NO_WAY),
+        (FALSE, {"read": OTHER}, NO_WAY),
     ],
 )
 def test_a_wrong_key_is_not_accepted(
@@ -160,16 +233,38 @@ def test_a_wrong_key_is_not_accepted(
     assert _run(test, _Module(CKR_OK, CKR_OK, CKR_OK, **faults)) == expected
 
 
+def test_a_hidden_value_does_not_hide_that_the_false_length_was_accepted() -> None:
+    module = _Module(CKR_OK, CKR_OK, CKR_OK, hidden=int(CKA_VALUE))
+    assert _run(FALSE, module) == ("xfail", "honest_deviation")
+    assert "the wrong length was ignored" in str(get_records()[-1].summary)
+
+
 @pytest.mark.parametrize("test", [WITHOUT, WITH, FALSE])
 def test_undefined_code_and_missing_function(test: Any) -> None:
     undefined = _Module(UNDEFINED, UNDEFINED, UNDEFINED)
     assert _run(test, undefined) == ("fail", "self_contradiction")
     absent = int(CKR_FUNCTION_NOT_SUPPORTED)
-    assert _run(test, _Module(absent, absent, absent))[0] == "skip"
+    assert _run(test, _Module(absent, absent, absent)) == SKIP
 
 
-def test_only_the_named_template_is_sent() -> None:
-    for test, sent in ((WITHOUT, [None]), (WITH, [TRUE]), (FALSE, [16, None])):
-        module = _Module(CKR_OK, CKR_OK, BAD)
-        _run(test, module)
-        assert module.requests == sent
+def test_only_a_module_without_aes_skips_the_aes_key() -> None:
+    module = _Module(CKR_OK, CKR_OK, BAD)
+    assert _run(WITHOUT, module, "aes", ()) == SKIP and not module.requests
+    assert _run(WITHOUT, module, "aes", ("AES_CBC",)) == QUIET
+    assert _run(WITHOUT, module, "generic_secret", ()) == QUIET
+
+
+def test_an_unexpected_skip_in_this_file_is_a_failure(request: pytest.FixtureRequest) -> None:
+    """The hook of tests/conftest.py that NO_SKIP_OR_XFAIL switches on."""
+    calls = request.config.hook.pytest_pyfunc_call
+    item = SimpleNamespace(
+        module=SimpleNamespace(NO_SKIP_OR_XFAIL=True),
+        obj=lambda: pytest.skip("by mistake"),
+        funcargs={},
+        _fixtureinfo=SimpleNamespace(argnames=()),
+    )
+    with pytest.raises(AssertionError, match="unexpected Skipped: by mistake"):
+        calls(pyfuncitem=item)
+    item.module.NO_SKIP_OR_XFAIL = False
+    with pytest.raises(pytest.skip.Exception):
+        calls(pyfuncitem=item)
