@@ -319,6 +319,16 @@ def test_a_resume_reports_the_same_crashes(tmp_path: Path, selector: str) -> Non
     assert _summary(tmp_path) == before
 
 
+def test_a_confirmation_that_ends_early_does_not_hide_a_crash(tmp_path: Path) -> None:
+    path = _product(tmp_path, "b")
+    ran = "Path(__file__).with_name('ran.txt').read_text().split().count('x')"
+    _add(path, "x", f"__import__('os')._exit(3) if {ran} > 1 else {CRASH}")
+    for resume in (False, True):
+        assert _run(tmp_path, f"{path}::TestOne", resume=resume) == 1
+        assert _summary(tmp_path)["crashed"] == 2
+        assert _named(tmp_path, "crashed") == ["TestOne::test_many[b]", "TestOne::test_x"]
+
+
 def test_a_resume_does_not_change_the_limit_or_the_count(tmp_path: Path, interrupt: Any) -> None:
     path = _product(tmp_path, "b", "x", "other")
     targets = [f"{path}::TestOne", f"{path}::TestOneMore"]

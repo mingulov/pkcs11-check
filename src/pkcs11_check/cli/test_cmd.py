@@ -88,7 +88,7 @@ from pkcs11_check.core._run_guard import (
 )
 from pkcs11_check.core._run_state import state_derived_sibling_paths
 from pkcs11_check.core._run_units import _nodeid_spellings
-from pkcs11_check.core._unit_tests import restore_crash_counts
+from pkcs11_check.core._unit_tests import restore_deaths
 from pkcs11_check.core.call_counters import (
     ISOLATION_ENV,
     RUN_ID_ENV,
@@ -129,12 +129,12 @@ from pkcs11_check.core.file_runner import (
     PublicationError,
     StateFingerprintMismatchError,
     _collection_failure_reporting_copy,
+    _emit_external_provision_banner,
     _is_foreign_state,
     _is_owned_counters_dir,
     _reset_fresh_run_artifacts,
     _resume_exit_code,
     _run_artifact_guard_paths,
-    announce_provisioning,
     append_junit_incomplete_case,
     discover_auto_isolation_units,
     discover_pytest_units,
@@ -1515,7 +1515,7 @@ def _write_early_failure_results(
             units=list(report_state.units),
             inline_records_by_unit=inline_records_by_unit,
         )
-        restore_crash_counts(report_state, details)
+        restore_deaths(report_state, details)
         retain_ok, retain_blob = retain
         history_ok = True
         if _early_jsonl_collides(output_file):
@@ -2249,7 +2249,7 @@ def _persist_collection_failure(
             consult_cache=not prior_refused,
         )
         if not prior_refused:
-            restore_crash_counts(reporting_state, details)
+            restore_deaths(reporting_state, details)
         if report_config.output_format == "json":
             payload = write_isolated_json_report(
                 output_path,
@@ -2403,7 +2403,8 @@ def _assemble_json_artifacts_from_jsonl(
         provisioning_path.write_text(
             json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
         )
-        announce_provisioning(provisioning_data["totals"])
+        if provisioning_data["totals"].get("ran_via_external", 0) > 0:
+            _emit_external_provision_banner(provisioning_data["totals"]["ran_via_external"])
     else:
         provisioning_path.unlink(missing_ok=True)
     try:

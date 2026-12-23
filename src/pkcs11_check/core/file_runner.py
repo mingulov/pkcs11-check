@@ -107,9 +107,6 @@ from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
 )
 from pkcs11_check.core._jsonl_extract import (
-    announce_provisioning as announce_provisioning,
-)
-from pkcs11_check.core._jsonl_extract import (
     extract_call_counters_from_jsonl as extract_call_counters_from_jsonl,
 )
 from pkcs11_check.core._jsonl_extract import (
@@ -452,10 +449,10 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core._unit_tests import (
     UNCOLLECTED,
     WithoutResult,
+    culprit_entries,
     name_in_file,
     remember_dead_tests,
-    restore_crash_counts,
-    restore_dead_tests,
+    restore_deaths,
     session_cut_off,
     tests_in_unit,
     tests_with_a_result,
@@ -480,7 +477,7 @@ from pkcs11_check.core.collection_errors import (
 from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
-from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker, WorkerLane, WorkerPool
+from pkcs11_check.core.provider_workers import RunWorker, WorkerLane, WorkerPool
 from pkcs11_check.core.recovery import (
     Liveness,
     RecoveryConfig,
@@ -2043,6 +2040,12 @@ def _apply_shard_allowlist_env(
     env[ALLOWED_NODEIDS_ENV] = str(scope_path)
 
 
+def _timeout_output(exc: subprocess.TimeoutExpired) -> tuple[str, str]:
+    """What the process wrote before it timed out: the stack that shows where it hung."""
+    stdout, stderr = (text if isinstance(text, str) else "" for text in (exc.output, exc.stderr))
+    return stdout, stderr
+
+
 def _run_outer_tee(
     cmd: list[str],
     *,
@@ -2132,7 +2135,7 @@ def _run_outer_tee(
     )
     save_run_state(state_file, state)
     if _observation_claims_timeout(observation):
-        raise subprocess.TimeoutExpired(cmd, timeout)
+        raise subprocess.TimeoutExpired(cmd, timeout, captured_stdout, captured_stderr)
     return returncode, captured_stdout, captured_stderr
 
 
@@ -2825,7 +2828,7 @@ def _exit_code_for_no_pending_units(
             units=output_state.units,
             inline_records_by_unit=inline_report_records_by_unit,
         )
-        restore_crash_counts(state, merged_details)
+        restore_deaths(state, merged_details)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
         # 039: snapshot the publication set BEFORE the first write below
         # (JSON arms only -- other formats keep today's raw behavior).
@@ -2895,7 +2898,10 @@ def _exit_code_for_no_pending_units(
                         provisioning_path.write_text(
                             json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
                         )
-                        announce_provisioning(provisioning_data["totals"])
+                        if provisioning_data["totals"].get("ran_via_external", 0) > 0:
+                            _emit_external_provision_banner(
+                                provisioning_data["totals"]["ran_via_external"]
+                            )
             if report_config.output_format == "json":
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
@@ -2961,7 +2967,7 @@ def _exit_code_for_no_pending_units(
             units=state.units,
             inline_records_by_unit=inline_report_records_by_unit,
         )
-        restore_crash_counts(state, merged_details)
+        restore_deaths(state, merged_details)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
         owner_aliases = _build_report_owner_aliases(
             list(
@@ -3183,7 +3189,10 @@ def _write_final_reports(
                     provisioning_path.write_text(
                         json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
                     )
-                    announce_provisioning(provisioning_data["totals"])
+                    if provisioning_data["totals"].get("ran_via_external", 0) > 0:
+                        _emit_external_provision_banner(
+                            provisioning_data["totals"]["ran_via_external"]
+                        )
             else:
                 merged_details = _build_per_unit_details_from_record_sources(
                     state_file,
@@ -3194,10 +3203,7 @@ def _write_final_reports(
                     merged_details,
                     per_unit_details,
                 )
-            if resume:
-                restore_crash_counts(state, merged_details, executed_units)
-            else:
-                restore_dead_tests(state, merged_details)
+            restore_deaths(state, merged_details, executed_units)
             if report_config.output_format == "json":
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
@@ -3276,10 +3282,7 @@ def _write_final_reports(
             merged_details,
             per_unit_details,
         )
-        if resume:
-            restore_crash_counts(state, merged_details, executed_units)
-        else:
-            restore_dead_tests(state, merged_details)
+        restore_deaths(state, merged_details, executed_units)
         owner_aliases = _build_report_owner_aliases(
             list(
                 dict.fromkeys(
@@ -3368,7 +3371,7 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
 
 
 def _worker_environment(env: Mapping[str, str], worker: RunWorker) -> dict[str, str]:
-    merged: dict[str, str | None] = {**env, **worker.env, WORKER_ENV: worker.id}
+    merged: dict[str, str | None] = {**env, **worker.env}
     return {name: value for name, value in merged.items() if value is not None}
 
 
@@ -4128,8 +4131,9 @@ def _run_isolated_pytest_units_impl(
                             stdout=captured_stdout,
                             stderr=captured_stderr,
                         )
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as exc:
                     duration_s = time.monotonic() - start
+                    captured_stdout, captured_stderr = _timeout_output(exc)
                     status = "timeout"
                     returncode = _TIMEOUT_RETURN_CODE
                     if authenticated_profile:
@@ -4187,7 +4191,11 @@ def _run_isolated_pytest_units_impl(
                         escalate = False
                         retry_count = 0
                         confirmed_crash_returncode: int | None = None
-                        to_crash_output = ""
+                        to_crash_output = (
+                            captured_stderr.strip()
+                            or captured_stdout.strip()
+                            or f"exit code {returncode}"
+                        )
                         # The first timeout counts for the crash limit too.
                         to_crash_count = crashes_of_other_units() + 1
                         all_confirmation_completion_verified = True
@@ -4234,8 +4242,14 @@ def _run_isolated_pytest_units_impl(
                                         state,
                                         unit,
                                         to_accum_detail,
-                                        unconfirmed=(culprit, iter_status, iter_returncode),
+                                        unconfirmed=(
+                                            culprit,
+                                            iter_status,
+                                            iter_returncode,
+                                            to_crash_output,
+                                        ),
                                     )
+                                    save_run_state(state_file, state)
                                     confirmation_target = _absolute_nodeid(
                                         _unit_file_key(unit), culprit
                                     )
@@ -4299,9 +4313,9 @@ def _run_isolated_pytest_units_impl(
                                                 evidence_nodeid=culprit,
                                             )
                                         )
-                                    except subprocess.TimeoutExpired:
+                                    except subprocess.TimeoutExpired as exc:
                                         confirm_rc = _TIMEOUT_RETURN_CODE
-                                        confirm_out = confirm_err = ""
+                                        confirm_out, confirm_err = _timeout_output(exc)
                                         confirm_status = "timeout"
                                         ensure_failed_collection_report(
                                             confirm_jsonl_path,
@@ -4337,74 +4351,29 @@ def _run_isolated_pytest_units_impl(
                                         all_confirmation_completion_verified
                                         and confirm_completion_verified
                                     )
-                                    culprit_outcome = (
-                                        confirm_status
-                                        if confirm_status in {"crashed", "timeout", "failed"}
-                                        and confirm_completion_verified
-                                        else (
-                                            "error"
-                                            if not confirm_completion_verified
-                                            else "passed-in-isolation"
-                                        )
+                                    entries = culprit_entries(
+                                        culprit,
+                                        iter_status,
+                                        to_crash_output,
+                                        alone=confirm_status,
+                                        detail=_confirm_detail,
+                                        verified=confirm_completion_verified,
+                                        returncode=confirm_rc,
+                                        stdout=confirm_out,
+                                        stderr=confirm_err,
                                     )
-                                    to_culprit_entry: dict[str, Any] = {
-                                        "nodeid": culprit,
-                                        "outcome": culprit_outcome,
-                                        "evidence_type": (
-                                            "harness"
-                                            if not confirm_completion_verified
-                                            else "provider"
-                                        ),
-                                        "returncode": confirm_rc,
-                                        "completion_verified": confirm_completion_verified,
-                                    }
-                                    timed_out_alone = (
-                                        ", its confirmation timed out"
-                                        if confirm_status == "timeout"
-                                        else ""
-                                    )
-                                    if iter_status == "crashed" and confirm_status != "crashed":
-                                        # The crash stays a finding of the test that ran.
-                                        to_culprit_entry["outcome"] = culprit_outcome = "crashed"
-                                        to_culprit_entry["isolation_outcome"] = (
-                                            f"{confirm_status}-in-isolation"
-                                            if confirm_status in {"passed", "timeout"}
-                                            else "failed-in-isolation"
-                                        )
-                                        to_culprit_entry["longrepr"] = (
-                                            "The test process crashed while this test was active; "
-                                            "the test did not crash in isolation"
-                                            f"{timed_out_alone}. "
-                                            f"Original crash detail: {to_crash_output}"
-                                        )
-                                    elif culprit_outcome in {
-                                        "crashed",
-                                        "timeout",
-                                        "failed",
-                                        "error",
-                                    }:
-                                        to_culprit_entry["longrepr"] = (
-                                            confirm_err.strip()
-                                            or confirm_out.strip()
-                                            or f"confirmation exited with code {confirm_rc}"
-                                        )
-                                    if confirm_out.strip():
-                                        to_culprit_entry["stdout"] = confirm_out
-                                    if confirm_err.strip():
-                                        to_culprit_entry["stderr"] = confirm_err
                                     to_accum_detail = _merge_special_entries_into_detail(
-                                        to_accum_detail, [to_culprit_entry]
+                                        to_accum_detail, entries
                                     )
                                     if not confirm_completion_verified:
                                         to_accum_detail["incomplete"] = True
                                         to_accum_detail["harness_error"] = True
-                                    if culprit_outcome == "crashed":
+                                    if "crashed" in (iter_status, confirm_status):
                                         confirmed_crash_returncode = (
                                             confirm_rc
                                             if confirm_status == "crashed"
                                             else iter_returncode
                                         )
-                                    remember_dead_tests(state, unit, to_accum_detail)
                                     to_deselect.add(culprit)
                                 elif iter_status == "crashed":
                                     # No test was running, as in the final C_Finalize.
@@ -4419,6 +4388,24 @@ def _run_isolated_pytest_units_impl(
                                                 "returncode": iter_returncode,
                                                 "longrepr": (
                                                     "The test process crashed while no test was "
+                                                    f"running. Detail: {to_crash_output}"
+                                                ),
+                                            }
+                                        ],
+                                    )
+                                elif completed:
+                                    # The finished tests are left out now, so this hang
+                                    # would not show again.
+                                    to_accum_detail = _merge_special_entries_into_detail(
+                                        to_accum_detail,
+                                        [
+                                            {
+                                                "nodeid": unit,
+                                                "outcome": "timeout",
+                                                "evidence_type": "provider",
+                                                "returncode": iter_returncode,
+                                                "longrepr": (
+                                                    "The test process timed out while no test was "
                                                     f"running. Detail: {to_crash_output}"
                                                 ),
                                             }
@@ -4451,6 +4438,9 @@ def _run_isolated_pytest_units_impl(
                                     break
 
                                 # -- retry file with deselect --
+                                # Saved now, so it survives a runner killed in the retry.
+                                remember_dead_tests(state, unit, to_accum_detail)
+                                save_run_state(state_file, state)
                                 deselect_path = write_deselect_file(to_deselect)
                                 to_retry_temps.append(deselect_path)
 
@@ -4501,10 +4491,10 @@ def _run_isolated_pytest_units_impl(
                                         stdout=retry_out,
                                         stderr=retry_err,
                                     )
-                                except subprocess.TimeoutExpired:
+                                except subprocess.TimeoutExpired as exc:
                                     retry_status = "timeout"
                                     retry_rc = _TIMEOUT_RETURN_CODE
-                                    retry_out = retry_err = ""
+                                    retry_out, retry_err = _timeout_output(exc)
                                 retry_dur = time.monotonic() - retry_start
                                 total_retry_dur += retry_dur
                                 iter_status = retry_status
@@ -4895,8 +4885,14 @@ def _run_isolated_pytest_units_impl(
                                         state,
                                         unit,
                                         accumulated_detail,
-                                        unconfirmed=(culprit, iter_status, iter_returncode),
+                                        unconfirmed=(
+                                            culprit,
+                                            iter_status,
+                                            iter_returncode,
+                                            iter_crash_output,
+                                        ),
                                     )
+                                    save_run_state(state_file, state)
                                     confirmation_target = _absolute_nodeid(
                                         _unit_file_key(unit), culprit
                                     )
@@ -4960,13 +4956,9 @@ def _run_isolated_pytest_units_impl(
                                                 evidence_nodeid=culprit,
                                             )
                                         )
-                                    except subprocess.TimeoutExpired:
+                                    except subprocess.TimeoutExpired as exc:
                                         confirm_rc = _TIMEOUT_RETURN_CODE
-                                        confirm_out = ""
-                                        confirm_err = (
-                                            "crash culprit confirmation timed out after "
-                                            f"{_unit_timeout_seconds(timeout, 'test')} seconds"
-                                        )
+                                        confirm_out, confirm_err = _timeout_output(exc)
                                         confirm_status = "timeout"
                                         confirm_completion_verified = True
                                         ensure_failed_collection_report(
@@ -5003,65 +4995,23 @@ def _run_isolated_pytest_units_impl(
                                         all_confirmation_completion_verified
                                         and confirm_completion_verified
                                     )
-                                    # Record culprit as a standalone result
-                                    if confirm_status == "crashed":
-                                        culprit_outcome = "crashed"
-                                    elif not confirm_completion_verified:
-                                        culprit_outcome = "error"
-                                    else:
-                                        # What the file's process did stays the finding.
-                                        culprit_outcome = iter_status
-                                    culprit_entry: dict[str, Any] = {
-                                        "nodeid": culprit,
-                                        "outcome": culprit_outcome,
-                                        "evidence_type": (
-                                            "harness"
-                                            if not confirm_completion_verified
-                                            else "provider"
-                                        ),
-                                        "returncode": confirm_rc,
-                                        "completion_verified": confirm_completion_verified,
-                                    }
-                                    if (
-                                        confirm_status in {"crashed", iter_status}
-                                        or not confirm_completion_verified
-                                    ):
-                                        culprit_entry["longrepr"] = (
-                                            confirm_err.strip()
-                                            or confirm_out.strip()
-                                            or f"confirmation exited with code {confirm_rc}"
-                                        )
-                                    else:
-                                        ended = "crash" if iter_status == "crashed" else "timeout"
-                                        alone = (
-                                            confirm_err
-                                            if confirm_status == "timeout"
-                                            else f"the test {confirm_status} in isolation"
-                                        )
-                                        culprit_entry["longrepr"] = (
-                                            "File-level pytest run "
-                                            f"{'crashed' if ended == 'crash' else 'timed out'} "
-                                            f"while this test was active; {alone}. "
-                                            f"Original {ended} detail: {iter_crash_output}"
-                                        )
-                                        culprit_entry["isolation_outcome"] = (
-                                            f"{confirm_status}-in-isolation"
-                                        )
-                                    if confirm_out.strip():
-                                        culprit_entry["stdout"] = confirm_out
-                                    if confirm_err.strip():
-                                        culprit_entry["stderr"] = confirm_err
+                                    entries = culprit_entries(
+                                        culprit,
+                                        iter_status,
+                                        iter_crash_output,
+                                        alone=confirm_status,
+                                        detail=_confirm_detail,
+                                        verified=confirm_completion_verified,
+                                        returncode=confirm_rc,
+                                        stdout=confirm_out,
+                                        stderr=confirm_err,
+                                    )
                                     accumulated_detail = _merge_special_entries_into_detail(
-                                        accumulated_detail, [culprit_entry]
+                                        accumulated_detail, entries
                                     )
                                     if not confirm_completion_verified:
                                         accumulated_detail["incomplete"] = True
                                         accumulated_detail["harness_error"] = True
-                                    if culprit_outcome == "error":
-                                        # The file-level crash or timeout remains a finding even
-                                        # when confirmation only produced harness evidence.
-                                        _increment_diagnostic_count(accumulated_detail, iter_status)
-                                    remember_dead_tests(state, unit, accumulated_detail)
                                     deselect_set.add(culprit)
                                     crash_count += 1
                                     if (
@@ -5118,6 +5068,9 @@ def _run_isolated_pytest_units_impl(
                                 # - retry with deselect via file --
                                 # Write deselected nodeids to a temp file
                                 # instead of --deselect args (avoids ARG_MAX).
+                                # Saved now, so it survives a runner killed in the retry.
+                                remember_dead_tests(state, unit, accumulated_detail)
+                                save_run_state(state_file, state)
                                 deselect_path = write_deselect_file(deselect_set)
                                 retry_temp_files.append(deselect_path)
 
@@ -5166,10 +5119,10 @@ def _run_isolated_pytest_units_impl(
                                         stdout=retry_out,
                                         stderr=retry_err,
                                     )
-                                except subprocess.TimeoutExpired:
+                                except subprocess.TimeoutExpired as exc:
                                     retry_status = "timeout"
                                     retry_rc = _TIMEOUT_RETURN_CODE
-                                    retry_out = retry_err = ""
+                                    retry_out, retry_err = _timeout_output(exc)
                                 retry_dur = time.monotonic() - retry_start
                                 total_retry_dur += retry_dur
                                 iter_status = retry_status
