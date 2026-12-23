@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import secrets
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,119 +15,211 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from pkcs11_check.classification import get_records
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CK_ULONG,
-    CKA_MODULUS,
+    CKA_CLASS,
+    CKA_EXTRACTABLE,
+    CKA_KEY_TYPE,
+    CKA_SENSITIVE,
+    CKA_TOKEN,
+    CKA_VALUE_LEN,
+    CKK_AES,
+    CKR_ATTRIBUTE_SENSITIVE,
     CKR_DATA_INVALID,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_OK,
+    CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases.security import test_unwrap_padding_oracle as subject
+from pkcs11_check.testcases.security._leak_statistics import chance, tells_apart
 
 NO_SKIP_OR_XFAIL = True
 
 _KEY = rsa.generate_private_key(65537, 2048).private_numbers()
 _N, _E = _KEY.public_numbers.n, _KEY.public_numbers.e
 _BAD = int(CKR_WRAPPED_KEY_INVALID)
-_OTHERS = (
-    CKR_DATA_INVALID,
-    CKR_DEVICE_ERROR,
-    CKR_ENCRYPTED_DATA_INVALID,
-    CKR_FUNCTION_FAILED,
-    CKR_WRAPPED_KEY_LEN_RANGE,
-)
+_OTHER, _LENGTH = int(CKR_DATA_INVALID), int(CKR_WRAPPED_KEY_LEN_RANGE)
+_OTHERS = (_OTHER, int(CKR_ENCRYPTED_DATA_INVALID), int(CKR_FUNCTION_FAILED), _LENGTH)
+
+
+Answer = tuple[int, bytes]
+
+
+def _kind(block: bytes) -> str:
+    padding, separator, _value = block[2:].partition(b"\x00")
+    if block[:2] != b"\x00\x02":
+        return "00" if block[0] == 0 else "none"
+    if not separator:
+        return "no separator"
+    return "short" if len(padding) < 8 else "good"
+
+
+def _value(block: bytes) -> bytes:
+    return block[2:].partition(b"\x00")[2]
+
+
+def _random(block: bytes, size: int | None = None) -> bytes:
+    """Bytes that depend on the block, of a length that does too: at most 245."""
+    source = hashlib.shake_256(b"key" + block)
+    return source.digest(int.from_bytes(source.digest(2), "big") % 246 if size is None else size)
+
+
+def _share(block: bytes, percent: int) -> bool:
+    chance = hashlib.sha256(b"share" + block).digest()[:4]
+    return int.from_bytes(chance, "big") % 100 < percent
+
+
+def _implicit(block: bytes) -> Answer:
+    return CKR_OK, _random(block)
+
+
+def _at_most(size: int) -> Callable[[bytes], Answer]:
+    """Implicit rejection in a module that takes no longer keys."""
+    return lambda b: (CKR_OK, _random(b)) if len(_random(b)) <= size else (_LENGTH, b"")
+
+
+def _own(kind: str, code: int = _OTHER, percent: int = 100) -> Callable[[bytes], Answer]:
+    return lambda b: (code if _kind(b) == kind and _share(b, percent) else _BAD, b"")
+
+
+#: What a module without a leak does with a bad block.
+GOOD: dict[str, Callable[[bytes], Answer]] = {
+    "same code": lambda _b: (_BAD, b""),
+    "a code at random": lambda _b: (secrets.choice(_OTHERS), b""),
+    "implicit": _implicit,
+    "implicit, at most 192 bytes": _at_most(192),
+    "implicit, at most 128 bytes": _at_most(128),
+    "implicit, at most 64 bytes": _at_most(64),
+    "implicit, one length": lambda b: (CKR_OK, _random(b, 32)),
+}
+
+ORACLE, OPEN = "oracle", "accepted_invalid"
+LEAKS: dict[str, tuple[str, Callable[[bytes], Answer]]] = {
+    "code for no separator": (ORACLE, _own("no separator")),
+    "code for no separator, one of three": (ORACLE, _own("no separator", percent=33)),
+    "code for short padding": (ORACLE, _own("short")),
+    "code for 00": (ORACLE, _own("00")),
+    "many codes for 00 02": (
+        ORACLE,
+        lambda b: (_OTHERS[b[-1] % 4] if b[:2] == b"\x00\x02" else _BAD, b""),
+    ),
+    "implicit for no separator only": (
+        ORACLE,
+        lambda b: _implicit(b) if _kind(b) == "no separator" else (_BAD, b""),
+    ),
+    "implicit for short padding only": (
+        ORACLE,
+        lambda b: _implicit(b) if _kind(b) == "short" else (_BAD, b""),
+    ),
+    "implicit, short padding refused": (
+        ORACLE,
+        lambda b: (_BAD, b"") if _kind(b) == "short" else _implicit(b),
+    ),
+    "implicit, 00 02 often refused": (
+        ORACLE,
+        lambda b: (_OTHER, b"") if b[:2] == b"\x00\x02" and _share(b, 45) else _implicit(b),
+    ),
+    "implicit, one key for 00 02": (
+        ORACLE,
+        lambda b: (CKR_OK, bytes(32)) if b[:2] == b"\x00\x02" else (CKR_OK, _random(b, 32)),
+    ),
+    "implicit, empty key for 00 02": (
+        ORACLE,
+        lambda b: (CKR_OK, b"") if b[:2] == b"\x00\x02" else _implicit(b),
+    ),
+    "implicit, other length for 00 02": (
+        ORACLE,
+        lambda b: (CKR_OK, _random(b, 16 if b[:2] == b"\x00\x02" else 32)),
+    ),
+    "implicit, longer keys for 00 02": (
+        ORACLE,
+        lambda b: (CKR_OK, _random(b, b[-1] % 100 + (100 if b[:2] == b"\x00\x02" else 0))),
+    ),
+    "a constant key for each kind": (
+        ORACLE,
+        lambda b: (CKR_OK, bytes([b[:2] == b"\x00\x02"]) * 32),
+    ),
+    "implicit, last 7 bytes for 00 02": (
+        ORACLE,
+        lambda b: (CKR_OK, b[-7:]) if b[:2] == b"\x00\x02" else _implicit(b),
+    ),
+    "short padding is good": (
+        OPEN,
+        lambda b: (CKR_OK, _value(b)) if _kind(b) == "short" else (_BAD, b""),
+    ),
+    "no separator is good": (
+        OPEN,
+        lambda b: (CKR_OK, b[10:]) if _kind(b) == "no separator" else (_BAD, b""),
+    ),
+    "00 01 is good": (
+        OPEN,
+        lambda b: (CKR_OK, _value(b)) if b[:2] == b"\x00\x01" else (_BAD, b""),
+    ),
+}
 
 
 class _Module:
-    """Unwraps with a real RSA key; ``behaviour`` names what it does with a bad block."""
+    """Unwraps with a real RSA key; ``bad`` answers for a block with bad padding."""
 
-    def __init__(self, behaviour: str) -> None:
-        self.behaviour = behaviour
+    def __init__(self, bad: Callable[[bytes], Answer], **options: Any) -> None:
+        self.bad = bad
+        self.options = options
         self.calls = 0
-        self.objects: dict[int, bytes] = {}
+        self.correct = 0
+        self.objects: dict[int, tuple[bytes, bool]] = {}
         self.handles = 100
+        self.templates: list[dict[int, bytes]] = []
 
     def C_UnwrapKey(self, _session: Any, *args: Any) -> int:
-        _mech, key, wrapped, size, _attrs, _count, out = args
+        _mech, key, wrapped, size, attrs, count, out = args
         assert key == 2
         self.calls += 1
+        given = {
+            int(attrs[i].type): ctypes.string_at(attrs[i].pValue, attrs[i].ulValueLen)
+            for i in range(count)
+        }
+        self.templates.append(given)
         number = int.from_bytes(bytes(wrapped[:size]), "big")
         first, second = pow(number, _KEY.dmp1, _KEY.p), pow(number, _KEY.dmq1, _KEY.q)
         number = second + _KEY.q * (_KEY.iqmp * (first - second) % _KEY.p)
-        rv, value = self._open(number.to_bytes(256, "big"))
+        rv, value = self._answer(number.to_bytes(256, "big"), given)
         if rv == CKR_OK:
             self.handles += 1
-            self.objects[self.handles] = value
+            self.objects[self.handles] = value, given[int(CKA_SENSITIVE)] == b"\x01"
             out._obj.value = self.handles
         return rv
 
-    def _open(self, block: bytes) -> tuple[int, bytes]:
-        padding, separator, value = block[2:].partition(b"\x00")
-        prefix = block[:2] == b"\x00\x02"
-        good = prefix and bool(separator) and len(padding) >= 8
-        if self.behaviour == "refuses all" or (
-            self.behaviour == "breaks" and self.calls > 2 * subject._SAMPLES + 3
-        ):
+    def _answer(self, block: bytes, given: dict[int, bytes]) -> Answer:
+        if _kind(block) != "good":
+            return self.bad(block)
+        self.correct += 1
+        if self.correct in self.options.get("refuses", ()):
             return int(CKR_DEVICE_ERROR), b""
-        if good:
-            return int(CKR_OK), bytes(31) if self.behaviour == "wrong key" else value
-        return self._bad(block, prefix, value)
-
-    def _bad(self, block: bytes, prefix: bool, value: bytes) -> tuple[int, bytes]:
-        random = hashlib.shake_256(block)
-        chance = random.digest(1)[0]
-        match self.behaviour:
-            case "tells the prefix":
-                return (int(CKR_ENCRYPTED_DATA_INVALID) if prefix else _BAD), b""
-            case "tells the prefix, not always":
-                unsure = chance < 40
-                return (int(CKR_DATA_INVALID) if prefix and not unsure else _BAD), b""
-            case "many codes for the prefix" if prefix:
-                return int(_OTHERS[chance % len(_OTHERS)]), b""
-            case "implicit for the prefix only":
-                return (int(CKR_OK), random.digest(32)) if prefix else (_BAD, b"")
-            case "short padding is good" if prefix and value:
-                return int(CKR_OK), value
-            case "no separator is good" if prefix:
-                return int(CKR_OK), block[10:]
-            case "implicit":
-                return int(CKR_OK), random.digest(16 + chance)
-            case "implicit, refuses some keys":
-                if chance < 12:
-                    return int(CKR_WRAPPED_KEY_LEN_RANGE), b""
-                return int(CKR_OK), random.digest(16 + chance)
-            case "implicit, short keys":
-                return int(CKR_OK), random.digest(chance % 24)
-            case "accepts a few" if chance < 80:
-                return int(CKR_OK), random.digest(32)
-            case "always the same key":
-                return int(CKR_OK), bytes(16)
-            case "undefined code":
-                return 0x7777, b""
-            case "other code for short padding" if prefix and value:
-                return int(CKR_WRAPPED_KEY_LEN_RANGE), b""
-            case "two codes at random":
-                return int(secrets.choice((CKR_FUNCTION_FAILED, CKR_DATA_INVALID))), b""
-            case "starts up" if self.calls == 2:
-                return int(CKR_FUNCTION_FAILED), b""
-        return _BAD, b""
+        if self.options.get("only_sensitive") and given[int(CKA_SENSITIVE)] != b"\x01":
+            return int(CKR_TEMPLATE_INCONSISTENT), b""
+        if wanted := self.options.get("only_type"):
+            if int.from_bytes(given[int(CKA_KEY_TYPE)], "little") != wanted:
+                return int(CKR_TEMPLATE_INCONSISTENT), b""
+        return CKR_OK, self.options.get("key", _value(block))
 
     def C_DestroyObject(self, _session: Any, handle: Any) -> int:
         self.objects.pop(int(handle), None)
         return int(CKR_OK)
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, behaviour: str, *, readable: bool = True) -> _Module:
-    module = _Module(behaviour)
-
+def _run(monkeypatch: pytest.MonkeyPatch, module: _Module) -> _Module:
     def read(_raw: Any, _session: Any, handle: int, attrs: list[Any]) -> dict[Any, Any]:
-        if CKA_MODULUS in attrs:
-            return {}
-        return {attrs[0]: module.objects[handle]} if readable else {}
+        value, sensitive = module.objects[handle]
+        (name,) = attrs
+        if name == CKA_VALUE_LEN:
+            return {name: len(value)}
+        if sensitive:
+            raise CkrAssertionError("sensitive", int(CKR_ATTRIBUTE_SENSITIVE))
+        return {name: value}
 
     monkeypatch.setattr(subject, "gen_rsa_keypair_or_xfail", lambda *_args, **_options: (1, 2))
     monkeypatch.setattr(
@@ -138,82 +231,166 @@ def _run(monkeypatch: pytest.MonkeyPatch, behaviour: str, *, readable: bool = Tr
         subject.test_unwrap_does_not_tell_how_the_padding_is_bad(session)
     finally:
         assert not module.objects  # Every key that it made is gone again.
-    assert module.calls == 2 * subject._SAMPLES + 4
     return module
 
 
-@pytest.mark.parametrize(
-    "behaviour",
-    ["same code", "implicit", "implicit, refuses some keys", "implicit, short keys"],
-)
-def test_a_module_without_a_leak_passes(monkeypatch: pytest.MonkeyPatch, behaviour: str) -> None:
+@pytest.mark.parametrize("name", list(GOOD))
+def test_a_module_without_a_leak_passes(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     for _ in range(3):
-        _run(monkeypatch, behaviour)
+        module = _run(monkeypatch, _Module(GOOD[name]))
+        # 104 bad blocks, four of them twice, and two correct ones; or a second look too.
+        assert module.calls in {110, 110 + 160, 110 + 320, 110 + 480}
 
 
-@pytest.mark.parametrize(
-    ("behaviour", "reason", "kind"),
-    [
-        ("tells the prefix", "oracle", "crypto"),
-        ("tells the prefix, not always", "oracle", "crypto"),
-        ("many codes for the prefix", "oracle", "crypto"),
-        ("implicit for the prefix only", "oracle", "crypto"),
-        ("short padding is good", "accepted_invalid", "crypto"),
-        ("no separator is good", "accepted_invalid", "crypto"),
-        ("wrong key", "wrong_result", "crypto"),
-        ("undefined code", "self_contradiction", "metadata"),
-    ],
-)
-def test_a_leak_or_a_wrong_key_fails(
-    monkeypatch: pytest.MonkeyPatch, behaviour: str, reason: str, kind: str
-) -> None:
+@pytest.mark.parametrize("name", list(LEAKS))
+def test_a_leak_fails(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    reason, bad = LEAKS[name]
     with pytest.raises(pytest.fail.Exception):
-        _run(monkeypatch, behaviour)
+        _run(monkeypatch, _Module(bad))
     record = get_records()[-1]
-    assert (record.reason, record.kind) == (reason, kind)
+    assert (record.outcome, record.reason, record.kind) == ("fail", reason, "crypto")
     assert (record.operation, record.mechanism) == ("C_UnwrapKey", "CKM_RSA_PKCS")
 
 
 @pytest.mark.parametrize(
-    ("behaviour", "reason", "text"),
+    "options",
+    [{"only_sensitive": True}, {"only_type": int(CKK_AES)}, {"refuses": range(99)}],
+    ids=["sensitive keys only", "AES keys only", "no correct block"],
+)
+def test_a_leak_is_seen_although_the_first_template_is_refused(
+    monkeypatch: pytest.MonkeyPatch, options: dict[str, Any]
+) -> None:
+    with pytest.raises(pytest.fail.Exception, match="an attacker can recover"):
+        _run(monkeypatch, _Module(_own("no separator"), **options))
+    if "refuses" not in options:
+        _run(monkeypatch, _Module(GOOD["same code"], **options))
+
+
+def test_the_keys_of_a_sensitive_template_are_compared_by_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bad = LEAKS["implicit, other length for 00 02"][1]
+    with pytest.raises(pytest.fail.Exception, match="a key of 16 bytes"):
+        _run(monkeypatch, _Module(bad, only_sensitive=True))
+
+
+@pytest.mark.parametrize(
+    ("bad", "options", "reason", "text"),
     [
-        ("refuses all", "not_operational", "before the bad ones was refused"),
-        ("breaks", "not_operational", "after the bad ones was refused"),
-        ("always the same key", "honest_deviation", "nor visibly an unrelated key"),
-        ("accepts a few", "honest_deviation", "nor visibly an unrelated key"),
-        ("other code for short padding", "honest_deviation", "only the padding was too short"),
-        ("starts up", "honest_deviation", "differ a little"),
+        ("same code", {"refuses": range(99)}, "not_operational", "before the bad ones was refused"),
+        ("same code", {"refuses": (2,)}, "not_operational", "after the bad ones was refused"),
+        ("implicit", {"only_sensitive": True}, "honest_deviation", "cannot be read"),
+        ("one key", {}, "honest_deviation", "often the same key"),
+        ("new key each time", {}, "honest_deviation", "when the same block came again"),
     ],
 )
-def test_what_proves_nothing_is_recorded(
-    monkeypatch: pytest.MonkeyPatch, behaviour: str, reason: str, text: str
+def test_what_is_no_leak_but_not_in_order_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, bad: str, options: dict[str, Any], reason: str, text: str
 ) -> None:
+    others: dict[str, Callable[[bytes], Answer]] = {
+        "one key": lambda _b: (CKR_OK, bytes(16)),
+        "new key each time": lambda _b: (CKR_OK, secrets.token_bytes(32)),
+    }
     with pytest.raises(pytest.xfail.Exception, match=text):
-        _run(monkeypatch, behaviour)
+        _run(monkeypatch, _Module((GOOD | others)[bad], **options))
     assert get_records()[-1].reason == reason
 
 
-def test_keys_that_cannot_be_read_prove_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(pytest.xfail.Exception, match="nor visibly"):
-        _run(monkeypatch, "implicit", readable=False)
+@pytest.mark.parametrize(
+    ("module", "reason", "kind"),
+    [
+        (_Module(GOOD["same code"], key=bytes(31)), "wrong_result", "crypto"),
+        (_Module(lambda _b: (0x7777, b"")), "self_contradiction", "metadata"),
+    ],
+    ids=["wrong key", "undefined code"],
+)
+def test_a_wrong_answer_fails(
+    monkeypatch: pytest.MonkeyPatch, module: _Module, reason: str, kind: str
+) -> None:
+    with pytest.raises(pytest.fail.Exception):
+        _run(monkeypatch, module)
+    record = get_records()[-1]
+    assert (record.reason, record.kind) == (reason, kind)
 
 
-def test_codes_at_random_are_no_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Both categories get both codes, so the code says nothing about the block."""
-    _run(monkeypatch, "two codes at random")
+def test_a_vendor_code_is_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    _run(monkeypatch, _Module(lambda _b: (0x80000001, b"")))
 
 
-def test_nothing_forces_a_length_on_the_new_key(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_one_odd_code_is_no_leak(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[bytes] = []
+
+    def bad(block: bytes) -> Answer:
+        seen.append(block)
+        return int(CKR_FUNCTION_FAILED) if len(seen) == 2 else _BAD, b""
+
+    _run(monkeypatch, _Module(bad))
+
+
+def test_the_first_template_has_no_length_and_a_readable_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """With a length, a module refuses a correct block for a reason that is no leak."""
-    sizes: list[tuple[int, int]] = []
-    real = _Module.C_UnwrapKey
+    module = _run(monkeypatch, _Module(GOOD["same code"]))
+    names = {CKA_CLASS, CKA_KEY_TYPE, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTRACTABLE}
+    for given in module.templates:
+        assert set(given) == {int(name) for name in names}
+        assert given[int(CKA_SENSITIVE)] == b"\x00" and given[int(CKA_EXTRACTABLE)] == b"\x01"
 
-    def unwrap(self: _Module, session: Any, *args: Any) -> int:
-        attrs, count = args[4], args[5]
-        sizes.extend((int(attrs[i].type), int(attrs[i].ulValueLen)) for i in range(count))
-        return real(self, session, *args)
 
-    monkeypatch.setattr(_Module, "C_UnwrapKey", unwrap)
-    _run(monkeypatch, "same code")
-    assert {kind for kind, _size in sizes} == {0x000, 0x001, 0x100, 0x103, 0x162}
-    assert {size for _kind, size in sizes} == {1, ctypes.sizeof(CK_ULONG)}
+def test_the_blocks_are_what_their_names_say() -> None:
+    kinds = {
+        subject._NO_PREFIX: "none",
+        subject._PREFIX: "no separator",
+        subject._SHORT: "short",
+        subject._ZERO: "00",
+    }
+    for category, (_count, make) in subject._BAD_BLOCKS.items():
+        blocks = [make(_N, 256) for _ in range(200)]
+        assert {_kind(block) for block in blocks} == {kinds[category]}
+        assert {len(block) for block in blocks} == {256}
+        assert all(int.from_bytes(block, "big") < _N for block in blocks)
+    assert {_zero[1] for _zero in (subject._zero(256) for _ in range(200))} > {1}
+
+
+def test_chance_is_the_exact_test_of_fisher() -> None:
+    # The tea of Fisher: 4 of 4 and 3 of 4 right.
+    assert chance(4, 4, 0, 4) == pytest.approx(1 / 70)
+    assert chance(3, 4, 1, 4) == pytest.approx(17 / 70)
+    assert chance(0, 40, 5, 40) == 1
+
+
+def test_groups_that_are_alike_are_rarely_suspicious() -> None:
+    def group(size: int) -> list[frozenset[str]]:
+        return [frozenset({"yes" if secrets.randbelow(10) < 3 else "no"}) for _ in range(size)]
+
+    assert not any(tells_apart(group(80), group(80), subject._PROVEN) for _ in range(20))
+
+
+@pytest.mark.parametrize("leaks", [False, True])
+def test_new_blocks_decide_after_a_suspicious_first_look(leaks: bool) -> None:
+    """A difference in the first look alone is no proof, however large it is."""
+    asked: list[str] = []
+
+    def answers(category: str, count: int, rv: int) -> list[subject._Sample]:
+        make = subject._BAD_BLOCKS[category][1]
+        return [
+            subject._Sample(category, make(_N, 256), subject._Attempt(rv)) for _ in range(count)
+        ]
+
+    def more(category: str) -> list[subject._Sample]:
+        asked.append(category)
+        odd = leaks and category == subject._PREFIX
+        return answers(category, subject._SECOND_LOOK, _OTHER if odd else _BAD)
+
+    first = [
+        sample
+        for category, (count, _make) in subject._BAD_BLOCKS.items()
+        for sample in answers(category, count, _OTHER if category == subject._PREFIX else _BAD)
+    ]
+    if leaks:
+        with pytest.raises(pytest.fail.Exception, match="gave"):
+            subject._look_alike_or_fail(first, more)
+    else:
+        subject._look_alike_or_fail(first, more)
+    assert asked == [subject._PREFIX, subject._NO_PREFIX]
