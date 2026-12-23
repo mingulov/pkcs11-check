@@ -133,35 +133,38 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # fail_as with a named operation; no unsafe state is added.
 # The check that a token URI still names the opened token adds one fail_as and one
 # unresolved site (three states). Nothing is removed and no unsafe state changes.
+# The buffer, copy, repeated-attribute, derive-permission and closed-session checks
+# add their own findings. Findings of shared helpers only gain the new callers: no
+# earlier state is lost, and the 22 unsafe states keep their identities.
 _PINNED = CensusDigest(
-    total=2612,
-    candidate_total=2056,
+    total=2639,
+    candidate_total=2077,
     file_total=304,
     statuses=(
-        ("explicit_mechanism_grouping", 795),
+        ("explicit_mechanism_grouping", 800),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 556),
-        ("safe_mechanism_free_readback", 313),
-        ("unresolved", 890),
+        ("non_readback", 562),
+        ("safe_mechanism_free_readback", 314),
+        ("unresolved", 905),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2154),
+        ("explicit_mechanism_grouping", 2217),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1844),
-        ("safe_mechanism_free_readback", 3385),
-        ("unresolved", 2664),
+        ("non_readback", 1863),
+        ("safe_mechanism_free_readback", 3426),
+        ("unresolved", 2740),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="4ed7f4ebba767b1b59ec5c6daf834403ceb7f459aa4c6219c8f8546bf502f4f6",
-    candidate_digest="73a1847e596f2477cf1ae8deff43fdbeb6979dc208c1674407ae029f9141520d",
+    digest="5badc286f175faa7816ef6cf963d36c34ac67256839d07fe3043252b6ce7375b",
+    candidate_digest="823f07603943c192503b7ca823342a4f210078d3f8ab1ee72dd3f7da56db6d80",
     direct_emitter_census=(
-        ("assert_correct", 297),
-        ("classify", 587),
-        ("fail_as", 514),
-        ("record_as", 490),
-        ("xfail_as", 416),
+        ("assert_correct", 299),
+        ("classify", 589),
+        ("fail_as", 516),
+        ("record_as", 499),
+        ("xfail_as", 426),
     ),
 )
 
