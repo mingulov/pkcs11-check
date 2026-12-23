@@ -65,7 +65,7 @@ MESSAGES = 4
 CONTROL_BUDGET = 5.0
 THREADED_BUDGET = 10.0
 LOCK_TIMEOUT = 20.0
-START_TIMEOUT = 60.0
+START_TIMEOUT = 30.0  # well inside the limit of the whole probe
 
 
 class _Mutex:
