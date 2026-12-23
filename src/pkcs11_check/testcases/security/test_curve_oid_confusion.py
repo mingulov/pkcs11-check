@@ -29,20 +29,31 @@ Refer: SEC1:2009 §2.5 ("Elliptic Curve Domain Parameters"), RFC 5480 §2,
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, decode_dss_signature
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from pkcs11_check import compliance
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, to_ubyte_buf
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_EC_POINT,
     CKA_VERIFY,
+    CKM_ECDSA,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
+    CKR_OK,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -198,3 +209,214 @@ class TestCurveOidConfusion:
         valid_point: bytes = bytes(point_or_missing)
 
         _probe_malformed_ec_params(rs, malformed_params, valid_point, label)
+
+
+# ---------------------------------------------------------------------------
+# Malformed CKA_EC_POINT on a valid curve
+# ---------------------------------------------------------------------------
+
+_POINT_CURVES: dict[str, tuple[ec.EllipticCurve, int]] = {
+    # name -> (curve, group order n)
+    "secp256r1": (
+        ec.SECP256R1(),
+        0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551,
+    ),
+    "secp521r1": (
+        ec.SECP521R1(),
+        int(
+            "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            "fa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
+            16,
+        ),
+    ),
+}
+_BAD_POINTS = ("off_curve", "truncated", "bad_der_length", "infinity")
+_BAD_POINT_RVS = (CKR_ATTRIBUTE_VALUE_INVALID, CKR_PUBLIC_KEY_INVALID)
+_DIGEST = bytes(range(1, 33))
+
+
+def _der_octets(data: bytes, declared: int | None = None) -> bytes:
+    """DER OCTET STRING of *data*; *declared* overrides the length written."""
+    length = len(data) if declared is None else declared
+    return bytes([0x04, length] if length < 128 else [0x04, 0x81, length]) + data
+
+
+def _encode_point(point: bytes, der: bool) -> bytes:
+    return _der_octets(point) if der else point
+
+
+def _malformed_point(kind: str, point: bytes, der: bool) -> bytes:
+    if kind == "off_curve":
+        return _encode_point(point[:-1] + bytes([point[-1] ^ 1]), der)
+    if kind == "truncated":
+        return _encode_point(point[:-1], der)
+    if kind == "bad_der_length":
+        return _der_octets(point, len(point) + 1)
+    return _encode_point(b"\x00", der)  # the point at infinity
+
+
+def _is_point(curve: ec.EllipticCurve, value: bytes) -> bool:
+    """Whether *value*, raw or DER-wrapped, is a point of *curve*."""
+    candidates = [value]
+    for head in (2, 3):
+        if value[:1] == b"\x04" and value == _der_octets(value[head:]):
+            candidates.append(value[head:])
+    for candidate in candidates:
+        try:
+            ec.EllipticCurvePublicKey.from_encoded_point(curve, candidate)
+        except ValueError:
+            continue
+        return True
+    return False
+
+
+def _raw_signature(r: int, s: int, order: int) -> bytes:
+    size = (order.bit_length() + 7) // 8
+    return r.to_bytes(size, "big") + s.to_bytes(size, "big")
+
+
+def _verify(rs: Any, key: int, signature: bytes) -> tuple[int, int]:
+    """Return (C_VerifyInit rv, C_Verify rv); C_Verify is CKR_OK only if it ran and passed."""
+    mech = mech_simple(CKM_ECDSA)
+    init = int(rs.raw.C_VerifyInit(rs.sh, mech.byref(), key))
+    if init != CKR_OK:
+        return init, init
+    data, sig = to_ubyte_buf(_DIGEST), to_ubyte_buf(signature)
+    return init, int(rs.raw.C_Verify(rs.sh, data, len(_DIGEST), sig, len(signature)))
+
+
+class TestMalformedECPoint:
+    """A malformed CKA_EC_POINT on a supported curve must not become a usable key."""
+
+    @pytest.mark.parametrize("kind", _BAD_POINTS)
+    @pytest.mark.parametrize("curve_name", sorted(_POINT_CURVES))
+    def test_malformed_ec_point_import(
+        self, p11_raw_session: Any, curve_name: str, kind: str
+    ) -> None:
+        """Import a broken public point after importing and using the valid one.
+
+        PKCS#11 v3.2 defines CKA_EC_POINT as the DER encoding of an ANSI X9.62 point, and
+        CKR_PUBLIC_KEY_INVALID "may be returned by C_CreateObject ... or by C_VerifyInit"
+        for a key that fails public key validation. So an import that is accepted is only a
+        deviation, unless the object then verifies a signature (the genuine one, or for the
+        point at infinity a forged one) or reads back as a different, valid key.
+        """
+        rs = p11_raw_session
+        skip_unless_create_object_supported(rs)
+        if not rs.has_mechanism("ECDSA"):
+            pytest.skip("CKM_ECDSA not supported")
+        curve, order = _POINT_CURVES[curve_name]
+        label = f"{curve_name} public key import with a {kind} CKA_EC_POINT"
+
+        private = ec.generate_private_key(curve)
+        point = private.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+        genuine = _raw_signature(
+            *decode_dss_signature(private.sign(_DIGEST, ec.ECDSA(Prehashed(hashes.SHA256())))),
+            order,
+        )
+
+        def import_point(value: bytes) -> int:
+            return import_ec_public_key_negotiated(
+                rs,
+                ec_params=encode_named_curve_parameters(curve_name),
+                ec_point=value,
+                attrs={CKA_VERIFY: True},
+                purpose=label,
+            )
+
+        # Control: the valid point imports (DER first, then raw) and verifies.
+        refusal: CkrAssertionError | None = None
+        for der in (True, False):
+            try:
+                control = import_point(_encode_point(point, der))
+                break
+            except CkrAssertionError as exc:
+                refusal = refusal or exc
+        else:
+            assert refusal is not None
+            if refusal.rv in (CKR_CURVE_NOT_SUPPORTED, CKR_DOMAIN_PARAMS_INVALID):
+                pytest.skip(f"{curve_name} not supported: {ckr_name(refusal.rv)}")
+            xfail_as(
+                "not_operational",
+                label=f"{label}: valid point refused",
+                operation="C_CreateObject",
+                actual=refusal.rv,
+            )
+        try:
+            init, verified = _verify(rs, control, genuine)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, control)
+        if verified != CKR_OK:
+            xfail_as(
+                "not_operational",
+                label=f"{label}: valid point does not verify its signature",
+                operation="C_VerifyInit" if init != CKR_OK else "C_Verify",
+                mechanism="CKM_ECDSA",
+                actual=verified,
+            )
+        if kind == "bad_der_length" and not der:
+            pytest.skip("module takes raw EC points, so there is no DER length to break")
+
+        try:
+            handle = import_point(_malformed_point(kind, point, der))
+        except CkrAssertionError as exc:
+            classify_negative_rv(
+                exc.rv,
+                _BAD_POINT_RVS,
+                label=label,
+                kind="crypto",
+                operation="C_CreateObject",
+            )
+            return
+
+        try:
+            signature, what = genuine, "the genuine signature"
+            if kind == "infinity":
+                # With Q = infinity anyone can sign: r = x(kG), s = e / k.
+                nonce = 0x1234567
+                r = ec.derive_private_key(nonce, curve).public_key().public_numbers().x % order
+                s = int.from_bytes(_DIGEST, "big") * pow(nonce, -1, order) % order
+                signature, what = _raw_signature(r, s, order), "a forged signature"
+            init, verified = _verify(rs, handle, signature)
+            if verified == CKR_OK:
+                fail_as(
+                    "accepted_invalid",
+                    kind="crypto",
+                    label=f"{label}: the imported object verified {what}",
+                    operation="C_Verify",
+                    mechanism="CKM_ECDSA",
+                    actual=verified,
+                )
+            stored: Any = None
+            with contextlib.suppress(CkrAssertionError):  # an unreadable point proves nothing
+                attrs = read_attributes(rs.raw, rs.sh, handle, [int(CKA_EC_POINT)])
+                stored = attr_or_record(
+                    attrs,
+                    int(CKA_EC_POINT),
+                    label=f"{label}: CKA_EC_POINT readback",
+                    reason="not_operational",
+                    inherit_mechanism=False,
+                )
+            if isinstance(stored, bytes) and _is_point(curve, stored):
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label=f"{label}: the object reads back as a different, valid point",
+                    operation="C_GetAttributeValue",
+                )
+            if init == CKR_PUBLIC_KEY_INVALID and kind in ("off_curve", "infinity"):
+                compliance.note(
+                    f"{label}: accepted, then refused at C_VerifyInit with CKR_PUBLIC_KEY_INVALID",
+                    compliance.ComplianceLevel.STANDARD,
+                )
+                return
+            xfail_as(
+                "honest_deviation",
+                kind="crypto",
+                label=f"{label}: accepted at import",
+                operation="C_CreateObject",
+                actual=CKR_OK,
+                summary=f"{label}: accepted at import; verify then gave {ckr_name(verified)}",
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, handle)
