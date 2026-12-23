@@ -15,7 +15,9 @@ from collections.abc import Callable, Mapping
 from ctypes import byref
 from typing import Any
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import mech_simple, template
 from pkcs11_check.raw.recipes import (
     _note_key,
@@ -114,7 +116,32 @@ def _generate(raw: Any, sh: int, key_type: int, size: int, attrs: Mapping[Any, A
             return None
         raise
     _note_key("C_GenerateKey", key.value, asked)
+    if CKA_VALUE_LEN in asked:
+        made: Any = None
+        try:
+            made = read_attributes(raw, sh, key.value, [CKA_VALUE_LEN]).get(CKA_VALUE_LEN)
+        except CkrAssertionError:
+            pass  # audit-ok: a module that does not tell the length proves nothing about it
+        if isinstance(made, int):
+            _check_size(raw, sh, key.value, mechanism, size, made)
     return key.value
+
+
+def _check_size(raw: Any, sh: int, key: int, mechanism: int, size: int, made: int) -> None:
+    """Fail if the generated key has another size than it was asked for with."""
+    if made == size:
+        return
+    destroy_quietly(raw, sh, key)
+    fail_as(
+        "wrong_result",
+        kind="metadata",
+        label="generated key size",
+        operation="C_GenerateKey",
+        mechanism=MECHANISM_NAMES.get(mechanism, f"0x{mechanism:08x}"),
+        expected=size,
+        actual=made,
+        summary=f"C_GenerateKey made a key of {made} bytes, but was asked for {size}",
+    )
 
 
 def _generate_readable(
@@ -132,7 +159,10 @@ def _generate_readable(
     finally:
         if not given:
             destroy_quietly(raw, sh, key)
-    return (key, value) if isinstance(value, bytes) and value else None
+    if not isinstance(value, bytes) or not value:
+        return None
+    _check_size(raw, sh, key, _KEYGEN[int(key_type)], size, len(value))
+    return key, value
 
 
 def generated_instead(

@@ -3,8 +3,9 @@
 A token may allow one open session, very few, or only read-only ones (``CK_TOKEN_INFO``
 ``ulMaxSessionCount`` / ``ulMaxRwSessionCount``). Every helper here acts only after
 ``CKR_SESSION_COUNT``; any other answer keeps its meaning. The refusal is checked against
-the token info first: a token that refuses below its own declared maximum, or declares no
-practical limit, is recorded as a failure.
+the token info first: a token that declares no practical limit fails. A maximum is what one
+application may open, and the refusal is about the whole token, so a refusal below it proves
+nothing: other applications may have the rest. The report then has a note.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -50,20 +52,22 @@ def check_session_count_refusal(raw: Any, slot_id: int, *, flags: int, held: int
     info = CK_TOKEN_INFO()
     if read is None or read(slot_id, byref(info)) != CKR_OK:
         return  # nothing contradicts the refusal
+    flags = int(flags)
     limits = [(int(info.ulMaxSessionCount), int(info.ulSessionCount))]
     if flags & CKF_RW_SESSION:
         limits.append((int(info.ulMaxRwSessionCount), int(info.ulRwSessionCount)))
-    for most, now in limits:
-        if most in _UNKNOWN:
-            return
-        if most != int(CK_EFFECTIVELY_INFINITE) and (now in _UNKNOWN or max(now, held) >= most):
-            return
-    declared = ", ".join(
-        "no practical limit"
-        if most == int(CK_EFFECTIVELY_INFINITE)
-        else f"at most {most} with {now} open"
-        for most, now in limits
-    )
+    finite = [(most, now) for most, now in limits if most != int(CK_EFFECTIVELY_INFINITE)]
+    if any(most in _UNKNOWN or now in _UNKNOWN or max(now, held) >= most for most, now in finite):
+        return
+    if finite:
+        declared = ", ".join(f"at most {most} with {now} open" for most, now in finite)
+        text = (
+            f"C_OpenSession returned CKR_SESSION_COUNT, but the token declares {declared} by "
+            "this application; other applications may have the rest"
+        )
+        if all(each.description != text for each in get_notes()):
+            note(text, ComplianceLevel.STANDARD, reference="PKCS#11 CK_TOKEN_INFO")
+        return
     classification.fail_as(
         "self_contradiction",
         kind="metadata",
@@ -73,7 +77,7 @@ def check_session_count_refusal(raw: Any, slot_id: int, *, flags: int, held: int
         inherit_mechanism=False,
         expected=CKR_OK,
         actual=int(CKR_SESSION_COUNT),
-        summary=f"C_OpenSession returned CKR_SESSION_COUNT, but the token declares {declared}",
+        summary="C_OpenSession returned CKR_SESSION_COUNT, but the token declares no limit",
         detail={"limits": limits, "held": held, "flags": flags},
     )
 

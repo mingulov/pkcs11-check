@@ -78,9 +78,11 @@ from pkcs11_check.raw.types_std import (
     CKO_PRIVATE_KEY,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
+    CKR_RANDOM_NO_RNG,
     CKR_SESSION_CLOSED,
     CKR_SESSION_COUNT,
     CKR_SESSION_HANDLE_INVALID,
@@ -113,6 +115,7 @@ from pkcs11_check.testcases._so_login import (
     skip_if_so_pin_rejected,
 )
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import token_has_no_generator
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     classify_lifecycle_effect,
@@ -1975,6 +1978,37 @@ class TestLogoutWithoutLogin:
 # ---------------------------------------------------------------------------
 
 
+def _judge_closed_handle(function: str, rv: int) -> None:
+    """``function`` got the handle of a session that was closed."""
+    if rv == CKR_OK:
+        from pkcs11_check.compliance import ComplianceLevel, note
+
+        note(
+            f"{function} returned CKR_OK on a closed session handle "
+            "(spec requires CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED)",
+            ComplianceLevel.NOT_RECOMMENDED,
+            reference="PKCS#11 spec session-management functions",
+        )
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"{function}:stale-session-handle",
+            operation=function,
+            mechanism=None,
+            inherit_mechanism=False,
+            actual=rv,
+            expected=[CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED],
+            summary=(
+                f"Module returns CKR_OK on {function} with a stale (closed) session handle "
+                "(spec requires CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED)"
+            ),
+        )
+    assert rv in (
+        CKR_SESSION_HANDLE_INVALID,
+        CKR_SESSION_CLOSED,
+    ), f"Expected SESSION_HANDLE_INVALID or SESSION_CLOSED, got {ckr_name(rv)}"
+
+
 class TestSessionContextManager:
     """Verify session open/close lifecycle."""
 
@@ -1985,7 +2019,8 @@ class TestSessionContextManager:
         CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED per the PKCS#11 spec
         session-management functions.
 
-        Asked with C_GetSessionInfo, which every module has. A module that takes a closed
+        Asked with C_GetSessionInfo, which every module has, and with C_GenerateRandom: some
+        modules check the handle in the one and not in the other. A module that takes a closed
         handle (handle reuse or session ID recycling) contradicts its own C_CloseSession.
         """
         rs = p11_raw_session
@@ -1995,33 +2030,13 @@ class TestSessionContextManager:
         close_session_quietly(rs.raw, test_sh)
 
         # Session should be closed - operations should fail
-        rv2 = rs.raw.C_GetSessionInfo(test_sh, byref(CK_SESSION_INFO()))
-        if rv2 == CKR_OK:
-            from pkcs11_check.compliance import ComplianceLevel, note
-
-            note(
-                "C_GetSessionInfo returned CKR_OK on a closed session handle "
-                "(spec requires CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED)",
-                ComplianceLevel.NOT_RECOMMENDED,
-                reference="PKCS#11 spec session-management functions",
-            )
-            fail_as(
-                "self_contradiction",
-                kind="lifecycle",
-                label="C_GetSessionInfo:stale-session-handle",
-                operation="C_GetSessionInfo",
-                actual=rv2,
-                expected=[CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED],
-                summary=(
-                    "Module returns CKR_OK on C_GetSessionInfo with a stale (closed) "
-                    "session handle (spec requires CKR_SESSION_HANDLE_INVALID or "
-                    "CKR_SESSION_CLOSED)"
-                ),
-            )
-        assert rv2 in (
-            CKR_SESSION_HANDLE_INVALID,
-            CKR_SESSION_CLOSED,
-        ), f"Expected SESSION_HANDLE_INVALID or SESSION_CLOSED, got {ckr_name(rv2)}"
+        _judge_closed_handle(
+            "C_GetSessionInfo", rs.raw.C_GetSessionInfo(test_sh, byref(CK_SESSION_INFO()))
+        )
+        rv = rs.raw.C_GenerateRandom(test_sh, (c_ubyte * 8)(), 8)
+        no_generator = rv in (CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED)
+        if not (no_generator and token_has_no_generator(rs)):
+            _judge_closed_handle("C_GenerateRandom", rv)
 
     def test_open_close_with_login(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Session with user login works end-to-end."""

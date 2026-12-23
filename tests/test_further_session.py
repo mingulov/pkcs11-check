@@ -31,8 +31,8 @@ RO = int(CKF_SERIAL_SESSION)
 RW = int(CKF_SERIAL_SESSION | CKF_RW_SESSION)
 
 # Declarations that cannot explain the refusal of a second session.
-BROKEN = [(5, 5), (INFINITE, INFINITE)]
-BROKEN_IDS = ["declares-more", "declares-no-limit"]
+BROKEN = [(INFINITE, INFINITE)]
+BROKEN_IDS = ["declares-no-limit"]
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +121,7 @@ def test_any_other_code_keeps_its_verdict(open_one: Callable[[Any], object]) -> 
     ],
     ids=["own", "alongside", "in-place"],
 )
-def test_a_refusal_below_the_declared_maximum_fails(
+def test_a_refusal_without_a_declared_maximum_fails(
     open_one: Callable[[Any], object], says: tuple[int, int]
 ) -> None:
     token = Token(1, says=says)
@@ -142,11 +142,33 @@ def test_an_unknown_count_may_have_reached_the_maximum() -> None:
     assert classification.get_records() == []
 
 
+def test_other_applications_may_hold_the_rest_of_the_sessions() -> None:
+    """The maximum and the count are those of one application, the refusal is of the token."""
+    token = Token(1, says=(5, 5))
+    with further.further_or_own_session(_rs(token)) as sh:
+        assert sh == FIXTURE_SESSION
+    assert_skips(further.open_alongside, _rs(token))
+    _only_own(token)
+    assert classification.get_records() == []
+    (only,) = compliance.get_notes()
+    assert "at most 5 with 1 open" in only.description
+
+
 def test_the_writer_maximum_does_not_explain_a_read_only_refusal() -> None:
     token = Token(9, 1)
     further.check_session_count_refusal(token, 0, flags=RW)
+    assert compliance.get_notes() == []
+    further.check_session_count_refusal(token, 0, flags=RO)
+    assert len(compliance.get_notes()) == 1
+
+
+def test_the_finding_can_be_sent_to_another_process() -> None:
+    token = Token(1, says=(INFINITE, INFINITE))
+    flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
     with pytest.raises(pytest.fail.Exception):
-        further.check_session_count_refusal(token, 0, flags=RO)
+        further.check_session_count_refusal(token, 0, flags=flags)
+    (record,) = classification.get_records()
+    assert record.detail is not None and type(record.detail["flags"]) is int
 
 
 def test_a_reader_is_used_where_no_second_writer_fits() -> None:
@@ -306,5 +328,5 @@ def test_a_finalize_leg_uses_the_sessions_there_are(monkeypatch: pytest.MonkeyPa
 
 def test_a_finalize_leg_reports_a_broken_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(pytest.fail.Exception):
-        _finalize(monkeypatch, Token(9))
+        _finalize(monkeypatch, Token(9, says=(INFINITE, INFINITE)))
     _reported_as_broken()

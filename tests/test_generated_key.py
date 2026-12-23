@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check import compliance
+from pkcs11_check import classification, compliance
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError, ever_accepted
 from pkcs11_check.testcases import _generated_key as gk
@@ -17,10 +17,13 @@ from pkcs11_check.testcases._import_negotiation import RefusedImportError
 
 
 @pytest.fixture(autouse=True)
-def _clean() -> Iterator[None]:
+def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     compliance.clear_notes()
+    classification.clear()
     before = set(ever_accepted)
+    monkeypatch.setattr(gk, "read_attributes", lambda *_a: {ck.CKA_VALUE_LEN: 32})
     yield
+    classification.clear()
     compliance.clear_notes()
     ever_accepted.clear()
     ever_accepted.update(before)
@@ -140,6 +143,35 @@ def test_the_value_is_read_back_when_a_test_compares_with_it(
         _rs(_Raw()), _raising(_refusal()), key_type=ck.CKK_AES, value=b"i" * 32
     )
     assert got == (77, b"v" * 32)
+
+
+@pytest.mark.parametrize("known_value", [True, False])
+def test_a_generated_key_of_another_size_fails(
+    monkeypatch: pytest.MonkeyPatch, known_value: bool
+) -> None:
+    made = {ck.CKA_VALUE: b"v" * 16} if known_value else {ck.CKA_VALUE_LEN: 16}
+    monkeypatch.setattr(gk, "read_attributes", lambda *_a: made)
+    raw = _Raw()
+    with pytest.raises(pytest.fail.Exception, match="a key of 16 bytes, but was asked for 32"):
+        if known_value:
+            gk.secret_key_with_known_value(
+                _rs(raw), _raising(_refusal()), key_type=ck.CKK_AES, value=b"i" * 32
+            )
+        else:
+            _get(raw, _raising(_refusal()))
+    (record,) = classification.get_records()
+    assert (record.reason, record.mechanism) == ("wrong_result", "CKM_AES_KEY_GEN")
+    assert raw.destroyed == [77]
+
+
+def test_a_length_that_the_module_does_not_tell_proves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(*_a: Any) -> Any:
+        raise CkrAssertionError("refused", ck.CKR_ATTRIBUTE_TYPE_INVALID, "C_GetAttributeValue")
+
+    monkeypatch.setattr(gk, "read_attributes", refuse)
+    assert _get(_Raw(), _raising(_refusal())) == 77
 
 
 def test_an_unreadable_value_keeps_the_verdict_of_the_import(
