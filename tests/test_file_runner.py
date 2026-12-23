@@ -7090,7 +7090,8 @@ def test_run_isolated_pytest_units_applies_baseline_deselects_on_initial_file_ru
     )
 
     assert exit_code == 0
-    assert seen["text"] == "test_a.py::test_disabled\n"
+    # Absolute, so that the child finds it under any pytest rootdir.
+    assert seen["text"] == f"{Path('test_a.py').resolve().as_posix()}::test_disabled\n"
 
 
 def test_run_isolated_pytest_units_merges_baseline_deselects_into_retry_loop(
@@ -7164,11 +7165,10 @@ def test_run_isolated_pytest_units_merges_baseline_deselects_into_retry_loop(
     )
 
     assert exit_code == 1
-    assert calls[0] == ("test_a.py", "test_a.py::baseline_disabled\n")
+    disabled = f"{Path('test_a.py').resolve().as_posix()}::baseline_disabled\n"
+    assert calls[0] == ("test_a.py", disabled)
     assert calls[2][0] == "test_a.py"
-    assert calls[2][1] == (
-        "test_a.py::baseline_disabled\ntest_a.py::test_culprit\ntest_a.py::test_done\n"
-    )
+    assert calls[2][1] == f"{disabled}test_a.py::test_culprit\ntest_a.py::test_done\n"
 
 
 def test_run_isolated_pytest_units_filters_disabled_tests_when_escalating_file(
