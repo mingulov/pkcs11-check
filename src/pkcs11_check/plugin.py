@@ -228,8 +228,11 @@ from pkcs11_check._vector_effect import (
     pytest_runtest_makereport_vectors as pytest_runtest_makereport_vectors,
 )
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
+from pkcs11_check.core.disabled_baseline import format_unresolved_moves
+from pkcs11_check.core.moved_tests import MovedTestsError
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
 from pkcs11_check.core.test_selection import (
+    DisabledMatcher,
     _resolve_candidate_file,
     compute_collection_sha256,
     get_testcases_root,
@@ -744,6 +747,30 @@ def baseline_deselected_count() -> int | None:
     return _BASELINE_DESELECTED_COUNT
 
 
+def _disabled_item_matcher(
+    config: pytest.Config, disabled_nodeids: set[str], items: list[pytest.Item]
+) -> tuple[DisabledMatcher, list[tuple[pytest.Item, tuple[str, str], str, str]]]:
+    """The shared disabled decision over this collection, with each item's identity."""
+    keys: list[tuple[pytest.Item, tuple[str, str], str, str]] = []
+    for item in items:
+        item_path = getattr(item, "path", None)
+        file_key = str(Path(item_path).resolve()) if item_path is not None else ""
+        raw = normalize_nodeid(item.nodeid)
+        canonical = normalize_nodeid(_absolute_nodeid(file_key, item.nodeid)) if file_key else raw
+        keys.append((item, (raw, canonical), file_key, raw.partition("::")[2]))
+    try:
+        matcher = prepare_selection_matcher(disabled_nodeids, [forms for _i, forms, _f, _t in keys])
+    except MovedTestsError as exc:
+        raise pytest.UsageError(str(exc)) from exc
+    for line in format_unresolved_moves(matcher.unresolved_moves):
+        reporter = config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line(f"Warning: {line}")
+        else:
+            sys.stderr.write(f"Warning: {line}\n")
+    return matcher, keys
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Apply collection-safe static skips and file-based deselection."""
     if items and config.getoption("p11_profile_disposable_receipt", default=None) is not None:
@@ -773,6 +800,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             ) from exc
 
     if selection_manifest:
+        if deselect_nodeids:
+            # Add the new spelling of each entry whose file moved.
+            deselect_nodeids = set(
+                _disabled_item_matcher(config, deselect_nodeids, items)[0].disabled
+            )
         try:
             selection = load_case_selection(
                 selection_manifest,
@@ -863,18 +895,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         # isolated planners, so a source-layout baseline also excludes
         # its installed-layout twin in non-isolated runs. The banner
         # reports actual removals, never input size.
-        pairs: list[tuple[str, str]] = []
-        keys: list[tuple[pytest.Item, tuple[str, str], str, str]] = []
-        for item in items:
-            item_path = getattr(item, "path", None)
-            file_key = str(Path(item_path).resolve()) if item_path is not None else ""
-            raw = normalize_nodeid(item.nodeid)
-            canonical = (
-                normalize_nodeid(_absolute_nodeid(file_key, item.nodeid)) if file_key else raw
-            )
-            pairs.append((raw, canonical))
-            keys.append((item, (raw, canonical), file_key, raw.partition("::")[2]))
-        matcher = prepare_selection_matcher(set(deselect_nodeids), pairs)
+        matcher, keys = _disabled_item_matcher(config, deselect_nodeids, items)
         remaining: list[pytest.Item] = []
         deselected: list[pytest.Item] = []
         for item, forms, file_key, tail in keys:

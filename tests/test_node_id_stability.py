@@ -111,6 +111,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core import nodeids
+from pkcs11_check.core.moved_tests import parse_moved_tests
 from tests._git_guard import requires_git_tracked_files
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -297,7 +298,7 @@ def undeclared_removals(
     for source, dest, idx in claimed:
         by_dest.setdefault(dest, []).append((source, idx))
     for dest in sorted(by_dest):
-        sources = by_dest[dest]
+        sources = _without_earlier_places(by_dest[dest], records, rosters_by_tag)
         distinct = sorted({s for s, _ in sources})
         if len(distinct) >= 2:
             idxs = sorted({i for _, i in sources})
@@ -306,6 +307,49 @@ def undeclared_removals(
                 f"{len(distinct)} historical sources {distinct} (records {idxs})"
             )
     return missing
+
+
+def _without_earlier_places(
+    sources: list[tuple[str, int]],
+    records: list[dict[str, Any]],
+    rosters_by_tag: dict[str, frozenset[str]],
+) -> list[tuple[str, int]]:
+    """``sources`` without a test's own earlier place in a file that moved twice.
+
+    Only a record from :func:`_follow_repeated_moves` names later places, and
+    two ids that one roster holds together are two tests, never one.
+    """
+    ids = {source for source, _idx in sources}
+    kept: list[tuple[str, int]] = []
+    for source, idx in sources:
+        rec = records[idx]
+        later = {prefix + source.removeprefix(rec["old"]) for prefix in rec.get("via", ())}
+        if not any(_cooccurrence_tag(source, i, rosters_by_tag) is None for i in later & ids):
+            kept.append((source, idx))
+    return kept
+
+
+def _follow_repeated_moves(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The records with every whole-file move leading to the file's last place.
+
+    A file can move again, or back. Its older records then name a place that is
+    gone, so they are checked against where the product says the file is now.
+    The record of a file that is back at its old path has nothing to explain.
+    """
+    files = parse_moved_tests({"schema": 1, "records": records}).files
+    followed: list[dict[str, Any]] = []
+    later: dict[str, list[str]] = {}  # last place -> the old paths of later records
+    for rec in reversed(records):
+        old = rec["old"].removesuffix("::")
+        single = rec["type"] == "move" and rec["old"].endswith(".py::") and len(rec["new"]) == 1
+        if not single:
+            followed.insert(0, rec)
+        elif old in files:
+            via = later.setdefault(files[old], [])
+            if rec["old"] not in via:  # else a later record has the same old path
+                followed.insert(0, {**rec, "new": [f"{files[old]}::"], "via": list(via)})
+                via.append(rec["old"])
+    return followed
 
 
 def _load_rosters(glob_pattern: str = ROSTER_GLOB) -> dict[str, set[str]]:
@@ -321,6 +365,18 @@ def _load_rosters(glob_pattern: str = ROSTER_GLOB) -> dict[str, set[str]]:
 def _load_renames() -> dict[str, Any]:
     ref = resources.files("pkcs11_check.testcases.data") / "node-id-renames.json"
     return json.loads(ref.read_text(encoding="utf-8"))
+
+
+_HISTORICAL_SPLIT = (
+    "testcases/test_v30_session.py::TestSessionCancel::test_cancel_after_digest_init_subprocess"
+)
+
+
+def _historical_split() -> dict[str, Any]:
+    """The shipped split record, wherever later records put it in the ledger."""
+    (record,) = (rec for rec in _load_renames()["records"] if rec["old"] == _HISTORICAL_SPLIT)
+    assert record["type"] == "split"
+    return dict(record)
 
 
 def _assert_no_selector_brackets(nodeid: str, rec: dict[str, Any]) -> None:
@@ -888,19 +944,129 @@ def test_ledger_rejects_reverse_collision() -> None:
 
 
 def test_ledger_shipped_split_passes_strict() -> None:
-    """The shipped split record passes the strict ledger unchanged (spec acceptance)."""
+    """The shipped split record passes the strict ledger unchanged (spec acceptance).
+
+    The live tree and the complete live ledger are checked together by
+    ``test_no_undeclared_test_removals``.
+    """
     rosters = _load_rosters()
-    records = _load_renames()["records"]
-    assert len(records) == 1 and records[0]["type"] == "split"
+    split = _historical_split()
     stored_ids = set().union(*rosters.values())
     rosters_by_tag = {tag: frozenset(ids) for tag, ids in rosters.items()}
-    old = records[0]["old"]
-    news = records[0]["new"]
+    old = split["old"]
+    news = split["new"]
     assert old in stored_ids and not set(news) & stored_ids
     current_ids = (stored_ids - {old}) | set(news)
+    assert undeclared_removals(stored_ids, current_ids, [split], rosters_by_tag) == []
+    check_record_live(split, stored_ids, current_ids, rosters_by_tag)
+
+
+@pytest.mark.parametrize("move_first", [False, True])
+def test_ledger_accepts_the_split_next_to_a_file_move(move_first: bool) -> None:
+    """A whole-file move can be declared before or after the shipped split."""
+    rosters = _load_rosters()
+    split = _historical_split()
+    old_file, new_file = "testcases/test_sha3.py::", "testcases/moved/test_sha3.py::"
+    move = {
+        "type": "move",
+        "old": old_file,
+        "new": [new_file],
+        "reason": "synthetic",
+        "release": "x",
+        "reassess": False,
+    }
+    records = [move, split] if move_first else [split, move]
+    stored_ids = set(rosters[_GENESIS_TAG])
+    rosters_by_tag = {_GENESIS_TAG: frozenset(stored_ids)}
+    moved_ids = {i for i in stored_ids if i.startswith(old_file)}
+    assert moved_ids
+    current_ids = (
+        (stored_ids - moved_ids - {split["old"]})
+        | {new_file + i.removeprefix(old_file) for i in moved_ids}
+        | set(split["new"])
+    )
     assert undeclared_removals(stored_ids, current_ids, records, rosters_by_tag) == []
     for rec in records:
+        check_record_wellformed(rec)
         check_record_live(rec, stored_ids, current_ids, rosters_by_tag)
+    # Controls: a test lost during the move, and a move that did not happen.
+    lost = new_file + sorted(moved_ids)[0].removeprefix(old_file)
+    assert undeclared_removals(stored_ids, current_ids - {lost}, records, rosters_by_tag) == [
+        sorted(moved_ids)[0]
+    ]
+    with pytest.raises(AssertionError):
+        check_record_live(move, stored_ids, stored_ids, rosters_by_tag)
+
+
+_FIRST, _SECOND, _THIRD = (f"testcases/{place}test_a.py::" for place in ("", "x/", "y/"))
+
+
+def _file_move(old: str, new: str, release: str) -> dict[str, Any]:
+    return {
+        "type": "move",
+        "old": old,
+        "new": [new],
+        "reason": "synthetic",
+        "release": release,
+        "reassess": False,
+    }
+
+
+def _guard(records: list[dict[str, Any]], current: str, *stored: str) -> list[str]:
+    """Run the guard for a file with two tests; ``stored`` has one place per release."""
+    names = ("t1", "t2")
+    rosters = {f"v{n}": frozenset(p + t for t in names) for n, p in enumerate(stored)}
+    stored_ids = set().union(*rosters.values())
+    current_ids = {current + t for t in names}
+    records = _follow_repeated_moves(records)
+    for rec in records:
+        check_record_live(rec, stored_ids, current_ids, rosters)
+    return undeclared_removals(stored_ids, current_ids, records, rosters)
+
+
+def test_ledger_accepts_a_file_that_moved_twice() -> None:
+    records = [_file_move(_FIRST, _SECOND, "1"), _file_move(_SECOND, _THIRD, "2")]
+    assert _guard(records, _THIRD, _FIRST, _SECOND) == []
+    # A test that is lost on the way is still reported, at both of its places.
+    followed = _follow_repeated_moves(records)
+    rosters = {"v0": frozenset({_FIRST + "t"}), "v1": frozenset({_SECOND + "t"})}
+    stored = {_FIRST + "t", _SECOND + "t"}
+    assert undeclared_removals(stored, {_THIRD + "u"}, followed, rosters) == sorted(stored)
+    # Two tests that existed side by side did not become one.
+    together = {"v0": frozenset(stored)}
+    with pytest.raises(AssertionError, match="reverse collision"):
+        undeclared_removals(stored, {_THIRD + "t"}, followed, together)
+
+
+def test_ledger_accepts_a_file_that_moved_back() -> None:
+    records = [_file_move(_FIRST, _SECOND, "1"), _file_move(_SECOND, _FIRST, "2")]
+    assert _guard(records, _FIRST, _FIRST, _SECOND) == []
+    # The records in the wrong order name the wrong last place.
+    with pytest.raises(AssertionError):
+        _guard(records[::-1], _FIRST, _FIRST, _SECOND)
+
+
+def test_ledger_accepts_a_move_after_a_move_back() -> None:
+    records = [
+        _file_move(_FIRST, _SECOND, "1"),
+        _file_move(_SECOND, _FIRST, "2"),
+        _file_move(_FIRST, _THIRD, "3"),
+    ]
+    assert _guard(records, _THIRD, _FIRST, _SECOND, _FIRST) == []
+
+
+def test_ledger_rejects_a_move_to_an_unrelated_file() -> None:
+    """The product reads such a record; this guard keeps it out of a release."""
+    rosters = _load_rosters()
+    stored = set().union(*rosters.values())
+    old, unrelated = "testcases/test_sha3.py::", "testcases/test_digest.py::"
+    record = _file_move(old, unrelated, "x")
+    current = {i for i in stored if not i.startswith(old)}
+    by_tag = {tag: frozenset(ids) for tag, ids in rosters.items()}
+    records = _follow_repeated_moves([record])
+    with pytest.raises(AssertionError):
+        check_record_live(records[0], stored, current, by_tag)
+    assert undeclared_removals(stored, current, records, by_tag) == sorted(stored - current)
 
 
 def _assert_tree_import() -> None:
@@ -1137,6 +1303,7 @@ def test_no_undeclared_test_removals() -> None:
     # ledger must fail THIS node, not a droppable side test.
     for rec in records:
         check_record_wellformed(rec)
+    records = _follow_repeated_moves(records)
     stored_ids = set().union(*rosters.values())
     assert stored_ids, "pinned rosters are empty"
     rosters_by_tag = {tag: frozenset(ids) for tag, ids in rosters.items()}
@@ -2458,8 +2625,7 @@ def test_roster_row_trim_breaks_guard(tmp_path: Path) -> None:
     """
     src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
     data = json.loads(src.read_text(encoding="utf-8"))
-    rec = _load_renames()["records"][0]
-    assert rec["type"] == "split"
+    rec = _historical_split()
     trimmed = [
         n for n in data["nodeids"] if nodeids.test_level(nodeids.testcases_tail(n)) != rec["old"]
     ]

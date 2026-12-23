@@ -33,6 +33,8 @@ from pkcs11_check.cli._selection import (
     _build_list_selection_args,
     _opt_arg,
     effective_keyword,
+    follow_moved_targets,
+    print_unresolved_moves,
     pytest_filter_args,
 )
 from pkcs11_check.cli._selection import (
@@ -150,6 +152,7 @@ from pkcs11_check.core.file_runner import (
     write_junit_from_results_payload,
     write_quality_json_report,
 )
+from pkcs11_check.core.moved_tests import MovedTestsError
 from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.preflight import (
     PREFLIGHT_EVIDENCE_ENV,
@@ -3150,12 +3153,15 @@ def _run_planned_shard(
                 )
             except ShardPlanError:
                 return _pre_dispatch_terminal("drift", 2, "harness_or_config")
+            unresolved_moves: list[tuple[str, str]] = []
             exclusions = admission_exclusions(
                 forms,
                 disabled=set(disabled_set),
                 destructive_enabled=selection.destructive,
                 root=root,
+                unresolved_moves=unresolved_moves,
             )
+            print_unresolved_moves(unresolved_moves, console=console)
             roster = sorted(p for p, _d, _c, _m in forms if p not in exclusions)
             parents: dict[str, list[str]] = {}
             if plan.vector_files:
@@ -4924,6 +4930,11 @@ def test_command(
         slot, target_uri = worker_set.first.slot or 0, worker_set.first.uri
     else:
         target_uri = canonical_uri(ctx, uri) if uri is not None else None
+    try:
+        targets = follow_moved_targets(list(targets or []), console=console)
+    except MovedTestsError as exc:
+        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=2) from exc
     # Run timing (issue #138 provenance): captured at CLI start, finalized at
     # each reporting site. The selection spec is computed here too (raw
     # marker: the rebind below must not double-apply the slow expansion).
@@ -6628,6 +6639,7 @@ def test_command(
                         )
 
                 if disabled_nodeids:
+                    print_unresolved_moves(selection_plan.unresolved_moves, console=console)
                     # H-7 loud deselected-count reporting: excluded units never
                     # run and per-file deselections hide in child output, so
                     # print the banner and attach the machine-auditable block
