@@ -179,6 +179,21 @@ These can move verdicts in an existing report.
   failure. A bad ciphertext is expected to get a code that the standard
   lists for `C_DecapsulateKey`.
 - The SO access-level test fails when the SO sees a private object.
+- A module that cleanly refuses a step which a test only needs on the way
+  no longer fails that test. A mechanism the token does not list is a skip,
+  and one it lists but refuses is an expected failure that names the
+  function, the mechanism and the code. A device error, a wrong result, a
+  key that may not be used for what it was made for, and a refusal of
+  something the module accepted earlier in the same test still fail.
+- A module that refuses every form of a key import gets an expected failure
+  in each test that needs the key, and the end of the run says how many
+  imports were refused. In the vector tests the same refused import is not
+  sent again for every vector, which matters for a remote module.
+- Tests that need any cipher use AES-CBC on a token without AES-ECB, and
+  say so in the report. They used to be skipped.
+- Three tests that only need random numbers for one of several activities,
+  or that check the generator in a particular session, no longer fail or
+  disappear on a token without a random number generator.
 
 ### Fixed
 
@@ -325,6 +340,16 @@ These can move verdicts in an existing report.
   now an expected failure.
 - Findings for KEM and `C_VerifySignature` functions name the right section
   of PKCS#11 v3.2.
+- Object searches read until the module has nothing more to return. A module
+  may answer with fewer objects per call than asked for, and such a module
+  used to fail. One that repeats the same handles for ever is noted.
+- The test that a public session sees no private keys now logs out first and
+  looks only for private objects.
+- The control case of the concatenation key mechanisms gives a key type, as
+  PKCS#11 v3.2 requires.
+- RSA-PSS vectors judge `CKR_KEY_HANDLE_INVALID` and
+  `CKR_KEY_FUNCTION_NOT_PERMITTED` like the other signature vectors: an
+  expected failure with the code of the module.
 
 ### Migration
 
