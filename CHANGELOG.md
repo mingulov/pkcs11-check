@@ -70,8 +70,9 @@ verdicts you may be used to seeing change; see "Changed".
 - `test --worker-config FILE --workers N` shares the test files among
   several independent tokens of one module. A file stays whole and in
   order on one token, and results, retries and crash limits are those of a
-  run on one token. See "Using several tokens at once" in
-  `docs/commands.md`.
+  run on one token. `results.json` then has a `workers` block, and
+  `lost_targets` and `failed_worker` when a token was lost. See "Using
+  several tokens at once" in `docs/commands.md`.
 - Old test paths keep working after a whole test file moves to another
   directory: in a disabled-tests list, as an argument of `test` and
   `list-tests`, and in `compare-results` and `evidence-compare`, which
@@ -185,7 +186,7 @@ These can move verdicts in an existing report.
   or left out a file on `--resume` could still report
   `"incomplete": false`. It is now incomplete in every report format,
   and `unfinished_units` in `results.json` says how many files or tests
-  have no final result.
+  have no final result. Such a run can now exit 1 where it exited 0.
 - The check that the suite recovers from a lost initialization stopped
   with a Python error on a module that answers success with no slots
   after `C_Finalize`, as NSS does. It is now an expected failure that
@@ -270,8 +271,8 @@ These can move verdicts in an existing report.
   output.
 - With `--isolation auto`, a crash or timeout in a class or function given
   as a target hid the tests after it. They now run, as for a whole file,
-  and tests left out by the crash limit are named. All targets of one file
-  share that limit.
+  and tests left out by the crash limit are named. Class, function and test
+  targets of one file share that limit.
 - The crash limit no longer replaces a result that a test already has. A
   crash after a timeout in the same file is counted, and the remaining
   tests run.
@@ -281,6 +282,12 @@ These can move verdicts in an existing report.
   after a crash or timeout were not mentioned. They are now named in
   `unfinished_tests` and counted in `unfinished_units`, and the run is
   marked incomplete.
+- A module that ends the test process with an exit code of its own left the
+  remaining tests of the file unmentioned. They are now named in
+  `unfinished_tests`.
+- `compare-results` compared an incomplete run without saying so. It now
+  prints an `INCOMPLETE` line, and also counts the tests of shards that were
+  left out of a merge. The exit code is the same.
 - On Windows, `run-shard` now names the cases left out by the crash limit.
 - With `--isolation auto` or `file`, a class or function target, such as
   `test_digest.py::TestDigest`, and a test file outside the package could
@@ -299,6 +306,14 @@ These can move verdicts in an existing report.
 - `test_so_can_set_trusted` failed on a module that makes keys private by
   default, although an SO session cannot create a private key. The test now
   asks for a public one.
+- Tests that search for objects compared handle numbers, and blamed a module
+  that gives a found object a new handle, which the standard allows. They now
+  recognize the object by its attributes. This also finds an object returned
+  for a wrong search value when it has a new handle.
+- The application mutex checks reported a very slow module as hung. The
+  length of their messages now follows the speed of the module.
+- The private object access tests are skipped, with the reason, on a token
+  that allows one session or no write access.
 - A token without an SO user gives an expected failure in tests that log in
   as SO, not an error in the test.
 - An ML-KEM encapsulation that a module claims and then refuses with
