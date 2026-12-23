@@ -3,9 +3,10 @@
 PKCS#11 v3.2 section 6.13.7 says of ``ivGenerator`` and ``nonceGenerator``: "Each IV must be
 unique for a given session." So a repeat under one key fails inside one operation and also
 after a new ``C_MessageEncryptInit`` in the same session. The text promises nothing across two
-sessions, and "the initial IV counter is zero" even allows a counter to start again there. AES-GCM
-and AES-CCM still lose their protection (NIST SP 800-38D section 8), so such a repeat is a noted
-deviation. The first value is free: a counter starts at zero.
+sessions, and "the initial IV counter is zero" even allows a counter to start again there. So
+such a repeat is no violation of PKCS#11, but the messages lose their protection all the same
+(NIST SP 800-38D and 800-38C ask for uniqueness per key): it is a compliance note. The first
+value is free: a counter starts at zero.
 
 A repeat is proven by the output: all messages have the same plaintext and associated data, so
 ciphertext and tag are equal exactly when the IV that was used is equal.
@@ -86,6 +87,8 @@ class AeadCase:
     iv_buffer: str
     tag_buffer: str
     iv_field: str
+    #: Where NIST asks for an IV that is unique for the key, not only for the session.
+    unique_per_key: str
 
     def params(self, generator: CKG, fixed_bits: int) -> PackedMechanism:
         """Pack message parameters whose IV buffer holds PATTERN."""
@@ -122,8 +125,8 @@ class AeadCase:
             return False
 
 
-GCM = AeadCase("CKM_AES_GCM", CKM_AES_GCM, "iv", "tag", "pIv")
-CCM = AeadCase("CKM_AES_CCM", CKM_AES_CCM, "nonce", "mac", "pNonce")
+GCM = AeadCase("CKM_AES_GCM", CKM_AES_GCM, "iv", "tag", "pIv", "NIST SP 800-38D section 8")
+CCM = AeadCase("CKM_AES_CCM", CKM_AES_CCM, "nonce", "mac", "pNonce", "NIST SP 800-38C section 5.3")
 
 
 class Message(NamedTuple):
@@ -354,12 +357,18 @@ def judge(
         if not same:
             continue
         if any(m.operation == message.operation for m in same):
-            scope, reason = "within one operation", "wrong_result"
+            scope = "within one operation"
         elif any(m.session == message.session for m in same):
             scope = "after a new C_MessageEncryptInit in the same session"
-            reason = "wrong_result"
         else:
-            scope, reason = "in a second session", "honest_deviation"
+            note(
+                f"{case.name} {generator}: an IV was used again under the same key in a second "
+                "session. PKCS#11 asks for unique IVs in one session only, but two different "
+                "messages with one key and IV are no longer secret or authentic",
+                ComplianceLevel.NOT_RECOMMENDED,
+                reference=case.unique_per_key,
+            )
+            continue
         if scope in scopes:
             continue
         scopes.add(scope)
@@ -367,7 +376,7 @@ def judge(
             _finding(
                 case,
                 generator,
-                reason,
+                "wrong_result",
                 f"an IV was used again under the same key {scope}; the same plaintext gave the "
                 "same ciphertext and tag",
                 reported_ivs=[m.iv.hex() for m in messages],

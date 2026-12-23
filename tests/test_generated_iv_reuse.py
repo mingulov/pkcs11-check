@@ -231,9 +231,8 @@ def test_a_counter_that_restarts_at_init_fails(
 ) -> None:
     outcome, records = run(monkeypatch, RestartsAtInit(case))
     assert outcome == "fail"
-    assert [r.reason for r in records] == ["wrong_result", "honest_deviation"]
+    assert [r.reason for r in records] == ["wrong_result"]
     assert "after a new C_MessageEncryptInit in the same session" in records[0].label
-    assert "in a second session" in records[1].label
     detail = records[0].detail
     assert detail is not None
     assert detail["reported_ivs"] == ["00" * 12, "00" * 11 + "01", "00" * 12, "00" * 12]
@@ -242,13 +241,16 @@ def test_a_counter_that_restarts_at_init_fails(
 
 
 @CASES
-def test_a_counter_per_session_is_a_noted_deviation(
+def test_a_counter_per_session_is_noted_and_no_violation(
     monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase
 ) -> None:
-    """The standard promises a unique IV "for a given session" only."""
-    outcome, records = run(monkeypatch, RestartsInSession(case), ck.CKG_GENERATE_COUNTER)
-    assert (outcome, [r.reason for r in records]) == ("xfail", ["honest_deviation"])
-    assert "in a second session" in records[0].label
+    """PKCS#11 promises a unique IV "for a given session" only; NIST asks for more."""
+    module = RestartsInSession(case)
+    assert run(monkeypatch, module, ck.CKG_GENERATE_COUNTER) == ("pass", [])
+    (note,) = compliance.get_notes()
+    assert note.level is compliance.ComplianceLevel.NOT_RECOMMENDED
+    assert "in a second session" in note.description
+    assert note.reference.startswith("NIST SP 800-38D" if case is giv.GCM else "NIST SP 800-38C")
 
 
 @CASES
