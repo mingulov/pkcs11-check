@@ -105,6 +105,9 @@ key_facts: dict[int, tuple[object, ...]] = {}
 #: What a key may be used for, by handle.
 key_uses: dict[int, frozenset[int]] = {}
 
+#: The mechanisms that a key allows, by handle, if it does not allow all.
+key_mechanisms: dict[int, frozenset[int]] = {}
+
 #: The use that each function needs of its keys. A key without it may be refused with any code.
 _NEEDED_USE: dict[str, tuple[int, ...]] = {
     "C_DecapsulateKey": (int(CKA_DECAPSULATE),),
@@ -128,19 +131,25 @@ _NEEDED_USE: dict[str, tuple[int, ...]] = {
 }
 
 
-def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | None:
-    """What matters to ``function`` about the key that it gets as its key number ``place``."""
+def key_for(
+    function: str, handle: int, mechanism: int | None, place: int = 0
+) -> tuple[object, ...] | None:
+    """What matters to a call about the key that it gets as its key number ``place``."""
     facts = key_facts.get(handle)
     needed = _NEEDED_USE.get(function, ())
     if facts is None or place >= len(needed):
         return facts
-    return (*facts, needed[place] in key_uses.get(handle, ()))
+    # The list of a key is about the mechanisms it is used with, not about being wrapped.
+    listed = key_mechanisms.get(handle) if place == 0 else None
+    forbidden = listed is not None and mechanism not in listed
+    return (*facts, needed[place] in key_uses.get(handle, ()), forbidden)
 
 
 def forget_key(handle: int) -> None:
     """What was known about the key of ``handle`` is no longer true."""
     key_facts.pop(handle, None)
     key_uses.pop(handle, None)
+    key_mechanisms.pop(handle, None)
 
 
 #: The session in which each of these keys was made: closing it may free their handles.
@@ -315,6 +324,7 @@ def session_gone(session: int | None) -> None:
     if session is None:
         key_facts.clear()
         key_uses.clear()
+        key_mechanisms.clear()
 
 
 def note_accepted(asked: Asked) -> None:
@@ -421,6 +431,7 @@ __all__ = [
     "forget_key",
     "key_facts",
     "key_for",
+    "key_mechanisms",
     "key_uses",
     "last_call",
     "new_handle",

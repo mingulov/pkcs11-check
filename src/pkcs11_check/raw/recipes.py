@@ -42,6 +42,7 @@ from .rv import (
     is_vendor_defined_ckr,
     key_facts,
     key_for,
+    key_mechanisms,
     key_uses,
 )
 from .same_object import read_or_none, with_known_handles
@@ -645,7 +646,6 @@ _NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
 _LIMITS = tuple(
     int(attr)
     for attr in (
-        CKA_ALLOWED_MECHANISMS,
         CKA_ALWAYS_AUTHENTICATE,
         CKA_DERIVE_TEMPLATE,
         CKA_END_DATE,
@@ -742,6 +742,11 @@ def _note_key(
     )
     kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
     key_facts[int(handle)] = (*kind, size, exponent, ordinary, limits)
+    allowed = given_as.get(int(CKA_ALLOWED_MECHANISMS))
+    key_mechanisms.pop(int(handle), None)
+    if allowed is not None:  # a list in a form that is not read here allows nothing for sure
+        listed = allowed if isinstance(allowed, list | tuple) else ()
+        key_mechanisms[int(handle)] = frozenset(int(each) for each in listed)
     key_uses[int(handle)] = frozenset(attr for attr, value in given_as.items() if value == 1)
 
 
@@ -3144,7 +3149,7 @@ def unwrap_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    used = key_for("C_UnwrapKey", int(unwrapping_key))
+    used = key_for("C_UnwrapKey", int(unwrapping_key), int(mech.ck.mechanism))
     asked = ("C_UnwrapKey", int(mech.ck.mechanism), used, describe_request(attrs))
     details: tuple[object, ...] = (len(wrapped_key), *mech.describe())
     if CKA_VALUE_LEN not in (attrs or {}):
@@ -3176,7 +3181,7 @@ def derive_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    used = key_for("C_DeriveKey", int(base_key))
+    used = key_for("C_DeriveKey", int(base_key), int(mech.ck.mechanism))
     asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
     expect_rv(rv, CKR_OK, request=asked, details=mech.describe(), comparable=is_known_key(used))
     _note_key(handle.value, attrs)

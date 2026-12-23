@@ -253,7 +253,7 @@ def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     if places is None:
         return Asked(name, mechanism)
     keys = tuple(
-        key_for(name, _handle(args[i]), place) if i < len(args) else None
+        key_for(name, _handle(args[i]), mechanism, place) if i < len(args) else None
         for place, i in enumerate(places)
     )
     params: tuple[object, ...] = ()

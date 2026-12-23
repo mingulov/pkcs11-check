@@ -105,6 +105,7 @@ def _every_fake_module_is_new() -> None:
 
     rv.key_facts.clear()
     rv.key_uses.clear()
+    rv.key_mechanisms.clear()
     rv.ever_accepted.clear()
     rv.share_accepted(None)
     reset_import_negotiation_cache()

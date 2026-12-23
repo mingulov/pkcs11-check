@@ -38,6 +38,7 @@ def _another_process(folder: Path | None) -> None:
     rv.ever_accepted.clear()
     rv.key_facts.clear()
     rv.key_uses.clear()
+    rv.key_mechanisms.clear()
     rv.last_call.seen = None
     negotiation.reset_import_negotiation_cache()
     shared_objects.forget_told_objects()
@@ -566,6 +567,8 @@ def test_a_key_that_forbids_a_mechanism_contradicts_nothing() -> None:
     assert _use(ck.CKR_OK) is None
     _made(CKA_ALLOWED_MECHANISMS=[int(ck.CKM_AES_CBC)])
     assert not _use(ck.CKR_MECHANISM_INVALID).contradicts
+    _made(CKA_ALLOWED_MECHANISMS=[int(ck.CKM_AES_CBC), int(ck.CKM_AES_ECB)])
+    assert _use(ck.CKR_MECHANISM_INVALID).contradicts
     _made()
     assert _use(ck.CKR_MECHANISM_INVALID).contradicts
 
@@ -576,18 +579,18 @@ def test_a_key_without_the_use_contradicts_nothing(function: str) -> None:
     other = int(ck.CKA_DECRYPT)
     rv.key_facts[7] = AES
     rv.key_uses[7] = frozenset({needed})
-    allowed = rv.key_for(function, 7)
+    allowed = rv.key_for(function, 7, None)
     rv.key_uses[7] = frozenset({needed, other})
-    assert rv.key_for(function, 7) == allowed
+    assert rv.key_for(function, 7, None) == allowed
     rv.key_uses[7] = frozenset({other})
-    assert rv.key_for(function, 7) != allowed
+    assert rv.key_for(function, 7, None) != allowed
 
 
 def test_changed_attributes_end_what_is_known_about_a_key() -> None:
     _another_process(None)
     _made()
     _call("C_SetAttributeValue", 1, 7, None, 1)
-    assert rv.key_for("C_EncryptInit", 7) is None
+    assert rv.key_for("C_EncryptInit", 7, None) is None
 
 
 def test_a_private_key_is_noted_with_its_own_uses() -> None:
