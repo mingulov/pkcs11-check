@@ -24,21 +24,48 @@ from pkcs11_check import compliance
 from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_CANT_LOCK,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DEVICE_MEMORY,
     CKR_FUNCTION_FAILED,
     CKR_MUTEX_BAD,
     CKR_OK,
+    CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SESSION_COUNT,
+    CKR_SESSION_HANDLE_INVALID,
+    CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases import test_mutex_callback_safety as subject
 from pkcs11_check.testcases._probes import mutex_workload as probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._probes.session import ProbeContext
 
+# _run shortens these; the values a real run uses are checked separately.
+_REAL_DIGESTS, _REAL_THREADS = probe.DIGESTS, probe.THREADS
+_SKIPS: list[str] = []
+
+_BREAKAGE = {
+    "CKR_OPERATION_ACTIVE": CKR_OPERATION_ACTIVE,
+    "CKR_OPERATION_NOT_INITIALIZED": CKR_OPERATION_NOT_INITIALIZED,
+    "CKR_SESSION_HANDLE_INVALID": CKR_SESSION_HANDLE_INVALID,
+    "CKR_CRYPTOKI_NOT_INITIALIZED": CKR_CRYPTOKI_NOT_INITIALIZED,
+}
+
+
+class _DeathError(BaseException):
+    pass
+
 
 class _Library:
-    def __init__(self, *bugs: str, absent: bool = False) -> None:
+    def __init__(self, *bugs: str, absent: bool = False, sessions: int = 99) -> None:
         self.bugs, self.absent = set(bugs), absent
+        self.limit = sessions
+        self.shared = bytearray()
+        self.logged_in = False
+        self.messages: list[bytes] = []
+        self.pair = threading.Barrier(2)
+        self.met: set[int] = set()
+        self.rendezvous = threading.Barrier(max(min(sessions, probe.THREADS), 1))
         self.args: Any = None
         self.mutex = 0
         self.other = 0
@@ -53,7 +80,7 @@ class _Library:
 
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
-        if "no_callbacks" in self.bugs:
+        if self.bugs & {"no_callbacks", "shared_buffer"}:
             yield
             return
         rv = self.args.LockMutex(self.mutex)
@@ -130,7 +157,17 @@ class _Library:
         self, _slot: int, _flags: int, _app: Any, _notify: Any, out: Any
     ) -> int:
         with self._locked():
-            out._obj.value = next(self.sessions)
+            number = next(self.sessions)
+            # The control session is closed before the threaded ones open.
+            if number > 1 + self.limit:
+                return int(CKR_SESSION_COUNT)
+            out._obj.value = number
+        return int(CKR_OK)
+
+    def C_Login(self, _session: int, _user: int, _pin: Any, _length: int) -> int:  # noqa: N802
+        if "login_refused" in self.bugs:
+            return int(CKR_FUNCTION_FAILED)
+        self.logged_in = True
         return int(CKR_OK)
 
     def C_CloseSession(self, _session: int) -> int:  # noqa: N802
@@ -147,17 +184,37 @@ class _Library:
     def C_Digest(  # noqa: N802
         self, session: int, data: Any, length: int, out: Any, size: Any
     ) -> int:
+        if "needs_login" in self.bugs and not self.logged_in:
+            return int(CKR_USER_NOT_LOGGED_IN)
+        # Session 1 is the control; with a login, 2 holds it and 3 repeats the control.
+        threaded = session > (3 if "needs_login" in self.bugs else 1)
+        if threaded and session not in self.met:
+            # Every thread is inside C_Digest at once before any of them goes on.
+            self.met.add(session)
+            self.rendezvous.wait(timeout=5)
         with self._locked():
             message = bytes(data)[:length]
-            threaded = not message.startswith(b"worker 0 ")
+            self.messages.append((session, len(message), message[:40]))
+            if "thread_dies" in self.bugs and threaded:
+                raise _DeathError
+            if "shared_buffer" in self.bugs:
+                # One static copy of the input for every caller, and no lock around it.
+                self.shared = bytearray(message)
+                if threaded:
+                    with contextlib.suppress(threading.BrokenBarrierError):
+                        self.pair.wait(timeout=0.2)
+                message = bytes(self.shared)
             if "control_error" in self.bugs:
                 return int(CKR_DEVICE_MEMORY)
             if threaded and "thread_memory" in self.bugs:
                 return int(CKR_DEVICE_MEMORY)
-            if threaded and "thread_loses_operation" in self.bugs:
-                return int(CKR_OPERATION_NOT_INITIALIZED)
+            for name, rv in _BREAKAGE.items():
+                if threaded and name in self.bugs:
+                    return int(rv)
             digest = bytearray(hashlib.sha256(message).digest())
             if "wrong_digest" in self.bugs or (threaded and "wrong_thread_digest" in self.bugs):
+                digest[0] ^= 1
+            if "wrong_control_digest" in self.bugs and not threaded:
                 digest[0] ^= 1
             ctypes.memmove(out, bytes(digest), 32)
             size._obj.value = 32
@@ -187,7 +244,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, library: _Library, rc: int = 0) -> str
     config = SimpleNamespace(module="fake", slot=0, pin=None)
     try:
         subject.TestMutexCallbackUse().test_threaded_digests_with_application_mutexes(config)
-    except pytest.skip.Exception:
+    except pytest.skip.Exception as exc:
+        _SKIPS.append(str(exc))
         return "skip"
     except pytest.fail.Exception as exc:
         return "xfail" if isinstance(exc, pytest.xfail.Exception) else "fail"
@@ -201,6 +259,9 @@ def _run(monkeypatch: pytest.MonkeyPatch, library: _Library, rc: int = 0) -> str
         (("no_callbacks",), "never called LockMutex"),
         (("keeps_mutexes",), "2 mutexes not destroyed"),
         (("null_destroy",), "DestroyMutex was called with NULL"),
+        # Section 3.7 says nothing about either of these.
+        (("destroy_locked",), "DestroyMutex of a locked mutex"),
+        (("held_at_finalize",), "still locked after C_Finalize"),
     ],
 )
 def test_correct_libraries_pass(
@@ -210,7 +271,7 @@ def test_correct_libraries_pass(
     assert _run(monkeypatch, library) == "pass"
     assert library.finalized == 1
     notes = [entry.description for entry in compliance.get_notes()]
-    assert notes == [] if note is None else note in notes[0]
+    assert notes == [] if note is None else any(note in text for text in notes)
 
 
 @pytest.mark.parametrize(
@@ -221,13 +282,13 @@ def test_correct_libraries_pass(
         ("unknown_mutex", "LockMutex of an unknown mutex"),
         ("lock_null", "LockMutex of an unknown mutex"),
         ("unlock_by_other", "by a thread that does not hold"),
-        ("destroy_locked", "DestroyMutex of a locked mutex"),
-        ("held_at_finalize", "still locked after C_Finalize"),
         ("use_after_destroy", "LockMutex of a destroyed mutex"),
         ("never_unlocks", "never unlocked"),
         ("wrong_digest", "wrong digests"),
         ("wrong_thread_digest", "wrong digests"),
-        ("thread_loses_operation", "disturb each other"),
+        ("wrong_control_digest", "wrong digests"),
+        ("shared_buffer", "wrong digests"),
+        *((name, "disturb each other") for name in _BREAKAGE),
     ],
 )
 def test_defects_fail(monkeypatch: pytest.MonkeyPatch, bug: str, text: str) -> None:
@@ -260,3 +321,79 @@ def test_a_crash_fails(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_failing_control_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _run(monkeypatch, _Library("control_error")) == "xfail"
     assert "one thread already fails" in C.get_records()[-1].label
+
+
+def test_every_thread_digests_long_messages_repeatedly(monkeypatch: pytest.MonkeyPatch) -> None:
+    library = _Library()
+    assert _run(monkeypatch, library) == "pass"
+    per_session = {s: [m for m in library.messages if m[0] == s] for s in range(1, 6)}
+    assert [len(calls) for calls in per_session.values()] == [5] * 5
+    assert {length for _s, length, _head in library.messages} == {probe.MESSAGE_BYTES}
+    assert probe.MESSAGE_BYTES >= 64 * 1024
+
+
+def test_the_time_budget_bounds_a_slow_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe, "CONTROL_BUDGET", 0.0)
+    monkeypatch.setattr(probe, "THREADED_BUDGET", 0.0)
+    library = _Library()
+    assert _run(monkeypatch, library) == "pass"
+    assert len(library.messages) == 1 + probe.THREADS
+
+
+@pytest.mark.parametrize("sessions", [2, 3])
+def test_a_token_with_few_sessions_uses_those(
+    monkeypatch: pytest.MonkeyPatch, sessions: int
+) -> None:
+    library = _Library(sessions=sessions)
+    assert _run(monkeypatch, library) == "pass"
+    assert {s for s, _length, _head in library.messages} == set(range(1, sessions + 2))
+
+
+def test_a_token_with_one_session_is_not_called_clean(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _run(monkeypatch, _Library(sessions=1)) == "skip"
+    assert "only one session" in _SKIPS[-1]
+
+
+def test_calls_that_never_overlap_are_not_called_clean(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(probe._InFlight, "__enter__", lambda _self: None)
+    monkeypatch.setattr(probe._InFlight, "__exit__", lambda _self, *_exc: None)
+    assert _run(monkeypatch, _Library()) == "skip"
+
+
+def test_overlapping_calls_are_counted() -> None:
+    calls = probe._InFlight()
+    with calls, calls:
+        pass
+    with calls:
+        pass
+    assert calls.overlapped == 1
+
+
+def test_a_token_that_wants_a_login_gets_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("_P11CHECK_PIN", "1234")
+    library = _Library("needs_login")
+    assert _run(monkeypatch, library) == "pass"
+    assert library.logged_in
+
+
+def test_a_login_need_without_a_pin_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("_P11CHECK_PIN", raising=False)
+    assert _run(monkeypatch, _Library("needs_login")) == "skip"
+
+
+def test_a_refused_login_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("_P11CHECK_PIN", "1234")
+    assert _run(monkeypatch, _Library("needs_login", "login_refused")) == "xfail"
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_dead_workload_thread_is_not_a_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(RuntimeError, match="a workload thread died"):
+        _run(monkeypatch, _Library("thread_dies"))
+
+
+def test_real_runs_repeat_on_several_threads() -> None:
+    assert _REAL_DIGESTS >= 20
+    assert _REAL_THREADS >= 4

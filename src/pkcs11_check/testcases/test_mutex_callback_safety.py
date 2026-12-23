@@ -498,6 +498,9 @@ class TestMutexCallbackUse:
         pointers for mutex-handling to ensure safe multi-threaded access", or return
         CKR_CANT_LOCK. A library that needs no lock may call none, so no call at all is only
         noted. Wrong digests, and a mutex used in a way no correct caller can use it, fail.
+        Destroying a locked mutex, or leaving one locked, is only noted: section 3.7 says
+        nothing about it. A run in which no two digest calls overlapped is skipped, because
+        it did not exercise concurrency.
         """
         result = run_probe(
             "mutex_workload",
@@ -541,6 +544,8 @@ def _judge_mutex_use(report: dict[str, Any], context: str) -> None:
     if init != CKR_OK:
         xfail_as("not_operational", label=context, operation="C_Initialize", actual=init)
     control, threaded = report["control"], report["threaded"]
+    if control.get("needs_pin"):
+        pytest.skip("digests need a login and no PIN is configured")
     if control["wrong"] or threaded["wrong"]:
         fail_as(
             "wrong_result",
@@ -569,7 +574,7 @@ def _judge_mutex_use(report: dict[str, Any], context: str) -> None:
             label=f"{context}: {', '.join(threaded['errors']) or 'C_Finalize refused'}",
             mechanism="CKM_SHA256",
         )
-    notes = []
+    notes = list(report["observations"])
     if not report["calls"]["LockMutex"]:
         notes.append("the module never called LockMutex")
     if report["never_destroyed"]:
@@ -578,3 +583,7 @@ def _judge_mutex_use(report: dict[str, Any], context: str) -> None:
         notes.append("DestroyMutex was called with NULL")
     for text in notes:
         compliance.note(f"{context}: {text}", compliance.ComplianceLevel.STANDARD)
+    if threaded["sessions"] < 2:
+        pytest.skip("the token gives only one session: concurrency was not exercised")
+    if not threaded["overlapped"]:
+        pytest.skip("no two digest calls overlapped: concurrency was not exercised")

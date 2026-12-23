@@ -4,12 +4,14 @@
 (PKCS#11 v3.2 section 5.4.1, mode 3). The callbacks record every use of a mutex that a
 correct library cannot make; section 3.7 leaves relocking by the holder and unlocking by
 another thread undefined. One thread digests first (control), then several threads, each
-with its own session.
+with its own session, start together and digest long messages so that their calls overlap.
+The work is bounded by count and by time.
 
 Output protocol:
   SETUP_XFAIL:<reason>   -- no usable slot
   NO_MECHANISM           -- the slot does not list CKM_SHA256
-  REPORT:{json}          -- return values, wrong digests, mutex violations and call counts
+  REPORT:{json}          -- return values, wrong digests, overlapping calls, mutex violations,
+                            observations and call counts
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import os
 import threading
+import time
 from typing import Any
 
 from pkcs11_check.raw.bootstrap import get_slot_ids, open_session, resolve_slot_id
@@ -36,6 +40,10 @@ from pkcs11_check.raw.types_std import (
     CKR_MUTEX_BAD,
     CKR_MUTEX_NOT_LOCKED,
     CKR_OK,
+    CKR_SESSION_COUNT,
+    CKR_USER_ALREADY_LOGGED_IN,
+    CKR_USER_NOT_LOGGED_IN,
+    CKU_USER,
 )
 from pkcs11_check.testcases._probes.session import (
     Level,
@@ -46,7 +54,14 @@ from pkcs11_check.testcases._probes.session import (
 
 THREADS = 4
 DIGESTS = 50
+# A message long enough for the calls of different threads to overlap.
+MESSAGE_BYTES = 256 * 1024
+MESSAGES = 4
+# Seconds after which no further digest starts, to stay well inside the probe timeout.
+CONTROL_BUDGET = 5.0
+THREADED_BUDGET = 10.0
 LOCK_TIMEOUT = 10.0
+START_TIMEOUT = 5.0
 
 
 class _Mutex:
@@ -63,6 +78,8 @@ class MutexTracker:
         self.mutexes: dict[int, _Mutex] = {}
         self.destroyed: set[int] = set()
         self.violations: set[str] = set()
+        # Uses that section 3.7 says nothing about.
+        self.observations: set[str] = set()
         self.calls = {"CreateMutex": 0, "DestroyMutex": 0, "LockMutex": 0, "UnlockMutex": 0}
         self.null_destroys = 0
         self._guard = threading.Lock()
@@ -98,7 +115,7 @@ class MutexTracker:
         if mutex is None:
             return int(CKR_MUTEX_BAD)
         if mutex.holder is not None:
-            self.violations.add("DestroyMutex of a locked mutex")
+            self.observations.add("DestroyMutex of a locked mutex")
         with self._guard:
             self.mutexes.pop(handle, None)
             self.destroyed.add(handle)
@@ -137,54 +154,127 @@ class MutexTracker:
         return sum(mutex.holder is not None for mutex in self.mutexes.values())
 
 
-def _digest_in_session(raw: Any, slot: int, worker: int, report: dict[str, Any]) -> None:
-    """Open a session, digest known data repeatedly and record every bad answer."""
+class _InFlight:
+    """Counts the digest calls that started while another one was running."""
+
+    def __init__(self) -> None:
+        self.running = 0
+        self.overlapped = 0
+        self._guard = threading.Lock()
+
+    def __enter__(self) -> None:
+        with self._guard:
+            self.overlapped += bool(self.running)
+            self.running += 1
+
+    def __exit__(self, *_exc: object) -> None:
+        with self._guard:
+            self.running -= 1
+
+
+def _messages(worker: int) -> list[tuple[Any, bytes]]:
+    """Distinct long inputs of one worker, with the digests they must give."""
+    made = []
+    for number in range(MESSAGES):
+        head = f"worker {worker} message {number};".encode()
+        data = (head * (MESSAGE_BYTES // len(head) + 1))[:MESSAGE_BYTES]
+        buffer = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+        made.append((buffer, hashlib.sha256(data).digest()))
+    return made
+
+
+def _digest_in_session(
+    raw: Any,
+    session: int,
+    messages: list[tuple[Any, bytes]],
+    deadline: float,
+    calls: _InFlight,
+    report: dict[str, Any],
+) -> None:
+    """Digest known data repeatedly and record every bad answer."""
     errors: list[str] = report["errors"]
-    try:
-        session = open_session(raw, slot, CKF_SERIAL_SESSION)
-    except CkrAssertionError as exc:
-        errors.append(f"C_OpenSession:{ckr_name(exc.rv)}")
-        return
     mech = mech_simple(CKM_SHA256)
     for number in range(DIGESTS):
-        data = f"worker {worker} message {number}".encode() * 8
+        if number and time.monotonic() > deadline:
+            break
+        buffer, expected = messages[number % len(messages)]
         rv = raw.C_DigestInit(session, mech.byref())
         if rv != CKR_OK:
             errors.append(f"C_DigestInit:{ckr_name(rv)}")
             break
         out, size = (ctypes.c_ubyte * 32)(), CK_ULONG(32)
-        buffer = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
-        rv = raw.C_Digest(session, buffer, len(data), out, ctypes.byref(size))
+        with calls:
+            rv = raw.C_Digest(session, buffer, len(buffer), out, ctypes.byref(size))
         if rv != CKR_OK:
             errors.append(f"C_Digest:{ckr_name(rv)}")
             break
-        if bytes(out)[: size.value] != hashlib.sha256(data).digest():
+        report["digests"] += 1
+        if bytes(out)[: size.value] != expected:
             report["wrong"] += 1
-    rv = raw.C_CloseSession(session)
-    if rv != CKR_OK:
-        errors.append(f"C_CloseSession:{ckr_name(rv)}")
 
 
-def _workload(raw: Any, slot: int, threads: int) -> dict[str, Any]:
+def _workload(raw: Any, slot: int, threads: int, budget: float) -> dict[str, Any]:
+    """Digest in up to ``threads`` sessions at once; fewer if the token has no more."""
+    sessions: list[int] = []
+    errors: set[str] = set()
+    for _ in range(threads):
+        try:
+            sessions.append(open_session(raw, slot, CKF_SERIAL_SESSION))
+        except CkrAssertionError as exc:
+            if exc.rv != CKR_SESSION_COUNT or not sessions:
+                errors.add(f"C_OpenSession:{ckr_name(exc.rv)}")
+            break
     reports: list[dict[str, Any]] = [
-        {"errors": [], "wrong": 0, "done": False} for _ in range(threads)
+        {"errors": [], "wrong": 0, "digests": 0, "done": False} for _ in sessions
     ]
+    inputs = [_messages(worker) for worker in range(len(sessions))]
+    start = threading.Barrier(max(len(sessions), 1), timeout=START_TIMEOUT)
+    calls = _InFlight()
 
     def run(worker: int) -> None:
-        _digest_in_session(raw, slot, worker, reports[worker])
+        start.wait()
+        deadline = time.monotonic() + budget
+        _digest_in_session(raw, sessions[worker], inputs[worker], deadline, calls, reports[worker])
         reports[worker]["done"] = True
 
-    pool = [threading.Thread(target=run, args=(worker,)) for worker in range(threads)]
+    pool = [threading.Thread(target=run, args=(worker,)) for worker in range(len(sessions))]
     for thread in pool:
         thread.start()
     for thread in pool:
         thread.join()
     if not all(report["done"] for report in reports):
         raise RuntimeError("a workload thread died")
+    for session in sessions:
+        rv = raw.C_CloseSession(session)
+        if rv != CKR_OK:
+            errors.add(f"C_CloseSession:{ckr_name(rv)}")
     return {
-        "errors": sorted({error for report in reports for error in report["errors"]}),
+        "errors": sorted(errors | {error for report in reports for error in report["errors"]}),
         "wrong": sum(report["wrong"] for report in reports),
+        "digests": sum(report["digests"] for report in reports),
+        "sessions": len(sessions),
+        "overlapped": calls.overlapped,
     }
+
+
+def _control(ctx: ProbeContext) -> dict[str, Any]:
+    """One thread digests; a token that wants a login for that gets one."""
+    raw, slot = ctx.raw, ctx.slot_id
+    assert slot is not None
+    control = _workload(raw, slot, 1, CONTROL_BUDGET)
+    if not any(e.endswith(ckr_name(CKR_USER_NOT_LOGGED_IN)) for e in control["errors"]):
+        return control
+    text = os.environ.get("_P11CHECK_PIN")
+    if text is None:
+        return {**control, "needs_pin": True}
+    # The login holds while a session is open; C_Finalize closes it.
+    session = open_session(raw, slot, CKF_SERIAL_SESSION)
+    value = text.encode()
+    pin = (ctypes.c_ubyte * len(value)).from_buffer_copy(value)
+    rv = raw.C_Login(session, CKU_USER, pin, len(value))
+    if rv not in (CKR_OK, CKR_USER_ALREADY_LOGGED_IN):
+        return {**control, "errors": [f"C_Login:{ckr_name(rv)}"]}
+    return _workload(raw, slot, 1, CONTROL_BUDGET)
 
 
 def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -211,8 +301,8 @@ def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             if not mechanism_advertised(ctx, int(CKM_SHA256)):
                 print("NO_MECHANISM")
                 return
-            report["control"] = _workload(raw, ctx.slot_id, 1)
-            report["threaded"] = _workload(raw, ctx.slot_id, THREADS)
+            report["control"] = _control(ctx)
+            report["threaded"] = _workload(raw, ctx.slot_id, THREADS, THREADED_BUDGET)
             report["final"] = int(raw.C_Finalize(None))
             finalized = True
         finally:
@@ -221,9 +311,10 @@ def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
                 raw.C_Finalize(None)
         if report["final"] == CKR_OK:
             if tracker.held():
-                tracker.violations.add("mutex still locked after C_Finalize")
+                tracker.observations.add("mutex still locked after C_Finalize")
             report["never_destroyed"] = len(tracker.mutexes)
     report["violations"] = sorted(tracker.violations)
+    report["observations"] = sorted(tracker.observations)
     report["calls"] = tracker.calls
     report["null_destroys"] = tracker.null_destroys
     print("REPORT:" + json.dumps(report), flush=True)
