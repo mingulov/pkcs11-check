@@ -319,6 +319,23 @@ def test_a_hang_in_the_file_stays_a_finding_of_every_test(tmp_path: Path) -> Non
         _run(tmp_path, "mixed", timeout=5, resume=True)
 
 
+@pytest.mark.parametrize("outcome", ["passed", "failed"])
+def test_a_failure_after_the_test_is_not_one_of_the_test(outcome: str) -> None:
+    """The process can fail in C_Finalize, which is reported for itself."""
+    (entry,) = culprit_entries(
+        "test_a.py::test_x",
+        "crashed",
+        "",
+        alone="failed",
+        detail={"_logical_test_outcomes": {"test_a.py::test_x": outcome}},
+        verified=True,
+        returncode=1,
+        stdout="",
+        stderr="",
+    )
+    assert entry["isolation_outcome"] == f"{outcome}-in-isolation"
+
+
 @pytest.mark.parametrize("died", ["crashed", "timeout"])
 @pytest.mark.parametrize(
     ("alone", "verified"),

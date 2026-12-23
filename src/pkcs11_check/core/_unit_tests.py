@@ -16,6 +16,7 @@ from pkcs11_check.core._run_units import (
 )
 from pkcs11_check.core._unit_details import (
     _DIAGNOSTIC_COUNTS,
+    _LOGICAL_TEST_OUTCOMES,
     _is_found_inside,
     _merge_special_entries_into_detail,
     _merge_supplemental_special_details,
@@ -145,6 +146,7 @@ def culprit_entries(
     output: str,
     *,
     alone: str,
+    detail: Mapping[str, Any] | None = None,
     verified: bool,
     returncode: int,
     stdout: str,
@@ -153,9 +155,13 @@ def culprit_entries(
     """Return the report entries of a test that was active when its file crashed or hung.
 
     ``died`` and ``output`` are of the file's process, the rest is of the process that then ran
-    the test alone. What the file did is always a finding, whatever the test does alone. A crash
+    the test alone; ``detail`` is its report. What the file did is always a finding, whatever the
+    test does alone. A crash
     alone after a hang in the file is a second one.
     """
+    outcomes = (detail or {}).get(_LOGICAL_TEST_OUTCOMES)
+    if alone == "failed" and outcomes and set(outcomes.values()) == {"passed"}:
+        alone = "passed"  # the process failed after the test, for example in C_Finalize
     entry: dict[str, Any] = {
         "nodeid": nodeid,
         "outcome": died,
