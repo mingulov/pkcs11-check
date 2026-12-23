@@ -23,6 +23,9 @@ from tests._plain_cli_runner import PlainCliRunner
 from tests.test_shard_planner import HEX_RUNTIME, _plan_args
 from tests.test_shard_planner import _planner_env as _planner_env
 
+# One test plans, runs and merges up to twelve shards, each in processes of its own.
+pytestmark = pytest.mark.timeout(300)
+
 CLI = PlainCliRunner()
 CURVED = "test_curved.py"
 PER_FILE = "test_per_file.py"
