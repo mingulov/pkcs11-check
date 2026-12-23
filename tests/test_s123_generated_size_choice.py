@@ -91,6 +91,9 @@ def test_disjoint_ranges_still_withhold_request(
         ((16, 32), (128, 256), 128),  # the generator reports bits
         ((24, 32), (128, 256), 192),
         ((128, 256), (16, 32), 128),  # the operation reports bits
+        ((128, 256), (32, 32), 256),  # and the generator makes one size only
+        ((192, 256), (16, 32), 192),
+        ((1, 8), (32, 32), 256),
         ((128, 256), (128, 256), 128),
         ((16, 32), (17, 20), 128),  # no AES key has such a size
         ((16, 32), (1, 8), 128),

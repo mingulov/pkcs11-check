@@ -333,8 +333,8 @@ def test_a_short_write_never_confirms_a_handle(written: int) -> None:
     )
 
     output = session_handle_output()
-    if written and ctypes.sizeof(output) == 4:
-        pytest.skip("a CK_SESSION_HANDLE of 32 bits has no shorter form")
+    if written > 1 and ctypes.sizeof(output) == 4:
+        pytest.skip("two bytes of a 32-bit handle may equal the pattern by chance")
     ctypes.memset(ctypes.byref(output), 0x11, written)
     with pytest.raises(UnconfirmedSessionHandleError):
         confirmed_session_handle(output.value)

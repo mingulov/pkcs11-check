@@ -6,7 +6,8 @@ result as the equivalent single-part operation.
 
 Test patterns:
 - Deterministic, no parameters: compare multipart and one-shot encryption.
-- Other supported modes: multipart decryption recovers the one-shot input.
+- Other supported modes: multipart decryption recovers the one-shot input, and one-shot
+  decryption recovers the multipart input.
 - Sign: C_SignUpdate chunks -> C_SignFinal, result matches C_Sign (deterministic mechs)
 - Verify: C_VerifyUpdate chunks -> C_VerifyFinal, validates multipart sig
 - Digest: C_DigestUpdate chunks -> C_DigestFinal, result matches C_Digest
@@ -24,6 +25,7 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import (
     decrypt_multipart,
+    decrypt_single,
     destroy_quietly,
     digest_multipart,
     digest_single,
@@ -33,6 +35,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_multipart,
 )
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKM
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases.conftest import assert_correct
@@ -67,7 +70,7 @@ except ImportError:
 
 
 class TestMultipartEncrypt:
-    """Compare one classic multipart direction per supported recipe."""
+    """Compare multipart and one-shot operations of each supported recipe."""
 
     def test_streaming_equals_single(
         self,
@@ -174,6 +177,73 @@ class TestMultipartEncrypt:
                 )
             )
             assert actual == expected, mismatch
+        finally:
+            destroy_quietly(rs.raw, rs.sh, enc_key)
+            if dec_key is not None:
+                destroy_quietly(rs.raw, rs.sh, dec_key)
+
+    def test_multipart_ciphertext_decrypts(
+        self, p11_module_session: RawSession, mech_multipart_encrypt_entry: MechEntry
+    ) -> None:
+        """What C_EncryptUpdate and C_EncryptFinal return must decrypt to the input."""
+        rs, entry = p11_module_session, mech_multipart_encrypt_entry
+        config, name = entry.config, entry.mech_name
+        assert config is not None
+        if config.key_type is not None and int(config.key_type) == _CKK_AES_XTS_ID:
+            pytest.skip(f"{name}: AES-XTS multipart not widely supported")
+        mech_param = make_mech_param(entry)
+        if mech_param == "SKIP":
+            pytest.skip(f"{name}: cannot build mech param generically")
+        if config.deterministic and mech_param is None:
+            pytest.skip(f"{name}: test_streaming_equals_single compares the ciphertext")
+
+        enc_key, dec_key = generate_key_for_encrypt(rs, entry, config)
+        mech, plaintext = CKM(entry.mech_id), get_test_plaintext_bytes()
+        half = len(plaintext) // 2
+
+        def decrypt(ciphertext: bytes) -> bytes:
+            key = enc_key if dec_key is None else dec_key
+            return decrypt_single(rs.raw, rs.sh, key, mech, ciphertext, mech_param=mech_param)
+
+        try:
+            try:
+                ciphertext = encrypt_multipart(
+                    rs.raw,
+                    rs.sh,
+                    enc_key,
+                    mech,
+                    [plaintext[:half], plaintext[half:]],
+                    mech_param=mech_param,
+                )
+            except AssertionError as exc:
+                if claim_refusal_passes(exc, rs, probe_key=f"{name}:multipart-encrypt"):
+                    return
+            try:
+                recovered = decrypt(ciphertext)
+            except CkrAssertionError as refused:
+                # The mechanism may not decrypt at all; then its own ciphertext is refused too.
+                try:
+                    control = decrypt(
+                        encrypt_single(
+                            rs.raw,
+                            rs.sh,
+                            enc_key,
+                            mech,
+                            plaintext,
+                            mech_param=mech_param,
+                            output_overhead=16 if config.auth_tag_included else 0,
+                            retry_on_buffer_too_small=config.auth_tag_included,
+                        )
+                    )
+                except AssertionError as exc:
+                    if claim_refusal_passes(exc, rs, probe_key=f"{name}:one-shot-control"):
+                        return
+                assert control == plaintext, f"{name}: one-shot round trip mismatch"
+                pytest.fail(
+                    f"{name}: C_Decrypt takes one-shot ciphertext, but refuses the multipart "
+                    f"ciphertext of the same input with {ckr_name(refused.rv)}"
+                )
+            assert recovered == plaintext, f"{name}: multipart ciphertext decrypts to other data"
         finally:
             destroy_quietly(rs.raw, rs.sh, enc_key)
             if dec_key is not None:

@@ -226,9 +226,11 @@ def confirmed_session_handle(value: int) -> int:
     """Refuse a handle that ``C_OpenSession`` did not write, or wrote only in part.
 
     A write of 32 bits into a handle of 64 leaves the second half of the output untouched.
+    In a handle of 32 bits three bytes are compared: two would refuse one of 65536 random
+    handles of a correct module.
     """
     size = ctypes.sizeof(CK_SESSION_HANDLE)
-    kept = slice(4 if size == 8 else 0, None)
+    kept = slice(4 if size == 8 else 1, None)
     unwritten = _UNWRITTEN_HANDLE.to_bytes(size, sys.byteorder)[kept]
     if value == CK_INVALID_HANDLE or value.to_bytes(size, sys.byteorder)[kept] == unwritten:
         # No state-changing confirmation, login or close on an ambiguous handle.

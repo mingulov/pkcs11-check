@@ -199,12 +199,17 @@ def _pick_generated_key_size(
     """
     import pytest
 
-    op_range = _entry_bit_range(entry)
-    if op_range is None or int(keygen_mech) == int(entry.mech_id):
+    if int(entry.mech_id) not in _MECH_INFO_BYTES_UNIT or int(keygen_mech) == int(entry.mech_id):
         return pick_key_size(entry, config)
     gen_range = _generator_bit_range(rs, int(keygen_mech))
     if gen_range is None:
         return pick_key_size(entry, config)
+    op_range = _entry_bit_range(entry)
+    if op_range is None:
+        # Not a range in bytes: read it as bits, or leave the choice to the generator.
+        op_range = (entry.min_key_size or 0, entry.max_key_size or 0xFFFFFFFF)
+        if not any(op_range[0] <= size <= op_range[1] for size in config.key_sizes):
+            op_range = (0, 0xFFFFFFFF)
     low = max(op_range[0], gen_range[0])
     high = min(op_range[1], gen_range[1])
     gen_name = MECHANISM_NAMES.get(int(keygen_mech), f"0x{int(keygen_mech):x}")
