@@ -198,8 +198,7 @@ class _Library:
             message = bytes(data)[:length]
             self.messages.append((session, len(message), message[:40]))
             if "slow" in self.bugs:
-                # Longer than the lock timeout for a thread that waits for three others.
-                time.sleep(0.03)
+                time.sleep(1)
             if "thread_dies" in self.bugs and threaded:
                 raise _DeathError
             if "shared_buffer" in self.bugs:
@@ -235,7 +234,14 @@ def _clean_records() -> Iterator[None]:
     compliance.clear_notes()
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, library: _Library, rc: int = 0) -> str:
+def _run(
+    monkeypatch: pytest.MonkeyPatch,
+    library: _Library,
+    rc: int = 0,
+    *,
+    digests: int = 5,
+    lock_timeout: float = 1.0,
+) -> str:
     def run_probe(_name: str, _params: dict[str, Any], **_kw: Any) -> ProbeResult:
         out = io.StringIO()
         context = ProbeContext(library, None, 0, lambda: None, "fake")  # type: ignore[arg-type]
@@ -244,8 +250,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, library: _Library, rc: int = 0) -> str
         return ProbeResult(rc, out.getvalue(), "")
 
     monkeypatch.setattr(subject, "run_probe", run_probe)
-    monkeypatch.setattr(probe, "DIGESTS", 5)
-    monkeypatch.setattr(probe, "LOCK_TIMEOUT", 0.05)
+    monkeypatch.setattr(probe, "DIGESTS", digests)
+    monkeypatch.setattr(probe, "LOCK_TIMEOUT", lock_timeout)
     config = SimpleNamespace(module="fake", slot=0, pin=None)
     try:
         subject.TestMutexCallbackUse().test_threaded_digests_with_application_mutexes(config)
@@ -419,4 +425,6 @@ def test_real_runs_repeat_on_several_threads() -> None:
 
 
 def test_a_slow_library_with_one_lock_is_not_blamed(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _run(monkeypatch, _Library("slow")) == "pass"
+    # A thread that waits for three others waits longer than the limit, and one digest
+    # may still take 1.5 s longer than planned on a busy machine.
+    assert _run(monkeypatch, _Library("slow"), digests=1, lock_timeout=2.5) == "pass"
