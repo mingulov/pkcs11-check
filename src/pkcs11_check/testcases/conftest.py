@@ -1461,13 +1461,15 @@ def classify_negative_rv(
 
 
 def assert_no_module_fault(rv: int, label: str) -> None:
-    """An error that is not about the request is no answer to an invalid one: fail."""
+    """An error that is not about the request is no answer to an invalid one: fail.
+
+    CKR_FUNCTION_FAILED is a clean refusal that gives no reason, so it is none of these.
+    """
     faults = (
         CKR_CRYPTOKI_NOT_INITIALIZED,
         CKR_DEVICE_ERROR,
         CKR_DEVICE_MEMORY,
         CKR_DEVICE_REMOVED,
-        CKR_FUNCTION_FAILED,
         CKR_GENERAL_ERROR,
         CKR_HOST_MEMORY,
         CKR_SESSION_CLOSED,
