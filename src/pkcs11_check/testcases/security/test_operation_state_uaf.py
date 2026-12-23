@@ -67,6 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OPERATION_NOT_INITIALIZED,
 )
+from pkcs11_check.testcases._further_session import check_probe_refusal
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER, pin_from_config
 from pkcs11_check.testcases._subprocess_result import (
@@ -1181,6 +1182,7 @@ class TestCrossSessionOperationStateUAF:
             err,
             context="C_Sign in session A after C_DestroyObject from session B (cross-session UAF)",
         )
+        check_probe_refusal(rs, out)
         xsession_rv = _parse_rv(out, "XSESSION_SIGN_RV:")
         if xsession_rv is not None:
             classify_negative_rv(
