@@ -450,7 +450,9 @@ from pkcs11_check.core._unit_tests import (
     UNCOLLECTED,
     WithoutResult,
     name_in_file,
+    remember_dead_tests,
     restore_crash_counts,
+    restore_dead_tests,
     session_cut_off,
     tests_in_unit,
     tests_with_a_result,
@@ -2956,15 +2958,7 @@ def _exit_code_for_no_pending_units(
             units=state.units,
             inline_records_by_unit=inline_report_records_by_unit,
         )
-        for result in state.results:
-            if result.status not in {"crashed", "timeout"}:
-                continue
-            resume_detail = merged_details.setdefault(
-                result.target,
-                {"counts": _empty_counts(), "tests": []},
-            )
-            counts = resume_detail.setdefault("counts", _empty_counts())
-            counts[result.status] = max(counts.get(result.status, 0), 1)
+        restore_crash_counts(state, merged_details)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
         owner_aliases = _build_report_owner_aliases(
             list(
@@ -3199,6 +3193,8 @@ def _write_final_reports(
                 )
             if resume:
                 restore_crash_counts(state, merged_details, executed_units)
+            else:
+                restore_dead_tests(state, merged_details)
             if report_config.output_format == "json":
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
@@ -3277,6 +3273,10 @@ def _write_final_reports(
             merged_details,
             per_unit_details,
         )
+        if resume:
+            restore_crash_counts(state, merged_details, executed_units)
+        else:
+            restore_dead_tests(state, merged_details)
         owner_aliases = _build_report_owner_aliases(
             list(
                 dict.fromkeys(
@@ -3799,6 +3799,7 @@ def _run_isolated_pytest_units_impl(
             """Finish a unit with too many crashes and name its tests that did not run."""
             if detail is not None:
                 per_unit_details[unit] = detail
+                remember_dead_tests(state, unit, detail)
             _record_result(
                 state,
                 FileRunResult(
@@ -3922,6 +3923,7 @@ def _run_isolated_pytest_units_impl(
                         )
                         for recovery_unit in recovery_units:
                             per_unit_details.pop(recovery_unit, None)
+                            state.dead_tests.pop(recovery_unit, None)
                         if candidate is not None:
                             rewind_to = (
                                 candidate if rewind_to is None else min(rewind_to, candidate)
@@ -3950,6 +3952,7 @@ def _run_isolated_pytest_units_impl(
 
             unit_granularity = _effective_granularity(unit, granularity, group_units)
             executed_units.add(unit)
+            state.dead_tests.pop(unit, None)
             prior_cache_snapshot: Path | None = None
             if resume:
                 prior_cache = _report_record_cache_path(state_file, unit)
@@ -4208,6 +4211,12 @@ def _run_isolated_pytest_units_impl(
                                     console.print(
                                         f"[yellow]Confirming timeout culprit:[/yellow] {culprit}"
                                     )
+                                    remember_dead_tests(
+                                        state,
+                                        unit,
+                                        to_accum_detail,
+                                        unconfirmed=(culprit, iter_status, iter_returncode),
+                                    )
                                     confirmation_target = _absolute_nodeid(
                                         _unit_file_key(unit), culprit
                                     )
@@ -4373,6 +4382,7 @@ def _run_isolated_pytest_units_impl(
                                             if confirm_status == "crashed"
                                             else iter_returncode
                                         )
+                                    remember_dead_tests(state, unit, to_accum_detail)
                                     to_deselect.add(culprit)
                                 elif iter_status == "crashed":
                                     # No test was running, as in the final C_Finalize.
@@ -4611,6 +4621,7 @@ def _run_isolated_pytest_units_impl(
                                 to_iter_jsonl = retry_jsonl_path
                                 # Continue the while loop
 
+                            remember_dead_tests(state, unit, to_accum_detail)
                         finally:
                             all_iter_jsonls = to_report_jsonl_paths
                             _write_unit_report_record_cache_from_jsonl_paths(
@@ -4858,6 +4869,12 @@ def _run_isolated_pytest_units_impl(
                                     console.print(
                                         f"[yellow]Confirming crash culprit:[/yellow] {culprit}"
                                     )
+                                    remember_dead_tests(
+                                        state,
+                                        unit,
+                                        accumulated_detail,
+                                        unconfirmed=(culprit, iter_status, iter_returncode),
+                                    )
                                     confirmation_target = _absolute_nodeid(
                                         _unit_file_key(unit), culprit
                                     )
@@ -5016,6 +5033,7 @@ def _run_isolated_pytest_units_impl(
                                         # The file-level crash remains a finding even when
                                         # confirmation itself only produced harness evidence.
                                         _increment_diagnostic_count(accumulated_detail, "crashed")
+                                    remember_dead_tests(state, unit, accumulated_detail)
                                     deselect_set.add(culprit)
                                     crash_count += 1
                                     if (
@@ -5245,6 +5263,7 @@ def _run_isolated_pytest_units_impl(
                                 )
                                 # Continue the while loop
 
+                            remember_dead_tests(state, unit, accumulated_detail)
                         finally:
                             all_iter_jsonls = report_jsonl_paths
                             _write_unit_report_record_cache_from_jsonl_paths(

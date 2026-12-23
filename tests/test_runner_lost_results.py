@@ -22,7 +22,6 @@ from tests._child_crash import CRASH
 pytestmark = pytest.mark.timeout(300)  # every test starts many processes
 
 _ARGS = ["-q", "-p", "no:cacheprovider", "--timeout-method=thread"]
-_HANG = "__import__('time').sleep(60)"
 
 
 @pytest.fixture(autouse=True)
@@ -113,3 +112,48 @@ def test_a_crash_that_is_run_again_after_a_resume_counts_once(
         assert _named(tmp_path, "crashed") == ["test_one", "test_two"]
         assert _named(tmp_path, "crash_limited") == ["test_three"]
         assert _results(tmp_path)["summary"]["crashed"] == 2
+
+
+def _started(role: str) -> Any:
+    """Whether a child process has this role; ``test_b.py`` stands for the next unit."""
+
+    def matches(kwargs: dict[str, Any]) -> bool:
+        if role == "test_b.py":
+            return str(kwargs["target"]).endswith(role)
+        return bool(kwargs["role"] == role)
+
+    return matches
+
+
+@pytest.mark.parametrize("cut", ["confirmation", "retry", "test_b.py"])
+def test_a_resumed_run_names_the_tests_that_crashed_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    _write(tmp_path, "test_a.py", one="pass", two=CRASH, three="pass")
+    _write(tmp_path, "test_b.py", other="pass")
+    real, matches = file_runner._run_outer_tee, _started(cut)
+
+    def cut_off(*args: Any, **kwargs: Any) -> Any:
+        if matches(kwargs):
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(file_runner, "_run_outer_tee", cut_off)
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, "mixed")
+    assert _named(tmp_path, "crashed") == ["test_two"]
+    monkeypatch.setattr(file_runner, "_run_outer_tee", real)
+    for _ in range(2):  # the second time, nothing is left to run
+        _run(tmp_path, "mixed", resume=True)
+        assert _named(tmp_path, "crashed") == ["test_two"]
+        assert _results(tmp_path)["summary"]["crashed"] == 1
+
+
+def test_a_resumed_run_reports_what_the_first_run_reported(tmp_path: Path) -> None:
+    _write(tmp_path, "test_a.py", one=CRASH, two=CRASH, three="pass")
+    _run(tmp_path, "mixed", max_crashes_per_file=2)
+    before = _results(tmp_path)
+    _run(tmp_path, "mixed", max_crashes_per_file=2, resume=True)
+    after = _results(tmp_path)
+    assert after["summary"] == before["summary"]
+    assert after["units"][0]["tests"] == before["units"][0]["tests"]
