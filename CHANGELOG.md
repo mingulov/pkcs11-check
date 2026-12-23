@@ -272,6 +272,16 @@ These can move verdicts in an existing report.
   as a target hid the tests after it. They now run, as for a whole file,
   and tests left out by the crash limit are named. All targets of one file
   share that limit.
+- The crash limit no longer replaces a result that a test already has. A
+  crash after a timeout in the same file is counted, and the remaining
+  tests run.
+- Crash counts and the crash limit stay the same after `--resume`. A run
+  that reached the limit with a disabled-tests list can be resumed.
+- With `--isolation file` or `--stop-on-failure`, tests that did not run
+  after a crash or timeout were not mentioned. They are now named in
+  `unfinished_tests` and counted in `unfinished_units`, and the run is
+  marked incomplete.
+- On Windows, `run-shard` now names the cases left out by the crash limit.
 - With `--isolation auto` or `file`, a class or function target, such as
   `test_digest.py::TestDigest`, and a test file outside the package could
   run their disabled tests. They are now left out.
@@ -282,6 +292,20 @@ These can move verdicts in an existing report.
   the module's own return code in its record.
 - On Windows, a run no longer ends or loses its `run` block because another
   program has a result file open for a moment.
+- The lowest accepted versions of three dependencies did not work: every
+  command failed with `typer` below 0.19, and `test` failed with
+  `pydantic-settings` below 2.2 and `pytest` below 8.2.1. The installer now
+  asks for working versions.
+- `test_so_can_set_trusted` failed on a module that makes keys private by
+  default, although an SO session cannot create a private key. The test now
+  asks for a public one.
+- A token without an SO user gives an expected failure in tests that log in
+  as SO, not an error in the test.
+- An ML-KEM encapsulation that a module claims and then refuses with
+  `CKR_MECHANISM_INVALID` was skipped in the Wycheproof modulus tests. It is
+  now an expected failure.
+- Findings for KEM and `C_VerifySignature` functions name the right section
+  of PKCS#11 v3.2.
 
 ### Migration
 
