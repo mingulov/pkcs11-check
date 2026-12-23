@@ -31,7 +31,7 @@ def _session(login_rv: int) -> SimpleNamespace:
 def _run(monkeypatch: pytest.MonkeyPatch, login_rv: int) -> None:
     monkeypatch.setattr(tcs, "open_session", lambda *_a, **_k: 7)
     monkeypatch.setattr(tcs, "close_session_quietly", lambda *_a, **_k: None)
-    tcs.TestLoginErrors().test_wrong_pin(_session(login_rv))
+    tcs.TestLoginErrors().test_wrong_pin(_session(login_rv), SimpleNamespace(pin=None))
 
 
 def test_token_state_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
