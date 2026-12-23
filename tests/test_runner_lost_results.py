@@ -280,7 +280,9 @@ def test_a_killed_runner_keeps_the_name_of_the_test(
     for _ in range(2):
         _run(tmp_path, "mixed", timeout=5, resume=True)
         entry = _entry(tmp_path, "two")
-        assert entry["outcome"] == outcome and "in test_two" in entry["longrepr"]
+        assert entry["outcome"] == outcome
+        if died == _HANG or os.name != "nt":  # TerminateProcess leaves no stack
+            assert "in test_two" in entry["longrepr"]
         cut_off = "cut off before the test had run alone" in entry["longrepr"]
         assert cut_off is (cut == "confirmation")
         assert _results(tmp_path)["summary"][outcome] == 1
