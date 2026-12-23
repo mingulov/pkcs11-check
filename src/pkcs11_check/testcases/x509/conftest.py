@@ -679,7 +679,7 @@ def get_unique_limbo_crls(
 @pytest.fixture(scope="session")
 def limbo_available() -> None:
     if not _LIMBO_FILE.exists():
-        pytest.skip("x509-limbo data not found. Run scripts/fetch-optional-data.sh x509-limbo")
+        pytest.skip("x509-limbo data not found. Run: pkcs11-check fetch-data x509-limbo")
 
 
 @pytest.fixture

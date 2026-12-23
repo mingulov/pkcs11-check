@@ -105,6 +105,9 @@ class FileRunState:
     # chain at the current invocation.
     run_started_at: str | None = None
     run_segments: list[dict[str, Any]] = field(default_factory=list)
+    # Data set name -> the commits of the invocations that ran tests (None: not
+    # recorded). None as a whole: a state with results from an earlier release.
+    data_used: dict[str, list[str | None]] | None = field(default_factory=dict)
 
 
 @dataclass

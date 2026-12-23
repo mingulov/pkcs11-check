@@ -492,6 +492,7 @@ from pkcs11_check.core.recovery import (
 )
 from pkcs11_check.core.report_log import QualityReportEvidence, iter_report_log_records
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
+from pkcs11_check.provenance import mixed_data_sets, note_data_used
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 
 _MAX_TIMEOUT_RETRIES = 3
@@ -3655,6 +3656,17 @@ def _run_isolated_pytest_units_impl(
         console,
         barrier_plan=counters_barrier_plan,
     )
+
+    if pending_units:
+        state.data_used = note_data_used(
+            state.data_used, provenance, earlier_results=bool(state.results)
+        )
+        save_run_state(state_file, state)
+    if resume and (mixed := mixed_data_sets(state.data_used)):
+        console.print(
+            "[yellow]Warning:[/yellow] the results of this run use test data of "
+            f"different commits: {', '.join(mixed)}. The report names each one."
+        )
 
     per_unit_details: dict[str, dict[str, Any]] = {}
     executed_units: set[str] = set()

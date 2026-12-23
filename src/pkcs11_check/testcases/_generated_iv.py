@@ -238,7 +238,7 @@ def wrong_wrap_iv(
     what = (
         f"the generated IV was not written to {parameter}"
         if iv == PATTERN
-        else f"the IV in {parameter} is not the one the key was wrapped with"
+        else f"the wrapped key does not open with the reported tag and IV in {parameter}"
     )
     return C.record_as(
         "wrong_result",

@@ -169,7 +169,9 @@ def test_report_header_shows_provenance() -> None:
             "commit": "8d4f1a2cdead",
             "matches_manifest_pin": True,
         },
-        "test_data": [{"name": "wycheproof", "commit": "ee7b4f7e"}],
+        "test_data": [
+            {"name": "wycheproof", "commit": "pinned00", "fetched": {"commit": "ee7b4f7e"}}
+        ],
     }
     out = render_provider("softhsm2", [_group()], provenance=prov)
     assert "tested: softhsm2 2.7.0@8d4f1a2c" in out

@@ -1,7 +1,7 @@
 """NIST ACVP SHA-3 digest test vectors.
 
 Tests SHA-3-224, SHA-3-256, SHA-3-384, and SHA-3-512 using official NIST ACVP
-vectors.  Requires: scripts/fetch-optional-data.sh acvp
+vectors.  Requires: pkcs11-check fetch-data acvp
 
 Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 """
@@ -29,7 +29,7 @@ pytestmark = [pytest.mark.kat, pytest.mark.acvp]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
-        "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+        "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
         allow_module_level=True,
     )
 

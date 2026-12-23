@@ -25,7 +25,7 @@ from tests.test_shard_planner import HEX_RUNTIME, _plan_args
 from tests.test_shard_planner import _planner_env as _planner_env
 
 # One test plans, runs and merges up to twelve shards, each in processes of its own.
-pytestmark = pytest.mark.timeout(300)
+pytestmark = [pytest.mark.timeout(300), pytest.mark.independent_tests]
 
 CLI = PlainCliRunner()
 CURVED = "test_curved.py"
