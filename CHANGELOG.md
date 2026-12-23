@@ -56,6 +56,10 @@ verdicts you may be used to seeing change; see "Changed".
 - CCTV ML-KEM vectors: `strcmp`, `unluckysample` and `intermediate`
   decapsulation (9 vectors), and 24 non-canonical encapsulation keys with bad
   coefficients at positions the Wycheproof modulus entries do not use.
+- ML-KEM and ML-DSA private-key import with a `CKA_SEED` of the wrong length
+  or a seed that does not derive the given `CKA_VALUE` (42 cases, child
+  process). Accepting one fails when the object then states a seed that cannot
+  derive its key, or when its key is wrong.
 
 ### Changed
 
