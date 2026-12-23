@@ -1112,8 +1112,10 @@ def run_preflight_subprocess(
     if discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
     # A caller that must be able to end the child kills its process group.
-    process = subprocess.Popen(cmd, env=env, start_new_session=on_start is not None)
-    if on_start is not None:
+    if on_start is None:
+        process = subprocess.Popen(cmd, env=env)
+    else:
+        process = subprocess.Popen(cmd, env=env, start_new_session=True)
         on_start(process)
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None

@@ -225,4 +225,4 @@ def test_the_number_alone_changes_nothing_and_says_so(demo: _Demo) -> None:
     arguments = ["test", "--module", "module.so", "--isolation", "file", "--ignore-disabled-tests"]
     result = PlainCliRunner().invoke(app, [*arguments, "--workers", "4"])
     assert result.exit_code == 0 and "--workers needs --worker-config" in result.output
-    assert list(demo.runs[0]["workers"]) == [] and demo.preflights == [("caller", 0)]
+    assert "workers" not in demo.runs[0] and demo.preflights == [("caller", 0)]

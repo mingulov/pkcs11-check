@@ -6754,6 +6754,11 @@ def test_command(
                     }
                     runner_kwargs["selection_batch_id"] = case_selection.batch_id
                     runner_kwargs["selection_digest"] = case_selection.source_collection_sha256
+                if worker_set is not None:
+                    runner_kwargs["workers"] = worker_set.run_workers(
+                        pytest_args,
+                        _worker_recheck(module, interface, _preflight_timeout_seconds(timeout)),
+                    )
                 # Isolated path (fw#73): unit children read the flag value from
                 # here (run_isolated_pytest_units copies os.environ); seeded late
                 # so preflight/collection subprocesses do not inherit it. Restored
@@ -6783,12 +6788,6 @@ def test_command(
                         report_config=report_config,
                         resume=resume,
                         stop_on_failure=stop_on_failure,
-                        workers=worker_set.run_workers(
-                            pytest_args,
-                            _worker_recheck(module, interface, _preflight_timeout_seconds(timeout)),
-                        )
-                        if worker_set
-                        else (),
                         console=console,
                         granularity=runner_granularity,
                         max_crashes_per_file=max_crashes_per_file,
