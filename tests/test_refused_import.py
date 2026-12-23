@@ -491,3 +491,87 @@ def test_a_refusal_that_ends_is_noticed_and_noted(module: Any) -> None:
     first = results.index(True)
     assert first < 40 and all(results[first:])
     assert len([text for text in notes if "and then accepted it" in text]) == 1
+
+
+def _strict(monkeypatch: pytest.MonkeyPatch, refuse: Callable[..., int | None]) -> Any:
+    """A module that knows its live objects: ``refuse(live, attrs)`` answers an import."""
+    live: dict[int, dict[Any, Any]] = {}
+
+    def create(_raw: Any, _sh: int, attrs: dict[Any, Any]) -> int:
+        code = refuse(list(live.values()), attrs)
+        if code is not None:
+            refused = CkrAssertionError("refused", int(code), "C_CreateObject")
+            refused.wanted_ok = True
+            raise refused
+        handle = 1 + max(live, default=0)
+        live[handle] = dict(attrs)
+        return handle
+
+    def read(_raw: Any, _sh: int, handle: int, _attrs: Any) -> dict[Any, Any]:
+        if handle not in live:
+            raise CkrAssertionError("gone", int(ck.CKR_OBJECT_HANDLE_INVALID))
+        return {}
+
+    monkeypatch.setattr(recipes, "create_object", create)
+    monkeypatch.setattr(recipes, "destroy_quietly", lambda _r, _s, handle: live.pop(handle))
+    monkeypatch.setattr(recipes, "read_attributes", read)
+    return live
+
+
+@pytest.mark.parametrize("unique", [ck.CKA_ID, ck.CKA_LABEL, ck.CKA_VALUE, None])
+@pytest.mark.parametrize("cls", [ck.CKO_SECRET_KEY, ck.CKO_PRIVATE_KEY])
+def test_a_strict_module_is_not_blamed_for_refusing_a_duplicate(
+    monkeypatch: pytest.MonkeyPatch, unique: Any, cls: int
+) -> None:
+    """16 bytes only, and no duplicates, or only one object at all (``unique`` is None)."""
+
+    def refuse(live: list[dict[Any, Any]], attrs: dict[Any, Any]) -> int | None:
+        if len(attrs[ck.CKA_VALUE]) != 16:
+            return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+        if unique is None:
+            return int(ck.CKR_DEVICE_MEMORY) if live else None
+        if any(unique in attrs and other.get(unique) == attrs[unique] for other in live):
+            return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+        return None
+
+    _strict(monkeypatch, refuse)
+    names = {"CKA_CLASS": cls, "CKA_ID": b"one", "CKA_LABEL": b"one"}
+    rs = _shared()
+    assert negotiation.create_object_negotiated(rs, _key(bytes(range(16)), **names)) == 1
+    names.update(CKA_ID=b"two", CKA_LABEL=b"two")
+    assert _outcome(_refused(rs, _key(bytes(range(24)), **names))) == "skipped"
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared-session", "own-session"])
+def test_a_module_that_stops_taking_one_size_fails(
+    monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    broken = [False]
+    _strict(
+        monkeypatch,
+        lambda _live, attrs: (
+            ck.CKR_TEMPLATE_INCONSISTENT if broken[0] and len(attrs[ck.CKA_VALUE]) >= 32 else None
+        ),
+    )
+    rs = _shared() if shared else _own()
+    for size in (32, 16):
+        negotiation.create_object_negotiated(rs, _key(bytes(range(size))))
+    broken[0] = True
+    negotiation.create_object_negotiated(rs, _key(bytes(range(16))))
+    for size in (32, 32, 40, 64):  # 40 and 64 bytes were never tried before
+        with pytest.raises(pytest.fail.Exception, match="accepted earlier in the run"):
+            negotiation.create_object_negotiated(rs, _key(bytes(range(50, 50 + size))))
+
+
+def test_requests_are_told_apart_and_keys_are_not_kept() -> None:
+    describe = recipes.describe_request
+    key, certificate = _key(bytes(range(16))), {ck.CKA_CLASS: ck.CKO_CERTIFICATE}
+    assert describe(key) == describe(_key(bytes(range(40, 56))))
+    assert describe(key) != describe(_key(bytes(16)))
+    assert repr(bytes(16)) not in repr(describe(_key(bytes(16))))
+    one, two = (
+        describe({**certificate, ck.CKA_VALUE: bytes(range(start, start + 40))}) for start in (0, 1)
+    )
+    assert one != two, "a certificate may be refused for what it says"
+    labels = [describe(_key(CKA_LABEL=label)) for label in (b"a", b"other", b"", b"x" * 300)]
+    assert labels[0] == labels[1] and len(set(labels)) == 3

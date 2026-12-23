@@ -18,7 +18,14 @@ from pkcs11_check._plugin_report_attach import _judge_unjudged_refusal
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.rv import CkrAssertionError, accepted, expect_rv, last_call
+from pkcs11_check.raw.rv import (
+    Asked,
+    CkrAssertionError,
+    ever_accepted,
+    expect_rv,
+    key_facts,
+    last_call,
+)
 from pkcs11_check.testcases._unjudged_refusal import (
     _MAKES_KEY,
     _REFUSALS,
@@ -33,11 +40,11 @@ ECB = int(ck.CKM_AES_ECB)
 
 @pytest.fixture(autouse=True)
 def _fresh() -> Any:
-    for reset in (C.clear, accepted.clear):
+    for reset in (C.clear, ever_accepted.clear, key_facts.clear):
         reset()
     last_call.seen = None
     yield
-    for reset in (C.clear, accepted.clear):
+    for reset in (C.clear, ever_accepted.clear, key_facts.clear):
         reset()
     last_call.seen = None
 
@@ -51,7 +58,7 @@ def _error(
 ) -> CkrAssertionError:
     """The error that ``expect_rv`` raises after a module call returned ``code``."""
     if function is not None:
-        last_call.seen = (function, mechanism, int(code))
+        last_call.seen = (Asked(function, mechanism), int(code))
     with pytest.raises(CkrAssertionError) as caught:
         expect_rv(int(code), *((ck.CKR_OK,) if ok else (ck.CKR_KEY_HANDLE_INVALID,)))
     return caught.value
@@ -189,7 +196,7 @@ def test_the_call_layer_names_function_and_mechanism() -> None:
 
 
 def test_an_older_call_is_never_blamed() -> None:
-    last_call.seen = ("C_EncryptInit", ECB, int(ck.CKR_DEVICE_ERROR))
+    last_call.seen = (Asked("C_EncryptInit", ECB), int(ck.CKR_DEVICE_ERROR))
     with pytest.raises(CkrAssertionError) as caught:
         expect_rv(int(ck.CKR_MECHANISM_INVALID), ck.CKR_OK)
     assert caught.value.called is None and judge(caught.value, lambda _m: False) is None
@@ -227,9 +234,9 @@ def test_a_broken_report_of_a_probe_process_is_ignored(line: str) -> None:
     assert refused_call_from(f"{good}\n{good}") is None
 
 
-def _call(raw: RawPKCS11, rv: int, mechanism: int = ECB) -> int:
+def _call(raw: RawPKCS11, rv: int, mechanism: int = ECB, key: int = 2) -> int:
     raw._funcs["C_VerifyInit"] = lambda *_a: int(rv)
-    return int(raw.C_VerifyInit(1, ctypes.byref(ck.CK_MECHANISM(mechanism, None, 0)), 2))
+    return int(raw.C_VerifyInit(1, ctypes.byref(ck.CK_MECHANISM(mechanism, None, 0)), key))
 
 
 def _raw() -> RawPKCS11:
@@ -243,8 +250,6 @@ def test_a_refusal_of_what_was_accepted_before_stays_a_failure(code: int) -> Non
     """State left behind by the module looks exactly like this."""
     raw = _raw()
     expect_rv(_call(raw, ck.CKR_OK), ck.CKR_OK)
-    if code in (ck.CKR_KEY_SIZE_RANGE, ck.CKR_CURVE_NOT_SUPPORTED):
-        return  # may be about another key, see the next test
     with pytest.raises(CkrAssertionError) as caught:
         expect_rv(_call(raw, code), ck.CKR_OK)
     assert _judge(caught.value, _session()).outcome == "failed" and not C.get_records()
@@ -254,19 +259,29 @@ def test_a_refusal_of_what_was_accepted_before_stays_a_failure(code: int) -> Non
     assert _judge(caught.value, _session(int(ck.CKM_AES_CBC))).outcome == "skipped"
 
 
-def test_a_module_that_drops_a_mechanism_fails_in_every_later_test() -> None:
+@pytest.mark.parametrize("code", sorted(_REFUSALS))
+@pytest.mark.parametrize("known", [True, False], ids=["known-key", "unknown-key"])
+def test_a_module_that_stops_working_is_never_excused(code: int, known: bool) -> None:
+    """The same kind of request worked in an earlier test: the same or a similar key."""
     raw = _raw()
-    expect_rv(_call(raw, ck.CKR_OK), ck.CKR_OK)
-    for code, outcome in (
-        (ck.CKR_MECHANISM_INVALID, "failed"),
-        (ck.CKR_FUNCTION_NOT_SUPPORTED, "failed"),
-        (ck.CKR_KEY_SIZE_RANGE, "skipped"),  # the key of another test
-        (ck.CKR_MECHANISM_PARAM_INVALID, "skipped"),
-    ):
-        accepted.clear()  # the next test begins
+    if known:
+        key_facts.update({7: ("AES", 256), 8: ("AES", 256), 9: ("AES", 128)})
+    expect_rv(_call(raw, ck.CKR_OK, key=7), ck.CKR_OK)
+    for key, contradiction in ((7, True), (8, True), (9, not known)):
+        if code in (ck.CKR_MECHANISM_INVALID, ck.CKR_FUNCTION_NOT_SUPPORTED):
+            contradiction = True  # says nothing about the key
         with pytest.raises(CkrAssertionError) as caught:
-            expect_rv(_call(raw, code), ck.CKR_OK)
-        assert _judge(caught.value, _session()).outcome == outcome, code
+            expect_rv(_call(raw, code, key=key), ck.CKR_OK)
+        outcome = _judge(caught.value, _session()).outcome
+        assert outcome == ("failed" if contradiction else "skipped"), key
+
+
+def test_facts_about_a_key_end_with_the_key() -> None:
+    raw = _raw()
+    key_facts[7] = ("AES", 256)
+    last_call.seen = None
+    assert raw._invoke("C_DestroyObject", lambda *_a: 0, (1, 7), None, None, False) == 0
+    assert 7 not in key_facts
 
 
 def test_a_key_size_is_refused_the_same_way_whatever_came_before() -> None:
@@ -298,27 +313,18 @@ def test_a_key_size_is_refused_the_same_way_whatever_came_before() -> None:
     assert _judge(broken, _session(int(ck.CKM_AES_KEY_GEN))).outcome == "failed"
 
 
-def test_what_a_test_did_is_forgotten_before_the_fixtures_of_the_next() -> None:
-    from pkcs11_check import plugin
-
-    accepted.add(("C_SignInit", 1))
-    plugin.pytest_runtest_logstart("next", None)
-    plugin.pytest_runtest_logfinish("next", None)
-    assert not accepted
-
-
 def test_a_refusal_during_cleanup_does_not_replace_the_error_of_the_test() -> None:
     with pytest.raises(CkrAssertionError) as caught:
         try:
             raise AssertionError("wrong ciphertext")
         finally:
-            last_call.seen = ("C_EncryptInit", ECB, int(ck.CKR_MECHANISM_INVALID))
+            last_call.seen = (Asked("C_EncryptInit", ECB), int(ck.CKR_MECHANISM_INVALID))
             expect_rv(int(ck.CKR_MECHANISM_INVALID), ck.CKR_OK)
     assert _judge(caught.value, _session()).outcome == "failed"
 
 
 def test_a_code_judged_after_another_call_stays_a_failure() -> None:
-    last_call.seen = ("C_EncryptInit", ECB, int(ck.CKR_ARGUMENTS_BAD))
+    last_call.seen = (Asked("C_EncryptInit", ECB), int(ck.CKR_ARGUMENTS_BAD))
     with pytest.raises(CkrAssertionError) as caught:
         expect_rv(int(ck.CKR_ARGUMENTS_BAD), ck.CKR_OK, operation="C_Encrypt")
     assert _judge(caught.value, _session()).outcome == "failed"

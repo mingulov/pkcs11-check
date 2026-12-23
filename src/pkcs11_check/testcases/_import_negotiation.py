@@ -18,6 +18,7 @@ from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_EXTRACTABLE,
+    CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_SENSITIVE,
@@ -31,7 +32,9 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_HOST_MEMORY,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -65,10 +68,11 @@ _import_label_counter = itertools.count(1)
 # to the full canonical-first sequence and re-learns.
 _IMPORT_SHAPE_WINNERS: dict[tuple[Any, ...], int] = {}
 
-# The last object of each class, and of each key type, that the module accepted, exactly as
-# it was sent. Sent again, it tells a module that stopped working from one that does not
-# take a certain size or attribute.
-_ACCEPTED: dict[tuple[Any, ...], dict[Any, Any]] = {}
+# Objects that the module accepted, as they were sent and with their handles: the last one of
+# each kind of request, and by size for each class and key type. Sent again, one tells a
+# module that stopped working from one that does not take a certain size or attribute.
+_ACCEPTED: dict[tuple[Any, ...], tuple[dict[Any, Any], int]] = {}
+_ACCEPTED_SIZES: dict[tuple[Any, ...], dict[int, tuple[dict[Any, Any], int]]] = {}
 
 # Classes with key types of which the module accepted at least one object.
 _TAKEN_TYPES: set[tuple[Any, Any]] = set()
@@ -78,6 +82,7 @@ def reset_import_negotiation_cache() -> None:
     """Test hook: forget what was learned about the module."""
     _IMPORT_SHAPE_WINNERS.clear()
     _ACCEPTED.clear()
+    _ACCEPTED_SIZES.clear()
     _TAKEN_TYPES.clear()
 
 
@@ -184,60 +189,105 @@ def _accepts_ordinary_key(rs: Any, variants: Sequence[Mapping[Any, Any]], size: 
                 return True
         else:
             destroy_quietly(rs.raw, rs.sh, handle)
-            _learn(rs, variants[0], attrs, index)
+            _learn(rs, variants[0], attrs, index, handle)
             return True
     return False
 
 
-def _kinds(rs: Any, base: Mapping[Any, Any]) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
-    """Where to look for an accepted object like ``base``, the most similar one first.
+def _kinds(rs: Any, base: Mapping[Any, Any]) -> tuple[tuple[Any, ...], tuple[Any, ...], int]:
+    """The kind of request, the class and key type, and the size of ``base``.
 
     A test with its own session may be in another login state, so it is kept apart.
     """
+    from pkcs11_check.raw.recipes import describe_request
+
+    named = {attr: value for attr, value in base.items() if attr not in (CKA_ID, CKA_LABEL)}
     shared = getattr(rs, "reopen", None) is not None
-    return (shared, base.get(CKA_CLASS), base.get(CKA_KEY_TYPE)), (shared, base.get(CKA_CLASS))
+    a_type = (shared, base.get(CKA_CLASS), base.get(CKA_KEY_TYPE))
+    size = max((len(value) for value in named.values() if isinstance(value, bytes)), default=0)
+    return (shared, describe_request(named)), a_type, size
 
 
-def _learn(rs: Any, base: Mapping[Any, Any], sent: Mapping[Any, Any], index: int) -> None:
+def _learn(
+    rs: Any, base: Mapping[Any, Any], sent: Mapping[Any, Any], index: int, handle: int
+) -> None:
     """Note that the module accepted ``sent``, which is form ``index`` of ``base``."""
     _IMPORT_SHAPE_WINNERS[_import_shape_key(base)] = index
     _TAKEN_TYPES.add((base.get(CKA_CLASS), base.get(CKA_KEY_TYPE)))
-    for kind in _kinds(rs, base):
-        _ACCEPTED[kind] = dict(sent)
+    value = {CKA_VALUE: sent[CKA_VALUE]} if CKA_VALUE in sent else {}
+    kind, a_type, size = _kinds(rs, {**base, **value})
+    _ACCEPTED[kind] = _ACCEPTED_SIZES.setdefault(a_type, {})[size] = (dict(sent), handle)
 
 
-def _fail_if_accepted_before(rs: Any, base: Mapping[Any, Any], purpose: str) -> None:
-    """Fail if the module now refuses the very object that it accepted earlier.
+def _most_similar(rs: Any, base: Mapping[Any, Any]) -> tuple[dict[Any, Any], int] | None:
+    """The accepted object that is most like ``base``: the same kind, or the nearest size.
+
+    Without one of its key type, any object of its class will do.
+    """
+    kind, a_type, size = _kinds(rs, base)
+    if kind in _ACCEPTED:
+        return _ACCEPTED[kind]
+    sizes = _ACCEPTED_SIZES.get(a_type) or next(
+        (found for other, found in _ACCEPTED_SIZES.items() if other[:2] == a_type[:2]), None
+    )
+    return None if sizes is None else sizes[min(sizes, key=lambda known: abs(known - size))]
+
+
+def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) -> bool:
+    """Send an object that was accepted earlier again, and fail if it is refused now.
 
     Called after ``base`` was refused in every form. A module that only dislikes this value,
-    size or attribute still accepts the earlier object.
+    size or attribute still accepts the earlier object. Returns False if nothing was proven:
+    no such object, no memory for one more, or a refusal that may be about a duplicate.
     """
     from pkcs11_check.classification import fail_as
-    from pkcs11_check.raw.recipes import create_object, destroy_quietly
+    from pkcs11_check.raw.recipes import (
+        create_object,
+        destroy_quietly,
+        looks_random,
+        read_attributes,
+    )
 
-    before = next((_ACCEPTED[kind] for kind in _kinds(rs, base) if kind in _ACCEPTED), None)
-    if before is None:
-        return
-    if CKA_LABEL in before:  # some modules allow a label only once
-        before = {**before, CKA_LABEL: _next_import_label()}
+    found = _most_similar(rs, base)
+    if found is None:
+        return False
+    again, earlier = dict(found[0]), found[1]
+    for name in (CKA_LABEL, CKA_ID):  # some modules allow one only once
+        if name in again:
+            again[name] = _next_import_label()
+    secret = again.get(CKA_CLASS) == CKO_SECRET_KEY and looks_random(again.get(CKA_VALUE, b""))
+    if secret:  # the same value may be forbidden too, while the earlier key exists
+        again[CKA_VALUE] = _ordinary_value(len(again[CKA_VALUE]))
     try:
-        handle = create_object(rs.raw, rs.sh, before)
+        handle = create_object(rs.raw, rs.sh, again)
     except CkrAssertionError as exc:
+        if exc.rv in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY):
+            return False
         if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
             raise
-        fail_as(
-            "self_contradiction",
-            kind="lifecycle",
-            label="object import stopped working",
-            operation="C_CreateObject",
-            mechanism=None,
-            inherit_mechanism=False,
-            expected="CKR_OK",
-            actual=exc.rv,
-            summary=f"{purpose}: C_CreateObject refused this object, and now also refuses "
-            f"one that it accepted earlier in the run, with {ckr_name(exc.rv)}",
-        )
-    destroy_quietly(rs.raw, rs.sh, handle)
+        code = exc.rv
+    else:
+        destroy_quietly(rs.raw, rs.sh, handle)
+        return True
+    if not secret:
+        try:
+            read_attributes(rs.raw, rs.sh, earlier, [CKA_CLASS])
+        except CkrAssertionError:
+            pass  # gone, so it is no duplicate
+        else:
+            return False
+    fail_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label="object import stopped working",
+        operation="C_CreateObject",
+        mechanism=None,
+        inherit_mechanism=False,
+        expected="CKR_OK",
+        actual=code,
+        summary=f"{purpose}: C_CreateObject refused this object, and now also refuses "
+        f"one like it accepted earlier in the run, with {ckr_name(code)}",
+    )
 
 
 #: Sizes of which a module that takes keys of a type at all should take one.
@@ -335,8 +385,15 @@ def create_object_negotiated(
             raise RefusedImportError(rs.refused_imports[sized][0], purpose, remembered=True)
         order = [0, *sorted({i for i in _IMPORT_SHAPE_WINNERS.values() if 0 < i < len(forms)})]
 
+    contradictions: list[CkrAssertionError] = []
+
     def attempt(delta: Mapping[Any, Any]) -> int:
-        return create_object(rs.raw, rs.sh, dict(delta))
+        try:
+            return create_object(rs.raw, rs.sh, dict(delta))
+        except CkrAssertionError as exc:
+            if exc.accepted_before:
+                contradictions.append(exc)
+            raise
 
     cached = _IMPORT_SHAPE_WINNERS.get(_import_shape_key(base))
     if cached is not None and 0 < cached < len(forms):
@@ -349,7 +406,7 @@ def create_object_negotiated(
                 raise
             # The learned winner stopped working: re-learn from canonical.
         else:
-            _learn(rs, base, forms[cached], cached)
+            _learn(rs, base, forms[cached], cached, handle)
             if given_up:
                 _forget_refusals(rs, sized)
             return handle
@@ -369,13 +426,16 @@ def create_object_negotiated(
             _import_unavailable(on_unsupported)
         if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
             raise
-        _fail_if_accepted_before(rs, base, purpose)
+        proven_working = _still_takes_what_it_took(rs, base, purpose)
+        exc.accepted_before = bool(contradictions) and not proven_working
         if type_key is not None and not given_up:
             _remember_refusal(rs, type_key, forms, exc.rv)
         elif type_key is not None and looks_random(base[CKA_VALUE]):
             rs.refused_imports.setdefault(sized, (exc.rv, 1))
-        raise RefusedImportError(exc.rv, purpose, given_up=given_up) from exc
-    _learn(rs, base, forms[order[idx]], order[idx])
+        refused = RefusedImportError(exc.rv, purpose, given_up=given_up)
+        refused.accepted_before = exc.accepted_before
+        raise refused from exc
+    _learn(rs, base, forms[order[idx]], order[idx], result)
     if given_up:
         _forget_refusals(rs, sized)
     return result
