@@ -81,6 +81,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
+    CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import negative_rv_record
@@ -835,6 +836,7 @@ class TestHSSSignVerify:
 # One LMS tree of height 5 with LMOTS W8. RFC 8554 section 6.2: the signature is
 # u32str(Nspk = levels - 1) and the LMS signature, which starts with u32str(q), the leaf.
 _HSS_LEAVES = 32
+_HSS_SIGNATURES = 5  # More than the block of 4 that a module may have reserved before.
 _HSS_SIGNATURE_BYTES = 4 + 4 + (4 + 32 + 32 * 34) + 4 + 32 * 5
 
 
@@ -934,17 +936,27 @@ class TestHSSState:
         """Every signature has a new leaf, and CKA_HSS_KEYS_REMAINING goes down.
 
         With new sessions the key is a token object that signs in one session after the other.
-        A module may reserve leaves, so the counter may go down by more than one.
+        A module may reserve leaves in blocks: the counter may then stay the same for some
+        signatures and go down by more than one at once.
         """
         rs = p11_raw_session
         _skip_if_no(rs, "HSS")
         _skip_if_no(rs, "HSS_KEY_PAIR_GEN")
-        pub, priv = _try_keygen(lambda s: _generate_hss_keypair(s, token=reopen), rs, "HSS")
+
+        def generate(rs: Any) -> tuple[int, int]:
+            try:
+                return _generate_hss_keypair(rs, token=reopen)
+            except CkrAssertionError as exc:
+                if reopen and exc.rv == CKR_TOKEN_WRITE_PROTECTED:
+                    pytest.skip("The token is write-protected, so there is no HSS token key")
+                raise
+
+        pub, priv = _try_keygen(generate, rs, "HSS")
         try:
             leaves: list[int] = []
             counts: list[int] = []
             _count_hss_keys(rs, rs.sh, priv, counts)
-            for number in range(3):
+            for number in range(_HSS_SIGNATURES):
                 with _signing_session(rs, reopen=reopen) as sh:
                     leaves.append(_sign_hss(rs, sh, priv, _MESSAGE + bytes([number])))
                     _count_hss_keys(rs, sh, priv, counts)
@@ -960,8 +972,9 @@ class TestHSSState:
                 summary=f"HSS signatures of different messages used the leaves {leaves}",
                 detail={"leaves": leaves},
             )
-        falling = all(after < before for before, after in pairwise(counts))
-        if counts and not (falling and counts[0] <= _HSS_LEAVES):
+        rising = any(after > before for before, after in pairwise(counts))
+        stuck = len(counts) > 1 and counts[-1] >= counts[0]
+        if rising or stuck or max(counts, default=0) > _HSS_LEAVES:
             classification.record_as(
                 "self_contradiction",
                 kind="metadata",
@@ -970,7 +983,7 @@ class TestHSSState:
                 inherit_mechanism=False,
                 summary=(
                     f"CKA_HSS_KEYS_REMAINING of a key with {_HSS_LEAVES} leaves was {counts} "
-                    "before and after each signature"
+                    "before the first and after each signature"
                 ),
                 detail={"keys_remaining": counts},
             )
