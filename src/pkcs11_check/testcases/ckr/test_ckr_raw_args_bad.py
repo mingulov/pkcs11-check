@@ -19,7 +19,7 @@ import pytest
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.conftest import assert_no_module_fault, classify_negative_rv
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 
@@ -30,6 +30,7 @@ def _assert_ok(rc: int, out: str, err: str, name: str) -> None:
         out = out.replace(other[0], "OK")  # the probe completed; its code is judged below
     assert_ckr_subprocess_ok(rc, out, err, context=name)
     if other is not None:
+        assert_no_module_fault(int(other[1]), name)
         classify_negative_rv(int(other[1]), (), label=name, operation=name.partition("(")[0])
 
 

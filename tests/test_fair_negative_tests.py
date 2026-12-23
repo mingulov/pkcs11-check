@@ -23,6 +23,33 @@ def test_a_wrong_pin_looks_like_the_right_one(pin: str) -> None:
             assert chr(before).isupper() == chr(after).isupper()
 
 
+def test_a_wrong_pin_tells_only_the_shape_of_the_right_one() -> None:
+    assert wrong_pin_like("1234") == wrong_pin_like("8071") == b"9999"
+    assert wrong_pin_like("aB3!") == wrong_pin_like("xQ7?")
+
+
+@pytest.mark.parametrize(
+    ("flags", "spent"),
+    [(0, True), (int(ck.CKF_USER_PIN_COUNT_LOW), True)]
+    + [(int(flag), False) for flag in (ck.CKF_USER_PIN_FINAL_TRY, ck.CKF_USER_PIN_LOCKED)],
+)
+def test_the_last_try_is_not_spent_on_a_wrong_pin(flags: int, spent: bool) -> None:
+    from types import SimpleNamespace
+
+    from pkcs11_check.testcases._so_login import guard_user_lockout
+
+    def token_info(_slot: int, info: object) -> int:
+        info._obj.flags = flags  # type: ignore[attr-defined]
+        return int(ck.CKR_OK)
+
+    raw = SimpleNamespace(C_GetTokenInfo=token_info)
+    if spent:
+        guard_user_lockout(raw, 0)
+    else:
+        with pytest.raises(pytest.skip.Exception, match="one try left"):
+            guard_user_lockout(raw, 0)
+
+
 def test_without_a_pin_there_is_still_a_wrong_one() -> None:
     assert wrong_pin_like(None) and wrong_pin_like("")
 
@@ -53,6 +80,14 @@ def test_another_code_is_judged_and_named(
     (record,) = C.get_records()
     C.clear()
     assert record.operation == "C_WrapKey"
+
+
+@pytest.mark.parametrize(
+    "code", [ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, ck.CKR_HOST_MEMORY, ck.CKR_DEVICE_MEMORY]
+)
+def test_a_fault_of_the_module_is_no_answer(code: int, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(AssertionError, match="fault of its own"):
+        _judge(int(code), capsys)
 
 
 def test_a_crashed_probe_is_never_excused() -> None:

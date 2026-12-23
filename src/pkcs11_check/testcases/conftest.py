@@ -55,10 +55,13 @@ from pkcs11_check.raw.types_std import (
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_HOST_MEMORY,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
@@ -1451,6 +1454,18 @@ def classify_negative_rv(
     )
     if record is not None:
         C.raise_for_record(record)
+
+
+def assert_no_module_fault(rv: int, label: str) -> None:
+    """A device, memory or general error is no answer to an invalid request: fail."""
+    faults = (
+        CKR_DEVICE_ERROR,
+        CKR_DEVICE_MEMORY,
+        CKR_DEVICE_REMOVED,
+        CKR_GENERAL_ERROR,
+        CKR_HOST_MEMORY,
+    )
+    assert rv not in faults, f"{label}: the module reports a fault of its own: {ckr_name(rv)}"
 
 
 def _classify_unexpected_clean_rv(

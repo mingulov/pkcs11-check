@@ -241,8 +241,9 @@ A test of the cipher, the generator, the template or the refusal itself names it
 directly and does not use these.
 
 If a test still ends at a clean refusal that it did not judge, one rule does
-(`testcases/_unjudged_refusal.py`): a skip if the token does not list the mechanism,
-otherwise an expected failure with the function, the mechanism and the code. It never
+(`testcases/_unjudged_refusal.py`): a skip if the module answers
+`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, otherwise an
+expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
 that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.

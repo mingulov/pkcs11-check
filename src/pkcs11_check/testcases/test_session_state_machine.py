@@ -67,6 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKA_PRIVATE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_ENCRYPT,
     CKF_GENERATE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
@@ -1714,7 +1715,7 @@ class TestSessionCloseEffects:
         """
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_GEN), int(CKF_GENERATE))
-        block_cipher_or_skip(rs)
+        block_cipher_or_skip(rs, int(CKF_ENCRYPT))
         label = "session key used after C_CloseSession of its session"
         result = run_probe(
             "operation_state_uaf",

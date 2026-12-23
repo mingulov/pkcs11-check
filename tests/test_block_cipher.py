@@ -29,7 +29,12 @@ def _fresh_notes() -> Any:
 
 
 def _session(*names: str) -> Any:
-    return SimpleNamespace(has_mechanism=lambda name: name in names, sh=1, raw=None)
+    return SimpleNamespace(
+        has_mechanism=lambda name: name in names,
+        has_mechanism_flag=lambda name, flag: (name, flag) != ("AES_ECB", int(ck.CKF_ENCRYPT)),
+        sh=1,
+        raw=None,
+    )
 
 
 def test_a_module_with_ecb_sees_ecb_and_no_note() -> None:
@@ -66,6 +71,49 @@ def test_a_probe_process_makes_the_same_choice(
 
     monkeypatch.setattr(session, "mechanism_advertised", lambda _ctx, mech: mech in offered)
     assert probe_block_cipher(SimpleNamespace()).mechanism == wanted  # type: ignore[arg-type]
+
+
+def test_a_mode_that_cannot_do_what_the_test_needs_is_passed_over() -> None:
+    both = _session("AES_ECB", "AES_CBC")
+    assert block_cipher_or_skip(both, int(ck.CKF_DECRYPT)) is AES_ECB
+    assert block_cipher_or_skip(both, int(ck.CKF_ENCRYPT)).mechanism == ck.CKM_AES_CBC
+    with pytest.raises(pytest.skip.Exception):
+        block_cipher_or_skip(_session("AES_ECB"), int(ck.CKF_ENCRYPT))
+
+
+def test_a_probe_that_was_told_the_mode_asks_nothing(capsys: pytest.CaptureFixture[str]) -> None:
+    ctx: Any = SimpleNamespace(block_cipher="AES_CBC")  # no module: any call would raise
+    assert probe_block_cipher(ctx).mechanism == ck.CKM_AES_CBC
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("name", ["AES_ECB", "AES_CBC"])
+def test_the_choice_of_a_probe_is_kept_and_noted(name: str) -> None:
+    out = f"SETUP_RV:C_GenerateKey:0\n{_block_cipher.CHOICE_PREFIX}{name}\nOK\n"
+    assert _block_cipher.known_choice() is None
+    assert _block_cipher.take_choice_of_probe(out) == "SETUP_RV:C_GenerateKey:0\nOK\n"
+    assert _block_cipher.known_choice() == name
+    assert len(compliance.get_notes()) == (name != "AES_ECB")
+
+
+def test_the_choice_travels_to_the_next_probe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from pkcs11_check.testcases._probes import runner
+
+    sent: list[dict[str, Any]] = []
+
+    def dump(params: Any) -> dict[str, Any]:
+        sent.append(dict(params))
+        raise RuntimeError("stop before the launch")
+
+    monkeypatch.setattr(runner.ProbeParams, "dump", dump)
+    for names in ((), ("AES_CBC",)):
+        if names:
+            block_cipher_or_skip(_session(*names))
+        with pytest.raises(RuntimeError, match="stop before"):
+            runner.run_probe("session", {"module_path": "x"})
+    assert [params.get("block_cipher") for params in sent] == [None, "AES_CBC"]
 
 
 def test_a_failed_list_query_keeps_the_first_choice() -> None:

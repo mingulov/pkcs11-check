@@ -19,9 +19,7 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes, mech_simple, template
 from pkcs11_check.raw.recipes import (
     create_object,
-    decrypt_single,
     destroy_quietly,
-    encrypt_single,
     find_objects,
     gen_aes_key,
     read_attributes,
@@ -54,7 +52,6 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKK_EC,
     CKK_RSA,
-    CKM_AES_ECB,
     CKM_AES_KEY_WRAP,
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDSA,
@@ -69,6 +66,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
@@ -244,6 +242,7 @@ class TestAESKeyWrapLifecycle:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("CKM_AES_KEY_WRAP not supported")
+        cipher = block_cipher_or_skip(rs)
         require_operational_aes_keygen(rs)
 
         wrap_h = gen_aes_key(
@@ -266,7 +265,7 @@ class TestAESKeyWrapLifecycle:
         try:
             # Encrypt with original key
             plaintext = b"lifecycle test!!" * 2  # 32 bytes
-            ct = encrypt_single(rs.raw, rs.sh, target, CKM_AES_ECB, plaintext)
+            ct = cipher.encrypt(rs, target, plaintext)
 
             # Wrap and unwrap
             wrapped = wrap_key_recipe(rs.raw, rs.sh, wrap_h, target, CKM_AES_KEY_WRAP)
@@ -288,7 +287,7 @@ class TestAESKeyWrapLifecycle:
             )
 
             # Decrypt with unwrapped key
-            pt = decrypt_single(rs.raw, rs.sh, unwrapped, CKM_AES_ECB, ct)
+            pt = cipher.decrypt(rs, unwrapped, ct)
             assert pt == plaintext
         finally:
             destroy_quietly(rs.raw, rs.sh, wrap_h)
@@ -409,6 +408,7 @@ class TestKeyDestroyVerification:
     def test_destroy_does_not_affect_other_keys(self, p11_raw_session: Any) -> None:
         """Destroying one key doesn't affect other keys."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         require_operational_aes_keygen(rs)
         k1 = gen_aes_key(
             rs.raw,
@@ -425,7 +425,7 @@ class TestKeyDestroyVerification:
             destroy_quietly(rs.raw, rs.sh, k2)
 
             # k1 should still work
-            ct = encrypt_single(rs.raw, rs.sh, k1, CKM_AES_ECB, b"\x00" * 16)
+            ct = cipher.encrypt(rs, k1, b"\x00" * 16)
             assert len(ct) == 16
         finally:
             destroy_quietly(rs.raw, rs.sh, k1)

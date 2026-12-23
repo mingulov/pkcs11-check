@@ -731,7 +731,11 @@ def _encrypt_baseline_or_xfail(rs: Any, key: int, *, label: str) -> bytes:
             ),
         )
     # G4/G5: a comparison against an unvalidated baseline is void evidence.
-    check_ecb_baseline_or_fail(baseline, label=f"{label}: baseline use")
+    check_ecb_baseline_or_fail(
+        baseline,
+        label=f"{label}: baseline use",
+        mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
+    )
     return baseline
 
 

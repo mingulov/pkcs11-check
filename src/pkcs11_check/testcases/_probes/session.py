@@ -98,6 +98,8 @@ class ProbeContext:
     cleanup: Callable[[], None]
     module_path: str
     interface: str = "auto"
+    #: The AES mode that the parent process chose, see `_block_cipher`.
+    block_cipher: str | None = None
 
 
 def mechanism_advertised(ctx: ProbeContext, mechanism: int) -> bool:
@@ -406,6 +408,7 @@ def probe_main(
             cleanup=teardown,
             module_path=params.module_path,
             interface=interface,
+            block_cipher=params.extra.pop("block_cipher", None),
         )
 
         if level == Level.LOAD:

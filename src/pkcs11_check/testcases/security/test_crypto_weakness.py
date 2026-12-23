@@ -62,6 +62,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -430,6 +431,7 @@ class TestPinTimingSideChannel:
 
         pin_bytes = p11_config.pin.get_secret_value().encode("utf-8")
         wrong_pin = wrong_pin_like(pin_bytes)
+        guard_user_lockout(rs.raw, rs.slot_id)
 
         # Ensure we start logged out
         logout_quietly(rs.raw, rs.sh)

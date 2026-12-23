@@ -39,6 +39,8 @@ from pkcs11_check.raw.types_std import (
     CKF_SO_PIN_COUNT_LOW,
     CKF_SO_PIN_FINAL_TRY,
     CKF_SO_PIN_LOCKED,
+    CKF_USER_PIN_FINAL_TRY,
+    CKF_USER_PIN_LOCKED,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_SESSION_COUNT,
@@ -97,6 +99,15 @@ def guard_so_lockout(
             "SO PIN retry counter low (CKF_SO_PIN_COUNT_LOW); refusing to spend "
             "an attempt without an explicitly configured SO PIN"
         )
+
+
+def guard_user_lockout(raw: Any, slot_id: int) -> None:
+    """Skip a deliberate wrong user PIN that would lock the PIN, or meets a locked one."""
+    token_info = CK_TOKEN_INFO()
+    if raw.C_GetTokenInfo(slot_id, byref(token_info)) != CKR_OK:
+        return  # the gate is a safety net, not a new failure surface
+    if int(token_info.flags) & (CKF_USER_PIN_FINAL_TRY | CKF_USER_PIN_LOCKED):
+        pytest.skip("the user PIN is locked or has one try left; not spending it on a wrong PIN")
 
 
 def skip_if_so_pin_rejected(rv: int, *, explicit: bool) -> None:

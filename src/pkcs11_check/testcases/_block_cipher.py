@@ -19,7 +19,7 @@ import pytest
 from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import decrypt_single, encrypt_single
-from pkcs11_check.raw.types_std import CKF_DECRYPT, CKF_ENCRYPT, CKM_AES_CBC, CKM_AES_ECB
+from pkcs11_check.raw.types_std import CKM_AES_CBC, CKM_AES_ECB
 
 if TYPE_CHECKING:
     from pkcs11_check.testcases._probes.session import ProbeContext
@@ -56,32 +56,78 @@ AES_ECB = BlockCipher("AES_ECB", int(CKM_AES_ECB))
 _MODES = (AES_ECB, BlockCipher("AES_CBC", int(CKM_AES_CBC), bytes(16)))
 
 
+#: Printed by a probe that had to look at the mechanism list itself.
+CHOICE_PREFIX = "BLOCK_CIPHER:"
+
+# The latest choice in this process. `run_probe` hands it to the probes, so that not every
+# one of them has to ask a module, which may be a remote one, for its mechanism list.
+_known: BlockCipher | None = None
+
+
+def known_choice() -> str | None:
+    """The name of the latest choice in this process, if there was one."""
+    return None if _known is None else _known.name
+
+
+def reset_block_cipher_choice() -> None:
+    """Test hook: forget the choice."""
+    global _known
+    _known = None
+
+
+def _use(mode: BlockCipher) -> None:
+    """Remember ``mode``, and note once per test that it is not the usual one."""
+    global _known
+    _known = mode
+    if mode is not AES_ECB:
+        text = f"The token does not offer AES_ECB for this test: it used {mode.name} instead"
+        if all(n.description != text for n in get_notes()):
+            note(text, ComplianceLevel.STANDARD)
+
+
+def take_choice_of_probe(stdout: str) -> str:
+    """Remember and note what a probe chose. Returns its output without that line."""
+    lines = stdout.splitlines(keepends=True)
+    for line in lines:
+        name = line.strip().removeprefix(CHOICE_PREFIX)
+        mode = next((mode for mode in _MODES if mode.name == name), None)
+        if line.startswith(CHOICE_PREFIX) and mode is not None:
+            _use(mode)
+    return "".join(line for line in lines if not line.startswith(CHOICE_PREFIX))
+
+
 def _first_offered(offered: Callable[[BlockCipher], bool]) -> BlockCipher | None:
     return next((mode for mode in _MODES if offered(mode)), None)
 
 
-def block_cipher_or_skip(rs: Any) -> BlockCipher:
-    """The AES mode to use, or a skip that names every mode the token does not offer."""
-    mode = _first_offered(lambda mode: bool(rs.has_mechanism(mode.name)))
+def block_cipher_or_skip(rs: Any, *flags: int) -> BlockCipher:
+    """The AES mode to use, or a skip that names every mode the token does not offer.
+
+    With ``flags``, such as CKF_DECRYPT, the token must say that the mode can do that.
+    """
+
+    def offered(mode: BlockCipher) -> bool:
+        return bool(rs.has_mechanism(mode.name)) and all(
+            rs.has_mechanism_flag(mode.name, int(flag)) for flag in flags
+        )
+
+    mode = _first_offered(offered)
     if mode is None:
         pytest.skip(f"no AES mode for this test: {', '.join(m.name for m in _MODES)} not supported")
-    if mode is not AES_ECB:
-        text = f"The token does not offer AES_ECB: this test used {mode.name} instead"
-        if all(n.description != text for n in get_notes()):
-            note(text, ComplianceLevel.STANDARD)
+    _use(mode)
     return mode
 
 
 def probe_block_cipher(ctx: ProbeContext) -> BlockCipher:
-    """The same choice in a probe process, whose parent called `block_cipher_or_skip`."""
+    """The choice of the parent process, or if it made none, the same choice made here.
+
+    It may ask the module for its mechanism list: call it before a hostile call is announced.
+    """
     from pkcs11_check.testcases._probes.session import mechanism_advertised
 
-    return _first_offered(lambda mode: mechanism_advertised(ctx, mode.mechanism)) or AES_ECB
-
-
-def requires_encrypt_and_decrypt(rs: Any, mode: BlockCipher) -> None:
-    """Skip unless the token says that the chosen mode encrypts and decrypts."""
-    from pkcs11_check.testcases.conftest import skip_unless_mechanism_flag
-
-    skip_unless_mechanism_flag(rs, mode.mechanism, int(CKF_ENCRYPT))
-    skip_unless_mechanism_flag(rs, mode.mechanism, int(CKF_DECRYPT))
+    told = next((mode for mode in _MODES if mode.name == getattr(ctx, "block_cipher", None)), None)
+    if told is not None:
+        return told
+    mode = _first_offered(lambda mode: mechanism_advertised(ctx, mode.mechanism)) or AES_ECB
+    print(f"{CHOICE_PREFIX}{mode.name}", flush=True)
+    return mode

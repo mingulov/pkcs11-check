@@ -128,20 +128,24 @@ def _run_ffi_length_probe(
     rs: Any,
     p11_config: Any,
     *,
-    mechanism: str,
-    skip_message: str,
+    mechanism: str | None,
+    skip_message: str = "",
     purpose: str,
     probe: str,
     context: str,
 ) -> str:
     """Gate on ``mechanism``, run one ``ffi_length`` probe, return its stdout.
 
+    None stands for any AES mode that `_block_cipher` can use.
+
     Shared preamble for the NULL inner-parameter probes and the
     guard/continuation probes: mechanism gate, an AES-256 setup key
     (destroyed after setup), one ``run_probe`` call, and the crash gate.
     Downstream classification stays with the caller.
     """
-    if not rs.has_mechanism(mechanism):
+    if mechanism is None:
+        block_cipher_or_skip(rs)
+    elif not rs.has_mechanism(mechanism):
         pytest.skip(skip_message)
     setup_key = gen_aes_key_or_xfail(
         rs,
@@ -2853,8 +2857,7 @@ class TestUpdateOutputGuard:
         stdout = _run_ffi_length_probe(
             rs,
             p11_config,
-            mechanism="AES_ECB",
-            skip_message="CKM_AES_ECB not supported",
+            mechanism=None,
             purpose="C_EncryptUpdate guard probe setup",
             probe="encrypt_update_guard",
             context="C_EncryptUpdate one-byte output buffer guard",
@@ -2871,8 +2874,7 @@ class TestUpdateOutputGuard:
         stdout = _run_ffi_length_probe(
             rs,
             p11_config,
-            mechanism="AES_ECB",
-            skip_message="CKM_AES_ECB not supported",
+            mechanism=None,
             purpose="C_DecryptUpdate guard probe setup",
             probe="decrypt_update_guard",
             context="C_DecryptUpdate one-byte output buffer guard",
@@ -2933,8 +2935,7 @@ class TestContinueAfterNullOutputQuery:
         stdout = _run_ffi_length_probe(
             rs,
             p11_config,
-            mechanism="AES_ECB",
-            skip_message="CKM_AES_ECB not supported",
+            mechanism=None,
             purpose="C_EncryptUpdate continuation probe setup",
             probe="encrypt_update_continuation",
             context="C_EncryptUpdate continuation after NULL-output size query",
@@ -2955,8 +2956,7 @@ class TestContinueAfterNullOutputQuery:
         stdout = _run_ffi_length_probe(
             rs,
             p11_config,
-            mechanism="AES_ECB",
-            skip_message="CKM_AES_ECB not supported",
+            mechanism=None,
             purpose="C_DecryptUpdate continuation probe setup",
             probe="decrypt_update_continuation",
             context="C_DecryptUpdate continuation after NULL-output size query",
@@ -2977,8 +2977,7 @@ class TestContinueAfterNullOutputQuery:
         stdout = _run_ffi_length_probe(
             rs,
             p11_config,
-            mechanism="AES_ECB",
-            skip_message="CKM_AES_ECB not supported",
+            mechanism=None,
             purpose="C_EncryptFinal continuation probe setup",
             probe="encrypt_final_continuation",
             context="C_EncryptFinal continuation after NULL-output size query",
@@ -2999,8 +2998,7 @@ class TestContinueAfterNullOutputQuery:
         stdout = _run_ffi_length_probe(
             rs,
             p11_config,
-            mechanism="AES_ECB",
-            skip_message="CKM_AES_ECB not supported",
+            mechanism=None,
             purpose="C_DecryptFinal continuation probe setup",
             probe="decrypt_final_continuation",
             context="C_DecryptFinal continuation after NULL-output size query",
@@ -3088,8 +3086,7 @@ class TestSingleShotOutputGuard:
         stdout = _run_ffi_length_probe(
             rs,
             p11_config,
-            mechanism="AES_ECB",
-            skip_message="CKM_AES_ECB not supported",
+            mechanism=None,
             purpose="C_Encrypt single-shot guard probe setup",
             probe="encrypt_single_shot_guard",
             context="C_Encrypt single-shot one-byte output buffer guard",
@@ -3106,8 +3103,7 @@ class TestSingleShotOutputGuard:
         stdout = _run_ffi_length_probe(
             rs,
             p11_config,
-            mechanism="AES_ECB",
-            skip_message="CKM_AES_ECB not supported",
+            mechanism=None,
             purpose="C_Decrypt single-shot guard probe setup",
             probe="decrypt_single_shot_guard",
             context="C_Decrypt single-shot one-byte output buffer guard",

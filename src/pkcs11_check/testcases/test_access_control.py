@@ -77,6 +77,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKA_WRAP,
     CKA_WRAP_TEMPLATE,
+    CKF_DECRYPT,
     CKF_ENCRYPT,
     CKF_SERIAL_SESSION,
     CKF_UNWRAP,
@@ -104,7 +105,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     token_default_property,
 )
-from pkcs11_check.testcases._block_cipher import block_cipher_or_skip, requires_encrypt_and_decrypt
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -1224,8 +1225,7 @@ class TestCopyKeepsRestrictions:
     def test_copy_keeps_usage_flags(self, p11_raw_session: Any) -> None:
         """The copy of an encrypt-only key has the same usage flags and cannot decrypt."""
         rs = p11_raw_session
-        cipher = block_cipher_or_skip(rs)
-        requires_encrypt_and_decrypt(rs, cipher)
+        cipher = block_cipher_or_skip(rs, int(CKF_ENCRYPT), int(CKF_DECRYPT))
         source = _gen_restricted_aes_key(
             rs, *(attr_bool(flag, flag == CKA_ENCRYPT) for flag in _COPIED_USAGE_FLAGS)
         )

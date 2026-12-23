@@ -16,6 +16,7 @@ from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_USER_ALREADY_LOGGED_IN,
@@ -24,7 +25,10 @@ from pkcs11_check.testcases.ckr import test_ckr_session as tcs
 
 
 def _session(login_rv: int) -> SimpleNamespace:
-    raw = SimpleNamespace(C_Login=lambda *_a, **_k: int(login_rv))
+    raw = SimpleNamespace(
+        C_GetTokenInfo=lambda *_args: CKR_FUNCTION_NOT_SUPPORTED,
+        C_Login=lambda *_a, **_k: int(login_rv),
+    )
     return SimpleNamespace(raw=raw, sh=1, slot_id=0)
 
 

@@ -143,6 +143,7 @@ def _run_misaligned_mechanism_ptr(ctx: ProbeContext, _extra: dict[str, Any]) -> 
     if rv != CKR_OK:
         return
 
+    mech = probe_block_cipher(ctx).packed()  # may call the module, so before the marker
     # Setup succeeded with valid typed storage; the EncryptInit below is
     # hostile by construction (misaligned CK_MECHANISM_PTR). Mark the wire
     # BEFORE it so the marker survives a child crash.
@@ -151,7 +152,6 @@ def _run_misaligned_mechanism_ptr(ctx: ProbeContext, _extra: dict[str, Any]) -> 
         flush=True,
     )
     try:
-        mech = probe_block_cipher(ctx).packed()
         storages: list[Any] = []
         mech_storage, mech_ptr = _misaligned_ptr_to_struct(mech.ck)
         storages.append(mech_storage)
