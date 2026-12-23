@@ -664,7 +664,10 @@ spelling only (see the version-stamp gate below).
   `test_data[].include_sha256`, always emitted (`""` means no selection was
   declared, and that empty string is a known value, never unknown), and the
   recorded `test_data[].fetched.include_sha256`, present only when the
-  receipt stamps it. `framework` is `{version, dirty, source}` with `source`
+  receipt stamps it. The Markdown report names `fetched.commit`, the data the
+  run used, and says `commit not recorded` when there is no receipt; it never
+  prints the pinned `commit` in its place. `test` warns once when a fetched
+  commit differs from the pinned one. `framework` is `{version, dirty, source}` with `source`
   one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin),
   `git-describe`, or `package`; `environment` carries preflight facts only
   (`interface` from capability discovery, `slots` and `mechanisms` as

@@ -113,6 +113,22 @@ def _source_status(
     return _SourceStatus(pinned, commit, "stale" if mismatches else "current", mismatches)
 
 
+def outdated_data_warning(data_dir: Path) -> str | None:
+    """One warning about fetched data of another commit than the pinned one, else None."""
+    fetched = _read_fetched_versions(data_dir)
+    outdated = []
+    for name, entry in _load_manifest().items():
+        status = _source_status(name, entry, fetched, data_dir)
+        if "commit" in status.mismatches and status.fetched:
+            outdated.append(f"{name} {status.fetched[:8]} (pinned {status.pinned[:8]})")
+    if not outdated:
+        return None
+    return (
+        f"test data differ from the pinned commit: {', '.join(outdated)}. "
+        "Run `pkcs11-check fetch-data all` to update."
+    )
+
+
 def _source_state(
     name: str, entry: dict[str, object], fetched: Mapping[str, Mapping[str, object]], data_dir: Path
 ) -> str:

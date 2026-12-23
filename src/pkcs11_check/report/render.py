@@ -96,11 +96,22 @@ def _provenance_line(provenance: dict[str, Any] | None) -> str:
     data = provenance.get("test_data")
     if isinstance(data, list) and data:
         handles = ", ".join(
-            f"{d.get('name')}@{(d.get('commit') or '')[:8]}" for d in data if d.get("name")
+            _data_handle(d) for d in data if d.get("name") and d.get("present") is not False
         )
         if handles:
             parts.append(f"data: {handles}")
+    else:
+        parts.append("data: not recorded")
     return " | ".join(parts)
+
+
+def _data_handle(entry: dict[str, Any]) -> str:
+    """Name one data set by the commit that was fetched, never by the pinned one."""
+    fetched = entry.get("fetched")
+    commit = fetched.get("commit") if isinstance(fetched, dict) else None
+    if commit:
+        return f"{entry['name']}@{str(commit)[:8]}"
+    return f"{entry['name']} (commit not recorded)"
 
 
 def _top_params(param_breakdown: dict[str, int], top: int = 5) -> str:
