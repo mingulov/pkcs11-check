@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import ctypes
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import byref
 from dataclasses import dataclass
 from typing import Any, NoReturn
@@ -134,6 +136,37 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
             actual=rv,
             summary=f"{label}: advertised message op rejected with {ckr_name(rv)}",
         )
+
+
+@contextmanager
+def _ended_on_failure(rs: RawSession, final_name: str) -> Iterator[None]:
+    """End the message operation when the body does not get there itself.
+
+    The session is shared: a test that stops early would leave it busy and make the
+    next tests fail with CKR_OPERATION_ACTIVE. A body that succeeds calls the final
+    function itself, so nothing is added for it.
+    """
+    try:
+        yield
+    except BaseException:
+        getattr(rs.raw, final_name)(rs.sh)
+        raise
+
+
+def _multipart_messages_missing(flags: int) -> NoReturn:
+    """C_EncryptMessageBegin is not there: skip, unless CKF_MULTI_MESSAGE promised it."""
+    from pkcs11_check.raw.types_std import CKF_MULTI_MESSAGE
+
+    if flags & int(CKF_MULTI_MESSAGE):
+        xfail_as(
+            "not_operational",
+            label="C_EncryptMessageBegin (CKM_AES_GCM)",
+            operation="C_EncryptMessageBegin",
+            mechanism="CKM_AES_GCM",
+            summary="CKF_MULTI_MESSAGE is advertised but C_EncryptMessageBegin returns "
+            "CKR_FUNCTION_NOT_SUPPORTED",
+        )
+    pytest.skip("C_EncryptMessageBegin is not supported (CKF_MULTI_MESSAGE not advertised)")
 
 
 def _require_message_functions(rs: RawSession, *function_names: str) -> None:
@@ -1147,6 +1180,7 @@ class TestMessageEncrypt:
             CKF_MESSAGE_ENCRYPT,
             CKK_AES,
             CKM_AES_GCM,
+            CKR_FUNCTION_NOT_SUPPORTED,
             CKR_OK,
         )
 
@@ -1179,34 +1213,36 @@ class TestMessageEncrypt:
             rv = rs.raw.C_MessageEncryptInit(rs.sh, packed.byref(), key)
             _xfail_if_message_init_rejected(rv, label="C_MessageEncryptInit (CKM_AES_GCM)")
             assert rv == CKR_OK, f"C_MessageEncryptInit failed: 0x{rv:08x}"
+            with _ended_on_failure(rs, "C_MessageEncryptFinal"):
+                aad_buf = to_ubyte_buf(aad)
+                rv = rs.raw.C_EncryptMessageBegin(
+                    rs.sh,
+                    byref(params),
+                    ctypes.sizeof(params),
+                    aad_buf,
+                    len(aad),
+                )
+                if rv == CKR_FUNCTION_NOT_SUPPORTED:
+                    _multipart_messages_missing(info["flags"])
+                assert rv == CKR_OK, f"C_EncryptMessageBegin failed: 0x{rv:08x}"
 
-            aad_buf = to_ubyte_buf(aad)
-            rv = rs.raw.C_EncryptMessageBegin(
-                rs.sh,
-                byref(params),
-                ctypes.sizeof(params),
-                aad_buf,
-                len(aad),
-            )
-            assert rv == CKR_OK, f"C_EncryptMessageBegin failed: 0x{rv:08x}"
+                plaintext_buf = to_ubyte_buf(plaintext)
+                ciphertext_len = CK_ULONG(len(plaintext))
+                ciphertext_buf = (ctypes.c_ubyte * ciphertext_len.value)()
+                rv = rs.raw.C_EncryptMessageNext(
+                    rs.sh,
+                    byref(params),
+                    ctypes.sizeof(params),
+                    plaintext_buf,
+                    len(plaintext),
+                    ciphertext_buf,
+                    byref(ciphertext_len),
+                    CKF_END_OF_MESSAGE,
+                )
+                assert rv == CKR_OK, f"C_EncryptMessageNext failed: 0x{rv:08x}"
 
-            plaintext_buf = to_ubyte_buf(plaintext)
-            ciphertext_len = CK_ULONG(len(plaintext))
-            ciphertext_buf = (ctypes.c_ubyte * ciphertext_len.value)()
-            rv = rs.raw.C_EncryptMessageNext(
-                rs.sh,
-                byref(params),
-                ctypes.sizeof(params),
-                plaintext_buf,
-                len(plaintext),
-                ciphertext_buf,
-                byref(ciphertext_len),
-                CKF_END_OF_MESSAGE,
-            )
-            assert rv == CKR_OK, f"C_EncryptMessageNext failed: 0x{rv:08x}"
-
-            rv = rs.raw.C_MessageEncryptFinal(rs.sh)
-            assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
+                rv = rs.raw.C_MessageEncryptFinal(rs.sh)
+                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
             ciphertext = bytes(ciphertext_buf[: ciphertext_len.value])
             tag = packed.buffer_bytes("tag")
@@ -1296,62 +1332,62 @@ class TestMessageEncrypt:
             rv = rs.raw.C_MessageEncryptInit(rs.sh, init_mech.byref(), key)
             _xfail_if_message_init_rejected(rv, label="C_MessageEncryptInit (CKM_AES_GCM)")
             assert rv == CKR_OK, f"C_MessageEncryptInit failed: 0x{rv:08x}"
+            with _ended_on_failure(rs, "C_MessageEncryptFinal"):
+                # Build per-message CK_GCM_MESSAGE_PARAMS for C_EncryptMessage.
+                # A fresh IV is required for each message; pTag receives the auth tag.
+                from pkcs11_check.raw.types_std import CK_GCM_MESSAGE_PARAMS
 
-            # Build per-message CK_GCM_MESSAGE_PARAMS for C_EncryptMessage.
-            # A fresh IV is required for each message; pTag receives the auth tag.
-            from pkcs11_check.raw.types_std import CK_GCM_MESSAGE_PARAMS
+                msg_iv = os.urandom(12)
+                iv_buf = (ctypes.c_ubyte * 12)(*msg_iv)
+                tag_buf = (ctypes.c_ubyte * 16)()
+                msg_params = CK_GCM_MESSAGE_PARAMS()
+                msg_params.pIv = ctypes.cast(iv_buf, ctypes.c_void_p)
+                msg_params.ulIvLen = 12
+                msg_params.ulIvFixedBits = 0
+                msg_params.ivGenerator = 0
+                msg_params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
+                msg_params.ulTagBits = 128
 
-            msg_iv = os.urandom(12)
-            iv_buf = (ctypes.c_ubyte * 12)(*msg_iv)
-            tag_buf = (ctypes.c_ubyte * 16)()
-            msg_params = CK_GCM_MESSAGE_PARAMS()
-            msg_params.pIv = ctypes.cast(iv_buf, ctypes.c_void_p)
-            msg_params.ulIvLen = 12
-            msg_params.ulIvFixedBits = 0
-            msg_params.ivGenerator = 0
-            msg_params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
-            msg_params.ulTagBits = 128
+                plaintext = b"Hello message-based AEAD!"
+                aad = b"additional-data"
+                pt_buf = to_ubyte_buf(plaintext)
+                aad_buf = to_ubyte_buf(aad)
 
-            plaintext = b"Hello message-based AEAD!"
-            aad = b"additional-data"
-            pt_buf = to_ubyte_buf(plaintext)
-            aad_buf = to_ubyte_buf(aad)
+                # Size query
+                ct_len = CK_ULONG(0)
+                rv = rs.raw.C_EncryptMessage(
+                    rs.sh,
+                    byref(msg_params),
+                    ctypes.sizeof(msg_params),
+                    aad_buf,
+                    len(aad),
+                    pt_buf,
+                    len(plaintext),
+                    None,
+                    byref(ct_len),
+                )
+                assert rv == CKR_OK, f"C_EncryptMessage (size query) failed: 0x{rv:08x}"
 
-            # Size query
-            ct_len = CK_ULONG(0)
-            rv = rs.raw.C_EncryptMessage(
-                rs.sh,
-                byref(msg_params),
-                ctypes.sizeof(msg_params),
-                aad_buf,
-                len(aad),
-                pt_buf,
-                len(plaintext),
-                None,
-                byref(ct_len),
-            )
-            assert rv == CKR_OK, f"C_EncryptMessage (size query) failed: 0x{rv:08x}"
+                ct_buf = (ctypes.c_ubyte * ct_len.value)()
+                # Reset pTag pointer -- may have been updated during size query
+                msg_params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
+                rv = rs.raw.C_EncryptMessage(
+                    rs.sh,
+                    byref(msg_params),
+                    ctypes.sizeof(msg_params),
+                    aad_buf,
+                    len(aad),
+                    pt_buf,
+                    len(plaintext),
+                    ct_buf,
+                    byref(ct_len),
+                )
+                assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
+                ciphertext = bytes(ct_buf[: ct_len.value])
+                auth_tag = bytes(tag_buf)
 
-            ct_buf = (ctypes.c_ubyte * ct_len.value)()
-            # Reset pTag pointer -- may have been updated during size query
-            msg_params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
-            rv = rs.raw.C_EncryptMessage(
-                rs.sh,
-                byref(msg_params),
-                ctypes.sizeof(msg_params),
-                aad_buf,
-                len(aad),
-                pt_buf,
-                len(plaintext),
-                ct_buf,
-                byref(ct_len),
-            )
-            assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
-            ciphertext = bytes(ct_buf[: ct_len.value])
-            auth_tag = bytes(tag_buf)
-
-            rv = rs.raw.C_MessageEncryptFinal(rs.sh)
-            assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
+                rv = rs.raw.C_MessageEncryptFinal(rs.sh)
+                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
             evidence["encryption"] = "performed"
             evidence["encryption_shape"] = (
@@ -1376,54 +1412,54 @@ class TestMessageEncrypt:
             dec_init_mech = mech_gcm_message(CKM_AES_GCM, dec_init_iv, tag_bits=128)
             rv = rs.raw.C_MessageDecryptInit(rs.sh, dec_init_mech.byref(), key)
             assert rv == CKR_OK, f"C_MessageDecryptInit failed: 0x{rv:08x}"
+            with _ended_on_failure(rs, "C_MessageDecryptFinal"):
+                # Reconstruct the ciphertext+tag blob that the token expects.
+                # GCM ciphertext from C_EncryptMessage may or may not include the tag;
+                # we pass the tag separately via pTag in the per-message params.
+                dec_iv_buf = (ctypes.c_ubyte * 12)(*msg_iv)
+                dec_tag_buf = (ctypes.c_ubyte * 16)(*auth_tag)
+                dec_params = CK_GCM_MESSAGE_PARAMS()
+                dec_params.pIv = ctypes.cast(dec_iv_buf, ctypes.c_void_p)
+                dec_params.ulIvLen = 12
+                dec_params.ulIvFixedBits = 0
+                dec_params.ivGenerator = 0
+                dec_params.pTag = ctypes.cast(dec_tag_buf, ctypes.c_void_p)
+                dec_params.ulTagBits = 128
 
-            # Reconstruct the ciphertext+tag blob that the token expects.
-            # GCM ciphertext from C_EncryptMessage may or may not include the tag;
-            # we pass the tag separately via pTag in the per-message params.
-            dec_iv_buf = (ctypes.c_ubyte * 12)(*msg_iv)
-            dec_tag_buf = (ctypes.c_ubyte * 16)(*auth_tag)
-            dec_params = CK_GCM_MESSAGE_PARAMS()
-            dec_params.pIv = ctypes.cast(dec_iv_buf, ctypes.c_void_p)
-            dec_params.ulIvLen = 12
-            dec_params.ulIvFixedBits = 0
-            dec_params.ivGenerator = 0
-            dec_params.pTag = ctypes.cast(dec_tag_buf, ctypes.c_void_p)
-            dec_params.ulTagBits = 128
+                ct_in_buf = to_ubyte_buf(ciphertext)
 
-            ct_in_buf = to_ubyte_buf(ciphertext)
+                # Size query
+                pt_out_len = CK_ULONG(0)
+                rv = rs.raw.C_DecryptMessage(
+                    rs.sh,
+                    byref(dec_params),
+                    ctypes.sizeof(dec_params),
+                    aad_buf,
+                    len(aad),
+                    ct_in_buf,
+                    len(ciphertext),
+                    None,
+                    byref(pt_out_len),
+                )
+                assert rv == CKR_OK, f"C_DecryptMessage (size query) failed: 0x{rv:08x}"
 
-            # Size query
-            pt_out_len = CK_ULONG(0)
-            rv = rs.raw.C_DecryptMessage(
-                rs.sh,
-                byref(dec_params),
-                ctypes.sizeof(dec_params),
-                aad_buf,
-                len(aad),
-                ct_in_buf,
-                len(ciphertext),
-                None,
-                byref(pt_out_len),
-            )
-            assert rv == CKR_OK, f"C_DecryptMessage (size query) failed: 0x{rv:08x}"
+                pt_out_buf = (ctypes.c_ubyte * pt_out_len.value)()
+                dec_params.pTag = ctypes.cast(dec_tag_buf, ctypes.c_void_p)
+                rv = rs.raw.C_DecryptMessage(
+                    rs.sh,
+                    byref(dec_params),
+                    ctypes.sizeof(dec_params),
+                    aad_buf,
+                    len(aad),
+                    ct_in_buf,
+                    len(ciphertext),
+                    pt_out_buf,
+                    byref(pt_out_len),
+                )
+                assert rv == CKR_OK, f"C_DecryptMessage failed: 0x{rv:08x}"
 
-            pt_out_buf = (ctypes.c_ubyte * pt_out_len.value)()
-            dec_params.pTag = ctypes.cast(dec_tag_buf, ctypes.c_void_p)
-            rv = rs.raw.C_DecryptMessage(
-                rs.sh,
-                byref(dec_params),
-                ctypes.sizeof(dec_params),
-                aad_buf,
-                len(aad),
-                ct_in_buf,
-                len(ciphertext),
-                pt_out_buf,
-                byref(pt_out_len),
-            )
-            assert rv == CKR_OK, f"C_DecryptMessage failed: 0x{rv:08x}"
-
-            rv = rs.raw.C_MessageDecryptFinal(rs.sh)
-            assert rv == CKR_OK, f"C_MessageDecryptFinal failed: 0x{rv:08x}"
+                rv = rs.raw.C_MessageDecryptFinal(rs.sh)
+                assert rv == CKR_OK, f"C_MessageDecryptFinal failed: 0x{rv:08x}"
 
             evidence["decryption"] = "performed"
             decoded = bytes(pt_out_buf[: pt_out_len.value])
@@ -1492,54 +1528,54 @@ class TestMessageEncrypt:
             rv = rs.raw.C_MessageEncryptInit(rs.sh, init_mech.byref(), key)
             _xfail_if_message_init_rejected(rv, label="C_MessageEncryptInit (CKM_AES_GCM)")
             assert rv == CKR_OK, f"C_MessageEncryptInit failed: 0x{rv:08x}"
+            with _ended_on_failure(rs, "C_MessageEncryptFinal"):
+                msg_mech = mech_gcm_message_generated_iv(
+                    CKM_AES_GCM,
+                    iv_len=12,
+                    iv_generator=CKG_GENERATE,
+                    tag_bits=128,
+                )
+                msg_params = msg_mech.params
+                guard = 0x9C
+                guard_size = 32
 
-            msg_mech = mech_gcm_message_generated_iv(
-                CKM_AES_GCM,
-                iv_len=12,
-                iv_generator=CKG_GENERATE,
-                tag_bits=128,
-            )
-            msg_params = msg_mech.params
-            guard = 0x9C
-            guard_size = 32
+                class GeneratedOutputProbe(ctypes.Structure):
+                    _fields_ = [
+                        ("iv", ctypes.c_ubyte * 12),
+                        ("iv_guard", ctypes.c_ubyte * guard_size),
+                        ("tag", ctypes.c_ubyte * 16),
+                        ("tag_guard", ctypes.c_ubyte * guard_size),
+                    ]
 
-            class GeneratedOutputProbe(ctypes.Structure):
-                _fields_ = [
-                    ("iv", ctypes.c_ubyte * 12),
-                    ("iv_guard", ctypes.c_ubyte * guard_size),
-                    ("tag", ctypes.c_ubyte * 16),
-                    ("tag_guard", ctypes.c_ubyte * guard_size),
-                ]
+                probe = GeneratedOutputProbe()
+                for idx in range(guard_size):
+                    probe.iv_guard[idx] = guard
+                    probe.tag_guard[idx] = guard
+                msg_params.pIv = ctypes.cast(probe.iv, ctypes.c_void_p)
+                msg_params.pTag = ctypes.cast(probe.tag, ctypes.c_void_p)
 
-            probe = GeneratedOutputProbe()
-            for idx in range(guard_size):
-                probe.iv_guard[idx] = guard
-                probe.tag_guard[idx] = guard
-            msg_params.pIv = ctypes.cast(probe.iv, ctypes.c_void_p)
-            msg_params.pTag = ctypes.cast(probe.tag, ctypes.c_void_p)
+                plaintext = b"generated IV through message API"
+                aad = b"message-generated-iv-aad"
+                pt_buf = to_ubyte_buf(plaintext)
+                aad_buf = to_ubyte_buf(aad)
+                ct_len = CK_ULONG(len(plaintext) + 16)
+                ct_buf = (ctypes.c_ubyte * ct_len.value)()
 
-            plaintext = b"generated IV through message API"
-            aad = b"message-generated-iv-aad"
-            pt_buf = to_ubyte_buf(plaintext)
-            aad_buf = to_ubyte_buf(aad)
-            ct_len = CK_ULONG(len(plaintext) + 16)
-            ct_buf = (ctypes.c_ubyte * ct_len.value)()
+                rv = rs.raw.C_EncryptMessage(
+                    rs.sh,
+                    byref(msg_params),
+                    ctypes.sizeof(msg_params),
+                    aad_buf,
+                    len(aad),
+                    pt_buf,
+                    len(plaintext),
+                    ct_buf,
+                    byref(ct_len),
+                )
+                assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
 
-            rv = rs.raw.C_EncryptMessage(
-                rs.sh,
-                byref(msg_params),
-                ctypes.sizeof(msg_params),
-                aad_buf,
-                len(aad),
-                pt_buf,
-                len(plaintext),
-                ct_buf,
-                byref(ct_len),
-            )
-            assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
-
-            rv = rs.raw.C_MessageEncryptFinal(rs.sh)
-            assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
+                rv = rs.raw.C_MessageEncryptFinal(rs.sh)
+                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
             iv_overwritten = sum(1 for byte in probe.iv_guard if byte != guard)
             tag_overwritten = sum(1 for byte in probe.tag_guard if byte != guard)
@@ -1619,35 +1655,35 @@ class TestMessageEncrypt:
             rv = rs.raw.C_MessageEncryptInit(rs.sh, init_mech.byref(), key)
             _xfail_if_message_init_rejected(rv, label="C_MessageEncryptInit (CKM_AES_CCM)")
             assert rv == CKR_OK, f"C_MessageEncryptInit failed: 0x{rv:08x}"
+            with _ended_on_failure(rs, "C_MessageEncryptFinal"):
+                msg_mech = mech_ccm_message_generated_nonce(
+                    CKM_AES_CCM,
+                    data_len=len(plaintext),
+                    nonce_len=12,
+                    nonce_generator=CKG_GENERATE,
+                    mac_len=16,
+                )
+                msg_params = msg_mech.params
+                pt_buf = to_ubyte_buf(plaintext)
+                aad_buf = to_ubyte_buf(aad)
+                ct_len = CK_ULONG(len(plaintext))
+                ct_buf = (ctypes.c_ubyte * ct_len.value)()
 
-            msg_mech = mech_ccm_message_generated_nonce(
-                CKM_AES_CCM,
-                data_len=len(plaintext),
-                nonce_len=12,
-                nonce_generator=CKG_GENERATE,
-                mac_len=16,
-            )
-            msg_params = msg_mech.params
-            pt_buf = to_ubyte_buf(plaintext)
-            aad_buf = to_ubyte_buf(aad)
-            ct_len = CK_ULONG(len(plaintext))
-            ct_buf = (ctypes.c_ubyte * ct_len.value)()
+                rv = rs.raw.C_EncryptMessage(
+                    rs.sh,
+                    byref(msg_params),
+                    ctypes.sizeof(msg_params),
+                    aad_buf,
+                    len(aad),
+                    pt_buf,
+                    len(plaintext),
+                    ct_buf,
+                    byref(ct_len),
+                )
+                assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
 
-            rv = rs.raw.C_EncryptMessage(
-                rs.sh,
-                byref(msg_params),
-                ctypes.sizeof(msg_params),
-                aad_buf,
-                len(aad),
-                pt_buf,
-                len(plaintext),
-                ct_buf,
-                byref(ct_len),
-            )
-            assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
-
-            rv = rs.raw.C_MessageEncryptFinal(rs.sh)
-            assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
+                rv = rs.raw.C_MessageEncryptFinal(rs.sh)
+                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
             nonce = msg_mech.buffer_bytes("nonce")
             mac = msg_mech.buffer_bytes("mac")
