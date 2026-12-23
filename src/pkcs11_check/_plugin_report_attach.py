@@ -576,7 +576,11 @@ def _convert_refused_import(report: Any, call: pytest.CallInfo[Any]) -> None:
     """
     from pkcs11_check.classification import record_as
     from pkcs11_check.raw.rv import CkrAssertionError
-    from pkcs11_check.testcases._import_negotiation import IMPORT_STORAGE_SHAPE_REJECTS
+    from pkcs11_check.testcases._import_negotiation import (
+        IMPORT_STORAGE_SHAPE_REJECTS,
+        RefusedImportError,
+    )
+    from pkcs11_check.testcases._provisioning import record_provisioning_event
 
     if getattr(report, "when", None) not in ("setup", "call"):
         return
@@ -588,6 +592,8 @@ def _convert_refused_import(report: Any, call: pytest.CallInfo[Any]) -> None:
         return
     if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
         return
+    if not isinstance(exc, RefusedImportError):  # that one is counted where it is raised
+        record_provisioning_event("import", "refused_import")
     record = record_as(
         "not_operational",
         label="object import refused",

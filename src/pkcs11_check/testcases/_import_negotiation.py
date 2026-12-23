@@ -111,6 +111,9 @@ class RefusedImportError(CkrAssertionError):
     """
 
     def __init__(self, rv: int, purpose: str, *, remembered: bool = False) -> None:
+        from pkcs11_check.testcases._provisioning import record_provisioning_event
+
+        record_provisioning_event("import", "refused_import")
         how = (
             "not sent again, every form was refused earlier" if remembered else "every form refused"
         )

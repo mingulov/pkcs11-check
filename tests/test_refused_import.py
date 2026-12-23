@@ -250,3 +250,27 @@ def test_a_finding_before_the_refusal_still_fails_the_test(request: pytest.Fixtu
     item.stash[attach._CLASSIFICATION_CURSOR] = 0
     _attach_classification_to_report(item, report, call=call)  # type: ignore[arg-type]
     assert report.outcome == "failed" and "earlier finding" in str(report.longrepr)
+
+
+def test_every_refused_import_is_counted_and_announced(
+    module: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pkcs11_check.core._jsonl_extract import announce_provisioning
+    from pkcs11_check.testcases import _provisioning
+
+    _provisioning.clear_provisioning_events()
+    module(lambda _attrs: ck.CKR_TEMPLATE_INCONSISTENT)
+    rs = _shared()
+    for _ in range(3):  # sent once, remembered twice: all three tests lost their key
+        exc = _refused(rs, _key())
+        _convert_refused_import(*_report(exc))
+    _convert_refused_import(
+        *_report(CkrAssertionError("raw", int(ck.CKR_ARGUMENTS_BAD), "C_CreateObject"))
+    )
+    events = [event.method for event in _provisioning.get_provisioning_events()]
+    _provisioning.clear_provisioning_events()
+    assert events == ["refused_import"] * 4
+    announce_provisioning({"refused_import": 4, "ran_via_external": 0})
+    assert "refused 4 key or object imports" in " ".join(capsys.readouterr().err.split())
+    announce_provisioning({"refused_import": 0})
+    assert not capsys.readouterr().err
