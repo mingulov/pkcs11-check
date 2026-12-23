@@ -26,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_ENCRYPT,
     CKA_SIGN,
+    CKF_ENCRYPT,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
     CKM_AES_CTR,
@@ -40,6 +41,7 @@ from pkcs11_check.testcases.conftest import (
     CIPHER_INIT_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -295,12 +297,19 @@ class TestEncryptDataErrors:
     def test_rsa_pkcs_too_long(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """RSA-PKCS data > k-11 bytes -> CKR_DATA_LEN_RANGE."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_ENCRYPT)
         pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), pub)
             if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+                _xfail_on_valid_input_reject(
+                    rv,
+                    label="C_EncryptInit:RSA-PKCS",
+                    operation="C_EncryptInit",
+                    mechanism="CKM_RSA_PKCS",
+                    input_desc="an RSA public key",
+                )
             # Max data for RSA-2048 PKCS#1 v1.5 = 245 bytes (256 - 11)
             data = (ctypes.c_ubyte * 246)(*([0x42] * 246))
             out_len = CK_ULONG(256)

@@ -280,6 +280,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=CKF_DERIVE,
         notes="Camellia-ECB key derivation: derive key by Camellia-ECB encrypting data",
+        param_required=True,
     )
 
     registry[CKM_CAMELLIA_CBC_ENCRYPT_DATA] = MechConfig(
@@ -381,6 +382,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=CKF_DERIVE,
         notes="ARIA-ECB key derivation: derive key by ARIA-ECB encrypting data",
+        param_required=True,
     )
 
     registry[CKM_ARIA_CBC_ENCRYPT_DATA] = MechConfig(
@@ -482,6 +484,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=CKF_DERIVE,
         notes="SEED-ECB key derivation: derive key by SEED-ECB encrypting data",
+        param_required=True,
     )
 
     registry[CKM_SEED_CBC_ENCRYPT_DATA] = MechConfig(
