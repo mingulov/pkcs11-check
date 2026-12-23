@@ -145,12 +145,14 @@ def run(
     *options: str,
     planning: tuple[str, ...] = (),
     merging: tuple[str, ...] = (),
+    working: tuple[str, ...] = (),
 ) -> tuple[Outcomes, dict[str, Any], list[int], Any]:
     """Every phase outcome with its reason, the merged results and the worker exits."""
     root = env["root"]
     planned = plan(env, label, k, *options, *planning)
     assert planned.exit_code == 0, planned.output
-    exits = [work(env, label, i, *options).exit_code for i in range(k)]
+    done = [work(env, label, i, *options, *working) for i in range(k)]
+    exits = [result.exit_code for result in done]
     attempts = [str(root / f"{label}-{i}") for i in range(k)]
     out = root / f"{label}-out"
     merge = CLI.invoke(
@@ -194,6 +196,41 @@ def test_split_runs_equal_the_unsplit_run_case_by_case(
         bundle = load_shard_plan(curved["root"] / f"split{k}")
         assert bundle.vector_files == ()
         assert bundle.stream_maps == {CURVED: CURVES, PER_FILE: FILES}
+
+
+@pytest.mark.parametrize("crash", [None, "k1-a.json:tc3"], ids=["without-a-crash", "with-a-crash"])
+def test_split_files_run_the_same_on_several_targets(
+    curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch, crash: str | None
+) -> None:
+    """Every target of one shard proves the planned scope of the split files it runs."""
+    if crash is not None:
+        source = CURVED_SOURCE.replace('("k1", "b512") and', '("b512",) and', 1)
+        (curved["tree"] / CURVED).write_text(source, encoding="utf-8")
+        monkeypatch.setenv("CRASH_CASE", crash)
+    listed = curved["root"] / "workers.toml"
+    listed.write_text(
+        "".join(
+            f'[[worker]]\nid = "{name}"\nslot = 0\nenv = {{ DEMO_TARGET = "{name}" }}\n'
+            "independent = true\n"
+            for name in "ab"
+        ),
+        encoding="utf-8",
+    )
+    targets = ("--worker-config", str(listed), "--workers", "2")
+    label = "CRASH" if crash else "plain"
+    alone, one, exits, _ = run(curved, f"{label}-alone", 2)
+    shared, both, shared_exits, _ = run(curved, f"{label}-shared", 2, working=targets)
+    assert alone == shared and exits == shared_exits
+    assert comparable(one) == comparable(both)
+    if crash is not None:
+        assert both["summary"]["crashed"] == 1
+    used = set()
+    for index in range(2):
+        attempt = curved["root"] / f"{label}-shared-{index}"
+        result = json.loads((attempt / "results.json").read_bytes())
+        assert result["run"]["selection"]["workers"] == ["a", "b"]
+        used |= {t["id"] for t in result["workers"]["targets"] if t["units"]}
+    assert used == {"a", "b"}
 
 
 def test_one_process_per_case_runs_each_assigned_case(curved: dict[str, Path]) -> None:
@@ -403,7 +440,6 @@ def pytest_collection_modifyitems(items):
     assert worker.exit_code != 0
     seen = ledger(curved, "plan", 1)
     assert not [node for node, outcome in seen.items() if CURVED in node and outcome == "passed"]
-    print(worker.output, message)
     assert message in worker.output
 
 
