@@ -262,6 +262,7 @@ from pkcs11_check.fixtures import (  # noqa: F401
     p11_session,
 )
 from pkcs11_check.markers import MARKER_DEFINITIONS
+from pkcs11_check.raw.rv import accepted
 from pkcs11_check.raw.types_std import (
     CKF_DERIVE,
     CKF_DIGEST,
@@ -1172,6 +1173,7 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
         for ev in get_provisioning_events():
             prov_counts[(ev.obj_class, ev.method)] += 1
     clear_provisioning_events()
+    accepted.clear()
 
     if not _is_testcase_item(item):
         return

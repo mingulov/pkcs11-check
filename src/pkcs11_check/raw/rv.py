@@ -30,6 +30,8 @@ class CkrAssertionError(AssertionError):
     mechanism: int | None = None
     #: The caller asked for CKR_OK: a valid request, not a check that something is refused.
     wanted_ok: bool = False
+    #: The module accepted the same kind of request earlier in this test.
+    accepted_before: bool = False
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
         super().__init__(message)
@@ -44,6 +46,10 @@ class _LastCall(threading.local):
 
 
 last_call = _LastCall()
+
+#: What the module accepted since the start of the test: a function with its mechanism,
+#: or C_CreateObject with a kind of object. The call layer fills it.
+accepted: set[tuple[str, object]] = set()
 
 
 def ckr_name(rv: int) -> str:
@@ -80,6 +86,7 @@ def expect_rv(
     seen, last_call.seen = last_call.seen, None
     if seen is not None and seen[2] == int(rv):
         error.called, error.mechanism = seen[0], seen[1]
+        error.accepted_before = (seen[0], seen[1]) in accepted
     raise error
 
 

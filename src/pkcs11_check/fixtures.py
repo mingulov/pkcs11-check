@@ -678,6 +678,8 @@ class RawSession:
     )
     #: Shared session only: replace a session that a leaked operation blocks.
     reopen: Callable[[], None] | None = field(default=None, repr=False)
+    #: Shared session only: imports that it refused, with the code (see _import_negotiation).
+    refused_imports: dict[tuple[Any, ...], int] = field(default_factory=dict, repr=False)
 
     @property
     def mechanisms(self) -> frozenset[str]:
@@ -1070,6 +1072,8 @@ class _ModuleSessionHolder:
         self._logged_in: bool = False
         self._bootstrap_log: dict[str, int] = {}
         self._reopen_count: int = 0
+        #: Lives as long as the session: a new one is asked again.
+        self.refused_imports: dict[tuple[Any, ...], int] = {}
         self._health_check_required: bool = False
         self._health_check_count: int = 0
         self._health_check_duration_s: float = 0.0
@@ -1156,6 +1160,7 @@ class _ModuleSessionHolder:
             recover_ambiguous_bootstrap_general_error=recover_general_error,
         )
         self._sh = sh
+        self.refused_imports.clear()
         self._slot_id = slot_id
         self._logged_in = logged_in
         self._bootstrap_log = dict(raw.call_log)
@@ -1227,6 +1232,7 @@ def p11_module_session(
         slot_id,
         bootstrap_call_counts=bootstrap_log,
         module_session_health_metrics=health_metrics,
+        refused_imports=holder.refused_imports,
     )
 
     def reopen() -> None:

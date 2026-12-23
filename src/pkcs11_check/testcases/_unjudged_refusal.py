@@ -23,7 +23,6 @@ from pkcs11_check.raw.types_std import (
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
@@ -35,22 +34,26 @@ from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     RefusedImportError,
 )
+from pkcs11_check.testcases._probes._emit import _RV_TRACE_MARKER
 
 #: Calls that make a key or start an operation with it. Sessions, logins, searches
 #: and attribute reads are not here: every module must serve them.
 _MAKES_KEY = frozenset(
     {"C_GenerateKey", "C_GenerateKeyPair", "C_DeriveKey", "C_UnwrapKey", "C_WrapKey"}
     | {"C_CopyObject", "C_EncapsulateKey", "C_DecapsulateKey"}
+    | {"C_WrapKeyAuthenticated", "C_UnwrapKeyAuthenticated"}
 )
 _STARTS_USE = frozenset(
     {"C_EncryptInit", "C_DecryptInit", "C_DigestInit", "C_SignInit", "C_VerifyInit"}
+    | {"C_DigestXofInit"}
     | {"C_SignRecoverInit", "C_VerifyRecoverInit", "C_VerifySignatureInit"}
     | {"C_MessageEncryptInit", "C_MessageDecryptInit", "C_MessageSignInit"}
     | {"C_MessageVerifyInit"}
 )
 
 #: Codes that say "I do not do this". Device, memory and general errors, invalid
-#: handles, and verdicts about data or signatures say something else.
+#: handles, and verdicts about data or signatures say something else. So does
+#: CKR_KEY_FUNCTION_NOT_PERMITTED: the module made that key for this use.
 _REFUSALS = frozenset(
     int(code)
     for code in (
@@ -61,7 +64,6 @@ _REFUSALS = frozenset(
         CKR_CURVE_NOT_SUPPORTED,
         CKR_DOMAIN_PARAMS_INVALID,
         CKR_FUNCTION_NOT_SUPPORTED,
-        CKR_KEY_FUNCTION_NOT_PERMITTED,
         CKR_KEY_SIZE_RANGE,
         CKR_KEY_TYPE_INCONSISTENT,
         CKR_MECHANISM_INVALID,
@@ -75,13 +77,26 @@ Verdict = tuple[Literal["skip", "xfail"], str]
 
 
 def is_clean_refusal(exc: BaseException) -> bool:
-    """Whether the module cleanly refused a valid request, going by the call itself."""
-    if not isinstance(exc, CkrAssertionError):
+    """Whether the module cleanly refused a valid request, going by the call itself.
+
+    A module that accepted the same request earlier in the test does offer it. Its
+    refusal then comes from what happened in between, which is what a test may be
+    looking for. A refusal during the cleanup after another error does not replace
+    that error either.
+    """
+    if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok or exc.accepted_before:
         return False
-    if exc.operation == "C_CreateObject" and exc.rv in IMPORT_STORAGE_SHAPE_REJECTS:
-        return True
+    if exc.called is not None and exc.operation not in (None, exc.called):
+        return False  # the code of one call, judged after another
+    earlier = exc.__context__
+    while earlier is not None:
+        if not isinstance(earlier, CkrAssertionError):
+            return False
+        earlier = earlier.__context__
+    if exc.operation == "C_CreateObject":
+        return exc.rv in IMPORT_STORAGE_SHAPE_REJECTS
     function = exc.called or exc.operation
-    return exc.wanted_ok and int(exc.rv) in _REFUSALS and function in _MAKES_KEY | _STARTS_USE
+    return int(exc.rv) in _REFUSALS and function in _MAKES_KEY | _STARTS_USE
 
 
 def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict | None:
@@ -127,9 +142,13 @@ def refused_call_line(exc: CkrAssertionError, offered: bool | None) -> str:
 
 
 def refused_call_from(stdout: str) -> CkrAssertionError | None:
-    """Rebuild the refusal that ended a probe process, if its last line names one."""
-    lines = [line for line in stdout.splitlines() if line.startswith(_REFUSED_CALL_MARKER)]
-    if len(lines) != 1:
+    """Rebuild the refusal that ended a probe process, if that is all it reported.
+
+    Any other line may be an observation of the module that nobody has judged yet.
+    """
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    lines = [line for line in lines if not line.startswith(_RV_TRACE_MARKER)]
+    if len(lines) != 1 or not lines[0].startswith(_REFUSED_CALL_MARKER):
         return None
     try:
         facts = json.loads(lines[0].removeprefix(_REFUSED_CALL_MARKER))

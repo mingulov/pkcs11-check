@@ -33,7 +33,14 @@ from .pack import (
     template_ptr_count,
 )
 from .rng_evidence import observe_rng_flag
-from .rv import CkrAssertionError, ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
+from .rv import (
+    CkrAssertionError,
+    accepted,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from .same_object import read_or_none, with_known_handles
 from .struct_evidence import observe_written_members
 from .types_std import (
@@ -761,6 +768,17 @@ def gen_ec_keypair(
     )
 
 
+def _expect_created(rv: int, kind: tuple[Any, Any]) -> None:
+    """Expect CKR_OK from C_CreateObject, and note which kind of object was accepted."""
+    request = ("C_CreateObject", kind)
+    try:
+        expect_rv(rv, CKR_OK, operation="C_CreateObject")
+    except CkrAssertionError as exc:
+        exc.accepted_before = request in accepted
+        raise
+    accepted.add(request)
+
+
 def import_secret_key(
     raw: RawPKCS11,
     session: int,
@@ -781,7 +799,7 @@ def import_secret_key(
     handle = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK, operation="C_CreateObject")
+    _expect_created(rv, (int(CKO_SECRET_KEY), int(key_type)))
 
     return handle.value
 
@@ -1048,7 +1066,7 @@ def create_object(
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK, operation="C_CreateObject")
+    _expect_created(rv, (attrs.get(CKA_CLASS), attrs.get(CKA_KEY_TYPE)))
     return handle.value
 
 
@@ -2349,6 +2367,14 @@ def get_object_size(
     return size.value
 
 
+def _note_repeating_search() -> None:
+    from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+
+    text = "C_FindObjects returned the same handles again instead of ending the search"
+    if all(n.description != text for n in get_notes()):
+        note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_FindObjects")
+
+
 def find_objects(
     raw: RawPKCS11,
     session: int,
@@ -2364,7 +2390,7 @@ def find_objects(
     with that handle, also when the module returns it under a new one.
 
     A module may return fewer objects per call than asked for; only an empty answer ends
-    the search. A module that repeats itself for ever is stopped too.
+    the search. A module that repeats itself instead is stopped, with a note in the report.
     """
     if tmpl is not None:
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
@@ -2381,6 +2407,8 @@ def find_objects(
             expect_rv(rv, CKR_OK, operation="C_FindObjects")
             page = handles[: found.value]
             if set(page) <= set(result):
+                if page:
+                    _note_repeating_search()
                 break
             result += page
     except BaseException:
