@@ -21,9 +21,13 @@ from pkcs11_check.core.loader import (
     P11Module,
     RawSlot,
     RawToken,
+    decode_token_field,
     load_module,
     positioned_slots,
 )
+from pkcs11_check.core.pkcs11_uri import format_pkcs11_uri
+from pkcs11_check.core.target_binding import TokenRead, read_token, without_target_binding
+from pkcs11_check.core.target_selection import CopyableURI, SlotObservation, copyable_uri
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKF_TOKEN_INITIALIZED
 
@@ -75,6 +79,9 @@ class SlotInfo:
     # Per-mechanism metadata refusals: (mechanism name, CKR name). The slot
     # and its readable mechanisms stay visible; the inventory is partial.
     errors: tuple[tuple[str, str], ...] = ()
+    # --show-uri only, and only in the final response: never in progress or repr,
+    # because a URI can carry a serial number.
+    selector: CopyableURI | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -139,7 +146,37 @@ class _InfoStream:
         return dataclasses.replace(self.header, slots=(*self.finished, *((last,) if last else ())))
 
 
-def _collect_module_info(module: str, interface: str) -> ModuleInfo:
+def _displayed_token(
+    read: TokenRead,
+) -> tuple[str, str | None, str | None, bool | None, list[tuple[str, str]]]:
+    """(label, manufacturer, model, initialized, errors) from one token observation."""
+    errors = [("C_GetTokenInfo", ckr_name(rv)) for rv in read.token_ckrs if rv]
+    if read.token_ckrs[0]:
+        return "", None, None, None, errors
+    label, manufacturer, model = (
+        decode_token_field(read.first[name]) if name in read.first else None
+        for name in ("label", "manufacturerID", "model")
+    )
+    initialized = None if read.flags is None else bool(read.flags & int(CKF_TOKEN_INITIALIZED))
+    if initialized is None and not errors:
+        errors.append(("C_GetTokenInfo.flags", "unconfirmed"))
+    return label or "", manufacturer, model, initialized, errors
+
+
+def _with_selectors(slots: list[SlotInfo], reads: list[TokenRead | None]) -> list[SlotInfo]:
+    """Build every URI from the observations that were displayed; read nothing again."""
+    rows: list[SlotObservation | None] = [None if r is None else r.observation for r in reads]
+    result = []
+    for slot, read in zip(slots, reads, strict=True):
+        if read is not None and read.changed:
+            selector = CopyableURI(None, reason="token information changed between two reads")
+        else:
+            selector = copyable_uri(slot.index, rows)
+        result.append(dataclasses.replace(slot, selector=selector))
+    return result
+
+
+def _collect_module_info(module: str, interface: str, show_uri: bool = False) -> ModuleInfo:
     """Query a module and return plain data. Runs in the isolated child."""
     p11 = load_module(Path(module), interface=interface)
     _progress("header", ModuleInfo(str(p11.path), str(p11.interface_version), (), ()))
@@ -150,7 +187,12 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
         "header", ModuleInfo(str(p11.path), str(p11.interface_version), iface_strs, (), discovery)
     )
     slots: list[SlotInfo] = []
+    reads: list[TokenRead | None] = []
     for i, slot in enumerate(positioned_slots(p11, token_present=True)):
+        read = None
+        if show_uri and slot is not None:
+            read = read_token(p11.raw, slot.slot_id, with_slot_info=True)
+        reads.append(read)
         if slot is None:
             slots.append(SlotInfo(i, "", None, None, None, (), (("C_GetSlotList", "unconfirmed"),)))
             _progress("slot", slots[-1])
@@ -171,20 +213,25 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
         initialized = None
         label = ""
         manufacturer = model = None
-        try:
-            token = slot.get_token()
-            label = str(token.label)
-            manufacturer = getattr(token, "manufacturer_id", None)
-            model = getattr(token, "model", None)
-            initialized = (
-                token.initialization_observed()
-                if isinstance(token, RawToken)
-                else bool(int(token.flags) & int(CKF_TOKEN_INITIALIZED))
-            )
-            if initialized is None:
-                add_error(("C_GetTokenInfo.flags", "unconfirmed"))
-        except CkrAssertionError as exc:
-            add_error(("C_GetTokenInfo", ckr_name(exc.rv)))
+        if read is not None:
+            label, manufacturer, model, initialized, token_errors = _displayed_token(read)
+            for row in token_errors:
+                add_error(row)
+        else:
+            try:
+                token = slot.get_token()
+                label = str(token.label)
+                manufacturer = getattr(token, "manufacturer_id", None)
+                model = getattr(token, "model", None)
+                initialized = (
+                    token.initialization_observed()
+                    if isinstance(token, RawToken)
+                    else bool(int(token.flags) & int(CKF_TOKEN_INITIALIZED))
+                )
+                if initialized is None:
+                    add_error(("C_GetTokenInfo.flags", "unconfirmed"))
+            except CkrAssertionError as exc:
+                add_error(("C_GetTokenInfo", ckr_name(exc.rv)))
         _progress("slot", SlotInfo(i, label, initialized, manufacturer, model, (), tuple(errors)))
         if initialized is not False and not any(
             stage == "C_GetTokenInfo" and code in {"CKR_TOKEN_NOT_PRESENT", "CKR_DEVICE_REMOVED"}
@@ -252,6 +299,8 @@ def _collect_module_info(module: str, interface: str) -> ModuleInfo:
                 errors=tuple(errors),
             )
         )
+    if show_uri:
+        slots = _with_selectors(slots, reads)
     return ModuleInfo(
         path=str(p11.path),
         interface_version=str(p11.interface_version),
@@ -294,7 +343,8 @@ def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) ->
     progress = _InfoStream()
     with reader:
         with writer:
-            proc.start()
+            with without_target_binding():  # One left in the environment is not ours.
+                proc.start()
         deadline = time.monotonic() + timeout
         answer: Any = None
         try:
@@ -360,6 +410,8 @@ def _render_module_info(info: ModuleInfo, *, partial: bool = False) -> None:
             console.print(f"    Manufacturer: {_local_text(slot.manufacturer_id)}")
         if slot.model is not None:
             console.print(f"    Model: {_local_text(slot.model)}")
+        if slot.selector is not None:
+            _render_selector(slot.selector)
         if slot.initialized is None:
             console.print("    [yellow]Token initialization state unknown[/yellow]")
         if slot.initialized is False:
@@ -380,10 +432,29 @@ def _render_module_info(info: ModuleInfo, *, partial: bool = False) -> None:
             )
 
 
+def _render_selector(selector: CopyableURI) -> None:
+    """One unwrapped line, so that the URI can be copied as it is."""
+    if selector.uri is None:
+        console.print(f"    [yellow]URI unavailable: {selector.reason}[/yellow]", soft_wrap=True)
+        return
+    text = f"    URI: {format_pkcs11_uri(selector.uri)}"
+    console.print(text, markup=False, highlight=False, soft_wrap=True)
+    if selector.transient:
+        console.print(
+            f"    [yellow]transient: {selector.reason}, and a slot ID can change[/yellow]",
+            soft_wrap=True,
+        )
+
+
 def info_command(
     module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
+    ),
+    show_uri: bool = typer.Option(
+        False,
+        "--show-uri",
+        help="Print a PKCS#11 URI for each token, for --uri (can include serial numbers)",
     ),
 ) -> None:
     """Show PKCS#11 module information: version, slots, mechanisms."""
@@ -392,7 +463,8 @@ def info_command(
         raise typer.Exit(code=3)
 
     try:
-        info = _run_isolated(_collect_module_info, str(module), interface)
+        extra = (True,) if show_uri else ()
+        info = _run_isolated(_collect_module_info, str(module), interface, *extra)
     except InfoQueryCrashError as exc:
         if exc.prefix is not None:
             _render_module_info(exc.prefix, partial=True)

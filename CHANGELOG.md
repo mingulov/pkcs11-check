@@ -37,6 +37,10 @@ verdicts you may be used to seeing change; see "Changed".
 - `pkcs11-check-report checks` shows what the digest tests really checked:
   the right bytes, the length, or only that there was output. With
   `--before` it lists tests that still pass but check less than before.
+- `test`, `profile` and `doctor` select the token with a PKCS#11 URI:
+  `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
+  it still has the same token before it uses it. `info --show-uri` prints a
+  URI for each token. See "Selecting a token" in `docs/commands.md`.
 - Profile files can be planned into shards (`plan-shards
   --profile-target`). These shards are whole-file, read-only and use no
   credentials.
@@ -109,6 +113,10 @@ These can move verdicts in an existing report.
 - The re-initialize and session-object checks ignored a failed
   `C_Finalize` or `C_CloseSession`, and accepted a session opened before
   `C_Finalize` as still valid. Each is now reported.
+- With `--slot` above 0, tests that run in a child process used the first
+  token: they logged in there with the selected token's PIN and spent its
+  PIN attempts. They now use the selected token, so results for these tests
+  can change.
 - The check that a session object disappears with its session deleted
   every object the module's search returned. It now deletes only
   the object it created.
