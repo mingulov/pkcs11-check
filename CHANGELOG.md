@@ -23,6 +23,9 @@ verdicts you may be used to seeing change; see "Changed".
   label was changed with CKR_OK must have the new label and be found by it.
 - A normal user must not get a key with `CKA_TRUSTED=CK_TRUE` from
   `C_CopyObject`, `C_CreateObject`, `C_UnwrapKey` or `C_DeriveKey`.
+- The keys of `C_EncapsulateKey` and `C_DecapsulateKey` are checked for the
+  attributes that the standard sets, for the default of `CKA_EXTRACTABLE`
+  and for an unreadable value when the template makes them sensitive.
 - The profile now explains a digest that was not attempted. When the
   slot's mechanism list was read successfully and does not contain the
   mechanism, the report says it is not advertised, the inventory check
