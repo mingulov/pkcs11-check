@@ -643,6 +643,7 @@ def test_the_crashes_of_a_file_are_counted_in_one_pass() -> None:
         for result in results
     )
     state.process_observations = processes
+    results.append(FileRunResult("test_b.py::test_0", "crashed", -6, 1.0))  # another file
     assert _count_test_level_crashes_for_file(state, file_key) == 5
     assert processes.passes == 1
     state.results = results[5:]  # no crash: nothing to look up
