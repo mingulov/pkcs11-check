@@ -919,9 +919,9 @@ def _record_kem_setup_rv(
 class TestKEMKeyUsagePolicy:
     """Verify CKA_ENCAPSULATE and CKA_DECAPSULATE flag enforcement.
 
-    PKCS#11 v3.2 Sec.5.14.7 requires ``CKR_KEY_FUNCTION_NOT_PERMITTED`` when
+    PKCS#11 v3.2 Sec.5.18.8 requires ``CKR_KEY_FUNCTION_NOT_PERMITTED`` when
     ``CKA_ENCAPSULATE`` is ``False`` on the public key supplied to
-    ``C_EncapsulateKey``.  Sec.5.14.8 imposes the same requirement for
+    ``C_EncapsulateKey``.  Sec.5.18.9 imposes the same requirement for
     ``CKA_DECAPSULATE`` on the private key supplied to ``C_DecapsulateKey``.
 
     Classification (3-way via ``classify_negative_rv`` / ``classify_policy_enforcement``):
@@ -936,7 +936,7 @@ class TestKEMKeyUsagePolicy:
     def test_encapsulate_flag_false_rejected(self, p11_raw_session: Any) -> None:
         """C_EncapsulateKey is rejected when public key has CKA_ENCAPSULATE=False.
 
-        Spec: PKCS#11 v3.2 Sec.5.14.7 — ``CKR_KEY_FUNCTION_NOT_PERMITTED``
+        Spec: PKCS#11 v3.2 Sec.5.18.8 — ``CKR_KEY_FUNCTION_NOT_PERMITTED``
         when ``CKA_ENCAPSULATE`` is ``False``.
 
         This probe drives the *full* encapsulation, not just the size-query
@@ -1016,7 +1016,7 @@ class TestKEMKeyUsagePolicy:
                     operation="C_EncapsulateKey",
                     mechanism="CKM_ML_KEM",
                     label="C_EncapsulateKey with CKA_ENCAPSULATE=False on public key "
-                    "(PKCS#11 v3.2 Sec.5.14.7)",
+                    "(PKCS#11 v3.2 Sec.5.18.8)",
                 )
                 if query_handle_record is not None:
                     classification.raise_for_record(query_handle_record)
@@ -1068,7 +1068,7 @@ class TestKEMKeyUsagePolicy:
                     operation="C_EncapsulateKey",
                     mechanism="CKM_ML_KEM",
                     label="C_EncapsulateKey with CKA_ENCAPSULATE=False on public key "
-                    "(PKCS#11 v3.2 Sec.5.14.7)",
+                    "(PKCS#11 v3.2 Sec.5.18.8)",
                 )
                 if full_refusal_record is not None:
                     deferred_records.append(full_refusal_record)
@@ -1191,7 +1191,7 @@ class TestKEMKeyUsagePolicy:
     def test_decapsulate_flag_false_rejected(self, p11_raw_session: Any) -> None:
         """C_DecapsulateKey is rejected when private key has CKA_DECAPSULATE=False.
 
-        Spec: PKCS#11 v3.2 Sec.5.14.8 — ``CKR_KEY_FUNCTION_NOT_PERMITTED``
+        Spec: PKCS#11 v3.2 Sec.5.18.9 — ``CKR_KEY_FUNCTION_NOT_PERMITTED``
         when ``CKA_DECAPSULATE`` is ``False``.
 
         A valid ciphertext is obtained with the restricted public key itself
@@ -1387,7 +1387,7 @@ class TestKEMKeyUsagePolicy:
                         operation="C_DecapsulateKey",
                         mechanism="CKM_ML_KEM",
                         label="C_DecapsulateKey with CKA_DECAPSULATE=False on private key "
-                        "(PKCS#11 v3.2 Sec.5.14.8)",
+                        "(PKCS#11 v3.2 Sec.5.18.9)",
                     )
                     if refusal_record is not None:
                         deferred_records.append(refusal_record)

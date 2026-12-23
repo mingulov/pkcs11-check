@@ -16,10 +16,12 @@ from pkcs11_check.core import corpus_witness
 from pkcs11_check.raw.types_std import (
     CKA_SEED,
     CKA_VALUE,
+    CKF_ENCAPSULATE,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
@@ -101,6 +103,8 @@ class _Module:
             return int(CKR_ATTRIBUTE_VALUE_INVALID)
         if self.behaviour == "broken encapsulation":
             return int(CKR_DEVICE_ERROR)
+        if self.behaviour in ("mechanism invalid", "mechanism invalid, not claimed"):
+            return int(CKR_MECHANISM_INVALID)
         size._obj.value = 4
         if ciphertext is None:
             return int(CKR_BUFFER_TOO_SMALL)
@@ -149,7 +153,16 @@ def _vector() -> dict[str, Any]:
 
 def _run(test: Any, behaviour: str = "", vec: dict[str, Any] | None = None) -> None:
     module = _Module(behaviour)
-    session = SimpleNamespace(raw=module, sh=1, has_mechanism=lambda name: name == "ML_KEM")
+    session = SimpleNamespace(
+        raw=module,
+        sh=1,
+        has_mechanism=lambda name: name == "ML_KEM",
+        has_mechanism_flag=lambda name, flag: (
+            name == "ML_KEM"
+            and flag == CKF_ENCAPSULATE
+            and behaviour != "mechanism invalid, not claimed"
+        ),
+    )
     classification.clear()
     try:
         test("vector", vec or _vector(), session)
@@ -259,9 +272,18 @@ def test_a_refused_raw_encapsulation_key_names_the_code() -> None:
     assert "ML-KEM-768" in message and "CKR_PARAMETER_SET_NOT_SUPPORTED" in message
 
 
+def test_an_encapsulation_that_is_not_claimed_is_skipped() -> None:
+    message = _skip_of(subject.test_cctv_mlkem_modulus, "mechanism invalid, not claimed")
+    assert "ML-KEM-768" in message and "CKR_MECHANISM_INVALID" in message
+
+
 @pytest.mark.parametrize(
     ("behaviour", "operation"),
-    [("broken import", "C_CreateObject"), ("broken encapsulation", "C_EncapsulateKey")],
+    [
+        ("broken import", "C_CreateObject"),
+        ("broken encapsulation", "C_EncapsulateKey"),
+        ("mechanism invalid", "C_EncapsulateKey"),
+    ],
 )
 def test_a_failing_valid_encapsulation_key_is_recorded(behaviour: str, operation: str) -> None:
     with pytest.raises(pytest.xfail.Exception):

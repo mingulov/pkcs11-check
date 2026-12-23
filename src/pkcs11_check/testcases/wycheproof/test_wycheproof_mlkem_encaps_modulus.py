@@ -47,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCAPSULATE,
     CKA_KEY_TYPE,
     CKA_VALUE_LEN,
+    CKF_ENCAPSULATE,
     CKK_AES,
     CKK_ML_KEM,
     CKM_ML_KEM,
@@ -184,7 +185,11 @@ def _require_raw_ek(rs: Any, ps_bits: int) -> None:
             f"Wycheproof mlkem_{ps_bits}_encaps_test.json"
         )
     operation, exc = _RAW_EK_REFUSAL[ps_bits]
-    if exc.rv in _RAW_EK_NOT_SUPPORTED_RVS:
+    # A module that claims encapsulation with this mechanism cannot call it invalid.
+    contradicts = exc.rv == CKR_MECHANISM_INVALID and rs.has_mechanism_flag(
+        "ML_KEM", CKF_ENCAPSULATE
+    )
+    if exc.rv in _RAW_EK_NOT_SUPPORTED_RVS and not contradicts:
         pytest.skip(
             f"ML-KEM-{ps_bits}: module does not support raw encapsulation-key import + "
             f"encapsulate ({ckr_name(exc.rv)})"

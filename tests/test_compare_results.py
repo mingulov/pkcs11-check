@@ -998,16 +998,16 @@ def test_cli_text_missing_and_malformed_stay_usage_errors(tmp_path: Path) -> Non
     _write(curr, [("a.py", "passed")], {"passed": 1})
     missing = _plain_runner.invoke(app, ["compare-results", str(tmp_path / "nope.json"), str(curr)])
     assert missing.exit_code == 2, missing.output
-    # Rich wraps the long tmp path mid-line, so pin wrap-safe fragments.
+    # Rich wraps the long tmp path anywhere, also inside a word.
     assert "Error:" in missing.stdout
-    assert "nope.json" in missing.stdout
+    assert "nope.json" in missing.stdout.replace("\n", "")
     assert missing.stderr == ""
 
     bad = tmp_path / "bad.json"
     bad.write_text("{nope", encoding="utf-8")
     malformed = _plain_runner.invoke(app, ["compare-results", str(bad), str(curr)])
     assert malformed.exit_code == 2, malformed.output
-    assert "invalid results JSON:" in malformed.stdout
+    assert "invalidresultsJSON:" in "".join(malformed.stdout.split())
     assert malformed.stderr == ""
 
 
