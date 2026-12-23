@@ -350,6 +350,9 @@ a defect:
   again on a new session. Its own result is recorded as well and does
   not depend on the split. A split changes only which case is next and
   so carries the report of the leak. The defect also has its own tests.
+  An operation that the standard itself keeps active, after
+  `CKR_BUFFER_TOO_SMALL` or after a size query, is no such defect: the
+  next case only runs again on a new session, without a finding.
 * A defect that builds up in one process, such as a leak of handles or
   memory, can stop showing, because each shard process runs fewer cases.
   It can also show at another case. Use `--whole-files` to look for such

@@ -19,8 +19,12 @@ from pkcs11_check._blocked_case import evaluate_case, shared_vector_session
 from pkcs11_check._vector_effect import VectorCase
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw import recipes
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKM_CHACHA20_POLY1305,
     CKM_DSA,
+    CKR_BUFFER_TOO_SMALL,
+    CKR_ENCRYPTED_DATA_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -28,6 +32,8 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _operability
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases.conftest import reject_or_classify
+from pkcs11_check.testcases.wycheproof import test_wycheproof_chacha as chacha
 
 FORGED = b"forged"
 BAD = b"bad"
@@ -69,8 +75,8 @@ def _clean() -> Iterator[None]:
     classification.clear()
 
 
-def make_session(module: Module) -> RawSession:
-    session = RawSession(module, 1, 0)  # type: ignore[arg-type]
+def make_session(module: Any) -> RawSession:
+    session = RawSession(module, 1, 0)
 
     def reopen() -> None:
         recipes.consume_session_reopen_request()
@@ -276,6 +282,225 @@ def test_blocked_probe_is_not_remembered_as_not_operational() -> None:
         recipes.consume_session_reopen_request()
         assert _operability.probe_operability("k", lambda: good) is good
         assert _operability.probe_operability("k", blocked) is good
+    finally:
+        _operability.reset_operability_cache()
+
+
+class OldModule:
+    """A v2.40 module: no C_SessionCancel, and one active operation per session.
+
+    ``answers`` are the returns of calls that end an operation; ``needs`` is the output size
+    C_Decrypt asks for. A verification stays active after any answer. A decryption ends
+    exactly when the standard ends it, unless ``leaks`` keeps it active after an error.
+    """
+
+    def __init__(self, *answers: int, needs: int | None = None, leaks: bool = False) -> None:
+        self.answers = list(answers)
+        self.needs = needs
+        self.leaks = leaks
+        self.active: dict[int, str] = {}
+        self.calls: list[str] = []
+
+    def _start(self, session: int, kind: str) -> int:
+        self.calls.append(f"C_{kind}Init")
+        if session in self.active:
+            return int(CKR_OPERATION_ACTIVE)
+        self.active[session] = kind
+        return int(CKR_OK)
+
+    def C_DecryptInit(self, session: int, _mech: Any, _key: int) -> int:  # noqa: N802
+        return self._start(session, "Decrypt")
+
+    def C_VerifyInit(self, session: int, _mech: Any, _key: int) -> int:  # noqa: N802
+        return self._start(session, "Verify")
+
+    def C_Verify(self, session: int, *_args: Any) -> int:  # noqa: N802
+        self.calls.append("C_Verify")
+        return int(self.answers.pop(0))
+
+    def C_Decrypt(self, session: int, _d: Any, _n: int, out: Any, size: Any) -> int:  # noqa: N802
+        self.calls.append("C_Decrypt")
+        if self.needs is not None:
+            room = size._obj.value
+            size._obj.value = self.needs
+            if out is None:
+                return int(CKR_OK)
+            if room < self.needs:
+                return int(CKR_BUFFER_TOO_SMALL)
+        answer = self.answers.pop(0) if self.answers else int(CKR_OK)
+        if answer == CKR_OK or not self.leaks:
+            del self.active[session]
+        return int(answer)
+
+
+def decrypt_case(session: RawSession, hint: int = 4) -> Callable[[], None]:
+    def run() -> None:
+        try:
+            recipes.decrypt_single(
+                session.raw, session.sh, 1, CKM_CHACHA20_POLY1305, b"x" * 20, output_size_hint=hint
+            )
+        except CkrAssertionError as exc:
+            reject_or_classify(exc, (), label="decrypt", kind="lifecycle")
+
+    return run
+
+
+def test_buffer_too_small_keeps_the_operation_active_and_is_no_leak() -> None:
+    module = OldModule(needs=20)
+    session = make_session(module)
+    for case in range(3):
+        with pytest.raises(pytest.xfail.Exception):
+            evaluate_case(session, decrypt_case(session))
+        # Each case reports the size request it got, and nothing else.
+        assert [r.actual_ckr for r in classification.get_records()] == ["CKR_BUFFER_TOO_SMALL"] * (
+            case + 1
+        )
+    assert "self_contradiction" not in {reason for reason, _, _ in verdicts()}
+    assert module.calls.count("reopen") == 2
+
+
+def test_forgery_behind_an_operation_the_standard_keeps_active_stays_critical() -> None:
+    module = OldModule(int(CKR_OK), needs=20)
+    session = make_session(module)
+    with pytest.raises(pytest.xfail.Exception):
+        evaluate_case(session, decrypt_case(session))
+    with pytest.raises(pytest.fail.Exception):
+        evaluate_case(session, invalid_case(session, FORGED))
+    assert [reason for reason, _, _ in verdicts()][1:] == ["accepted_invalid"]
+
+
+def test_abandoned_size_query_is_no_leak(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An absurd size ends the recipe after a successful query, with the operation active."""
+    monkeypatch.setenv(recipes.MAX_MODULE_OUTPUT_BYTES_ENV, "64")
+    module = OldModule(needs=65)
+    session = make_session(module)
+    for _ in range(2):
+        with pytest.raises(recipes.ImplausibleModuleLengthError, match="65 bytes"):
+            evaluate_case(session, decrypt_case(session, hint=0))
+    assert verdicts() == []
+    assert module.calls.count("reopen") == 1
+
+
+@pytest.mark.parametrize("hint", [0, 20])
+def test_operation_left_active_after_another_error_is_still_a_leak(hint: int) -> None:
+    refused = int(CKR_ENCRYPTED_DATA_INVALID)
+    session = make_session(OldModule(refused, refused, needs=20, leaks=True))
+    with pytest.raises(pytest.xfail.Exception):
+        evaluate_case(session, decrypt_case(session, hint))
+    with pytest.raises(pytest.xfail.Exception):
+        evaluate_case(session, decrypt_case(session, hint))
+    leaks = [r for r in classification.get_records() if r.label == "leaked operation"]
+    assert [(r.outcome, r.severity) for r in leaks] == [("fail", "HIGH")]
+    assert "CKR_ENCRYPTED_DATA_INVALID" in leaks[0].summary
+    assert "recorded separately" in leaks[0].summary
+
+
+def test_verification_never_stays_active_even_after_buffer_too_small() -> None:
+    """The exception covers functions with an output buffer. C_Verify always ends."""
+    session = make_session(OldModule(int(CKR_BUFFER_TOO_SMALL), int(CKR_OK)))
+    with pytest.raises(CkrAssertionError):
+        evaluate_case(session, invalid_case(session, BAD))
+    with pytest.raises(pytest.fail.Exception):
+        evaluate_case(session, invalid_case(session, FORGED))
+    assert [reason for reason, _, _ in verdicts()] == ["self_contradiction", "accepted_invalid"]
+
+
+def test_result_of_another_function_does_not_excuse_a_leak() -> None:
+    session = make_session(OldModule(int(CKR_SIGNATURE_INVALID), int(CKR_SIGNATURE_INVALID)))
+    session.raw.C_WrapKey = lambda *_args: int(CKR_BUFFER_TOO_SMALL)  # type: ignore[method-assign]
+    evaluate_case(session, invalid_case(session, BAD))
+    with pytest.raises(CkrAssertionError):
+        recipes._two_call_output(session.raw, "C_WrapKey", session.sh, output_size_hint=4)
+    evaluate_case(session, invalid_case(session, BAD))
+    assert [reason for reason, _, _ in verdicts()] == ["self_contradiction"]
+
+
+def blocked_after(session: RawSession, start: Callable[[], object]) -> recipes.BlockedOperation:
+    """Run ``start`` until it fails, then report what the next decryption meets."""
+    seen: list[recipes.BlockedOperation] = []
+    with pytest.raises(CkrAssertionError):
+        start()
+    with recipes.observe_blocked_operations(seen.append), pytest.raises(pytest.xfail.Exception):
+        decrypt_case(session)()
+    (block,) = seen
+    return block
+
+
+def test_multipart_update_with_too_small_a_buffer_keeps_the_operation() -> None:
+    module = OldModule(needs=20)
+    session = make_session(module)
+
+    def update(answer: int) -> Callable[[], object]:
+        module.C_DecryptUpdate = lambda *_args: answer  # type: ignore[attr-defined]
+        return lambda: recipes.decrypt_multipart(
+            session.raw, session.sh, 1, CKM_CHACHA20_POLY1305, [b"x"]
+        )
+
+    kept = blocked_after(session, update(int(CKR_BUFFER_TOO_SMALL))).previous
+    assert kept is not None and kept.kept_active and kept.returned_by == "C_DecryptUpdate"
+    session.reopen()  # type: ignore[misc]
+    leaked = blocked_after(session, update(int(CKR_ENCRYPTED_DATA_INVALID))).previous
+    assert leaked is not None and not leaked.kept_active
+
+
+def test_recovered_data_that_does_not_fit_keeps_the_operation() -> None:
+    module = OldModule()
+    module.C_VerifyRecoverInit = lambda sh, *_a: module._start(sh, "VerifyRecover")  # type: ignore[attr-defined]
+    module.C_VerifyRecover = lambda *a: int(CKR_OK if a[3] is None else CKR_BUFFER_TOO_SMALL)  # type: ignore[attr-defined]
+    session = make_session(module)
+    block = blocked_after(
+        session,
+        lambda: recipes.verify_recover_single(session.raw, session.sh, 1, CKM_DSA, BAD),
+    )
+    assert block.previous is not None and block.previous.kept_active
+
+
+def test_an_operation_of_another_kind_in_between_does_not_hide_the_kept_one() -> None:
+    """Some modules run a verification beside an open decryption."""
+    module = OldModule(int(CKR_OK), needs=20)
+    module.C_VerifyInit = lambda *_args: int(CKR_OK)  # type: ignore[method-assign]
+    session = make_session(module)
+
+    def start() -> None:
+        with pytest.raises(pytest.xfail.Exception):
+            decrypt_case(session)()
+        assert recipes.verify_single(session.raw, session.sh, 1, CKM_DSA, b"m", b"good")
+        raise CkrAssertionError("done", rv=int(CKR_OK))
+
+    block = blocked_after(session, start)
+    assert block.previous is not None and block.previous.operation == "C_DecryptInit"
+    assert block.previous.kept_active
+
+
+def test_chacha_case_blocked_by_its_own_size_request_still_shows_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An invalid vector asks a probe after the refusal, and the probe cannot start."""
+    module = OldModule(needs=20)
+    session = make_session(module)
+    session.has_mechanism = lambda _name: True  # type: ignore[method-assign]
+    monkeypatch.setattr(chacha, "import_secret_key_negotiated", lambda *_a, **_k: 1)
+    monkeypatch.setattr(chacha, "destroy_quietly", lambda *_a: None)
+    vec = {
+        "key": "00" * 32,
+        "iv": "00" * 12,
+        "aad": "",
+        "msg": "00" * 4,
+        "ct": "00" * 4,
+        "tag": "00" * 16,
+        "result": "invalid",
+    }
+    _operability.reset_operability_cache()
+    try:
+        for _ in range(2):
+            classification.clear()
+            with pytest.raises(pytest.xfail.Exception):
+                evaluate_case(session, lambda: chacha.test_chacha20_poly1305(session, "tc", vec))
+            assert "self_contradiction" not in {reason for reason, _, _ in verdicts()}
+            sizes = [
+                r for r in classification.get_records() if r.actual_ckr == "CKR_BUFFER_TOO_SMALL"
+            ]
+            assert [(r.operation, r.outcome) for r in sizes] == [("C_Decrypt", "xfail")]
     finally:
         _operability.reset_operability_cache()
 

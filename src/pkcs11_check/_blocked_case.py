@@ -6,7 +6,12 @@ CKR_OPERATION_ACTIVE from its own ``C_*Init``. Its question was never put to the
 module, so whatever it concludes from that return says nothing about the vector.
 
 The leak is recorded as a lifecycle finding that names the operation left behind.
-The case then runs once more on a reopened session and keeps that verdict. The
+The case then runs once more on a reopened session and keeps that verdict.
+
+The standard itself keeps an operation active after CKR_BUFFER_TOO_SMALL and after
+a successful size query. A recipe that gives up there leaves the operation behind,
+not the module. The next case then runs again in the same way, without a finding
+about a leak. The size request is a matter of the case that got it. The
 observer below only listens to the recipes: a module that ends its operations
 gets exactly the calls it would get without it.
 """
@@ -23,7 +28,7 @@ from pkcs11_check.classification import Classification
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import BlockedOperation, observe_blocked_operations
 from pkcs11_check.raw.rv import ckr_name
-from pkcs11_check.raw.types_std import CKR_OK, CKR_OPERATION_ACTIVE
+from pkcs11_check.raw.types_std import CKR_BUFFER_TOO_SMALL, CKR_OK, CKR_OPERATION_ACTIVE
 
 #: Names under which the vector tests receive their case.
 _VECTOR_PARAMS = ("vec", "vector")
@@ -78,9 +83,40 @@ def _record_leak(block: BlockedOperation) -> Classification:
         actual=CKR_OPERATION_ACTIVE,
         summary=(
             f"{block.operation} returned CKR_OPERATION_ACTIVE and the operation could not be "
-            f"cancelled: {cause} was left active"
+            f"cancelled: {cause} was left active. This finding is about the earlier "
+            "operation; this vector's own result is recorded separately"
         ),
         detail=detail,
+    )
+
+
+def _kept_active(block: BlockedOperation) -> bool:
+    """Whether the standard keeps the earlier operation active, so nothing leaked."""
+    return block.previous is not None and block.previous.kept_active
+
+
+def _keep_size_request_visible(block: BlockedOperation, start: int) -> None:
+    """Name the size request behind a block that the case met in itself.
+
+    The case may go on after the refusal and then only see CKR_OPERATION_ACTIVE.
+    """
+    previous = block.previous
+    if previous is None or previous.result != CKR_BUFFER_TOO_SMALL:
+        return
+    name = ckr_name(CKR_BUFFER_TOO_SMALL)
+    if any(record.actual_ckr == name for record in classification.get_records()[start:]):
+        return
+    classification.record_as(
+        "nonspec_reject",
+        kind="lifecycle",
+        label="output buffer size",
+        operation=previous.returned_by,
+        expected=CKR_OK,
+        actual=CKR_BUFFER_TOO_SMALL,
+        summary=(
+            f"{previous.returned_by} returned {name} for the buffer of this case. The "
+            f"operation stayed active, as the standard requires, and blocked {block.operation}"
+        ),
     )
 
 
@@ -93,11 +129,11 @@ def _judge_again(
     """Run the case on a reopened session after its first attempt was blocked."""
     assert first.block is not None and session.reopen is not None
     records = classification.get_records()
-    leak = _record_leak(first.block)
+    leak = None if _kept_active(first.block) else _record_leak(first.block)
     session.reopen()
     # Only what followed the blocked start is void. Earlier findings stand.
     classification.drop_records(records[first.block_at :])
-    before = [*records[first.start : first.block_at], leak]
+    before = records[first.start : first.block_at] + ([] if leak is None else [leak])
     classification.restore_context(first.context)
     if restart is not None:
         restart()
@@ -106,7 +142,9 @@ def _judge_again(
         with observe_blocked_operations(second.blocked):
             run()
     finally:
-        if second.block is not None:
+        if second.block is not None and _kept_active(second.block):
+            _keep_size_request_visible(second.block, second.start)
+        elif second.block is not None:
             _record_leak(second.block)
         # The raised exception refers to the later copy of a repeated finding.
         repeated = classification.get_records()[second.start :]

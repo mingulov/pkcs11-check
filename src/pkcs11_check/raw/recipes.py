@@ -277,6 +277,8 @@ _ALL_OP_FLAGS = (
 # harmless.
 _SESSION_REOPEN_REQUESTED = False
 _LAST_OPERATION: StartedOperation | None = None
+# Operations the standard keeps active after their last return, by session and C_*Init.
+_KEPT_ACTIVE: dict[tuple[int, str], StartedOperation] = {}
 
 
 def request_session_reopen() -> None:
@@ -297,17 +299,23 @@ def consume_session_reopen_request() -> bool:
     _SESSION_REOPEN_REQUESTED = False
     if requested:
         _LAST_OPERATION = None  # it ends with the session that is replaced
+        _KEPT_ACTIVE.clear()
     return requested
 
 
 @dataclass(frozen=True)
 class StartedOperation:
-    """The last operation a recipe started, and its final return where one is known."""
+    """An operation a recipe started, and the last return about it where one is known.
+
+    ``kept_active``: the standard keeps the operation active after that return.
+    """
 
     session: int
     operation: str
     owner: str
     result: int | None = None
+    returned_by: str | None = None
+    kept_active: bool = False
 
 
 @dataclass(frozen=True)
@@ -321,10 +329,56 @@ class BlockedOperation:
 _BLOCK_OBSERVER: Callable[[BlockedOperation], None] | None = None
 
 
+def _note_operation_started(session: int, operation: str) -> None:
+    global _LAST_OPERATION
+    # pytest appends the phase: "file.py::test[id] (call)".
+    owner = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
+    _LAST_OPERATION = StartedOperation(session, operation, owner)
+    _KEPT_ACTIVE.pop((session, operation), None)
+
+
 def _note_operation_result(rv: int) -> None:
+    """Note the return of C_Verify or C_VerifyFinal, which always end the operation."""
     global _LAST_OPERATION
     if _LAST_OPERATION is not None:
         _LAST_OPERATION = replace(_LAST_OPERATION, result=int(rv))
+
+
+#: Functions with an output buffer, and the C_*Init of the operation they work on.
+_OUTPUT_OPERATION = {
+    "C_Encrypt": "C_EncryptInit",
+    "C_EncryptUpdate": "C_EncryptInit",
+    "C_EncryptFinal": "C_EncryptInit",
+    "C_Decrypt": "C_DecryptInit",
+    "C_DecryptUpdate": "C_DecryptInit",
+    "C_DecryptFinal": "C_DecryptInit",
+    "C_Digest": "C_DigestInit",
+    "C_DigestFinal": "C_DigestInit",
+    "C_Sign": "C_SignInit",
+    "C_SignFinal": "C_SignInit",
+    "C_SignRecover": "C_SignRecoverInit",
+    "C_VerifyRecover": "C_VerifyRecoverInit",
+}
+
+
+def _note_output_result(session: int, call_fn: str, rv: int, *, size_query: bool = False) -> None:
+    """Note what a function with an output buffer returned about its operation.
+
+    Such a call ends the operation "unless it returns CKR_BUFFER_TOO_SMALL or is a
+    successful call [...] to determine the length of the buffer". The caller then has to
+    finish or cancel the operation. A recipe that gives up there leaves it active itself.
+    """
+    global _LAST_OPERATION
+    last = _LAST_OPERATION
+    key = (session, _OUTPUT_OPERATION.get(call_fn, ""))
+    if last is None or (last.session, last.operation) != key:
+        return
+    kept = rv == CKR_BUFFER_TOO_SMALL or (size_query and rv == CKR_OK)
+    _LAST_OPERATION = replace(last, result=int(rv), returned_by=call_fn, kept_active=kept)
+    if kept:
+        _KEPT_ACTIVE[key] = _LAST_OPERATION
+    else:
+        _KEPT_ACTIVE.pop(key, None)
 
 
 @contextmanager
@@ -368,8 +422,8 @@ def _init_or_recover(
     genuine provider bug is reported as a FAIL by
     ``testcases/test_operation_termination.py``. A vector case on the shared session
     also reports the leak and runs again on a reopened session (``_blocked_case.py``).
+    It only runs again when the standard keeps the earlier operation active.
     """
-    global _LAST_OPERATION
     rv = init_fn()
     if rv == CKR_OPERATION_ACTIVE:
         _cancel_operation(raw, session, _ALL_OP_FLAGS)
@@ -378,12 +432,14 @@ def _init_or_recover(
             request_session_reopen()
             if _BLOCK_OBSERVER is not None:
                 last = _LAST_OPERATION
-                same = last is not None and last.session == session
-                _BLOCK_OBSERVER(BlockedOperation(operation, last if same else None))
+                if last is not None and last.session != session:
+                    last = None
+                # An operation of the same kind that is still open explains the block, also
+                # when the module ran an operation of another kind beside it.
+                previous = _KEPT_ACTIVE.get((session, operation), last)
+                _BLOCK_OBSERVER(BlockedOperation(operation, previous))
     if rv == CKR_OK:
-        # pytest appends the phase: "file.py::test[id] (call)".
-        owner = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
-        _LAST_OPERATION = StartedOperation(session, operation, owner)
+        _note_operation_started(session, operation)
     return rv
 
 
@@ -439,6 +495,7 @@ def _two_call_output(
     then second call with a properly allocated buffer.
     """
     fn = getattr(raw, call_fn)
+    session = args[0]
     if output_size_hint > 0:
         # Single-call mode: allocate upfront and call once.
         # Required for modules where passing NULL on the first
@@ -461,6 +518,7 @@ def _two_call_output(
             out_buf = _alloc_module_output(size, what=call_fn)
             out_len = CK_ULONG(size)
             rv = fn(*args, out_buf, byref(out_len))
+        _note_output_result(session, call_fn, rv)
         expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
         if out_len.value > len(out_buf):
             # N-003: CKR_OK claiming more bytes than capacity -- malformed
@@ -473,6 +531,7 @@ def _two_call_output(
     # Standard two-call pattern: query size with NULL, then allocate and call again.
     out_len = CK_ULONG(0)
     rv = fn(*args, None, byref(out_len))
+    _note_output_result(session, call_fn, rv, size_query=True)
     expect_rv(rv, CKR_OK, CKR_BUFFER_TOO_SMALL, context=f"{call_fn} size query", operation=call_fn)
     size = out_len.value
     out_buf = _alloc_module_output(size, what=call_fn)
@@ -485,6 +544,7 @@ def _two_call_output(
         out_buf = _alloc_module_output(size, what=call_fn)
         out_len = CK_ULONG(size)
         rv = fn(*args, out_buf, byref(out_len))
+    _note_output_result(session, call_fn, rv)
     expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
     if out_len.value > len(out_buf):
         # N-003: CKR_OK claiming more bytes than capacity -- malformed
@@ -1256,11 +1316,13 @@ def verify_recover_single(
     sig_buf = to_ubyte_buf(signature)
     rec_len = CK_ULONG(0)
     rv = raw.C_VerifyRecover(session, sig_buf, len(signature), None, byref(rec_len))
+    _note_output_result(session, "C_VerifyRecover", rv, size_query=True)
     if rv in _VERIFY_FAIL_RVS:
         return False, b""
     expect_rv(rv, CKR_OK)
     rec_buf = _alloc_module_output(rec_len.value, what="C_VerifyRecover")
     rv = raw.C_VerifyRecover(session, sig_buf, len(signature), rec_buf, byref(rec_len))
+    _note_output_result(session, "C_VerifyRecover", rv)
     if rv in _VERIFY_FAIL_RVS:
         return False, b""
     expect_rv(rv, CKR_OK)
@@ -3049,6 +3111,7 @@ def _multipart_output(
     """
     rv = getattr(raw, init_fn)(session, *init_args)
     expect_rv(rv, CKR_OK)
+    _note_operation_started(session, init_fn)
     try:
         parts: list[bytes] = []
         for chunk in chunks:
@@ -3072,6 +3135,8 @@ def _multipart_output(
                 out_buf,
                 byref(out_len),
             )
+            if rv != CKR_OK:
+                _note_output_result(session, update_fn, rv)
             expect_rv(rv, CKR_OK)
             if out_len.value > 0:
                 parts.append(bytes(out_buf[: out_len.value]))
