@@ -1,0 +1,115 @@
+"""The runner neither loses nor doubles a result when test processes crash or hang.
+
+Real child processes run small test files; ``ran.txt`` has a line for every started test.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from pkcs11_check.core import file_runner
+from pkcs11_check.core._run_state import load_run_state
+from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core._unit_discovery import discover_pytest_units
+from tests._child_crash import CRASH
+
+pytestmark = pytest.mark.timeout(300)  # every test starts many processes
+
+_ARGS = ["-q", "-p", "no:cacheprovider", "--timeout-method=thread"]
+_HANG = "__import__('time').sleep(60)"
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTEST_ADDOPTS", "")
+
+
+def _write(tmp_path: Path, name: str, **bodies: str) -> None:
+    """Write a test file; each test notes that it started and then runs its body."""
+    folder = tmp_path / "suite"
+    folder.mkdir(exist_ok=True)
+    lines = ["from pathlib import Path", "RAN = Path(__file__).with_name('ran.txt')"]
+    for test, body in bodies.items():
+        lines += [
+            f"def test_{test}():",
+            f"    with RAN.open('a') as out: out.write('{test} ')",
+            f"    {body}",
+        ]
+    (folder / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _run(tmp_path: Path, granularity: Any, *, timeout: int = 30, **options: Any) -> str:
+    """Run the suite and return what the console shows."""
+    args = [*_ARGS, f"--timeout={timeout}"]
+    state_file = tmp_path / "state.json"
+    if options.get("resume"):
+        state = load_run_state(state_file)
+        assert state is not None
+        units = state.units
+    else:
+        found = "test" if granularity == "test" else "file"
+        units = discover_pytest_units(
+            [str(tmp_path / "suite")], tmp_path, granularity=found, pytest_args=args
+        )
+    output = io.StringIO()
+    code = file_runner.run_isolated_pytest_units(
+        units,
+        args,
+        timeout=60,
+        state_file=state_file,
+        policy_file=None,
+        report_config=IsolatedReportConfig(
+            "json", tmp_path / "results.json", tmp_path / "report.jsonl"
+        ),
+        console=Console(file=output, width=1000),
+        granularity=granularity,
+        **{"resume": False, "stop_on_failure": False, **options},
+    )
+    assert code == 1
+    return output.getvalue()
+
+
+def _ran(tmp_path: Path) -> list[str]:
+    return (tmp_path / "suite" / "ran.txt").read_text(encoding="utf-8").split()
+
+
+def _results(tmp_path: Path) -> dict[str, Any]:
+    results: dict[str, Any] = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    return results
+
+
+def _named(tmp_path: Path, outcome: str) -> list[str]:
+    return [
+        test["nodeid"].partition("::")[2]
+        for unit in _results(tmp_path)["units"]
+        for test in unit.get("tests", [])
+        if test["outcome"] == outcome
+    ]
+
+
+def test_a_crash_that_is_run_again_after_a_resume_counts_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path, "test_a.py", one=CRASH, two=CRASH, three="pass")
+    real = file_runner._run_outer_tee
+
+    def killed_after_the_first_child(*args: Any, **kwargs: Any) -> Any:
+        real(*args, **kwargs)  # the state now has the crashed process, but no result
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(file_runner, "_run_outer_tee", killed_after_the_first_child)
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, "test", max_crashes_per_file=2)
+    monkeypatch.setattr(file_runner, "_run_outer_tee", real)
+    for _ in range(2):  # the second time, nothing is left to run
+        _run(tmp_path, "test", max_crashes_per_file=2, resume=True)
+        assert _ran(tmp_path) == ["one", "one", "two"]
+        assert _named(tmp_path, "crashed") == ["test_one", "test_two"]
+        assert _named(tmp_path, "crash_limited") == ["test_three"]
+        assert _results(tmp_path)["summary"]["crashed"] == 2

@@ -98,9 +98,15 @@ def tests_with_a_result(state: FileRunState, state_file: Path, unit: str) -> set
 
 
 def unit_deaths(state: FileRunState) -> Mapping[str, Counter[str]]:
-    """Count the crashes and timeouts of each unit and its retries, also those before a resume."""
+    """Count the crashes and timeouts of each unit and its retries, also those before a resume.
+
+    A unit starts a second time when the runner was killed before it saved a result, or after
+    a daemon recovery. Only the last start and its retries belong to the unit's result.
+    """
     deaths: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for process in state.process_observations:
+        if process.get("role") == "unit":
+            deaths.pop(str(process.get("target")), None)
         end = process.get("termination")
         if process.get("role") in {"unit", "retry"} and isinstance(end, Mapping):
             code = end.get("raw_code")
