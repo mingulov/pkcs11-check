@@ -1891,6 +1891,10 @@ class _CollectionPlugin:
 
                 if not valid_vector_item(item, item_nodeid(item)):
                     markers.append(INVALID_VECTOR)
+            if "split_vectors" in markers:
+                from pkcs11_check.core.vector_dispatch import split_token
+
+                markers.append(split_token(item, item_nodeid(item)))
             self.items.append(
                 CollectedPytestItem(
                     nodeid=item_nodeid(item),

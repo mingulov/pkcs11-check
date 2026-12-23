@@ -81,6 +81,10 @@ _REASONS = {
             "test_so_cannot_unwrap_private_key",
         ),
     ),
+    "test_private_object_access.py": (
+        "so_login",
+        ("test_private_object_is_closed_to",),
+    ),
     "test_access_levels.py::TestSOOnROSession": (
         "so_login",
         ("test_so_login_rejected_on_ro_session",),

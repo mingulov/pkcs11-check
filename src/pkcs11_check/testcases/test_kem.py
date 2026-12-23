@@ -66,8 +66,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
-    CKR_ENCRYPTED_DATA_INVALID,
-    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -79,10 +77,11 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_negative_rv,
-    is_known_error,
+    reject_or_classify,
     xfail_if_known_ckr,
 )
 
@@ -120,7 +119,6 @@ _KEM_OPERATION_REJECT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-_KEM_WRONG_KEY_CLEAN_REJECT_RVS = (CKR_ENCRYPTED_DATA_INVALID, CKR_ENCRYPTED_DATA_LEN_RANGE)
 _ML_KEM_PUBLIC_VALUE_UNAVAILABLE_RVS = (CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID)
 
 
@@ -904,12 +902,13 @@ class TestMLKEMEncapsulateDecapsulate:
                     )
             except CkrAssertionError as exc:
                 # An explicit rejection is also acceptable for this behavioral check.
-                if is_known_error(exc, _KEM_WRONG_KEY_CLEAN_REJECT_RVS):
-                    return
-                xfail_if_known_ckr(
+                reject_or_classify(
                     exc,
-                    _KEM_OPERATION_REJECT_RVS,
-                    "ML-KEM wrong-key decapsulate rejected with non-specific CKR",
+                    DECAPSULATE_BAD_CIPHERTEXT_RVS,
+                    label="ML-KEM wrong-key decapsulate",
+                    kind="crypto",
+                    operation="C_DecapsulateKey",
+                    mechanism="CKM_ML_KEM",
                 )
         finally:
             if pub_a:
@@ -1071,7 +1070,7 @@ class TestMLKEMKeyDerivation:
                     "KEM-derived keys "
                     "-- the ML-KEM shared secret is always 32 bytes per FIPS 203.",
                     ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 v3.2 Sec.5.14.8; FIPS 203",
+                    reference="PKCS#11 v3.2 Sec.5.18.9; FIPS 203",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1619,7 +1618,7 @@ class TestMLKEMNegative:
                 destroy_quietly(rs.raw, rs.sh, handle.value)
             classify_negative_rv(
                 rv,
-                (CKR_ENCRYPTED_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_INVALID),
+                DECAPSULATE_BAD_CIPHERTEXT_RVS,
                 label="ML-KEM invalid ciphertext length",
             )
         finally:
@@ -1633,7 +1632,7 @@ class TestMLKEMNegative:
     def test_decapsulate_missing_permission_flag(self, p11_module_session: Any) -> None:
         """Decapsulate fails if CKA_DECAPSULATE is False on private key.
 
-        Spec (PKCS#11 v3.2 Sec.5.14.8): CKR_KEY_FUNCTION_NOT_PERMITTED when
+        Spec (PKCS#11 v3.2 Sec.5.18.9): CKR_KEY_FUNCTION_NOT_PERMITTED when
         CKA_DECAPSULATE is False.  Some modules return CKR_BUFFER_TOO_SMALL if
         they validate output buffer availability before checking key permissions.
         """
@@ -1717,7 +1716,7 @@ class TestMLKEMNegative:
                 _record_policy_enforcement(
                     claimed=claimed,
                     label="decapsulate with CKA_DECAPSULATE=False on private key "
-                    "(PKCS#11 v3.2 Sec.5.14.8 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
+                    "(PKCS#11 v3.2 Sec.5.18.9 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
                     operation="C_DecapsulateKey",
                     mechanism="CKM_ML_KEM",
                     hard_results=hard_results,
@@ -1732,7 +1731,7 @@ class TestMLKEMNegative:
     def test_encapsulate_missing_permission_flag(self, p11_module_session: Any) -> None:
         """Encapsulate fails if CKA_ENCAPSULATE is False on public key.
 
-        Spec (PKCS#11 v3.2 Sec.5.14.7): CKR_KEY_FUNCTION_NOT_PERMITTED when
+        Spec (PKCS#11 v3.2 Sec.5.18.8): CKR_KEY_FUNCTION_NOT_PERMITTED when
         CKA_ENCAPSULATE is False.  Some modules validate output buffer
         availability before checking key permissions and return
         CKR_BUFFER_TOO_SMALL on the size-query call.
@@ -1779,7 +1778,7 @@ class TestMLKEMNegative:
                     size_rv,
                     (CKR_KEY_FUNCTION_NOT_PERMITTED,),
                     label="encapsulate with CKA_ENCAPSULATE=False on public key "
-                    "(PKCS#11 v3.2 Sec.5.14.7 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
+                    "(PKCS#11 v3.2 Sec.5.18.8 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
                 )
                 return
             size_query_succeeded = size_rv == CKR_OK
@@ -1811,7 +1810,7 @@ class TestMLKEMNegative:
                         rv,
                         expected_rvs,
                         label="encapsulate with CKA_ENCAPSULATE=False on public key "
-                        "(PKCS#11 v3.2 Sec.5.14.7 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
+                        "(PKCS#11 v3.2 Sec.5.18.8 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
                     )
                     return
 
@@ -1871,7 +1870,7 @@ class TestMLKEMNegative:
                     _record_policy_enforcement(
                         claimed=claimed,
                         label="encapsulate with CKA_ENCAPSULATE=False on public key "
-                        "(PKCS#11 v3.2 Sec.5.14.7 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
+                        "(PKCS#11 v3.2 Sec.5.18.8 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
                         operation="C_EncapsulateKey",
                         mechanism="CKM_ML_KEM",
                         hard_results=hard_results,

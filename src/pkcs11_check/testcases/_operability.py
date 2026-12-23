@@ -43,6 +43,7 @@ from enum import Enum
 from typing import NoReturn
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.recipes import session_reopen_requested
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -93,7 +94,11 @@ def probe_operability(key: str, probe: Callable[[], OperabilityResult]) -> Opera
     direction, e.g. ``"AES_CCM:encrypt"`` or ``"RSA_OAEP:sha512_224:decrypt"``.
     """
     if key not in _CACHE:
-        _CACHE[key] = probe()
+        result = probe()
+        # A probe that a leaked operation blocked says nothing about the mechanism.
+        if session_reopen_requested():
+            return result
+        _CACHE[key] = result
     return _CACHE[key]
 
 

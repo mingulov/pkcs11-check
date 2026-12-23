@@ -20,6 +20,7 @@ here logs in or touches the token, so the tests run by default.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -27,16 +28,26 @@ from typing import Any, Literal
 
 import pytest
 
+from pkcs11_check import compliance
 from pkcs11_check.classification import (
     Classification,
     derive_verdict,
     fail_as,
     raise_for_record,
     record,
+    xfail_as,
 )
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
-from pkcs11_check.raw.types_std import CKR_CANT_LOCK, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CKR_CANT_LOCK,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_OK,
+    CKR_OPERATION_ACTIVE,
+    CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SESSION_HANDLE_INVALID,
+)
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 
 pytestmark = [pytest.mark.access]
@@ -463,3 +474,116 @@ class TestMutexCallbackErrorHandling:
             provider_factory=_python_exception_result,
         )
         # stderr will contain the callback traceback; that is expected evidence.
+
+
+# A session of one's own cannot lose its operation or its handle because of other threads.
+_THREAD_BREAKAGE = tuple(
+    ckr_name(rv)
+    for rv in (
+        CKR_CRYPTOKI_NOT_INITIALIZED,
+        CKR_OPERATION_ACTIVE,
+        CKR_OPERATION_NOT_INITIALIZED,
+        CKR_SESSION_HANDLE_INVALID,
+    )
+)
+
+
+class TestMutexCallbackUse:
+    """A library that uses the application's mutexes must use them correctly."""
+
+    def test_threaded_digests_with_application_mutexes(self, p11_config: Any) -> None:
+        """Threads with their own sessions digest known data over real application locks.
+
+        PKCS#11 v3.2 section 5.4.1 mode 3: the library "needs to use the supplied function
+        pointers for mutex-handling to ensure safe multi-threaded access", or return
+        CKR_CANT_LOCK. A library that needs no lock may call none, so no call at all is only
+        noted. Wrong digests, and a mutex used in a way no correct caller can use it, fail.
+        Destroying a locked mutex, or leaving one locked, is only noted: section 3.7 says
+        nothing about it. A run in which no two digest calls overlapped is skipped, because
+        it did not exercise concurrency.
+        """
+        result = run_probe(
+            "mutex_workload",
+            {"module_path": str(p11_config.module), "slot_id": p11_config.slot},
+            pin=pin_from_config(p11_config),
+            timeout=60,
+            coverage="session",
+            interface=getattr(p11_config, "interface", "auto"),
+        )
+        context = "threaded digests with application mutex callbacks"
+        assert_subprocess_completed(
+            result.returncode, result.stdout, result.stderr, context=context
+        )
+        lines = result.stdout.splitlines()
+        setup = [line for line in lines if line.startswith("SETUP_XFAIL:")]
+        if setup:
+            xfail_as(
+                "not_operational",
+                label=context,
+                summary=setup[0].removeprefix("SETUP_XFAIL:"),
+            )
+        if "NO_MECHANISM" in lines:
+            pytest.skip("CKM_SHA256 not supported")
+        found = [line for line in lines if line.startswith("REPORT:")]
+        if not found:
+            fail_as("probe_incomplete", label=f"{context}: the probe did not report its results")
+        _judge_mutex_use(json.loads(found[0].removeprefix("REPORT:")), context)
+
+
+def _judge_mutex_use(report: dict[str, Any], context: str) -> None:
+    init = report["init"]
+    if init == CKR_CANT_LOCK:
+        pytest.skip("module returned CKR_CANT_LOCK for application mutex callbacks")
+    if report["violations"]:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"{context}: {'; '.join(report['violations'])}",
+            operation="C_Initialize",
+        )
+    if init != CKR_OK:
+        xfail_as("not_operational", label=context, operation="C_Initialize", actual=init)
+    control, threaded = report["control"], report["threaded"]
+    if control.get("needs_pin"):
+        pytest.skip("digests need a login and no PIN is configured")
+    if control["wrong"] or threaded["wrong"]:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"{context}: {control['wrong'] + threaded['wrong']} wrong digests",
+            operation="C_Digest",
+            mechanism="CKM_SHA256",
+        )
+    if control["errors"]:
+        xfail_as(
+            "not_operational",
+            label=f"{context}: one thread already fails: {', '.join(control['errors'])}",
+            mechanism="CKM_SHA256",
+        )
+    broken = [e for e in threaded["errors"] if e.split(":", 1)[1] in _THREAD_BREAKAGE]
+    if broken:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"{context}: threads disturb each other's sessions: {', '.join(broken)}",
+            mechanism="CKM_SHA256",
+        )
+    if threaded["errors"] or report["final"] != CKR_OK:
+        xfail_as(
+            "not_operational",
+            label=f"{context}: {', '.join(threaded['errors']) or 'C_Finalize refused'}",
+            mechanism="CKM_SHA256",
+        )
+    notes = list(report["observations"])
+    if not report["calls"]["LockMutex"]:
+        notes.append("the module never called LockMutex")
+    if report["never_destroyed"]:
+        notes.append(f"{report['never_destroyed']} mutexes not destroyed by C_Finalize")
+    if report["null_destroys"]:
+        notes.append("DestroyMutex was called with NULL")
+    for text in notes:
+        compliance.note(f"{context}: {text}", compliance.ComplianceLevel.STANDARD)
+    if threaded["sessions"] < 2:
+        pytest.skip("the token gives only one session: concurrency was not exercised")
+    if not threaded["overlapped"]:
+        pytest.skip("no two digest calls overlapped: concurrency was not exercised")

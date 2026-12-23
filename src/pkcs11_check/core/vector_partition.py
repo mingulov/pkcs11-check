@@ -17,6 +17,9 @@ PAIR = "pair-minimax-v1"
 WIDE = "wide-stripe-v1"
 PARTITIONS = (ALGORITHM, DIGITAL, PAIR, WIDE)
 VECTOR_MARK = "independent_vector"
+#: Permits splitting only. It never turns on the checked-effect audit.
+SPLIT_MARK = "split_vectors"
+WHOLE_STREAMS = "whole-streams-v1"
 _VECTOR_SUFFIX = re.compile(r"[^][\r\n]+\[([a-zA-Z0-9._:=/-]+)\]")
 
 
@@ -36,6 +39,35 @@ def vector_id(nodeid: str) -> str:
     if not sep or not match:
         raise ValueError(f"vector case requires a stable bracketed ID: {nodeid!r}")
     return match[1]
+
+
+def vector_source(nodeid: str) -> str:
+    """The part of a case ID before its first colon, for example its vector file."""
+    source, sep, _ = vector_id(nodeid).partition(":")
+    if not sep or not source:
+        raise ValueError(f"streamed vector case requires a source prefix: {nodeid!r}")
+    return source
+
+
+def _whole_streams(nodes: Sequence[str], streams: Mapping[str, str]) -> list[list[str]]:
+    """Group the cases of one file by stream, largest stream first.
+
+    The map must name exactly the sources present. A missing source would
+    need a guess, and an unused one would leave a claim nobody checks.
+    """
+    if not streams or not all(isinstance(v, str) and v for v in streams.values()):
+        raise ValueError("a stream map requires nonempty stream names")
+    members: dict[str, list[str]] = {}
+    seen = set()
+    for node in sorted(nodes):
+        source = vector_source(node)
+        if source not in streams:
+            raise ValueError(f"no stream recorded for vector source {source!r}")
+        seen.add(source)
+        members.setdefault(streams[source], []).append(node)
+    if seen != set(streams):
+        raise ValueError("stream map names a source without an admitted case")
+    return [members[name] for name in sorted(members, key=lambda s: (-len(members[s]), s))]
 
 
 def _digit_sum(number: int, workers: int) -> int:
@@ -101,8 +133,9 @@ def partition_cases(
     workers: int,
     *,
     algorithm: str | None = None,
+    split_files: Mapping[str, Mapping[str, str]] | None = None,
 ) -> tuple[tuple[str, ...], ...]:
-    """Assign one file or vector exactly once. Return sorted portable IDs.
+    """Assign one file, stream or vector exactly once. Return sorted portable IDs.
 
     The compact algorithm stripes files larger than an equal share of the
     admitted vector cases. The wide algorithm stripes every declared file.
@@ -112,25 +145,36 @@ def partition_cases(
     count, then stripe each split file from the least occupied slot.
     These are *case* counts, not seconds. Each file is opened at most once
     per assigned slot. This does not claim optimal placement or speedup.
+
+    A split-only file maps each case source to a stream. Its whole streams go
+    to the least occupied slot, largest first.
     """
+    split = dict(split_files or {})
     if algorithm is not None and algorithm not in PARTITIONS:
         raise ValueError("unknown vector assignment algorithm")
     if type(workers) is not int or workers < 1:
         raise ValueError("worker count must be a positive integer")
     if (
         type(vector_files) is not tuple
-        or not vector_files
+        or not (vector_files or split)
         or not all(isinstance(s, str) and s in groups for s in vector_files)
         or tuple(sorted(set(vector_files))) != vector_files
     ):
         raise ValueError("vector files must be unique, sorted admitted file names")
+    if not set(split) <= set(groups) - set(vector_files):
+        raise ValueError("split files must be admitted and not also independent vector files")
+    if algorithm is not None and not vector_files:
+        raise ValueError("a vector layout requires independent vector files")
     if algorithm is None:
         algorithm = default_vector_algorithm(vector_files)
     if not all(groups.values()):
         raise ValueError("an empty file cannot be a work unit")
     vectors = set(vector_files)
     total = sum(len(groups[f]) for f in vectors)
-    capacity = len(groups) - len(vectors) + total
+    streams = {f: _whole_streams(groups[f], m) for f, m in split.items()}
+    # Units a split-only file adds beyond the one that every file provides.
+    extra = sum(len(s) - 1 for s in streams.values())
+    capacity = len(groups) - len(vectors) + total + extra
     if workers > capacity:
         raise ValueError(f"shard count {workers} exceeds nonempty work units {capacity}")
     for f in vector_files:
@@ -144,7 +188,7 @@ def partition_cases(
         first, second = vector_files
         return _pair_slots(groups[first], groups[second], workers)
     striped = {f for f in vectors if algorithm == WIDE or len(groups[f]) * workers > total}
-    capacity = len(groups) + sum(len(groups[f]) - 1 for f in striped)
+    capacity = len(groups) + extra + sum(len(groups[f]) - 1 for f in striped)
 
     def order(name: str) -> tuple[int, str]:
         return -len(groups[name]), name
@@ -156,9 +200,12 @@ def partition_cases(
             if capacity >= workers:
                 break
     buckets: list[list[str]] = [[] for _ in range(workers)]
-    for i, f in enumerate(sorted(set(groups) - striped, key=order)):
+    for i, f in enumerate(sorted(set(groups) - striped - set(split), key=order)):
         row, col = divmod(i, workers)
         buckets[workers - 1 - col if row % 2 else col].extend(groups[f])
+    for f in sorted(streams, key=order):
+        for members in streams[f]:
+            min(buckets, key=len).extend(members)
     for f in sorted(striped, key=order):
         slots = sorted(range(workers), key=lambda j: (len(buckets[j]), j))
         ordered = sorted(groups[f])

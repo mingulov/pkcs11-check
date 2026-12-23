@@ -90,10 +90,11 @@ cases, all shards on one machine, each with its own token in memory:
 | 6 | 232 s | 2.8 |
 | 12 | 199 s | 3.3 |
 
-Every case had the same outcome in all three runs. With 12 shards, one
-file took 155 of the 199 seconds: the Wycheproof DSA file, whose 1,956
-cases are slow and stay on one shard. More shards cannot make that run
-much faster. Times on your module will differ.
+Every case had the same outcome in all three runs. These runs kept the
+Wycheproof DSA and ECDSA files whole. With 12 shards, the DSA file with
+its 1,956 slow cases took 155 of the 199 seconds. The planner now
+[splits both files](#files-that-may-be-split-without-vector-evidence);
+the table was not measured again. Times on your module will differ.
 
 Planning also takes time, here more than two minutes. For a short run,
 one job can be the faster choice.
@@ -105,10 +106,11 @@ files on disk, the same run took 2,592 s with one shard and 703 s with
 ## Splitting an independent vector file
 
 The planner needs **no calibration run**. If the admitted roster contains
-a file declared independent, it writes a schema-2 plan. The vector unit
-is one complete pytest case. It keeps its portable file, function and
-parameter ID; the same file may appear on several shards, never the same
-case. The HMAC and SLH-DSA ACVP declarations use this contract, as do
+a file declared independent, it writes a schema-2 plan (schema 3 when it
+also splits [files without vector evidence](#files-that-may-be-split-without-vector-evidence)).
+The vector unit is one complete pytest case. It keeps its portable file,
+function and parameter ID; the same file may appear on several shards,
+never the same case. The HMAC and SLH-DSA ACVP declarations use this contract, as do
 AES-CFB8, AES-CFB128 and AES-OFB when all four parameter families
 are populated. A file with an empty family keeps whole-file scheduling:
 pytest's empty parameter placeholder is not a vector. The planner does
@@ -302,6 +304,63 @@ fixture records typed prerequisite evidence, optional preparation,
 after a terminal comparison and before reporting a mismatch. Do not add
 a marker just to obtain more shards. Keep stateful sequences and cleanup
 obligations inside their original semantic unit.
+
+### Files that may be split without vector evidence
+
+Some large files can be split safely but do not record the evidence that
+an independent vector file needs. The Wycheproof DSA and ECDSA files are
+two of them. The planner splits them by default and writes a schema-3
+plan, which an older pkcs11-check refuses to read. Their results, reasons
+and reports are the ordinary ones: there is no vector ledger for them,
+and `--require-vectors` and `--record-vector-checks` look only at
+independent vector files. With `--require-vectors`, the merge prints how
+many split-only cases the requirement does not cover.
+
+Some cases must stay together. When an ECDSA test finds that the module
+does not support a curve, or does not keep the curve it was given, it
+reports that once and skips the other vectors of the curve. All vectors
+of one curve therefore form a **stream**: one shard runs the whole
+stream, in the usual order. For DSA, each vector file is one stream. The
+largest stream is placed first, on the shard with the fewest cases so
+far. `plan.json` records the stream of every vector file, and the reader
+recomputes the placement, so a plan that moves a stream or divides it is
+refused.
+
+As in every vector plan, `estimated_cost` is a case count and a duration
+history does not change the placement. `plan-shards` prints the reason
+when it does not use a history you gave it.
+
+The marker `pytest.mark.split_vectors(stream="key")` keeps together all
+cases with the same `vec[key]`. The whole file must carry it, with
+the same `vec_id` rule as above. A case without a usable stream makes
+the plan fail; it is never guessed. `--whole-files` turns all splitting
+off.
+
+Three things can differ from an unsplit run, and only when the module has
+a defect:
+
+* A module that crashes loses less. The crash is reported for the same
+  case, but only the cases of that shard are affected, and the limit of
+  crashes per file counts for each shard. Cases that an unsplit run
+  never reached can run, so a split run may report more crashes.
+* A module that leaves a verification active after it rejects a
+  signature blocks the next operation with `CKR_OPERATION_ACTIVE`. When
+  the module also cannot cancel the operation, the blocked case fails
+  with a finding that names the operation left active, and then runs
+  again on a new session. Its own result is recorded as well and does
+  not depend on the split. A split changes only which case is next and
+  so carries the report of the leak. The defect also has its own tests.
+  An operation that the standard itself keeps active, after
+  `CKR_BUFFER_TOO_SMALL` or after a size query, is no such defect: the
+  next case only runs again on a new session, without a finding.
+* A defect that builds up in one process, such as a leak of handles or
+  memory, can stop showing, because each shard process runs fewer cases.
+  It can also show at another case. Use `--whole-files` to look for such
+  defects or to compare such a module by case ID with an unsplit run.
+
+When you mark your own file, keep the cases of a stream next to each
+other. After a crash the rest of the file continues in a new process,
+which has forgotten the earlier results of every stream.
 
 ### Preserve positive vector IDs across layouts
 

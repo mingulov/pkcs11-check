@@ -12,8 +12,9 @@ import os
 import sys
 import warnings
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from ctypes import byref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Flag, auto
 from typing import Any, Literal, Protocol, overload
 
@@ -275,6 +276,9 @@ _ALL_OP_FLAGS = (
 # (one session, one thread); a spurious reopen for a function-scoped session is
 # harmless.
 _SESSION_REOPEN_REQUESTED = False
+_LAST_OPERATION: StartedOperation | None = None
+# Operations the standard keeps active after their last return, by session and C_*Init.
+_KEPT_ACTIVE: dict[tuple[int, str], StartedOperation] = {}
 
 
 def request_session_reopen() -> None:
@@ -283,15 +287,115 @@ def request_session_reopen() -> None:
     _SESSION_REOPEN_REQUESTED = True
 
 
+def session_reopen_requested() -> bool:
+    """Return whether a reopen is still due, without clearing the request."""
+    return _SESSION_REOPEN_REQUESTED
+
+
 def consume_session_reopen_request() -> bool:
     """Return whether a reopen was requested since the last call, and clear it."""
-    global _SESSION_REOPEN_REQUESTED
+    global _SESSION_REOPEN_REQUESTED, _LAST_OPERATION
     requested = _SESSION_REOPEN_REQUESTED
     _SESSION_REOPEN_REQUESTED = False
+    if requested:
+        _LAST_OPERATION = None  # it ends with the session that is replaced
+        _KEPT_ACTIVE.clear()
     return requested
 
 
-def _init_or_recover(raw: RawPKCS11, session: int, init_fn: Callable[[], int]) -> int:
+@dataclass(frozen=True)
+class StartedOperation:
+    """An operation a recipe started, and the last return about it where one is known.
+
+    ``kept_active``: the standard keeps the operation active after that return.
+    """
+
+    session: int
+    operation: str
+    owner: str
+    result: int | None = None
+    returned_by: str | None = None
+    kept_active: bool = False
+
+
+@dataclass(frozen=True)
+class BlockedOperation:
+    """A ``C_*Init`` that met an active operation which could not be cancelled."""
+
+    operation: str
+    previous: StartedOperation | None
+
+
+_BLOCK_OBSERVER: Callable[[BlockedOperation], None] | None = None
+
+
+def _note_operation_started(session: int, operation: str) -> None:
+    global _LAST_OPERATION
+    # pytest appends the phase: "file.py::test[id] (call)".
+    owner = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
+    _LAST_OPERATION = StartedOperation(session, operation, owner)
+    _KEPT_ACTIVE.pop((session, operation), None)
+
+
+def _note_operation_result(rv: int) -> None:
+    """Note the return of C_Verify or C_VerifyFinal, which always end the operation."""
+    global _LAST_OPERATION
+    if _LAST_OPERATION is not None:
+        _LAST_OPERATION = replace(_LAST_OPERATION, result=int(rv))
+
+
+#: Functions with an output buffer, and the C_*Init of the operation they work on.
+_OUTPUT_OPERATION = {
+    "C_Encrypt": "C_EncryptInit",
+    "C_EncryptUpdate": "C_EncryptInit",
+    "C_EncryptFinal": "C_EncryptInit",
+    "C_Decrypt": "C_DecryptInit",
+    "C_DecryptUpdate": "C_DecryptInit",
+    "C_DecryptFinal": "C_DecryptInit",
+    "C_Digest": "C_DigestInit",
+    "C_DigestFinal": "C_DigestInit",
+    "C_Sign": "C_SignInit",
+    "C_SignFinal": "C_SignInit",
+    "C_SignRecover": "C_SignRecoverInit",
+    "C_VerifyRecover": "C_VerifyRecoverInit",
+}
+
+
+def _note_output_result(session: int, call_fn: str, rv: int, *, size_query: bool = False) -> None:
+    """Note what a function with an output buffer returned about its operation.
+
+    Such a call ends the operation "unless it returns CKR_BUFFER_TOO_SMALL or is a
+    successful call [...] to determine the length of the buffer". The caller then has to
+    finish or cancel the operation. A recipe that gives up there leaves it active itself.
+    """
+    global _LAST_OPERATION
+    last = _LAST_OPERATION
+    key = (session, _OUTPUT_OPERATION.get(call_fn, ""))
+    if last is None or (last.session, last.operation) != key:
+        return
+    kept = rv == CKR_BUFFER_TOO_SMALL or (size_query and rv == CKR_OK)
+    _LAST_OPERATION = replace(last, result=int(rv), returned_by=call_fn, kept_active=kept)
+    if kept:
+        _KEPT_ACTIVE[key] = _LAST_OPERATION
+    else:
+        _KEPT_ACTIVE.pop(key, None)
+
+
+@contextmanager
+def observe_blocked_operations(observer: Callable[[BlockedOperation], None]) -> Iterator[None]:
+    """Tell ``observer`` about each blocked start. It makes no module call itself."""
+    global _BLOCK_OBSERVER
+    outer = _BLOCK_OBSERVER
+    _BLOCK_OBSERVER = observer
+    try:
+        yield
+    finally:
+        _BLOCK_OBSERVER = outer
+
+
+def _init_or_recover(
+    raw: RawPKCS11, session: int, init_fn: Callable[[], int], *, operation: str = "C_*Init"
+) -> int:
     """Run a single-shot ``C_*Init``; recover from a non-compliant provider's stale op.
 
     A ``C_*Init`` returns ``CKR_OPERATION_ACTIVE`` when an operation of that class
@@ -316,7 +420,9 @@ def _init_or_recover(raw: RawPKCS11, session: int, init_fn: Callable[[], int]) -
 
     The return value is surfaced unchanged (never looped, never masked); the
     genuine provider bug is reported as a FAIL by
-    ``testcases/test_operation_termination.py``.
+    ``testcases/test_operation_termination.py``. A vector case on the shared session
+    also reports the leak and runs again on a reopened session (``_blocked_case.py``).
+    It only runs again when the standard keeps the earlier operation active.
     """
     rv = init_fn()
     if rv == CKR_OPERATION_ACTIVE:
@@ -324,6 +430,16 @@ def _init_or_recover(raw: RawPKCS11, session: int, init_fn: Callable[[], int]) -
         rv = init_fn()
         if rv == CKR_OPERATION_ACTIVE:
             request_session_reopen()
+            if _BLOCK_OBSERVER is not None:
+                last = _LAST_OPERATION
+                if last is not None and last.session != session:
+                    last = None
+                # An operation of the same kind that is still open explains the block, also
+                # when the module ran an operation of another kind beside it.
+                previous = _KEPT_ACTIVE.get((session, operation), last)
+                _BLOCK_OBSERVER(BlockedOperation(operation, previous))
+    if rv == CKR_OK:
+        _note_operation_started(session, operation)
     return rv
 
 
@@ -379,6 +495,7 @@ def _two_call_output(
     then second call with a properly allocated buffer.
     """
     fn = getattr(raw, call_fn)
+    session = args[0]
     if output_size_hint > 0:
         # Single-call mode: allocate upfront and call once.
         # Required for modules where passing NULL on the first
@@ -401,6 +518,7 @@ def _two_call_output(
             out_buf = _alloc_module_output(size, what=call_fn)
             out_len = CK_ULONG(size)
             rv = fn(*args, out_buf, byref(out_len))
+        _note_output_result(session, call_fn, rv)
         expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
         if out_len.value > len(out_buf):
             # N-003: CKR_OK claiming more bytes than capacity -- malformed
@@ -413,6 +531,7 @@ def _two_call_output(
     # Standard two-call pattern: query size with NULL, then allocate and call again.
     out_len = CK_ULONG(0)
     rv = fn(*args, None, byref(out_len))
+    _note_output_result(session, call_fn, rv, size_query=True)
     expect_rv(rv, CKR_OK, CKR_BUFFER_TOO_SMALL, context=f"{call_fn} size query", operation=call_fn)
     size = out_len.value
     out_buf = _alloc_module_output(size, what=call_fn)
@@ -425,6 +544,7 @@ def _two_call_output(
         out_buf = _alloc_module_output(size, what=call_fn)
         out_len = CK_ULONG(size)
         rv = fn(*args, out_buf, byref(out_len))
+    _note_output_result(session, call_fn, rv)
     expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
     if out_len.value > len(out_buf):
         # N-003: CKR_OK claiming more bytes than capacity -- malformed
@@ -983,7 +1103,12 @@ def encrypt_single(
     rather than a hard failure.
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_EncryptInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_EncryptInit(session, mech.byref(), key),
+        operation="C_EncryptInit",
+    )
     expect_rv(rv, CKR_OK, context="C_EncryptInit", operation="C_EncryptInit")
     in_buf = to_ubyte_buf(plaintext)
     hint = output_size_hint or ((len(plaintext) + output_overhead) if output_overhead > 0 else 0)
@@ -1022,7 +1147,12 @@ def sign_single(
     on modules that fail the NULL probe.
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_SignInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_SignInit(session, mech.byref(), key),
+        operation="C_SignInit",
+    )
     expect_rv(rv, CKR_OK, operation="C_SignInit")
     in_buf = to_ubyte_buf(data)
     try:
@@ -1065,7 +1195,12 @@ def decrypt_single(
       might under-estimate the real output (e.g. AEAD with unknown padding).
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_DecryptInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_DecryptInit(session, mech.byref(), key),
+        operation="C_DecryptInit",
+    )
     expect_rv(rv, CKR_OK, context="C_DecryptInit", operation="C_DecryptInit")
     in_buf = to_ubyte_buf(ciphertext)
     try:
@@ -1099,12 +1234,18 @@ def verify_single(
     or CKR_SIGNATURE_LEN_RANGE. Other errors raise AssertionError.
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_VerifyInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_VerifyInit(session, mech.byref(), key),
+        operation="C_VerifyInit",
+    )
     expect_rv(rv, CKR_OK, operation="C_VerifyInit")
 
     data_buf = to_ubyte_buf(data)
     sig_buf = to_ubyte_buf(signature)
     rv = raw.C_Verify(session, data_buf, len(data), sig_buf, len(signature))
+    _note_operation_result(rv)
 
     if rv == CKR_OK:
         return True
@@ -1133,7 +1274,12 @@ def sign_recover_single(
 ) -> bytes:
     """Sign and recover data in a single operation (C_SignRecoverInit + C_SignRecover)."""
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_SignRecoverInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_SignRecoverInit(session, mech.byref(), key),
+        operation="C_SignRecoverInit",
+    )
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_SignRecover not supported by this module")
     expect_rv(rv, CKR_OK)
@@ -1158,18 +1304,25 @@ def verify_recover_single(
     CKR_BUFFER_TOO_SMALL for C_VerifyRecover.
     """
     mech = _resolve_mech(mechanism, None)
-    rv = _init_or_recover(raw, session, lambda: raw.C_VerifyRecoverInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_VerifyRecoverInit(session, mech.byref(), key),
+        operation="C_VerifyRecoverInit",
+    )
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_VerifyRecover not supported by this module")
     expect_rv(rv, CKR_OK)
     sig_buf = to_ubyte_buf(signature)
     rec_len = CK_ULONG(0)
     rv = raw.C_VerifyRecover(session, sig_buf, len(signature), None, byref(rec_len))
+    _note_output_result(session, "C_VerifyRecover", rv, size_query=True)
     if rv in _VERIFY_FAIL_RVS:
         return False, b""
     expect_rv(rv, CKR_OK)
     rec_buf = _alloc_module_output(rec_len.value, what="C_VerifyRecover")
     rv = raw.C_VerifyRecover(session, sig_buf, len(signature), rec_buf, byref(rec_len))
+    _note_output_result(session, "C_VerifyRecover", rv)
     if rv in _VERIFY_FAIL_RVS:
         return False, b""
     expect_rv(rv, CKR_OK)
@@ -1186,7 +1339,9 @@ def digest_single(
 ) -> bytes:
     """Digest data in a single operation. Returns digest."""
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_DigestInit(session, mech.byref()))
+    rv = _init_or_recover(
+        raw, session, lambda: raw.C_DigestInit(session, mech.byref()), operation="C_DigestInit"
+    )
     expect_rv(rv, CKR_OK)
     in_buf = to_ubyte_buf(data)
     return _two_call_output(raw, "C_Digest", session, in_buf, len(data))
@@ -1203,7 +1358,9 @@ def digest_single_with_key(
     The key material is digested directly without exposing it outside the token.
     """
     mech = _resolve_mech(mechanism, None)
-    rv = _init_or_recover(raw, session, lambda: raw.C_DigestInit(session, mech.byref()))
+    rv = _init_or_recover(
+        raw, session, lambda: raw.C_DigestInit(session, mech.byref()), operation="C_DigestInit"
+    )
     expect_rv(rv, CKR_OK)
     rv = raw.C_DigestKey(session, key)
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
@@ -2954,6 +3111,7 @@ def _multipart_output(
     """
     rv = getattr(raw, init_fn)(session, *init_args)
     expect_rv(rv, CKR_OK)
+    _note_operation_started(session, init_fn)
     try:
         parts: list[bytes] = []
         for chunk in chunks:
@@ -2977,6 +3135,8 @@ def _multipart_output(
                 out_buf,
                 byref(out_len),
             )
+            if rv != CKR_OK:
+                _note_output_result(session, update_fn, rv)
             expect_rv(rv, CKR_OK)
             if out_len.value > 0:
                 parts.append(bytes(out_buf[: out_len.value]))
@@ -3047,7 +3207,12 @@ def sign_multipart(
 ) -> bytes:
     """Sign data in multiple parts. Returns signature."""
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_SignInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_SignInit(session, mech.byref(), key),
+        operation="C_SignInit",
+    )
     expect_rv(rv, CKR_OK, operation="C_SignInit")
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
@@ -3071,7 +3236,12 @@ def verify_multipart(
     Returns True if valid, False if CKR_SIGNATURE_INVALID/CKR_SIGNATURE_LEN_RANGE.
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_VerifyInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_VerifyInit(session, mech.byref(), key),
+        operation="C_VerifyInit",
+    )
     expect_rv(rv, CKR_OK)
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
@@ -3079,6 +3249,7 @@ def verify_multipart(
         expect_rv(rv, CKR_OK)
     sig_buf = to_ubyte_buf(signature)
     rv = raw.C_VerifyFinal(session, sig_buf, len(signature))
+    _note_operation_result(rv)
     if rv == CKR_OK:
         return True
     if rv in _VERIFY_FAIL_RVS:
@@ -3097,7 +3268,9 @@ def digest_multipart(
 ) -> bytes:
     """Digest data in multiple parts. Returns digest."""
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_DigestInit(session, mech.byref()))
+    rv = _init_or_recover(
+        raw, session, lambda: raw.C_DigestInit(session, mech.byref()), operation="C_DigestInit"
+    )
     expect_rv(rv, CKR_OK)
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)

@@ -41,12 +41,13 @@ from pkcs11_check.raw.recipes import (
     encapsulate_key,
     import_pqc_public_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ENCAPSULATE,
     CKA_KEY_TYPE,
     CKA_VALUE_LEN,
+    CKF_ENCAPSULATE,
     CKK_AES,
     CKK_ML_KEM,
     CKM_ML_KEM,
@@ -54,7 +55,11 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_KEM_512,
     CKP_ML_KEM_768,
     CKP_ML_KEM_1024,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
 )
 from pkcs11_check.testcases.conftest import reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
@@ -110,6 +115,15 @@ _MODULUS_OVERFLOW_VECTORS, _SAMPLE_VALID_EK = _load_modulus_overflow_vectors()
 # Cache the raw-ek-import capability probe per parameter set (per test process;
 # isolation runs each file in its own subprocess, so a module global is fine).
 _RAW_EK_IMPORT_OK: dict[int, bool] = {}
+_RAW_EK_REFUSAL: dict[int, tuple[str, CkrAssertionError]] = {}
+
+# Refusals of a valid key that say raw public-key encapsulation is not there.
+_RAW_EK_NOT_SUPPORTED_RVS = (
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
+)
 
 
 def _raw_ek_import_supported(rs: Any, ps_bits: int) -> bool:
@@ -149,8 +163,9 @@ def _raw_ek_import_supported(rs: Any, ps_bits: int) -> bool:
                 },
             )[0]
             ok = True
-        except CkrAssertionError:
-            ok = False
+        except CkrAssertionError as exc:
+            operation = "C_CreateObject" if pub is None else "C_EncapsulateKey"
+            _RAW_EK_REFUSAL[ps_bits] = (operation, exc)
         finally:
             if secret is not None:
                 destroy_quietly(rs.raw, rs.sh, secret)
@@ -158,6 +173,35 @@ def _raw_ek_import_supported(rs: Any, ps_bits: int) -> bool:
                 destroy_quietly(rs.raw, rs.sh, pub)
     _RAW_EK_IMPORT_OK[ps_bits] = ok
     return ok
+
+
+def _require_raw_ek(rs: Any, ps_bits: int) -> None:
+    """Return when a valid raw ek imports and encapsulates; else skip or record why not."""
+    if _raw_ek_import_supported(rs, ps_bits):
+        return
+    if ps_bits not in _SAMPLE_VALID_EK:
+        pytest.skip(
+            f"ML-KEM-{ps_bits}: test data missing: no valid encapsulation key from "
+            f"Wycheproof mlkem_{ps_bits}_encaps_test.json"
+        )
+    operation, exc = _RAW_EK_REFUSAL[ps_bits]
+    # A module that claims encapsulation with this mechanism cannot call it invalid.
+    contradicts = exc.rv == CKR_MECHANISM_INVALID and rs.has_mechanism_flag(
+        "ML_KEM", CKF_ENCAPSULATE
+    )
+    if exc.rv in _RAW_EK_NOT_SUPPORTED_RVS and not contradicts:
+        pytest.skip(
+            f"ML-KEM-{ps_bits}: module does not support raw encapsulation-key import + "
+            f"encapsulate ({ckr_name(exc.rv)})"
+        )
+    reject_or_classify(
+        exc,
+        (),
+        label=f"ML-KEM-{ps_bits}: valid raw encapsulation key refused",
+        kind="lifecycle",
+        operation=operation,
+        mechanism="CKM_ML_KEM",
+    )
 
 
 @pytest.mark.parametrize(
@@ -175,12 +219,15 @@ def test_mlkem_encaps_modulus_overflow(
 
     ps_bits = vec["_parameter_set"]
     set_params({"mlkem": str(ps_bits)})
-    if not _raw_ek_import_supported(rs, ps_bits):
-        pytest.skip("module does not support raw ML-KEM encapsulation-key import + encapsulate")
+    _require_raw_ek(rs, ps_bits)
 
-    ek = bytes.fromhex(vec["ek"])
-    label = f"ML-KEM-{ps_bits} ModulusOverflow ek [{vec_id}]"
+    _reject_modulus_overflow_ek(
+        rs, ps_bits, bytes.fromhex(vec["ek"]), f"ML-KEM-{ps_bits} ModulusOverflow ek [{vec_id}]"
+    )
 
+
+def _reject_modulus_overflow_ek(rs: Any, ps_bits: int, ek: bytes, label: str) -> None:
+    """Import a non-canonical ek and, if that works, encapsulate with it."""
     exc: CkrAssertionError | None = None
     pub: int | None = None
     secret: int | None = None

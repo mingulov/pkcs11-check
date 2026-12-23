@@ -11,7 +11,7 @@ import tempfile
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
@@ -87,6 +87,7 @@ from pkcs11_check.core._run_guard import (
     run_artifact_guard,
 )
 from pkcs11_check.core._run_state import state_derived_sibling_paths
+from pkcs11_check.core._run_units import _nodeid_spellings
 from pkcs11_check.core.call_counters import (
     ISOLATION_ENV,
     RUN_ID_ENV,
@@ -2550,6 +2551,18 @@ def _worker_recheck(module: Path, interface: str, timeout: int) -> Recheck:
     return recheck
 
 
+def _cases_by_unit(
+    root: Path, assigned: Iterable[str], forms: Mapping[str, tuple[str, str]]
+) -> dict[str, set[str]]:
+    """The planned cases behind each unit the runner can record: a file, or one test."""
+    cases: dict[str, set[str]] = {}
+    for portable in assigned:
+        file_unit = str(root / portable.partition("::")[0])
+        for unit in (file_unit, *_nodeid_spellings(file_unit, forms[portable][1])):
+            cases.setdefault(unit, set()).add(portable)
+    return cases
+
+
 def _run_planned_shard(
     *,
     binding: Any,
@@ -3164,21 +3177,31 @@ def _run_planned_shard(
             print_unresolved_moves(unresolved_moves, console=console)
             roster = sorted(p for p, _d, _c, _m in forms if p not in exclusions)
             parents: dict[str, list[str]] = {}
-            if plan.vector_files:
-                from pkcs11_check.core.vector_dispatch import vector_declarations
+            split_files = {
+                name: streams
+                for name, streams in plan.stream_maps.items()
+                if name in assignment.files
+            }
+            if plan.vector_files or plan.split_files:
+                from pkcs11_check.core.vector_dispatch import (
+                    split_declarations,
+                    vector_declarations,
+                )
 
                 scoped_files = set(assignment.files)
                 vector_files = set(plan.vector_files) & scoped_files
                 try:
                     declarations = vector_declarations(forms)
+                    split_declarations(forms)
+                    streams_now = split_declarations([f for f in forms if f[0] not in exclusions])
                 except ValueError:
                     return _pre_dispatch_terminal("drift", 2, "harness_or_config")
                 expected = [n for n in plan.admitted if n.partition("::")[0] in scoped_files]
-                if roster != expected or declarations != vector_files:
+                if roster != expected or declarations != vector_files or streams_now != split_files:
                     return _pre_dispatch_terminal("drift", 2, "harness_or_config")
                 for portable, display, _canonical, _marks in forms:
                     name = portable.partition("::")[0]
-                    if name in vector_files and portable not in exclusions:
+                    if name in vector_files | split_files.keys() and portable not in exclusions:
                         parents.setdefault(str(root / name), []).append(display)
                 projected = set(assigned)
                 roster = [n for n in roster if n in projected]
@@ -3187,12 +3210,15 @@ def _run_planned_shard(
             observed_count = len(roster)
             observed_digest = _node_digest(tuple(roster))
             deselect_by_file: dict[str, set[str]] = {}
-            for portable, display, _canonical, _markers in forms:
-                if portable in exclusions:
-                    file_key = str(root / portable.partition("::")[0])
-                    deselect_by_file.setdefault(file_key, set()).add(display)
-            # --- units + dispatch binding ---
             assigned_set = set(assigned)
+            for portable, display, _canonical, _markers in forms:
+                name = portable.partition("::")[0]
+                # A split-only file runs like an ordinary file from which the
+                # other shards' cases were left out. Retries, crash limits and
+                # static skips then account for this shard's cases only.
+                if portable in exclusions or (name in split_files and portable not in assigned_set):
+                    deselect_by_file.setdefault(str(root / name), set()).add(display)
+            # --- units + dispatch binding ---
             forms_by_portable = {p: (d, c) for p, d, c, _m in forms}
             raw_pairs: tuple[tuple[str, tuple[str, ...]], ...]
             if selection.isolation == "test":
@@ -3237,10 +3263,7 @@ def _run_planned_shard(
                 # the runner's fingerprint refusal preserves started.
                 _prior_units_state = load_run_state(state_file)
                 if _prior_units_state is not None and _prior_units_state.units:
-                    _assigned_units: dict[str, set[str]] = {}
-                    for _p in assigned_set:
-                        _assigned_units.setdefault(str(root / _p.partition("::")[0]), set()).add(_p)
-                        _assigned_units.setdefault(forms_by_portable[_p][1], set()).add(_p)
+                    _assigned_units = _cases_by_unit(root, assigned_set, forms_by_portable)
                     _candidate = [u for u in _prior_units_state.units if u in _assigned_units]
                     if _candidate and len(_candidate) == len(_prior_units_state.units):
                         units = _candidate
@@ -3259,7 +3282,16 @@ def _run_planned_shard(
                 binding,
                 attempt_dir=attempt_dir,
                 raw_nodeids_by_file=raw_pairs,
-                vector_parents=tuple((f, tuple(sorted(n))) for f, n in sorted(parents.items())),
+                vector_parents=tuple(
+                    (f, tuple(sorted(n)))
+                    for f, n in sorted(parents.items())
+                    if f not in {str(root / name) for name in split_files}
+                ),
+                split_parents=tuple(
+                    (str(root / name), tuple(sorted(parents[str(root / name)])), streams)
+                    for name, streams in plan.split_files
+                    if name in split_files
+                ),
             )
             pytest_args = _build_pytest_args(
                 module=module_resolved,
@@ -3424,7 +3456,11 @@ def _run_planned_shard(
                 }
                 logical = dict(detail.get(_LOGICAL_TEST_OUTCOMES) or {})
                 display_to_portable = {d: p for p, d, _c, _m in forms}
-                canonical_to_portable = {c: p for p, _d, c, _m in forms}
+                canonical_to_portable = {
+                    spelling: p
+                    for p, _d, c, _m in forms
+                    for spelling in _nodeid_spellings(str(root / p.partition("::")[0]), c)
+                }
                 # Runner state statuses by unit (structured evidence for
                 # synthetic detection and the crash overlay below).
                 state_status_by_unit: dict[str, str] = {}
@@ -3590,13 +3626,7 @@ def _run_planned_shard(
                     else:
                         accounted[portable_id] = str(outcome)
                 # Unit membership for overlays (file unit and node unit keys).
-                assigned_by_unit: dict[str, set[str]] = {}
-                for _portable in assigned_set:
-                    _display, _canonical = forms_by_portable[_portable]
-                    assigned_by_unit.setdefault(
-                        str(root / _portable.partition("::")[0]), set()
-                    ).add(_portable)
-                    assigned_by_unit.setdefault(_canonical, set()).add(_portable)
+                assigned_by_unit = _cases_by_unit(root, assigned_set, forms_by_portable)
                 units_set = set(units)
                 # File-keyed synthetics are unrepresented in accounted:
                 # normalize their counts out here; the state overlay

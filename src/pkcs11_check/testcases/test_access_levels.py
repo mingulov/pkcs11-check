@@ -500,7 +500,11 @@ def _logout_safe(raw: Any, sh: int) -> None:
 
 def _gen_access_aes_key(rs: Any, sh: int, *, attrs: dict[Any, Any] | None = None) -> int:
     """Generate a setup AES key for access-level tests, preserving provider findings."""
-    require_operational_aes_keygen(rs)
+    if attrs and attrs.get(CKA_PRIVATE) is False:
+        # The caller may not be able to create private objects, such as the SO.
+        require_operational_aes_keygen(rs, attrs={CKA_PRIVATE: False})
+    else:
+        require_operational_aes_keygen(rs)
     try:
         return gen_aes_key(rs.raw, sh, 128, attrs=attrs)
     except CkrAssertionError as exc:
@@ -921,7 +925,11 @@ class TestSOSessionCapabilities:
 
     @pytest.mark.destructive
     def test_so_cannot_use_private_crypto_keys(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """SO session should not be able to use private crypto keys."""
+        """An SO session does not find the normal user's private keys.
+
+        PKCS#11 Usage Guide v3.2, a normative reference: the R/W SO state has access only
+        to public objects on the token, not to private objects.
+        """
         pin_bytes = get_pin_bytes(p11_config)
         if pin_bytes is None:
             pytest.skip("No PIN configured")
@@ -931,39 +939,48 @@ class TestSOSessionCapabilities:
         label = new_object_label()
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        # Create a private key while logged in as USER
-        user_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
         try:
-            _login_user_raw(rs.raw, user_sh, pin_bytes)
-            _gen_access_aes_key(
-                rs,
-                user_sh,
-                attrs={
-                    CKA_TOKEN: True,
-                    CKA_PRIVATE: True,
-                    CKA_ENCRYPT: True,
-                    CKA_LABEL: label,
-                },
-            )
-        finally:
-            _logout_safe(rs.raw, user_sh)
-            close_session_quietly(rs.raw, user_sh)
+            # Create a private key while logged in as USER
+            user_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+            try:
+                _login_user_raw(rs.raw, user_sh, pin_bytes)
+                owned = _gen_access_aes_key(
+                    rs,
+                    user_sh,
+                    attrs={
+                        CKA_TOKEN: True,
+                        CKA_PRIVATE: True,
+                        CKA_ENCRYPT: True,
+                        CKA_LABEL: label,
+                    },
+                )
+                claim = attr_or_record(
+                    read_attributes(rs.raw, user_sh, owned, [CKA_PRIVATE]),
+                    CKA_PRIVATE,
+                    label="CKA_PRIVATE readback of the user's private key",
+                    inherit_mechanism=False,
+                )
+            finally:
+                _logout_safe(rs.raw, user_sh)
+                close_session_quietly(rs.raw, user_sh)
 
-        try:
             with so_session(rs, p11_config) as so_sh:
                 tmpl = template_from_dict({CKA_LABEL: label})
                 found = find_objects(rs.raw, so_sh, tmpl)
-                if len(found) == 0:
-                    # SO cannot see private keys - expected per spec
-                    pass
-                else:
-                    # SO can see the key; some modules allow this
-                    from pkcs11_check.compliance import ComplianceLevel, note
-
-                    note(
-                        "SO session can see CKA_PRIVATE=True USER objects",
-                        ComplianceLevel.VENDOR,
-                        reference="PKCS#11 spec: SO should not access user private objects",
+                if found and claim is not MISSING_ATTRIBUTE:
+                    if claim is True:
+                        fail_as(
+                            "self_contradiction",
+                            kind="policy",
+                            label="SO session finds a CKA_PRIVATE=TRUE object of the normal user",
+                            operation="C_FindObjects",
+                        )
+                    xfail_as(
+                        "honest_deviation",
+                        kind="metadata",
+                        label="a key created CKA_PRIVATE=TRUE reports FALSE and the SO finds it",
+                        operation="C_GetAttributeValue",
+                        inherit_mechanism=False,
                     )
         finally:
             # Cleanup the key (also on the so_session skip paths)
@@ -1147,6 +1164,8 @@ class TestTrustedAttribute:
                     s1,
                     attrs={
                         CKA_TOKEN: False,
+                        # The SO cannot create a private object, and that is a common default.
+                        CKA_PRIVATE: False,
                         CKA_WRAP: True,
                         CKA_TRUSTED: True,
                     },
