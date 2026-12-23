@@ -11,7 +11,7 @@ import pytest
 
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import CkrAssertionError, ever_accepted
+from pkcs11_check.raw.rv import CkrAssertionError, ever_accepted, expect_rv
 from pkcs11_check.testcases import _generated_key as gk
 from pkcs11_check.testcases._import_negotiation import RefusedImportError
 
@@ -167,11 +167,19 @@ def test_a_generated_key_of_another_size_fails(
 def test_a_length_that_the_module_does_not_tell_proves_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(gk, "read_attributes", lambda *_a: {})
+    assert _get(_Raw(), _raising(_refusal())) == 77
+
+
+def test_a_broken_read_of_the_length_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*_a: Any) -> Any:
-        raise CkrAssertionError("refused", ck.CKR_ATTRIBUTE_TYPE_INVALID, "C_GetAttributeValue")
+        expect_rv(ck.CKR_DEVICE_ERROR, ck.CKR_OK, operation="C_GetAttributeValue")
 
     monkeypatch.setattr(gk, "read_attributes", refuse)
-    assert _get(_Raw(), _raising(_refusal())) == 77
+    raw = _Raw()
+    with pytest.raises(CkrAssertionError) as caught:
+        _get(raw, _raising(_refusal()))
+    assert caught.value.rv == ck.CKR_DEVICE_ERROR and raw.destroyed == [77]
 
 
 def test_an_unreadable_value_keeps_the_verdict_of_the_import(
@@ -199,6 +207,23 @@ def test_a_probe_process_tells_its_parent(capsys: pytest.CaptureFixture[str]) ->
     assert gk.take_generated_key_of_probe(f"a\n{out}b\n") == "a\nb\n"
     (only,) = compliance.get_notes()
     assert "CKR_TEMPLATE_INCONSISTENT" in only.description
+
+
+@pytest.mark.parametrize("known_value", [True, False])
+def test_a_probe_process_leaves_a_wrong_size_to_its_parent(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], known_value: bool
+) -> None:
+    made = {ck.CKA_VALUE: b"v" * 16} if known_value else {ck.CKA_VALUE_LEN: 16}
+    monkeypatch.setattr(gk, "read_attributes", lambda *_a: made)
+    generate = gk.probe_readable_instead if known_value else gk.probe_generated_instead
+    raw: Any = _Raw()
+    with pytest.raises(SystemExit) as ended:
+        generate(ck.CKR_TEMPLATE_INCONSISTENT, raw, 1, key_type=ck.CKK_AES, size=32)
+    assert ended.value.code == 0 and classification.get_records() == []
+    with pytest.raises(pytest.fail.Exception, match="a key of 16 bytes, but was asked for 32"):
+        gk.take_generated_key_of_probe(capsys.readouterr().out)
+    (record,) = classification.get_records()
+    assert (record.operation, record.mechanism) == ("C_GenerateKey", "CKM_AES_KEY_GEN")
 
 
 @pytest.mark.parametrize(

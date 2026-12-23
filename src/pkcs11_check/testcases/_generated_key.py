@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from ctypes import byref
-from typing import Any
+from typing import Any, NoReturn
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, get_notes, note
@@ -75,6 +75,16 @@ _KEYGEN = {
 
 #: Printed by a probe process that used a generated key, followed by the code of the refusal.
 _PROBE_PREFIX = "GENERATED_KEY:"
+#: Printed instead if that key has a wrong size: the mechanism, the size and the size asked for.
+_SIZE_PREFIX = "GENERATED_KEY_SIZE:"
+
+
+class _WrongSizeError(Exception):
+    """C_GenerateKey made a key of another size: the mechanism, the size and the one asked for."""
+
+    def __init__(self, mechanism: int, made: int, size: int) -> None:
+        super().__init__(mechanism, made, size)
+        self.found = (mechanism, made, size)
 
 
 def import_refused(exc: BaseException) -> bool:
@@ -121,17 +131,22 @@ def _generate(raw: Any, sh: int, key_type: int, size: int, attrs: Mapping[Any, A
         try:
             made = read_attributes(raw, sh, key.value, [CKA_VALUE_LEN]).get(CKA_VALUE_LEN)
         except CkrAssertionError:
-            pass  # audit-ok: a module that does not tell the length proves nothing about it
+            destroy_quietly(raw, sh, key.value)
+            raise
+        # A module that does not tell the length proves nothing about it.
         if isinstance(made, int):
             _check_size(raw, sh, key.value, mechanism, size, made)
     return key.value
 
 
 def _check_size(raw: Any, sh: int, key: int, mechanism: int, size: int, made: int) -> None:
-    """Fail if the generated key has another size than it was asked for with."""
-    if made == size:
-        return
-    destroy_quietly(raw, sh, key)
+    """Give up the generated key if it has another size than it was asked for with."""
+    if made != size:
+        destroy_quietly(raw, sh, key)
+        raise _WrongSizeError(mechanism, made, size)
+
+
+def _report_size(mechanism: int, made: int, size: int) -> None:
     fail_as(
         "wrong_result",
         kind="metadata",
@@ -178,7 +193,11 @@ def generated_instead(
     if not isinstance(exc, CkrAssertionError) or not import_refused(exc):
         return None
     sh = rs.sh if session is None else session
-    key = _generate(rs.raw, sh, key_type, size, attrs or {})
+    try:
+        key = _generate(rs.raw, sh, key_type, size, attrs or {})
+    except _WrongSizeError as wrong:
+        _report_size(*wrong.found)
+        raise
     if key is not None:
         _note(exc.rv)
     return key
@@ -195,7 +214,11 @@ def readable_instead(
     """Like `generated_instead`, for a test that compares with its own calculation."""
     if not isinstance(exc, CkrAssertionError) or not import_refused(exc):
         return None
-    made = _generate_readable(rs.raw, rs.sh, key_type, size, attrs or {})
+    try:
+        made = _generate_readable(rs.raw, rs.sh, key_type, size, attrs or {})
+    except _WrongSizeError as wrong:
+        _report_size(*wrong.found)
+        raise
     if made is not None:
         _note(exc.rv)
     return made
@@ -245,6 +268,12 @@ def _announce(rv: int) -> None:
     print(f"{_PROBE_PREFIX}{int(rv)}", flush=True)
 
 
+def _end_probe(wrong: _WrongSizeError) -> NoReturn:
+    """The parent reports the size; the probe has no key to go on with."""
+    print(_SIZE_PREFIX + ":".join(str(int(each)) for each in wrong.found), flush=True)
+    raise SystemExit(0)
+
+
 def probe_generated_instead(
     rv: int,
     raw: Any,
@@ -257,7 +286,10 @@ def probe_generated_instead(
     """For a probe process whose C_CreateObject returned ``rv``: a generated key, or None."""
     if rv not in IMPORT_STORAGE_SHAPE_REJECTS:
         return None
-    key = _generate(raw, sh, key_type, size, attrs or {})
+    try:
+        key = _generate(raw, sh, key_type, size, attrs or {})
+    except _WrongSizeError as wrong:
+        _end_probe(wrong)
     if key is not None:
         _announce(rv)
     return key
@@ -275,7 +307,10 @@ def probe_readable_instead(
     """Like `probe_generated_instead`, with the value of the key."""
     if rv not in IMPORT_STORAGE_SHAPE_REJECTS:
         return None
-    made = _generate_readable(raw, sh, key_type, size, attrs or {})
+    try:
+        made = _generate_readable(raw, sh, key_type, size, attrs or {})
+    except _WrongSizeError as wrong:
+        _end_probe(wrong)
     if made is not None:
         _announce(rv)
     return made
@@ -306,6 +341,9 @@ def take_generated_key_of_probe(stdout: str) -> str:
     """Note what a probe process replaced. Returns its output without those lines."""
     kept = []
     for line in stdout.splitlines(keepends=True):
+        if line.startswith(_SIZE_PREFIX):
+            mechanism, made, size = map(int, line.removeprefix(_SIZE_PREFIX).split(":"))
+            _report_size(mechanism, made, size)
         code = line.strip().removeprefix(_PROBE_PREFIX)
         if line.startswith(_PROBE_PREFIX) and code.isdigit():
             _note(int(code))

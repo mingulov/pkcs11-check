@@ -18,17 +18,22 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     input_random_bytes,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
     CKK_AES,
     CKM_AES_GCM,
+    CKR_AEAD_DECRYPT_FAILED,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_OK,
 )
 from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
 )
+from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
@@ -36,6 +41,8 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.crossverify
+
+_DATA_REFUSALS = (CKR_AEAD_DECRYPT_FAILED, CKR_ENCRYPTED_DATA_INVALID)
 
 
 def _import_aes(rs: Any, key_bytes: bytes) -> int:
@@ -61,6 +68,30 @@ def _import_aes_or_generate(rs: Any, key_bytes: bytes) -> int:
         size=len(key_bytes),
         attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
     )
+
+
+def _require_valid_gcm(
+    rs: Any, refused: AssertionError, key: int, valid: bytes, nonce: bytes, aad: bytes
+) -> None:
+    """After a changed message was refused: the key must decrypt the unchanged one.
+
+    A code about the data needs no control. Any other one can be about the key.
+    """
+    if getattr(refused, "rv", None) in _DATA_REFUSALS:
+        return
+    rv, function = int(CKR_OK), "C_Decrypt"
+    try:
+        decrypt_single(
+            rs.raw,
+            rs.sh,
+            key,
+            CKM_AES_GCM,
+            valid,
+            mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
+        )
+    except CkrAssertionError as exc:
+        rv, function = exc.rv, exc.operation or function
+    judge_valid_request(rv, "CKM_AES_GCM decryption of the unchanged message", function)
 
 
 def _encrypt_gcm_generated_iv(
@@ -227,7 +258,7 @@ class TestAESGCMCrossVerify:
         tampered[-1] ^= 0xFF
 
         try:
-            with pytest.raises(AssertionError):
+            with pytest.raises(AssertionError) as refused:
                 decrypt_single(
                     rs.raw,
                     rs.sh,
@@ -236,6 +267,7 @@ class TestAESGCMCrossVerify:
                     bytes(tampered),
                     mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
                 )
+            _require_valid_gcm(rs, refused.value, p11_key, crypto_ct, nonce, aad)
         finally:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 
@@ -257,7 +289,7 @@ class TestAESGCMCrossVerify:
         crypto_ct = aesgcm.encrypt(nonce, plaintext, b"correct aad")
 
         try:
-            with pytest.raises(AssertionError):
+            with pytest.raises(AssertionError) as refused:
                 decrypt_single(
                     rs.raw,
                     rs.sh,
@@ -266,6 +298,7 @@ class TestAESGCMCrossVerify:
                     crypto_ct,
                     mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=b"wrong aad", tag_bits=128),
                 )
+            _require_valid_gcm(rs, refused.value, p11_key, crypto_ct, nonce, b"correct aad")
         finally:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 
