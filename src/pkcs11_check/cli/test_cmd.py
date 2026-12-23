@@ -3164,21 +3164,31 @@ def _run_planned_shard(
             print_unresolved_moves(unresolved_moves, console=console)
             roster = sorted(p for p, _d, _c, _m in forms if p not in exclusions)
             parents: dict[str, list[str]] = {}
-            if plan.vector_files:
-                from pkcs11_check.core.vector_dispatch import vector_declarations
+            split_files = {
+                name: streams
+                for name, streams in plan.stream_maps.items()
+                if name in assignment.files
+            }
+            if plan.vector_files or plan.split_files:
+                from pkcs11_check.core.vector_dispatch import (
+                    split_declarations,
+                    vector_declarations,
+                )
 
                 scoped_files = set(assignment.files)
                 vector_files = set(plan.vector_files) & scoped_files
                 try:
                     declarations = vector_declarations(forms)
+                    split_declarations(forms)
+                    streams_now = split_declarations([f for f in forms if f[0] not in exclusions])
                 except ValueError:
                     return _pre_dispatch_terminal("drift", 2, "harness_or_config")
                 expected = [n for n in plan.admitted if n.partition("::")[0] in scoped_files]
-                if roster != expected or declarations != vector_files:
+                if roster != expected or declarations != vector_files or streams_now != split_files:
                     return _pre_dispatch_terminal("drift", 2, "harness_or_config")
                 for portable, display, _canonical, _marks in forms:
                     name = portable.partition("::")[0]
-                    if name in vector_files and portable not in exclusions:
+                    if name in vector_files | split_files.keys() and portable not in exclusions:
                         parents.setdefault(str(root / name), []).append(display)
                 projected = set(assigned)
                 roster = [n for n in roster if n in projected]
@@ -3187,12 +3197,15 @@ def _run_planned_shard(
             observed_count = len(roster)
             observed_digest = _node_digest(tuple(roster))
             deselect_by_file: dict[str, set[str]] = {}
-            for portable, display, _canonical, _markers in forms:
-                if portable in exclusions:
-                    file_key = str(root / portable.partition("::")[0])
-                    deselect_by_file.setdefault(file_key, set()).add(display)
-            # --- units + dispatch binding ---
             assigned_set = set(assigned)
+            for portable, display, _canonical, _markers in forms:
+                name = portable.partition("::")[0]
+                # A split-only file runs like an ordinary file from which the
+                # other shards' cases were left out. Retries, crash limits and
+                # static skips then account for this shard's cases only.
+                if portable in exclusions or (name in split_files and portable not in assigned_set):
+                    deselect_by_file.setdefault(str(root / name), set()).add(display)
+            # --- units + dispatch binding ---
             forms_by_portable = {p: (d, c) for p, d, c, _m in forms}
             raw_pairs: tuple[tuple[str, tuple[str, ...]], ...]
             if selection.isolation == "test":
@@ -3259,7 +3272,16 @@ def _run_planned_shard(
                 binding,
                 attempt_dir=attempt_dir,
                 raw_nodeids_by_file=raw_pairs,
-                vector_parents=tuple((f, tuple(sorted(n))) for f, n in sorted(parents.items())),
+                vector_parents=tuple(
+                    (f, tuple(sorted(n)))
+                    for f, n in sorted(parents.items())
+                    if f not in {str(root / name) for name in split_files}
+                ),
+                split_parents=tuple(
+                    (str(root / name), tuple(sorted(parents[str(root / name)])), streams)
+                    for name, streams in plan.split_files
+                    if name in split_files
+                ),
             )
             pytest_args = _build_pytest_args(
                 module=module_resolved,

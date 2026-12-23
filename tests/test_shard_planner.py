@@ -118,6 +118,7 @@ def _planner_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, P
         timeout: int,
         output_path: Path,
         counters: object = None,
+        **_worker_options: object,
     ) -> CapabilityManifest:
         manifest = CapabilityManifest(
             status="ok",

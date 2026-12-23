@@ -357,6 +357,38 @@ def clear() -> None:
     _active_expect_success = False
 
 
+def save_context() -> tuple[Any, ...]:
+    """The active context, for :func:`restore_context`."""
+    return (
+        _active_params,
+        _active_source,
+        _active_vector_id,
+        _active_mechanism,
+        _active_operation,
+        _active_expect_success,
+    )
+
+
+def restore_context(context: tuple[Any, ...]) -> None:
+    """Set the active context back to a saved one. Records stay as they are."""
+    global _active_params, _active_source, _active_vector_id
+    global _active_mechanism, _active_operation, _active_expect_success
+    (
+        _active_params,
+        _active_source,
+        _active_vector_id,
+        _active_mechanism,
+        _active_operation,
+        _active_expect_success,
+    ) = context
+
+
+def drop_records(records: list[Classification]) -> None:
+    """Forget exactly these record objects, not others that compare equal."""
+    dropped = {id(record) for record in records}
+    _records[:] = [record for record in _records if id(record) not in dropped]
+
+
 def serialize(records: list[Classification]) -> list[dict[str, Any]]:
     """Serialize classification records into JSON-safe artifact dicts."""
     return [asdict(r) for r in records]

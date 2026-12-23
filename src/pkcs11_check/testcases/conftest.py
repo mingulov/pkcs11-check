@@ -518,8 +518,12 @@ def require_keygen_key_size(rs: Any, keygen_mech: str | int, bits: int, *, label
     pytest.skip(f"{label}: key size {bits} outside advertised range for {keygen_mech}")
 
 
-def require_operational_aes_keygen(rs: Any) -> None:
-    """Skip or xfail when AES_KEY_GEN cannot provide setup keys for a test."""
+def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = None) -> None:
+    """Skip or xfail when AES_KEY_GEN cannot provide setup keys for a test.
+
+    ``attrs`` go into the template of the trial key, for a session that cannot create
+    every kind of object, such as one of the SO.
+    """
     if not rs.has_mechanism("AES_KEY_GEN"):
         pytest.skip("AES_KEY_GEN not supported by module")
 
@@ -527,7 +531,7 @@ def require_operational_aes_keygen(rs: Any) -> None:
 
     key = 0
     try:
-        key = gen_aes_key(rs.raw, rs.sh, 128)
+        key = gen_aes_key(rs.raw, rs.sh, 128, attrs=attrs)
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,
