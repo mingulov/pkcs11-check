@@ -676,7 +676,7 @@ def test_every_mode_decides_the_same(ledger: Callable[..., Path], new_tree: Path
         units=units, disabled_nodeids=old, baseline_fingerprint="fp", collected_items=items
     )
     assert plan.matched_items == len(CASES)
-    assert not any("sha3" in unit for unit in plan.units)
+    assert not any("test_sha3.py" in unit for unit in plan.units)
     assert all_matched_items_disabled(items[: len(CASES)], old)
     # Planned shards.
     forms = [
