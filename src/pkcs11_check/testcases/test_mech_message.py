@@ -19,17 +19,22 @@ from dataclasses import dataclass
 from typing import Any, NoReturn
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from pkcs11_check.classification import classify, raise_strongest, xfail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
+from pkcs11_check.raw.pack_mechanisms import mech_gcm_message
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
     destroy_quietly,
+    get_mechanism_info,
     read_attributes,
     to_ubyte_buf,
 )
 from pkcs11_check.raw.types_std import (
+    CK_GCM_MESSAGE_PARAMS,
+    CK_ULONG,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_SIGN,
@@ -44,8 +49,10 @@ from pkcs11_check.raw.types_std import (
     CKG_GENERATE_COUNTER,
     CKG_GENERATE_COUNTER_XOR,
     CKG_GENERATE_RANDOM,
+    CKK_AES,
     CKK_GENERIC_SECRET,
     CKM,
+    CKM_AES_GCM,
     CKM_BLAKE2B_160_HMAC,
     CKM_BLAKE2B_160_HMAC_GENERAL,
     CKM_BLAKE2B_256_HMAC,
@@ -66,7 +73,9 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
+from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     assert_correct,
@@ -83,6 +92,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
     make_mech_param_or_skip,
 )
 from pkcs11_check.testcases.mechanism_registry import get_config
+from pkcs11_check.testcases.test_aead import _DATA_REFUSALS
 from pkcs11_check.testcases.test_blake2 import _blake2b_hmac_reference
 from pkcs11_check.testcases.test_message_crypto import _message_sign, _message_verify
 
@@ -91,6 +101,7 @@ pytestmark = [
     pytest.mark.message_based,
 ]
 
+_CHANGED_INPUT_KEY = bytes(range(32))
 _SECRET_KEY_RECIPE_STYLES = frozenset({"symmetric", "fixed_length", "generic"})
 _MESSAGE_PERMISSION_RVS = (CKR_KEY_FUNCTION_NOT_PERMITTED,)
 _MESSAGE_WRONG_KEY_TYPE_RVS = (CKR_KEY_TYPE_INCONSISTENT,)
@@ -1215,6 +1226,45 @@ def _check_generated_ivs(
         destroy_quietly(rs.raw, rs.sh, key)
 
 
+def _decrypt_one_message(
+    rs: RawSession, key: int, nonce: bytes, *, ciphertext: bytes, tag: bytes, aad: bytes
+) -> int:
+    """One CKM_AES_GCM message decryption from Init to Final: the C_DecryptMessage answer."""
+    mech = mech_gcm_message(CKM_AES_GCM, nonce, tag_bits=128)
+    rv = rs.raw.C_MessageDecryptInit(rs.sh, mech.byref(), key)
+    _xfail_if_message_init_rejected(rv, label="C_MessageDecryptInit (CKM_AES_GCM)")
+    assert_correct(
+        actual=int(rv),
+        expected=int(CKR_OK),
+        label="C_MessageDecryptInit (CKM_AES_GCM)",
+        operation="C_MessageDecryptInit",
+    )
+    nonce_buf, tag_buf = to_ubyte_buf(nonce), to_ubyte_buf(tag)
+    params = CK_GCM_MESSAGE_PARAMS()
+    params.pIv = ctypes.cast(nonce_buf, ctypes.c_void_p)
+    params.ulIvLen = len(nonce)
+    params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
+    params.ulTagBits = len(tag) * 8
+    out = (ctypes.c_ubyte * len(ciphertext))()
+    out_len = CK_ULONG(len(ciphertext))
+    try:
+        return int(
+            rs.raw.C_DecryptMessage(
+                rs.sh,
+                byref(params),
+                ctypes.sizeof(params),
+                to_ubyte_buf(aad),
+                len(aad),
+                to_ubyte_buf(ciphertext),
+                len(ciphertext),
+                out,
+                byref(out_len),
+            )
+        )
+    finally:
+        _end_message_operation(rs, "C_MessageDecryptFinal")
+
+
 class TestMessageEncrypt:
     """v3.0 C_MessageEncrypt* API tests."""
 
@@ -1523,6 +1573,62 @@ class TestMessageEncrypt:
             decoded = bytes(pt_out_buf[: pt_out_len.value])
             evidence["agreement"] = "matched" if decoded == plaintext else "different"
             assert decoded == plaintext
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    @pytest.mark.parametrize("change", ["ciphertext", "tag", "aad"])
+    def test_message_decrypt_aes_gcm_rejects_changed_input(
+        self, p11_module_session: RawSession, change: str
+    ) -> None:
+        """C_DecryptMessage refuses a changed ciphertext, tag or AAD.
+
+        PKCS#11 v3.2: if the authenticity of the associated data or ciphertext cannot be
+        verified, the call fails.
+        """
+        rs = p11_module_session
+        if not rs.has_mechanism("AES_GCM"):
+            pytest.skip("CKM_AES_GCM not supported")
+        info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_GCM)
+        if not (info["flags"] & int(CKF_MESSAGE_DECRYPT)):
+            pytest.skip("CKM_AES_GCM does not advertise CKF_MESSAGE_DECRYPT")
+        _require_message_functions(
+            rs, "C_MessageDecryptInit", "C_DecryptMessage", "C_MessageDecryptFinal"
+        )
+
+        nonce, aad = os.urandom(12), b"additional-data"
+        sealed = AESGCM(_CHANGED_INPUT_KEY).encrypt(nonce, b"Hello message-based AEAD!", aad)
+        valid = {"ciphertext": sealed[:-16], "tag": sealed[-16:], "aad": aad}
+        changed = dict(valid)
+        changed[change] = bytes([valid[change][0] ^ 0x01]) + valid[change][1:]
+
+        key, _ = secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key_negotiated(
+                rs, CKK_AES, _CHANGED_INPUT_KEY, attrs={CKA_DECRYPT: True, CKA_TOKEN: False}
+            ),
+            key_type=CKK_AES,
+            value=_CHANGED_INPUT_KEY,
+            attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
+        )
+        try:
+            rv = _decrypt_one_message(rs, key, nonce, **changed)
+            if rv == CKR_OK:
+                classify(
+                    "accepted_invalid",
+                    kind="crypto",
+                    label=f"C_DecryptMessage with a changed {change}",
+                    operation="C_DecryptMessage",
+                    mechanism="CKM_AES_GCM",
+                    actual=rv,
+                    summary=f"C_DecryptMessage accepted a message with a changed {change}",
+                )
+            if rv not in _DATA_REFUSALS:
+                # The code can be about the key or the call: the unchanged message must be taken.
+                judge_valid_request(
+                    _decrypt_one_message(rs, key, nonce, **valid),
+                    "CKM_AES_GCM decryption of the unchanged message",
+                    "C_DecryptMessage",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
