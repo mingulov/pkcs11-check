@@ -47,7 +47,9 @@ class _Module(ObjectStore):
     def add(self, attributes: Attributes, out: Any, operation: str) -> int:
         token = attributes.get(int(CKA_TOKEN)) == b"\1"
         self.made_token_object |= token
-        if self.fault == ("write_protected" if token else "session_write_protected"):
+        # The probe for certificate storage has no label.
+        labelled = int(CKA_LABEL) in attributes
+        if labelled and self.fault == ("write_protected" if token else "session_write_protected"):
             return int(CKR_TOKEN_WRITE_PROTECTED)
         return super().add(attributes, out, operation)
 
