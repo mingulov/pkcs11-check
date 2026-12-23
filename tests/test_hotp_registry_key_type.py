@@ -11,8 +11,9 @@ Six-row behavioral table: each row drives the real negative probe
 code, and witness. Witnesses compare portably via int(), so an enum member
 or an accepted legacy plain-int numeric both satisfy them. The SecurID/ACTI
 rows expect their own distinct CKK values, proving no copy-paste repeats.
-Placeholder recipes (param "none", empty key sizes) are asserted untouched
-per the HSK-P11C-001 narrowing: positive-path OTP operation stays deferred.
+The operation entries send CK_OTP_PARAMS (the mechanisms require it), the
+generators send nothing; key sizes stay open. A positive OTP data path (no data,
+CK_OTP_SIGNATURE_INFO output) is still not covered.
 """
 
 from __future__ import annotations
@@ -164,7 +165,8 @@ def test_otp_registry_key_type(case: _OtpCase) -> None:
         f"{case.case_id}: keygen_mech 0x{int(config.keygen_mech):08x}"
         f" != 0x{int(case.keygen_mech):08x}"
     )
-    assert config.param_recipe.style == "none", (
-        f"{case.case_id}: param recipe {config.param_recipe.style!r} != 'none'"
+    style = "none" if case.mech == case.keygen_mech else "otp"
+    assert config.param_recipe.style == style, (
+        f"{case.case_id}: param recipe {config.param_recipe.style!r} != {style!r}"
     )
     assert config.key_sizes == (), f"{case.case_id}: key sizes {config.key_sizes} != ()"

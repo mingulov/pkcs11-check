@@ -157,8 +157,9 @@ def _worker(
         if pin is not None:
             op = "login"
             login_user(raw, sh, CKU_USER, pin)
-        op = "random"
-        generate_random(raw, sh, 64)
+        if stimulus["random"]:
+            op = "random"
+            generate_random(raw, sh, 64)
         handles: list[int] = []
         if stimulus["aes"]:
             op = "aes_keygen"
@@ -405,6 +406,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 _say(f"STIMULUS_SKIPPED:{name}:no-pin")
                 stimulus[name] = False
 
+    stimulus["random"] = True
     token_info = CK_TOKEN_INFO()
     info_rv = int(raw.C_GetTokenInfo(slot_id, ctypes.byref(token_info)))
     if info_rv != int(CKR_OK):
@@ -428,11 +430,14 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             _say(f"CLEANUP_FAILED:close:0x{probe_close_rv:08x}:random=0x{probe_rv:08x}")
             return
         if probe_rv == int(CKR_OK):
-            # The flag lies but the RNG works: the legs can run.
-            pass
+            pass  # The flag lies but the RNG works.
         elif probe_rv in _RNG_ABSENCE_RVS:
-            _say(f"SKIP_NO_RNG:CKF_RNG unset, GenerateRandom refused with 0x{probe_rv:08x}")
-            return
+            # Random numbers are only one way to give the threads something to do.
+            stimulus["random"] = False
+            if not any(stimulus.values()):
+                _say(f"SKIP_NO_RNG:CKF_RNG unset, GenerateRandom refused with 0x{probe_rv:08x}")
+                return
+            _say(f"STIMULUS_SKIPPED:random:0x{probe_rv:08x}")
         else:
             _say(
                 f"SETUP_XFAIL:C_GenerateRandom refused with 0x{probe_rv:08x} ({ckr_name(probe_rv)})"

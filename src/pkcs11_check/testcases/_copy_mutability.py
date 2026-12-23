@@ -1298,8 +1298,11 @@ def check_ecb_oracle_or_fail(
     label: str,
     operation: str = "C_Encrypt",
     spec_ref: str | None = None,
+    mechanism: str = "CKM_AES_ECB",
 ) -> None:
     """G4: fail unless *observed* matches the local known-key ECB oracle.
+
+    One block in CBC mode with a zero IV has the same output; ``mechanism`` names what ran.
 
     Every QC3 AES leg uses a known imported key, so a successful ECB output
     is functional evidence only if it byte-equals the local oracle output
@@ -1315,12 +1318,12 @@ def check_ecb_oracle_or_fail(
             kind="crypto",
             label=label,
             operation=operation,
-            mechanism="CKM_AES_ECB",
+            mechanism=mechanism,
             inherit_mechanism=False,
             actual=int(CKR_OK),
             spec_ref=spec_ref,
             summary=(
-                f"{label}: CKM_AES_ECB completed but produced the wrong output "
+                f"{label}: {mechanism} completed but produced the wrong output "
                 f"(observed_len={len(observed)}, expected_len={len(expected)}; "
                 "local-oracle mismatch); crypto wrong_result"
             ),
@@ -1375,6 +1378,7 @@ def check_ecb_baseline_or_fail(
     *,
     label: str,
     spec_ref: str | None = None,
+    mechanism: str = "CKM_AES_ECB",
 ) -> None:
     """G4/G5: validate a baseline ECB output before it feeds any comparison.
 
@@ -1390,14 +1394,14 @@ def check_ecb_baseline_or_fail(
             kind="crypto",
             label=label,
             operation="C_Encrypt",
-            mechanism="CKM_AES_ECB",
+            mechanism=mechanism,
             inherit_mechanism=False,
             actual=int(CKR_OK),
             spec_ref=spec_ref,
             summary=(
-                f"{label}: successful ECB baseline output is malformed "
+                f"{label}: successful {mechanism} baseline output is malformed "
                 f"(baseline_len={len(baseline)}, expected {len(PROBE_PLAINTEXT)}; "
-                "AES-ECB preserves the input length, §6.10.4/Table 106); "
+                "the mode preserves the input length, §6.10.4/Table 106); "
                 "crypto wrong_result"
             ),
             detail={
@@ -1405,7 +1409,7 @@ def check_ecb_baseline_or_fail(
                 "expected_len": len(PROBE_PLAINTEXT),
             },
         )
-    check_ecb_oracle_or_fail(baseline, label=label, spec_ref=spec_ref)
+    check_ecb_oracle_or_fail(baseline, label=label, spec_ref=spec_ref, mechanism=mechanism)
 
 
 def check_ecb_output_length_or_fail(

@@ -61,13 +61,12 @@ from typing import Any
 
 from pkcs11_check.raw.bootstrap import get_slot_ids
 from pkcs11_check.raw.pack import attr_ulong, mech_simple, template
-from pkcs11_check.raw.recipes import decrypt_single, encrypt_single, gen_aes_key, gen_rsa_keypair
+from pkcs11_check.raw.recipes import gen_aes_key, gen_rsa_keypair
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
     CKA_VALUE_LEN,
-    CKM_AES_ECB,
     CKM_AES_KEY_GEN,
     CKM_SHA256_RSA_PKCS,
     CKR_DEVICE_ERROR,
@@ -75,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_REMOVED,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.params import ProbeParams
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
@@ -88,7 +88,7 @@ def _inject_device_removed_on_encrypt(ctx: ProbeContext) -> None:
     except AssertionError as exc:
         print(f"SETUP_XFAIL:C_GenerateKey for fault-injected encrypt failed: {exc}")
     else:
-        mech = mech_simple(CKM_AES_ECB)
+        mech = probe_block_cipher(ctx).packed()
         rv = ctx.raw.C_EncryptInit(sh, mech.byref(), key)
         if rv != CKR_OK:
             print(f"SETUP_XFAIL:C_EncryptInit for fault injection failed: {ckr_name(rv)}")
@@ -162,8 +162,9 @@ def _proxy_encrypt_decrypt(ctx: ProbeContext) -> None:
     except AssertionError as exc:
         print(f"SETUP_XFAIL:C_GenerateKey for proxy roundtrip failed: {exc}")
     else:
-        ct = encrypt_single(ctx.raw, sh, key, CKM_AES_ECB, b"\x00" * 16)
-        pt = decrypt_single(ctx.raw, sh, key, CKM_AES_ECB, ct)
+        cipher = probe_block_cipher(ctx)
+        ct = cipher.encrypt(ctx, key, b"\x00" * 16)
+        pt = cipher.decrypt(ctx, key, ct)
         assert pt == b"\x00" * 16
         print("OK:encrypt_decrypt_roundtrip")
 

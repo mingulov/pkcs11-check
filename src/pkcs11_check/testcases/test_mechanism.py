@@ -76,6 +76,16 @@ def _category_witnesses(mechanisms: list[int], axis: _Category) -> list[int]:
     return witnesses
 
 
+def _require_witness(axis: _Category, mechanisms: list[int]) -> None:
+    """Skip if the token offers nothing of this category: PKCS#11 requires no mechanism.
+
+    A token that lists no mechanism at all still fails.
+    """
+    assert mechanisms, _no_witness_message(axis, mechanisms)
+    if not _category_witnesses(mechanisms, axis):
+        pytest.skip(_no_witness_message(axis, mechanisms))
+
+
 def _no_witness_message(axis: _Category, mechanisms: list[int]) -> str:
     """Failure text keeping uncategorised inventory visible."""
     unknown = sum(1 for mech in mechanisms if get_config(mech) is None)
@@ -183,22 +193,19 @@ class TestMechanismCategories:
         """Module supports at least one symmetric cipher."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        witnesses = _category_witnesses(mechanisms, "symmetric")
-        assert witnesses, _no_witness_message("symmetric", mechanisms)
+        _require_witness("symmetric", mechanisms)
 
     def test_has_hash_mechanisms(self, p11_raw_session: Any) -> None:
         """Module supports at least one hash mechanism."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        witnesses = _category_witnesses(mechanisms, "hash")
-        assert witnesses, _no_witness_message("hash", mechanisms)
+        _require_witness("hash", mechanisms)
 
     def test_has_asymmetric_mechanisms(self, p11_raw_session: Any) -> None:
         """Module supports at least one asymmetric mechanism."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        witnesses = _category_witnesses(mechanisms, "asymmetric")
-        assert witnesses, _no_witness_message("asymmetric", mechanisms)
+        _require_witness("asymmetric", mechanisms)
 
     def test_mechanism_count_reasonable(self, p11_raw_session: Any) -> None:
         """Module reports a reasonable number of mechanisms (>10)."""

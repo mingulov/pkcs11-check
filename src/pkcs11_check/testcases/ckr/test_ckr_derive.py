@@ -18,7 +18,7 @@ from pkcs11_check.raw.pack import (
     mech_simple,
     template,
 )
-from pkcs11_check.raw.recipes import destroy_quietly, gen_rsa_keypair
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DERIVE, assert_ckr
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 
@@ -121,6 +122,7 @@ class TestDeriveKeyErrors:
             rs.raw,
             rs.sh,
             2048,
+            KeyUse.DERIVE,
             private_attrs={CKA_DERIVE: True},
         )
         try:

@@ -26,7 +26,6 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     generate_random,
 )
-from pkcs11_check.raw.recipes import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -38,6 +37,8 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_COUNT,
     CKU_USER,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -66,6 +67,7 @@ def raw_open_session(raw: Any, slot_id: int, flags: int) -> int:
 def _gen_access_rsa_keypair(
     rs: Any,
     bits: int = 2048,
+    needs: KeyUse | None = None,
     *,
     public_attrs: Mapping[Any, Any] | None = None,
     private_attrs: Mapping[Any, Any] | None = None,
@@ -78,6 +80,7 @@ def _gen_access_rsa_keypair(
             rs.raw,
             rs.sh,
             bits,
+            needs,
             public_attrs=public_attrs,
             private_attrs=private_attrs,
         )
@@ -164,7 +167,7 @@ class TestLoginStates:
         """Logged-in user session can create and find private objects."""
         rs = p11_raw_session
         # Create a keypair (private key is a private object)
-        pub_h, priv_h = _gen_access_rsa_keypair(rs)
+        pub_h, priv_h = _gen_access_rsa_keypair(rs, needs=KeyUse.SIGN)
         try:
             assert priv_h != 0
 

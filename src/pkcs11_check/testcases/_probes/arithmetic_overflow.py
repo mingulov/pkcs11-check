@@ -63,7 +63,6 @@ from pkcs11_check.raw.types_std import (
     CKG_MGF1_SHA256,
     CKK_AES,
     CKK_GENERIC_SECRET,
-    CKM_AES_ECB,
     CKM_AES_GCM,
     CKM_CONCATENATE_BASE_AND_DATA,
     CKM_ML_KEM,
@@ -75,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_KEM_768,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.honeypot import (
     HoneypotUnavailable,
     ZeroRegion,
@@ -312,11 +312,8 @@ def _run_data_length_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             print(f"SETUP_XFAIL:{exc}", flush=True)
             return
         buf = region.ptr
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = getattr(raw, init_func)(sh, ctypes.byref(mech), key)
+        mech = probe_block_cipher(ctx).packed()
+        rv = getattr(raw, init_func)(sh, mech.byref(), key)
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
             out_buf = (ctypes.c_ubyte * 256)()
@@ -645,10 +642,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
             except HoneypotUnavailable as exc:
                 print(f"SETUP_XFAIL:{exc}", flush=True)
                 return
-            mech_unwrap = CK_MECHANISM()
-            mech_unwrap.mechanism = CKM_AES_ECB
-            mech_unwrap.pParameter = None
-            mech_unwrap.ulParameterLen = 0
+            mech_unwrap = probe_block_cipher(ctx).packed()
             fake_wrapped = (ctypes.c_ubyte * 32)(*range(32))
             out_key = CK_OBJECT_HANDLE(0)
             if hostile:
@@ -658,7 +652,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 )
             rv = raw.C_UnwrapKey(
                 sh,
-                ctypes.byref(mech_unwrap),
+                mech_unwrap.byref(),
                 wrap_key,
                 fake_wrapped,
                 32,

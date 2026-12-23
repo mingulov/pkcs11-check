@@ -22,7 +22,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     gen_ec_keypair,
-    gen_rsa_keypair,
     sign_single,
 )
 from pkcs11_check.raw.types_std import (
@@ -51,6 +50,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases.conftest import (
@@ -75,7 +75,7 @@ class TestRSAInterop:
         """Sign with PKCS#11, export pubkey, verify with cryptography."""
         rs = p11_raw_session
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS")
-        pub_h, priv_h = gen_rsa_keypair(rs.raw, rs.sh, 2048)
+        pub_h, priv_h = gen_rsa_keypair(rs.raw, rs.sh, 2048, KeyUse.SIGN)
 
         data = b"interop test data"
         try:
@@ -92,7 +92,7 @@ class TestRSAInterop:
         """Export RSA public key to PEM, parse back, verify key size."""
         rs = p11_raw_session
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN")
-        pub_h, priv_h = gen_rsa_keypair(rs.raw, rs.sh, 2048)
+        pub_h, priv_h = gen_rsa_keypair(rs.raw, rs.sh, 2048, KeyUse.SIGN)
 
         try:
             pub_crypto = read_rsa_public_key_or_xfail(rs, pub_h)
@@ -113,7 +113,7 @@ class TestRSAInterop:
         """RSA-PSS sign in PKCS#11, verify with cryptography."""
         rs = p11_raw_session
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS_PSS")
-        pub_h, priv_h = gen_rsa_keypair(rs.raw, rs.sh, 2048)
+        pub_h, priv_h = gen_rsa_keypair(rs.raw, rs.sh, 2048, KeyUse.SIGN)
         data = b"RSA-PSS interop data"
         pss_param = mech_pss(
             CKM_SHA256_RSA_PKCS_PSS,
@@ -167,7 +167,7 @@ class TestRSAInterop:
             int(CKM_SHA512_RSA_PKCS): "SHA512_RSA_PKCS",
         }
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN", mech_names[int(hash_mech)])
-        pub_h, priv_h = gen_rsa_keypair(rs.raw, rs.sh, 2048)
+        pub_h, priv_h = gen_rsa_keypair(rs.raw, rs.sh, 2048, KeyUse.SIGN)
         data = b"multi-hash interop test"
 
         try:

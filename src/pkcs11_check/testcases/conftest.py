@@ -15,6 +15,7 @@ import pytest
 
 if TYPE_CHECKING:
     from pkcs11_check.raw.recipes import RSAUsage
+    from pkcs11_check.testcases._key_pairs import KeyUse
 
 from pkcs11_check import classification as _classification
 from pkcs11_check.raw.api import ckm_name
@@ -51,13 +52,17 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_HOST_MEMORY,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
@@ -65,8 +70,11 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_NOT_PRESENT,
 )
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE as _MISSING_ATTRIBUTE,
@@ -943,12 +951,16 @@ def import_ec_private_key_negotiated(
 def gen_rsa_keypair_or_xfail(
     rs: Any,
     bits: int = 2048,
+    needs: KeyUse | None = None,
     *,
     usage: RSAUsage | None = None,
     public_attrs: Mapping[Any, Any] | None = None,
     private_attrs: Mapping[Any, Any] | None = None,
 ) -> tuple[int, int]:
     """Generate an RSA keypair, xfail-ing explicit setup rejection CKRs.
+
+    ``needs`` is for a test that needs the pair only as a means: if the module cleanly
+    refuses the template, the same one with only that use is tried (see ``_key_pairs``).
 
     ``usage`` declares the key's purpose (default: multi-purpose sign+decrypt).
     Pass ``RSAUsage.SIGN`` / ``RSAUsage.DECRYPT`` so single-purpose providers
@@ -960,7 +972,8 @@ def gen_rsa_keypair_or_xfail(
     if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
         pytest.skip("RSA_PKCS_KEY_PAIR_GEN not supported by module")
 
-    from pkcs11_check.raw.recipes import RSAUsage, gen_rsa_keypair
+    from pkcs11_check.raw.recipes import RSAUsage
+    from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 
     if usage is None:
         usage = RSAUsage.SIGN | RSAUsage.DECRYPT
@@ -970,6 +983,7 @@ def gen_rsa_keypair_or_xfail(
             rs.raw,
             rs.sh,
             bits,
+            needs,
             usage=usage,
             public_attrs=public_attrs,
             private_attrs=private_attrs,
@@ -1000,12 +1014,17 @@ def gen_ec_keypair_or_xfail(
     curve_oid: bytes,
     public_attrs: Mapping[Any, Any] | None = None,
     private_attrs: Mapping[Any, Any] | None = None,
+    *,
+    needs: KeyUse | None = None,
 ) -> tuple[int, int]:
-    """Generate an EC keypair, xfail-ing explicit setup rejection CKRs."""
+    """Generate an EC keypair, xfail-ing explicit setup rejection CKRs.
+
+    ``needs``: as in ``gen_rsa_keypair_or_xfail``.
+    """
     if not (rs.has_mechanism("EC_KEY_PAIR_GEN") or rs.has_mechanism("ECDSA_KEY_PAIR_GEN")):
         pytest.skip("EC_KEY_PAIR_GEN not supported by module")
 
-    from pkcs11_check.raw.recipes import gen_ec_keypair
+    from pkcs11_check.testcases._key_pairs import gen_ec_keypair
 
     try:
         return gen_ec_keypair(
@@ -1014,6 +1033,7 @@ def gen_ec_keypair_or_xfail(
             curve_oid,
             public_attrs=public_attrs,
             private_attrs=private_attrs,
+            needs=needs,
         )
     except CkrAssertionError as exc:
         if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
@@ -1438,6 +1458,25 @@ def classify_negative_rv(
     )
     if record is not None:
         C.raise_for_record(record)
+
+
+def assert_no_module_fault(rv: int, label: str) -> None:
+    """An error that is not about the request is no answer to an invalid one: fail.
+
+    CKR_FUNCTION_FAILED is a clean refusal that gives no reason, so it is none of these.
+    """
+    faults = (
+        CKR_CRYPTOKI_NOT_INITIALIZED,
+        CKR_DEVICE_ERROR,
+        CKR_DEVICE_MEMORY,
+        CKR_DEVICE_REMOVED,
+        CKR_GENERAL_ERROR,
+        CKR_HOST_MEMORY,
+        CKR_SESSION_CLOSED,
+        CKR_SESSION_HANDLE_INVALID,
+        CKR_TOKEN_NOT_PRESENT,
+    )
+    assert rv not in faults, f"{label}: the module reports a fault of its own: {ckr_name(rv)}"
 
 
 def _classify_unexpected_clean_rv(

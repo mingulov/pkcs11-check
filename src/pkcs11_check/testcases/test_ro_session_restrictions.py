@@ -36,9 +36,6 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.recipes import (
     gen_aes_key as _raw_gen_aes_key,
 )
-from pkcs11_check.raw.recipes import (
-    gen_rsa_keypair as _raw_gen_rsa_keypair,
-)
 from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
@@ -82,6 +79,8 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
     CKU_USER,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -208,6 +207,7 @@ def _gen_ro_setup_rsa_keypair(
     rs: Any,
     sh: int,
     bits: int = 2048,
+    needs: KeyUse | None = None,
     *,
     public_attrs: dict[Any, Any] | None = None,
     private_attrs: dict[Any, Any] | None = None,
@@ -220,6 +220,7 @@ def _gen_ro_setup_rsa_keypair(
             rs.raw,
             sh,
             bits,
+            needs,
             public_attrs=public_attrs,
             private_attrs=private_attrs,
         )
@@ -669,6 +670,7 @@ class TestROCryptoOperations:
             rs,
             rs.sh,
             2048,
+            KeyUse.SIGN,
             public_attrs={CKA_TOKEN: True, CKA_LABEL: label},
             private_attrs={CKA_TOKEN: True, CKA_LABEL: label},
         )

@@ -19,11 +19,11 @@ from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
     CK_ULONG,
-    CKM_AES_ECB,
     CKM_SHA256,
     CKM_SHA256_HMAC,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes._ffi_length_base import (
     HOSTILE_CALLER_PREFIX,
     _demand_readable_or_hostile,
@@ -61,11 +61,8 @@ def _run_encrypt_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         _setup_reject_or_raise(exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected")
 
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
+        mech = probe_block_cipher(ctx).packed()
+        rv = raw.C_EncryptInit(sh, mech.byref(), key)
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
             out_buf = (ctypes.c_ubyte * 256)()
@@ -102,11 +99,8 @@ def _run_decrypt_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         _setup_reject_or_raise(exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected")
 
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_DecryptInit(sh, ctypes.byref(mech), key)
+        mech = probe_block_cipher(ctx).packed()
+        rv = raw.C_DecryptInit(sh, mech.byref(), key)
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
             out_buf = (ctypes.c_ubyte * 256)()
@@ -253,11 +247,8 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected"
             )
         try:
-            mech = CK_MECHANISM()
-            mech.mechanism = CKM_AES_ECB
-            mech.pParameter = None
-            mech.ulParameterLen = 0
-            rv = getattr(raw, init_op)(sh, ctypes.byref(mech), key)
+            cipher_mech = probe_block_cipher(ctx).packed()
+            rv = getattr(raw, init_op)(sh, cipher_mech.byref(), key)
             if rv == CKR_OK:
                 out_len = CK_ULONG(256)
                 out_buf = (ctypes.c_ubyte * 256)()

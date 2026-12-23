@@ -41,6 +41,7 @@ See [docs/interpreting-results.md](docs/interpreting-results.md) for guidance on
 - **NEVER skip, disable, or suppress real failures or crashes.** pkcs11-check exists to find and report module bugs. A segfault IS the finding.
 - If a module crashes on valid parameters, that is a module bug to be reported, not a test to be skipped.
 - Tests may only be skipped for **missing capabilities** (mechanism not advertised, v3.x function absent from the module) - never to hide broken behavior.
+- **Name only what the test is about.** What a test merely needs on the way (some cipher, random input, a key) must not decide whether it runs: take it from a helper that finds another route and says so in the report (`block_cipher_or_skip`, `input_random_bytes`, the `_or_xfail` key helpers). See [docs/architecture.md](docs/architecture.md) "What a test is about and what it only needs".
 - Do not add `pytest.skip()` or `pytest.xfail()` for crashes, segfaults, or unexpected errors.
 - Acceptable skips: `rs.has_mechanism()` returns False, `@pytest.mark.needs_function("C_X")` when the module lacks that v3.x function, optional test data not present.
 - Unacceptable skips: module segfaults, module returns wrong error code, module hangs.

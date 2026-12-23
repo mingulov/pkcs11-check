@@ -20,7 +20,6 @@ from pkcs11_check.raw.recipes import (
     digest_single,
     encrypt_single,
     gen_aes_key,
-    gen_rsa_keypair,
     import_secret_key,
     sign_single,
     verify_single,
@@ -60,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -128,7 +128,7 @@ def _gen_aes_key_or_xfail(rs: Any, *, purpose: str) -> int:
 def _gen_rsa_keypair_or_xfail(rs: Any) -> tuple[int, int]:
     _require_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
     try:
-        return gen_rsa_keypair(rs.raw, rs.sh, 2048)
+        return gen_rsa_keypair(rs.raw, rs.sh, 2048, KeyUse.SIGN)
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,

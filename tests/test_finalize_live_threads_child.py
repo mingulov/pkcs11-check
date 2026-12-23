@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKF_GENERATE,
     CKM_AES_KEY_GEN,
+    CKM_SHA256,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
@@ -138,7 +139,7 @@ def test_worker_flags_destroy_without_provider_rv(capsys: pytest.CaptureFixture[
         raw,
         1,
         None,
-        {"aes": True, "rsa": False, "digest": False},
+        {"aes": True, "rsa": False, "digest": False, "random": True},
         threading.Barrier(1),
         threading.Barrier(2),
         threading.Event(),
@@ -336,7 +337,7 @@ def test_worker_access_violation_reports_crash_not_failure(
         _AccessViolationRaw(),
         1,
         None,
-        {"aes": False, "rsa": False, "digest": False},
+        {"aes": False, "rsa": False, "digest": False, "random": True},
         threading.Barrier(1),
         threading.Barrier(2),
         threading.Event(),
@@ -359,7 +360,7 @@ def test_worker_ordinary_exception_stays_worker_failed(
         _OrdinaryFailureRaw(),
         1,
         None,
-        {"aes": False, "rsa": False, "digest": False},
+        {"aes": False, "rsa": False, "digest": False, "random": True},
         threading.Barrier(1),
         threading.Barrier(2),
         threading.Event(),
@@ -583,3 +584,37 @@ def test_stimulus_needs_the_operation_flag(flag: int) -> None:
     raw: Any = SimpleNamespace(C_GetMechanismInfo=info)
     supported = child_probe._mech_supported(raw, 0, int(CKM_AES_KEY_GEN), int(CKF_GENERATE))
     assert supported is bool(flag)
+
+
+@pytest.mark.parametrize("code", [CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED])
+def test_a_token_without_rng_still_runs_the_threads_with_other_work(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], code: int
+) -> None:
+    """The threads need something to do, not random numbers."""
+    from pkcs11_check.testcases._probes import finalize_live_threads as probe
+
+    seen: list[dict[str, bool]] = []
+
+    class StartedError(Exception):
+        """The threads were started; what they do is tested elsewhere."""
+
+    def thread(*_args: Any, args: tuple[Any, ...], **_kwargs: Any) -> Any:
+        seen.append(dict(args[4]))
+        raise StartedError
+
+    monkeypatch.setattr(
+        probe, "_mech_supported", lambda _raw, _slot, mech, _flag: mech == int(CKM_SHA256)
+    )
+    monkeypatch.setattr(probe.threading, "Thread", thread)
+    with pytest.raises(StartedError):
+        _run_rng_child(
+            monkeypatch,
+            capsys,
+            token_flags=0,
+            probe_random_rv=int(code),
+            probe_close_rv=0,
+        )
+    lines = capsys.readouterr().out.splitlines()
+    assert f"STIMULUS_SKIPPED:random:0x{int(code):08x}" in lines
+    assert not any(line.startswith("SKIP_NO_RNG:") for line in lines)
+    assert seen == [{"aes": False, "rsa": False, "digest": True, "random": False}]

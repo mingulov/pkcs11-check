@@ -218,7 +218,9 @@ def _login_session(login_rv: int) -> SimpleNamespace:
 def _run_wrong_pin(monkeypatch: pytest.MonkeyPatch, login_rv: int) -> None:
     monkeypatch.setattr(test_so_pin, "raw_open_session", lambda *_a, **_k: 5)
     monkeypatch.setattr(test_so_pin, "close_session_quietly", lambda *_a, **_k: None)
-    test_so_pin.TestSOLogin().test_so_login_wrong_pin(_login_session(login_rv))
+    test_so_pin.TestSOLogin().test_so_login_wrong_pin(
+        _login_session(login_rv), SimpleNamespace(pin=None, so_pin=None)
+    )
 
 
 def test_so_wrong_pin_accepted_fails(monkeypatch: pytest.MonkeyPatch) -> None:

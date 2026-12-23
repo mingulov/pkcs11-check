@@ -33,7 +33,7 @@ from pkcs11_check.report.__main__ import main as report_main
 from tests._child_crash import CRASH
 
 # Every test starts many Python processes, which takes minutes on a slow Windows machine.
-pytestmark = pytest.mark.timeout(300)
+pytestmark = [pytest.mark.timeout(300), pytest.mark.independent_tests]
 
 _FILES = {
     "test_a_mixed.py": """
@@ -633,3 +633,14 @@ def test_worker_names_must_be_unique() -> None:
     worker = _workers(1)[0]
     with pytest.raises(ValueError, match="unique"):
         WorkerPool([worker, worker], Console(file=io.StringIO()), kill_tree=lambda _: None)
+
+
+def test_a_test_process_knows_its_worker() -> None:
+    """What one token accepted says nothing about another, so each worker has its own notes."""
+    from types import SimpleNamespace
+
+    from pkcs11_check.core.file_runner import _worker_environment
+
+    worker: Any = SimpleNamespace(id="token-2", env={"P11TEST_PIN": "1", "HOME": None})
+    merged = _worker_environment({"PATH": "/bin", "HOME": "/root"}, worker)
+    assert merged == {"PATH": "/bin", "P11TEST_PIN": "1", "PKCS11_CHECK_WORKER": "token-2"}

@@ -3321,16 +3321,28 @@ def test_session_over_delivery_xfails_even_with_canonical_rv() -> None:
     assert rec.detail["advertised_max_total"] == 2
 
 
-def test_session_undeclared_maxima_refusal_xfails_never_passes() -> None:
-    assert_xfails(
-        tse._judge_session_exhaustion,
+def test_session_undeclared_maxima_and_the_right_code_pass() -> None:
+    """CK_UNAVAILABLE_INFORMATION is allowed: such a token contradicts nothing."""
+    tse._judge_session_exhaustion(
         policy=_session_policy(None, None),
         own_opens=4,
         refused_rv=_SESSION_COUNT,
         total_now=5,
         rw_now=5,
     )
-    _assert_xfail_record("honest_deviation")
+    assert classification.get_records() == []
+
+
+def test_session_undeclared_maxima_and_another_code_xfail() -> None:
+    assert_xfails(
+        tse._judge_session_exhaustion,
+        policy=_session_policy(None, None),
+        own_opens=4,
+        refused_rv=_GENERAL_ERROR,
+        total_now=5,
+        rw_now=5,
+    )
+    _assert_xfail_record("nonspec_reject")
 
 
 def test_session_mixed_finite_dimension_early_refusal_fails() -> None:
@@ -3341,6 +3353,7 @@ def test_session_mixed_finite_dimension_early_refusal_fails() -> None:
         refused_rv=_SESSION_COUNT,
         total_now=6,
         rw_now=6,
+        read_only_refused=True,
     )
     _assert_fail_record("self_contradiction", "metadata")
 
@@ -3353,17 +3366,29 @@ def test_session_single_finite_total_early_refusal_fails() -> None:
         refused_rv=_SESSION_COUNT,
         total_now=6,
         rw_now=6,
+        read_only_refused=True,
     )
     rec = _assert_fail_record("self_contradiction", "metadata")
     assert "earlier than advertised" in rec.summary
 
 
-def test_session_single_finite_rw_early_refusal_fails() -> None:
+def test_session_undeclared_total_may_explain_an_early_refusal() -> None:
+    tse._judge_session_exhaustion(
+        policy=_session_policy(None, 50),
+        own_opens=5,
+        refused_rv=_SESSION_COUNT,
+        total_now=6,
+        rw_now=6,
+    )
+    assert classification.get_records() == []
+
+
+def test_session_undeclared_total_does_not_excuse_another_code() -> None:
     _assert_fails(
         tse._judge_session_exhaustion,
         policy=_session_policy(None, 50),
         own_opens=5,
-        refused_rv=_SESSION_COUNT,
+        refused_rv=_DEVICE_ERROR,
         total_now=6,
         rw_now=6,
     )
@@ -3378,6 +3403,7 @@ def test_session_single_finite_dimension_unknown_count_xfails() -> None:
         refused_rv=_SESSION_COUNT,
         total_now=None,
         rw_now=None,
+        read_only_refused=True,
     )
     _assert_xfail_record("honest_deviation")
 
@@ -3429,8 +3455,9 @@ def test_session_no_refusal_skips_as_boundary_untested() -> None:
     assert "100" in str(skipped)
 
 
-def test_session_zero_max_is_benign_over_delivery_not_failure() -> None:
-    assert_xfails(
+def test_session_zero_max_means_unlimited_so_a_session_limit_fails() -> None:
+    """0 is CK_EFFECTIVELY_INFINITE: "no practical limit on the number of sessions"."""
+    _assert_fails(
         tse._judge_session_exhaustion,
         policy=_session_policy(0, 0),
         own_opens=1,
@@ -3438,7 +3465,7 @@ def test_session_zero_max_is_benign_over_delivery_not_failure() -> None:
         total_now=2,
         rw_now=2,
     )
-    _assert_xfail_record("honest_deviation")
+    _assert_fail_record("self_contradiction", "metadata")
 
 
 def _run_limit_node(fake: _FakeAdminRaw) -> None:

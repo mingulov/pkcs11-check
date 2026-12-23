@@ -37,12 +37,7 @@ from pkcs11_check.raw.pack import (
     template,
 )
 from pkcs11_check.raw.pack_mechanisms import mech_hkdf
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    gen_ec_keypair,
-    wrap_key,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, wrap_key
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
@@ -97,6 +92,7 @@ from pkcs11_check.testcases._ec_export import (
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
 from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_bool_attr_overlong,
     make_ulong_attr_with_length,
@@ -676,6 +672,7 @@ class TestBoolOverlongInGenerateDerive:
                 curve_oid,
                 private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
                 public_attrs={CKA_TOKEN: False},
+                needs=KeyUse.DERIVE,
             )
             pub_b, priv_b = gen_ec_keypair(
                 rs.raw,
@@ -683,6 +680,7 @@ class TestBoolOverlongInGenerateDerive:
                 curve_oid,
                 private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
                 public_attrs={CKA_TOKEN: False},
+                needs=KeyUse.DERIVE,
             )
             peer = read_conventional_ec_point_or_xfail(
                 rs,

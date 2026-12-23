@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -82,7 +83,7 @@ class TestOperationStateWrapper:
     def test_sign_then_encrypt(self, p11_raw_session: Any) -> None:
         """Sign then encrypt with same session - no conflict."""
         rs = p11_raw_session
-        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         key = gen_aes_key_or_xfail(
             rs,
             128,

@@ -77,7 +77,8 @@ class TestThird:
 MANY = ["a", "b", "c::d"]
 ONE = [*MANY, "x", "deep"]
 MORE = ["other", "last"]
-pytestmark = pytest.mark.timeout(300)  # every test starts many processes
+# every test starts many processes
+pytestmark = [pytest.mark.timeout(300), pytest.mark.independent_tests]
 
 _ARGS = ["-q", "-p", "no:cacheprovider", "--timeout-method=thread"]
 

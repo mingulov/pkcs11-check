@@ -42,7 +42,6 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     find_objects_exhaustive,
     gen_aes_key,
-    gen_ec_keypair,
     partition_proved_new,
     read_attributes,
     to_ubyte_buf,
@@ -98,6 +97,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
 from pkcs11_check.testcases._so_login import (
     guard_so_lockout,
     resolve_so_pin,
@@ -170,6 +170,16 @@ def _establish_public_session(
     close_session_quietly(rs.raw, pre_sh)
     public_sh = _open_access_session_or_skip(rs, flags)
     return public_sh, pin_bytes
+
+
+def _require_pin(p11_config: Any) -> None:
+    """Skip before any setup if there is no login to leave.
+
+    A token without a PIN may refuse the token objects of the setup, which is not
+    what these tests are about.
+    """
+    if get_pin_bytes(p11_config) is None:
+        pytest.skip("No PIN configured; cannot establish an unauthenticated session")
 
 
 def _label_template(label: str) -> Any:
@@ -309,6 +319,7 @@ class TestPublicSessionPrivateCreation:
         is CKR_USER_NOT_LOGGED_IN; a successful unwrap of a usable private
         object is a policy self-contradiction.
         """
+        _require_pin(p11_config)
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("CKM_AES_KEY_WRAP not advertised")
@@ -406,6 +417,7 @@ class TestPublicSessionPrivateCreation:
         it is visible without login; the derive template claims CKA_PRIVATE=True.
         Spec-correct reject is CKR_USER_NOT_LOGGED_IN.
         """
+        _require_pin(p11_config)
         rs = p11_raw_session
         if not rs.has_mechanism("ECDH1_DERIVE"):
             pytest.skip("CKM_ECDH1_DERIVE not advertised")
@@ -428,6 +440,7 @@ class TestPublicSessionPrivateCreation:
                         CKA_DERIVE: True,
                         CKA_LABEL: label,
                     },
+                    needs=KeyUse.DERIVE,
                 )
             except AssertionError as exc:
                 xfail_if_known_ckr(
@@ -512,6 +525,7 @@ class TestPublicSessionPrivateCreation:
         is visible without login; the derive template claims CKA_PRIVATE=True.
         Spec-correct reject is CKR_USER_NOT_LOGGED_IN.
         """
+        _require_pin(p11_config)
         rs = p11_raw_session
         if not rs.has_mechanism("HKDF_DERIVE"):
             pytest.skip("CKM_HKDF_DERIVE not advertised")
@@ -600,6 +614,7 @@ class TestPublicSessionPrivateCreation:
         it is visible without login; the copy template claims CKA_PRIVATE=True.
         Spec-correct reject is CKR_USER_NOT_LOGGED_IN.
         """
+        _require_pin(p11_config)
         rs = p11_raw_session
         label = f"pub-copy-priv-{id(self)}"
 
