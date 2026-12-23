@@ -8,13 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
 from pkcs11_check.cli.fetch_cmd import outdated_data_warning
 from pkcs11_check.provenance import test_data_provenance as data_records
 from pkcs11_check.report.render import _provenance_line
 from pkcs11_check.testcases.data import SOURCES_TOML, read_fetched_versions
+from tests._plain_cli_runner import PlainCliRunner
 
 _PINNED = "a" * 40
 _USED = "b" * 40
@@ -67,7 +67,7 @@ def _fetched(data_dir: Path, *names: str, commit: str | None = None) -> None:
 
 
 def _run_test_command(tmp_path: Path, data_dir: Path) -> str:
-    result = CliRunner().invoke(
+    result = PlainCliRunner().invoke(
         app,
         ["test", "--module", str(tmp_path / "no-such-module.so")],
         env={"PKCS11_CHECK_DATA_DIR": str(data_dir), "COLUMNS": "1000"},

@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
 from tests._plain_cli_runner import PlainCliRunner
@@ -22,7 +21,7 @@ def test_resume_from_a_broken_state_file_exits_2(
     module = tmp_path / "module.so"
     if module_exists:
         module.write_bytes(b"")
-    result = CliRunner().invoke(
+    result = PlainCliRunner().invoke(
         app,
         ["test", "--module", str(module), "--resume", "--state-file", str(state)],
         env={"COLUMNS": "1000"},
@@ -42,7 +41,7 @@ def test_resume_from_a_state_file_without_a_run_says_so(
     module = tmp_path / "module.so"
     if module_exists:
         module.write_bytes(b"")
-    result = CliRunner().invoke(
+    result = PlainCliRunner().invoke(
         app,
         ["test", "--module", str(module), "--resume", "--state-file", str(state)],
         env={"COLUMNS": "1000"},
