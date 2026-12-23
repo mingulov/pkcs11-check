@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
@@ -32,6 +33,11 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_COUNT,
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_NOT_LOGGED_IN,
+)
+from pkcs11_check.testcases._further_session import (
+    NO_FURTHER_SESSION,
+    READ_ONLY,
+    check_session_count_refusal,
 )
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -221,7 +227,24 @@ def judge(workload: str, result: dict[str, Any]) -> None:
             detail=detail,
         )
     if result["threads"] < 2:
-        pytest.skip("the module does not allow two more sessions at the same time")
+        pytest.skip("the token gives no second thread a session of its own")
+
+
+def _check_session_refusal(rs: Any, result: dict[str, Any]) -> None:
+    """Compare a refused session of the child with what the token declares."""
+    if result.get("alone") == "refused" and result["rv"] == CKR_SESSION_COUNT:
+        check_session_count_refusal(rs.raw, rs.slot_id, flags=READ_ONLY)
+        pytest.skip(NO_FURTHER_SESSION)
+    if "session_refusal" not in result:
+        return
+    flags, held = result["session_refusal"]
+    check_session_count_refusal(rs.raw, rs.slot_id, flags=flags, held=held)
+    if 2 <= result["threads"] < THREADS:
+        note(
+            f"the token gives a session to only {result['threads']} of {THREADS} threads",
+            ComplianceLevel.STANDARD,
+            reference="PKCS#11 v3.2 CK_TOKEN_INFO ulMaxSessionCount",
+        )
 
 
 class TestConcurrentUnderOSLocking:
@@ -250,4 +273,5 @@ class TestConcurrentUnderOSLocking:
         result = _result(child, f"threading:{workload}")
         if result.get("alone") == "refused" and result["function"] == "C_GenerateRandom":
             skip_if_no_generator(p11_public_raw_session, result["rv"])
+        _check_session_refusal(p11_public_raw_session, result)
         judge(workload, result)

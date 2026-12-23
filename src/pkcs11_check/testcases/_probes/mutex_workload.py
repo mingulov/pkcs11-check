@@ -5,6 +5,7 @@
 correct library cannot make; section 3.7 leaves relocking by the holder and unlocking by
 another thread undefined. One thread digests first (control), then several threads, each
 with its own session, start together and digest long messages so that their calls overlap.
+Where the token has too few sessions, the idle one that holds the login works too.
 The work is bounded by count and by time.
 
 Output protocol:
@@ -231,21 +232,34 @@ def _digest_in_session(
 
 
 def _workload(
-    raw: Any, slot: int, threads: int, budget: float, length: int | None = None
+    raw: Any,
+    slot: int,
+    threads: int,
+    budget: float,
+    length: int | None = None,
+    spare: int | None = None,
 ) -> dict[str, Any]:
     """Digest in up to ``threads`` sessions at once; fewer if the token has no more.
+
+    ``spare`` is an idle session that stays open; it works too once no other can be opened.
+    ``session_refusal`` in the result is the number of sessions open at such a refusal.
 
     Without a ``length`` one short digest is timed first, and the messages get the length
     that suits the module.
     """
     sessions: list[int] = []
     errors: set[str] = set()
+    refusal: dict[str, int] = {}
     for _ in range(threads):
         try:
             sessions.append(open_session(raw, slot, CKF_SERIAL_SESSION))
         except CkrAssertionError as exc:
-            if exc.rv != CKR_SESSION_COUNT or not sessions:
+            if exc.rv != CKR_SESSION_COUNT:
                 errors.add(f"C_OpenSession:{ckr_name(exc.rv)}")
+            else:
+                if spare is not None:
+                    sessions.append(spare)
+                refusal["session_refusal"] = len(sessions)
             break
     reports: list[dict[str, Any]] = [
         {"errors": [], "wrong": 0, "digests": 0, "done": False} for _ in sessions
@@ -280,10 +294,12 @@ def _workload(
     if not all(report["done"] for report in reports):
         raise RuntimeError("a workload thread died")
     for session in sessions:
+        if session == spare:
+            continue
         rv = raw.C_CloseSession(session)
         if rv != CKR_OK:
             errors.add(f"C_CloseSession:{ckr_name(rv)}")
-    return {
+    return refusal | {
         "errors": sorted(
             errors | {error for report in (trial, *reports) for error in report["errors"]}
         ),
@@ -295,24 +311,32 @@ def _workload(
     }
 
 
-def _control(ctx: ProbeContext) -> dict[str, Any]:
-    """One thread digests; a token that wants a login for that gets one."""
+def _control(ctx: ProbeContext) -> tuple[dict[str, Any], int | None]:
+    """One thread digests; a token that wants a login for that gets one.
+
+    The second value is the session that holds the login, or None without one.
+    """
     raw, slot = ctx.raw, ctx.slot_id
     assert slot is not None
     control = _workload(raw, slot, 1, CONTROL_BUDGET)
     if not any(e.endswith(ckr_name(CKR_USER_NOT_LOGGED_IN)) for e in control["errors"]):
-        return control
+        return control, None
     text = os.environ.get("_P11CHECK_PIN")
     if text is None:
-        return {**control, "needs_pin": True}
+        return {**control, "needs_pin": True}, None
     # The login holds while a session is open; C_Finalize closes it.
-    session = open_session(raw, slot, CKF_SERIAL_SESSION)
+    try:
+        session = open_session(raw, slot, CKF_SERIAL_SESSION)
+    except CkrAssertionError as exc:
+        if exc.rv != CKR_SESSION_COUNT:
+            raise
+        return {**control, "errors": [], "sessions": 0, "session_refusal": 0}, None
     value = text.encode()
     pin = (ctypes.c_ubyte * len(value)).from_buffer_copy(value)
     rv = raw.C_Login(session, CKU_USER, pin, len(value))
     if rv not in (CKR_OK, CKR_USER_ALREADY_LOGGED_IN):
-        return {**control, "errors": [f"C_Login:{ckr_name(rv)}"]}
-    return _workload(raw, slot, 1, CONTROL_BUDGET)
+        return {**control, "errors": [f"C_Login:{ckr_name(rv)}"]}, session
+    return _workload(raw, slot, 1, CONTROL_BUDGET, spare=session), session
 
 
 def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -339,9 +363,11 @@ def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             if not mechanism_advertised(ctx, int(CKM_SHA256)):
                 print("NO_MECHANISM")
                 return
-            report["control"] = _control(ctx)
+            report["control"], login = _control(ctx)
             length = report["control"]["message_bytes"]
-            report["threaded"] = _workload(raw, ctx.slot_id, THREADS, THREADED_BUDGET, length)
+            report["threaded"] = _workload(
+                raw, ctx.slot_id, THREADS, THREADED_BUDGET, length, spare=login
+            )
             report["final"] = int(raw.C_Finalize(None))
             finalized = True
         finally:

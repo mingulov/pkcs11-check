@@ -37,6 +37,7 @@ from pkcs11_check.classification import (
     record,
     xfail_as,
 )
+from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_CANT_LOCK,
@@ -46,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_SESSION_HANDLE_INVALID,
 )
+from pkcs11_check.testcases._further_session import READ_ONLY, check_session_count_refusal
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -491,7 +493,9 @@ _THREAD_BREAKAGE = tuple(
 class TestMutexCallbackUse:
     """A library that uses the application's mutexes must use them correctly."""
 
-    def test_threaded_digests_with_application_mutexes(self, p11_config: Any) -> None:
+    def test_threaded_digests_with_application_mutexes(
+        self, p11_config: Any, request: pytest.FixtureRequest
+    ) -> None:
         """Threads with their own sessions digest known data over real application locks.
 
         PKCS#11 v3.2 section 5.4.1 mode 3: the library "needs to use the supplied function
@@ -527,7 +531,27 @@ class TestMutexCallbackUse:
         found = [line for line in lines if line.startswith("REPORT:")]
         if not found:
             fail_as("probe_incomplete", label=f"{context}: the probe did not report its results")
-        _judge_mutex_use(json.loads(found[0].removeprefix("REPORT:")), context)
+        report = json.loads(found[0].removeprefix("REPORT:"))
+        _check_session_refusal(report, request, p11_config)
+        _judge_mutex_use(report, context)
+
+
+def _check_session_refusal(
+    report: dict[str, Any], request: pytest.FixtureRequest, p11_config: Any
+) -> None:
+    """Compare a refused session of the child with what the token declares."""
+    refused = [
+        report[phase]["session_refusal"]
+        for phase in ("control", "threaded")
+        if "session_refusal" in report.get(phase, {})
+    ]
+    if not refused:
+        return
+    # Load the module here only when a child was refused a session.
+    raw = request.getfixturevalue("p11_module").raw
+    slot_id = resolve_slot_id(slot_positions(raw), p11_config.slot)
+    assert slot_id is not None
+    check_session_count_refusal(raw, slot_id, flags=READ_ONLY, held=max(refused))
 
 
 def _judge_mutex_use(report: dict[str, Any], context: str) -> None:
