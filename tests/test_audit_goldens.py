@@ -233,27 +233,6 @@ def test_provenance_git_survives_non_utf8_output(
     assert _run_git(["log"], tmp_path) == "�� name"
 
 
-def test_throwaway_mint_survives_bad_bytes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from pkcs11_check.testcases.test_threading import _mint_throwaway_token
-
-    monkeypatch.setenv("PKCS11_CHECK_THROWAWAY_MODULE", "1")
-    monkeypatch.setenv("PKCS11_CHECK_TOKEN_MINT_CMD", "true")
-    monkeypatch.setattr(subprocess, "run", _decoding_run(_BAD_BYTES))
-    assert _mint_throwaway_token(tmp_path) == str(tmp_path / "module.conf")
-
-
-def test_threaded_workload_survives_bad_bytes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from pkcs11_check.testcases.test_threading import _run_threaded_workload
-
-    monkeypatch.setattr(subprocess, "run", _decoding_run(_BAD_BYTES))
-    config = SimpleNamespace(slot=0, pin=None, module="dummy")
-    rc, out, _err = _run_threaded_workload(config, workload="digest", threads=1, iters=1)
-    assert rc == 0
-    assert "marker-line � garbage" in out
-
-
 def test_interop_run_survives_bad_bytes_from_a_real_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

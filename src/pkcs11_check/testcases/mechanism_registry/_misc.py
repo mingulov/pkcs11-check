@@ -98,10 +98,11 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_type=None,
         keygen_mech=None,
         key_sizes=(),
-        input_constraint="any",
+        input_constraint="digest_only",
         multi_part_supported=True,
         expected_flags=CKF_DIGEST,
         notes="MD2 digest: 128-bit output (obsolete, RFC 1319)",
+        vector_file="digest_legacy.json",
     )
 
     registry[CKM_MD2_HMAC] = MechConfig(
@@ -141,10 +142,11 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_type=None,
         keygen_mech=None,
         key_sizes=(),
-        input_constraint="any",
+        input_constraint="digest_only",
         multi_part_supported=True,
         expected_flags=CKF_DIGEST,
         notes="MD5 digest: 128-bit output (RFC 1321; deprecated for security use)",
+        vector_file="digest_legacy.json",
     )
 
     registry[CKM_MD5_HMAC] = MechConfig(
@@ -261,9 +263,10 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_type=None,
         keygen_mech=None,
         key_sizes=(),
-        input_constraint="any",
+        input_constraint="digest_only",
         multi_part_supported=True,
         expected_flags=CKF_DIGEST,
+        vector_file="digest_legacy.json",
         notes="GOST R 34.11-94 digest: 256-bit output (Streebog predecessor)",
     )
 

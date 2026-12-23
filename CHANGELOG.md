@@ -20,6 +20,22 @@ verdicts you may be used to seeing change; see "Changed".
   mechanism, the report says it is not advertised, the inventory check
   completed, the digest was not attempted and runtime support is
   unknown. A failed or inconsistent mechanism list is still an error.
+- New conformance checks for output buffers, key policy and object
+  lifetime. A provider that passed before can now get new failures or
+  expected failures from them:
+  - HMAC `C_Sign` and `C_SignFinal` with an output buffer that is too
+    small.
+  - `C_CopyObject` keeps the usage flags, `CKA_ALLOWED_MECHANISMS`,
+    `CKA_WRAP_TEMPLATE` and `CKA_UNWRAP_TEMPLATE` of the source key,
+    checked by reading them back and by using the copy.
+  - One attribute given twice with different values, in `C_CreateObject`
+    and in `C_UnwrapKey` with a key that has `CKA_UNWRAP_TEMPLATE`.
+  - `C_DeriveKey` with an HKDF base key, a second key to concatenate, or
+    an HKDF salt key that has `CKA_DERIVE` set to false. Using such a
+    salt key is only an expected failure, because the standard does not
+    name it.
+  - The handle of a session key, used from another session after the
+    session that created the key was closed.
 - Vector-case sharding no longer needs a calibration run:
   `plan-shards` splits files that declare independent vector cases (HMAC
   and SLH-DSA ACVP, and the AES CFB8, CFB128 and OFB cases) across
@@ -34,16 +50,9 @@ verdicts you may be used to seeing change; see "Changed".
 - `merge-shards --record-vector-checks` and `--preserve-vector-checks`
   keep the exact vector cases that were checked, so a later plan with a
   different worker count or layout must still check each of them.
-- Old test paths keep working after a whole test file moves to another
-  directory. An old disabled-tests entry still excludes its test, and a
-  warning before the run names an entry that has no test in the moved
-  file. An old path given to `test` or `list-tests` selects the file at its
-  new place. `compare-results` and `evidence-compare` no longer report such
-  a file as lost: they compare it under its new name, show lost, added and
-  changed cases, and keep the difference without the mapping.
-  `compare-results` needs the `report.jsonl` of both runs for this; without
-  it the file stays a regression. No test file moves in this release. See
-  `docs/commands.md`.
+- `pkcs11-check-report checks` shows what the digest tests really checked:
+  the right bytes, the length, or only that there was output. With
+  `--before` it lists tests that still pass but check less than before.
 - `test`, `profile` and `doctor` select the token with a PKCS#11 URI:
   `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
   it still has the same token before it uses it. `info --show-uri` prints a
@@ -79,6 +88,9 @@ These can move verdicts in an existing report.
   decrypt flag for that mechanism.
 - On SoftHSM2, the AES key-wrap flag check moved from pass to expected
   failure for the same reason.
+- A `CKM_HKDF_DATA` case that gives the salt as a key is now skipped
+  instead of reported as an expected failure when the module answers
+  `CKR_MECHANISM_PARAM_INVALID`: it does not support that form of salt.
 - An interface entry outside the selected function table is skipped
   instead of passing. On SoftHSM2, 36 such entries moved from pass to
   skip.
