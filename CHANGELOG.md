@@ -50,6 +50,9 @@ verdicts you may be used to seeing change; see "Changed".
 - `merge-shards --record-vector-checks` and `--preserve-vector-checks`
   keep the exact vector cases that were checked, so a later plan with a
   different worker count or layout must still check each of them.
+- `pkcs11-check-report checks` shows what the digest tests really checked:
+  the right bytes, the length, or only that there was output. With
+  `--before` it lists tests that still pass but check less than before.
 - `test`, `profile` and `doctor` select the token with a PKCS#11 URI:
   `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
   it still has the same token before it uses it. `info --show-uri` prints a
