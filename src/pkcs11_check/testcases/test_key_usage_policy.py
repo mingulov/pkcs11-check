@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check import classification
+from pkcs11_check import classification, compliance
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template, template_ptr_count
 from pkcs11_check.raw.recipes import (
@@ -32,6 +32,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
+    CK_ULONG,
     CKA_CLASS,
     CKA_DECAPSULATE,
     CKA_DECRYPT,
@@ -39,7 +40,9 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_MODULUS,
     CKA_PARAMETER_SET,
+    CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
@@ -51,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB,
     CKM_ML_KEM,
     CKM_ML_KEM_KEY_PAIR_GEN,
+    CKM_RSA_X_509,
     CKO_SECRET_KEY,
     CKP_ML_KEM_768,
     CKR_ARGUMENTS_BAD,
@@ -209,6 +213,17 @@ def _record_policy_negative_rv(
         mechanism=mechanism,
         summary=None,
     )
+
+
+def _raw_rsa_sign(rs: Any, key: int, mech: Any, data: bytes, size: int) -> bytes | None:
+    """C_Sign the block; None when the module refuses at either step."""
+    if rs.raw.C_SignInit(rs.sh, mech.byref(), key) != CKR_OK:
+        return None
+    block = to_ubyte_buf(data)
+    out, length = (ctypes.c_ubyte * size)(), CK_ULONG(size)
+    if rs.raw.C_Sign(rs.sh, block, len(data), out, byref(length)) != CKR_OK:
+        return None
+    return bytes(out)[: length.value]
 
 
 class TestAESKeyUsagePolicy:
@@ -527,6 +542,99 @@ class TestRSAKeyUsagePolicy:
                 label="C_SignInit on an RSA private key created CKA_SIGN=False",
             )
             classification.raise_strongest(hard_records)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, pub)
+            destroy_quietly(rs.raw, rs.sh, priv)
+
+    def test_sign_only_rsa_raw_sign_does_not_decrypt(self, p11_raw_session: Any) -> None:
+        """A sign-only key used through raw RSA signing (CKM_RSA_X_509).
+
+        Raw signing and raw decryption are the same operation (v3.2 6.1.12), and
+        C_SignInit only asks for CKA_SIGN, so a module may perform it: that is a
+        compliance note, not a finding. C_DecryptInit must still refuse the key, and
+        a signature that is produced must be the right one.
+        """
+        rs = p11_raw_session
+        if not rs.has_mechanism("RSA_X_509"):
+            pytest.skip("CKM_RSA_X_509 not supported")
+
+        pub, priv = gen_rsa_keypair_or_xfail(
+            rs,
+            2048,
+            public_attrs={CKA_ENCRYPT: False, CKA_VERIFY: True, CKA_WRAP: False},
+            private_attrs={CKA_DECRYPT: False, CKA_SIGN: True, CKA_UNWRAP: False},
+        )
+        try:
+            attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_DECRYPT])
+            decrypt = attr_or_record(
+                attrs,
+                CKA_DECRYPT,
+                label="CKA_DECRYPT on sign-only RSA private key",
+                reason="honest_deviation",
+                kind="metadata",
+                inherit_mechanism=False,
+            )
+            record = _record_bool_readback(
+                decrypt,
+                attr=CKA_DECRYPT,
+                expected=False,
+                label="CKA_DECRYPT on sign-only RSA private key",
+                producer_operation="C_GenerateKeyPair",
+                producer_mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+            )
+            if record is not None or decrypt is MISSING_ATTRIBUTE:
+                classification.raise_strongest(classification.get_records())
+                return
+            public = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
+            n_bytes, e_bytes = (
+                attr_or_record(
+                    public,
+                    attr,
+                    label="RSA public key value",
+                    reason="not_operational",
+                    inherit_mechanism=False,
+                )
+                for attr in (CKA_MODULUS, CKA_PUBLIC_EXPONENT)
+            )
+            if n_bytes is MISSING_ATTRIBUTE or e_bytes is MISSING_ATTRIBUTE:
+                classification.raise_strongest(classification.get_records())
+                return
+
+            raw_rsa = mech_simple(CKM_RSA_X_509)
+            refusal = _record_policy_negative_rv(
+                rs.raw.C_DecryptInit(rs.sh, raw_rsa.byref(), priv),
+                operation="C_DecryptInit",
+                mechanism="CKM_RSA_X_509",
+                label="C_DecryptInit on an RSA private key created CKA_DECRYPT=False",
+                expected=(CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_MECHANISM_INVALID),
+            )
+            records = [refusal] if refusal is not None else []
+            if any(r.outcome == "fail" for r in records):
+                classification.raise_strongest(records)
+
+            modulus = int.from_bytes(n_bytes, "big")
+            exponent = int.from_bytes(e_bytes, "big")
+            size = (modulus.bit_length() + 7) // 8
+            # A non-zero top byte below the modulus, so no leading zero can be dropped.
+            block = b"\x01" + (b"raw RSA block " * size)[: size - 1]
+            encrypted = pow(int.from_bytes(block, "big"), exponent, modulus).to_bytes(size, "big")
+            output = _raw_rsa_sign(rs, priv, raw_rsa, encrypted, size)
+            if output == block:
+                compliance.note(
+                    "a sign-only RSA key decrypts through C_Sign(CKM_RSA_X_509); PKCS#11 "
+                    "permits this, but CKA_DECRYPT=FALSE does not protect ciphertexts",
+                    compliance.ComplianceLevel.NOT_RECOMMENDED,
+                    reference="PKCS#11 v3.2 6.1.12",
+                )
+            elif output is not None:
+                classification.fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label="C_Sign(CKM_RSA_X_509) returned a signature that is not input^d mod n",
+                    operation="C_Sign",
+                    mechanism="CKM_RSA_X_509",
+                )
+            classification.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
