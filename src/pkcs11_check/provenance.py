@@ -709,7 +709,99 @@ def test_data_provenance(
             receipt = _fetched_receipt(fetched_versions.get(name))
             if receipt is not None:
                 record["fetched"] = receipt
+            else:
+                # An incomplete receipt can still say which commit was fetched.
+                got = fetched_versions.get(name)
+                commit = got.get("commit") if isinstance(got, Mapping) else None
+                if isinstance(commit, str) and commit.strip():
+                    record["fetched_commit"] = commit
         out.append(record)
+    return out
+
+
+def data_commit(entry: Mapping[str, Any]) -> str | None:
+    """The fetched commit a test_data record names, else None."""
+    fetched = entry.get("fetched")
+    commit = fetched.get("commit") if isinstance(fetched, Mapping) else None
+    commit = commit or entry.get("fetched_commit")
+    return commit if isinstance(commit, str) and commit.strip() else None
+
+
+def _present_data(provenance: Mapping[str, Any] | None) -> list[Mapping[str, Any]] | None:
+    """The data sets that were there, or None when the block does not list data."""
+    entries = provenance.get("test_data") if provenance is not None else None
+    if not isinstance(entries, list):
+        return None
+    return [
+        entry
+        for entry in entries
+        if isinstance(entry, Mapping) and entry.get("name") and entry.get("present") is not False
+    ]
+
+
+def note_data_used(
+    used: Mapping[str, Sequence[str | None]] | None,
+    provenance: Mapping[str, Any] | None,
+    *,
+    earlier_results: bool,
+) -> dict[str, list[str | None]] | None:
+    """Add the data of an invocation that runs tests to the commits a run has used.
+
+    ``None`` as a commit means "not recorded". ``None`` as the whole record means
+    that nothing is known, as in a state file from an earlier release.
+    """
+    present = _present_data(provenance)
+    if present is None or provenance is None:
+        return None
+    noted = {name: list(commits) for name, commits in (used or {}).items()}
+    there = {entry["name"] for entry in present}
+    for entry in provenance["test_data"]:
+        # An empty list says that the invocation ran without this set.
+        if entry.get("name") and entry["name"] not in there:
+            commits = noted.setdefault(entry["name"], [])
+            if used is None and earlier_results:
+                commits.append(None)  # an earlier release did not record it
+    for entry in present:
+        commits = noted.setdefault(entry["name"], [])
+        if used is None and earlier_results and None not in commits:
+            commits.append(None)
+        if (commit := data_commit(entry)) not in commits:
+            commits.append(commit)
+    return noted
+
+
+def mixed_data_sets(used: Mapping[str, Sequence[str | None]] | None) -> list[str]:
+    """The data sets that a run used at more than one commit."""
+    return [name for name, commits in (used or {}).items() if len({*commits} - {None}) > 1]
+
+
+def with_data_used(
+    provenance: dict[str, Any] | None, used: Mapping[str, Sequence[str | None]] | None
+) -> dict[str, Any] | None:
+    """Make ``test_data`` name the data the results came from, not the data there now."""
+    if provenance is None or _present_data(provenance) is None:
+        return provenance
+    out = copy.deepcopy(provenance)
+    for entry in out["test_data"]:
+        name = entry.get("name")
+        if used is None:
+            if entry.get("present") is False:
+                continue
+            commits: list[str | None] = [None]
+        elif name in used:
+            commits = list(used[name])
+        else:
+            continue  # nothing ran
+        if commits == [data_commit(entry)] or (not commits and entry.get("present") is False):
+            continue
+        # The receipt on disk now does not describe all the results.
+        entry.pop("fetched", None)
+        entry.pop("fetched_commit", None)
+        entry["present"] = True
+        if len(commits) == 1 and commits[0] is not None:
+            entry["fetched_commit"] = commits[0]
+        else:
+            entry["used_commits"] = commits
     return out
 
 

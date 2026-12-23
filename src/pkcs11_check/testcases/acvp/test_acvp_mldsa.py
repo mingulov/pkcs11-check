@@ -7,7 +7,7 @@ Tests ML-DSA-44, ML-DSA-65, and ML-DSA-87 parameter sets:
 
 Supports both pure ML-DSA and Hash-ML-DSA variants.
 
-Requires: scripts/fetch-optional-data.sh acvp
+Requires: pkcs11-check fetch-data acvp
 
 Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 """
@@ -71,7 +71,7 @@ pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
-        "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+        "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
         allow_module_level=True,
     )
 

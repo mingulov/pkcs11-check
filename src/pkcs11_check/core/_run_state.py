@@ -394,6 +394,16 @@ def _load_dead_tests(raw: object) -> dict[str, dict[str, Any]]:
     return found
 
 
+def _load_data_used(raw: Any, *, has_results: bool) -> dict[str, list[str | None]] | None:
+    if not isinstance(raw, dict):
+        return None if has_results else {}
+    return {
+        str(name): [commit if isinstance(commit, str) else None for commit in commits]
+        for name, commits in raw.items()
+        if isinstance(commits, list)
+    }
+
+
 def load_run_state(path: Path) -> FileRunState | None:
     """Load a resumable runner state from disk."""
     if not path.exists():
@@ -482,6 +492,7 @@ def load_run_state(path: Path) -> FileRunState | None:
         if isinstance(raw_run_started, str) and raw_run_started
         else None,
         run_segments=run_segments,
+        data_used=_load_data_used(raw.get("data_used"), has_results=bool(results)),
     )
     _reconcile_recovery_attempts(path, state, _load_recovery_attempt_sidecar(path))
     return state
@@ -522,6 +533,8 @@ def save_run_state(path: Path, state: FileRunState) -> None:
     }
     if state.dead_tests:
         payload["dead_tests"] = state.dead_tests
+    if state.data_used is not None:
+        payload["data_used"] = state.data_used
     if state.counters_dir is not None:
         payload["counters_dir"] = state.counters_dir
     if state.module_snapshot is not None:
