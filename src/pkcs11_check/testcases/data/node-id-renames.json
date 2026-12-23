@@ -2,6 +2,16 @@
   "records": [
     {
       "new": [
+        "testcases/digest/test_sha3.py::"
+      ],
+      "old": "testcases/test_sha3.py::",
+      "reason": "test files are grouped by their subject; the file is unchanged",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "move"
+    },
+    {
+      "new": [
         "testcases/test_v30_session.py::TestSessionCancel::test_cancel_digest_flag_after_digest_init_subprocess",
         "testcases/test_v30_session.py::TestSessionCancel::test_cancel_flags_zero_leaves_digest_active_subprocess"
       ],
