@@ -12,21 +12,10 @@ from typing import NamedTuple
 
 from . import metadata_std
 from .extensions import lookup_symbol_name
+from .known_state import is_known_key
 from .types_std import (
-    CKA_DECAPSULATE,
-    CKA_DECRYPT,
-    CKA_DERIVE,
-    CKA_ENCAPSULATE,
-    CKA_ENCRYPT,
-    CKA_EXTRACTABLE,
     CKA_ID,
     CKA_LABEL,
-    CKA_SIGN,
-    CKA_SIGN_RECOVER,
-    CKA_UNWRAP,
-    CKA_VERIFY,
-    CKA_VERIFY_RECOVER,
-    CKA_WRAP,
     CKR,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
@@ -85,10 +74,15 @@ class Asked(NamedTuple):
 
     function: str
     mechanism: int | None
-    #: ``key_facts`` of the keys it used, None for a key that no recipe made.
+    #: The kinds of the keys it used, None for a key that no recipe made.
     keys: tuple[object, ...] = ()
     #: Lengths and the like from the mechanism parameter.
     params: tuple[object, ...] = ()
+    #: Everything else that a module may judge: the whole keys, and the state of the session.
+    #: Empty if one of them is not known.
+    whole: tuple[object, ...] = ()
+    #: A key that it used has a list of allowed mechanisms without this one.
+    forbidden: bool = False
 
 
 class _LastCall(threading.local):
@@ -98,53 +92,6 @@ class _LastCall(threading.local):
 
 
 last_call = _LastCall()
-
-#: Type, size and restrictions of the keys that exist, by handle. The recipes fill it.
-key_facts: dict[int, tuple[object, ...]] = {}
-
-#: What a key may be used for, by handle.
-key_uses: dict[int, frozenset[int]] = {}
-
-#: The use that each function needs of its keys. A key without it may be refused with any code.
-_NEEDED_USE: dict[str, tuple[int, ...]] = {
-    "C_DecapsulateKey": (int(CKA_DECAPSULATE),),
-    "C_DecryptInit": (int(CKA_DECRYPT),),
-    "C_DeriveKey": (int(CKA_DERIVE),),
-    "C_EncapsulateKey": (int(CKA_ENCAPSULATE),),
-    "C_EncryptInit": (int(CKA_ENCRYPT),),
-    "C_MessageDecryptInit": (int(CKA_DECRYPT),),
-    "C_MessageEncryptInit": (int(CKA_ENCRYPT),),
-    "C_MessageSignInit": (int(CKA_SIGN),),
-    "C_MessageVerifyInit": (int(CKA_VERIFY),),
-    "C_SignInit": (int(CKA_SIGN),),
-    "C_SignRecoverInit": (int(CKA_SIGN_RECOVER),),
-    "C_UnwrapKey": (int(CKA_UNWRAP),),
-    "C_UnwrapKeyAuthenticated": (int(CKA_UNWRAP),),
-    "C_VerifyInit": (int(CKA_VERIFY),),
-    "C_VerifyRecoverInit": (int(CKA_VERIFY_RECOVER),),
-    "C_VerifySignatureInit": (int(CKA_VERIFY),),
-    "C_WrapKey": (int(CKA_WRAP), int(CKA_EXTRACTABLE)),
-    "C_WrapKeyAuthenticated": (int(CKA_WRAP), int(CKA_EXTRACTABLE)),
-}
-
-
-def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | None:
-    """What matters to ``function`` about the key that it gets as its key number ``place``."""
-    facts = key_facts.get(handle)
-    needed = _NEEDED_USE.get(function, ())
-    if facts is None or place >= len(needed):
-        return facts
-    return (*facts, needed[place] in key_uses.get(handle, ()))
-
-
-def forget_key(handle: int) -> None:
-    """What was known about the key of ``handle`` is no longer true."""
-    key_facts.pop(handle, None)
-    key_uses.pop(handle, None)
-
-
-#: The session in which each of these keys was made: closing it may free their handles.
-_key_sessions: dict[int, int] = {}
 
 #: Every kind of request that the module accepted in this process. A module that accepted
 #: a request once and refuses the same kind later contradicts itself, however many tests
@@ -257,28 +204,24 @@ def share_object(entry: str) -> None:
         _run_memory.add_object(entry)
 
 
-def run_objects() -> list[str] | None:
-    """What `share_object` was given in this run so far, or None if nothing is shared."""
-    return None if _run_memory is None else _run_memory.objects()
+def run_objects() -> list[str]:
+    """What `share_object` was given in this run so far."""
+    return [] if _run_memory is None else _run_memory.objects()
 
 
-def is_known_key(facts: object) -> bool:
-    """Whether ``facts`` tell the type of a key and its size or curve."""
-    return (
-        isinstance(facts, tuple) and facts[0] is not None and any(f is not None for f in facts[1:4])
-    )
+def objects_are_shared() -> bool:
+    """Whether `share_object` keeps anything."""
+    return _run_memory is not None
 
 
-def _is_known(asked: Asked) -> bool:
-    """Whether ``asked`` says all that matters: an operation, and the type and size of its keys.
+def _is_operation(asked: Asked) -> bool:
+    """Whether the arguments of the call say all that matters.
 
     Calls that take a template are known only by the description that a recipe gives.
     """
-    if asked.mechanism is None or not (
+    return asked.mechanism is not None and (
         asked.function.endswith("Init") or asked.function == "C_WrapKey"
-    ):
-        return False
-    return all(is_known_key(facts) for facts in asked.keys)
+    )
 
 
 def _is_accepted_kind(kind: tuple[object, ...]) -> bool:
@@ -296,25 +239,10 @@ def _names_the_object(request: tuple[object, ...]) -> bool:
     )
 
 
-def new_handle(session: int, handle: int) -> None:
-    """The module made an object: what was known about an older one with its handle is over."""
-    forget_key(handle)
-    _key_sessions[handle] = session
-
-
-def handle_gone(handle: int) -> None:
-    """The object of ``handle`` was destroyed."""
-    forget_key(handle)
-    _key_sessions.pop(handle, None)
-
-
-def session_gone(session: int | None) -> None:
-    """``session``, or every session, was closed: the module may use its handles again."""
-    for handle in [h for h, home in _key_sessions.items() if session in (None, home)]:
-        handle_gone(handle)
-    if session is None:
-        key_facts.clear()
-        key_uses.clear()
+def _add(kind: tuple[object, ...]) -> None:
+    ever_accepted.add(kind)
+    if _run_memory is not None:
+        _run_memory.add(kind)
 
 
 def note_accepted(asked: Asked) -> None:
@@ -322,22 +250,29 @@ def note_accepted(asked: Asked) -> None:
     kind = tuple(asked)
     if kind in ever_accepted:
         return
-    ever_accepted.update({asked[:2], asked[:3], kind})
-    if _run_memory is not None and _is_known(asked):
-        _run_memory.add(kind)
+    ever_accepted.update({kind, asked[:3]})
+    if asked.mechanism is not None and asked[:2] not in ever_accepted:
+        _add(asked[:2])
+    ever_accepted.add(asked[:2])
+    if _is_operation(asked) and all(is_known_key(facts) for facts in asked.keys):
+        if asked[:4] not in ever_accepted:
+            _add(asked[:4])
+        if asked.whole and _run_memory is not None:
+            _run_memory.add(kind)
+    ever_accepted.add(asked[:4])
 
 
 def was_accepted(asked: Asked, rv: int) -> bool:
-    """Whether a refusal with ``rv`` contradicts an earlier success.
+    """Whether the module accepted a request of the kind that it refused with ``rv``.
 
     What is not known, such as the template of a call without a recipe, counts as equal:
     the refusal is then not excused.
     """
     if int(rv) in _ABOUT_THE_MECHANISM:
-        return asked[:2] in ever_accepted
-    if int(rv) == int(CKR_MECHANISM_PARAM_INVALID):
-        return tuple(asked) in ever_accepted
-    return asked[:3] in ever_accepted
+        return not asked.forbidden and _is_accepted_kind(asked[:2])
+    if int(rv) != int(CKR_MECHANISM_PARAM_INVALID) and asked[:3] in ever_accepted:
+        return True
+    return int(rv) in REFUSAL_RVS and _is_operation(asked) and _is_accepted_kind(asked[:4])
 
 
 def ckr_name(rv: int) -> str:
@@ -362,7 +297,6 @@ def expect_rv(
     operation: str | None = None,
     request: tuple[object, ...] | None = None,
     details: tuple[object, ...] = (),
-    comparable: bool = True,
 ) -> int:
     """Return rv if allowed, otherwise raise ``CkrAssertionError`` (an AssertionError).
 
@@ -370,16 +304,20 @@ def expect_rv(
     attribution; ``context`` stays message-only and unchanged. ``request``
     describes the whole request, so that its refusal can be told from the
     refusal of a similar one, such as another key size. ``details`` are what a module may
-    also dislike, such as the data in a mechanism parameter: only a request with the same
-    details is the same one. ``comparable`` is false when something that matters is not known,
-    such as the size of the key that was used: its refusal then contradicts nothing.
+    also dislike, such as the data in a mechanism parameter.
+
+    ``contradicts`` of the error needs a request that is the same in every respect, see
+    `known_state`.
     """
+    seen = last_call.seen
+    whole: tuple[object, ...] | None = ()
+    if request is not None and seen is not None and seen[0].function == request[0]:
+        whole = seen[0].whole or None  # None: something is not known, so nothing is the same
     if rv in allowed:
         if request is not None and rv == CKR_OK:
-            for kind in {request, (*request, *details)} - ever_accepted:
-                ever_accepted.add(kind)
-                if _run_memory is not None:
-                    _run_memory.add(kind)
+            kinds = {request} if whole is None else {request, (*request, details, whole)}
+            for kind in kinds - ever_accepted:
+                _add(kind)
         return rv
     msg = f"Unexpected CK_RV {ckr_name(rv)}"
     if context:
@@ -387,20 +325,20 @@ def expect_rv(
     allowed_names = ", ".join(ckr_name(value) for value in allowed)
     error = CkrAssertionError(f"{msg}; expected one of: {allowed_names}", rv, operation)
     error.wanted_ok = CKR_OK in allowed
-    seen, last_call.seen = last_call.seen, None
+    last_call.seen = None
     if seen is not None and seen[1] == int(rv):
         error.called, error.mechanism = seen[0][:2]
         error.accepted_before = was_accepted(seen[0], rv)
-        if request is None and int(rv) in REFUSAL_RVS and _is_known(seen[0]):
-            error.contradicts = _is_accepted_kind(tuple(seen[0]))
+        if request is None and int(rv) in REFUSAL_RVS and _is_operation(seen[0]):
+            error.contradicts = bool(seen[0].whole) and _is_accepted_kind(tuple(seen[0]))
     if request is not None:
-        whole = int(rv) in _ABOUT_THE_MECHANISM and error.accepted_before
+        gone = int(rv) in _ABOUT_THE_MECHANISM and error.accepted_before
         same = int(rv) in REFUSAL_RVS and _is_accepted_kind(request)
-        error.accepted_before = whole or same
+        error.accepted_before = gone or same
         # A refused import may be about a duplicate: its negotiation finds out.
         named = request[0] == "C_CreateObject" or _names_the_object(request)
-        whole_same = same and _is_accepted_kind((*request, *details))
-        error.contradicts = comparable and not named and whole_same
+        if same and not named and whole is not None:
+            error.contradicts = _is_accepted_kind((*request, details, whole))
     error.accepted_before = error.accepted_before or error.contradicts
     raise error
 
@@ -412,20 +350,13 @@ __all__ = [
     "share_accepted",
     "share_object",
     "run_objects",
+    "objects_are_shared",
     "ckr_name",
     "ever_accepted",
     "expect_rv",
-    "handle_gone",
-    "is_known_key",
     "is_standard_ckr",
-    "forget_key",
-    "key_facts",
-    "key_for",
-    "key_uses",
     "last_call",
-    "new_handle",
     "note_accepted",
-    "session_gone",
     "is_vendor_defined_ckr",
     "was_accepted",
 ]
