@@ -550,7 +550,7 @@ def test_a_module_that_stops_taking_one_size_fails(
     _strict(
         monkeypatch,
         lambda _live, attrs: (
-            ck.CKR_TEMPLATE_INCONSISTENT if broken[0] and len(attrs[ck.CKA_VALUE]) == 32 else None
+            ck.CKR_TEMPLATE_INCONSISTENT if broken[0] and len(attrs[ck.CKA_VALUE]) >= 32 else None
         ),
     )
     rs = _shared() if shared else _own()
@@ -558,9 +558,9 @@ def test_a_module_that_stops_taking_one_size_fails(
         negotiation.create_object_negotiated(rs, _key(bytes(range(size))))
     broken[0] = True
     negotiation.create_object_negotiated(rs, _key(bytes(range(16))))
-    for start in (40, 80):
+    for size in (32, 32, 40, 64):  # 40 and 64 bytes were never tried before
         with pytest.raises(pytest.fail.Exception, match="accepted earlier in the run"):
-            negotiation.create_object_negotiated(rs, _key(bytes(range(start, start + 32))))
+            negotiation.create_object_negotiated(rs, _key(bytes(range(50, 50 + size))))
 
 
 def test_requests_are_told_apart_and_keys_are_not_kept() -> None:

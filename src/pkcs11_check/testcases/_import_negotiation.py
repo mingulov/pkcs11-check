@@ -68,10 +68,11 @@ _import_label_counter = itertools.count(1)
 # to the full canonical-first sequence and re-learns.
 _IMPORT_SHAPE_WINNERS: dict[tuple[Any, ...], int] = {}
 
-# The last object that the module accepted, as it was sent and with its handle: for each kind
-# of request, each key type and each class. Sent again, it tells a module that stopped
-# working from one that does not take a certain size or attribute.
+# Objects that the module accepted, as they were sent and with their handles: the last one of
+# each kind of request, and by size for each class and key type. Sent again, one tells a
+# module that stopped working from one that does not take a certain size or attribute.
 _ACCEPTED: dict[tuple[Any, ...], tuple[dict[Any, Any], int]] = {}
+_ACCEPTED_SIZES: dict[tuple[Any, ...], dict[int, tuple[dict[Any, Any], int]]] = {}
 
 # Classes with key types of which the module accepted at least one object.
 _TAKEN_TYPES: set[tuple[Any, Any]] = set()
@@ -81,6 +82,7 @@ def reset_import_negotiation_cache() -> None:
     """Test hook: forget what was learned about the module."""
     _IMPORT_SHAPE_WINNERS.clear()
     _ACCEPTED.clear()
+    _ACCEPTED_SIZES.clear()
     _TAKEN_TYPES.clear()
 
 
@@ -192,8 +194,8 @@ def _accepts_ordinary_key(rs: Any, variants: Sequence[Mapping[Any, Any]], size: 
     return False
 
 
-def _kinds(rs: Any, base: Mapping[Any, Any]) -> tuple[tuple[Any, ...], ...]:
-    """Where to look for an accepted object like ``base``, the most similar one first.
+def _kinds(rs: Any, base: Mapping[Any, Any]) -> tuple[tuple[Any, ...], tuple[Any, ...], int]:
+    """The kind of request, the class and key type, and the size of ``base``.
 
     A test with its own session may be in another login state, so it is kept apart.
     """
@@ -201,8 +203,9 @@ def _kinds(rs: Any, base: Mapping[Any, Any]) -> tuple[tuple[Any, ...], ...]:
 
     named = {attr: value for attr, value in base.items() if attr not in (CKA_ID, CKA_LABEL)}
     shared = getattr(rs, "reopen", None) is not None
-    a_class, a_type = base.get(CKA_CLASS), base.get(CKA_KEY_TYPE)
-    return (shared, describe_request(named)), (shared, a_class, a_type), (shared, a_class)
+    a_type = (shared, base.get(CKA_CLASS), base.get(CKA_KEY_TYPE))
+    size = max((len(value) for value in named.values() if isinstance(value, bytes)), default=0)
+    return (shared, describe_request(named)), a_type, size
 
 
 def _learn(
@@ -211,9 +214,23 @@ def _learn(
     """Note that the module accepted ``sent``, which is form ``index`` of ``base``."""
     _IMPORT_SHAPE_WINNERS[_import_shape_key(base)] = index
     _TAKEN_TYPES.add((base.get(CKA_CLASS), base.get(CKA_KEY_TYPE)))
-    size = {CKA_VALUE: sent[CKA_VALUE]} if CKA_VALUE in sent else {}
-    for kind in _kinds(rs, {**base, **size}):
-        _ACCEPTED[kind] = (dict(sent), handle)
+    value = {CKA_VALUE: sent[CKA_VALUE]} if CKA_VALUE in sent else {}
+    kind, a_type, size = _kinds(rs, {**base, **value})
+    _ACCEPTED[kind] = _ACCEPTED_SIZES.setdefault(a_type, {})[size] = (dict(sent), handle)
+
+
+def _most_similar(rs: Any, base: Mapping[Any, Any]) -> tuple[dict[Any, Any], int] | None:
+    """The accepted object that is most like ``base``: the same kind, or the nearest size.
+
+    Without one of its key type, any object of its class will do.
+    """
+    kind, a_type, size = _kinds(rs, base)
+    if kind in _ACCEPTED:
+        return _ACCEPTED[kind]
+    sizes = _ACCEPTED_SIZES.get(a_type) or next(
+        (found for other, found in _ACCEPTED_SIZES.items() if other[:2] == a_type[:2]), None
+    )
+    return None if sizes is None else sizes[min(sizes, key=lambda known: abs(known - size))]
 
 
 def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) -> bool:
@@ -231,7 +248,7 @@ def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) ->
         read_attributes,
     )
 
-    found = next((_ACCEPTED[kind] for kind in _kinds(rs, base) if kind in _ACCEPTED), None)
+    found = _most_similar(rs, base)
     if found is None:
         return False
     again, earlier = dict(found[0]), found[1]
