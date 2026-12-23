@@ -32,6 +32,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -78,6 +79,7 @@ from pkcs11_check.testcases._attribute_values import (
     require_bool_attr,
     token_default_property,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -261,7 +263,19 @@ class TestKeyPairDefaults:
 
     @pytest.fixture()
     def rsa_keypair(self, p11_raw_session: Any) -> Any:
-        """Request sign/decrypt usage and its public counterparts, not CKA_PRIVATE."""
+        """Request sign/decrypt usage and its public counterparts, not CKA_PRIVATE.
+
+        These tests read other attributes, so a pair with one use will do.
+        """
+        rs = p11_raw_session
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        yield rs, pub, priv
+        destroy_quietly(rs.raw, rs.sh, pub)
+        destroy_quietly(rs.raw, rs.sh, priv)
+
+    @pytest.fixture()
+    def rsa_keypair_all_uses(self, p11_raw_session: Any) -> Any:
+        """For the tests of the use attributes: sign and decrypt, or no pair at all."""
         rs = p11_raw_session
         pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
         yield rs, pub, priv
@@ -362,33 +376,33 @@ class TestKeyPairDefaults:
                 token_default_property(CKA_PRIVATE, val, object_class="CKO_PRIVATE_KEY")
             )
 
-    def test_public_key_encrypt_is_bool(self, rsa_keypair: Any) -> None:
+    def test_public_key_encrypt_is_bool(self, rsa_keypair_all_uses: Any) -> None:
         """Public key CKA_ENCRYPT is a boolean."""
-        rs, pub, _priv = rsa_keypair
+        rs, pub, _priv = rsa_keypair_all_uses
         val = _read_attr(rs.raw, rs.sh, pub, CKA_ENCRYPT)
         if val is MISSING_ATTRIBUTE:
             return
         assert isinstance(val, bool)
 
-    def test_public_key_verify_is_bool(self, rsa_keypair: Any) -> None:
+    def test_public_key_verify_is_bool(self, rsa_keypair_all_uses: Any) -> None:
         """Public key CKA_VERIFY is a boolean."""
-        rs, pub, _priv = rsa_keypair
+        rs, pub, _priv = rsa_keypair_all_uses
         val = _read_attr(rs.raw, rs.sh, pub, CKA_VERIFY)
         if val is MISSING_ATTRIBUTE:
             return
         assert isinstance(val, bool)
 
-    def test_private_key_sign_is_bool(self, rsa_keypair: Any) -> None:
+    def test_private_key_sign_is_bool(self, rsa_keypair_all_uses: Any) -> None:
         """Private key CKA_SIGN is a boolean."""
-        rs, _pub, priv = rsa_keypair
+        rs, _pub, priv = rsa_keypair_all_uses
         val = _read_attr(rs.raw, rs.sh, priv, CKA_SIGN)
         if val is MISSING_ATTRIBUTE:
             return
         assert isinstance(val, bool)
 
-    def test_private_key_decrypt_is_bool(self, rsa_keypair: Any) -> None:
+    def test_private_key_decrypt_is_bool(self, rsa_keypair_all_uses: Any) -> None:
         """Private key CKA_DECRYPT is a boolean."""
-        rs, _pub, priv = rsa_keypair
+        rs, _pub, priv = rsa_keypair_all_uses
         val = _read_attr(rs.raw, rs.sh, priv, CKA_DECRYPT)
         if val is MISSING_ATTRIBUTE:
             return
@@ -866,7 +880,9 @@ class TestOmittedUsageFlagDefaults:
             inventory_failed = False
             inventory_rv: int | None = None
             try:
-                inventory_after = find_objects_exhaustive(rs.raw, rs.sh)
+                inventory_after = find_objects_exhaustive(
+                    rs.raw, rs.sh, known=(*inventory_before, *returned(rv, out_value))
+                )
                 proved_new, unproved_new = partition_proved_new(
                     rs.raw,
                     rs.sh,

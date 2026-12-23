@@ -111,7 +111,7 @@ from pkcs11_check.testcases._error_tuples import (
 from pkcs11_check.testcases.ckr._ckr_spec import CkrExpectation
 
 # ---------------------------------------------------------------------------
-# Spec tables - Encrypt family
+# Spec tables - Encrypt family (Sec.5.8)
 # ---------------------------------------------------------------------------
 
 CKR_ENCRYPT: dict[str, CkrExpectation] = {
@@ -477,7 +477,7 @@ CKR_ENCRYPT: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Decrypt family (Sec.5.9)
+# Spec tables - Decrypt family (Sec.5.10)
 # ---------------------------------------------------------------------------
 
 # Decrypt compat tuple: encrypted data errors + universal data errors
@@ -993,7 +993,7 @@ CKR_DECRYPT: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Sign family (Sec.5.10)
+# Spec tables - Sign family (Sec.5.13)
 # ---------------------------------------------------------------------------
 
 CKR_SIGN: dict[str, CkrExpectation] = {
@@ -1629,7 +1629,7 @@ CKR_SIGN: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Verify family (Sec.5.11)
+# Spec tables - Verify family (Sec.5.15)
 # ---------------------------------------------------------------------------
 
 CKR_VERIFY: dict[str, CkrExpectation] = {
@@ -2811,7 +2811,7 @@ CKR_DIGEST: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Key Generation family (Sec.5.14)
+# Spec tables - Key Generation family (Sec.5.18)
 # ---------------------------------------------------------------------------
 
 CKR_KEYGEN: dict[str, CkrExpectation] = {
@@ -3119,7 +3119,7 @@ CKR_KEYGEN: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Derive family (Sec.5.14.5)
+# Spec tables - Derive family (Sec.5.18.5)
 # ---------------------------------------------------------------------------
 
 CKR_DERIVE: dict[str, CkrExpectation] = {
@@ -3343,7 +3343,7 @@ CKR_DERIVE: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - KEM family (Sec.5.14.7-5.14.8, v3.2 only)
+# Spec tables - KEM family (Sec.5.18.8-5.18.9, v3.2 only)
 # ---------------------------------------------------------------------------
 
 CKR_KEM: dict[str, CkrExpectation] = {
@@ -3357,7 +3357,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_TEMPLATE_INCONSISTENT,
             *MECHANISM_ERRORS[1:],
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
     ),
     "encap_key_type_inconsistent": CkrExpectation(
         function="C_EncapsulateKey",
@@ -3374,7 +3374,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             # handle resolves as invalid instead of producing CKR_KEY_TYPE_INCONSISTENT.
             CKR_KEY_HANDLE_INVALID,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
     ),
     # --- C_DecapsulateKey errors ---
     "decap_mechanism_invalid": CkrExpectation(
@@ -3386,7 +3386,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_TEMPLATE_INCONSISTENT,
             *MECHANISM_ERRORS[1:],
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
     ),
     "decap_ciphertext_invalid": CkrExpectation(
         function="C_DecapsulateKey",
@@ -3399,7 +3399,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_TEMPLATE_INCONSISTENT,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         allow_success=True,  # ML-KEM implicit rejection may produce a key anyway
     ),
     "encap_mechanism_param_invalid": CkrExpectation(
@@ -3412,21 +3412,21 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_ARGUMENTS_BAD,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
     ),
     "encap_key_handle_invalid": CkrExpectation(
         function="C_EncapsulateKey",
         condition="destroyed_public_key_handle",
         spec_ckr=CKR_KEY_HANDLE_INVALID,
         compat_tuple=HANDLE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
     ),
     "encap_operation_active": CkrExpectation(
         function="C_EncapsulateKey",
         condition="encapsulate_while_operation_active",
         spec_ckr=CKR_OPERATION_ACTIVE,
         compat_tuple=(CKR_OPERATION_ACTIVE, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Tested via test_ckr_raw_state.py
     ),
     "encap_template_incomplete": CkrExpectation(
@@ -3434,28 +3434,28 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="missing_output_key_attrs",
         spec_ckr=CKR_TEMPLATE_INCOMPLETE,
         compat_tuple=TEMPLATE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
     ),
     "encap_key_size_range": CkrExpectation(
         function="C_EncapsulateKey",
         condition="output_key_size_invalid",
         spec_ckr=CKR_KEY_SIZE_RANGE,
         compat_tuple=KEY_SIZE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
     ),
     "decap_key_handle_invalid": CkrExpectation(
         function="C_DecapsulateKey",
         condition="destroyed_private_key_handle",
         spec_ckr=CKR_KEY_HANDLE_INVALID,
         compat_tuple=HANDLE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
     ),
     "decap_operation_active": CkrExpectation(
         function="C_DecapsulateKey",
         condition="decapsulate_while_operation_active",
         spec_ckr=CKR_OPERATION_ACTIVE,
         compat_tuple=(CKR_OPERATION_ACTIVE, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Tested via test_ckr_raw_state.py
     ),
     "decap_template_incomplete": CkrExpectation(
@@ -3463,7 +3463,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="missing_output_key_attrs",
         spec_ckr=CKR_TEMPLATE_INCOMPLETE,
         compat_tuple=TEMPLATE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
     ),
     "decap_key_type_inconsistent": CkrExpectation(
         function="C_DecapsulateKey",
@@ -3476,7 +3476,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_ARGUMENTS_BAD,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
     ),
     "decap_mechanism_param_invalid": CkrExpectation(
         function="C_DecapsulateKey",
@@ -3488,7 +3488,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_ARGUMENTS_BAD,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
     ),
     # --- Missing v2.40 entries ---
     "encap_arguments_bad": CkrExpectation(
@@ -3496,7 +3496,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="NULL_pointer_argument",
         spec_ckr=CKR_ARGUMENTS_BAD,
         compat_tuple=(CKR_ARGUMENTS_BAD, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Tested via test_ckr_raw_args_bad.py
     ),
     "encap_attribute_read_only": CkrExpectation(
@@ -3509,7 +3509,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_TEMPLATE_INCONSISTENT,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11 with R/O session
     ),
     "encap_attribute_type_invalid": CkrExpectation(
@@ -3517,7 +3517,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="unknown_attribute_type",
         spec_ckr=CKR_ATTRIBUTE_TYPE_INVALID,
         compat_tuple=TEMPLATE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11
     ),
     "encap_attribute_value_invalid": CkrExpectation(
@@ -3525,7 +3525,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="invalid_attribute_value",
         spec_ckr=CKR_ATTRIBUTE_VALUE_INVALID,
         compat_tuple=TEMPLATE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11
     ),
     "encap_curve_not_supported": CkrExpectation(
@@ -3538,7 +3538,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_ATTRIBUTE_VALUE_INVALID,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11
     ),
     "encap_domain_params_invalid": CkrExpectation(
@@ -3551,7 +3551,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_ATTRIBUTE_VALUE_INVALID,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11
     ),
     "encap_function_canceled": CkrExpectation(
@@ -3559,7 +3559,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="operation_canceled_by_callback",
         spec_ckr=CKR_FUNCTION_CANCELED,
         compat_tuple=(CKR_FUNCTION_CANCELED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=False,  # Requires registered callback - not exposed by python-pkcs11
         # Untestable: requires CKN_SURRENDER callback returning CKR_CANCEL
     ),
@@ -3572,7 +3572,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_ATTRIBUTE_VALUE_INVALID,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11
     ),
     "encap_pin_expired": CkrExpectation(
@@ -3580,7 +3580,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="PIN_has_expired",
         spec_ckr=CKR_PIN_EXPIRED,
         compat_tuple=(CKR_PIN_EXPIRED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=False,  # Requires token with PIN expiration policy
         # Untestable: cannot force PIN expiry on software tokens
     ),
@@ -3589,7 +3589,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="token_object_in_read_only_session",
         spec_ckr=CKR_SESSION_READ_ONLY,
         compat_tuple=(CKR_SESSION_READ_ONLY, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11 with R/O session
     ),
     "encap_template_inconsistent": CkrExpectation(
@@ -3597,7 +3597,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="conflicting_template_attributes",
         spec_ckr=CKR_TEMPLATE_INCONSISTENT,
         compat_tuple=TEMPLATE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11
     ),
     "encap_token_write_protected": CkrExpectation(
@@ -3605,7 +3605,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="token_is_write_protected",
         spec_ckr=CKR_TOKEN_WRITE_PROTECTED,
         compat_tuple=(CKR_TOKEN_WRITE_PROTECTED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11 with R/O session
     ),
     "encap_user_not_logged_in": CkrExpectation(
@@ -3613,7 +3613,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="requires_login",
         spec_ckr=CKR_USER_NOT_LOGGED_IN,
         compat_tuple=(CKR_USER_NOT_LOGGED_IN, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.8",
         testable=True,  # Testable via RawPKCS11 without login
     ),
     "decap_arguments_bad": CkrExpectation(
@@ -3621,7 +3621,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="NULL_pointer_argument",
         spec_ckr=CKR_ARGUMENTS_BAD,
         compat_tuple=(CKR_ARGUMENTS_BAD, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Tested via test_ckr_raw_args_bad.py
     ),
     "decap_attribute_read_only": CkrExpectation(
@@ -3634,7 +3634,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_TEMPLATE_INCONSISTENT,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11 with R/O session
     ),
     "decap_attribute_type_invalid": CkrExpectation(
@@ -3642,7 +3642,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="unknown_attribute_type",
         spec_ckr=CKR_ATTRIBUTE_TYPE_INVALID,
         compat_tuple=TEMPLATE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_attribute_value_invalid": CkrExpectation(
@@ -3650,7 +3650,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="invalid_attribute_value",
         spec_ckr=CKR_ATTRIBUTE_VALUE_INVALID,
         compat_tuple=TEMPLATE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_buffer_too_small": CkrExpectation(
@@ -3658,7 +3658,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="output_buffer_too_small",
         spec_ckr=CKR_BUFFER_TOO_SMALL,
         compat_tuple=(CKR_BUFFER_TOO_SMALL, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Tested via test_ckr_raw_buffer.py
     ),
     "decap_curve_not_supported": CkrExpectation(
@@ -3671,7 +3671,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_ATTRIBUTE_VALUE_INVALID,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_domain_params_invalid": CkrExpectation(
@@ -3684,7 +3684,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_ATTRIBUTE_VALUE_INVALID,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_function_canceled": CkrExpectation(
@@ -3692,7 +3692,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="operation_canceled_by_callback",
         spec_ckr=CKR_FUNCTION_CANCELED,
         compat_tuple=(CKR_FUNCTION_CANCELED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=False,  # Requires registered callback - not exposed by python-pkcs11
         # Untestable: requires CKN_SURRENDER callback returning CKR_CANCEL
     ),
@@ -3705,7 +3705,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_ATTRIBUTE_VALUE_INVALID,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_pin_expired": CkrExpectation(
@@ -3713,7 +3713,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="PIN_has_expired",
         spec_ckr=CKR_PIN_EXPIRED,
         compat_tuple=(CKR_PIN_EXPIRED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=False,  # Requires token with PIN expiration policy
         # Untestable: cannot force PIN expiry on software tokens
     ),
@@ -3722,7 +3722,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="token_object_in_read_only_session",
         spec_ckr=CKR_SESSION_READ_ONLY,
         compat_tuple=(CKR_SESSION_READ_ONLY, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11 with R/O session
     ),
     "decap_template_inconsistent": CkrExpectation(
@@ -3730,7 +3730,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="conflicting_template_attributes",
         spec_ckr=CKR_TEMPLATE_INCONSISTENT,
         compat_tuple=TEMPLATE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_token_write_protected": CkrExpectation(
@@ -3738,7 +3738,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="token_is_write_protected",
         spec_ckr=CKR_TOKEN_WRITE_PROTECTED,
         compat_tuple=(CKR_TOKEN_WRITE_PROTECTED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11 with R/O session
     ),
     "decap_unwrapping_key_handle_invalid": CkrExpectation(
@@ -3750,7 +3750,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_KEY_HANDLE_INVALID,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_unwrapping_key_size_range": CkrExpectation(
@@ -3758,7 +3758,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="private_key_size_out_of_range",
         spec_ckr=CKR_UNWRAPPING_KEY_SIZE_RANGE,
         compat_tuple=(CKR_UNWRAPPING_KEY_SIZE_RANGE, CKR_KEY_SIZE_RANGE, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_unwrapping_key_type_inconsistent": CkrExpectation(
@@ -3770,7 +3770,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
             CKR_KEY_TYPE_INCONSISTENT,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_user_not_logged_in": CkrExpectation(
@@ -3778,7 +3778,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="requires_login",
         spec_ckr=CKR_USER_NOT_LOGGED_IN,
         compat_tuple=(CKR_USER_NOT_LOGGED_IN, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11 without login
     ),
     "decap_wrapped_key_invalid": CkrExpectation(
@@ -3786,7 +3786,7 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="invalid_ciphertext_data",
         spec_ckr=CKR_WRAPPED_KEY_INVALID,
         compat_tuple=(CKR_WRAPPED_KEY_INVALID, CKR_WRAPPED_KEY_LEN_RANGE, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
     "decap_wrapped_key_len_range": CkrExpectation(
@@ -3794,14 +3794,14 @@ CKR_KEM: dict[str, CkrExpectation] = {
         condition="ciphertext_wrong_length",
         spec_ckr=CKR_WRAPPED_KEY_LEN_RANGE,
         compat_tuple=(CKR_WRAPPED_KEY_LEN_RANGE, CKR_WRAPPED_KEY_INVALID, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.14.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.18.9",
         testable=True,  # Testable via RawPKCS11
     ),
 }
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Wrap/Unwrap family (Sec.5.14.3-5.14.4)
+# Spec tables - Wrap/Unwrap family (Sec.5.18.3-5.18.4)
 # ---------------------------------------------------------------------------
 
 CKR_WRAP: dict[str, CkrExpectation] = {
@@ -5114,7 +5114,7 @@ CKR_SESSION: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Random (Sec.5.18)
+# Spec tables - Random (Sec.5.19)
 # ---------------------------------------------------------------------------
 
 CKR_RANDOM: dict[str, CkrExpectation] = {
@@ -5248,7 +5248,7 @@ CKR_RANDOM: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Operation State (Sec.5.6.5-5.6.6)
+# Spec tables - Operation State (Sec.5.6.6-5.6.7)
 # ---------------------------------------------------------------------------
 
 CKR_STATE: dict[str, CkrExpectation] = {
@@ -5880,7 +5880,7 @@ CKR_GENERAL: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Verify Signature family (v3.2, Sec.5.11)
+# Spec tables - Verify Signature family (v3.2, Sec.5.15.7-5.15.10)
 # ---------------------------------------------------------------------------
 
 CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
@@ -5890,7 +5890,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="NULL_pointer_argument",
         spec_ckr=CKR_ARGUMENTS_BAD,
         compat_tuple=(CKR_ARGUMENTS_BAD, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_init_function_canceled": CkrExpectation(
@@ -5898,7 +5898,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="operation_canceled_by_callback",
         spec_ckr=CKR_FUNCTION_CANCELED,
         compat_tuple=(CKR_FUNCTION_CANCELED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=False,  # Requires registered callback - not exposed by python-pkcs11
         # Untestable: requires CKN_SURRENDER callback returning CKR_CANCEL
     ),
@@ -5912,7 +5912,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
             CKR_MECHANISM_INVALID,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_init_key_handle_invalid": CkrExpectation(
@@ -5920,7 +5920,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="invalid_key_handle",
         spec_ckr=CKR_KEY_HANDLE_INVALID,
         compat_tuple=HANDLE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_init_key_size_range": CkrExpectation(
@@ -5928,7 +5928,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="key_size_out_of_range",
         spec_ckr=CKR_KEY_SIZE_RANGE,
         compat_tuple=KEY_SIZE_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_init_key_type_inconsistent": CkrExpectation(
@@ -5941,7 +5941,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
             CKR_KEY_FUNCTION_NOT_PERMITTED,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_init_mechanism_invalid": CkrExpectation(
@@ -5949,7 +5949,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="mechanism_not_supported",
         spec_ckr=CKR_MECHANISM_INVALID,
         compat_tuple=MECHANISM_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_init_mechanism_param_invalid": CkrExpectation(
@@ -5962,7 +5962,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
             CKR_ARGUMENTS_BAD,
             CKR_FUNCTION_FAILED,
         ),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_init_operation_active": CkrExpectation(
@@ -5970,7 +5970,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="operation_already_active",
         spec_ckr=CKR_OPERATION_ACTIVE,
         compat_tuple=(CKR_OPERATION_ACTIVE, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_init_operation_cancel_failed": CkrExpectation(
@@ -5978,7 +5978,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="cannot_cancel_active_operation",
         spec_ckr=CKR_OPERATION_CANCEL_FAILED,
         compat_tuple=(CKR_OPERATION_CANCEL_FAILED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=False,  # v3.2 - not widely implemented
         # Untestable: requires active operation that refuses cancellation
     ),
@@ -5987,7 +5987,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="PIN_has_expired",
         spec_ckr=CKR_PIN_EXPIRED,
         compat_tuple=(CKR_PIN_EXPIRED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=False,  # Requires token with PIN expiration policy
         # Untestable: cannot force PIN expiry on software tokens
     ),
@@ -5996,7 +5996,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="signature_length_out_of_range",
         spec_ckr=CKR_SIGNATURE_LEN_RANGE,
         compat_tuple=(CKR_SIGNATURE_LEN_RANGE, CKR_SIGNATURE_INVALID, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_init_user_not_logged_in": CkrExpectation(
@@ -6004,7 +6004,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="requires_login",
         spec_ckr=CKR_USER_NOT_LOGGED_IN,
         compat_tuple=(CKR_USER_NOT_LOGGED_IN, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.7",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.7",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     # --- C_VerifySignature errors ---
@@ -6013,7 +6013,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="NULL_pointer_argument",
         spec_ckr=CKR_ARGUMENTS_BAD,
         compat_tuple=(CKR_ARGUMENTS_BAD, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.8",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_data_invalid": CkrExpectation(
@@ -6021,7 +6021,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="invalid_data_content",
         spec_ckr=CKR_DATA_INVALID,
         compat_tuple=DATA_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.11.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.8",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_data_len_range": CkrExpectation(
@@ -6029,7 +6029,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="data_length_out_of_range",
         spec_ckr=CKR_DATA_LEN_RANGE,
         compat_tuple=DATA_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.11.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.8",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_function_canceled": CkrExpectation(
@@ -6037,7 +6037,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="operation_canceled_by_callback",
         spec_ckr=CKR_FUNCTION_CANCELED,
         compat_tuple=(CKR_FUNCTION_CANCELED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.8",
         testable=False,  # Requires registered callback - not exposed by python-pkcs11
         # Untestable: requires CKN_SURRENDER callback returning CKR_CANCEL
     ),
@@ -6046,7 +6046,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="no_prior_C_VerifySignatureInit",
         spec_ckr=CKR_OPERATION_NOT_INITIALIZED,
         compat_tuple=(CKR_OPERATION_NOT_INITIALIZED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.8",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_signature_invalid": CkrExpectation(
@@ -6054,7 +6054,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="signature_verification_failed",
         spec_ckr=CKR_SIGNATURE_INVALID,
         compat_tuple=(CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.8",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_signature_len_range": CkrExpectation(
@@ -6062,7 +6062,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="signature_length_out_of_range",
         spec_ckr=CKR_SIGNATURE_LEN_RANGE,
         compat_tuple=(CKR_SIGNATURE_LEN_RANGE, CKR_SIGNATURE_INVALID, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.8",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_token_resource_exceeded": CkrExpectation(
@@ -6070,7 +6070,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="token_resource_limit_reached",
         spec_ckr=CKR_TOKEN_RESOURCE_EXCEEDED,
         compat_tuple=(CKR_TOKEN_RESOURCE_EXCEEDED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.8",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.8",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     # --- C_VerifySignatureUpdate errors ---
@@ -6079,7 +6079,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="NULL_pointer_argument",
         spec_ckr=CKR_ARGUMENTS_BAD,
         compat_tuple=(CKR_ARGUMENTS_BAD, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.9",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.9",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_update_data_len_range": CkrExpectation(
@@ -6087,7 +6087,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="data_length_out_of_range",
         spec_ckr=CKR_DATA_LEN_RANGE,
         compat_tuple=DATA_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.11.9",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.9",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_update_function_canceled": CkrExpectation(
@@ -6095,7 +6095,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="operation_canceled_by_callback",
         spec_ckr=CKR_FUNCTION_CANCELED,
         compat_tuple=(CKR_FUNCTION_CANCELED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.9",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.9",
         testable=False,  # Requires registered callback - not exposed by python-pkcs11
         # Untestable: requires CKN_SURRENDER callback returning CKR_CANCEL
     ),
@@ -6104,7 +6104,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="no_prior_C_VerifySignatureInit",
         spec_ckr=CKR_OPERATION_NOT_INITIALIZED,
         compat_tuple=(CKR_OPERATION_NOT_INITIALIZED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.9",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.9",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_update_token_resource_exceeded": CkrExpectation(
@@ -6112,7 +6112,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="token_resource_limit_reached",
         spec_ckr=CKR_TOKEN_RESOURCE_EXCEEDED,
         compat_tuple=(CKR_TOKEN_RESOURCE_EXCEEDED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.9",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.9",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     # --- C_VerifySignatureFinal errors ---
@@ -6121,7 +6121,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="NULL_pointer_argument",
         spec_ckr=CKR_ARGUMENTS_BAD,
         compat_tuple=(CKR_ARGUMENTS_BAD, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.10",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.10",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_final_data_len_range": CkrExpectation(
@@ -6129,7 +6129,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="data_length_out_of_range",
         spec_ckr=CKR_DATA_LEN_RANGE,
         compat_tuple=DATA_ERRORS,
-        spec_ref="PKCS#11 v3.2 Sec.5.11.10",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.10",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_final_function_canceled": CkrExpectation(
@@ -6137,7 +6137,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="operation_canceled_by_callback",
         spec_ckr=CKR_FUNCTION_CANCELED,
         compat_tuple=(CKR_FUNCTION_CANCELED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.10",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.10",
         testable=False,  # Requires registered callback - not exposed by python-pkcs11
         # Untestable: requires CKN_SURRENDER callback returning CKR_CANCEL
     ),
@@ -6146,7 +6146,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="no_prior_C_VerifySignatureInit",
         spec_ckr=CKR_OPERATION_NOT_INITIALIZED,
         compat_tuple=(CKR_OPERATION_NOT_INITIALIZED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.10",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.10",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_final_signature_invalid": CkrExpectation(
@@ -6154,7 +6154,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="signature_verification_failed",
         spec_ckr=CKR_SIGNATURE_INVALID,
         compat_tuple=(CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.10",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.10",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_final_signature_len_range": CkrExpectation(
@@ -6162,7 +6162,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="signature_length_out_of_range",
         spec_ckr=CKR_SIGNATURE_LEN_RANGE,
         compat_tuple=(CKR_SIGNATURE_LEN_RANGE, CKR_SIGNATURE_INVALID, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.10",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.10",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_final_token_resource_exceeded": CkrExpectation(
@@ -6170,7 +6170,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="token_resource_limit_reached",
         spec_ckr=CKR_TOKEN_RESOURCE_EXCEEDED,
         compat_tuple=(CKR_TOKEN_RESOURCE_EXCEEDED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.10",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.10",
         testable=True,  # Testable on v3.0+ modules via RawPKCS11 + funclist3_ptr
     ),
     "verify_signature_final_operation_not_validated": CkrExpectation(
@@ -6178,7 +6178,7 @@ CKR_VERIFY_SIGNATURE: dict[str, CkrExpectation] = {
         condition="operation_not_validated",
         spec_ckr=CKR_OPERATION_NOT_VALIDATED,
         compat_tuple=(CKR_OPERATION_NOT_VALIDATED, CKR_FUNCTION_FAILED),
-        spec_ref="PKCS#11 v3.2 Sec.5.11.10",
+        spec_ref="PKCS#11 v3.2 Sec.5.15.10",
         testable=False,  # v3.1+ - requires C_Verify without prior validation, not widely supported
         # Untestable: requires calling C_VerifySignatureFinal on a v3.1+ session
         # that has not been validated via C_Verify, which is not supported by most modules
@@ -7774,7 +7774,7 @@ CKR_MSG_VERIFY: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Wrap Authenticated family (v3.0, Sec.5.14)
+# Spec tables - Wrap Authenticated family (v3.2, Sec.5.18.6-5.18.7)
 # ---------------------------------------------------------------------------
 
 CKR_WRAP_AUTH: dict[str, CkrExpectation] = {
@@ -7982,7 +7982,7 @@ CKR_WRAP_AUTH: dict[str, CkrExpectation] = {
 
 
 # ---------------------------------------------------------------------------
-# Spec tables - Async family (v3.0, Sec.5.21)
+# Spec tables - Async family (v3.2, Sec.5.21)
 # ---------------------------------------------------------------------------
 
 CKR_ASYNC: dict[str, CkrExpectation] = {

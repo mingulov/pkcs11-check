@@ -75,6 +75,7 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
 )
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_export import rsa_public_key_from_attrs_or_xfail
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -222,8 +223,9 @@ class TestSessionObjects:
             # missing label belonged to "multi-1"/"multi-2", so it must disable only this
             # dependent oracle, not surface as a hard AssertionError (contract rule 4).
             if not label_omitted:
-                assert "multi-1" in labels
-                assert "multi-2" in labels
+                # Not the labels found: they may be those of the user.
+                missing = [name for name in ("multi-1", "multi-2") if name not in labels]
+                assert missing == [], "objects missing from the search"
         finally:
             destroy_quietly(rs.raw, rs.sh, k1)
             if k2:
@@ -277,7 +279,7 @@ class TestKeyPairAttributes:
     def test_rsa_keypair_attributes(self, p11_raw_session: Any) -> None:
         """RSA key pair has correct object classes."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             pub_attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_CLASS, CKA_KEY_TYPE])
             priv_attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_CLASS, CKA_KEY_TYPE])
@@ -328,7 +330,7 @@ class TestKeyPairAttributes:
     def test_rsa_modulus_readable(self, p11_raw_session: Any) -> None:
         """RSA public key modulus is readable and correct size."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS])
             modulus = attr_or_record(
@@ -347,7 +349,7 @@ class TestKeyPairAttributes:
     def test_rsa_public_exponent(self, p11_raw_session: Any) -> None:
         """RSA public exponent is readable and typical value."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_PUBLIC_EXPONENT])
             exp = attr_or_record(
@@ -439,7 +441,7 @@ class TestKeyImportExport:
         """Import an RSA public key from modulus + exponent."""
         rs = p11_raw_session
         skip_unless_create_object_supported(rs)
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
             modulus = attr_or_record(
@@ -510,6 +512,7 @@ class TestKeyImportExport:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.SIGN,
             private_attrs={CKA_SIGN: True},
         )
         try:
@@ -1314,7 +1317,7 @@ class TestAttributeValueEncodings:
         """Public tables without CKA_VALUE must refuse it, never serve SPKI."""
         rs = p11_raw_session
         if family == "rsa":
-            pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+            pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         elif family == "ec":
             pub, priv = gen_ec_keypair_or_xfail(rs, encode_named_curve_parameters("secp256r1"))
         elif family == "edwards":

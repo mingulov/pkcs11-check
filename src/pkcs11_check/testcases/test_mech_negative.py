@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -210,14 +211,6 @@ try:
 except ImportError:
     pass
 
-_DERIVE_AES_ECB_ENCRYPT_DATA_ID: int = 0
-try:
-    from pkcs11_check.raw.types_std import CKM_AES_ECB_ENCRYPT_DATA
-
-    _DERIVE_AES_ECB_ENCRYPT_DATA_ID = int(CKM_AES_ECB_ENCRYPT_DATA)
-except ImportError:
-    pass
-
 _DERIVED_GENERIC_SECRET_ATTRS: dict[int, Any] = {
     CKA_CLASS: CKO_SECRET_KEY,
     CKA_KEY_TYPE: CKK_GENERIC_SECRET,
@@ -236,8 +229,6 @@ def _derive_negative_param_or_skip(
     mech_id = int(entry.mech_id)
     if mech_id in _DERIVE_SHA_KEY_DERIV_MECHS:
         return None, []
-    if _DERIVE_AES_ECB_ENCRYPT_DATA_ID and mech_id == _DERIVE_AES_ECB_ENCRYPT_DATA_ID:
-        return mech_string_data(CKM(mech_id), b"derive__test__01"), []
     if mech_id in _DERIVE_STRING_DATA_MECHS:
         return mech_string_data(CKM(mech_id), b"pkcs11-check-derive"), []
     if _DERIVE_EXTRACT_MECH_ID and mech_id == _DERIVE_EXTRACT_MECH_ID:
@@ -258,6 +249,9 @@ def _derive_negative_param_or_skip(
             ctypes.string_at(ctypes.addressof(handle_ctype), ctypes.sizeof(handle_ctype))
         )
         return mech_bytes(CKM(mech_id), param_bytes), [addon_key]
+    if entry.mech_name.endswith("_ECB_ENCRYPT_DATA"):
+        # One block of the largest block size, a multiple of the 8-byte DES block too.
+        return mech_string_data(CKM(mech_id), b"derive__test__01"), []
     pytest.skip(f"{entry.mech_name}: registry derive negative needs dedicated params")
 
 
@@ -275,6 +269,13 @@ def _skip_if_not_required_param_registry_case(entry: MechEntry) -> None:
         pytest.skip(f"{entry.mech_name}: no registry config")
     if not config.param_required:
         pytest.skip(f"{entry.mech_name}: mechanism params are not required")
+
+
+def _skip_if_null_param_is_not_refusable(entry: MechEntry) -> None:
+    """An OTP parameter may hold no entries, so a refusal of NULL is not specified."""
+    config = entry.config
+    if config is not None and config.param_recipe.style == "otp":
+        pytest.skip(f"{entry.mech_name}: refusal of a NULL OTP parameter is not specified")
 
 
 def _finish_digest_after_unexpected_ok(rs: RawSession) -> None:
@@ -377,7 +378,7 @@ class TestWrongKeyType:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA keygen not supported")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             mech = mech_simple(CKM_AES_ECB)
             # Use the RSA private key handle with an AES mechanism
@@ -415,7 +416,7 @@ class TestWrongKeyType:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA keygen not supported")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             mech = mech_simple(CKM_ECDSA)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
@@ -432,7 +433,7 @@ class TestWrongKeyType:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA keygen not supported")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             mech = mech_simple(CKM_SHA256_HMAC)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
@@ -837,6 +838,7 @@ class TestBadParameters:
         rs = p11_raw_session
         entry = mech_sign_entry
         _skip_if_not_required_param_registry_case(entry)
+        _skip_if_null_param_is_not_refusable(entry)
         config = entry.config
         assert config is not None
 
@@ -883,6 +885,7 @@ class TestBadParameters:
         rs = p11_raw_session
         entry = mech_sign_entry
         _skip_if_not_required_param_registry_case(entry)
+        _skip_if_null_param_is_not_refusable(entry)
         config = entry.config
         assert config is not None
 

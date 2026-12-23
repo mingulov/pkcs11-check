@@ -1405,6 +1405,8 @@ def test_process_observations_survive_replacement_and_resume(
     # Task 3 exit rule: the resumed unit carries harness-error incompleteness
     # (the fake analyzer yields no SessionFinish), so the rich path now
     # surfaces the same exit 1 the JSON path reports for this fixture.
+    # The crash of the first run stays a finding next to it, whatever the
+    # saved unit status says.
     assert (
         run_isolated_pytest_units(
             [str(target)],
@@ -1420,11 +1422,10 @@ def test_process_observations_survive_replacement_and_resume(
         )
         == 1
     )
-    # The cause-neutral line also covers the harness channel (the first,
-    # crashing run prints nothing: the line is gated on exit 0).
+    # The line about incomplete units is only for a run without a finding.
     flat = " ".join(console_out.getvalue().split())
-    assert "INCOMPLETE" in flat
-    assert "reported units are incomplete" in flat
+    assert "reported units are incomplete" not in flat
+    assert "durable isolated state is not green" in flat
     assert load_run_state(state_file).process_observations == resumed.process_observations  # type: ignore[union-attr]
     assert calls == [str(target), confirmation_target, str(target)]
 
@@ -2243,7 +2244,13 @@ def test_failed_unit_with_empty_reportlog_gets_one_harness_error(
         assert payload["units"][0]["tests"][0]["outcome"] == "error"
     else:
         junit = results_path.read_text(encoding="utf-8")
-        assert 'errors="1"' in junit
+        # One error for the unit, and one that names the test without a result.
+        errors = {
+            str(case.get("name")): [str(error.get("message")) for error in case.iter("error")]
+            for case in ET.fromstring(junit).iter("testcase")
+        }
+        assert [len(messages) for messages in errors.values()] == [1, 1]
+        assert "test_benchmark.py::test_case" in errors["<run>"][0]
         assert 'type="incomplete"' in junit
         assert "pytest stderr diagnostic" in junit
 
@@ -7350,8 +7357,14 @@ def test_run_isolated_pytest_units_preserves_confirmed_crash_in_json_report_afte
     assert unit["counts"]["crashed"] == 1
     assert unit["counts"]["error"] == expected_error
     by_nodeid = {entry["nodeid"]: entry for entry in unit["tests"]}
-    culprit = by_nodeid["test_a.py::test_culprit"]
-    assert culprit["outcome"] == confirmation_outcome
+    culprits = {
+        entry["outcome"]: entry
+        for entry in unit["tests"]
+        if entry["nodeid"] == "test_a.py::test_culprit"
+    }
+    # The crash of the file stays a finding when the confirmation is unusable.
+    assert set(culprits) == {"crashed", confirmation_outcome}
+    culprit = culprits["crashed"]
     assert culprit["returncode"] == confirmation_rc
     assert culprit["completion_verified"] is (confirmation_rc == -11)
     assert by_nodeid["test_a.py::test_other"]["outcome"] == "failed"
@@ -7476,12 +7489,15 @@ def test_run_isolated_pytest_units_records_crash_confirmation_timeout(
     report = json.loads(results_path.read_text(encoding="utf-8"))
     unit = report["units"][0]
     assert unit["target"] == "test_a.py"
-    assert unit["status"] == "timeout"
-    assert unit["counts"]["timeout"] == 1
-    assert report["summary"]["timeout"] == 1
+    # The crash that the run saw stays the finding; the hang alone is part of its detail.
+    assert unit["status"] == "crashed"
+    assert unit["counts"]["crashed"] == 1
+    assert report["summary"]["crashed"] == 1
     by_nodeid = {entry["nodeid"]: entry for entry in unit["tests"]}
     culprit = by_nodeid["test_a.py::test_culprit"]
-    assert culprit["outcome"] == "timeout"
+    assert culprit["outcome"] == "crashed"
+    assert culprit["isolation_outcome"] == "timeout-in-isolation"
+    assert "fatal python error" in culprit["longrepr"]
     assert "confirmation timed out" in culprit["longrepr"]
 
 
@@ -8250,7 +8266,7 @@ def test_progressive_timeout_confirmation_keeps_nonpassing_outcome(
                 _jsonl_line(
                     nodeid=culprit,
                     when="call",
-                    outcome="passed",
+                    outcome="failed" if confirmation_rc == 1 else "passed",
                     longrepr=confirmation_marker,
                 ),
             ]
@@ -8302,11 +8318,18 @@ def test_progressive_timeout_confirmation_keeps_nonpassing_outcome(
     ]
     assert {execution["target"] for execution in unit_report["executions"]} == {target}
     assert unit_report["counts"][expected_outcome] == 1
-    selected = next(item for item in unit_report["tests"] if item["nodeid"] == culprit)
-    assert selected["outcome"] == expected_outcome
-    assert selected["returncode"] == confirmation_rc
-    assert selected["completion_verified"] is (expected_outcome in {"crashed", "failed"})
-    assert confirmation_output in selected["longrepr"]
+    # What the test does alone is a result of its own; the hang of the file stays a finding.
+    assert unit_report["counts"]["timeout"] == 1
+    selected = {item["outcome"]: item for item in unit_report["tests"] if item["nodeid"] == culprit}
+    assert set(selected) == {"timeout", expected_outcome}
+    hang = selected["timeout"]
+    verified = expected_outcome in {"crashed", "failed"}
+    how = expected_outcome if verified else "incomplete"
+    assert hang["isolation_outcome"] == f"{how}-in-isolation"
+    assert hang["returncode"] == confirmation_rc
+    assert hang["completion_verified"] is verified
+    if expected_outcome == "crashed":
+        assert confirmation_output in selected["crashed"]["longrepr"]
     cached_records = _load_cached_report_records_by_unit(state_file, [target])[target]
     assert any(record.get("longrepr") == confirmation_marker for record in cached_records)
     saved = load_run_state(state_file)

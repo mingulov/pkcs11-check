@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -84,6 +85,7 @@ class TestRSAOAEPRoundtrip:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
@@ -114,6 +116,7 @@ class TestRSAOAEPRoundtrip:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
@@ -173,6 +176,7 @@ class TestRSAOAEPRoundtrip:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
@@ -203,6 +207,7 @@ class TestRSAOAEPRoundtrip:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
@@ -238,6 +243,7 @@ class TestRSAOAEPRoundtrip:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
@@ -271,6 +277,7 @@ class TestRSAOAEPCrossVerify:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
@@ -347,12 +354,14 @@ class TestRSAOAEPCrossVerify:
         pub1, priv1 = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
         pub2, priv2 = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
@@ -407,6 +416,7 @@ class TestRSAOAEPHashCombos:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
@@ -449,6 +459,7 @@ class TestRSAOAEPHashCombos:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )

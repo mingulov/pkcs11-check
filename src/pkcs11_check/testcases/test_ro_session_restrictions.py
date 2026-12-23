@@ -36,10 +36,8 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.recipes import (
     gen_aes_key as _raw_gen_aes_key,
 )
-from pkcs11_check.raw.recipes import (
-    gen_rsa_keypair as _raw_gen_rsa_keypair,
-)
 from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_UTF8CHAR,
@@ -81,6 +79,8 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
     CKU_USER,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -207,6 +207,7 @@ def _gen_ro_setup_rsa_keypair(
     rs: Any,
     sh: int,
     bits: int = 2048,
+    needs: KeyUse | None = None,
     *,
     public_attrs: dict[Any, Any] | None = None,
     private_attrs: dict[Any, Any] | None = None,
@@ -219,6 +220,7 @@ def _gen_ro_setup_rsa_keypair(
             rs.raw,
             sh,
             bits,
+            needs,
             public_attrs=public_attrs,
             private_attrs=private_attrs,
         )
@@ -456,6 +458,12 @@ class TestROSessionObjectsAllowed:
             close_session_quietly(rs.raw, ro_sh)
 
 
+def _find_ours(rs: Any, sh: int, label: str) -> list[int]:
+    """The found objects that show ``label``: no other object may be put at risk."""
+    found = find_objects(rs.raw, sh, template_from_dict({CKA_LABEL: label}))
+    return [h for h in found if read_or_none(rs.raw, sh, h, CKA_LABEL) == label.encode()]
+
+
 class TestROTokenObjectMutation:
     """RO sessions must reject mutation of token objects."""
 
@@ -474,8 +482,7 @@ class TestROTokenObjectMutation:
         try:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: label})
-                found = find_objects(rs.raw, ro_sh, tmpl)
+                found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
                 classify_negative_rv(
@@ -507,8 +514,7 @@ class TestROTokenObjectMutation:
         try:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: label})
-                found = find_objects(rs.raw, ro_sh, tmpl)
+                found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 try:
                     set_attributes(rs.raw, ro_sh, found[0], {CKA_LABEL: "ro-setattr-changed"})
@@ -545,8 +551,7 @@ class TestROTokenObjectMutation:
         try:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: label})
-                found = find_objects(rs.raw, ro_sh, tmpl)
+                found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 try:
                     copy_object(
@@ -665,6 +670,7 @@ class TestROCryptoOperations:
             rs,
             rs.sh,
             2048,
+            KeyUse.SIGN,
             public_attrs={CKA_TOKEN: True, CKA_LABEL: label},
             private_attrs={CKA_TOKEN: True, CKA_LABEL: label},
         )
@@ -740,8 +746,7 @@ class TestROExactCKR:
         try:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: label})
-                found = find_objects(rs.raw, ro_sh, tmpl)
+                found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
                 classify_negative_rv(

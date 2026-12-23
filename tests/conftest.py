@@ -10,6 +10,14 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
+from tests._ci_parts import (  # noqa: F401 -- pytest finds these hooks by name
+    pytest_addoption_ci_part,
+    pytest_collection_modifyitems_ci_part,
+    pytest_configure_ci_part,
+    pytest_report_header_ci_part,
+    pytest_terminal_summary_ci_part,
+    pytest_testnodedown_ci_part,
+)
 from tests._lost_worker_guard import (  # noqa: F401 -- pytest finds these hooks by name
     pytest_configure_node_lost_worker,
     pytest_sessionfinish_lost_worker,
@@ -98,6 +106,22 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _every_fake_module_is_new() -> None:
+    """What one test's fake module accepted says nothing about the next one."""
+    from pkcs11_check.raw import known_state, rv
+    from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
+    from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
+    from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
+
+    known_state.forget_everything()
+    rv.ever_accepted.clear()
+    rv.share_accepted(None)
+    reset_import_negotiation_cache()
+    reset_key_pair_cache()
+    reset_block_cipher_choice()
+
+
+@pytest.fixture(autouse=True)
 def _keep_run_state_out_of_the_checkout(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     """Fail a test that runs ``pkcs11-check test`` on the checkout's own state files.
 
@@ -176,6 +200,7 @@ _MIXED_VECTOR_MODULES: dict[str, tuple[Path, ...]] = {
 _VECTOR_DEPENDENT_MODULES: dict[str, tuple[Path, ...]] = {
     "test_acvp_ecdh_loader.py": (WYCHEPROOF_DIR,),
     "test_acvp_rsa_pss_loader.py": (ACVP_DIR,),
+    "test_split_vector_order.py": (WYCHEPROOF_DIR,),
     "test_wycheproof_dsa_loader.py": (WYCHEPROOF_DIR,),
     "test_wycheproof_ecdh_guards.py": (WYCHEPROOF_DIR,),
     "test_wycheproof_ed25519_loader.py": (WYCHEPROOF_DIR,),

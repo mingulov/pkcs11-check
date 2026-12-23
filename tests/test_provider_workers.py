@@ -33,7 +33,7 @@ from pkcs11_check.report.__main__ import main as report_main
 from tests._child_crash import CRASH
 
 # Every test starts many Python processes, which takes minutes on a slow Windows machine.
-pytestmark = pytest.mark.timeout(300)
+pytestmark = [pytest.mark.timeout(300), pytest.mark.independent_tests]
 
 _FILES = {
     "test_a_mixed.py": """
@@ -141,9 +141,15 @@ def _stable(value: Any) -> Any:
     if isinstance(value, str):
         value = re.sub(r"in \d+\.\d+s( \(\d+:\d+:\d+\))?", "in Ns", value)
         value = re.sub(r"0x[0-9a-f]{8,}", "0xN", value)  # thread ids in a crash trace
-        value = re.sub(r"(Stack of \S+) \(\d+\)", r"\1 (N)", value)  # and after a timeout
+        # After a timeout; the line is filled up with ~, so its ends depend on the number.
+        value = re.sub(r"~* (Stack of \S+) \(\d+\) ~*", r"~ \1 (N) ~", value)
         return re.sub(r"pkcs11-check-[\w-]+?-\w{8}\.(jsonl|txt)", r"tmp.\1", value)
     return value
+
+
+def test_a_shorter_thread_number_is_no_difference() -> None:
+    lines = [f"\n{f' Stack of MainThread ({n}) ':~^80}\n" for n in (812, 8123, 81234)]
+    assert len(set(map(_stable, lines))) == 1
 
 
 @pytest.mark.parametrize(
@@ -627,3 +633,14 @@ def test_worker_names_must_be_unique() -> None:
     worker = _workers(1)[0]
     with pytest.raises(ValueError, match="unique"):
         WorkerPool([worker, worker], Console(file=io.StringIO()), kill_tree=lambda _: None)
+
+
+def test_a_test_process_knows_its_worker() -> None:
+    """What one token accepted says nothing about another, so each worker has its own notes."""
+    from types import SimpleNamespace
+
+    from pkcs11_check.core.file_runner import _worker_environment
+
+    worker: Any = SimpleNamespace(id="token-2", env={"P11TEST_PIN": "1", "HOME": None})
+    merged = _worker_environment({"PATH": "/bin", "HOME": "/root"}, worker)
+    assert merged == {"PATH": "/bin", "P11TEST_PIN": "1", "PKCS11_CHECK_WORKER": "token-2"}

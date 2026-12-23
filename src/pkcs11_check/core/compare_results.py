@@ -139,6 +139,8 @@ class ResultsSideInfo:
 
     incomplete: bool
     tool_version: str | None
+    #: What an incomplete run says about the tests that it has no result for.
+    missing: tuple[str, ...] = ()
 
 
 def _extract_tool_version(data: Mapping[str, Any]) -> str | None:
@@ -172,6 +174,30 @@ def project_side_info(data: Mapping[str, Any]) -> ResultsSideInfo:
     return ResultsSideInfo(
         incomplete=run_is_incomplete(raw_summary, units),
         tool_version=_extract_tool_version(data),
+        missing=_missing_results(data),
+    )
+
+
+def _missing_results(data: Mapping[str, Any]) -> tuple[str, ...]:
+    """Count the tests of an incomplete run that have no result, by cause."""
+    tests = len(data.get("unfinished_tests") or ())
+    units = int(data.get("unfinished_units") or 0) - tests  # the number includes the tests
+    limited = int((data.get("summary") or {}).get("crash_limited") or 0)
+    shards = data.get("shards")
+    plan = shards.get("plan") if isinstance(shards, Mapping) else None
+    plan = plan if isinstance(plan, Mapping) else {}
+    not_merged = len(plan.get("missing_nodeids") or ())
+    refused = len(plan.get("excluded_nodeids") or ())
+    return tuple(
+        f"{number} {what}"
+        for number, what in (
+            (tests, "test(s) without a final result"),
+            (units, "test unit(s) without a final result"),
+            (limited, "test(s) left out by the crash limit"),
+            (not_merged, "test(s) in missing shards"),
+            (refused, "test(s) in shards that were not merged"),
+        )
+        if number > 0
     )
 
 
@@ -520,13 +546,16 @@ def render_text(
     baseline_name: str,
     current_name: str,
     verbose: bool,
+    base_side: ResultsSideInfo,
+    curr_side: ResultsSideInfo,
 ) -> str:
     """Render a human-readable comparison report as a string.
 
     Reproduces the exact ``print(...)`` output of ``scripts/compare-results.py``
-    (same headings, same ``+d`` deltas, same section order) with one addition:
+    (same headings, same ``+d`` deltas, same section order) with two additions:
     an ``UNKNOWN STATUSES (n)`` section when ``cmp.unknown_statuses`` is non-empty,
-    and the corresponding reason appended to the ``RESULT:`` line.
+    and the corresponding reason appended to the ``RESULT:`` line; and an ``INCOMPLETE``
+    line for each side that is incomplete.
     """
     buf = StringIO()
 
@@ -621,6 +650,17 @@ def render_text(
         for t, s in cmp.unknown_statuses:
             p(f"  {t}: {s}")
 
+    incomplete = [
+        (name, side)
+        for name, side in (("baseline", base_side), ("current", curr_side))
+        if side.incomplete
+    ]
+    if incomplete:
+        p()
+    for name, side in incomplete:
+        missing = ", ".join(side.missing) or "the number of missing tests is not known"
+        p(f"INCOMPLETE: {name} run: {missing}")
+
     if cmp.has_regressions:
         reasons: list[str] = []
         if cmp.new_failures:
@@ -639,7 +679,7 @@ def render_text(
             reasons.append(f"{unknown} moved file(s) with unknown test cases")
         p(f"\nRESULT: REGRESSIONS DETECTED ({', '.join(reasons)})")
     else:
-        p("\nRESULT: NO REGRESSIONS")
+        p("\nRESULT: NO REGRESSIONS" + (" (incomplete run)" if incomplete else ""))
 
     return buf.getvalue()
 

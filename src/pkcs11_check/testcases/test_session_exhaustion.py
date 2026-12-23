@@ -3,6 +3,10 @@
 Opens sessions until the module refuses (CKR_SESSION_COUNT or similar),
 then verifies the error is graceful and the module recovers.
 
+A token may allow very few sessions, down to the one that the test already has, or only
+read-only ones. That is no fault. Every session that a test opens is closed again, also
+after a failure.
+
 QC11b (below) adds declared-vs-enforced session-limit coverage: the new test
 reads the advertised maxima FIRST and judges the refusal position against
 them, plus sacrificial-token PIN-length legs via InitPIN/SetPIN.
@@ -16,8 +20,8 @@ from typing import Any, NamedTuple
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.bootstrap import (
-    close_session_quietly,
     login_user,
 )
 from pkcs11_check.raw.bootstrap import (
@@ -31,6 +35,7 @@ from pkcs11_check.raw.rv import (
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
+    CK_EFFECTIVELY_INFINITE,
     CK_TOKEN_INFO,
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
@@ -40,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_PIN_LEN_RANGE,
     CKR_SESSION_COUNT,
+    CKR_TOKEN_WRITE_PROTECTED,
     CKU_USER,
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
@@ -48,6 +54,22 @@ from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 
 pytestmark = pytest.mark.security
+
+_READ_WRITE = int(CKF_SERIAL_SESSION | CKF_RW_SESSION)
+_READ_ONLY = int(CKF_SERIAL_SESSION)
+
+
+def _open_another(raw: Any, slot_id: int) -> tuple[int, int]:
+    """Open one more session and return it with its flags.
+
+    A token may allow read-only sessions when it allows no (further) read/write one.
+    """
+    try:
+        return raw_open_session(raw, slot_id, _READ_WRITE), _READ_WRITE
+    except CkrAssertionError as exc:
+        if exc.rv not in (int(CKR_SESSION_COUNT), int(CKR_TOKEN_WRITE_PROTECTED)):
+            raise
+    return raw_open_session(raw, slot_id, _READ_ONLY), _READ_ONLY
 
 
 def _record_lifecycle_refusal(
@@ -171,7 +193,8 @@ class TestSessionExhaustion:
         """Open sessions until limit or 100, verify all work, close all."""
         rs = p11_raw_session
         pin = p11_config.pin.get_secret_value() if p11_config.pin else None
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+        flags = _READ_WRITE
+        only_session = False
 
         owned: list[tuple[int, str]] = []
         deferred: list[classification.Classification] = []
@@ -181,16 +204,18 @@ class TestSessionExhaustion:
 
         try:
             try:
-                s0 = raw_open_session(rs.raw, rs.slot_id, flags)
+                s0, flags = _open_another(rs.raw, rs.slot_id)
             except CkrAssertionError as exc:
-                deferred.append(
-                    _record_lifecycle_refusal(
-                        exc,
-                        operation="C_OpenSession",
-                        expected=CKR_OK,
-                        phase="initial",
+                only_session = exc.rv == int(CKR_SESSION_COUNT)
+                if not only_session:
+                    deferred.append(
+                        _record_lifecycle_refusal(
+                            exc,
+                            operation="C_OpenSession",
+                            expected=CKR_OK,
+                            phase="initial",
+                        )
                     )
-                )
             except BaseException as exc:
                 pending = exc
             else:
@@ -239,6 +264,10 @@ class TestSessionExhaustion:
                         recovery_allowed = True
         finally:
             _close_owned_sessions(rs.raw, owned, deferred, cleanup_errors)
+
+        if only_session:
+            # The limit was reached by the session of this test. It must work as before.
+            assert gen_aes_key_or_xfail(rs, 128, sh=rs.sh) != 0
 
         if pending is None and recovery_allowed and not cleanup_errors:
             recovery: int | None = None
@@ -301,18 +330,45 @@ class TestSessionExhaustion:
         """Opening and closing sessions in a loop doesn't leak."""
         rs = p11_raw_session
         pin = p11_config.pin.get_secret_value() if p11_config.pin else None
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+        flags = _READ_WRITE
 
-        for _ in range(50):
-            sh = raw_open_session(rs.raw, rs.slot_id, flags)
-            if pin is not None:
-                login_user(
-                    rs.raw,
-                    sh,
-                    CKU_USER,
-                    pin.encode("utf-8"),
+        for opened in range(50):
+            try:
+                if opened:
+                    sh = raw_open_session(rs.raw, rs.slot_id, flags)
+                else:
+                    sh, flags = _open_another(rs.raw, rs.slot_id)
+            except CkrAssertionError as exc:
+                if exc.rv != int(CKR_SESSION_COUNT):
+                    raise
+                if not opened:
+                    pytest.skip("the token allows no second session")
+                classification.fail_as(
+                    "self_contradiction",
+                    kind="lifecycle",
+                    label="session close",
+                    operation="C_OpenSession",
+                    mechanism=None,
+                    inherit_mechanism=False,
+                    expected=CKR_OK,
+                    actual=exc.rv,
+                    summary=(
+                        f"C_OpenSession returned CKR_SESSION_COUNT after {opened} sessions were "
+                        "opened and closed one by one: closed sessions still count"
+                    ),
+                    detail={"opened_and_closed": opened},
                 )
-            close_session_quietly(rs.raw, sh)
+            deferred: list[classification.Classification] = []
+            cleanup_errors: list[BaseException] = []
+            pending: BaseException | None = None
+            try:
+                if pin is not None:
+                    login_user(rs.raw, sh, CKU_USER, pin.encode("utf-8"))
+            except BaseException as exc:
+                pending = exc
+            finally:
+                _close_owned_sessions(rs.raw, [(sh, "loop")], deferred, cleanup_errors)
+            _finish_session_attempt(pending, cleanup_errors, deferred)
 
 
 # --- QC11b: advertised-vs-enforced session limits + PIN lengths (#52.7) --------
@@ -380,8 +436,17 @@ def _judge_session_exhaustion(
     total_now: int | None,
     rw_now: int | None,
     reread_rv: int = int(CKR_OK),
+    read_only_refused: bool = False,
 ) -> None:
     """Judge an open-until-refusal run against the advertised maxima.
+
+    The outcomes: the limit is where the token says, or the token does not declare it, and
+    the code is CKR_SESSION_COUNT (pass); the same with another clean code (xfail); the
+    refusal comes earlier than the declared maxima allow (fail). That includes a token that
+    declares "no practical limit" (0, CK_EFFECTIVELY_INFINITE) and has one. A maximum may
+    also be unavailable (None here): the token does not tell, and it may be the one that was
+    reached. ``read_only_refused`` says that a read-only session was refused as well, so
+    the maximum for read/write sessions does not explain the refusal.
 
     R4F12: both operation/RV pairs grade here (the node only collects):
     an undefined saturation refusal fails before the reread validity
@@ -400,6 +465,7 @@ def _judge_session_exhaustion(
         "observed_total": total_now,
         "observed_rw": rw_now,
         "refused_rv": ckr_name(refused_rv) if refused_rv is not None else None,
+        "read_only_refused": read_only_refused,
     }
     if refused_rv is not None and not (
         is_standard_ckr(refused_rv) or is_vendor_defined_ckr(refused_rv)
@@ -428,9 +494,10 @@ def _judge_session_exhaustion(
             f"(advertised max total={policy.max_total}, rw={policy.max_rw}); "
             "boundary-untested, never a pass"
         )
-    over = (
-        policy.max_total is not None and total_now is not None and total_now > policy.max_total
-    ) or (policy.max_rw is not None and rw_now is not None and rw_now > policy.max_rw)
+    limits = [(policy.max_total, total_now), (policy.max_rw, rw_now)]
+    unlimited = int(CK_EFFECTIVELY_INFINITE)
+    finite_dims = [(mx, now) for mx, now in limits if mx is not None and mx != unlimited]
+    over = any(now is not None and now > mx for mx, now in finite_dims)
     if over:
         classification.xfail_as(
             "honest_deviation",
@@ -443,16 +510,16 @@ def _judge_session_exhaustion(
             summary=f"{label}: token admitted more sessions than advertised (benign over-delivery)",
             detail=detail,
         )
-    # Each finite dimension is judged independently: an undeclared (None = no
-    # enforced limit) dimension can never explain a refusal, so every finite
-    # dimension observed below its maximum proves an early refusal. A finite
-    # dimension with an unknown count may still explain it (fail-safe: no FAIL).
-    finite_dims = [
-        (mx, now)
-        for mx, now in ((policy.max_total, total_now), (policy.max_rw, rw_now))
-        if mx is not None
-    ]
-    early = bool(finite_dims) and all(now is not None and now < mx for mx, now in finite_dims)
+    # The maximum for all sessions, or for read/write ones, may be the reached one although
+    # the token does not declare it. A count that is not known may have reached a finite one.
+    undeclared = policy.max_total is None or (policy.max_rw is None and not read_only_refused)
+    below = all(now is not None and now < mx for mx, now in finite_dims)
+    if refused_rv == int(CKR_SESSION_COUNT):
+        early = below and not undeclared
+    else:
+        # Not the code of a session limit, so an undeclared one is no excuse. A token without
+        # a finite maximum may still run out of something else, such as memory.
+        early = below and bool(finite_dims)
     if early:
         classification.fail_as(
             "self_contradiction",
@@ -465,14 +532,16 @@ def _judge_session_exhaustion(
             summary=f"{label}: refused after {own_opens} own opens, earlier than advertised maxima",
             detail=detail,
         )
-    at_total = policy.max_total is not None and (
-        (total_now is not None and total_now >= policy.max_total) or own_opens >= policy.max_total
-    )
-    at_rw = policy.max_rw is not None and (
-        (rw_now is not None and rw_now >= policy.max_rw) or own_opens >= policy.max_rw
-    )
-    if at_total or at_rw:
+    reached = any((now is not None and now >= mx) or own_opens >= mx for mx, now in finite_dims)
+    if reached or undeclared or not finite_dims:
         if refused_rv == int(CKR_SESSION_COUNT):
+            if not reached:
+                note(
+                    f"The token does not declare the session limit that was reached after "
+                    f"{own_opens} more sessions",
+                    ComplianceLevel.STANDARD,
+                    reference="PKCS#11 v3.2 CK_TOKEN_INFO, CK_UNAVAILABLE_INFORMATION",
+                )
             return
         classification.xfail_as(
             "nonspec_reject",
@@ -482,7 +551,7 @@ def _judge_session_exhaustion(
             inherit_mechanism=False,
             expected=_QC11B_CANONICAL_SESSION_REFUSAL,
             actual=refused_rv,
-            summary=f"{label}: boundary refusal is {ckr_name(refused_rv)}",
+            summary=f"{label}: boundary refusal is {ckr_name(refused_rv)}, not CKR_SESSION_COUNT",
             detail=detail,
         )
     classification.xfail_as(
@@ -493,7 +562,8 @@ def _judge_session_exhaustion(
         mechanism=None,
         inherit_mechanism=False,
         actual=refused_rv,
-        summary=f"{label}: refused below declared maxima with an undeclared dimension; unprovable",
+        summary=f"{label}: refused after {own_opens} own opens; the token does not report how "
+        "many sessions are open, so its declared maxima cannot be compared",
         detail=detail,
     )
 
@@ -792,6 +862,8 @@ class TestAdvertisedSessionLimits:
     def test_session_limit_matches_advertised_maxima(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         policy = _read_policy_or_skip(rs)
+        flags = _READ_WRITE
+        read_only_refused = False
         owned: list[tuple[int, str]] = []
         deferred: list[classification.Classification] = []
         cleanup_errors: list[BaseException] = []
@@ -802,10 +874,13 @@ class TestAdvertisedSessionLimits:
             try:
                 for _ in range(_QC11B_SESSION_SAFETY_CAP):
                     try:
-                        handle = raw_open_session(
-                            rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION
-                        )
+                        handle = raw_open_session(rs.raw, rs.slot_id, flags)
                     except CkrAssertionError as exc:
+                        if exc.rv == int(CKR_TOKEN_WRITE_PROTECTED) and flags == _READ_WRITE:
+                            # Only read-only sessions exist here, so only their limit counts.
+                            flags, read_only_refused = _READ_ONLY, True
+                            policy = policy._replace(max_rw=None)
+                            continue
                         refused_rv = exc.rv
                         break
                     owned.append((handle, "saturation"))
@@ -813,6 +888,19 @@ class TestAdvertisedSessionLimits:
                 reread, reread_rv = _read_session_policy(rs.raw, rs.slot_id)
                 total_now = reread.ambient_total if reread is not None else None
                 rw_now = reread.ambient_rw if reread is not None else None
+                if (
+                    refused_rv == int(CKR_SESSION_COUNT)
+                    and policy.max_total is not None
+                    and policy.max_rw is None
+                    and not read_only_refused
+                ):
+                    # Is it the undeclared limit for read/write sessions, or the one for all?
+                    try:
+                        extra = raw_open_session(rs.raw, rs.slot_id, _READ_ONLY)
+                    except CkrAssertionError as exc:
+                        read_only_refused = exc.rv == int(CKR_SESSION_COUNT)
+                    else:
+                        owned.append((extra, "read-only"))
                 _judge_session_exhaustion(
                     policy=policy,
                     own_opens=own_opens,
@@ -820,6 +908,7 @@ class TestAdvertisedSessionLimits:
                     total_now=total_now,
                     rw_now=rw_now,
                     reread_rv=reread_rv,
+                    read_only_refused=read_only_refused,
                 )
             except BaseException as exc:
                 pending = exc
@@ -842,6 +931,7 @@ class TestAdvertisedSessionLimits:
         rs = p11_raw_session
         policy = _read_policy_or_skip(rs)
         baseline_total = policy.ambient_total
+        flags = _READ_WRITE
         owned: list[tuple[int, str]] = []
         deferred: list[classification.Classification] = []
         cleanup_errors: list[BaseException] = []
@@ -852,9 +942,10 @@ class TestAdvertisedSessionLimits:
             try:
                 for _ in range(_QC11B_SESSION_SAFETY_CAP):
                     try:
-                        handle = raw_open_session(
-                            rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION
-                        )
+                        if owned:
+                            handle = raw_open_session(rs.raw, rs.slot_id, flags)
+                        else:
+                            handle, flags = _open_another(rs.raw, rs.slot_id)
                     except CkrAssertionError as exc:
                         refused_rv = exc.rv
                         break
@@ -897,6 +988,11 @@ class TestAdvertisedSessionLimits:
                         detail={"own_opens": own_opens},
                     )
                 if own_opens == 0:
+                    if refused_rv == int(CKR_SESSION_COUNT):
+                        pytest.skip(
+                            "QC11b: the token allows no second session, so none can be "
+                            "closed and opened again beside the one of this test"
+                        )
                     pytest.skip(
                         f"QC11b: first open refused ({ckr_name(refused_rv)}); "
                         "no saturation to restore from, reopen leg vacuous"
@@ -910,9 +1006,7 @@ class TestAdvertisedSessionLimits:
                 owned.clear()
                 recovery_verified = True
                 try:
-                    reopened = raw_open_session(
-                        rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION
-                    )
+                    reopened = raw_open_session(rs.raw, rs.slot_id, flags)
                 except CkrAssertionError as exc:
                     reopen_rv = exc.rv
                 else:

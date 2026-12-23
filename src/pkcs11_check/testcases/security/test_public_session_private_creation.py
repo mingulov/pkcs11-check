@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sys
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from ctypes import byref
 from typing import Any, NoReturn
@@ -37,11 +37,11 @@ from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
     derive_key,
+    destroy_labeled,
     destroy_quietly,
     find_objects,
     find_objects_exhaustive,
     gen_aes_key,
-    gen_ec_keypair,
     partition_proved_new,
     read_attributes,
     to_ubyte_buf,
@@ -49,6 +49,7 @@ from pkcs11_check.raw.recipes import (
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_SESSION_INFO,
@@ -96,6 +97,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
 from pkcs11_check.testcases._so_login import (
     guard_so_lockout,
     resolve_so_pin,
@@ -170,6 +172,16 @@ def _establish_public_session(
     return public_sh, pin_bytes
 
 
+def _require_pin(p11_config: Any) -> None:
+    """Skip before any setup if there is no login to leave.
+
+    A token without a PIN may refuse the token objects of the setup, which is not
+    what these tests are about.
+    """
+    if get_pin_bytes(p11_config) is None:
+        pytest.skip("No PIN configured; cannot establish an unauthenticated session")
+
+
 def _label_template(label: str) -> Any:
     """Build a find_objects template matching CKA_LABEL == label."""
     return template_from_dict({CKA_LABEL: label})
@@ -177,8 +189,7 @@ def _label_template(label: str) -> Any:
 
 def _cleanup_label(rs: Any, sh: int, label: str) -> None:
     """Destroy all objects matching ``label`` on the given session."""
-    for h in find_objects(rs.raw, sh, _label_template(label)):
-        destroy_quietly(rs.raw, sh, h)
+    destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, _label_template(label)), label)
 
 
 def _read_private_claim(
@@ -308,6 +319,7 @@ class TestPublicSessionPrivateCreation:
         is CKR_USER_NOT_LOGGED_IN; a successful unwrap of a usable private
         object is a policy self-contradiction.
         """
+        _require_pin(p11_config)
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("CKM_AES_KEY_WRAP not advertised")
@@ -405,6 +417,7 @@ class TestPublicSessionPrivateCreation:
         it is visible without login; the derive template claims CKA_PRIVATE=True.
         Spec-correct reject is CKR_USER_NOT_LOGGED_IN.
         """
+        _require_pin(p11_config)
         rs = p11_raw_session
         if not rs.has_mechanism("ECDH1_DERIVE"):
             pytest.skip("CKM_ECDH1_DERIVE not advertised")
@@ -427,6 +440,7 @@ class TestPublicSessionPrivateCreation:
                         CKA_DERIVE: True,
                         CKA_LABEL: label,
                     },
+                    needs=KeyUse.DERIVE,
                 )
             except AssertionError as exc:
                 xfail_if_known_ckr(
@@ -511,6 +525,7 @@ class TestPublicSessionPrivateCreation:
         is visible without login; the derive template claims CKA_PRIVATE=True.
         Spec-correct reject is CKR_USER_NOT_LOGGED_IN.
         """
+        _require_pin(p11_config)
         rs = p11_raw_session
         if not rs.has_mechanism("HKDF_DERIVE"):
             pytest.skip("CKM_HKDF_DERIVE not advertised")
@@ -599,6 +614,7 @@ class TestPublicSessionPrivateCreation:
         it is visible without login; the copy template claims CKA_PRIVATE=True.
         Spec-correct reject is CKR_USER_NOT_LOGGED_IN.
         """
+        _require_pin(p11_config)
         rs = p11_raw_session
         label = f"pub-copy-priv-{id(self)}"
 
@@ -790,7 +806,14 @@ def _qc10a_setup_failed(
     """
     rv = int(exc.rv)
     after = _qc10a_after_inventory_or_judge(
-        rs, sh, rv=rv, handle=0, label=purpose, operation=operation, leg="setup"
+        rs,
+        sh,
+        rv=rv,
+        handle=0,
+        label=purpose,
+        operation=operation,
+        leg="setup",
+        before=before,
     )
     _qc10a_judge_refusal_ownership(
         rs,
@@ -1011,6 +1034,7 @@ def _qc10a_setup_unwrap_pair(
             label=f"{label} KEK setup",
             operation="C_GenerateKey",
             leg="positive",
+            before=setup_before,
         )
         _qc10a_judge_setup_success(
             rs,
@@ -1052,6 +1076,7 @@ def _qc10a_setup_unwrap_pair(
             label=f"{label} target setup",
             operation="C_GenerateKey",
             leg="positive",
+            before=setup_before,
         )
         _qc10a_judge_setup_success(
             rs,
@@ -1087,6 +1112,7 @@ def _qc10a_setup_unwrap_pair(
             label=f"{label} wrap setup",
             operation="C_WrapKey",
             leg="positive",
+            before=setup_before,
         )
         _qc10a_judge_wrap_setup_success(
             before=setup_before,
@@ -1146,10 +1172,12 @@ class _Qc10aRestorationError(Exception):
         self.detail = detail
 
 
-def _qc10a_sweep_find(rs: Any, sh: int, tmpl: Any, *, label: str, what: str) -> list[int]:
+def _qc10a_sweep_find(
+    rs: Any, sh: int, tmpl: Any, *, label: str, what: str, known: Iterable[int] = ()
+) -> list[int]:
     """One sweep inventory: a failed find upgrades the pass, never passes silently."""
     try:
-        return find_objects_exhaustive(rs.raw, sh, tmpl)
+        return find_objects_exhaustive(rs.raw, sh, tmpl, known=known)
     except CkrAssertionError as exc:
         inv_rv = int(exc.rv)
         if not _qc10a_is_clean(inv_rv):
@@ -1216,8 +1244,7 @@ def _qc10a_sweep_restored_user(
             rs, sh, _label_template(attempt_label), label=label, what="armed-label"
         )
         if found:
-            for leaked in found:
-                destroy_quietly(rs.raw, sh, leaked)
+            destroy_labeled(rs.raw, sh, found, attempt_label)
             C.fail_as(
                 "self_contradiction",
                 kind="policy",
@@ -1236,7 +1263,7 @@ def _qc10a_sweep_restored_user(
                     "SO session (found by the post-restoration sweep)"
                 ),
             )
-    full = _qc10a_sweep_find(rs, sh, None, label=label, what="full-remainder")
+    full = _qc10a_sweep_find(rs, sh, None, label=label, what="full-remainder", known=before)
     remainder = sorted(set(full) - {int(handle) for handle in before})
     if remainder:
         C.xfail_as(
@@ -1489,6 +1516,7 @@ def _qc10a_after_inventory_or_judge(
     label: str,
     operation: str,
     leg: str,
+    before: list[int] | tuple[int, ...] = (),
 ) -> list[int]:
     """After-inventory preserving known failures (acceptance, undefined RV).
 
@@ -1500,7 +1528,7 @@ def _qc10a_after_inventory_or_judge(
     is an unproved-creation xfail, never a pass.
     """
     try:
-        return find_objects_exhaustive(rs.raw, sh)
+        return find_objects_exhaustive(rs.raw, sh, known=(*before, *returned(rv, handle)))
     except CkrAssertionError as exc:
         inv_rv = int(exc.rv)
         detail: dict[str, Any] = {
@@ -1716,7 +1744,7 @@ def _qc10a_prove_source_visible(
     so invisibility xfails the leg before any attempt runs.
     """
     try:
-        found = find_objects(rs.raw, so_sh, _label_template(source_label))
+        found = find_objects(rs.raw, so_sh, _label_template(source_label), known=(int(source),))
     except CkrAssertionError as exc:
         _qc10a_premise_refusal(
             int(exc.rv), operation="C_FindObjects", label=f"{label}: source visibility"
@@ -1777,7 +1805,14 @@ def _qc10a_run_positive_leg(
     else:
         _qc10a_note_primary(scope, f"{operation} refused with {ckr_name(rv)}", rv)
     after = _qc10a_after_inventory_or_judge(
-        rs, sh, rv=rv, handle=handle, label=label, operation=operation, leg="positive"
+        rs,
+        sh,
+        rv=rv,
+        handle=handle,
+        label=label,
+        operation=operation,
+        leg="positive",
+        before=before,
     )
     if rv != int(CKR_OK):
         _qc10a_judge_refusal_ownership(
@@ -1999,7 +2034,14 @@ def _qc10a_run_negative_leg(
     else:
         _qc10a_note_primary(scope, f"{operation} refused with {ckr_name(rv)}", rv)
     after = _qc10a_after_inventory_or_judge(
-        rs, sh, rv=rv, handle=handle, label=label, operation=operation, leg="negative"
+        rs,
+        sh,
+        rv=rv,
+        handle=handle,
+        label=label,
+        operation=operation,
+        leg="negative",
+        before=before,
     )
     if rv == int(CKR_OK):
         _qc10a_judge_negative_acceptance(
@@ -2361,6 +2403,7 @@ class TestSOPrivateCreation:
                 label=f"{label} source setup",
                 operation="C_CreateObject",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,
@@ -2507,6 +2550,7 @@ class TestSOPrivateCreation:
                 label=f"{label} base setup",
                 operation="C_GenerateKey",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,
@@ -2729,6 +2773,7 @@ class TestUserPrivateCreationControls:
                 label=f"{label} source setup",
                 operation="C_CreateObject",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,
@@ -2833,6 +2878,7 @@ class TestUserPrivateCreationControls:
                 label=f"{label} base setup",
                 operation="C_GenerateKey",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,

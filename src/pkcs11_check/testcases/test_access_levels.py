@@ -37,6 +37,7 @@ from pkcs11_check.raw.recipes import (
     create_object,
     decrypt_single,
     derive_key,
+    destroy_labeled,
     destroy_quietly,
     digest_single,
     encrypt_single,
@@ -145,6 +146,7 @@ from pkcs11_check.testcases.conftest import (
     is_known_error,
     require_operational_aes_keygen,
     skip_unless_create_object_supported,
+    skip_unless_generate_random_supported,
     xfail_if_known_ckr,
 )
 
@@ -500,7 +502,11 @@ def _logout_safe(raw: Any, sh: int) -> None:
 
 def _gen_access_aes_key(rs: Any, sh: int, *, attrs: dict[Any, Any] | None = None) -> int:
     """Generate a setup AES key for access-level tests, preserving provider findings."""
-    require_operational_aes_keygen(rs)
+    if attrs and attrs.get(CKA_PRIVATE) is False:
+        # The caller may not be able to create private objects, such as the SO.
+        require_operational_aes_keygen(rs, attrs={CKA_PRIVATE: False})
+    else:
+        require_operational_aes_keygen(rs)
     try:
         return gen_aes_key(rs.raw, sh, 128, attrs=attrs)
     except CkrAssertionError as exc:
@@ -617,8 +623,7 @@ class TestPublicSessionVisibility:
                     CKA_LABEL: label,
                 }
             )
-            for h in find_objects(rs.raw, cleanup_sh, tmpl2):
-                destroy_quietly(rs.raw, cleanup_sh, h)
+            destroy_labeled(rs.raw, cleanup_sh, find_objects(rs.raw, cleanup_sh, tmpl2), label)
         finally:
             _logout_safe(rs.raw, cleanup_sh)
             close_session_quietly(rs.raw, cleanup_sh)
@@ -667,8 +672,12 @@ class TestPublicSessionVisibility:
         cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
         try:
             _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-            for h in find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})):
-                destroy_quietly(rs.raw, cleanup_sh, h)
+            destroy_labeled(
+                rs.raw,
+                cleanup_sh,
+                find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})),
+                label,
+            )
         finally:
             _logout_safe(rs.raw, cleanup_sh)
             close_session_quietly(rs.raw, cleanup_sh)
@@ -690,6 +699,7 @@ class TestPublicSessionVisibility:
     ) -> None:
         """Public session can generate random (no login needed)."""
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs, length=16)
         pub_sh = _open_access_session_or_skip(rs, CKF_SERIAL_SESSION)
         try:
             rand = generate_random(rs.raw, pub_sh, 16)
@@ -735,8 +745,7 @@ class TestUserSessionCapabilities:
             assert len(found) >= 1, "Private object not visible in USER session"
 
             # Cleanup
-            for h in found:
-                destroy_quietly(rs.raw, s1, h)
+            destroy_labeled(rs.raw, s1, found, label)
         finally:
             _logout_safe(rs.raw, s1)
             close_session_quietly(rs.raw, s1)
@@ -772,8 +781,7 @@ class TestUserSessionCapabilities:
             )
             found = find_objects(rs.raw, s1, tmpl)
             assert len(found) >= 1, "Public object not visible in USER session"
-            for h in find_objects(rs.raw, s1, tmpl):
-                destroy_quietly(rs.raw, s1, h)
+            destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl), label)
         finally:
             _logout_safe(rs.raw, s1)
             close_session_quietly(rs.raw, s1)
@@ -921,7 +929,11 @@ class TestSOSessionCapabilities:
 
     @pytest.mark.destructive
     def test_so_cannot_use_private_crypto_keys(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """SO session should not be able to use private crypto keys."""
+        """An SO session does not find the normal user's private keys.
+
+        PKCS#11 Usage Guide v3.2, a normative reference: the R/W SO state has access only
+        to public objects on the token, not to private objects.
+        """
         pin_bytes = get_pin_bytes(p11_config)
         if pin_bytes is None:
             pytest.skip("No PIN configured")
@@ -931,47 +943,60 @@ class TestSOSessionCapabilities:
         label = new_object_label()
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        # Create a private key while logged in as USER
-        user_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
         try:
-            _login_user_raw(rs.raw, user_sh, pin_bytes)
-            _gen_access_aes_key(
-                rs,
-                user_sh,
-                attrs={
-                    CKA_TOKEN: True,
-                    CKA_PRIVATE: True,
-                    CKA_ENCRYPT: True,
-                    CKA_LABEL: label,
-                },
-            )
-        finally:
-            _logout_safe(rs.raw, user_sh)
-            close_session_quietly(rs.raw, user_sh)
+            # Create a private key while logged in as USER
+            user_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+            try:
+                _login_user_raw(rs.raw, user_sh, pin_bytes)
+                owned = _gen_access_aes_key(
+                    rs,
+                    user_sh,
+                    attrs={
+                        CKA_TOKEN: True,
+                        CKA_PRIVATE: True,
+                        CKA_ENCRYPT: True,
+                        CKA_LABEL: label,
+                    },
+                )
+                claim = attr_or_record(
+                    read_attributes(rs.raw, user_sh, owned, [CKA_PRIVATE]),
+                    CKA_PRIVATE,
+                    label="CKA_PRIVATE readback of the user's private key",
+                    inherit_mechanism=False,
+                )
+            finally:
+                _logout_safe(rs.raw, user_sh)
+                close_session_quietly(rs.raw, user_sh)
 
-        try:
             with so_session(rs, p11_config) as so_sh:
                 tmpl = template_from_dict({CKA_LABEL: label})
                 found = find_objects(rs.raw, so_sh, tmpl)
-                if len(found) == 0:
-                    # SO cannot see private keys - expected per spec
-                    pass
-                else:
-                    # SO can see the key; some modules allow this
-                    from pkcs11_check.compliance import ComplianceLevel, note
-
-                    note(
-                        "SO session can see CKA_PRIVATE=True USER objects",
-                        ComplianceLevel.VENDOR,
-                        reference="PKCS#11 spec: SO should not access user private objects",
+                if found and claim is not MISSING_ATTRIBUTE:
+                    if claim is True:
+                        fail_as(
+                            "self_contradiction",
+                            kind="policy",
+                            label="SO session finds a CKA_PRIVATE=TRUE object of the normal user",
+                            operation="C_FindObjects",
+                        )
+                    xfail_as(
+                        "honest_deviation",
+                        kind="metadata",
+                        label="a key created CKA_PRIVATE=TRUE reports FALSE and the SO finds it",
+                        operation="C_GetAttributeValue",
+                        inherit_mechanism=False,
                     )
         finally:
             # Cleanup the key (also on the so_session skip paths)
             cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
             try:
                 _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-                for h in find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})):
-                    destroy_quietly(rs.raw, cleanup_sh, h)
+                destroy_labeled(
+                    rs.raw,
+                    cleanup_sh,
+                    find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})),
+                    label,
+                )
             finally:
                 _logout_safe(rs.raw, cleanup_sh)
                 close_session_quietly(rs.raw, cleanup_sh)
@@ -1147,6 +1172,8 @@ class TestTrustedAttribute:
                     s1,
                     attrs={
                         CKA_TOKEN: False,
+                        # The SO cannot create a private object, and that is a common default.
+                        CKA_PRIVATE: False,
                         CKA_WRAP: True,
                         CKA_TRUSTED: True,
                     },
@@ -2366,12 +2393,14 @@ class TestAccessLevelMatrix:
         cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
         try:
             _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-            for h in find_objects(
+            destroy_labeled(
                 rs.raw,
                 cleanup_sh,
-                template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label}),
-            ):
-                destroy_quietly(rs.raw, cleanup_sh, h)
+                find_objects(
+                    rs.raw, cleanup_sh, template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label})
+                ),
+                label,
+            )
         finally:
             _logout_safe(rs.raw, cleanup_sh)
             close_session_quietly(rs.raw, cleanup_sh)
@@ -2421,8 +2450,12 @@ class TestAccessLevelMatrix:
         cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
         try:
             _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-            for h in find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})):
-                destroy_quietly(rs.raw, cleanup_sh, h)
+            destroy_labeled(
+                rs.raw,
+                cleanup_sh,
+                find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})),
+                label,
+            )
         finally:
             _logout_safe(rs.raw, cleanup_sh)
             close_session_quietly(rs.raw, cleanup_sh)
@@ -2688,8 +2721,12 @@ class TestPublicSessionRestrictions:
             if created is not None:
                 destroy_quietly(rs.raw, s1, created)
             else:
-                for h in find_objects(rs.raw, s1, template_from_dict({CKA_LABEL: label})):
-                    destroy_quietly(rs.raw, s1, h)
+                destroy_labeled(
+                    rs.raw,
+                    s1,
+                    find_objects(rs.raw, s1, template_from_dict({CKA_LABEL: label})),
+                    label,
+                )
             close_session_quietly(rs.raw, s1)
 
     def test_public_can_create_non_private_data(
@@ -2742,8 +2779,7 @@ class TestPublicSessionRestrictions:
                     CKA_LABEL: label,
                 }
             )
-            for h in find_objects(rs.raw, s1, tmpl):
-                destroy_quietly(rs.raw, s1, h)
+            destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl), label)
         finally:
             close_session_quietly(rs.raw, s1)
 

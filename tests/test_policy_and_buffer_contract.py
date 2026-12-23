@@ -15,7 +15,12 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.raw.types_std import CKA_UNWRAP_TEMPLATE, CKA_WRAP_TEMPLATE
+from pkcs11_check.raw.types_std import (
+    CKA_UNWRAP_TEMPLATE,
+    CKA_WRAP_TEMPLATE,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_OK,
+)
 from pkcs11_check.testcases import test_access_control as access_tests
 from pkcs11_check.testcases import test_attribute_fuzz as fuzz_tests
 from pkcs11_check.testcases import test_nested_template_enforcement_extended as template_tests
@@ -151,6 +156,11 @@ _COPY_TESTS: dict[str, tuple[str, tuple[Any, ...]]] = {
         # test_registry_decrypt_without_flag reports this code of the source key.
         ("flags", "flags_other_code", "pass"),
         ("wrap_template", "template_other_code", "xfail"),
+        # Kryoptic 1.5.5: without the attributes the effect still decides.
+        ("wrap_template", "nested_read_refused", "xfail"),
+        ("unwrap_template", "nested_read_refused", "xfail"),
+        ("wrap_template", "nested_read_refused+copy_not_enforced", "fail"),
+        ("unwrap_template", "nested_read_refused+copy_not_enforced", "fail"),
         # The refusal proves nothing when an unrestricted key is refused too.
         ("flags", "use_never_works", "xfail"),
         ("mechanisms", "use_never_works", "xfail"),
@@ -278,6 +288,42 @@ def test_derive_permission_control_checks_the_derived_value() -> None:
     test = object_tests.TestDerivePermission().test_key_without_derive_is_refused
     assert _outcome(test, FakeToken("derive_wrong_value"), "concatenated-key") == "fail"
     assert [record.reason for record in C.get_records()] == ["wrong_result"]
+
+
+class _DerivedUnreadable(FakeToken):
+    """C_DeriveKey works; the keys it makes refuse to be read."""
+
+    def __init__(self, *bugs: str, after: int) -> None:
+        super().__init__(*bugs)
+        self.after, self.derived = after, set()
+
+    def C_DeriveKey(self, *args: Any) -> int:  # noqa: N802
+        rv = super().C_DeriveKey(*args)
+        if rv == CKR_OK:
+            self.derived.add(args[-1]._obj.value)
+        return rv
+
+    def C_GetAttributeValue(self, sh: int, handle: int, tmpl: Any, count: int) -> int:  # noqa: N802
+        if handle in self.derived and len(self.derived) > self.after:
+            return int(CKR_KEY_HANDLE_INVALID)
+        return super().C_GetAttributeValue(sh, handle, tmpl, count)
+
+
+@pytest.mark.parametrize(
+    ("use", "expected"),
+    [("hkdf-base-key", "fail"), ("concatenated-key", "fail"), ("hkdf-salt-key", "xfail")],
+)
+def test_a_refused_readback_does_not_hide_a_derivation(use: str, expected: str) -> None:
+    token = _DerivedUnreadable("derive_ignores_permission", after=1)
+    test = object_tests.TestDerivePermission().test_key_without_derive_is_refused
+    assert _outcome(test, token, use) == expected
+    assert not token.objects, "the test left objects behind"
+
+
+def test_a_refused_control_readback_is_not_a_clean_pass() -> None:
+    test = object_tests.TestDerivePermission().test_key_without_derive_is_refused
+    assert _outcome(test, _DerivedUnreadable(after=0), "concatenated-key") == "xfail"
+    assert C.get_records()[-1].operation == "C_GetAttributeValue"
 
 
 # --- a session key after its session is closed ---

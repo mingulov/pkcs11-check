@@ -5,7 +5,7 @@ Uses the raw PKCS#11 API via pkcs11_check.raw.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NoReturn
 
 import pytest
@@ -21,10 +21,8 @@ from pkcs11_check.raw.pack import mech_ecdh, template_from_dict
 from pkcs11_check.raw.recipes import (
     RSAUsage,
     copy_object,
-    decrypt_single,
     derive_key,
     destroy_quietly,
-    encrypt_single,
     find_objects_exhaustive,
     import_secret_key,
     read_attributes,
@@ -60,7 +58,6 @@ from pkcs11_check.raw.types_std import (
     CKF_EC_UNCOMPRESS,
     CKK_AES,
     CKK_GENERIC_SECRET,
-    CKM_AES_ECB,
     CKM_AES_KEY_WRAP,
     CKM_ECDH1_DERIVE,
     CKM_SHA256_RSA_PKCS,
@@ -96,6 +93,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     refusal_rv_for,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._copy_mutability import (
     COPY_FORBIDDEN_REFUSE_RVS,
     PROBE_INJECTED_VALUE,
@@ -121,6 +119,7 @@ from pkcs11_check.testcases._ec_export import (
     read_ec_public_key_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
@@ -163,20 +162,20 @@ def _aes_keymgmt_key(rs: Any, *, attrs: dict[Any, Any] | None = None) -> int:
 
 
 def _encrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
-    skip_unless_mechanism(rs, "AES_ECB")
+    cipher = block_cipher_or_skip(rs)
     try:
-        return encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.encrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _KEYMGMT_OPERATION_REJECT_RVS, "AES_ECB encrypt rejected")
+        xfail_if_known_ckr(exc, _KEYMGMT_OPERATION_REJECT_RVS, f"{cipher.name} encrypt rejected")
     raise
 
 
 def _decrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
-    skip_unless_mechanism(rs, "AES_ECB")
+    cipher = block_cipher_or_skip(rs)
     try:
-        return decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.decrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _KEYMGMT_OPERATION_REJECT_RVS, "AES_ECB decrypt rejected")
+        xfail_if_known_ckr(exc, _KEYMGMT_OPERATION_REJECT_RVS, f"{cipher.name} decrypt rejected")
     raise
 
 
@@ -275,7 +274,7 @@ class TestKeyImport:
     def test_import_aes_key_roundtrip(self, p11_raw_session: Any) -> None:
         """Import AES key, encrypt, decrypt, verify roundtrip."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         key_bytes = bytes(range(32))
         key = import_secret_key_negotiated(
             rs,
@@ -384,7 +383,7 @@ class TestKeyExport:
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
             modulus = attr_or_record(
@@ -513,7 +512,7 @@ class TestKeyCopy:
     def test_copy_independent(self, p11_raw_session: Any) -> None:
         """Copied key works independently after original is destroyed."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         original = _aes_keymgmt_key(rs, attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True})
         copy = copy_object(
             rs.raw,
@@ -608,7 +607,7 @@ class TestKeyDerive:
         derived = 0
         try:
             _pub_a, priv_a = gen_ec_keypair_or_xfail(
-                rs, curve_oid, private_attrs={CKA_DERIVE: True}
+                rs, curve_oid, private_attrs={CKA_DERIVE: True}, needs=KeyUse.DERIVE
             )
             pub_b, _priv_b = gen_ec_keypair_or_xfail(rs, curve_oid)
             peer_point = read_conventional_ec_point_or_xfail(
@@ -709,14 +708,14 @@ def _import_copy_mutability_source(rs: Any, *, sealed: bool = False) -> int:
 def _encrypt_baseline_or_xfail(rs: Any, key: int, *, label: str) -> bytes:
     """Encrypt the probe plaintext as the material-behavior baseline."""
     try:
-        baseline = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, PROBE_PLAINTEXT)
+        baseline = block_cipher_or_skip(rs).encrypt(rs, key, PROBE_PLAINTEXT)
     except CkrAssertionError as exc:
         # F8: validity first (undefined -> metadata FAIL; vendor -> alternate).
         classify_rv_validity_or_none(
             exc.rv,
             label=f"{label}: baseline use",
             operation="C_Encrypt",
-            mechanism="CKM_AES_ECB",
+            mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
             kind="policy",
         )
         xfail_as(
@@ -724,7 +723,7 @@ def _encrypt_baseline_or_xfail(rs: Any, key: int, *, label: str) -> bytes:
             kind="policy",
             label=f"{label}: baseline use",
             operation="C_Encrypt",
-            mechanism="CKM_AES_ECB",
+            mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
             inherit_mechanism=False,
             actual=exc.rv,
             summary=(
@@ -732,7 +731,11 @@ def _encrypt_baseline_or_xfail(rs: Any, key: int, *, label: str) -> bytes:
             ),
         )
     # G4/G5: a comparison against an unvalidated baseline is void evidence.
-    check_ecb_baseline_or_fail(baseline, label=f"{label}: baseline use")
+    check_ecb_baseline_or_fail(
+        baseline,
+        label=f"{label}: baseline use",
+        mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
+    )
     return baseline
 
 
@@ -782,9 +785,7 @@ def _check_copy_identity_override(
         )
     use_validity: Any = None
     try:
-        observed_ct: bytes | None = encrypt_single(
-            rs.raw, rs.sh, copy, CKM_AES_ECB, PROBE_PLAINTEXT
-        )
+        observed_ct: bytes | None = block_cipher_or_skip(rs).encrypt(rs, copy, PROBE_PLAINTEXT)
     except CkrAssertionError as exc:
         # R3F7: the use RV grades alongside the identity, never before
         # it: record its validity without terminating so a vendor use
@@ -885,7 +886,9 @@ def _check_copy_identity_override(
 _RSA_GUESS_MESSAGE = b"pkcs11-check guess-confirm probe"
 
 
-def _inventory_object_set(rs: Any, *, label: str) -> tuple[set[int] | None, int | None]:
+def _inventory_object_set(
+    rs: Any, *, label: str, known: Iterable[int] = ()
+) -> tuple[set[int] | None, int | None]:
     """Exhaustive all-object inventory; (None, rv) when the module refuses it.
 
     Unfiltered: a refused copy creating a token object must not hide
@@ -896,7 +899,7 @@ def _inventory_object_set(rs: Any, *, label: str) -> tuple[set[int] | None, int 
     never assumed absent.
     """
     try:
-        handles = find_objects_exhaustive(rs.raw, rs.sh, template_from_dict({}))
+        handles = find_objects_exhaustive(rs.raw, rs.sh, template_from_dict({}), known=known)
         return {int(handle) for handle in handles}, None
     except CkrAssertionError as exc:
         return None, exc.rv
@@ -908,18 +911,22 @@ def _copy_preserves_aes_material(rs: Any, target: int, baseline_ct: bytes) -> Gu
     A refused use rides as preserved=None with its RV: the comparison
     is void, never a mutation claim.
     """
+    cipher = block_cipher_or_skip(rs)
     try:
-        observed = encrypt_single(rs.raw, rs.sh, target, CKM_AES_ECB, PROBE_PLAINTEXT)
+        observed = cipher.encrypt(rs, target, PROBE_PLAINTEXT)
         preserved = observed == baseline_ct
     except CkrAssertionError as exc:
         return GuessUseOutcome(
             preserved=None,
             use_rv=exc.rv,
             operation=getattr(exc, "operation", None) or "C_Encrypt",
-            mechanism="CKM_AES_ECB",
+            mechanism=f"CKM_{cipher.name}",
         )
     return GuessUseOutcome(
-        preserved=preserved, use_rv=None, operation="C_Encrypt", mechanism="CKM_AES_ECB"
+        preserved=preserved,
+        use_rv=None,
+        operation="C_Encrypt",
+        mechanism=f"CKM_{cipher.name}",
     )
 
 
@@ -1306,7 +1313,7 @@ def _run_guess_legs(
                 inventory_rvs.append(before_rv)
                 deltas.append(frozenset())
                 continue
-            after, after_rv = _inventory_object_set(rs, label=label)
+            after, after_rv = _inventory_object_set(rs, label=label, known=before)
             if after is None:
                 created.append(None)
                 inventory_rvs.append(after_rv)
@@ -1598,7 +1605,7 @@ class TestCopyForbiddenMutation:
     def test_copy_different_value_material_ignored_or_refused(self, p11_raw_session: Any) -> None:
         """Copy with a different CKA_VALUE must refuse or preserve material."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         row = row_by_key("value")
         label = "C_CopyObject CKA_VALUE different-value (QC3a material)"
         original = _import_copy_mutability_source(rs)
@@ -1662,7 +1669,7 @@ class TestCopyForbiddenMutation:
     def test_copy_sealed_value_guess_confirm_identical(self, p11_raw_session: Any) -> None:
         """Correct and wrong sealed-value guesses must behave identically (#55.1)."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         label = "C_CopyObject sealed CKA_VALUE guess-confirm (QC3a oracle)"
         row = row_by_key("value")
         original = _import_copy_mutability_source(rs, sealed=True)
@@ -1785,7 +1792,7 @@ class TestCopyForbiddenMutation:
     def test_copy_key_type_override_ignored_or_refused(self, p11_raw_session: Any) -> None:
         """Copy with a CKA_KEY_TYPE override must refuse or have no effect."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         label = "C_CopyObject CKA_KEY_TYPE override (QC3a identity)"
         original = _import_copy_mutability_source(rs)
         try:
@@ -1818,7 +1825,7 @@ class TestCopyForbiddenMutation:
     def test_copy_class_override_ignored_or_refused(self, p11_raw_session: Any) -> None:
         """Copy with a CKA_CLASS override must refuse or have no effect."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         label = "C_CopyObject CKA_CLASS override (QC3a identity)"
         original = _import_copy_mutability_source(rs)
         try:
@@ -1851,7 +1858,7 @@ class TestCopyForbiddenMutation:
     def test_copy_sealed_key_type_override_ignored_or_refused(self, p11_raw_session: Any) -> None:
         """Sealed copy with a CKA_KEY_TYPE override must refuse or have no effect (#55.2)."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         label = "C_CopyObject sealed CKA_KEY_TYPE override (QC3a identity)"
         original = _import_copy_mutability_source(rs, sealed=True)
         try:
@@ -1886,7 +1893,7 @@ class TestCopyForbiddenMutation:
     def test_copy_sealed_class_override_ignored_or_refused(self, p11_raw_session: Any) -> None:
         """Sealed copy with a CKA_CLASS override must refuse or have no effect (#55.2)."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         label = "C_CopyObject sealed CKA_CLASS override (QC3a identity)"
         original = _import_copy_mutability_source(rs, sealed=True)
         try:
@@ -1921,17 +1928,17 @@ class TestCopyForbiddenMutation:
     def test_copy_unchanged_value_template_observation(self, p11_raw_session: Any) -> None:
         """Compatibility observation: copy with an unchanged CKA_VALUE template."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         original = _import_copy_mutability_source(rs)
         try:
             try:
-                baseline_ct = encrypt_single(rs.raw, rs.sh, original, CKM_AES_ECB, PROBE_PLAINTEXT)
+                baseline_ct = block_cipher_or_skip(rs).encrypt(rs, original, PROBE_PLAINTEXT)
             except CkrAssertionError as exc:
                 classify_rv_validity_or_none(
                     exc.rv,
                     label="unchanged-value copy",
                     operation="C_Encrypt",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
                 )
                 note(
                     "unchanged-value copy: baseline use refused with "
@@ -1955,13 +1962,13 @@ class TestCopyForbiddenMutation:
                 return
             try:
                 try:
-                    observed_ct = encrypt_single(rs.raw, rs.sh, copy, CKM_AES_ECB, PROBE_PLAINTEXT)
+                    observed_ct = block_cipher_or_skip(rs).encrypt(rs, copy, PROBE_PLAINTEXT)
                 except CkrAssertionError as exc:
                     classify_rv_validity_or_none(
                         exc.rv,
                         label="copy use observation",
                         operation="C_Encrypt",
-                        mechanism="CKM_AES_ECB",
+                        mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
                     )
                     behavior = f"copy use refused with {ckr_name(exc.rv)}"
                 else:
@@ -1979,17 +1986,17 @@ class TestCopyForbiddenMutation:
     def test_copy_empty_template_observation(self, p11_raw_session: Any) -> None:
         """Compatibility observation: copy with an empty template."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         original = _import_copy_mutability_source(rs)
         try:
             try:
-                baseline_ct = encrypt_single(rs.raw, rs.sh, original, CKM_AES_ECB, PROBE_PLAINTEXT)
+                baseline_ct = block_cipher_or_skip(rs).encrypt(rs, original, PROBE_PLAINTEXT)
             except CkrAssertionError as exc:
                 classify_rv_validity_or_none(
                     exc.rv,
                     label="empty-template copy",
                     operation="C_Encrypt",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
                 )
                 note(
                     "empty-template copy: baseline use refused with "
@@ -2012,13 +2019,13 @@ class TestCopyForbiddenMutation:
                 return
             try:
                 try:
-                    observed_ct = encrypt_single(rs.raw, rs.sh, copy, CKM_AES_ECB, PROBE_PLAINTEXT)
+                    observed_ct = block_cipher_or_skip(rs).encrypt(rs, copy, PROBE_PLAINTEXT)
                 except CkrAssertionError as exc:
                     classify_rv_validity_or_none(
                         exc.rv,
                         label="copy use observation",
                         operation="C_Encrypt",
-                        mechanism="CKM_AES_ECB",
+                        mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
                     )
                     behavior = f"copy use refused with {ckr_name(exc.rv)}"
                 else:

@@ -20,6 +20,7 @@ _REPO = Path(__file__).resolve().parents[1]
 _CONFTEST = """\
 import atexit
 import os
+import time
 
 from tests.conftest import pytest_configure_node_lost_worker  # noqa: F401
 from tests.conftest import pytest_sessionfinish_lost_worker  # noqa: F401
@@ -46,10 +47,17 @@ class _Fault:
             raise RuntimeError("closing hook failed")
 
 
+def _leave_late():
+    time.sleep(6)
+    os._exit(1)
+
+
 def pytest_configure(config):
     config.pluginmanager.register(_Fault())
     if LOSE == "exit":
         atexit.register(os.abort)
+    if LOSE == "slow-exit":
+        atexit.register(_leave_late)
 """
 
 _CASES = """\
@@ -97,6 +105,7 @@ def _run(root: Path, lose: str) -> tuple[int, str]:
         ("unconfigure", pytest.ExitCode.TESTS_FAILED),
         ("unconfigure-raises", pytest.ExitCode.TESTS_FAILED),
         ("exit", pytest.ExitCode.TESTS_FAILED),
+        ("slow-exit", pytest.ExitCode.TESTS_FAILED),
     ],
 )
 def test_lost_worker_fails_the_run(lose: str, expected: int, tmp_path: Path) -> None:
@@ -107,6 +116,8 @@ def test_lost_worker_fails_the_run(lose: str, expected: int, tmp_path: Path) -> 
         assert "test_second.py::test_second[1]" in text
     if lose not in {"nothing", "test"}:
         assert "8 passed" in text and "gw1" in text
+    if lose == "slow-exit":
+        assert "exit status 1" in text and "_leave_late" in text
     if lose.endswith("raises"):
         assert "closing hook failed" in text
     assert not list((root := tmp_path / "tmp").glob("pkcs11-check-workers-*")), root

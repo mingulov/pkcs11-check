@@ -68,6 +68,9 @@ class _RawSession:
     def has_mechanism(self, _name: str) -> bool:
         return True
 
+    def has_mechanism_flag(self, _name: str, _flag: int) -> bool:
+        return True
+
 
 def _cfg() -> SimpleNamespace:
     return SimpleNamespace(module="/tmp/fake-pkcs11.so", pin=_Pin(), slot=0)
@@ -439,6 +442,9 @@ class _ControlSession:
         self.sh = 7
 
     def has_mechanism(self, _name: str) -> bool:
+        return True
+
+    def has_mechanism_flag(self, _name: str, _flag: int) -> bool:
         return True
 
 

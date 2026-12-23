@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SERIAL_NUMBER,
     CKA_SUBJECT,
     CKA_VALUE,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases import test_data_objects as data
@@ -54,6 +55,7 @@ class _Cursor:
                 C_FindObjects=self.advance,
                 C_FindObjectsFinal=self.finish,
                 C_DestroyObject=self.destroy,
+                C_GetAttributeValue=lambda *_args: int(CKR_OBJECT_HANDLE_INVALID),
             ),
         )
 
@@ -175,11 +177,12 @@ def test_two_distinct_results_across_short_pages(
     assert not C.get_records()
 
 
-def test_first_hit_is_enough_for_existence(monkeypatch: pytest.MonkeyPatch) -> None:
-    cursor = _Cursor([7])
+def test_a_search_ends_with_an_empty_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fewer objects than asked for may be a part of the answer."""
+    cursor = _Cursor([7], [])
     monkeypatch.setattr(search, "gen_aes_key_or_xfail", lambda *_a, **_kw: 7)
     search.TestObjectSearch().test_find_by_label(cursor.session)
-    assert cursor.calls == cursor.final == 1
+    assert (cursor.calls, cursor.final) == (2, 1)
     assert cursor.destroyed == [7]
 
 

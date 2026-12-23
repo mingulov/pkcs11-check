@@ -79,6 +79,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_BBOOL,
@@ -728,8 +729,8 @@ def _qc8b_unwrap(
     rejects xfail ``not_operational``, anything else propagates).
     """
 
-    def _inventory() -> list[int]:
-        return find_objects_exhaustive(rs.raw, rs.sh)
+    def _inventory(known: tuple[int, ...] = ()) -> list[int]:
+        return find_objects_exhaustive(rs.raw, rs.sh, known=known)
 
     try:
         before = _inventory()
@@ -796,7 +797,7 @@ def _qc8b_unwrap(
             detail=detail,
         )
     try:
-        after = _inventory()
+        after = _inventory((*before, *returned(rv, handle_after)))
     except CkrAssertionError as exc:
         detail["inventory_rv"] = ckr_name(int(exc.rv))
         detail["disposition"] = "unproved-effect"

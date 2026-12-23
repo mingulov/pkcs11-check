@@ -27,6 +27,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
@@ -47,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -326,7 +328,7 @@ class TestRSAKeypairConsistency:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             public, private, records = _read_pair(
                 rs,
@@ -361,7 +363,7 @@ class TestRSAKeypairConsistency:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             public, private, records = _read_pair(
                 rs,
@@ -396,7 +398,7 @@ class TestRSAKeypairConsistency:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             modulus, read_result = _read_leg(
                 rs,
@@ -562,9 +564,9 @@ _QC7_HANDLE_SENTINEL = 0x51515151
 _KNOWN_RSA_CACHE: dict[str, tuple[int, bytes, bytes]] = {}
 
 
-def _qc7_inventory(rs: Any) -> list[int]:
+def _qc7_inventory(rs: Any, known: tuple[int, ...] = ()) -> list[int]:
     """All currently visible object handles (exhaustive unfiltered search)."""
-    return find_objects_exhaustive(rs.raw, rs.sh)
+    return find_objects_exhaustive(rs.raw, rs.sh, known=known)
 
 
 def _qc7_handle_class(
@@ -752,7 +754,7 @@ class TestRSAModulusBits:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
         require_keygen_key_size(rs, "RSA_PKCS_KEY_PAIR_GEN", bits, label=f"RSA-{bits} modulus bits")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, bits)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, bits, KeyUse.SIGN)
         try:
             records = _check_modulus_bits(
                 rs,
@@ -850,9 +852,14 @@ class TestRSAModulusBits:
         )
         try:
             found = find_objects_exhaustive(
-                rs.raw, rs.sh, template(attr_bytes(CKA_LABEL, label_text.encode()))
+                rs.raw,
+                rs.sh,
+                template(attr_bytes(CKA_LABEL, label_text.encode())),
+                known=(*inventory_before, *returned(rv, int(handle.value))),
             )
-            inventory_after = _qc7_inventory(rs)
+            inventory_after = _qc7_inventory(
+                rs, (*inventory_before, *returned(rv, int(handle.value)), *found)
+            )
             before_set = set(inventory_before)
             new_handles = sorted(set(inventory_after) - before_set)
             handle_after = int(handle.value)

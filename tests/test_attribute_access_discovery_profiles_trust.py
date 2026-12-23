@@ -462,6 +462,9 @@ def test_token_object_value_preserved_missing_label_still_checks_value(
     payload = b"data-integrity-check-12345"
     monkeypatch.setattr(visibility, "read_attributes", lambda *_a, **_k: {CKA_VALUE: payload})
     monkeypatch.setattr(visibility, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
+    monkeypatch.setattr(
+        visibility, "destroy_labeled", lambda _raw, _sh, hits, _label: destroyed.extend(hits)
+    )
 
     visibility.TestTokenObjectPersistence().test_token_object_value_preserved(
         _session(), SimpleNamespace()
@@ -490,6 +493,9 @@ def test_session_object_visibility_omission_is_not_reported_as_visibility_violat
     monkeypatch.setattr(visibility, "_find_data_by_label", lambda *_a, **_k: [222])
     monkeypatch.setattr(visibility, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(visibility, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
+    monkeypatch.setattr(
+        visibility, "destroy_labeled", lambda _raw, _sh, hits, _label: destroyed.extend(hits)
+    )
 
     visibility.TestSessionObjectCrossVisibility().test_session_object_visible_in_concurrent_session(
         _session(), SimpleNamespace()
@@ -524,6 +530,9 @@ def test_modify_value_cross_session_missing_readback_does_not_block_cleanup(
     monkeypatch.setattr(visibility, "_find_data_by_label", _find_data_by_label)
     monkeypatch.setattr(visibility, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(visibility, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
+    monkeypatch.setattr(
+        visibility, "destroy_labeled", lambda _raw, _sh, hits, _label: destroyed.extend(hits)
+    )
 
     visibility.TestCrossSessionModification().test_modify_value_cross_session(
         _session(), SimpleNamespace()
@@ -557,6 +566,9 @@ def test_modify_value_cross_session_present_but_wrong_stays_hard_and_still_clean
     monkeypatch.setattr(visibility, "close_session_quietly", lambda _raw, sh: closed.append(sh))
     monkeypatch.setattr(visibility, "read_attributes", lambda *_a, **_k: {CKA_VALUE: b"stale"})
     monkeypatch.setattr(visibility, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
+    monkeypatch.setattr(
+        visibility, "destroy_labeled", lambda _raw, _sh, hits, _label: destroyed.extend(hits)
+    )
 
     with pytest.raises(Failed):
         visibility.TestCrossSessionModification().test_modify_value_cross_session(

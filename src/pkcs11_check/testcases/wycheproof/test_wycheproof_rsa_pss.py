@@ -56,6 +56,8 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
@@ -100,12 +102,17 @@ _RSA_PSS_RUNTIME_REJECT_CKRS = (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    # The module stored the public key but cannot verify with it. The other
+    # signature tests judge these two codes the same way.
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     # Collateral of a stale verify op the provider leaked after a prior
     # reject (spec violation, reported as a FAIL by
     # test_operation_termination.py): the poisoned C_*Init never evaluated
     # THIS vector's signature, so it is a clean non-evaluating reject.
+    # _blocked_case.py then judges the vector again on a new session.
     CKR_OPERATION_ACTIVE,
 )
 

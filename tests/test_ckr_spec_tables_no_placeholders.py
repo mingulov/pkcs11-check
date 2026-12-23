@@ -99,3 +99,24 @@ def test_token_resource_exceeded_oracle_direction() -> None:
 
     with pytest.raises(XFailed):
         assert_ckr(expectation, int(CKR_FUNCTION_FAILED), strict=False)
+
+
+# Section numbers of PKCS#11 v3.2 for the functions whose entries name one.
+_SECTIONS = {
+    "C_VerifySignatureInit": "5.15.7",
+    "C_VerifySignature": "5.15.8",
+    "C_VerifySignatureUpdate": "5.15.9",
+    "C_VerifySignatureFinal": "5.15.10",
+    "C_EncapsulateKey": "5.18.8",
+    "C_DecapsulateKey": "5.18.9",
+}
+
+
+def test_an_entry_names_the_section_of_its_function() -> None:
+    named = {
+        (entry.function, entry.spec_ref.partition(" Sec.")[2])
+        for table in _all_tables().values()
+        for entry in table.values()
+        if isinstance(entry, spec.CkrExpectation) and " Sec." in entry.spec_ref
+    }
+    assert named == set(_SECTIONS.items())

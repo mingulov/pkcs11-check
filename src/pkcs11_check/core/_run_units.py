@@ -80,6 +80,9 @@ class FileRunState:
     report_records_by_unit: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     process_observations: list[dict[str, Any]] = field(default_factory=list)
     process_observations_complete: bool = True
+    # What the runner itself knows about a unit's crashes and hangs: the entries of the tests
+    # and the counts. The report log of a dead process does not say how the process ended.
+    dead_tests: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Attempts superseded by daemon recovery remain visible here even though their ordinary
     # results are removed before retry.  Keep this as JSON-shaped data for legacy state files and
     # forward-compatible additions to the recovery evidence contract.
@@ -144,6 +147,16 @@ def _absolute_nodeid(file_key: str, nodeid: str) -> str:
     """
     _, sep, test_part = nodeid.partition("::")
     return f"{file_key}::{test_part}" if sep else file_key
+
+
+def _nodeid_spellings(file_unit: str, canonical: str) -> tuple[str, ...]:
+    """Every spelling of one test that a run of ``file_unit`` can record.
+
+    A plan spells the path with ``/``. The runner puts the test behind the path of its
+    file, and on Windows that path has backslashes.
+    """
+    native = _absolute_nodeid(file_unit, canonical)
+    return (canonical,) if native == canonical else (canonical, native)
 
 
 def _report_counter_lines(

@@ -60,11 +60,13 @@ from pkcs11_check.raw.bootstrap import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_MECHANISM_INFO,
     CK_MECHANISM_TYPE,
     CK_ULONG,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKU_USER,
@@ -97,6 +99,8 @@ class ProbeContext:
     cleanup: Callable[[], None]
     module_path: str
     interface: str = "auto"
+    #: The AES mode that the parent process chose, see `_block_cipher`.
+    block_cipher: str | None = None
 
 
 def mechanism_advertised(ctx: ProbeContext, mechanism: int) -> bool:
@@ -136,6 +140,24 @@ def mechanism_advertised(ctx: ProbeContext, mechanism: int) -> bool:
     except Exception:
         return True
     return any(int(mech) == mechanism for mech in mechs)
+
+
+def mechanism_can(ctx: ProbeContext, mechanism: int, flag: int) -> bool:
+    """Whether the module's information about ``mechanism`` has ``flag``; no if it gives none."""
+    info = CK_MECHANISM_INFO()
+    try:
+        slot_id = ctx.slot_id
+        if slot_id is None:
+            return False
+        if ctx.raw.C_GetMechanismInfo(slot_id, mechanism, ctypes.byref(info)) != CKR_OK:
+            return False
+    except OSError as exc:
+        if ctypes_access_violation_code(exc) is not None:
+            raise
+        return False
+    except Exception:
+        return False
+    return bool(int(info.flags) & flag)
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +351,22 @@ class _ProbeTeardown:
         _write_coverage(legacy)
 
 
+def _emit_refused_call(raw: RawPKCS11, slot_id: int | None, exc: CkrAssertionError) -> None:
+    """Tell the parent which call a refusal came from; the parent judges it (I4)."""
+    from pkcs11_check.raw.recipes import get_mechanism_list
+    from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal, refused_call_line
+
+    if not is_clean_refusal(exc):
+        return
+    offered: bool | None = None
+    if slot_id is not None and exc.mechanism is not None and exc.rv == CKR_MECHANISM_INVALID:
+        try:
+            offered = exc.mechanism in {int(m) for m in get_mechanism_list(raw, slot_id)}
+        except CkrAssertionError:
+            offered = None
+    print(refused_call_line(exc, offered), flush=True)
+
+
 def probe_main(
     run_fn: Callable[[ProbeContext, dict[str, Any]], None],
     *,
@@ -389,6 +427,7 @@ def probe_main(
             cleanup=teardown,
             module_path=params.module_path,
             interface=interface,
+            block_cipher=params.extra.pop("block_cipher", None),
         )
 
         if level == Level.LOAD:
@@ -466,6 +505,9 @@ def probe_main(
                     return
 
         run_fn(ctx, params.extra)
+    except CkrAssertionError as exc:
+        _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
+        raise
     finally:
         # Do teardown in ordinary control flow: exceptions raised by atexit handlers do not
         # affect the child exit code, which would otherwise hide a Windows provider fault.

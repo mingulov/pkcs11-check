@@ -15,9 +15,9 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import metadata_std
+from . import known_state, metadata_std
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .rv import ckr_name
+from .rv import Asked, ckr_name, last_call, note_accepted
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
 
@@ -170,6 +170,115 @@ OPTIONAL_XOF_EXPORTS = (
     "C_DigestXofFinal",
     "C_DigestXofKeyValue",
 )
+
+
+#: Where the handles of the used keys are among the arguments.
+_KEY_ARGS: dict[str, tuple[int, ...]] = {
+    "C_CopyObject": (1,),
+    "C_WrapKey": (2, 3),
+    "C_WrapKeyAuthenticated": (2, 3),
+    **dict.fromkeys(
+        (
+            "C_DecapsulateKey",
+            "C_DecryptInit",
+            "C_DeriveKey",
+            "C_EncapsulateKey",
+            "C_EncryptInit",
+            "C_MessageDecryptInit",
+            "C_MessageEncryptInit",
+            "C_MessageSignInit",
+            "C_MessageVerifyInit",
+            "C_SignInit",
+            "C_SignRecoverInit",
+            "C_UnwrapKey",
+            "C_UnwrapKeyAuthenticated",
+            "C_VerifyInit",
+            "C_VerifyRecoverInit",
+            "C_VerifySignatureInit",
+        ),
+        (2,),
+    ),
+}
+
+
+#: Where the calls that make an object return its handle.
+_NEW_HANDLE_ARGS: dict[str, tuple[int, ...]] = {
+    "C_CopyObject": (4,),
+    "C_CreateObject": (3,),
+    "C_DecapsulateKey": (7,),
+    "C_DeriveKey": (5,),
+    "C_EncapsulateKey": (7,),
+    "C_GenerateKey": (4,),
+    "C_GenerateKeyPair": (6, 7),
+    "C_UnwrapKey": (7,),
+    "C_UnwrapKeyAuthenticated": (9,),
+}
+
+
+#: Where the calls that can be asked for a length only get their output buffer.
+_OUTPUT_ARGS = {"C_WrapKey": 4, "C_WrapKeyAuthenticated": 6, "C_EncapsulateKey": 5}
+
+
+def _follow(name: str, args: tuple[Any, ...]) -> None:
+    """After a success: note what the call changed about keys and sessions."""
+    if name in _NEW_HANDLE_ARGS:
+        for i in _NEW_HANDLE_ARGS[name]:
+            if i < len(args) and (made := getattr(args[i], "_obj", None)) is not None:
+                known_state.new_handle(_handle(args[0]), _handle(made))
+    elif name == "C_DestroyObject":
+        known_state.handle_gone(_handle(args[1]))
+    elif name == "C_SetAttributeValue":
+        known_state.forget_key(_handle(args[1]))
+    elif name == "C_CloseSession":
+        known_state.session_closed(_handle(args[0]))
+    elif name == "C_CloseAllSessions":
+        known_state.all_sessions_closed(_handle(args[0]))
+    elif name == "C_Finalize":
+        known_state.all_sessions_closed(None)
+    elif name == "C_OpenSession":
+        made = _handle(getattr(args[4], "_obj", None))
+        writable = bool(_handle(args[1]) & int(CKF_RW_SESSION))
+        known_state.session_opened(made, _handle(args[0]), writable)
+    elif name in ("C_Login", "C_LoginUser"):
+        known_state.logged_in(_handle(args[0]), _handle(args[1]))
+    elif name == "C_Logout":
+        known_state.logged_in(_handle(args[0]), None)
+
+
+def _asks_for_a_length(name: str, args: tuple[Any, ...]) -> bool:
+    """Whether the call only asks how long its output is: an answer proves no more."""
+    place = _OUTPUT_ARGS.get(name)
+    return place is not None and place < len(args) and not args[place]
+
+
+def _handle(value: Any) -> int:
+    """The number of an object handle argument, or -1 if it is none."""
+    value = getattr(value, "value", value)
+    return value if isinstance(value, int) else -1
+
+
+def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
+    """What this call asks for, from arguments that are safe to read."""
+    if name not in _KEY_ARGS and name not in _MECHANISM_ARG_FUNCS and name != "C_CreateObject":
+        return Asked(name, mechanism)
+    handles = [_handle(args[i]) if i < len(args) else -1 for i in _KEY_ARGS.get(name, ())]
+    keys = tuple(known_state.key_for(name, handle, place) for place, handle in enumerate(handles))
+    state = known_state.session_state(_handle(args[0])) if args else None
+    whole_keys = tuple(known_state.whole_key(handle) for handle in handles)
+    whole: tuple[object, ...] = (whole_keys, state)
+    if state is None or None in whole_keys or _asks_for_a_length(name, args):
+        whole = ()
+    params: tuple[object, ...] = ()
+    has_data = False
+    if mechanism is not None and len(args) > 1:
+        used = getattr(args[1], "_obj", None)
+        sub = getattr(used, "_rv_trace_sub", None) or {}
+        numbers = getattr(used, "_numbers", None)
+        has_data = getattr(used, "_has_data", True)
+        params = (getattr(used, "ulParameterLen", None), numbers, *sorted(sub.items()))
+    # The list of a key is about the mechanisms it is used with, not about being wrapped.
+    forbidden = known_state.forbids(handles[0], mechanism) if handles else False
+    return Asked(name, mechanism, keys, params, whole, forbidden, has_data)
 
 
 _MECHANISM_ARG_FUNCS = frozenset(
@@ -878,12 +987,19 @@ class RawPKCS11:
             else None
         )
         record_call(name, bucket=bucket, module=self._module_id, mech=counter_mech_id)
+        # Before the call: C_DestroyObject ends what is known about its key.
+        asked = _asked(name, args, counter_mech_id)
         result = int(func(*args))
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1
+            # Only its recipes know which object C_CreateObject made.
+            if name != "C_CreateObject" and not _asks_for_a_length(name, args):
+                note_accepted(asked)
+            _follow(name, args)
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
+        last_call.seen = (asked, result)
         ckr = _to_ckr(result)
         out_len = _read_out_len(name, args, result) if tracing else None
         if journal_i is not None and self._journal is not None:

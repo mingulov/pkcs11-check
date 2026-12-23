@@ -76,6 +76,7 @@ from pkcs11_check.raw.recipes import (
     gen_ec_keypair,
     gen_keypair,
     gen_rsa_keypair,
+    get_mechanism_info,
     import_secret_key,
     message_decrypt,
     message_encrypt,
@@ -95,6 +96,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -194,9 +196,11 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_DSA_65,
     CKP_ML_DSA_87,
     CKP_SLH_DSA_SHA2_128S,
+    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OK,
@@ -3456,7 +3460,9 @@ def _adjudicate_uses(
 _FIND_PAGE_SIZE = 256
 
 
-def _run_inventory(rs: Any, ptr: Any, count: int, *, record_label: str) -> list[int]:
+def _run_inventory(
+    rs: Any, ptr: Any, count: int, *, record_label: str, known: Iterable[int] = ()
+) -> list[int]:
     """Exhaust one Find search, validating every reported count (P6).
 
     Loops Find batches until an empty page (F12/N6): a provider may
@@ -3507,7 +3513,7 @@ def _run_inventory(rs: Any, ptr: Any, count: int, *, record_label: str) -> list[
         raise
     rv = rs.raw.C_FindObjectsFinal(rs.sh)
     expect_rv(rv, CKR_OK)
-    return out
+    return with_known_handles(rs.raw, rs.sh, out, known)
 
 
 def _find_by_label(rs: Any, label: str) -> list[int]:
@@ -3516,15 +3522,17 @@ def _find_by_label(rs: Any, label: str) -> list[int]:
     return _run_inventory(rs, tmpl.ptr, tmpl.count, record_label=label)
 
 
-def _find_all(rs: Any) -> list[int]:
+def _find_all(rs: Any, known: Iterable[int] = ()) -> list[int]:
     """Inventory EVERY live object visible to the session (empty template).
 
     The refusal legs delta against this full inventory (P2): an object
     present after the attempt but absent before it is independently
     proved new -- and owned by this attempt -- whatever label (if any)
     it carries, so a label-dropped partial creation cannot hide.
+    ``known`` holds the handles from before the attempt: a module may give a
+    found object a new handle.
     """
-    return _run_inventory(rs, None, 0, record_label="full inventory")
+    return _run_inventory(rs, None, 0, record_label="full inventory", known=known)
 
 
 @dataclass
@@ -3776,7 +3784,7 @@ def _adjudicate_malformed_refusal(
     retained = _record_rv_validity(rv, label=label, operation=operation, kind="policy")
     inventory_operation = "C_FindObjects"
     try:
-        after = _find_all(rs)
+        after = _find_all(rs, before)
         inventory_operation = "C_GetAttributeValue"
         before_set = set(before)
         delta = [handle for handle in after if handle not in before_set]
@@ -5501,36 +5509,87 @@ def _unwrap_control_template(family_type: int, label: str) -> dict[Any, Any]:
     }
 
 
+#: Clean refusals that a key size outside the advertised range can produce.
+_RSA_SIZE_REFUSAL_RVS = (
+    int(CKR_KEY_SIZE_RANGE),
+    int(CKR_ATTRIBUTE_VALUE_INVALID),
+    int(CKR_TEMPLATE_INCONSISTENT),
+)
+
+
+def _advertised_rsa_bits(rs: Any, exc: CkrAssertionError) -> int | None:
+    """Another RSA size to try, when QC4_RSA_BITS was refused and is not advertised.
+
+    The source key is only a means. C_GetMechanismInfo is read after a refusal only, so
+    a module that accepts today's size sees no extra call. A refusal of an advertised
+    size is the module's own and is not retried.
+    """
+    if exc.rv not in _RSA_SIZE_REFUSAL_RVS:
+        return None
+    info = get_mechanism_info(rs.raw, rs.slot_id, CKM_RSA_PKCS_KEY_PAIR_GEN)
+    low, high = info["min_key_size"], info["max_key_size"]
+    if high == 0 or low <= QC4_RSA_BITS <= high:
+        return None
+    bits = next((size for size in (3072, 4096) if low <= size <= high), None)
+    if bits is None:
+        bits = low if low > QC4_RSA_BITS else high
+    note(
+        f"RSA_PKCS_KEY_PAIR_GEN does not advertise {QC4_RSA_BITS}-bit keys: "
+        f"this test used {bits} bits",
+        ComplianceLevel.STANDARD,
+    )
+    return int(bits)
+
+
 def _generate_family_source(
-    rs: Any, family: str, pqc: PqcFamily | None, *, label: str
+    rs: Any,
+    family: str,
+    pqc: PqcFamily | None,
+    *,
+    label: str,
+    advertised_size: bool = False,
 ) -> tuple[int, int]:
-    """Generate an extractable family source pair, or void the setup."""
+    """Generate an extractable family source pair, or void the setup.
+
+    ``advertised_size`` lets the RSA source take another advertised size. Only cells
+    whose attempt does not name a size may ask for it.
+    """
     op_label = f"{label} source pair"
     try:
         if family == "rsa":
-            return gen_rsa_keypair(
-                rs.raw,
-                rs.sh,
-                QC4_RSA_BITS,
-                public_attrs={
-                    # N5: pin the Encrypt premise explicitly (the recipe
-                    # default already carries it via the sign+decrypt
-                    # usage, so the wire template is unchanged -- the
-                    # Generate control and the Unwrap source pair share
-                    # this builder and both already carried it).
-                    CKA_ENCRYPT: True,
-                    CKA_VERIFY: True,
-                    CKA_TOKEN: False,
-                    CKA_LABEL: f"{label}-src-pub",
-                },
-                private_attrs={
-                    CKA_SIGN: True,
-                    CKA_DECRYPT: True,
-                    CKA_TOKEN: False,
-                    CKA_EXTRACTABLE: True,
-                    CKA_LABEL: f"{label}-src-priv",
-                },
-            )
+
+            def generate(bits: int) -> tuple[int, int]:
+                return gen_rsa_keypair(
+                    rs.raw,
+                    rs.sh,
+                    bits,
+                    public_attrs={
+                        # N5: pin the Encrypt premise explicitly (the recipe
+                        # default already carries it via the sign+decrypt
+                        # usage, so the wire template is unchanged -- the
+                        # Generate control and the Unwrap source pair share
+                        # this builder and both already carried it).
+                        CKA_ENCRYPT: True,
+                        CKA_VERIFY: True,
+                        CKA_TOKEN: False,
+                        CKA_LABEL: f"{label}-src-pub",
+                    },
+                    private_attrs={
+                        CKA_SIGN: True,
+                        CKA_DECRYPT: True,
+                        CKA_TOKEN: False,
+                        CKA_EXTRACTABLE: True,
+                        CKA_LABEL: f"{label}-src-priv",
+                    },
+                )
+
+            try:
+                return generate(QC4_RSA_BITS)
+            except CkrAssertionError as exc:
+                other = _advertised_rsa_bits(rs, exc) if advertised_size else None
+                if other is None:
+                    raise
+                return generate(other)
         if family == "ec":
             return gen_ec_keypair(
                 rs.raw,
@@ -5588,7 +5647,9 @@ def _run_unwrap_malformed_cell(rs: Any, family: str, malformation: str) -> None:
     src_priv = 0
     kek = 0
     try:
-        src_pub, src_priv = _generate_family_source(rs, family, pqc, label=label)
+        src_pub, src_priv = _generate_family_source(
+            rs, family, pqc, label=label, advertised_size=True
+        )
         kek = _import_constrained_aes(
             rs,
             QC4_AES_BASE,

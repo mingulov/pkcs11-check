@@ -13,6 +13,9 @@ from typing import Any
 import pytest
 
 from pkcs11_check import _plugin_counters
+from pkcs11_check._blocked_case import (
+    pytest_pyfunc_call_vectors as pytest_pyfunc_call_vectors,
+)
 from pkcs11_check._plugin_finalize import (
     _TEARDOWN_FINALIZE_TIMEOUT_S as _TEARDOWN_FINALIZE_TIMEOUT_S,
 )
@@ -60,6 +63,9 @@ from pkcs11_check._plugin_report_attach import (
 )
 from pkcs11_check._plugin_report_attach import (
     _is_previous_item_setup_failure as _is_previous_item_setup_failure,
+)
+from pkcs11_check._plugin_report_attach import (
+    _judge_unjudged_refusal as _judge_unjudged_refusal,
 )
 from pkcs11_check._plugin_report_attach import (
     _last_rv_trace as _last_rv_trace,
@@ -640,6 +646,13 @@ def pytest_configure(config: pytest.Config) -> None:
         except AdmissionError as exc:
             raise pytest.UsageError(str(exc)) from exc
 
+    if config.getoption("p11_module", default=None):
+        from pkcs11_check.core._durability_io import durability_dir
+        from pkcs11_check.core.provider_workers import WORKER_ENV
+        from pkcs11_check.raw.rv import share_accepted
+
+        share_accepted(durability_dir(), os.environ.get(WORKER_ENV, ""))
+
     for marker in MARKER_DEFINITIONS:
         config.addinivalue_line("markers", f"{marker.name}: {marker.description}")
     # Phase-attribution wrappers live in their own pluggy plugin, registered
@@ -942,8 +955,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 @pytest.hookimpl(specname="pytest_collection_modifyitems", wrapper=True, tryfirst=True)
 def pytest_collection_modifyitems_vectors(config: pytest.Config, items: list[pytest.Item]) -> Any:
     """Apply the exact projection only after ordinary filters and disabled items."""
-    yield
     scope_path = os.environ.get("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", "")
+    if scope_path.endswith(".split.json"):
+        from pkcs11_check.core.vector_dispatch import guard_split_items
+
+        try:
+            guard_split_items(Path(scope_path), items, final=False)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise pytest.UsageError(f"invalid planned split scope: {exc}") from exc
+    yield
     if not scope_path.endswith(".vectors.json"):
         return
     from pkcs11_check.core.vector_dispatch import select_items
@@ -975,6 +995,17 @@ def _enforce_shard_allowlist(items: Any) -> None:
             select_items(Path(scope_path), items, final=True)
         except (OSError, ValueError, RecursionError) as exc:
             raise pytest.UsageError(f"invalid final vector scope: {exc}") from exc
+        return
+    if scope_path.endswith(".split.json"):
+        from pkcs11_check.core.vector_dispatch import guard_split_items
+
+        # The runner names other shards' cases and those a retry must not repeat.
+        named = os.environ.get("PKCS11_CHECK_DESELECT_FILE")
+        try:
+            done = parse_disabled_nodeids(Path(named).read_text(encoding="utf-8")) if named else ()
+            guard_split_items(Path(scope_path), items, final=True, deselected=frozenset(done))
+        except (OSError, ValueError, RecursionError) as exc:
+            raise pytest.UsageError(f"invalid final split scope: {exc}") from exc
         return
     from pkcs11_check.core.nodeids import normalize_nodeid
 
@@ -1059,6 +1090,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     # downgrade their setup or call failures to checker capability gaps.
     if report.failed and _is_testcase_item(item):
         _convert_missing_function_to_skip(report, call)
+        _judge_unjudged_refusal(item, report, call)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
     _attach_check_evidence_to_report(item, report)

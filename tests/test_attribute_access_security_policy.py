@@ -228,6 +228,7 @@ def test_sensitive_value_present_is_a_hard_fail_not_a_crash(
 def _patch_wrap_decrypt_oracle(
     monkeypatch: pytest.MonkeyPatch, attrs: dict[Any, Any], destroyed: list[int]
 ) -> None:
+    monkeypatch.setattr(api_sec, "_oracle_mechanism", lambda _rs: api_sec._ORACLE_ECB)
     monkeypatch.setattr(api_sec, "_skip_unless_mechanism", lambda *_a, **_k: None)
     monkeypatch.setattr(api_sec, "require_operational_aes_keygen", lambda *_a, **_k: None)
     monkeypatch.setattr(api_sec, "_raw_gen_aes_key", lambda *_a, **_k: 511)  # dual_key_h

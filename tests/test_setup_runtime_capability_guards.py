@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_COUNT,
 )
 from pkcs11_check.testcases import (
+    _block_cipher,
     _rsa_export,
     conftest,
     test_access,
@@ -631,9 +632,9 @@ def test_buffer_encrypt_uses_operational_aes128_setup_key(
     monkeypatch.setattr(test_buffers, "require_operational_aes_keygen", lambda _rs: None)
     monkeypatch.setattr(test_buffers, "gen_aes_key", _gen_aes_key)
     monkeypatch.setattr(
-        test_buffers, "encrypt_single", lambda *args, **_kwargs: b"x" * len(args[4])
+        _block_cipher, "encrypt_single", lambda *args, **_kwargs: b"x" * len(args[4])
     )
-    monkeypatch.setattr(test_buffers, "decrypt_single", lambda *_args, **_kwargs: b"X" * 16)
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *_args, **_kwargs: b"X" * 16)
     monkeypatch.setattr(test_buffers, "destroy_quietly", lambda *_args, **_kwargs: None)
     rs = _session_with_mechanisms("AES_ECB", "AES_KEY_GEN")
 
@@ -904,6 +905,9 @@ def test_legacy_access_extra_session_capacity_reject_is_skip(
         "_raw_open_session" if hasattr(test_access, "_raw_open_session") else "raw_open_session"
     )
     monkeypatch.setattr(test_access, open_attr, _open_session_limit)
+    monkeypatch.setattr(
+        test_access, "skip_unless_generate_random_supported", lambda *_a, **_k: None
+    )
     rs = SimpleNamespace(raw=object(), slot_id=1)
 
     assert_skips(
@@ -960,7 +964,9 @@ def test_ckr_session_wrong_pin_capacity_reject_is_skip(
     monkeypatch.setattr(test_ckr_session, open_attr, _open_session_limit)
     rs = SimpleNamespace(raw=object(), slot_id=1)
 
-    assert_skips(test_ckr_session.TestLoginErrors().test_wrong_pin, rs, match="additional session")
+    config = SimpleNamespace(pin=None)
+    test = test_ckr_session.TestLoginErrors().test_wrong_pin
+    assert_skips(test, rs, config, match="additional session")
 
 
 def test_ckr_session_logout_capacity_reject_is_skip(

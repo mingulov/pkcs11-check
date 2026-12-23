@@ -191,6 +191,7 @@ class _FakeRaw:
         self.creations: list[tuple[int, dict[int, Any]]] = []
         self.reads: list[tuple[int, int, list[int]]] = []
         self.finds: list[tuple[int, bytes | None, list[int]]] = []
+        self._answered: set[int] = set()
         self.destroys: list[tuple[int, int]] = []
 
     # -- sessions ------------------------------------------------------
@@ -390,6 +391,9 @@ class _FakeRaw:
         return tmpl_ptr is None or count == 0
 
     def C_FindObjects(self, session: int, buf: Any, max_count: int, out: Any) -> int:  # noqa: N802
+        if int(session) in self._answered:  # the whole answer fitted into the first call
+            _fill_ulong(out, 0)
+            return int(CKR_OK)
         klass, label, held_open = self._searches.get(int(session), (None, None, False))
         if held_open and not self.logged_in:
             # The held-open observation leg continues its NULL-template
@@ -417,12 +421,14 @@ class _FakeRaw:
             if self.logged_in and not obj.label.startswith(self._unusable_reacquired_prefixes):
                 obj.valid = True
         _fill_ulong(out, min(len(matches), int(max_count)))
+        self._answered.add(int(session))
         self.finds.append((int(session), label, matches))
         self.ops.append(f"find:{label!r}")
         return int(CKR_OK)
 
     def C_FindObjectsFinal(self, session: int) -> int:  # noqa: N802
         self._searches.pop(int(session), None)
+        self._answered.discard(int(session))
         self.ops.append("find_final")
         return int(CKR_OK)
 
@@ -532,7 +538,11 @@ def test_surviving_explicit_private_session_object_fails(
     post_login = raw.ops[login_at + 1 :]
     reads = [i for i, op in enumerate(post_login) if op.startswith("read:")]
     finds = [i for i, op in enumerate(post_login) if op.startswith("find:")]
-    assert reads and finds and max(reads) < min(finds)
+    # The cleanup after the last find reads the label of what it may destroy.
+    probes = [i for i in reads if i < max(finds)]
+    assert probes and finds and max(probes) < min(finds)
+    late = raw.reads[len(raw.reads) - (len(reads) - len(probes)) :]
+    assert all(types == [int(CKA_LABEL)] for _session_id, _handle, types in late)
 
 
 def test_old_private_handle_usable_after_logout_fails() -> None:
@@ -1242,7 +1252,7 @@ def test_owned_token_cleanup_without_primary_raises_r6(
     monkeypatch.setattr(tssm, "find_objects", _boom_find)
 
     with pytest.raises(RuntimeError, match="cleanup find boom"):
-        tssm._cleanup_owned_token_object(object(), 1, b"1234", object())
+        tssm._cleanup_owned_token_object(object(), 1, b"1234", object(), "label")
 
 
 def test_token_label_unique_across_runs_p1() -> None:

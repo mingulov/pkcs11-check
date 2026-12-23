@@ -152,6 +152,9 @@ class _SearchRaw:
         self._open_script = list(open_script if open_script is not None else [open_rv])
         self._gen_handle = gen_handle
         self._destroy_script = list(destroy_script) if destroy_script is not None else None
+        self.label = ""  # shown instead of the one the key was generated with
+        self.refused: set[int] = set()
+        self.also_key: int | None = None  # another number of the generated key
         self.ops: list[str] = []
         self.closed: list[int] = []
         self.destroyed: list[tuple[int, int]] = []
@@ -191,6 +194,28 @@ class _SearchRaw:
         self.ops.append("info")
         self.info_sessions.append(int(sh))
         return self._info_rv
+
+    def C_GetAttributeValue(  # noqa: N802
+        self, _sh: int, handle: int, attr: Any, _count: int
+    ) -> int:
+        """The generated key shows its token flag and label; _OTHER is a live foreign object."""
+        gone = self._destroy_script is not None and self._destroy_script[:1] == [_OBJECT_INVALID]
+        foreign = handle == _OTHER != self.also_key
+        ours = handle in (self._gen_handle, self.also_key)
+        if not foreign and (not ours or gone or not self.genkey_calls):
+            return _OBJECT_INVALID
+        entry = attr._obj if hasattr(attr, "_obj") else attr[0]
+        label = self.label or "foreign"
+        if not foreign and not self.label:
+            label = str(self.genkey_calls[-1]["attrs"].get(int(CKA_LABEL), ""))
+        shown = {int(CKA_TOKEN): b"\x00", int(CKA_LABEL): label.encode(), int(CKA_CLASS): bytes(8)}
+        value = None if entry.type in self.refused else shown.get(int(entry.type))
+        if value is None:
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        if entry.pValue:
+            ctypes.memmove(entry.pValue, value, len(value))
+        entry.ulValueLen = len(value)
+        return _OK
 
     def C_FindObjectsInit(self, sh: int, tmpl: Any, count: int) -> int:  # noqa: N802
         self.ops.append("init")
@@ -888,7 +913,7 @@ def test_reuse_resurrected_results_fail(monkeypatch: pytest.MonkeyPatch) -> None
     assert record.detail["handle_reused"] is True
     assert record.detail["found"] == [_KEY]
     assert raw.closed == [_S1, _S2_REUSED]
-    assert raw.destroyed == [(_S2_REUSED, _KEY)]
+    assert raw.destroyed == []
     _assert_reuse_stimulus(raw, s2=_S2_REUSED)
 
 
@@ -903,7 +928,7 @@ def test_distinct_resurrected_results_fail(monkeypatch: pytest.MonkeyPatch) -> N
     assert "resurrect" in record.summary
     assert record.detail is not None
     assert record.detail["handle_reused"] is False
-    assert raw.destroyed == [(_S2_FRESH, _KEY)]
+    assert raw.destroyed == []
 
 
 def test_reuse_unprovable_reopened_session_xfails(
@@ -1101,6 +1126,37 @@ def test_reuse_unrelated_object_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     _run_reuse(raw)
     assert get_records() == []
     assert raw.closed == [_S1, _S2_REUSED]
+    assert raw.destroyed == []
+
+
+def test_reuse_survivor_under_a_new_number_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = _reuse_raw((_OTHER,))
+    raw.also_key = _OTHER
+    _patch_no_open(monkeypatch)
+    with pytest.raises(Failed) as ei:
+        _run_reuse(raw)
+    assert not isinstance(ei.value, XFailed)
+    assert "persist" in _assert_fail_record("self_contradiction", "lifecycle").summary.lower()
+    assert raw.destroyed == [(_S2_REUSED, _OTHER)]
+
+
+def test_reuse_foreign_object_under_the_staged_number_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _reuse_raw((_KEY,))
+    raw.label = "an object of the user"
+    _patch_no_open(monkeypatch)
+    _run_reuse(raw)
+    assert get_records() == []
+    assert raw.destroyed == []
+
+
+def test_reuse_object_that_hides_its_label_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = _reuse_raw((_KEY,))
+    raw.refused = {int(CKA_LABEL)}
+    _patch_no_open(monkeypatch)
+    assert_xfails(_run_reuse, raw)
+    assert _assert_xfail_record("not_operational").operation == "C_GetAttributeValue"
     assert raw.destroyed == []
 
 
@@ -2108,6 +2164,10 @@ class _ScriptedFindRaw:
         self._page: tuple[int, ...] = ()
         self._served = True
         self._tail_rv: int | None = None
+
+    def C_GetAttributeValue(self, *_args: Any) -> int:  # noqa: N802
+        """Show nothing, so that a foreign handle stays foreign."""
+        return _OBJECT_INVALID
 
     def C_FindObjectsInit(self, _sh: int, tmpl: Any, count: int) -> int:  # noqa: N802
         self.inits += 1

@@ -28,6 +28,7 @@ from _pytest.outcomes import Failed
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import (
+    attr_bool,
     attr_ulong,
     mech_bytes,
     mech_ssl3_key_mat,
@@ -515,10 +516,10 @@ class TestTLS10PreMasterKeyGen:
             attr_ulong(CKA_KEY_TYPE, CKK_GENERIC_SECRET),
             attr_ulong(CKA_VALUE_LEN, 48),
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
-            attr_ulong(CKA_SENSITIVE, 0),
-            attr_ulong(CKA_EXTRACTABLE, 1),
-            attr_ulong(CKA_DERIVE, 1),
-            attr_ulong(CKA_TOKEN, 0),
+            attr_bool(CKA_SENSITIVE, False),
+            attr_bool(CKA_EXTRACTABLE, True),
+            attr_bool(CKA_DERIVE, True),
+            attr_bool(CKA_TOKEN, False),
         )
         key = CK_OBJECT_HANDLE(0)
         hard_results: list[C.Classification] = []

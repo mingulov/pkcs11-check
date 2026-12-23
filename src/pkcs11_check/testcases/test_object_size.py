@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
@@ -100,7 +101,7 @@ class TestObjectSize:
         if aes_size is None:
             pytest.skip("C_GetObjectSize not supported (returns 0 or CK_UNAVAILABLE_INFORMATION)")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             rsa_size = _safe_get_size(rs.raw, rs.sh, priv)
         finally:

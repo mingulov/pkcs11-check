@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check import classification
 from pkcs11_check.classification import classify, fail_as, xfail_as
@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKA_PUBLIC_EXPONENT,
     CKA_SIGN,
     CKA_VERIFY,
+    CKF_ENCRYPT,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKM_RSA_PKCS,
@@ -72,6 +73,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
+from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.conftest import is_known_error
 
 pytestmark = [pytest.mark.access]
@@ -978,6 +980,7 @@ def _qc10b_setup_inventory_or_xfail(
     pending_op_rv: int | None = None,
     pending_operation: str = "C_GenerateKeyPair",
     pending_label: str | None = None,
+    known: tuple[int, ...] = (),
 ) -> list[int]:
     """Setup inventory: clean refusal xfails the premise, undefined fails.
 
@@ -989,7 +992,7 @@ def _qc10b_setup_inventory_or_xfail(
     protocol violation propagates as a loud plugin-gate failure, never masked.
     """
     try:
-        return find_objects_exhaustive(rs.raw, rs.sh)
+        return find_objects_exhaustive(rs.raw, rs.sh, known=known)
     except CkrAssertionError as exc:
         rv = int(exc.rv)
         if pending_op_rv is not None and not _qc10b_is_clean(pending_op_rv):
@@ -1091,6 +1094,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             pending_op_rv=int(exc.rv),
             pending_operation="C_GenerateKeyPair",
             pending_label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+            known=tuple(before),
         )
         proved, unproved = partition_proved_new(
             rs.raw,
@@ -1218,7 +1222,9 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 "handle for both halves; the handback is contradictory, left alone"
             ),
         )
-    after = _qc10b_setup_inventory_or_xfail(rs, phase="setup-after", label=setup_label)
+    after = _qc10b_setup_inventory_or_xfail(
+        rs, phase="setup-after", label=setup_label, known=(*before, int(pub), int(priv))
+    )
     proved, unproved = partition_proved_new(
         rs.raw,
         rs.sh,
@@ -1735,6 +1741,31 @@ def _qc10b_encrypt_init(rs: Any, sh: int, key: int, *, label: str) -> None:
     _qc10b_init_or_judge(
         rv, operation="C_EncryptInit", function="encrypt", after_terminal=False, label=label
     )
+
+
+def _qc10b_rsa_ciphertext(rs: Any, sh: int, pub: int, msg: bytes, *, label: str) -> bytes:
+    """Ciphertext for a decrypt leg: from the token, or made locally if it may not encrypt."""
+    if not rs.has_mechanism_flag("RSA_PKCS", CKF_ENCRYPT):
+        from pkcs11_check.compliance import ComplianceLevel, note
+
+        note(
+            f"{label}: CKM_RSA_PKCS has no CKF_ENCRYPT; the ciphertext was made locally",
+            ComplianceLevel.EXTENDED,
+        )
+        public_key = read_rsa_public_key_or_xfail(rs, pub, label=label)
+        return public_key.encrypt(msg, padding.PKCS1v15())
+    _qc10b_encrypt_init(rs, sh, pub, label=label)
+    rv_enc, ct, reported_enc = _qc10b_encrypt_raw(rs.raw, sh, msg)
+    _qc10b_stage_ok(rv_enc, operation="C_Encrypt", label=label)
+    _qc10b_output_length_or_judge(
+        reported_enc,
+        _QC10B_RSA_BYTES,
+        operation="C_Encrypt",
+        mechanism="CKM_RSA_PKCS",
+        label=label,
+        expected_len=_QC10B_RSA_BYTES,
+    )
+    return ct
 
 
 def _qc10b_bts_stage_or_judge(rv: int, *, operation: str, mechanism: str, label: str) -> None:
@@ -2463,17 +2494,7 @@ class TestContextAuthTransitions:
         label = "context terminal decrypt"
         msg = b"qc10b-decrypt-plaintext"
         try:
-            _qc10b_encrypt_init(rs, rs.sh, pub, label=label)
-            rv_enc, ct, reported_enc = _qc10b_encrypt_raw(rs.raw, rs.sh, msg)
-            _qc10b_stage_ok(rv_enc, operation="C_Encrypt", label=label)
-            _qc10b_output_length_or_judge(
-                reported_enc,
-                _QC10B_RSA_BYTES,
-                operation="C_Encrypt",
-                mechanism="CKM_RSA_PKCS",
-                label=label,
-                expected_len=_QC10B_RSA_BYTES,
-            )
+            ct = _qc10b_rsa_ciphertext(rs, rs.sh, pub, msg, label=label)
             _qc10b_decrypt_init(rs, rs.sh, priv, after_terminal=False, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, rs.sh, pin, label=label)
             rv, pt, reported = _qc10b_decrypt_raw(rs.raw, rs.sh, ct, capacity=_QC10B_RSA_BYTES)
@@ -2521,17 +2542,7 @@ class TestContextAuthTransitions:
         msg = b"qc10b-decrypt-failure"
         garbage = b"\x55" * _QC10B_RSA_BYTES
         try:
-            _qc10b_encrypt_init(rs, s2, pub, label=label)
-            rv_enc, ct, reported_enc = _qc10b_encrypt_raw(rs.raw, s2, msg)
-            _qc10b_stage_ok(rv_enc, operation="C_Encrypt", label=label)
-            _qc10b_output_length_or_judge(
-                reported_enc,
-                _QC10B_RSA_BYTES,
-                operation="C_Encrypt",
-                mechanism="CKM_RSA_PKCS",
-                label=label,
-                expected_len=_QC10B_RSA_BYTES,
-            )
+            ct = _qc10b_rsa_ciphertext(rs, s2, pub, msg, label=label)
             _qc10b_decrypt_init(rs, s2, priv, after_terminal=False, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, s2, pin, label=label)
             rv_bad, _, _ = _qc10b_decrypt_raw(rs.raw, s2, garbage, capacity=_QC10B_RSA_BYTES)
@@ -2561,17 +2572,7 @@ class TestContextAuthTransitions:
         label = "context decrypt BTS retry"
         msg = b"qc10b-decrypt-bts"
         try:
-            _qc10b_encrypt_init(rs, rs.sh, pub, label=label)
-            rv_enc, ct, reported_enc = _qc10b_encrypt_raw(rs.raw, rs.sh, msg)
-            _qc10b_stage_ok(rv_enc, operation="C_Encrypt", label=label)
-            _qc10b_output_length_or_judge(
-                reported_enc,
-                _QC10B_RSA_BYTES,
-                operation="C_Encrypt",
-                mechanism="CKM_RSA_PKCS",
-                label=label,
-                expected_len=_QC10B_RSA_BYTES,
-            )
+            ct = _qc10b_rsa_ciphertext(rs, rs.sh, pub, msg, label=label)
             _qc10b_decrypt_init(rs, rs.sh, priv, after_terminal=False, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, rs.sh, pin, label=label)
             rv_tiny, _, _ = _qc10b_decrypt_raw(rs.raw, rs.sh, ct, capacity=1)

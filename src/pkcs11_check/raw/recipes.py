@@ -7,13 +7,15 @@ PKCS#11 operations. A recipe must be mentally expandable to its raw calls.
 from __future__ import annotations
 
 import ctypes
+import datetime
 import hashlib
 import os
 import sys
 import warnings
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from ctypes import byref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Flag, auto
 from typing import Any, Literal, Protocol, overload
 
@@ -22,6 +24,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
+from .known_state import KeyRules, key_facts, key_for, key_rules
 from .metadata_std import MECHANISM_NAMES
 from .pack import (
     PackedMechanism,
@@ -32,7 +35,15 @@ from .pack import (
     template_ptr_count,
 )
 from .rng_evidence import observe_rng_flag
-from .rv import CkrAssertionError, ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
+from .rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
+from .same_object import read_or_none, with_known_handles
+from .shared_objects import looks_random, note_object
 from .struct_evidence import observe_written_members
 from .types_std import (
     CK_ATTRIBUTE,
@@ -46,6 +57,7 @@ from .types_std import (
     CK_UNAVAILABLE_INFORMATION_32,
     CK_VERSION,
     CKA,
+    CKA_ALLOWED_MECHANISMS,
     CKA_BASE,
     CKA_CLASS,
     CKA_COEFFICIENT,
@@ -58,6 +70,7 @@ from .types_std import (
     CKA_EXTRACTABLE,
     CKA_GOSTR3410_PARAMS,
     CKA_GOSTR3411_PARAMS,
+    CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
@@ -275,6 +288,9 @@ _ALL_OP_FLAGS = (
 # (one session, one thread); a spurious reopen for a function-scoped session is
 # harmless.
 _SESSION_REOPEN_REQUESTED = False
+_LAST_OPERATION: StartedOperation | None = None
+# Operations the standard keeps active after their last return, by session and C_*Init.
+_KEPT_ACTIVE: dict[tuple[int, str], StartedOperation] = {}
 
 
 def request_session_reopen() -> None:
@@ -283,15 +299,115 @@ def request_session_reopen() -> None:
     _SESSION_REOPEN_REQUESTED = True
 
 
+def session_reopen_requested() -> bool:
+    """Return whether a reopen is still due, without clearing the request."""
+    return _SESSION_REOPEN_REQUESTED
+
+
 def consume_session_reopen_request() -> bool:
     """Return whether a reopen was requested since the last call, and clear it."""
-    global _SESSION_REOPEN_REQUESTED
+    global _SESSION_REOPEN_REQUESTED, _LAST_OPERATION
     requested = _SESSION_REOPEN_REQUESTED
     _SESSION_REOPEN_REQUESTED = False
+    if requested:
+        _LAST_OPERATION = None  # it ends with the session that is replaced
+        _KEPT_ACTIVE.clear()
     return requested
 
 
-def _init_or_recover(raw: RawPKCS11, session: int, init_fn: Callable[[], int]) -> int:
+@dataclass(frozen=True)
+class StartedOperation:
+    """An operation a recipe started, and the last return about it where one is known.
+
+    ``kept_active``: the standard keeps the operation active after that return.
+    """
+
+    session: int
+    operation: str
+    owner: str
+    result: int | None = None
+    returned_by: str | None = None
+    kept_active: bool = False
+
+
+@dataclass(frozen=True)
+class BlockedOperation:
+    """A ``C_*Init`` that met an active operation which could not be cancelled."""
+
+    operation: str
+    previous: StartedOperation | None
+
+
+_BLOCK_OBSERVER: Callable[[BlockedOperation], None] | None = None
+
+
+def _note_operation_started(session: int, operation: str) -> None:
+    global _LAST_OPERATION
+    # pytest appends the phase: "file.py::test[id] (call)".
+    owner = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
+    _LAST_OPERATION = StartedOperation(session, operation, owner)
+    _KEPT_ACTIVE.pop((session, operation), None)
+
+
+def _note_operation_result(rv: int) -> None:
+    """Note the return of C_Verify or C_VerifyFinal, which always end the operation."""
+    global _LAST_OPERATION
+    if _LAST_OPERATION is not None:
+        _LAST_OPERATION = replace(_LAST_OPERATION, result=int(rv))
+
+
+#: Functions with an output buffer, and the C_*Init of the operation they work on.
+_OUTPUT_OPERATION = {
+    "C_Encrypt": "C_EncryptInit",
+    "C_EncryptUpdate": "C_EncryptInit",
+    "C_EncryptFinal": "C_EncryptInit",
+    "C_Decrypt": "C_DecryptInit",
+    "C_DecryptUpdate": "C_DecryptInit",
+    "C_DecryptFinal": "C_DecryptInit",
+    "C_Digest": "C_DigestInit",
+    "C_DigestFinal": "C_DigestInit",
+    "C_Sign": "C_SignInit",
+    "C_SignFinal": "C_SignInit",
+    "C_SignRecover": "C_SignRecoverInit",
+    "C_VerifyRecover": "C_VerifyRecoverInit",
+}
+
+
+def _note_output_result(session: int, call_fn: str, rv: int, *, size_query: bool = False) -> None:
+    """Note what a function with an output buffer returned about its operation.
+
+    Such a call ends the operation "unless it returns CKR_BUFFER_TOO_SMALL or is a
+    successful call [...] to determine the length of the buffer". The caller then has to
+    finish or cancel the operation. A recipe that gives up there leaves it active itself.
+    """
+    global _LAST_OPERATION
+    last = _LAST_OPERATION
+    key = (session, _OUTPUT_OPERATION.get(call_fn, ""))
+    if last is None or (last.session, last.operation) != key:
+        return
+    kept = rv == CKR_BUFFER_TOO_SMALL or (size_query and rv == CKR_OK)
+    _LAST_OPERATION = replace(last, result=int(rv), returned_by=call_fn, kept_active=kept)
+    if kept:
+        _KEPT_ACTIVE[key] = _LAST_OPERATION
+    else:
+        _KEPT_ACTIVE.pop(key, None)
+
+
+@contextmanager
+def observe_blocked_operations(observer: Callable[[BlockedOperation], None]) -> Iterator[None]:
+    """Tell ``observer`` about each blocked start. It makes no module call itself."""
+    global _BLOCK_OBSERVER
+    outer = _BLOCK_OBSERVER
+    _BLOCK_OBSERVER = observer
+    try:
+        yield
+    finally:
+        _BLOCK_OBSERVER = outer
+
+
+def _init_or_recover(
+    raw: RawPKCS11, session: int, init_fn: Callable[[], int], *, operation: str = "C_*Init"
+) -> int:
     """Run a single-shot ``C_*Init``; recover from a non-compliant provider's stale op.
 
     A ``C_*Init`` returns ``CKR_OPERATION_ACTIVE`` when an operation of that class
@@ -316,7 +432,9 @@ def _init_or_recover(raw: RawPKCS11, session: int, init_fn: Callable[[], int]) -
 
     The return value is surfaced unchanged (never looped, never masked); the
     genuine provider bug is reported as a FAIL by
-    ``testcases/test_operation_termination.py``.
+    ``testcases/test_operation_termination.py``. A vector case on the shared session
+    also reports the leak and runs again on a reopened session (``_blocked_case.py``).
+    It only runs again when the standard keeps the earlier operation active.
     """
     rv = init_fn()
     if rv == CKR_OPERATION_ACTIVE:
@@ -324,6 +442,16 @@ def _init_or_recover(raw: RawPKCS11, session: int, init_fn: Callable[[], int]) -
         rv = init_fn()
         if rv == CKR_OPERATION_ACTIVE:
             request_session_reopen()
+            if _BLOCK_OBSERVER is not None:
+                last = _LAST_OPERATION
+                if last is not None and last.session != session:
+                    last = None
+                # An operation of the same kind that is still open explains the block, also
+                # when the module ran an operation of another kind beside it.
+                previous = _KEPT_ACTIVE.get((session, operation), last)
+                _BLOCK_OBSERVER(BlockedOperation(operation, previous))
+    if rv == CKR_OK:
+        _note_operation_started(session, operation)
     return rv
 
 
@@ -379,6 +507,7 @@ def _two_call_output(
     then second call with a properly allocated buffer.
     """
     fn = getattr(raw, call_fn)
+    session = args[0]
     if output_size_hint > 0:
         # Single-call mode: allocate upfront and call once.
         # Required for modules where passing NULL on the first
@@ -401,6 +530,7 @@ def _two_call_output(
             out_buf = _alloc_module_output(size, what=call_fn)
             out_len = CK_ULONG(size)
             rv = fn(*args, out_buf, byref(out_len))
+        _note_output_result(session, call_fn, rv)
         expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
         if out_len.value > len(out_buf):
             # N-003: CKR_OK claiming more bytes than capacity -- malformed
@@ -413,6 +543,7 @@ def _two_call_output(
     # Standard two-call pattern: query size with NULL, then allocate and call again.
     out_len = CK_ULONG(0)
     rv = fn(*args, None, byref(out_len))
+    _note_output_result(session, call_fn, rv, size_query=True)
     expect_rv(rv, CKR_OK, CKR_BUFFER_TOO_SMALL, context=f"{call_fn} size query", operation=call_fn)
     size = out_len.value
     out_buf = _alloc_module_output(size, what=call_fn)
@@ -425,6 +556,7 @@ def _two_call_output(
         out_buf = _alloc_module_output(size, what=call_fn)
         out_len = CK_ULONG(size)
         rv = fn(*args, out_buf, byref(out_len))
+    _note_output_result(session, call_fn, rv)
     expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
     if out_len.value > len(out_buf):
         # N-003: CKR_OK claiming more bytes than capacity -- malformed
@@ -484,6 +616,126 @@ def pack_attrs(
     ]
 
 
+#: Numbers of a key: two ordinary ones of one length are the same request.
+_KEY_NUMBERS = frozenset(
+    int(attr)
+    for attr in (
+        CKA_VALUE,
+        CKA_EC_POINT,
+        CKA_MODULUS,
+        CKA_PRIVATE_EXPONENT,
+        CKA_PRIME_1,
+        CKA_PRIME_2,
+        CKA_EXPONENT_1,
+        CKA_EXPONENT_2,
+        CKA_COEFFICIENT,
+    )
+)
+_NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
+#: What tells one kind of key from another: its type, and its size or curve.
+_KEY_KIND = (CKA_KEY_TYPE, CKA_EC_PARAMS, CKA_PARAMETER_SET)
+
+
+def _is_ordinary(value: bytes) -> bool:
+    """Whether ``value`` is no weak key: it looks random and none of its parts repeats.
+
+    The semi-weak DES keys have at most four different bytes in eight.
+    """
+    parts = [value[i : i + 8] for i in range(0, len(value), 8)]
+    if any(len(part) == 8 and len({byte & 0xFE for byte in part}) <= 4 for part in parts):
+        return False
+    return looks_random(value) and len(set(parts)) == len(parts)
+
+
+def _describe_value(attr: int, given: Any, is_key: bool) -> object:
+    """``given`` in one form, however it was written: a name of a number is that number."""
+    if isinstance(given, ctypes.Structure | ctypes.Array | bytearray):
+        given = bytes(given)
+    elif isinstance(given, str):
+        given = given.encode()
+    elif isinstance(given, datetime.date):
+        given = given.strftime("%Y%m%d").encode()
+    if isinstance(given, bytes):
+        if attr in _NAMES:
+            return ("named", len(given) > 0, len(given) > 64)
+        if is_key and attr in _KEY_NUMBERS and looks_random(given):
+            return len(given)
+        # Never the bytes themselves: they may be a key.
+        return hashlib.sha256(given).hexdigest()
+    if isinstance(given, list | tuple):
+        return tuple(_describe_value(attr, each, is_key) for each in given)
+    if isinstance(given, int) and not isinstance(given, bool):
+        return int(given)
+    return repr(given)
+
+
+def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]:
+    """What a module decides on when it is asked for a key or object with ``templates``.
+
+    Two ordinary keys of one type, size and set of attributes are the same request.
+    """
+    return tuple(
+        tuple(
+            sorted(
+                (int(attr), _describe_value(int(attr), given, CKA_KEY_TYPE in (each or {})))
+                for attr, given in (each or {}).items()
+            )
+        )
+        for each in templates
+    )
+
+
+def _plain(value: Any) -> object:
+    """``value`` as a number or bytes, however it was written; None for anything else."""
+    if isinstance(value, bytes):
+        return value
+    return int(value) if isinstance(value, int) else None
+
+
+def _note_key(
+    origin: str,
+    handle: int,
+    *templates: Mapping[Any, Any] | None,
+    policy: Mapping[Any, Any] | None = None,
+) -> None:
+    """Remember the key that ``origin`` made: its type and size, and all its attributes.
+
+    ``policy`` says what it may be used for if ``templates`` do not: the size of a private
+    key is in the template of its public key, but its uses are not.
+    """
+    attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
+    size: object = None
+    for attr, bits in ((CKA_MODULUS_BITS, 1), (CKA_VALUE_LEN, 8)):
+        given = attrs.get(attr)
+        if isinstance(given, bytes):
+            given = int.from_bytes(given, sys.byteorder)
+        if isinstance(given, int):
+            size = given * bits
+    for attr in (CKA_MODULUS, CKA_VALUE):
+        given = attrs.get(attr)
+        if size is None and isinstance(given, bytes):
+            size = len(given) * 8
+    if CKA_EC_PARAMS in attrs:
+        size = None  # the curve says it, for both keys of a pair
+    exponent = attrs.get(CKA_PUBLIC_EXPONENT)
+    if isinstance(exponent, bytes):
+        exponent = int.from_bytes(exponent, "big")
+    value = attrs.get(CKA_VALUE)
+    ordinary = not isinstance(value, bytes) or _is_ordinary(value)
+    rules = templates if policy is None else (policy,)
+    given_as = {int(attr): value for each in rules for attr, value in (each or {}).items()}
+    kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
+    key_facts[int(handle)] = (*kind, size, exponent, ordinary)
+    allowed = given_as.get(int(CKA_ALLOWED_MECHANISMS))
+    # A list in a form that is not read here allows nothing for sure.
+    listed = allowed if isinstance(allowed, list | tuple) else ()
+    key_rules[int(handle)] = KeyRules(
+        uses=frozenset(attr for attr, value in given_as.items() if value == 1),
+        mechanisms=None if allowed is None else frozenset(int(each) for each in listed),
+        whole=(origin, describe_request(*templates, policy)),
+    )
+
+
 def gen_aes_key(
     raw: RawPKCS11,
     sh: int,
@@ -507,7 +759,9 @@ def gen_aes_key(
     key = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
+    attrs = {**_defaults, CKA_VALUE_LEN: bits // 8}
+    expect_rv(rv, CKR_OK, request=("C_GenerateKey", int(mechanism), describe_request(attrs)))
+    _note_key("C_GenerateKey", key.value, attrs)
     return key.value
 
 
@@ -540,7 +794,33 @@ def gen_keypair(
         byref(pub_handle),
         byref(priv_handle),
     )
-    expect_rv(rv, CKR_OK)
+    fixed = [
+        {
+            int(attr.attribute.type): ctypes.string_at(
+                attr.attribute.pValue, attr.attribute.ulValueLen
+            )
+            for attr in base
+        }
+        for base in (pub_base, priv_base)
+    ]
+    asked = describe_request(*fixed, public_attrs, private_attrs)
+    expect_rv(rv, CKR_OK, request=("C_GenerateKeyPair", int(mechanism), asked))
+    _note_key(
+        "C_GenerateKeyPair",
+        pub_handle.value,
+        {CKA_KEY_TYPE: int(mechanism)},
+        fixed[0],
+        public_attrs,
+    )
+    kind = {CKA_KEY_TYPE: int(mechanism)}
+    _note_key(
+        "C_GenerateKeyPair",
+        priv_handle.value,
+        kind,
+        fixed[0],
+        public_attrs,
+        policy=private_attrs or {},
+    )
     return pub_handle.value, priv_handle.value
 
 
@@ -660,7 +940,11 @@ def import_secret_key(
     handle = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK)
+    sent = {**(attrs or {}), CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
+    asked = ("C_CreateObject", describe_request(sent))
+    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    _note_key("C_CreateObject", handle.value, sent)
+    note_object(session, sent)
 
     return handle.value
 
@@ -927,7 +1211,10 @@ def create_object(
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK)
+    asked = ("C_CreateObject", describe_request(attrs))
+    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    _note_key("C_CreateObject", handle.value, attrs)
+    note_object(session, attrs)
     return handle.value
 
 
@@ -950,6 +1237,21 @@ def destroy_quietly(raw: RawPKCS11, session: int, handle: int) -> int | None:
         return None
     except (AttributeError, ctypes.ArgumentError):
         return None
+
+
+def destroy_labeled(
+    raw: RawPKCS11, session: int, found: Iterable[int], label: str | bytes
+) -> list[int]:
+    """Destroy the found objects that show ``label``, and return their handles.
+
+    A search that ignores its template returns the objects of the user too, so a search
+    result alone never proves that an object is ours to destroy.
+    """
+    want = label.encode() if isinstance(label, str) else label
+    ours = [h for h in dict.fromkeys(found) if read_or_none(raw, session, h, CKA_LABEL) == want]
+    for handle in ours:
+        destroy_quietly(raw, session, handle)
+    return ours
 
 
 def encrypt_single(
@@ -983,7 +1285,12 @@ def encrypt_single(
     rather than a hard failure.
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_EncryptInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_EncryptInit(session, mech.byref(), key),
+        operation="C_EncryptInit",
+    )
     expect_rv(rv, CKR_OK, context="C_EncryptInit", operation="C_EncryptInit")
     in_buf = to_ubyte_buf(plaintext)
     hint = output_size_hint or ((len(plaintext) + output_overhead) if output_overhead > 0 else 0)
@@ -1022,7 +1329,12 @@ def sign_single(
     on modules that fail the NULL probe.
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_SignInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_SignInit(session, mech.byref(), key),
+        operation="C_SignInit",
+    )
     expect_rv(rv, CKR_OK, operation="C_SignInit")
     in_buf = to_ubyte_buf(data)
     try:
@@ -1065,7 +1377,12 @@ def decrypt_single(
       might under-estimate the real output (e.g. AEAD with unknown padding).
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_DecryptInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_DecryptInit(session, mech.byref(), key),
+        operation="C_DecryptInit",
+    )
     expect_rv(rv, CKR_OK, context="C_DecryptInit", operation="C_DecryptInit")
     in_buf = to_ubyte_buf(ciphertext)
     try:
@@ -1099,12 +1416,18 @@ def verify_single(
     or CKR_SIGNATURE_LEN_RANGE. Other errors raise AssertionError.
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_VerifyInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_VerifyInit(session, mech.byref(), key),
+        operation="C_VerifyInit",
+    )
     expect_rv(rv, CKR_OK, operation="C_VerifyInit")
 
     data_buf = to_ubyte_buf(data)
     sig_buf = to_ubyte_buf(signature)
     rv = raw.C_Verify(session, data_buf, len(data), sig_buf, len(signature))
+    _note_operation_result(rv)
 
     if rv == CKR_OK:
         return True
@@ -1133,7 +1456,12 @@ def sign_recover_single(
 ) -> bytes:
     """Sign and recover data in a single operation (C_SignRecoverInit + C_SignRecover)."""
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_SignRecoverInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_SignRecoverInit(session, mech.byref(), key),
+        operation="C_SignRecoverInit",
+    )
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_SignRecover not supported by this module")
     expect_rv(rv, CKR_OK)
@@ -1158,18 +1486,25 @@ def verify_recover_single(
     CKR_BUFFER_TOO_SMALL for C_VerifyRecover.
     """
     mech = _resolve_mech(mechanism, None)
-    rv = _init_or_recover(raw, session, lambda: raw.C_VerifyRecoverInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_VerifyRecoverInit(session, mech.byref(), key),
+        operation="C_VerifyRecoverInit",
+    )
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_VerifyRecover not supported by this module")
     expect_rv(rv, CKR_OK)
     sig_buf = to_ubyte_buf(signature)
     rec_len = CK_ULONG(0)
     rv = raw.C_VerifyRecover(session, sig_buf, len(signature), None, byref(rec_len))
+    _note_output_result(session, "C_VerifyRecover", rv, size_query=True)
     if rv in _VERIFY_FAIL_RVS:
         return False, b""
     expect_rv(rv, CKR_OK)
     rec_buf = _alloc_module_output(rec_len.value, what="C_VerifyRecover")
     rv = raw.C_VerifyRecover(session, sig_buf, len(signature), rec_buf, byref(rec_len))
+    _note_output_result(session, "C_VerifyRecover", rv)
     if rv in _VERIFY_FAIL_RVS:
         return False, b""
     expect_rv(rv, CKR_OK)
@@ -1186,7 +1521,9 @@ def digest_single(
 ) -> bytes:
     """Digest data in a single operation. Returns digest."""
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_DigestInit(session, mech.byref()))
+    rv = _init_or_recover(
+        raw, session, lambda: raw.C_DigestInit(session, mech.byref()), operation="C_DigestInit"
+    )
     expect_rv(rv, CKR_OK)
     in_buf = to_ubyte_buf(data)
     return _two_call_output(raw, "C_Digest", session, in_buf, len(data))
@@ -1203,7 +1540,9 @@ def digest_single_with_key(
     The key material is digested directly without exposing it outside the token.
     """
     mech = _resolve_mech(mechanism, None)
-    rv = _init_or_recover(raw, session, lambda: raw.C_DigestInit(session, mech.byref()))
+    rv = _init_or_recover(
+        raw, session, lambda: raw.C_DigestInit(session, mech.byref()), operation="C_DigestInit"
+    )
     expect_rv(rv, CKR_OK)
     rv = raw.C_DigestKey(session, key)
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
@@ -2176,17 +2515,30 @@ def get_object_size(
     return size.value
 
 
+def _note_repeating_search() -> None:
+    from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+
+    text = "C_FindObjects returned the same handles again instead of ending the search"
+    if all(n.description != text for n in get_notes()):
+        note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_FindObjects")
+
+
 def find_objects(
     raw: RawPKCS11,
     session: int,
     tmpl: Any = None,
     *,
     max_count: int = 256,
+    known: Iterable[int] = (),
 ) -> list[int]:
     """Find objects matching a template.
 
     tmpl can be a TemplateArg from pack.py, or None for all objects.
-    Returns a list of object handles.
+    Returns a list of object handles. An object whose handle is in ``known`` comes back
+    with that handle, also when the module returns it under a new one.
+
+    A module may return fewer objects per call than asked for; only an empty answer ends
+    the search. A module that repeats itself instead is stopped, with a note in the report.
     """
     if tmpl is not None:
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
@@ -2195,10 +2547,18 @@ def find_objects(
     expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
 
     handles = (CK_OBJECT_HANDLE * max_count)()
-    found = CK_ULONG(0)
+    result: list[int] = []
     try:
-        rv = raw.C_FindObjects(session, handles, max_count, byref(found))
-        expect_rv(rv, CKR_OK, operation="C_FindObjects")
+        while len(result) < max_count:
+            found = CK_ULONG(0)
+            rv = raw.C_FindObjects(session, handles, max_count - len(result), byref(found))
+            expect_rv(rv, CKR_OK, operation="C_FindObjects")
+            page = handles[: found.value]
+            if set(page) <= set(result):
+                if page:
+                    _note_repeating_search()
+                break
+            result += page
     except BaseException:
         # C_FindObjects raised after C_FindObjectsInit succeeded: release the
         # active search operation (its terminator is C_FindObjectsFinal) so a
@@ -2212,7 +2572,7 @@ def find_objects(
     rv = raw.C_FindObjectsFinal(session)
     expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal")
 
-    return [handles[i] for i in range(found.value)]
+    return with_known_handles(raw, session, result, known)
 
 
 _FIND_EXHAUSTIVE_PAGE_SIZE = 256
@@ -2251,6 +2611,7 @@ def find_objects_exhaustive(
     *,
     page_size: int = _FIND_EXHAUSTIVE_PAGE_SIZE,
     max_pages: int = _FIND_EXHAUSTIVE_MAX_PAGES,
+    known: Iterable[int] = (),
 ) -> list[int]:
     """Find every matching object by paging to the terminating empty page.
 
@@ -2258,6 +2619,8 @@ def find_objects_exhaustive(
     ordinary callers. This inventory helper is for before/after deltas:
     a short page is never exhaustion, a reported count above capacity
     fails before indexing, and the search is finalized on error paths.
+    An inventory taken after an operation passes the handles from before it, and the one
+    the operation returned, as ``known`` (see ``find_objects``).
     """
     out: list[int] = []
 
@@ -2266,7 +2629,7 @@ def find_objects_exhaustive(
         return False
 
     _walk_object_search(raw, session, tmpl, page_size, max_pages, collect)
-    return out
+    return with_known_handles(raw, session, out, known)
 
 
 def find_object_witnesses(
@@ -2309,7 +2672,7 @@ def find_object_witnesses(
     _walk_object_search(raw, session, tmpl, page_size, max_pages, sufficient)
     if targets and not remaining:
         return list(targets)
-    return list(seen)
+    return with_known_handles(raw, session, seen, targets)
 
 
 def _walk_object_search(
@@ -2785,7 +3148,14 @@ def unwrap_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    expect_rv(rv, CKR_OK)
+    used = key_for("C_UnwrapKey", int(unwrapping_key))
+    asked = ("C_UnwrapKey", int(mech.ck.mechanism), used, describe_request(attrs))
+    details: tuple[object, ...] = (len(wrapped_key), *mech.describe())
+    if CKA_VALUE_LEN not in (attrs or {}):
+        # The size of the wrapped key is not known: under RSA every blob is equally long.
+        details = (*details, hashlib.sha256(wrapped_key).hexdigest())
+    expect_rv(rv, CKR_OK, request=asked, details=details)
+    _note_key("C_UnwrapKey", handle.value, attrs)
     return handle.value
 
 
@@ -2810,7 +3180,10 @@ def derive_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    expect_rv(rv, CKR_OK)
+    used = key_for("C_DeriveKey", int(base_key))
+    asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
+    expect_rv(rv, CKR_OK, request=asked, details=mech.describe())
+    _note_key("C_DeriveKey", handle.value, attrs)
     return handle.value
 
 
@@ -2954,6 +3327,7 @@ def _multipart_output(
     """
     rv = getattr(raw, init_fn)(session, *init_args)
     expect_rv(rv, CKR_OK)
+    _note_operation_started(session, init_fn)
     try:
         parts: list[bytes] = []
         for chunk in chunks:
@@ -2977,6 +3351,8 @@ def _multipart_output(
                 out_buf,
                 byref(out_len),
             )
+            if rv != CKR_OK:
+                _note_output_result(session, update_fn, rv)
             expect_rv(rv, CKR_OK)
             if out_len.value > 0:
                 parts.append(bytes(out_buf[: out_len.value]))
@@ -3047,7 +3423,12 @@ def sign_multipart(
 ) -> bytes:
     """Sign data in multiple parts. Returns signature."""
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_SignInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_SignInit(session, mech.byref(), key),
+        operation="C_SignInit",
+    )
     expect_rv(rv, CKR_OK, operation="C_SignInit")
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
@@ -3071,7 +3452,12 @@ def verify_multipart(
     Returns True if valid, False if CKR_SIGNATURE_INVALID/CKR_SIGNATURE_LEN_RANGE.
     """
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_VerifyInit(session, mech.byref(), key))
+    rv = _init_or_recover(
+        raw,
+        session,
+        lambda: raw.C_VerifyInit(session, mech.byref(), key),
+        operation="C_VerifyInit",
+    )
     expect_rv(rv, CKR_OK)
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
@@ -3079,6 +3465,7 @@ def verify_multipart(
         expect_rv(rv, CKR_OK)
     sig_buf = to_ubyte_buf(signature)
     rv = raw.C_VerifyFinal(session, sig_buf, len(signature))
+    _note_operation_result(rv)
     if rv == CKR_OK:
         return True
     if rv in _VERIFY_FAIL_RVS:
@@ -3097,7 +3484,9 @@ def digest_multipart(
 ) -> bytes:
     """Digest data in multiple parts. Returns digest."""
     mech = _resolve_mech(mechanism, mech_param)
-    rv = _init_or_recover(raw, session, lambda: raw.C_DigestInit(session, mech.byref()))
+    rv = _init_or_recover(
+        raw, session, lambda: raw.C_DigestInit(session, mech.byref()), operation="C_DigestInit"
+    )
     expect_rv(rv, CKR_OK)
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)

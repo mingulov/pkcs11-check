@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DECRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
@@ -190,7 +191,7 @@ class TestDecryptDataErrors:
     def test_rsa_ciphertext_wrong_length(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """RSA-PKCS decrypt with wrong ciphertext length -> CKR_ENCRYPTED_DATA_LEN_RANGE."""
         rs = p11_raw_session
-        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             exp = CKR_DECRYPT["rsa_ciphertext_wrong_length"]
             mech = mech_simple(CKM_RSA_PKCS)
@@ -237,7 +238,7 @@ class TestDecryptDataErrors:
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS_OAEP"):
             pytest.skip("RSA_PKCS_OAEP not supported")
-        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             mech = mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), priv)

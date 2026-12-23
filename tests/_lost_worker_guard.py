@@ -7,7 +7,9 @@ worker. The controller then exits 0 where a serial run fails.
 
 So a worker turns an exception in a closing hook into its own abnormal exit, and the
 controller checks the exit status of every worker process once all of them have ended.
-The traceback travels in a file, because a worker has no usable stderr on Windows.
+The traceback travels in a file, because a worker has no usable stderr on Windows. So does
+the stack of a worker that takes long to exit after the closing hooks, and an exception that ends
+its interpreter. An error in an ``atexit`` callback does not end it and stays silent.
 xdist gives a worker 5 seconds to finish and 10 to exit; a slower one counts as lost.
 An error in a ``config.add_cleanup`` callback of a worker stays silent. The hooks are
 inert without xdist.
@@ -15,7 +17,9 @@ inert without xdist.
 
 from __future__ import annotations
 
+import faulthandler
 import os
+import sys
 import tempfile
 import traceback
 from collections.abc import Generator
@@ -32,6 +36,7 @@ _NODES: pytest.StashKey[list[Any]] = pytest.StashKey()
 _REPORTS: pytest.StashKey[tempfile.TemporaryDirectory[str]] = pytest.StashKey()
 _REPORT_FILE = "closing_error_file"
 _CLOSING_HOOK_FAILED = 70
+_SLOW_EXIT = 4  # seconds; the controller kills a worker after 10
 
 
 def _is_worker(config: pytest.Config) -> bool:
@@ -42,7 +47,10 @@ def _is_worker(config: pytest.Config) -> bool:
 def pytest_configure_node_lost_worker(node: Any) -> None:
     stash = node.config.stash
     if _REPORTS not in stash:
-        stash[_REPORTS] = tempfile.TemporaryDirectory(prefix="pkcs11-check-workers-")
+        stash[_REPORTS] = tempfile.TemporaryDirectory(
+            prefix="pkcs11-check-workers-",
+            ignore_cleanup_errors=True,  # Windows: a killed worker can still hold its file
+        )
     node.workerinput[_REPORT_FILE] = str(Path(stash[_REPORTS].name) / node.gateway.id)
 
 
@@ -97,11 +105,26 @@ def pytest_sessionfinish_worker_error(session: pytest.Session) -> Generator[None
 @pytest.hookimpl(wrapper=True, tryfirst=True, specname="pytest_unconfigure")
 def pytest_unconfigure_worker_error(config: pytest.Config) -> Generator[None, object, object]:
     try:
-        return (yield)
+        result = yield
     except BaseException:
         if _is_worker(config):
             _leave_worker(config)
         raise
+    if _is_worker(config):
+        _explain_a_bad_exit(config)
+    return result
+
+
+def _explain_a_bad_exit(config: Any) -> None:
+    """Keep what goes wrong between the last closing hook and the end of the process."""
+    report = Path(config.workerinput[_REPORT_FILE]).open("w", encoding="utf-8")  # noqa: SIM115
+
+    def write(kind: type[BaseException], error: BaseException, trace: Any) -> None:
+        traceback.print_exception(kind, error, trace, file=report)
+        report.flush()
+
+    sys.excepthook = write
+    faulthandler.dump_traceback_later(_SLOW_EXIT, file=report)
 
 
 def _leave_worker(config: Any) -> None:

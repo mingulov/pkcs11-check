@@ -26,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
@@ -79,7 +80,7 @@ class TestErrorPriority:
         KEY_TYPE_INCONSISTENT should be returned at Init before data is checked.
         """
         rs = p11_raw_session
-        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), pub)

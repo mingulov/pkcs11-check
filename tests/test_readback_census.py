@@ -155,35 +155,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # attributes, HSS counter) adds its own sites. The 22 unsafe states keep their identities.
 # The post-quantum import tests (seed, value, CCTV vectors) add their own sites. The 22
 # unsafe states keep their identities.
+# The medium provider gaps (derive length, nested templates, EC points, mutex callbacks,
+# private objects, second concatenation key) add their own sites, no unsafe state.
 _PINNED = CensusDigest(
-    total=2709,
-    candidate_total=2143,
-    file_total=309,
+    total=2767,
+    candidate_total=2184,
+    file_total=314,
     statuses=(
-        ("explicit_mechanism_grouping", 799),
+        ("explicit_mechanism_grouping", 790),
         ("explicit_mechanism_readback", 59),
-        ("non_readback", 566),
-        ("safe_mechanism_free_readback", 319),
-        ("unresolved", 966),
+        ("non_readback", 583),
+        ("safe_mechanism_free_readback", 325),
+        ("unresolved", 1010),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2269),
-        ("explicit_mechanism_readback", 328),
-        ("non_readback", 1900),
-        ("safe_mechanism_free_readback", 3484),
-        ("unresolved", 2856),
-        ("unsafe_inherited_readback", 22),
+        ("explicit_mechanism_grouping", 2264),
+        ("explicit_mechanism_readback", 342),
+        ("non_readback", 1935),
+        ("safe_mechanism_free_readback", 3517),
+        ("unresolved", 3003),
+        ("unsafe_inherited_readback", 24),
     ),
-    mixed_unsafe_states=22,
-    digest="53f006da34fdfd1f6940fc8087ddf8c2715d20c3dc98c47dc9030fe9ad0c8442",
-    candidate_digest="c6677a01e895a9eca5cf3b921d5c23b90e9ca21dce4ae788283257b18082a1e6",
+    mixed_unsafe_states=24,
+    digest="a5c25e08ffd76afd524e927228acc320f79b04ce53d444254435f06b1cab515e",
+    candidate_digest="8b4865ec2b1e77670c426d291c831513edddf2f93f03f389f8e7e58ccd86a01f",
     direct_emitter_census=(
-        ("assert_correct", 301),
-        ("classify", 614),
-        ("fail_as", 537),
-        ("record_as", 506),
-        ("xfail_as", 436),
+        ("assert_correct", 302),
+        ("classify", 616),
+        ("fail_as", 561),
+        ("record_as", 511),
+        ("xfail_as", 457),
     ),
 )
 

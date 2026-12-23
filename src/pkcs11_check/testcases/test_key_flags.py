@@ -22,7 +22,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     gen_aes_key,
-    gen_rsa_keypair,
     import_secret_key,
     input_random_bytes,
     read_attributes,
@@ -47,6 +46,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     token_default_property,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -358,7 +358,7 @@ class TestLocalFlag:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
 
-        pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
+        pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048, KeyUse.SIGN)
         try:
             pub_local = _read_bool_attr_safe(rs, pub, CKA_LOCAL)
             priv_local = _read_bool_attr_safe(rs, priv, CKA_LOCAL)

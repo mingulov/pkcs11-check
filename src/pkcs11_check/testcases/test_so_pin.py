@@ -70,7 +70,9 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._so_login import guard_so_lockout, resolve_so_pin
+from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.conftest import (
+    assert_no_module_fault,
     classify_negative_rv,
     get_pin_bytes,
     is_known_error,
@@ -106,7 +108,7 @@ pytestmark = [pytest.mark.security, pytest.mark.destructive]
 class TestSOLogin:
     """Test Security Officer login behavior."""
 
-    def test_so_login_wrong_pin(self, p11_raw_session: Any) -> None:
+    def test_so_login_wrong_pin(self, p11_raw_session: Any, p11_config: Any) -> None:
         """SO login with wrong PIN must fail."""
         rs = p11_raw_session
         # Deliberate wrong-PIN probe: burns one SO retry-counter step. Only run
@@ -115,9 +117,11 @@ class TestSOLogin:
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
-            wrong_pin = b"WRONG_SO_PIN_XYZ"
+            so_pin, explicit = resolve_so_pin(p11_config)
+            wrong_pin = wrong_pin_like(so_pin if explicit else None)
             pin_buf = (CK_UTF8CHAR * len(wrong_pin))(*wrong_pin)
             rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(wrong_pin))
+            assert_no_module_fault(rv, "C_Login(SO) with a wrong SO PIN")
             classify_negative_rv(
                 rv,
                 (CKR_PIN_INCORRECT,),

@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._exact_search import observe_exact_search
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
@@ -67,7 +68,9 @@ class TestObjectSearch:
             for name, key in keys.items():
                 which = "longer" if name == long_label else "shorter"
                 label = f"C_FindObjects by the {which} of two labels"
-                found = observe_exact_search(rs, {CKA_LABEL: name}, label=label).handles
+                found = observe_exact_search(
+                    rs, {CKA_LABEL: name}, label=label, known=keys.values()
+                ).handles
                 if found is not None and found != (key,):
                     C.record_as(
                         "self_contradiction",
@@ -174,8 +177,9 @@ class TestObjectSearch:
             # (it cannot know which of the 50 requested labels the omitted handle held) --
             # the omission itself is already recorded above via attr_or_record.
             if not label_omitted:
-                for i in range(50):
-                    assert f"bulk-{i:03d}" in found_labels
+                # Not the labels found: they may be those of the user.
+                missing = {f"bulk-{i:03d}" for i in range(50)} - found_labels
+                assert missing == set(), "objects missing from the search"
         finally:
             for k in keys:
                 destroy_quietly(rs.raw, rs.sh, k)
@@ -201,7 +205,7 @@ class TestKeyPairSearch:
     def test_find_public_key(self, p11_raw_session: Any) -> None:
         """Find generated public key."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)
@@ -213,7 +217,7 @@ class TestKeyPairSearch:
     def test_find_private_key(self, p11_raw_session: Any) -> None:
         """Find generated private key."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)

@@ -49,6 +49,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_C_INITIALIZE_ARGS,
@@ -79,6 +80,7 @@ from pkcs11_check.raw.types_std import (
     CKU_SO,
     CKU_USER,
 )
+from pkcs11_check.testcases._find_pages import read_find_pages
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 TEST_SO_PIN = b"87654321"
@@ -610,25 +612,17 @@ def _find_labeled(ctx: ProbeContext, sh: int, label: bytes) -> tuple[int, list[i
     rv = int(ctx.raw.C_FindObjectsInit(sh, tmpl, 1))
     if rv != int(CKR_OK):
         return rv, [], 0
-    out: list[int] = []
-    phantom = 0
-    buf = (ctypes.c_ulong * 16)()
-    while True:
-        found = ctypes.c_ulong(0)
-        rv = int(ctx.raw.C_FindObjects(sh, buf, len(buf), ctypes.byref(found)))
-        if rv != int(CKR_OK):
-            try:
-                ctx.raw.C_FindObjectsFinal(sh)
-            except Exception as exc:  # noqa: BLE001 - best-effort cleanup, reported not swallowed
-                print(f"CLEANUP_IGNORED:C_FindObjectsFinal:{type(exc).__name__}")
-            return rv, [], 0
-        reported = int(found.value)
-        if reported > len(buf):
-            phantom += reported - len(buf)
-            reported = len(buf)
-        out.extend(int(buf[i]) for i in range(reported))
-        if int(found.value) == 0:
-            break
+    pages = read_find_pages(ctx.raw, sh)
+    if pages.end != "empty":
+        try:
+            ctx.raw.C_FindObjectsFinal(sh)
+        except Exception as exc:  # noqa: BLE001 - best-effort cleanup, reported not swallowed
+            print(f"CLEANUP_IGNORED:C_FindObjectsFinal:{type(exc).__name__}")
+        if pages.end == "refused":
+            return pages.rv, [], 0
+        # No count of the label exists for a search without an end.
+        raise AssertionError(f"C_FindObjects never ended the search ({pages.end} handles)")
+    out, phantom = pages.handles, pages.excess
     try:
         final_rv = int(ctx.raw.C_FindObjectsFinal(sh))
     except Exception as exc:  # noqa: BLE001 - best-effort cleanup, reported not swallowed
@@ -1296,7 +1290,7 @@ def _verify_witness_binding(
         return f"{name} witness search over capacity"
     if len(found) != 1:
         return f"{name} witness not uniquely visible pre-logout"
-    if found[0] != handle:
+    if with_known_handles(ctx.raw, sh, found, (handle,)) != [handle]:
         return f"{name} witness find missed the staged handle"
     return None
 

@@ -28,7 +28,13 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
     CKU_USER,
 )
-from pkcs11_check.testcases.conftest import classify_negative_rv, is_known_error
+from pkcs11_check.testcases._so_login import guard_user_lockout
+from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
+from pkcs11_check.testcases.conftest import (
+    assert_no_module_fault,
+    classify_negative_rv,
+    is_known_error,
+)
 
 pytestmark = pytest.mark.access
 
@@ -76,13 +82,14 @@ class TestOpenSessionErrors:
 class TestLoginErrors:
     """Error conditions for C_Login (Sec.5.6.7)."""
 
-    def test_wrong_pin(self, p11_raw_session: Any) -> None:
+    def test_wrong_pin(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Wrong PIN -> CKR_PIN_INCORRECT."""
         rs = p11_raw_session
         # Open a fresh session for this test
         sh = open_session(rs.raw, rs.slot_id, (CKF_SERIAL_SESSION | CKF_RW_SESSION))
         try:
-            wrong_pin = b"WRONG_PIN_XYZ_999"
+            guard_user_lockout(rs, p11_config)
+            wrong_pin = wrong_pin_like(pin_from_config(p11_config))
             pin_buf = (ctypes.c_ubyte * len(wrong_pin))(*wrong_pin)
             rv = rs.raw.C_Login(sh, CKU_USER, pin_buf, len(wrong_pin))
             if rv in (CKR_USER_ALREADY_LOGGED_IN, CKR_USER_TYPE_INVALID):
@@ -96,6 +103,7 @@ class TestLoginErrors:
                     actual=rv,
                     summary=f"token login state prevents testing wrong PIN: {ckr_name(rv)}",
                 )
+            assert_no_module_fault(rv, "C_Login with a wrong PIN")
             # CKR_OK here would mean the module accepted a wrong PIN -> fail;
             # a non-spec reject code -> xfail; CKR_PIN_INCORRECT -> pass.
             classify_negative_rv(

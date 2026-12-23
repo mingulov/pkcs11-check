@@ -676,6 +676,13 @@ class RawSession:
         default_factory=_empty_module_session_health_metrics,
         repr=False,
     )
+    #: Shared session only: replace a session that a leaked operation blocks.
+    reopen: Callable[[], None] | None = field(default=None, repr=False)
+    #: Shared session only: imports that it refused, with the code and how often one was
+    #: wanted (see _import_negotiation).
+    refused_imports: dict[tuple[Any, ...], tuple[int, int]] = field(
+        default_factory=dict, repr=False
+    )
 
     @property
     def mechanisms(self) -> frozenset[str]:
@@ -1068,6 +1075,8 @@ class _ModuleSessionHolder:
         self._logged_in: bool = False
         self._bootstrap_log: dict[str, int] = {}
         self._reopen_count: int = 0
+        #: Lives as long as the session: a new one is asked again.
+        self.refused_imports: dict[tuple[Any, ...], tuple[int, int]] = {}
         self._health_check_required: bool = False
         self._health_check_count: int = 0
         self._health_check_duration_s: float = 0.0
@@ -1154,6 +1163,7 @@ class _ModuleSessionHolder:
             recover_ambiguous_bootstrap_general_error=recover_general_error,
         )
         self._sh = sh
+        self.refused_imports.clear()
         self._slot_id = slot_id
         self._logged_in = logged_in
         self._bootstrap_log = dict(raw.call_log)
@@ -1219,14 +1229,24 @@ def p11_module_session(
     raw.reset_call_log()
     raw.reset_used_mechanisms()
     _apply_rv_trace(raw, p11_config)
+    session = RawSession(
+        raw,
+        sh,
+        slot_id,
+        bootstrap_call_counts=bootstrap_log,
+        module_session_health_metrics=health_metrics,
+        refused_imports=holder.refused_imports,
+    )
+
+    def reopen() -> None:
+        from pkcs11_check.raw.recipes import request_session_reopen
+
+        request_session_reopen()
+        session.sh, session.slot_id, _ = holder.get_session()
+
+    session.reopen = reopen
     try:
-        yield RawSession(
-            raw,
-            sh,
-            slot_id,
-            bootstrap_call_counts=bootstrap_log,
-            module_session_health_metrics=health_metrics,
-        )
+        yield session
     finally:
         if fast_reuse and getattr(request.node, MODULE_SESSION_CALL_FAILED_ATTR, False):
             holder.require_health_check()

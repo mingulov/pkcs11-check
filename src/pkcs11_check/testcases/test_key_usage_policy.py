@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check import classification
+from pkcs11_check import classification, compliance
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template, template_ptr_count
 from pkcs11_check.raw.recipes import (
@@ -30,8 +30,14 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
+    CK_ULONG,
     CKA_CLASS,
     CKA_DECAPSULATE,
     CKA_DECRYPT,
@@ -39,7 +45,9 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_MODULUS,
     CKA_PARAMETER_SET,
+    CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
@@ -47,10 +55,12 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_WRAP,
+    CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_ECB,
     CKM_ML_KEM,
     CKM_ML_KEM_KEY_PAIR_GEN,
+    CKM_RSA_X_509,
     CKO_SECRET_KEY,
     CKP_ML_KEM_768,
     CKR_ARGUMENTS_BAD,
@@ -76,6 +86,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
+    skip_unless_mechanism_flag,
 )
 
 # Key-usage-policy guards classify 3-way via classify_negative_rv: running the
@@ -209,6 +220,27 @@ def _record_policy_negative_rv(
         mechanism=mechanism,
         summary=None,
     )
+
+
+def _raw_rsa_sign(rs: Any, key: int, mech: Any, data: bytes, size: int) -> bytes | None:
+    """C_Sign the block; None when the module refuses at either step.
+
+    A key accepted by C_SignInit and then refused by C_Sign is noted.
+    """
+    if rs.raw.C_SignInit(rs.sh, mech.byref(), key) != CKR_OK:
+        return None
+    block = to_ubyte_buf(data)
+    out, length = (ctypes.c_ubyte * size)(), CK_ULONG(size)
+    rv = rs.raw.C_Sign(rs.sh, block, len(data), out, byref(length))
+    if rv != CKR_OK:
+        compliance.note(
+            "C_SignInit(CKM_RSA_X_509) accepted the sign-only key and C_Sign then refused "
+            f"with {ckr_name(rv)}",
+            compliance.ComplianceLevel.STANDARD,
+            test_id="TestRSAKeyUsagePolicy.test_sign_only_rsa_raw_sign_does_not_decrypt",
+        )
+        return None
+    return bytes(out)[: length.value]
 
 
 class TestAESKeyUsagePolicy:
@@ -436,6 +468,10 @@ class TestRSAKeyUsagePolicy:
 
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), pub)
+            if rv == CKR_MECHANISM_INVALID and not rs.has_mechanism_flag("RSA_PKCS", CKF_ENCRYPT):
+                # Without CKF_ENCRYPT this refusal says nothing about the key policy.
+                classification.raise_strongest(hard_records)
+                skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_ENCRYPT)
             _classify_policy_negative_rv(
                 rv,
                 operation="C_EncryptInit",
@@ -527,6 +563,100 @@ class TestRSAKeyUsagePolicy:
                 label="C_SignInit on an RSA private key created CKA_SIGN=False",
             )
             classification.raise_strongest(hard_records)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, pub)
+            destroy_quietly(rs.raw, rs.sh, priv)
+
+    def test_sign_only_rsa_raw_sign_does_not_decrypt(self, p11_raw_session: Any) -> None:
+        """A sign-only key used through raw RSA signing (CKM_RSA_X_509).
+
+        Raw signing and raw decryption are the same operation (v3.2 6.1.12), and
+        C_SignInit only asks for CKA_SIGN, so a module may perform it: that is a
+        compliance note, not a finding. C_DecryptInit must still refuse the key, and
+        a signature that is produced must be the right one.
+        """
+        rs = p11_raw_session
+        if not rs.has_mechanism("RSA_X_509"):
+            pytest.skip("CKM_RSA_X_509 not supported")
+
+        pub, priv = gen_rsa_keypair_or_xfail(
+            rs,
+            2048,
+            public_attrs={CKA_ENCRYPT: False, CKA_VERIFY: True, CKA_WRAP: False},
+            private_attrs={CKA_DECRYPT: False, CKA_SIGN: True, CKA_UNWRAP: False},
+        )
+        try:
+            attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_DECRYPT])
+            decrypt = attr_or_record(
+                attrs,
+                CKA_DECRYPT,
+                label="CKA_DECRYPT on sign-only RSA private key",
+                reason="honest_deviation",
+                kind="metadata",
+                inherit_mechanism=False,
+            )
+            record = _record_bool_readback(
+                decrypt,
+                attr=CKA_DECRYPT,
+                expected=False,
+                label="CKA_DECRYPT on sign-only RSA private key",
+                producer_operation="C_GenerateKeyPair",
+                producer_mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+            )
+            if record is not None or decrypt is MISSING_ATTRIBUTE:
+                classification.raise_strongest(classification.get_records())
+                return
+            public = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
+            n_bytes, e_bytes = (
+                attr_or_record(
+                    public,
+                    attr,
+                    label="RSA public key value",
+                    reason="not_operational",
+                    inherit_mechanism=False,
+                    strict_delivery=True,
+                )
+                for attr in (CKA_MODULUS, CKA_PUBLIC_EXPONENT)
+            )
+            if n_bytes is MISSING_ATTRIBUTE or e_bytes is MISSING_ATTRIBUTE:
+                classification.raise_strongest(classification.get_records())
+                return
+
+            raw_rsa = mech_simple(CKM_RSA_X_509)
+            refusal = _record_policy_negative_rv(
+                rs.raw.C_DecryptInit(rs.sh, raw_rsa.byref(), priv),
+                operation="C_DecryptInit",
+                mechanism="CKM_RSA_X_509",
+                label="C_DecryptInit on an RSA private key created CKA_DECRYPT=False",
+                expected=(CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_MECHANISM_INVALID),
+            )
+            records = [refusal] if refusal is not None else []
+            if any(r.outcome == "fail" for r in records):
+                classification.raise_strongest(records)
+
+            modulus = int.from_bytes(n_bytes, "big")
+            exponent = int.from_bytes(e_bytes, "big")
+            size = (modulus.bit_length() + 7) // 8
+            # A non-zero top byte below the modulus, so no leading zero can be dropped.
+            block = b"\x01" + (b"raw RSA block " * size)[: size - 1]
+            encrypted = pow(int.from_bytes(block, "big"), exponent, modulus).to_bytes(size, "big")
+            output = _raw_rsa_sign(rs, priv, raw_rsa, encrypted, size)
+            if output == block:
+                compliance.note(
+                    "a sign-only RSA key decrypts through C_Sign(CKM_RSA_X_509); PKCS#11 "
+                    "permits this, but CKA_DECRYPT=FALSE does not protect ciphertexts",
+                    compliance.ComplianceLevel.NOT_RECOMMENDED,
+                    reference="PKCS#11 v3.2 6.1.12",
+                )
+            elif output is not None:
+                classification.fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label="C_Sign(CKM_RSA_X_509) returned a signature that is not input^d mod n",
+                    operation="C_Sign",
+                    mechanism="CKM_RSA_X_509",
+                )
+            classification.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -919,9 +1049,9 @@ def _record_kem_setup_rv(
 class TestKEMKeyUsagePolicy:
     """Verify CKA_ENCAPSULATE and CKA_DECAPSULATE flag enforcement.
 
-    PKCS#11 v3.2 Sec.5.14.7 requires ``CKR_KEY_FUNCTION_NOT_PERMITTED`` when
+    PKCS#11 v3.2 Sec.5.18.8 requires ``CKR_KEY_FUNCTION_NOT_PERMITTED`` when
     ``CKA_ENCAPSULATE`` is ``False`` on the public key supplied to
-    ``C_EncapsulateKey``.  Sec.5.14.8 imposes the same requirement for
+    ``C_EncapsulateKey``.  Sec.5.18.9 imposes the same requirement for
     ``CKA_DECAPSULATE`` on the private key supplied to ``C_DecapsulateKey``.
 
     Classification (3-way via ``classify_negative_rv`` / ``classify_policy_enforcement``):
@@ -936,7 +1066,7 @@ class TestKEMKeyUsagePolicy:
     def test_encapsulate_flag_false_rejected(self, p11_raw_session: Any) -> None:
         """C_EncapsulateKey is rejected when public key has CKA_ENCAPSULATE=False.
 
-        Spec: PKCS#11 v3.2 Sec.5.14.7 — ``CKR_KEY_FUNCTION_NOT_PERMITTED``
+        Spec: PKCS#11 v3.2 Sec.5.18.8 — ``CKR_KEY_FUNCTION_NOT_PERMITTED``
         when ``CKA_ENCAPSULATE`` is ``False``.
 
         This probe drives the *full* encapsulation, not just the size-query
@@ -1016,7 +1146,7 @@ class TestKEMKeyUsagePolicy:
                     operation="C_EncapsulateKey",
                     mechanism="CKM_ML_KEM",
                     label="C_EncapsulateKey with CKA_ENCAPSULATE=False on public key "
-                    "(PKCS#11 v3.2 Sec.5.14.7)",
+                    "(PKCS#11 v3.2 Sec.5.18.8)",
                 )
                 if query_handle_record is not None:
                     classification.raise_for_record(query_handle_record)
@@ -1068,7 +1198,7 @@ class TestKEMKeyUsagePolicy:
                     operation="C_EncapsulateKey",
                     mechanism="CKM_ML_KEM",
                     label="C_EncapsulateKey with CKA_ENCAPSULATE=False on public key "
-                    "(PKCS#11 v3.2 Sec.5.14.7)",
+                    "(PKCS#11 v3.2 Sec.5.18.8)",
                 )
                 if full_refusal_record is not None:
                     deferred_records.append(full_refusal_record)
@@ -1191,7 +1321,7 @@ class TestKEMKeyUsagePolicy:
     def test_decapsulate_flag_false_rejected(self, p11_raw_session: Any) -> None:
         """C_DecapsulateKey is rejected when private key has CKA_DECAPSULATE=False.
 
-        Spec: PKCS#11 v3.2 Sec.5.14.8 — ``CKR_KEY_FUNCTION_NOT_PERMITTED``
+        Spec: PKCS#11 v3.2 Sec.5.18.9 — ``CKR_KEY_FUNCTION_NOT_PERMITTED``
         when ``CKA_DECAPSULATE`` is ``False``.
 
         A valid ciphertext is obtained with the restricted public key itself
@@ -1387,7 +1517,7 @@ class TestKEMKeyUsagePolicy:
                         operation="C_DecapsulateKey",
                         mechanism="CKM_ML_KEM",
                         label="C_DecapsulateKey with CKA_DECAPSULATE=False on private key "
-                        "(PKCS#11 v3.2 Sec.5.14.8)",
+                        "(PKCS#11 v3.2 Sec.5.18.9)",
                     )
                     if refusal_record is not None:
                         deferred_records.append(refusal_record)

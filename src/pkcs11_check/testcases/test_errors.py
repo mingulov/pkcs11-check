@@ -20,12 +20,10 @@ from pkcs11_check.classification import Classification, classify, raise_for_reco
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     create_object,
-    decrypt_single,
     destroy_quietly,
     digest_single,
     encrypt_single,
     gen_aes_key,
-    gen_rsa_keypair,
     generate_random,
     input_random_bytes,
     read_attributes,
@@ -47,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_CBC_PAD,
     CKM_AES_ECB,
@@ -72,6 +71,8 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._rsa_rejection import (
     V15Attempt,
     assess_v15_samples,
@@ -85,6 +86,7 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     skip_unless_generate_random_supported,
     skip_unless_mechanism,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -179,6 +181,7 @@ def _gen_rsa_keypair_or_xfail(
     public_attrs: dict[Any, Any] | None = None,
     private_attrs: dict[Any, Any] | None = None,
     purpose: str,
+    needs: KeyUse | None = None,
 ) -> tuple[int, int]:
     skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
     try:
@@ -186,6 +189,7 @@ def _gen_rsa_keypair_or_xfail(
             rs.raw,
             rs.sh,
             bits,
+            needs,
             public_attrs=public_attrs,
             private_attrs=private_attrs,
         )
@@ -405,6 +409,7 @@ class TestInvalidOperations:
         pub, priv = _gen_rsa_keypair_or_xfail(
             rs,
             purpose="wrong-mechanism verification",
+            needs=KeyUse.SIGN,
         )
         try:
             data = b"mechanism mismatch test"
@@ -454,6 +459,9 @@ class TestInvalidOperations:
         try:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), priv)
+            if rv == CKR_MECHANISM_INVALID:
+                # Without CKF_ENCRYPT this refusal says nothing about the key.
+                skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_ENCRYPT)
             # A private key without CKA_ENCRYPT must be rejected: CKR_OK
             # bypasses the key-function gate (fail); the spec-preferred
             # reject passes; any other clean reject xfails.
@@ -485,6 +493,7 @@ class TestInvalidOperations:
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
             purpose="decrypt-garbage check",
+            needs=KeyUse.DECRYPT,
         )
         try:
             garbage = bytes(_GARBAGE_CAPACITY)
@@ -707,7 +716,9 @@ class TestEmptyInputs:
                 None,
                 byref(out_len),
             )
-            if rv == CKR_OK and out_len.value == 16:
+            # A length query may somewhat exceed the need (PKCS#11 5.2). One
+            # block more is allowed; the call that writes must give 16 bytes.
+            if rv == CKR_OK and 16 <= out_len.value <= 32:
                 out_buf = (ctypes.c_ubyte * out_len.value)()
                 rv = rs.raw.C_Encrypt(
                     rs.sh,
@@ -777,7 +788,7 @@ class TestEmptyInputs:
         """Signing empty data should succeed (hash handles it)."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        pub, priv = _gen_rsa_keypair_or_xfail(rs, purpose="empty-data signing")
+        pub, priv = _gen_rsa_keypair_or_xfail(rs, purpose="empty-data signing", needs=KeyUse.SIGN)
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
@@ -839,10 +850,10 @@ class TestKeyLifecycle:
     def test_use_destroyed_key(self, p11_raw_session: Any) -> None:
         """Using a key after destroy should fail."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        cipher = block_cipher_or_skip(rs)
         key = _gen_aes_key_or_xfail(rs, bits=128, purpose="destroyed-key check")
         destroy_quietly(rs.raw, rs.sh, key)
-        mech = mech_simple(CKM_AES_ECB)
+        mech = cipher.packed()
         rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
         classify_negative_rv(
             rv,
@@ -941,7 +952,9 @@ class TestSessionEdgeCases:
         """Sign and verify a larger data payload (10 KB)."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        pub, priv = _gen_rsa_keypair_or_xfail(rs, purpose="large-data sign/verify")
+        pub, priv = _gen_rsa_keypair_or_xfail(
+            rs, purpose="large-data sign/verify", needs=KeyUse.SIGN
+        )
         try:
             data = b"x" * 10000
             sig = sign_single(
@@ -969,24 +982,12 @@ class TestSessionEdgeCases:
     def test_multiple_operations_same_key(self, p11_raw_session: Any) -> None:
         """Multiple sequential operations on the same key."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        cipher = block_cipher_or_skip(rs)
         key = _gen_aes_key_or_xfail(rs, bits=128, purpose="multiple-operations check")
         try:
             for _ in range(100):
-                ct = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    CKM_AES_ECB,
-                    b"0123456789abcdef",
-                )
-                pt = decrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    CKM_AES_ECB,
-                    ct,
-                )
+                ct = cipher.encrypt(rs, key, b"0123456789abcdef")
+                pt = cipher.decrypt(rs, key, ct)
                 assert pt == b"0123456789abcdef"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

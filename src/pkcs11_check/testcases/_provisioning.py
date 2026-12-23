@@ -250,6 +250,7 @@ def _split_provision_cmd(cmd_str: str) -> list[str]:
 class ProvisioningEvent:
     obj_class: str  # "secret" | "private" | "public" | "cert" | "data"
     method: str  # "ran_via_create" | "ran_via_unwrap" | "ran_via_external" | "skipped_no_path"
+    # | "refused_import"
 
 
 _provisioning_events: list[ProvisioningEvent] = []
@@ -2099,10 +2100,16 @@ def external_provision(
         # Resolve the loaded object by CKA_LABEL.
         from pkcs11_check.raw.pack import template_from_dict
         from pkcs11_check.raw.recipes import find_objects
+        from pkcs11_check.raw.same_object import read_or_none
 
         lbl_bytes: bytes = label.encode() if isinstance(label, str) else label
         tmpl = template_from_dict({CKA_LABEL: lbl_bytes})
-        handles = find_objects(rs.raw, rs.sh, tmpl)
+        # A test may destroy this object, so a search that ignores its template is not enough.
+        handles = [
+            found
+            for found in find_objects(rs.raw, rs.sh, tmpl)
+            if read_or_none(rs.raw, rs.sh, found, CKA_LABEL) == lbl_bytes
+        ]
 
         if not handles:
             return None

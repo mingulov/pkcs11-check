@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -89,7 +90,7 @@ def _decrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
 
 def _rsa_keypair_for_multipart_smoke(rs: Any) -> tuple[int, int]:
     _require_mechanism(rs, "SHA256_RSA_PKCS")
-    return gen_rsa_keypair_or_xfail(rs, 2048)
+    return gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
 
 
 def _sign_or_xfail(rs: Any, private_key: int, data: bytes) -> bytes:

@@ -45,6 +45,7 @@ from pkcs11_check.raw.recipes import (
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_INFO,
     CK_OBJECT_HANDLE,
@@ -90,6 +91,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._adoption import OwnershipUnprovedError, adopt_correlated_output
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -615,6 +617,7 @@ def _stage_generated_objects(rs: Any) -> list[tuple[int, str, str]]:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.SIGN,
             public_attrs={CKA_LABEL: "qc7c-gen-rsa-pub", CKA_TOKEN: False},
             private_attrs={CKA_LABEL: "qc7c-gen-rsa-priv", CKA_TOKEN: False},
         )
@@ -1144,9 +1147,9 @@ class TestUniqueIdGeneration:
             _destroy_all(rs, [h for h, _, _ in staged])
 
 
-def _inventory(rs: Any) -> list[int]:
+def _inventory(rs: Any, known: tuple[int, ...] = ()) -> list[int]:
     """All currently visible object handles (exhaustive unfiltered search)."""
-    return find_objects_exhaustive(rs.raw, rs.sh)
+    return find_objects_exhaustive(rs.raw, rs.sh, known=known)
 
 
 def _handle_class(
@@ -1209,10 +1212,13 @@ def _judge_override(
     found: list[int] = []
     if label_text is not None:
         found = find_objects_exhaustive(
-            rs.raw, rs.sh, template(attr_bytes(CKA_LABEL, label_text.encode()))
+            rs.raw,
+            rs.sh,
+            template(attr_bytes(CKA_LABEL, label_text.encode())),
+            known=(*inventory_before, *returned(rv, handle_value)),
         )
     before_set = set(inventory_before)
-    inventory_after = _inventory(rs)
+    inventory_after = _inventory(rs, (*inventory_before, *returned(rv, handle_value), *found))
     new_handles = sorted(set(inventory_after) - before_set)
     proved_new, unproved_new = partition_proved_new(
         rs.raw,

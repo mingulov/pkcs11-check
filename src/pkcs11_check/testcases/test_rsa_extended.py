@@ -28,7 +28,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     gen_aes_key,
-    gen_rsa_keypair,
     read_attributes,
     sign_single,
     verify_single,
@@ -68,6 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKZ_DATA_SPECIFIED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._x931 import verify_x931_signature, x931_sign_input
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -103,7 +103,17 @@ def _rsa_keypair(
     wrap: bool = False,
     mechanism: int | None = None,
 ) -> tuple[int, int]:
-    """Generate an RSA keypair with specific capabilities."""
+    """Generate an RSA keypair with specific capabilities; one named use is the needed one."""
+    named = [
+        use
+        for use, wanted in (
+            (KeyUse.SIGN, sign),
+            (KeyUse.DECRYPT, encrypt),
+            (KeyUse.WRAP, wrap),
+        )
+        if wanted
+    ]
+    needs = named[0] if len(named) == 1 else None
     pub_attrs: dict[int, Any] = {CKA_TOKEN: False}
     priv_attrs: dict[int, Any] = {CKA_TOKEN: False}
 
@@ -156,6 +166,7 @@ def _rsa_keypair(
         rs.raw,
         rs.sh,
         bits,
+        needs,
         public_attrs=pub_attrs,
         private_attrs=priv_attrs,
     )

@@ -6,6 +6,7 @@ used by all test_mech_*.py files. Avoids duplicating logic across files.
 
 from __future__ import annotations
 
+import ctypes
 import os
 from collections.abc import Callable
 from ctypes import byref
@@ -33,10 +34,10 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_rc5_mac_general,
     mech_salsa20,
     mech_salsa20_poly1305,
+    mech_tls_mac,
 )
 from pkcs11_check.raw.recipes import (
     gen_keypair,
-    gen_rsa_keypair,
     get_mechanism_info,
     pack_attrs,
     sign_multipart,
@@ -46,6 +47,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_OTP_PARAMS,
     CKA_DECRYPT,
     CKA_EC_PARAMS,
     CKA_ENCRYPT,
@@ -56,6 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE_LEN,
     CKA_VERIFY,
+    CKF_GENERATE,
     CKK_AES,
     CKK_CDMF,
     CKK_DES,
@@ -90,6 +93,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import KeygenRecipe, MechConfig, ParamRecipe
 
@@ -546,6 +550,22 @@ def build_test_params(mech_id: int, recipe: ParamRecipe) -> Any:
     elif style == "mac_general":
         mac_len = d.get("mac_len", 8)
         return mech_ulong(CKM(mech_id), mac_len)
+    elif style == "t_bits":
+        # SHA-512/t: CK_MAC_GENERAL_PARAMS holds t in bits, not an output length.
+        return mech_ulong(CKM(mech_id), d["t_bits"])
+    elif style == "bytes":
+        # A fixed small structure, e.g. CK_VERSION or a WTLS version byte.
+        return mech_bytes(CKM(mech_id), d["value"])
+    elif style == "otp":
+        # CK_OTP_PARAMS with no entries: pParams NULL, ulCount 0.
+        return mech_bytes(CKM(mech_id), bytes(ctypes.sizeof(CK_OTP_PARAMS)))
+    elif style == "tls_mac":
+        return mech_tls_mac(
+            CKM(mech_id),
+            _resolve_const(d["prf_hash"]),
+            d["mac_len"],
+            1,  # server
+        )
     elif style == "pbe":
         password = b"test1234"
         salt = os.urandom(8)
@@ -816,6 +836,13 @@ def needs_domain_params(config: MechConfig) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _generates_own_key(entry: MechEntry, config: MechConfig) -> bool:
+    """True when the mechanism in ``entry`` is the generator of its own key."""
+    if config.keygen_mech is not None:
+        return int(config.keygen_mech) == int(entry.mech_id)
+    return not config.expected_flags or bool(config.expected_flags & CKF_GENERATE)
+
+
 def gen_symmetric_key(
     rs: Any,
     entry: MechEntry,
@@ -823,14 +850,21 @@ def gen_symmetric_key(
     *,
     extra_attrs: dict[int, Any] | None = None,
 ) -> int:
-    """Generate a symmetric (secret) key using the mechanism's keygen.
+    """Generate a symmetric (secret) key for the mechanism in ``entry``.
 
+    A key generation mechanism generates its own key. Every other mechanism takes the
+    key from the registry's generator: the mechanism under test is not a generator.
     Handles both fixed-length (DES, SEED) and variable-length (AES, Camellia)
     key types. Returns the key handle. Asserts CKR_OK.
 
     Raises pytest.skip if key size cannot be determined.
     """
     from ctypes import byref
+
+    if not _generates_own_key(entry, config):
+        handle_value, private = generate_key_from_recipe(rs, entry, config, extra_attrs=extra_attrs)
+        assert private is None, f"{entry.mech_name}: setup needs a secret key"
+        return handle_value
 
     from pkcs11_check.raw.pack import attr_ulong, template
 
@@ -888,12 +922,15 @@ def gen_keypair_for_mech(
     rs: Any,
     entry: MechEntry,
     config: MechConfig,
+    *,
+    needs: KeyUse | None = None,
 ) -> tuple[int, int]:
     """Generate an asymmetric key pair for the given mechanism.
 
     Returns (pub_handle, priv_handle). Calls pytest.skip for
     unsupported key types or domain-param mechanisms.
     Uses sensible defaults for key usage flags (sign/verify, encrypt/decrypt).
+    ``needs``: the only use the test needs, see ``_key_pairs``.
     """
     import pytest
 
@@ -925,6 +962,7 @@ def gen_keypair_for_mech(
                 rs.raw,
                 rs.sh,
                 key_size,
+                needs,
                 public_attrs={CKA_VERIFY: True, CKA_ENCRYPT: True, CKA_TOKEN: False},
                 private_attrs={CKA_SIGN: True, CKA_DECRYPT: True, CKA_TOKEN: False},
             ),
@@ -1067,6 +1105,7 @@ def generate_key_from_recipe(
     config: MechConfig,
     *,
     extra_attrs: dict[int, Any] | None = None,
+    needs: KeyUse | None = None,
 ) -> tuple[int, int | None]:
     """Generate key(s) using KeygenRecipe style dispatch.
 
@@ -1149,7 +1188,7 @@ def generate_key_from_recipe(
         return handle.value, None
 
     if style in ("rsa", "ec", "ec_edwards", "ec_montgomery", "pqc"):
-        pub, priv = gen_keypair_for_mech(rs, entry, config)
+        pub, priv = gen_keypair_for_mech(rs, entry, config, needs=needs)
         return pub, priv
 
     pytest.skip(f"{entry.mech_name}: unknown keygen_recipe style {style!r}")
@@ -1206,7 +1245,9 @@ def generate_key_for_encrypt(
 
     # Delegate all other styles to generate_key_from_recipe
     encrypt_attrs: dict[int, Any] = {CKA_ENCRYPT: True, CKA_DECRYPT: True}
-    return generate_key_from_recipe(rs, entry, config, extra_attrs=encrypt_attrs)
+    return generate_key_from_recipe(
+        rs, entry, config, extra_attrs=encrypt_attrs, needs=KeyUse.DECRYPT
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1231,7 +1272,9 @@ def generate_key_for_sign(
         pytest.skip(f"{entry.mech_name}: no key_type in registry config")
 
     sign_attrs: dict[int, Any] = {CKA_SIGN: True, CKA_VERIFY: True}
-    pub, priv = generate_key_from_recipe(rs, entry, config, extra_attrs=sign_attrs)
+    pub, priv = generate_key_from_recipe(
+        rs, entry, config, extra_attrs=sign_attrs, needs=KeyUse.SIGN
+    )
 
     if priv is not None:
         # Asymmetric: sign with private, verify with public

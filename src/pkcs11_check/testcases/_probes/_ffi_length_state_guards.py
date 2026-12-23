@@ -14,11 +14,10 @@ from pkcs11_check.raw.recipes import (
     gen_aes_key,
 )
 from pkcs11_check.raw.types_std import (
-    CK_MECHANISM,
     CK_ULONG,
-    CKM_AES_ECB,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes._ffi_length_base import (
     _setup_reject_or_raise,
     _SetupRejected,
@@ -44,11 +43,8 @@ def _run_encrypt_update_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None
         _setup_reject_or_raise(exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected")
 
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
+        mech = probe_block_cipher(ctx).packed()
+        rv = raw.C_EncryptInit(sh, mech.byref(), key)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:
             buf = (ctypes.c_ubyte * 16)(*range(16))
@@ -99,12 +95,9 @@ def _run_decrypt_update_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None
         _setup_reject_or_raise(exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected")
 
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
+        mech = probe_block_cipher(ctx).packed()
 
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
+        rv = raw.C_EncryptInit(sh, mech.byref(), key)
         if rv != CKR_OK:
             print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_EncryptInit) rejected: rv=0x{rv:08x}")
             raise _SetupRejected
@@ -116,7 +109,7 @@ def _run_decrypt_update_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None
             print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_Encrypt) rejected: rv=0x{rv:08x}")
             raise _SetupRejected
 
-        dec_rv = raw.C_DecryptInit(sh, ctypes.byref(mech), key)
+        dec_rv = raw.C_DecryptInit(sh, mech.byref(), key)
         print(f"INIT_RV:0x{dec_rv:08x}", flush=True)
         if dec_rv == CKR_OK:
             needed = CK_ULONG(0)
@@ -166,11 +159,8 @@ def _run_encrypt_update_continuation(ctx: ProbeContext, _extra: dict[str, Any]) 
         _setup_reject_or_raise(exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected")
 
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
+        mech = probe_block_cipher(ctx).packed()
+        rv = raw.C_EncryptInit(sh, mech.byref(), key)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:
             buf = (ctypes.c_ubyte * 16)(*range(16))
@@ -198,12 +188,9 @@ def _run_decrypt_update_continuation(ctx: ProbeContext, _extra: dict[str, Any]) 
         _setup_reject_or_raise(exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected")
 
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
+        mech = probe_block_cipher(ctx).packed()
 
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
+        rv = raw.C_EncryptInit(sh, mech.byref(), key)
         if rv != CKR_OK:
             print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_EncryptInit) rejected: rv=0x{rv:08x}")
             raise _SetupRejected
@@ -215,7 +202,7 @@ def _run_decrypt_update_continuation(ctx: ProbeContext, _extra: dict[str, Any]) 
             print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_Encrypt) rejected: rv=0x{rv:08x}")
             raise _SetupRejected
 
-        dec_rv = raw.C_DecryptInit(sh, ctypes.byref(mech), key)
+        dec_rv = raw.C_DecryptInit(sh, mech.byref(), key)
         print(f"INIT_RV:0x{dec_rv:08x}", flush=True)
         if dec_rv == CKR_OK:
             needed = CK_ULONG(0)
@@ -242,11 +229,8 @@ def _run_encrypt_final_continuation(ctx: ProbeContext, _extra: dict[str, Any]) -
         _setup_reject_or_raise(exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected")
 
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
+        mech = probe_block_cipher(ctx).packed()
+        rv = raw.C_EncryptInit(sh, mech.byref(), key)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:
             buf = (ctypes.c_ubyte * 16)(*range(16))
@@ -279,12 +263,9 @@ def _run_decrypt_final_continuation(ctx: ProbeContext, _extra: dict[str, Any]) -
         _setup_reject_or_raise(exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected")
 
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
+        mech = probe_block_cipher(ctx).packed()
 
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
+        rv = raw.C_EncryptInit(sh, mech.byref(), key)
         if rv != CKR_OK:
             print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_EncryptInit) rejected: rv=0x{rv:08x}")
             raise _SetupRejected
@@ -296,7 +277,7 @@ def _run_decrypt_final_continuation(ctx: ProbeContext, _extra: dict[str, Any]) -
             print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_Encrypt) rejected: rv=0x{rv:08x}")
             raise _SetupRejected
 
-        dec_rv = raw.C_DecryptInit(sh, ctypes.byref(mech), key)
+        dec_rv = raw.C_DecryptInit(sh, mech.byref(), key)
         print(f"INIT_RV:0x{dec_rv:08x}", flush=True)
         if dec_rv == CKR_OK:
             upd_buf = (ctypes.c_ubyte * 16)()
@@ -328,11 +309,8 @@ def _run_encrypt_single_shot_guard(ctx: ProbeContext, _extra: dict[str, Any]) ->
         _setup_reject_or_raise(exc, AES_KEYGEN_RUNTIME_REJECT_RVS, "AES key generation rejected")
 
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
+        mech = probe_block_cipher(ctx).packed()
+        rv = raw.C_EncryptInit(sh, mech.byref(), key)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:
             guard_byte = 0xC3
@@ -377,11 +355,8 @@ def _run_decrypt_single_shot_guard(ctx: ProbeContext, _extra: dict[str, Any]) ->
 
     try:
         # Produce a valid AES-ECB ciphertext block to use as decrypt input.
-        enc_mech = CK_MECHANISM()
-        enc_mech.mechanism = CKM_AES_ECB
-        enc_mech.pParameter = None
-        enc_mech.ulParameterLen = 0
-        rv = raw.C_EncryptInit(sh, ctypes.byref(enc_mech), key)
+        enc_mech = probe_block_cipher(ctx).packed()
+        rv = raw.C_EncryptInit(sh, enc_mech.byref(), key)
         if rv != CKR_OK:
             print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_EncryptInit) rejected: rv=0x{rv:08x}")
             raise _SetupRejected
@@ -393,11 +368,8 @@ def _run_decrypt_single_shot_guard(ctx: ProbeContext, _extra: dict[str, Any]) ->
             print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_Encrypt) rejected: rv=0x{rv:08x}")
             raise _SetupRejected
 
-        dec_mech = CK_MECHANISM()
-        dec_mech.mechanism = CKM_AES_ECB
-        dec_mech.pParameter = None
-        dec_mech.ulParameterLen = 0
-        dec_rv = raw.C_DecryptInit(sh, ctypes.byref(dec_mech), key)
+        dec_mech = probe_block_cipher(ctx).packed()
+        dec_rv = raw.C_DecryptInit(sh, dec_mech.byref(), key)
         print(f"INIT_RV:0x{dec_rv:08x}", flush=True)
         if dec_rv == CKR_OK:
             guard_byte = 0xD4

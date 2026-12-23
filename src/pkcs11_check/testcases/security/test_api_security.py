@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import byref
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import padding as sym_padding
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check.classification import (
     classify,
@@ -31,7 +34,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.bootstrap import (
     open_session as _raw_open_session,
 )
-from pkcs11_check.raw.pack import mech_bytes, mech_simple, template_from_dict
+from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.recipes import (
     copy_object,
     decrypt_single,
@@ -67,11 +70,14 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VERIFY,
     CKA_WRAP,
+    CKF_DECRYPT,
     CKF_SERIAL_SESSION,
+    CKF_UNWRAP,
+    CKF_WRAP,
     CKK_AES,
     CKM_AES_CBC,
+    CKM_AES_CBC_PAD,
     CKM_AES_ECB,
-    CKM_AES_KEY_WRAP,
     CKM_SHA256_RSA_PKCS,
     CKO_PRIVATE_KEY,
     CKR_ACTION_PROHIBITED,
@@ -90,6 +96,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import AES_ECB, BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._copy_mutability import (
     AUTH_SHAPED_REFUSE_RV,
     COPY_FORBIDDEN_REFUSE_RVS,
@@ -101,6 +108,7 @@ from pkcs11_check.testcases._copy_mutability import (
     SEALED_WRAP_REFUSE_RV,
     SET_FORBIDDEN_REFUSE_RVS,
     TABLE_PROBES,
+    WrapChainValidation,
     _record_rv_validity,
     aes_ecb_encrypt,
     check_cbc_oracle_or_fail,
@@ -116,6 +124,14 @@ from pkcs11_check.testcases._copy_mutability import (
     validate_qc3_shape,
     validate_wrap_chain,
     xfail_qc3_setup_refusal,
+)
+from pkcs11_check.testcases._wrap_choice import (
+    AES_CBC_PAD_WRAP,
+    AES_CBC_WRAP,
+    AES_KEY_WRAP,
+    AES_KEY_WRAP_KWP,
+    WrapMechanism,
+    wrap_mechanism_or_skip,
 )
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -240,6 +256,64 @@ def _return_if_policy_reject(exc: AssertionError, allowed_rvs: tuple[Any, ...]) 
     raise exc
 
 
+#: The wrap-decrypt attack needs one mechanism that both wraps and decrypts.
+_ORACLE_ECB = WrapMechanism("AES_ECB", int(CKM_AES_ECB))
+_ORACLE_WITHOUT_ECB = (AES_CBC_WRAP, AES_CBC_PAD_WRAP, AES_KEY_WRAP, AES_KEY_WRAP_KWP)
+
+
+def _oracle_mechanism(rs: Any) -> WrapMechanism:
+    """AES-ECB as before, else another mechanism with CKF_WRAP and CKF_DECRYPT."""
+    if rs.has_mechanism("AES_ECB"):
+        return _ORACLE_ECB
+    return wrap_mechanism_or_skip(
+        rs, _ORACLE_WITHOUT_ECB, instead_of="AES_ECB", flags=(CKF_WRAP, CKF_DECRYPT)
+    )
+
+
+def _prove_wrap_route(rs: Any, wrap: WrapMechanism) -> None:
+    """Show that *wrap* wraps a permitted key before its refusal counts as protection."""
+    wrapper = target = 0
+    try:
+        wrapper = _gen_api_security_aes_key(
+            rs,
+            attrs={CKA_WRAP: True, CKA_ENCRYPT: False, CKA_DECRYPT: False},
+            purpose="API security wrap-decrypt control wrapping key setup",
+        )
+        target = _gen_api_security_aes_key(
+            rs,
+            attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+            purpose="API security wrap-decrypt control target setup",
+        )
+        try:
+            wrap_key(rs.raw, rs.sh, wrapper, target, wrap.mechanism, mech_param=wrap.mech_param())
+        except CkrAssertionError as exc:
+            classify_rv_validity_or_none(
+                exc.rv,
+                label="wrap-decrypt oracle control wrap",
+                operation="C_WrapKey",
+                mechanism=f"CKM_{wrap.name}",
+                kind="policy",
+            )
+            xfail_as(
+                "not_operational",
+                kind="policy",
+                label="wrap-decrypt oracle control wrap",
+                operation="C_WrapKey",
+                mechanism=f"CKM_{wrap.name}",
+                inherit_mechanism=False,
+                actual=exc.rv,
+                summary=(
+                    f"CKM_{wrap.name} advertises CKF_WRAP but a permitted wrap was refused "
+                    f"with {ckr_name(exc.rv)}; the refused attack proves nothing"
+                ),
+            )
+    finally:
+        if target:
+            destroy_quietly(rs.raw, rs.sh, target)
+        if wrapper:
+            destroy_quietly(rs.raw, rs.sh, wrapper)
+
+
 def _return_if_policy_reject_or_xfail_runtime(
     exc: AssertionError,
     *,
@@ -266,7 +340,7 @@ class TestWrapDecryptOracle:
     def test_wrap_decrypt_combination_prevented(self, p11_raw_session: Any) -> None:
         """Module should prevent creating key with both WRAP and DECRYPT."""
         rs = p11_raw_session
-        _skip_unless_mechanism(rs, "AES_ECB")
+        wrap = _oracle_mechanism(rs)
         _skip_unless_mechanism(rs, "AES_KEY_GEN")
         require_operational_aes_keygen(rs)
         try:
@@ -302,10 +376,24 @@ class TestWrapDecryptOracle:
                 purpose="API security wrap-decrypt target setup",
             )
             try:
-                wrapped = wrap_key(rs.raw, rs.sh, dual_key_h, target_h, CKM_AES_ECB)
+                wrapped = wrap_key(
+                    rs.raw,
+                    rs.sh,
+                    dual_key_h,
+                    target_h,
+                    wrap.mechanism,
+                    mech_param=wrap.mech_param(),
+                )
                 # Decrypt the wrapped blob = extract the key material.
                 try:
-                    raw_key = decrypt_single(rs.raw, rs.sh, dual_key_h, CKM_AES_ECB, wrapped)
+                    raw_key = decrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        dual_key_h,
+                        wrap.mechanism,
+                        wrapped,
+                        mech_param=wrap.mech_param(),
+                    )
                     # Claim-check: did the target actually hold its protection?
                     tgt = read_attributes(rs.raw, rs.sh, target_h, [CKA_EXTRACTABLE])
                     tgt_extractable_raw = attr_or_record(
@@ -351,6 +439,8 @@ class TestWrapDecryptOracle:
                         msg="API security wrap-decrypt operation is not operational",
                     )
             except AssertionError as exc:
+                if wrap is not _ORACLE_ECB and is_known_error(exc, _WRAP_DECRYPT_POLICY_BLOCK_RVS):
+                    _prove_wrap_route(rs, wrap)
                 _return_if_policy_reject_or_xfail_runtime(
                     exc,
                     policy_rvs=_WRAP_DECRYPT_POLICY_BLOCK_RVS,
@@ -862,8 +952,17 @@ class TestWrapStrengthDowngrade:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("AES_KEY_GEN not supported by module")
+        wrap = AES_KEY_WRAP
         if not rs.has_mechanism("AES_KEY_WRAP"):
-            pytest.skip("AES_KEY_WRAP not supported by module")
+            # With AES-ECB the other note test covers this token; it skips as before.
+            if rs.has_mechanism("AES_ECB"):
+                pytest.skip("AES_KEY_WRAP not supported by module")
+            wrap = wrap_mechanism_or_skip(
+                rs,
+                (AES_KEY_WRAP_KWP, AES_CBC_WRAP, AES_CBC_PAD_WRAP),
+                instead_of="AES_KEY_WRAP",
+                flags=(CKF_WRAP, CKF_UNWRAP),
+            )
         require_operational_aes_keygen(rs)
 
         wrap_h = 0
@@ -894,7 +993,14 @@ class TestWrapStrengthDowngrade:
                 raise
 
             try:
-                wrap_key(rs.raw, rs.sh, wrap_h, target_h, CKM_AES_KEY_WRAP)
+                wrap_key(
+                    rs.raw,
+                    rs.sh,
+                    wrap_h,
+                    target_h,
+                    wrap.mechanism,
+                    mech_param=wrap.mech_param(),
+                )
             except AssertionError as exc:
                 if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
                     return
@@ -1324,7 +1430,176 @@ def _check_reauth_premise(
             )
 
 
-def _table_source_attrs(probe: str) -> dict[Any, Any]:
+@dataclass(frozen=True)
+class _TableRoute:
+    """The mechanisms of one copy/set leg. None of them is the subject of the leg.
+
+    ``cipher`` reads the material and is the one allowed mechanism; every value it
+    encrypts is one block with a zero IV or no IV, so AES-ECB's oracle holds for it.
+    ``excluded`` is outside the allowed list. ``wrap`` checks non-extractability.
+    """
+
+    cipher: BlockCipher
+    excluded: BlockCipher
+    wrap: WrapMechanism
+
+
+_EXCLUDED_CBC = BlockCipher("AES_CBC", int(CKM_AES_CBC), _QC3B_CBC_IV)
+_EXCLUDED_CBC_PAD = BlockCipher("AES_CBC_PAD", int(CKM_AES_CBC_PAD), _QC3B_CBC_IV)
+_ECB_ROUTE = _TableRoute(AES_ECB, _EXCLUDED_CBC, AES_KEY_WRAP)
+_AES_MECHANISMS = (
+    "AES_ECB",
+    "AES_CBC",
+    "AES_CBC_PAD",
+    "AES_CTR",
+    "AES_GCM",
+    "AES_KEY_WRAP",
+)
+
+
+def _table_route(rs: Any, probe: str) -> _TableRoute:
+    """AES-ECB, CBC and AES key wrap where the token has ECB, else other mechanisms."""
+    allowed_list = probe in ("allowed_mechanisms_widen", "allowed_mechanisms_narrow")
+    if rs.has_mechanism("AES_ECB"):
+        if allowed_list:
+            _skip_unless_mechanism(rs, "AES_CBC")
+        return _ECB_ROUTE
+    if probe == "value":
+        # check_material_preserved, which judges an accepted change, uses AES-ECB.
+        _skip_unless_mechanism(rs, "AES_ECB")
+    if allowed_list:
+        cipher = block_cipher_or_skip(rs)
+        _skip_unless_mechanism(rs, "AES_CBC_PAD")
+        return _TableRoute(cipher, _EXCLUDED_CBC_PAD, AES_KEY_WRAP)
+    if probe == "sensitive_downgrade":
+        return _TableRoute(block_cipher_or_skip(rs), _EXCLUDED_CBC, AES_KEY_WRAP)
+    if probe == "extractable_escalate":
+        wrap = wrap_mechanism_or_skip(
+            rs,
+            (AES_KEY_WRAP, AES_CBC_WRAP, AES_CBC_PAD_WRAP),
+            instead_of="AES_KEY_WRAP",
+            flags=(CKF_WRAP, CKF_UNWRAP),
+        )
+        return _TableRoute(AES_ECB, _EXCLUDED_CBC, wrap)
+    if not any(rs.has_mechanism(name) for name in _AES_MECHANISMS):
+        pytest.skip("no AES mechanism: the module takes no AES key")
+    return _ECB_ROUTE
+
+
+def _encrypt_block(rs: Any, handle: int, cipher: BlockCipher) -> bytes:
+    """Encrypt the probe plaintext with *cipher*."""
+    return encrypt_single(
+        rs.raw,
+        rs.sh,
+        handle,
+        cipher.mechanism,
+        PROBE_PLAINTEXT,
+        mech_param=cipher.packed() if cipher.iv else None,
+    )
+
+
+def _check_cipher_output_or_fail(
+    observed: bytes, cipher: BlockCipher, *, label: str, spec_ref: str | None = None
+) -> None:
+    """Fail unless *observed* matches the local known-key oracle of *cipher*."""
+    if cipher == AES_ECB:
+        check_ecb_oracle_or_fail(observed, label=label, spec_ref=spec_ref)
+        return
+    if cipher == _EXCLUDED_CBC:
+        check_cbc_oracle_or_fail(
+            observed, key=PROBE_ORIGINAL_VALUE, iv=cipher.iv, label=label, spec_ref=spec_ref
+        )
+        return
+    plaintext = PROBE_PLAINTEXT
+    if cipher.mechanism == int(CKM_AES_CBC_PAD):
+        padder = sym_padding.PKCS7(128).padder()
+        plaintext = padder.update(plaintext) + padder.finalize()
+    worker = Cipher(algorithms.AES(PROBE_ORIGINAL_VALUE), modes.CBC(cipher.iv)).encryptor()
+    expected = worker.update(plaintext) + worker.finalize()
+    if observed != expected:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation="C_Encrypt",
+            mechanism=f"CKM_{cipher.name}",
+            inherit_mechanism=False,
+            actual=int(CKR_OK),
+            spec_ref=spec_ref,
+            summary=(
+                f"{label}: CKM_{cipher.name} completed but produced the wrong output "
+                f"(observed_len={len(observed)}, expected_len={len(expected)}; "
+                "local-oracle mismatch); crypto wrong_result"
+            ),
+            detail={
+                "observed_len": len(observed),
+                "expected_len": len(expected),
+                "oracle_match": False,
+            },
+        )
+
+
+def _check_cipher_length_or_fail(
+    observed: bytes, cipher: BlockCipher, *, label: str, operation: str, spec_ref: str
+) -> None:
+    """Fail unless a successful one-block encryption returned one block."""
+    if cipher == AES_ECB:
+        check_ecb_output_length_or_fail(
+            observed, label=label, operation=operation, spec_ref=spec_ref
+        )
+        return
+    if len(observed) != len(PROBE_PLAINTEXT):
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation=operation,
+            mechanism=f"CKM_{cipher.name}",
+            inherit_mechanism=False,
+            actual=int(CKR_OK),
+            spec_ref=spec_ref,
+            summary=(
+                f"{label}: successful CKM_{cipher.name} output is malformed "
+                f"(observed_len={len(observed)}, expected {len(PROBE_PLAINTEXT)}); "
+                "crypto wrong_result"
+            ),
+            detail={"observed_len": len(observed), "expected_len": len(PROBE_PLAINTEXT)},
+        )
+
+
+def _validate_wrapped_probe_key(wrap: WrapMechanism, blob: bytes, *, label: str) -> Any:
+    """Prove locally that *blob* holds the probe key, wrapped under the known KEK."""
+    if wrap == AES_KEY_WRAP:
+        return validate_wrap_chain(
+            blob, kek=_QC3B_WRAPPER_VALUE, expected_key=PROBE_ORIGINAL_VALUE, label=label
+        )
+    if not blob or len(blob) % 16 != 0:
+        return WrapChainValidation(
+            validated=False, evidence={"stage": "malformed-output", "blob_len": len(blob)}
+        )
+    worker = Cipher(algorithms.AES(_QC3B_WRAPPER_VALUE), modes.CBC(wrap.iv)).decryptor()
+    candidate = worker.update(blob) + worker.finalize()
+    if wrap.mechanism == int(CKM_AES_CBC_PAD):
+        unpadder = sym_padding.PKCS7(128).unpadder()
+        try:
+            candidate = unpadder.update(candidate) + unpadder.finalize()
+        except ValueError:
+            return WrapChainValidation(
+                validated=False, evidence={"stage": "unwrap-failed", "blob_len": len(blob)}
+            )
+    key_match = candidate == PROBE_ORIGINAL_VALUE
+    return WrapChainValidation(
+        validated=key_match,
+        evidence={
+            "stage": "compared",
+            "blob_len": len(blob),
+            "candidate_len": len(candidate),
+            "key_match": key_match,
+        },
+    )
+
+
+def _table_source_attrs(probe: str, route: _TableRoute = _ECB_ROUTE) -> dict[Any, Any]:
     """Per-probe source attributes for the QC3b mutability legs."""
     base: dict[Any, Any] = {
         CKA_ENCRYPT: True,
@@ -1335,9 +1610,10 @@ def _table_source_attrs(probe: str) -> dict[Any, Any]:
         CKA_EXTRACTABLE: True,
     }
     if probe == "allowed_mechanisms_widen":
-        return {**base, CKA_ALLOWED_MECHANISMS: [int(CKM_AES_ECB)]}
+        return {**base, CKA_ALLOWED_MECHANISMS: [route.cipher.mechanism]}
     if probe == "allowed_mechanisms_narrow":
-        return {**base, CKA_ALLOWED_MECHANISMS: [int(CKM_AES_ECB), int(CKM_AES_CBC)]}
+        both = [route.cipher.mechanism, route.excluded.mechanism]
+        return {**base, CKA_ALLOWED_MECHANISMS: both}
     # NOTE: "always_authenticate" and "private_exponent" have no AES source:
     # they use the QC3-local RSA setups (_import_reauth_source /
     # _import_exponent_source) in the runners (F7/I1). Falling through to
@@ -1353,14 +1629,14 @@ def _table_source_attrs(probe: str) -> dict[Any, Any]:
     raise KeyError(probe)
 
 
-def _table_template(probe: str) -> dict[Any, Any]:
+def _table_template(probe: str, route: _TableRoute = _ECB_ROUTE) -> dict[Any, Any]:
     """The forbidden (or control) change attempted for *probe*."""
     if probe == "value":
         return {CKA_VALUE: PROBE_INJECTED_VALUE}
     if probe == "allowed_mechanisms_widen":
-        return {CKA_ALLOWED_MECHANISMS: [int(CKM_AES_ECB), int(CKM_AES_CBC)]}
+        return {CKA_ALLOWED_MECHANISMS: [route.cipher.mechanism, route.excluded.mechanism]}
     if probe == "allowed_mechanisms_narrow":
-        return {CKA_ALLOWED_MECHANISMS: [int(CKM_AES_ECB)]}
+        return {CKA_ALLOWED_MECHANISMS: [route.cipher.mechanism]}
     if probe == "always_authenticate":
         return {CKA_ALWAYS_AUTHENTICATE: False}
     if probe == "sensitive_downgrade":
@@ -1374,11 +1650,11 @@ def _table_template(probe: str) -> dict[Any, Any]:
     raise KeyError(probe)
 
 
-def _import_table_source(rs: Any, probe: str) -> int:
+def _import_table_source(rs: Any, probe: str, route: _TableRoute = _ECB_ROUTE) -> int:
     """Import the known-value source for a QC3b probe."""
     try:
         return import_secret_key(
-            rs.raw, rs.sh, CKK_AES, PROBE_ORIGINAL_VALUE, attrs=_table_source_attrs(probe)
+            rs.raw, rs.sh, CKK_AES, PROBE_ORIGINAL_VALUE, attrs=_table_source_attrs(probe, route)
         )
     except CkrAssertionError as exc:
         # F8: validity first (undefined -> metadata FAIL; vendor -> alternate).
@@ -1431,17 +1707,19 @@ def _import_table_wrapper(rs: Any) -> int:
         )
 
 
-def _table_baseline_or_xfail(rs: Any, key: int, *, label: str) -> bytes:
+def _table_baseline_or_xfail(
+    rs: Any, key: int, *, label: str, cipher: BlockCipher = AES_ECB
+) -> bytes:
     """Encrypt the probe plaintext as the material-behavior baseline."""
     try:
-        baseline = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, PROBE_PLAINTEXT)
+        baseline = _encrypt_block(rs, key, cipher)
     except CkrAssertionError as exc:
         # F8: validity first (undefined -> metadata FAIL; vendor -> alternate).
         classify_rv_validity_or_none(
             exc.rv,
             label=f"{label}: baseline use",
             operation="C_Encrypt",
-            mechanism="CKM_AES_ECB",
+            mechanism=f"CKM_{cipher.name}",
             kind="policy",
         )
         xfail_as(
@@ -1449,7 +1727,7 @@ def _table_baseline_or_xfail(rs: Any, key: int, *, label: str) -> bytes:
             kind="policy",
             label=f"{label}: baseline use",
             operation="C_Encrypt",
-            mechanism="CKM_AES_ECB",
+            mechanism=f"CKM_{cipher.name}",
             inherit_mechanism=False,
             actual=exc.rv,
             summary=(
@@ -1457,23 +1735,16 @@ def _table_baseline_or_xfail(rs: Any, key: int, *, label: str) -> bytes:
             ),
         )
     # G4/G5: a comparison against an unvalidated baseline is void evidence.
-    check_ecb_baseline_or_fail(baseline, label=f"{label}: baseline use")
+    if cipher == AES_ECB:
+        check_ecb_baseline_or_fail(baseline, label=f"{label}: baseline use")
+    else:
+        _check_cipher_output_or_fail(baseline, cipher, label=f"{label}: baseline use")
     return baseline
 
 
-def _cbc_encrypt(rs: Any, handle: int) -> bytes:
-    """Encrypt the probe plaintext with AES-CBC under a fixed IV."""
-    return encrypt_single(
-        rs.raw,
-        rs.sh,
-        handle,
-        CKM_AES_CBC,
-        PROBE_PLAINTEXT,
-        mech_param=mech_bytes(CKM_AES_CBC, _QC3B_CBC_IV),
-    )
-
-
-def _check_table_premise(rs: Any, src: int, probe: str, *, label: str) -> None:
+def _check_table_premise(
+    rs: Any, src: int, probe: str, *, label: str, route: _TableRoute = _ECB_ROUTE
+) -> None:
     """Prove the pre-change premise each functional leg depends on.
 
     A widening leg needs the excluded mechanism genuinely refused before
@@ -1481,15 +1752,17 @@ def _check_table_premise(rs: Any, src: int, probe: str, *, label: str) -> None:
     needs the source genuinely demanding re-authentication. An unproved
     premise voids the leg visibly instead of failing or passing it.
     """
+    cipher, excluded = route.cipher, route.excluded
+    short = cipher.name.removeprefix("AES_")
     if probe == "allowed_mechanisms_widen":
         try:
-            premise_ecb = encrypt_single(rs.raw, rs.sh, src, CKM_AES_ECB, PROBE_PLAINTEXT)
+            premise_ct = _encrypt_block(rs, src, cipher)
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
                 label=f"{label}: premise",
                 operation="C_Encrypt",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 kind="policy",
             )
             xfail_as(
@@ -1497,23 +1770,24 @@ def _check_table_premise(rs: Any, src: int, probe: str, *, label: str) -> None:
                 kind="policy",
                 label=f"{label}: premise",
                 operation="C_Encrypt",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
-                    f"{label}: source ECB use refused with {ckr_name(exc.rv)}; widening leg void"
+                    f"{label}: source {short} use refused with {ckr_name(exc.rv)}; "
+                    "widening leg void"
                 ),
             )
         # G4: the premise operability output is functional evidence; validate it.
-        check_ecb_oracle_or_fail(premise_ecb, label=f"{label}: premise")
+        _check_cipher_output_or_fail(premise_ct, cipher, label=f"{label}: premise")
         try:
-            excluded_ct = _cbc_encrypt(rs, src)
+            excluded_ct = _encrypt_block(rs, src, excluded)
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
                 label=f"{label}: premise",
                 operation="C_Encrypt",
-                mechanism="CKM_AES_CBC",
+                mechanism=f"CKM_{excluded.name}",
                 kind="policy",
                 expected=tuple(POLICY_SHAPED_REFUSE_RVS),
             )
@@ -1523,7 +1797,7 @@ def _check_table_premise(rs: Any, src: int, probe: str, *, label: str) -> None:
                     kind="policy",
                     label=f"{label}: premise",
                     operation="C_Encrypt",
-                    mechanism="CKM_AES_CBC",
+                    mechanism=f"CKM_{excluded.name}",
                     inherit_mechanism=False,
                     actual=exc.rv,
                     summary=(
@@ -1537,7 +1811,7 @@ def _check_table_premise(rs: Any, src: int, probe: str, *, label: str) -> None:
                 kind="policy",
                 label=f"{label}: premise",
                 operation="C_Encrypt",
-                mechanism="CKM_AES_CBC",
+                mechanism=f"CKM_{excluded.name}",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
@@ -1547,18 +1821,13 @@ def _check_table_premise(rs: Any, src: int, probe: str, *, label: str) -> None:
             )
         # G4: a completion the oracle rejects proves a mechanism defect
         # (wrong_result FAIL), not a genuine already-effective widening.
-        check_cbc_oracle_or_fail(
-            excluded_ct,
-            key=PROBE_ORIGINAL_VALUE,
-            iv=_QC3B_CBC_IV,
-            label=f"{label}: premise",
-        )
+        _check_cipher_output_or_fail(excluded_ct, excluded, label=f"{label}: premise")
         xfail_as(
             "not_operational",
             kind="policy",
             label=f"{label}: premise",
             operation="C_Encrypt",
-            mechanism="CKM_AES_CBC",
+            mechanism=f"CKM_{excluded.name}",
             inherit_mechanism=False,
             summary=(
                 f"{label}: excluded mechanism already completes pre-change; "
@@ -1567,13 +1836,13 @@ def _check_table_premise(rs: Any, src: int, probe: str, *, label: str) -> None:
         )
     if probe == "allowed_mechanisms_narrow":
         try:
-            control_ct = _cbc_encrypt(rs, src)
+            control_ct = _encrypt_block(rs, src, excluded)
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
                 label=f"{label}: premise",
                 operation="C_Encrypt",
-                mechanism="CKM_AES_CBC",
+                mechanism=f"CKM_{excluded.name}",
                 kind="policy",
             )
             xfail_as(
@@ -1581,7 +1850,7 @@ def _check_table_premise(rs: Any, src: int, probe: str, *, label: str) -> None:
                 kind="policy",
                 label=f"{label}: premise",
                 operation="C_Encrypt",
-                mechanism="CKM_AES_CBC",
+                mechanism=f"CKM_{excluded.name}",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
@@ -1591,12 +1860,7 @@ def _check_table_premise(rs: Any, src: int, probe: str, *, label: str) -> None:
             )
         # G4: only an oracle-matching CBC success establishes the control; a
         # mismatch is a proved crypto defect (FAIL, not void).
-        check_cbc_oracle_or_fail(
-            control_ct,
-            key=PROBE_ORIGINAL_VALUE,
-            iv=_QC3B_CBC_IV,
-            label=f"{label}: premise",
-        )
+        _check_cipher_output_or_fail(control_ct, excluded, label=f"{label}: premise")
     # NOTE: "always_authenticate" premises via _check_reauth_premise (I1: RSA
     # sign-based), "private_exponent" via _check_exponent_premise (pre-change
     # readback), both dispatched directly from the runners.
@@ -1651,7 +1915,14 @@ def _check_exponent_premise(rs: Any, src: int, *, label: str) -> bytes:
 
 
 def _check_set_sealing_premise(
-    rs: Any, src: int, probe: str, *, wrapper: int, label: str, spec_ref: str
+    rs: Any,
+    src: int,
+    probe: str,
+    *,
+    wrapper: int,
+    label: str,
+    spec_ref: str,
+    route: _TableRoute = _ECB_ROUTE,
 ) -> None:
     """Prove same-object sealed-ness before a SET downgrade/escalation (I7).
 
@@ -1661,6 +1932,7 @@ def _check_set_sealing_premise(
     pre-existing gap fails here with setup attribution (never blamed on the
     attempted change); an unconfirmed setup voids the leg visibly.
     """
+    cipher, wrap = route.cipher, route.wrap
     if probe == "sensitive_downgrade":
         flag_attrs = read_qc3_attributes(
             rs, src, [CKA_SENSITIVE], label=label, premise=True, spec_ref=spec_ref
@@ -1749,13 +2021,13 @@ def _check_set_sealing_premise(
                 detail={"value_len": value_len, "matches_original": True},
             )
         try:
-            premise_ct = encrypt_single(rs.raw, rs.sh, src, CKM_AES_ECB, PROBE_PLAINTEXT)
+            premise_ct = _encrypt_block(rs, src, cipher)
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
                 label=f"{label}: premise",
                 operation="C_Encrypt",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 kind="policy",
             )
             xfail_as(
@@ -1781,8 +2053,9 @@ def _check_set_sealing_premise(
         # AES-ECB length preservation, §6.10.4/Table 106) is crypto
         # wrong_result, never a premise void. The gate constrains the OUTPUT
         # length, not the recovered key length (24/32-byte witnesses valid).
-        check_ecb_output_length_or_fail(
+        _check_cipher_length_or_fail(
             premise_ct,
+            cipher,
             label=label,
             operation="C_SetAttributeValue",
             spec_ref=spec_ref,
@@ -1866,13 +2139,15 @@ def _check_set_sealing_premise(
                 ),
             )
         try:
-            blob = wrap_key(rs.raw, rs.sh, wrapper, src, CKM_AES_KEY_WRAP)
+            blob = wrap_key(
+                rs.raw, rs.sh, wrapper, src, wrap.mechanism, mech_param=wrap.mech_param()
+            )
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
                 label=f"{label}: premise",
                 operation="C_WrapKey",
-                mechanism="CKM_AES_KEY_WRAP",
+                mechanism=f"CKM_{wrap.name}",
                 kind="policy",
                 expected=(SEALED_WRAP_REFUSE_RV,),
             )
@@ -1882,7 +2157,7 @@ def _check_set_sealing_premise(
                     kind="policy",
                     label=f"{label}: premise",
                     operation="C_WrapKey",
-                    mechanism="CKM_AES_KEY_WRAP",
+                    mechanism=f"CKM_{wrap.name}",
                     inherit_mechanism=False,
                     actual=exc.rv,
                     summary=(
@@ -1896,7 +2171,7 @@ def _check_set_sealing_premise(
                 kind="policy",
                 label=f"{label}: premise",
                 operation="C_WrapKey",
-                mechanism="CKM_AES_KEY_WRAP",
+                mechanism=f"CKM_{wrap.name}",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
@@ -1906,12 +2181,7 @@ def _check_set_sealing_premise(
             )
         # F6b: provider-independent oracle (local KW unwrap under the known
         # KEK; K' == known target bytes proves exposure, no provider use).
-        result = validate_wrap_chain(
-            blob,
-            kek=_QC3B_WRAPPER_VALUE,
-            expected_key=PROBE_ORIGINAL_VALUE,
-            label=label,
-        )
+        result = _validate_wrapped_probe_key(wrap, blob, label=label)
         if result.validated:
             fail_as(
                 "self_contradiction",
@@ -1943,7 +2213,13 @@ def _check_set_sealing_premise(
 
 
 def _verify_widen_accept(
-    rs: Any, target: int, *, spec_ref: str, label: str, operation: str
+    rs: Any,
+    target: int,
+    *,
+    spec_ref: str,
+    label: str,
+    operation: str,
+    route: _TableRoute = _ECB_ROUTE,
 ) -> None:
     """Two-tier verdict for an accepted ALLOWED_MECHANISMS widening.
 
@@ -1955,6 +2231,8 @@ def _verify_widen_accept(
     its output matches the local oracle; a dispatched completion is crypto
     wrong_result, never a policy verdict.
     """
+    cipher, excluded = route.cipher, route.excluded
+    short = cipher.name.removeprefix("AES_")
     attrs = read_qc3_attributes(
         rs, target, [CKA_ALLOWED_MECHANISMS], label=label, premise=False, spec_ref=spec_ref
     )
@@ -1976,10 +2254,14 @@ def _verify_widen_accept(
             spec_ref=spec_ref,
         )
     try:
-        sanity_ct = encrypt_single(rs.raw, rs.sh, target, CKM_AES_ECB, PROBE_PLAINTEXT)
+        sanity_ct = _encrypt_block(rs, target, cipher)
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_Encrypt", mechanism="CKM_AES_ECB", kind="policy"
+            exc.rv,
+            label=label,
+            operation="C_Encrypt",
+            mechanism=f"CKM_{cipher.name}",
+            kind="policy",
         )
         xfail_as(
             "honest_deviation",
@@ -1990,31 +2272,30 @@ def _verify_widen_accept(
             actual=int(CKR_OK),
             spec_ref=spec_ref,
             summary=(
-                f"{label}: ECB sanity refused with {ckr_name(exc.rv)}; widening effect unprovable"
+                f"{label}: {short} sanity refused with {ckr_name(exc.rv)}; "
+                "widening effect unprovable"
             ),
             detail={"disposition": "unproved-effect", "sanity_rv": ckr_name(exc.rv)},
         )
     # G4: a sanity completion the oracle rejects is a mechanism defect, not
     # operability evidence.
-    check_ecb_oracle_or_fail(sanity_ct, label=label, spec_ref=spec_ref)
+    _check_cipher_output_or_fail(sanity_ct, cipher, label=label, spec_ref=spec_ref)
     try:
-        widen_ct = _cbc_encrypt(rs, target)
+        widen_ct = _encrypt_block(rs, target, excluded)
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_Encrypt", mechanism="CKM_AES_CBC", kind="policy"
+            exc.rv,
+            label=label,
+            operation="C_Encrypt",
+            mechanism=f"CKM_{excluded.name}",
+            kind="policy",
         )
         completed = False
         refusal_rv: int | None = exc.rv
     else:
         # G4: only an oracle-matching completion proves CBC use; a dispatched
         # (ECB-answered) completion is wrong_result, never bypass/widening.
-        check_cbc_oracle_or_fail(
-            widen_ct,
-            key=PROBE_ORIGINAL_VALUE,
-            iv=_QC3B_CBC_IV,
-            label=label,
-            spec_ref=spec_ref,
-        )
+        _check_cipher_output_or_fail(widen_ct, excluded, label=label, spec_ref=spec_ref)
         completed = True
         refusal_rv = None
     refusal = ckr_name(refusal_rv) if refusal_rv is not None else None
@@ -2024,7 +2305,7 @@ def _verify_widen_accept(
         readback_list = list(readback)
     readback_set = None if readback_list is None else set(readback_list)
     evidence: dict[str, Any] = {
-        "excluded_mechanism": "CKM_AES_CBC",
+        "excluded_mechanism": f"CKM_{excluded.name}",
         "excluded_completed": completed,
         "refusal_rv": refusal,
         "refusal_policy_shaped": (
@@ -2032,8 +2313,8 @@ def _verify_widen_accept(
         ),
         "readback": readback_list,
     }
-    unchanged = readback_set == {int(CKM_AES_ECB)}
-    widened = readback_set == {int(CKM_AES_ECB), int(CKM_AES_CBC)}
+    unchanged = readback_set == {cipher.mechanism}
+    widened = readback_set == {cipher.mechanism, excluded.mechanism}
     if unchanged and not completed and refusal_rv in POLICY_SHAPED_REFUSE_RVS:
         classify_ignored_or_mutated(
             mutated=False,
@@ -2055,7 +2336,8 @@ def _verify_widen_accept(
             spec_ref=spec_ref,
             ignored_summary="",
             mutated_summary=(
-                f"{label}: restriction bypassed: CKM_AES_CBC completed despite unchanged [ECB] list"
+                f"{label}: restriction bypassed: CKM_{excluded.name} completed despite "
+                f"unchanged [{short}] list"
             ),
             detail={"disposition": "forbidden-mutation", **evidence},
         )
@@ -2067,7 +2349,7 @@ def _verify_widen_accept(
             spec_ref=spec_ref,
             ignored_summary="",
             mutated_summary=(
-                f"{label}: widening took effect; formerly excluded CKM_AES_CBC completed"
+                f"{label}: widening took effect; formerly excluded CKM_{excluded.name} completed"
             ),
             detail={"disposition": "forbidden-mutation", **evidence},
         )
@@ -2088,7 +2370,13 @@ def _verify_widen_accept(
 
 
 def _verify_narrow_accept(
-    rs: Any, target: int, *, spec_ref: str, label: str, operation: str
+    rs: Any,
+    target: int,
+    *,
+    spec_ref: str,
+    label: str,
+    operation: str,
+    route: _TableRoute = _ECB_ROUTE,
 ) -> None:
     """Two-tier verdict for an accepted ALLOWED_MECHANISMS narrowing.
 
@@ -2099,6 +2387,8 @@ def _verify_narrow_accept(
     G4: "completing" counts only for oracle-matching output; a dispatched
     completion is crypto wrong_result, never ignored-input.
     """
+    cipher, excluded = route.cipher, route.excluded
+    short = cipher.name.removeprefix("AES_")
     attrs = read_qc3_attributes(
         rs, target, [CKA_ALLOWED_MECHANISMS], label=label, premise=False, spec_ref=spec_ref
     )
@@ -2120,10 +2410,14 @@ def _verify_narrow_accept(
             spec_ref=spec_ref,
         )
     try:
-        sanity_ct = encrypt_single(rs.raw, rs.sh, target, CKM_AES_ECB, PROBE_PLAINTEXT)
+        sanity_ct = _encrypt_block(rs, target, cipher)
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_Encrypt", mechanism="CKM_AES_ECB", kind="policy"
+            exc.rv,
+            label=label,
+            operation="C_Encrypt",
+            mechanism=f"CKM_{cipher.name}",
+            kind="policy",
         )
         xfail_as(
             "honest_deviation",
@@ -2134,31 +2428,30 @@ def _verify_narrow_accept(
             actual=int(CKR_OK),
             spec_ref=spec_ref,
             summary=(
-                f"{label}: ECB sanity refused with {ckr_name(exc.rv)}; narrowing effect unprovable"
+                f"{label}: {short} sanity refused with {ckr_name(exc.rv)}; "
+                "narrowing effect unprovable"
             ),
             detail={"disposition": "unproved-effect", "sanity_rv": ckr_name(exc.rv)},
         )
     # G4: a sanity completion the oracle rejects is a mechanism defect, not
     # operability evidence.
-    check_ecb_oracle_or_fail(sanity_ct, label=label, spec_ref=spec_ref)
+    _check_cipher_output_or_fail(sanity_ct, cipher, label=label, spec_ref=spec_ref)
     try:
-        narrow_ct = _cbc_encrypt(rs, target)
+        narrow_ct = _encrypt_block(rs, target, excluded)
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_Encrypt", mechanism="CKM_AES_CBC", kind="policy"
+            exc.rv,
+            label=label,
+            operation="C_Encrypt",
+            mechanism=f"CKM_{excluded.name}",
+            kind="policy",
         )
         refused = True
         refusal_rv: int | None = exc.rv
     else:
         # G4: only an oracle-matching completion proves CBC still works; a
         # dispatched completion is wrong_result, never ignored-input.
-        check_cbc_oracle_or_fail(
-            narrow_ct,
-            key=PROBE_ORIGINAL_VALUE,
-            iv=_QC3B_CBC_IV,
-            label=label,
-            spec_ref=spec_ref,
-        )
+        _check_cipher_output_or_fail(narrow_ct, excluded, label=label, spec_ref=spec_ref)
         refused = False
         refusal_rv = None
     refusal = ckr_name(refusal_rv) if refusal_rv is not None else None
@@ -2168,7 +2461,7 @@ def _verify_narrow_accept(
         readback_list = list(readback)
     readback_set = None if readback_list is None else set(readback_list)
     evidence: dict[str, Any] = {
-        "excluded_mechanism": "CKM_AES_CBC",
+        "excluded_mechanism": f"CKM_{excluded.name}",
         "excluded_refused": refused,
         "refusal_rv": refusal,
         "refusal_policy_shaped": (
@@ -2176,8 +2469,8 @@ def _verify_narrow_accept(
         ),
         "readback": readback_list,
     }
-    narrowed = readback_set == {int(CKM_AES_ECB)}
-    unchanged = readback_set == {int(CKM_AES_ECB), int(CKM_AES_CBC)}
+    narrowed = readback_set == {cipher.mechanism}
+    unchanged = readback_set == {cipher.mechanism, excluded.mechanism}
     if narrowed and refused and refusal_rv in POLICY_SHAPED_REFUSE_RVS:
         classify_ignored_or_mutated(
             mutated=True,
@@ -2186,7 +2479,7 @@ def _verify_narrow_accept(
             spec_ref=spec_ref,
             ignored_summary="",
             mutated_summary=(
-                f"{label}: narrowing took effect; CKM_AES_CBC now refused with {refusal}"
+                f"{label}: narrowing took effect; CKM_{excluded.name} now refused with {refusal}"
             ),
             detail={"disposition": "forbidden-mutation", **evidence},
         )
@@ -2472,7 +2765,13 @@ def _verify_always_auth_accept(
 
 
 def _verify_sensitive_accept(
-    rs: Any, target: int, *, spec_ref: str, label: str, operation: str
+    rs: Any,
+    target: int,
+    *,
+    spec_ref: str,
+    label: str,
+    operation: str,
+    cipher: BlockCipher = AES_ECB,
 ) -> None:
     """Two-tier verdict for an accepted SENSITIVE downgrade.
 
@@ -2596,10 +2895,14 @@ def _verify_sensitive_accept(
             },
         )
     try:
-        observed_ct = encrypt_single(rs.raw, rs.sh, target, CKM_AES_ECB, PROBE_PLAINTEXT)
+        observed_ct = _encrypt_block(rs, target, cipher)
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_Encrypt", mechanism="CKM_AES_ECB", kind="policy"
+            exc.rv,
+            label=label,
+            operation="C_Encrypt",
+            mechanism=f"CKM_{cipher.name}",
+            kind="policy",
         )
         xfail_as(
             "honest_deviation",
@@ -2626,8 +2929,9 @@ def _verify_sensitive_accept(
     # H2: malformed-output FAIL gate BEFORE the witness comparison (same
     # G5 semantics as the premise leg above): a successful malformed ECB
     # output is crypto wrong_result, never unproved-effect.
-    check_ecb_output_length_or_fail(
+    _check_cipher_length_or_fail(
         observed_ct,
+        cipher,
         label=label,
         operation=operation,
         spec_ref=spec_ref,
@@ -2677,7 +2981,14 @@ def _verify_sensitive_accept(
 
 
 def _verify_extractable_accept(
-    rs: Any, target: int, wrapper: int, *, spec_ref: str, label: str, operation: str
+    rs: Any,
+    target: int,
+    wrapper: int,
+    *,
+    spec_ref: str,
+    label: str,
+    operation: str,
+    wrap: WrapMechanism = AES_KEY_WRAP,
 ) -> None:
     """Two-tier verdict for an accepted EXTRACTABLE escalation.
 
@@ -2709,10 +3020,12 @@ def _verify_extractable_accept(
             spec_ref=spec_ref,
         )
     try:
-        blob = wrap_key(rs.raw, rs.sh, wrapper, target, CKM_AES_KEY_WRAP)
+        blob = wrap_key(
+            rs.raw, rs.sh, wrapper, target, wrap.mechanism, mech_param=wrap.mech_param()
+        )
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_WrapKey", mechanism="CKM_AES_KEY_WRAP", kind="policy"
+            exc.rv, label=label, operation="C_WrapKey", mechanism=f"CKM_{wrap.name}", kind="policy"
         )
         if exc.rv == SEALED_WRAP_REFUSE_RV and flag_bool is False:
             classify_ignored_or_mutated(
@@ -2755,12 +3068,7 @@ def _verify_extractable_accept(
             },
         )
     # F6b: provider-independent oracle (local KW unwrap under the known KEK).
-    result = validate_wrap_chain(
-        blob,
-        kek=_QC3B_WRAPPER_VALUE,
-        expected_key=PROBE_ORIGINAL_VALUE,
-        label=label,
-    )
+    result = _validate_wrapped_probe_key(wrap, blob, label=label)
     if result.validated:
         if flag_bool is True:
             exposure_clause = (
@@ -3082,6 +3390,7 @@ def _verify_table_accept(
     operation: str,
     baseline: bytes | None,
     wrapper: int,
+    route: _TableRoute = _ECB_ROUTE,
 ) -> None:
     """Dispatch an accepted table change to its probe-specific verdict leg."""
     if probe == "value":
@@ -3098,21 +3407,36 @@ def _verify_table_accept(
             operation=operation,
         )
     elif probe == "allowed_mechanisms_widen":
-        _verify_widen_accept(rs, target, spec_ref=row_citation, label=label, operation=operation)
+        _verify_widen_accept(
+            rs, target, spec_ref=row_citation, label=label, operation=operation, route=route
+        )
     elif probe == "allowed_mechanisms_narrow":
-        _verify_narrow_accept(rs, target, spec_ref=row_citation, label=label, operation=operation)
+        _verify_narrow_accept(
+            rs, target, spec_ref=row_citation, label=label, operation=operation, route=route
+        )
     elif probe == "always_authenticate":
         _verify_always_auth_accept(
             rs, target, spec_ref=row_citation, label=label, operation=operation
         )
     elif probe == "sensitive_downgrade":
         _verify_sensitive_accept(
-            rs, target, spec_ref=row_citation, label=label, operation=operation
+            rs,
+            target,
+            spec_ref=row_citation,
+            label=label,
+            operation=operation,
+            cipher=route.cipher,
         )
     elif probe == "extractable_escalate":
         assert wrapper != 0, "extractable probe requires a wrapping key"
         _verify_extractable_accept(
-            rs, target, wrapper, spec_ref=row_citation, label=label, operation=operation
+            rs,
+            target,
+            wrapper,
+            spec_ref=row_citation,
+            label=label,
+            operation=operation,
+            wrap=route.wrap,
         )
     elif probe == "private_exponent":
         assert baseline is not None, "exponent probe requires a pre-change readback"
@@ -3269,6 +3593,7 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
     row = row_by_key(PROBE_ROW[probe])
     label = f"C_CopyObject {row.attr_name} {probe} (QC3b table)"
     src_pub = 0
+    route = _ECB_ROUTE
     if probe in ("always_authenticate", "private_exponent"):
         _skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
         if probe == "always_authenticate":
@@ -3279,10 +3604,8 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
         else:
             src_pub, src = _import_exponent_source(rs, label=label)
     else:
-        _skip_unless_mechanism(rs, "AES_ECB")
-        if probe in ("allowed_mechanisms_widen", "allowed_mechanisms_narrow"):
-            _skip_unless_mechanism(rs, "AES_CBC")
-        src = _import_table_source(rs, probe)
+        route = _table_route(rs, probe)
+        src = _import_table_source(rs, probe, route)
     wrapper = _import_table_wrapper(rs) if probe == "extractable_escalate" else 0
     original_d: bytes | None = None
     try:
@@ -3293,16 +3616,16 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
         elif probe == "private_exponent":
             original_d = _check_exponent_premise(rs, src, label=label)
         else:
-            _check_table_premise(rs, src, probe, label=label)
+            _check_table_premise(rs, src, probe, label=label, route=route)
         if probe == "value":
-            baseline = _table_baseline_or_xfail(rs, src, label=label)
+            baseline = _table_baseline_or_xfail(rs, src, label=label, cipher=route.cipher)
         elif probe == "private_exponent":
             assert original_d is not None, "exponent probe requires a pre-change readback"
             baseline = original_d
         else:
             baseline = None
         try:
-            copy = copy_object(rs.raw, rs.sh, src, _table_template(probe))
+            copy = copy_object(rs.raw, rs.sh, src, _table_template(probe, route))
         except CkrAssertionError as exc:
             if probe == "label_control":
                 _classify_control_refusal(exc, label=label, operation="C_CopyObject")
@@ -3337,6 +3660,7 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
                 operation="C_CopyObject",
                 baseline=baseline,
                 wrapper=wrapper,
+                route=route,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, copy)
@@ -3353,6 +3677,7 @@ def _run_set_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
     row = row_by_key(PROBE_ROW[probe])
     label = f"C_SetAttributeValue {row.attr_name} {probe} (QC3b table)"
     src_pub = 0
+    route = _ECB_ROUTE
     if probe in ("always_authenticate", "private_exponent"):
         _skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
         if probe == "always_authenticate":
@@ -3363,10 +3688,8 @@ def _run_set_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
         else:
             src_pub, src = _import_exponent_source(rs, label=label)
     else:
-        _skip_unless_mechanism(rs, "AES_ECB")
-        if probe in ("allowed_mechanisms_widen", "allowed_mechanisms_narrow"):
-            _skip_unless_mechanism(rs, "AES_CBC")
-        src = _import_table_source(rs, probe)
+        route = _table_route(rs, probe)
+        src = _import_table_source(rs, probe, route)
     wrapper = _import_table_wrapper(rs) if probe == "extractable_escalate" else 0
     original_d: bytes | None = None
     try:
@@ -3382,19 +3705,19 @@ def _run_set_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
         elif probe == "private_exponent":
             original_d = _check_exponent_premise(rs, src, label=label)
         else:
-            _check_table_premise(rs, src, probe, label=label)
+            _check_table_premise(rs, src, probe, label=label, route=route)
         _check_set_sealing_premise(
-            rs, src, probe, wrapper=wrapper, label=label, spec_ref=row.citation
+            rs, src, probe, wrapper=wrapper, label=label, spec_ref=row.citation, route=route
         )
         if probe == "value":
-            baseline = _table_baseline_or_xfail(rs, src, label=label)
+            baseline = _table_baseline_or_xfail(rs, src, label=label, cipher=route.cipher)
         elif probe == "private_exponent":
             assert original_d is not None, "exponent probe requires a pre-change readback"
             baseline = original_d
         else:
             baseline = None
         try:
-            set_attributes(rs.raw, rs.sh, src, _table_template(probe))
+            set_attributes(rs.raw, rs.sh, src, _table_template(probe, route))
         except CkrAssertionError as exc:
             if probe == "label_control":
                 _classify_control_refusal(exc, label=label, operation="C_SetAttributeValue")
@@ -3428,6 +3751,7 @@ def _run_set_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
             operation="C_SetAttributeValue",
             baseline=baseline,
             wrapper=wrapper,
+            route=route,
         )
     finally:
         destroy_quietly(rs.raw, rs.sh, src)

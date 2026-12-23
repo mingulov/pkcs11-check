@@ -244,6 +244,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
         notes="HMAC-SHA-512/t",
+        param_required=True,
+        param_recipe=ParamRecipe("t_bits", {"t_bits": 256}),
     )
 
     # ---------------------------------------------------------------------------

@@ -40,6 +40,10 @@ class ParamRecipe:
         "hkdf"         -- CK_HKDF_PARAMS (needs salt/info at runtime)
         "mac_general"  -- CK_MAC_GENERAL_PARAMS (mac_len as CK_ULONG)
         "string_data"  -- CK_KEY_DERIVATION_STRING_DATA (data bytes)
+        "t_bits"       -- CK_MAC_GENERAL_PARAMS holding t of SHA-512/t, in bits
+        "bytes"        -- a fixed structure given as bytes (CK_VERSION, version byte)
+        "otp"          -- CK_OTP_PARAMS with no entries
+        "tls_mac"      -- CK_TLS_MAC_PARAMS
     """
 
     style: str = "none"

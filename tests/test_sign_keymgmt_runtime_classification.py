@@ -114,7 +114,7 @@ def test_keymgmt_roundtrip_missing_aes_ecb_is_skip(
     assert_skips(
         test_keymgmt.TestKeyImport().test_import_aes_key_roundtrip,
         _session(),
-        match="AES_ECB not supported",
+        match="AES_ECB, AES_CBC not supported",
     )
 
 

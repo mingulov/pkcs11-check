@@ -43,7 +43,6 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
-    decrypt_single,
     destroy_quietly,
     encrypt_single,
     find_objects,
@@ -106,6 +105,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     token_default_property,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -1075,6 +1075,24 @@ def _refusal(operation: Callable[[int], bytes], key: int) -> CkrAssertionError |
     return None
 
 
+def _read_or_record(rs: Any, key: int, attributes: tuple[int, ...], owner: str) -> Any:
+    """The attributes, or None after recording a module that refuses to read them."""
+    try:
+        return read_attributes(rs.raw, rs.sh, key, attributes)
+    except CkrAssertionError as exc:
+        names = ", ".join(ATTR_NAMES[int(attribute)] for attribute in attributes)
+        record_as(
+            "not_operational",
+            kind="metadata",
+            label=f"{names} on the {owner}",
+            operation="C_GetAttributeValue",
+            mechanism=None,
+            inherit_mechanism=False,
+            actual=exc.rv,
+        )
+        return None
+
+
 def _check_copies_keep_restriction(
     rs: Any,
     source: int,
@@ -1122,7 +1140,7 @@ def _check_copies_keep_restriction(
     elif report_source_code:
         negative_rv_record(refused.rv, refusals, label=f"{label}: forbidden use", **context)
 
-    before = read_attributes(rs.raw, rs.sh, source, attributes)
+    before = _read_or_record(rs, source, attributes, "source")
     for change, template_attrs in _COPY_CHANGES.items():
         label = f"C_CopyObject ({change}) of a restricted key"
         try:
@@ -1139,8 +1157,11 @@ def _check_copies_keep_restriction(
             )
             continue
         try:
-            after = read_attributes(rs.raw, rs.sh, copy, attributes)
-            for attribute in attributes:
+            # Without the attributes of the source, only the effect can be compared.
+            after: Any = None
+            if before is not None:
+                after = _read_or_record(rs, copy, attributes, "copy")
+            for attribute in attributes if after is not None else ():
                 name = ATTR_NAMES[int(attribute)]
                 wanted, copied = (
                     attr_or_record(
@@ -1204,8 +1225,7 @@ class TestCopyKeepsRestrictions:
     def test_copy_keeps_usage_flags(self, p11_raw_session: Any) -> None:
         """The copy of an encrypt-only key has the same usage flags and cannot decrypt."""
         rs = p11_raw_session
-        skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_ENCRYPT))
-        skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_DECRYPT))
+        cipher = block_cipher_or_skip(rs, int(CKF_ENCRYPT), int(CKF_DECRYPT))
         source = _gen_restricted_aes_key(
             rs, *(attr_bool(flag, flag == CKA_ENCRYPT) for flag in _COPIED_USAGE_FLAGS)
         )
@@ -1219,11 +1239,11 @@ class TestCopyKeepsRestrictions:
                 source,
                 unrestricted,
                 attributes=_COPIED_USAGE_FLAGS,
-                permitted=lambda key: encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
-                forbidden=lambda key: decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _COPY_BLOCK),
+                permitted=lambda key: cipher.encrypt(rs, key, _COPY_BLOCK),
+                forbidden=lambda key: cipher.decrypt(rs, key, _COPY_BLOCK),
                 refusals=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
                 operation="C_DecryptInit",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 # test_registry_decrypt_without_flag reports the code of such a key.
                 report_source_code=False,
             )
