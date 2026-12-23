@@ -102,10 +102,12 @@ def _every_fake_module_is_new() -> None:
     """What one test's fake module accepted says nothing about the next one."""
     from pkcs11_check.raw import rv
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
+    from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
 
     rv.key_facts.clear()
     rv.ever_accepted.clear()
     reset_import_negotiation_cache()
+    reset_key_pair_cache()
 
 
 @pytest.fixture(autouse=True)
