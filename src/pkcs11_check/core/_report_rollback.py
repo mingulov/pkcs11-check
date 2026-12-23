@@ -20,6 +20,8 @@ import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from pkcs11_check.core._durability_io import replace_when_free
+
 
 def _path_is_linked(path: Path) -> bool:
     """True when a write to ``path`` lands through a link (MX1).
@@ -417,7 +419,7 @@ class PriorShardRollback:
                     # handler warns (RX3 text): never prior bytes
                     # at the wrong mode.
                     os.chmod(tmp_path, prior_mode)
-                os.replace(tmp_path, path)
+                replace_when_free(tmp_path, path)
                 # SX1: record the restored target identity AND its
                 # realpath string (never raises: a stat/resolve
                 # fault simply leaves no record, so 2b writes
@@ -496,7 +498,7 @@ class PriorShardRollback:
                     staging_handle.write(prior)
                 if prior_mode is not None:
                     os.chmod(staging, prior_mode)
-                os.replace(staging, strict_target)
+                replace_when_free(staging, strict_target)
             except OSError:
                 try:
                     staging.unlink(missing_ok=True)

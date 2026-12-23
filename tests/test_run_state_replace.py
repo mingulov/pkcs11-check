@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import provenance
+from pkcs11_check.cli import test_cmd
 from pkcs11_check.core import _durability_io as io
 from pkcs11_check.core._run_state import FileRunState, save_run_state
 
@@ -86,3 +88,30 @@ def test_other_errors_are_reported_at_once(tmp_path: Path, refusals: list[OSErro
     with pytest.raises(OSError, match="full"):
         _swap(tmp_path)
     assert len(refusals) == 1
+
+
+def test_results_in_use_for_a_moment_keep_their_run_block(
+    tmp_path: Path, refusals: list[OSError], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A virus scanner opens results.json as soon as it is written."""
+    monkeypatch.setattr(io.sys, "platform", "win32")
+    results = tmp_path / "results.json"
+    results.write_text("{}", encoding="utf-8")
+    refusals.extend(PermissionError(errno.EACCES, "in use") for _ in range(4))
+    warnings: list[str] = []
+    block = test_cmd._stamp_completed_run(
+        results_path=results,
+        state_file=tmp_path / "state.json",
+        clock=provenance.RunClock(
+            started_at="2026-01-01T00:00:00Z",
+            mono_start=100.0,
+            mode="fresh",
+            isolation="file",
+            selection={},
+        ),
+        finished_at="2026-01-01T00:00:05Z",
+        mono_end=105.0,
+        on_warning=warnings.append,
+    )
+    assert block is not None and not warnings and not refusals
+    assert json.loads(results.read_text(encoding="utf-8"))["run"] == block

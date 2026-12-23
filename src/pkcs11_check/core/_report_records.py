@@ -1686,7 +1686,7 @@ def write_report_jsonl(jsonl_paths: list[Path], output_path: Path) -> None:
                         shutil.copyfileobj(in_fh, out_fh)
                 except (FileNotFoundError, OSError):
                     pass  # missing temp file - skip silently
-        tmp_path.rename(output_path)
+        replace_when_free(tmp_path, output_path)
     finally:
         tmp_path.unlink(missing_ok=True)
         for src in jsonl_paths:
@@ -1984,7 +1984,7 @@ def _write_report_jsonl_from_record_map(
                     continue
                 for record in report_records_by_unit[unit]:
                     out_fh.write(json.dumps(record) + "\n")
-        tmp_path.rename(output_path)
+        replace_when_free(tmp_path, output_path)
     finally:
         tmp_path.unlink(missing_ok=True)
 

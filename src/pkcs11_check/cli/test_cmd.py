@@ -56,6 +56,7 @@ from pkcs11_check.core._counters_durability import (
     sweep_orphans,
     unseal,
 )
+from pkcs11_check.core._durability_io import replace_when_free
 from pkcs11_check.core._jsonl_extract import (
     _assemble_none_units,
     _scan_none_report_records,
@@ -1193,7 +1194,7 @@ def _restore_prior_canonical_selection(
             )
             try:
                 tmp_path.write_bytes(prior_bytes)
-                os.replace(tmp_path, canonical_path)
+                replace_when_free(tmp_path, canonical_path)
             except OSError:
                 try:
                     tmp_path.unlink(missing_ok=True)
@@ -1227,7 +1228,7 @@ def _write_canonical_selection(canonical_path: Path, text: str) -> None:
     )
     try:
         tmp_path.write_text(text, encoding="utf-8", newline="\n")
-        os.replace(tmp_path, canonical_path)
+        replace_when_free(tmp_path, canonical_path)
     except OSError:
         try:
             tmp_path.unlink(missing_ok=True)
@@ -1855,7 +1856,7 @@ def _stamp_completed_run(
                 # the original is preserved, never published at the
                 # wider mode (EX3).
                 os.chmod(tmp_path, report_mode)
-            os.replace(tmp_path, results_path)
+            replace_when_free(tmp_path, results_path)
             stamped = True
         except Exception:
             try:
@@ -2451,7 +2452,7 @@ def _assemble_json_artifacts_from_jsonl(
         jsonl_p.unlink(missing_ok=True)
     else:
         try:
-            jsonl_p.replace(report_path)
+            replace_when_free(jsonl_p, report_path)
         except OSError:
             _prior_shard.rollback()
             try:
