@@ -49,6 +49,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_C_INITIALIZE_ARGS,
@@ -1296,7 +1297,7 @@ def _verify_witness_binding(
         return f"{name} witness search over capacity"
     if len(found) != 1:
         return f"{name} witness not uniquely visible pre-logout"
-    if found[0] != handle:
+    if with_known_handles(ctx.raw, sh, found, (handle,)) != [handle]:
         return f"{name} witness find missed the staged handle"
     return None
 

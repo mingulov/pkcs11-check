@@ -1,0 +1,101 @@
+"""Recognize an object that a search returns under a new handle.
+
+PKCS#11 v3.2 section 3.4: a token assigns a handle when an object is "created or found", and an
+object "does not necessarily have a handle which is fixed for the lifetime of the object". A
+search may therefore return a known object under a new handle, while the old one stays valid.
+Comparing handle numbers alone would blame a correct module, and would miss an object that a
+wrong search returned under a new handle. So equal numbers settle it, and otherwise the
+attributes that identify an object do. The objects a test creates need a label, an ID or a
+public value of their own.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from collections.abc import Iterable
+from typing import Any
+
+from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
+    CKA_CERTIFICATE_TYPE,
+    CKA_CLASS,
+    CKA_EC_POINT,
+    CKA_ID,
+    CKA_KEY_TYPE,
+    CKA_LABEL,
+    CKA_MODULUS,
+    CKA_PRIVATE,
+    CKA_TOKEN,
+    CKA_UNIQUE_ID,
+    CKA_VALUE,
+    CKO_CERTIFICATE,
+    CKO_DATA,
+    CKO_PUBLIC_KEY,
+    CKR_OK,
+)
+
+_KIND = (CKA_CLASS, CKA_KEY_TYPE, CKA_CERTIFICATE_TYPE, CKA_TOKEN, CKA_PRIVATE)
+_IDENTITY = (CKA_UNIQUE_ID, CKA_LABEL, CKA_ID, CKA_MODULUS, CKA_EC_POINT)
+_IDENTIFYING = {int(attribute) for attribute in (*_IDENTITY, CKA_VALUE)}
+# CKA_VALUE of other classes is key material, which nothing here needs to read.
+_PUBLIC_VALUE = tuple(
+    int(cls).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
+    for cls in (CKO_DATA, CKO_CERTIFICATE, CKO_PUBLIC_KEY)
+)
+_LONGEST = 1 << 20
+
+
+def read_or_none(raw: Any, sh: int, handle: int, attribute: int) -> bytes | None:
+    """The attribute value the session obtains, or None when it is refused."""
+    attr = CK_ATTRIBUTE(attribute, None, 0)
+    if raw.C_GetAttributeValue(sh, handle, ctypes.byref(attr), 1) != CKR_OK:
+        return None
+    if attr.ulValueLen > _LONGEST:
+        return None
+    buffer = (ctypes.c_ubyte * attr.ulValueLen)()
+    attr.pValue = ctypes.cast(buffer, ctypes.c_void_p)
+    if raw.C_GetAttributeValue(sh, handle, ctypes.byref(attr), 1) != CKR_OK:
+        return None
+    return bytes(buffer)[: attr.ulValueLen]
+
+
+def _description(raw: Any, sh: int, handle: int) -> dict[int, bytes]:
+    """What the module shows of the attributes that tell objects apart."""
+    shown: dict[int, bytes] = {}
+    for attribute in (*_KIND, *_IDENTITY, CKA_VALUE):
+        if attribute == CKA_VALUE and shown.get(CKA_CLASS) not in _PUBLIC_VALUE:
+            continue
+        value = read_or_none(raw, sh, handle, attribute)
+        if value is not None:
+            shown[int(attribute)] = value
+    return shown
+
+
+def _same(one: dict[int, bytes], other: dict[int, bytes]) -> bool:
+    common = one.keys() & other.keys()
+    return bool(common & _IDENTIFYING) and all(one[key] == other[key] for key in common)
+
+
+def with_known_handles(raw: Any, sh: int, found: Iterable[int], known: Iterable[int]) -> list[int]:
+    """``found``, with the number from ``known`` wherever it names the same object.
+
+    Every known object is used once, so two equal objects stay two: a search that returns
+    only one of them does not look complete. A module that returns the known numbers is
+    asked for no attribute.
+    """
+    result = [int(handle) for handle in found]
+    waiting = [int(handle) for handle in known if int(handle) not in result]
+    strangers = [handle for handle in result if handle not in {int(item) for item in known}]
+    if not waiting or not strangers:
+        return result
+    descriptions = {handle: _description(raw, sh, handle) for handle in waiting}
+    for index, handle in enumerate(result):
+        if handle not in strangers:
+            continue
+        shown = _description(raw, sh, handle)
+        for candidate in waiting:
+            if _same(shown, descriptions[candidate]):
+                result[index] = candidate
+                waiting.remove(candidate)
+                break
+    return result

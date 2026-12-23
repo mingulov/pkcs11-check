@@ -30,7 +30,7 @@ import pytest
 from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.bootstrap import close_session_quietly
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
-from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKF_SO_PIN_LOCKED,
     CKR_OK,
     CKR_PIN_INCORRECT,
+    CKR_SESSION_COUNT,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
@@ -115,7 +116,7 @@ def skip_if_so_pin_rejected(rv: int, *, explicit: bool) -> None:
 def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
     """Open a session and authenticate as CKU_SO; logout + close on exit.
 
-    Skips (never fails) on: no PIN configured, lockout-gate refusal, SO PIN
+    Skips (never fails) on: no PIN configured, no further session, lockout-gate refusal, SO PIN
     rejected (cached process-wide), another user already logged in. A token with no
     SO user (CKR_USER_TYPE_INVALID) xfails. Any other non-OK C_Login CK_RV is a
     real finding and propagates via expect_rv.
@@ -126,7 +127,12 @@ def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
     guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
     flags = CKF_SERIAL_SESSION | (CKF_RW_SESSION if rw else 0)
     # Clear any stale token-level login so C_Login(CKU_SO) starts from a known state.
-    pre_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+    try:
+        pre_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+    except CkrAssertionError as exc:
+        if exc.rv == CKR_SESSION_COUNT:
+            pytest.skip("no further session for the security officer login")
+        raise
     rs.raw.C_Logout(pre_sh)
     close_session_quietly(rs.raw, pre_sh)
     sh = raw_open_session(rs.raw, rs.slot_id, flags)

@@ -1730,6 +1730,7 @@ def _qc9a_after_inventory_or_judge(
     leg: str,
     peer_length: int,
     malformed: bool,
+    before: list[int] | tuple[int, ...] = (),
 ) -> list[int]:
     """After-inventory that preserves already-known derive failures (R12-01).
 
@@ -1740,7 +1741,7 @@ def _qc9a_after_inventory_or_judge(
     CKR_OK on an allowed leg keeps the historical not-operational xfail.
     """
     try:
-        return find_objects_exhaustive(rs.raw, rs.sh)
+        return find_objects_exhaustive(rs.raw, rs.sh, known=(*before, handle))
     except CkrAssertionError as exc:
         inv_rv = int(exc.rv)
         detail: dict[str, Any] = {
@@ -1963,6 +1964,7 @@ def _qc9a_run_allowed_leg(
         leg=leg,
         peer_length=len(peer),
         malformed=False,
+        before=before,
     )
     if rv != int(CKR_OK):
         _qc9a_judge_refusal_ownership(
@@ -2140,6 +2142,7 @@ def _qc9a_run_malformed_leg(
         leg=leg,
         peer_length=len(peer),
         malformed=True,
+        before=before,
     )
     if rv != int(CKR_OK):
         _qc9a_judge_refusal_ownership(

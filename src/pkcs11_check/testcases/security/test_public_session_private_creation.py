@@ -790,7 +790,14 @@ def _qc10a_setup_failed(
     """
     rv = int(exc.rv)
     after = _qc10a_after_inventory_or_judge(
-        rs, sh, rv=rv, handle=0, label=purpose, operation=operation, leg="setup"
+        rs,
+        sh,
+        rv=rv,
+        handle=0,
+        label=purpose,
+        operation=operation,
+        leg="setup",
+        before=before,
     )
     _qc10a_judge_refusal_ownership(
         rs,
@@ -1011,6 +1018,7 @@ def _qc10a_setup_unwrap_pair(
             label=f"{label} KEK setup",
             operation="C_GenerateKey",
             leg="positive",
+            before=setup_before,
         )
         _qc10a_judge_setup_success(
             rs,
@@ -1052,6 +1060,7 @@ def _qc10a_setup_unwrap_pair(
             label=f"{label} target setup",
             operation="C_GenerateKey",
             leg="positive",
+            before=setup_before,
         )
         _qc10a_judge_setup_success(
             rs,
@@ -1087,6 +1096,7 @@ def _qc10a_setup_unwrap_pair(
             label=f"{label} wrap setup",
             operation="C_WrapKey",
             leg="positive",
+            before=setup_before,
         )
         _qc10a_judge_wrap_setup_success(
             before=setup_before,
@@ -1489,6 +1499,7 @@ def _qc10a_after_inventory_or_judge(
     label: str,
     operation: str,
     leg: str,
+    before: list[int] | tuple[int, ...] = (),
 ) -> list[int]:
     """After-inventory preserving known failures (acceptance, undefined RV).
 
@@ -1500,7 +1511,7 @@ def _qc10a_after_inventory_or_judge(
     is an unproved-creation xfail, never a pass.
     """
     try:
-        return find_objects_exhaustive(rs.raw, sh)
+        return find_objects_exhaustive(rs.raw, sh, known=(*before, handle))
     except CkrAssertionError as exc:
         inv_rv = int(exc.rv)
         detail: dict[str, Any] = {
@@ -1716,7 +1727,7 @@ def _qc10a_prove_source_visible(
     so invisibility xfails the leg before any attempt runs.
     """
     try:
-        found = find_objects(rs.raw, so_sh, _label_template(source_label))
+        found = find_objects(rs.raw, so_sh, _label_template(source_label), known=(int(source),))
     except CkrAssertionError as exc:
         _qc10a_premise_refusal(
             int(exc.rv), operation="C_FindObjects", label=f"{label}: source visibility"
@@ -1777,7 +1788,14 @@ def _qc10a_run_positive_leg(
     else:
         _qc10a_note_primary(scope, f"{operation} refused with {ckr_name(rv)}", rv)
     after = _qc10a_after_inventory_or_judge(
-        rs, sh, rv=rv, handle=handle, label=label, operation=operation, leg="positive"
+        rs,
+        sh,
+        rv=rv,
+        handle=handle,
+        label=label,
+        operation=operation,
+        leg="positive",
+        before=before,
     )
     if rv != int(CKR_OK):
         _qc10a_judge_refusal_ownership(
@@ -1999,7 +2017,14 @@ def _qc10a_run_negative_leg(
     else:
         _qc10a_note_primary(scope, f"{operation} refused with {ckr_name(rv)}", rv)
     after = _qc10a_after_inventory_or_judge(
-        rs, sh, rv=rv, handle=handle, label=label, operation=operation, leg="negative"
+        rs,
+        sh,
+        rv=rv,
+        handle=handle,
+        label=label,
+        operation=operation,
+        leg="negative",
+        before=before,
     )
     if rv == int(CKR_OK):
         _qc10a_judge_negative_acceptance(
@@ -2361,6 +2386,7 @@ class TestSOPrivateCreation:
                 label=f"{label} source setup",
                 operation="C_CreateObject",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,
@@ -2507,6 +2533,7 @@ class TestSOPrivateCreation:
                 label=f"{label} base setup",
                 operation="C_GenerateKey",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,
@@ -2729,6 +2756,7 @@ class TestUserPrivateCreationControls:
                 label=f"{label} source setup",
                 operation="C_CreateObject",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,
@@ -2833,6 +2861,7 @@ class TestUserPrivateCreationControls:
                 label=f"{label} base setup",
                 operation="C_GenerateKey",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,

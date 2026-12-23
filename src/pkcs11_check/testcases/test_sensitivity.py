@@ -42,6 +42,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -4318,12 +4319,14 @@ _FIND_PAGE_SIZE = 8
 _FIND_MAX_PAGES = 128
 
 
-def _find_page(raw: Any, sh: int, tmpl: Any) -> _FindOutcome:
+def _find_page(raw: Any, sh: int, tmpl: Any, known: tuple[int, ...] = ()) -> _FindOutcome:
     """Run Init/paged-Find/Final; preserve every stage RV and all handles.
 
     An oversized page is RECORDED, not raised: the caller raises
     retained defects only after every sibling search has run, so one
-    bad page cannot hide the rest of the evidence.
+    bad page cannot hide the rest of the evidence. A hit on a ``known``
+    object counts as such also when the module returns it under a new
+    handle: otherwise a match with the sealed key would be overlooked.
     """
     init_rv = int(raw.C_FindObjectsInit(sh, tmpl.ptr, tmpl.count))
     if init_rv != int(CKR_OK):
@@ -4366,7 +4369,8 @@ def _find_page(raw: Any, sh: int, tmpl: Any) -> _FindOutcome:
     finally:
         final_rv = int(raw.C_FindObjectsFinal(sh))
     complete = find_rv == int(CKR_OK) and final_rv == int(CKR_OK)
-    return _FindOutcome(init_rv, find_rv, final_rv, tuple(collected), complete, tuple(retained))
+    hits = tuple(with_known_handles(raw, sh, collected, known))
+    return _FindOutcome(init_rv, find_rv, final_rv, hits, complete, tuple(retained))
 
 
 _FIND_STAGE_OPERATIONS = {
@@ -4835,9 +4839,10 @@ class TestSealedFindObjects:
             # control, and only then the sealed screen -- the match stays
             # an in-memory observation until calibration passes, so a
             # control skip can never promote to an uncalibrated xfail.
-            sealed_out = _find_page(rs.raw, rs.sh, sealed_tmpl)
-            control_out = _find_page(rs.raw, rs.sh, control_tmpl)
-            wrong_out = _find_page(rs.raw, rs.sh, wrong_tmpl)
+            pair = (sealed, control)
+            sealed_out = _find_page(rs.raw, rs.sh, sealed_tmpl, pair)
+            control_out = _find_page(rs.raw, rs.sh, control_tmpl, pair)
+            wrong_out = _find_page(rs.raw, rs.sh, wrong_tmpl, pair)
             _fail_undefined_find_rv("QC1b sealed AES find", sealed_out)
             _fail_undefined_find_rv("QC1b control find", control_out)
             _fail_undefined_find_rv("QC1b wrong-value find", wrong_out)
@@ -4925,9 +4930,10 @@ class TestSealedFindObjects:
                 attr_bool(CKA_TOKEN, False),
                 attr_bytes(CKA_SEED, _absent_value(seed, seed_alt)),
             )
-            out = _find_page(rs.raw, rs.sh, seed_tmpl)
-            ctrl_out = _find_page(rs.raw, rs.sh, ctrl_search_tmpl)
-            wrong_out = _find_page(rs.raw, rs.sh, wrong_tmpl)
+            pair = (int(handle.value), int(control_handle.value))
+            out = _find_page(rs.raw, rs.sh, seed_tmpl, pair)
+            ctrl_out = _find_page(rs.raw, rs.sh, ctrl_search_tmpl, pair)
+            wrong_out = _find_page(rs.raw, rs.sh, wrong_tmpl, pair)
             _fail_undefined_find_rv("QC1b sealed seed find", out)
             _fail_undefined_find_rv("QC1b ML-DSA control find", ctrl_out)
             _fail_undefined_find_rv("QC1b ML-DSA wrong-value find", wrong_out)

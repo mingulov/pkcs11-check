@@ -239,7 +239,8 @@ class TestCertificateLifecycle:
                 )
             for name, check in ((new, expected_among_record), (old, expected_not_among_record)):
                 step = f"{label}: search by the {'new' if name == new else 'old'} label"
-                check(observe_exact_search(rs, {CKA_LABEL: name}, label=step), h, label=step)
+                found = observe_exact_search(rs, {CKA_LABEL: name}, label=step, known=(h,))
+                check(found, h, label=step)
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
         C.raise_strongest(C.get_records())

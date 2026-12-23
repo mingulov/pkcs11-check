@@ -1144,9 +1144,9 @@ class TestUniqueIdGeneration:
             _destroy_all(rs, [h for h, _, _ in staged])
 
 
-def _inventory(rs: Any) -> list[int]:
+def _inventory(rs: Any, known: tuple[int, ...] = ()) -> list[int]:
     """All currently visible object handles (exhaustive unfiltered search)."""
-    return find_objects_exhaustive(rs.raw, rs.sh)
+    return find_objects_exhaustive(rs.raw, rs.sh, known=known)
 
 
 def _handle_class(
@@ -1209,10 +1209,13 @@ def _judge_override(
     found: list[int] = []
     if label_text is not None:
         found = find_objects_exhaustive(
-            rs.raw, rs.sh, template(attr_bytes(CKA_LABEL, label_text.encode()))
+            rs.raw,
+            rs.sh,
+            template(attr_bytes(CKA_LABEL, label_text.encode())),
+            known=(*inventory_before, handle_value),
         )
     before_set = set(inventory_before)
-    inventory_after = _inventory(rs)
+    inventory_after = _inventory(rs, (*inventory_before, handle_value, *found))
     new_handles = sorted(set(inventory_after) - before_set)
     proved_new, unproved_new = partition_proved_new(
         rs.raw,

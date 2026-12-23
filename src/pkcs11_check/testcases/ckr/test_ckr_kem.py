@@ -196,10 +196,11 @@ def _inventory_or_unproved(
     operation: str,
     canonical: int,
     refusal_rv: int | None = None,
+    known: tuple[int, ...] = (),
 ) -> list[int]:
     """Full inventory, or an unproved-effect verdict on failure (M2)."""
     try:
-        return _qc4._find_all(rs)
+        return _qc4._find_all(rs, known)
     except CkrAssertionError as exc:
         detail: dict[str, Any] = {
             "disposition": "unproved-effect",
@@ -253,7 +254,7 @@ def _inventory_or_unproved(
         raise AssertionError("unreachable: xfail_as always raises") from exc
 
 
-def _staging_inventory(rs: Any) -> list[int]:
+def _staging_inventory(rs: Any, known: tuple[int, ...] = ()) -> list[int]:
     """Inventory bracketing decap ciphertext staging (R9-01).
 
     Staging ownership must be proved before the staged secret may be
@@ -262,7 +263,7 @@ def _staging_inventory(rs: Any) -> list[int]:
     keeps its metadata failure.
     """
     try:
-        return _qc4._find_all(rs)
+        return _qc4._find_all(rs, known)
     except CkrAssertionError as exc:
         if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
             fail_as(
@@ -305,7 +306,7 @@ def _staging_partition(
     undefined inventory RV keeps its metadata failure.
     """
     try:
-        after = _qc4._find_all(rs)
+        after = _qc4._find_all(rs, (*before, handle_after))
     except CkrAssertionError as exc:
         if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
             fail_as(
@@ -526,6 +527,7 @@ class TestEncapsulateKeyErrors:
                 operation="C_EncapsulateKey",
                 canonical=int(CKR_KEY_HANDLE_INVALID),
                 refusal_rv=int(rv),
+                known=(*before, int(secret.value)),
             )
             new_handles = sorted(set(after) - set(before))
             proved_new = _proved_new(int(secret.value), before, new_handles)
@@ -806,7 +808,7 @@ class TestDecapsulateKeyErrors:
             # The staging output handle is owned only when the exhaustive
             # delta proves it new; a pre-existing handle handed back as
             # the staged secret is never destroyed here (R9-01).
-            stage_after = _staging_inventory(rs)
+            stage_after = _staging_inventory(rs, (*stage_before, stage_handle))
             stage_new = sorted(set(stage_after) - set(stage_before))
             stage_proved = _proved_new(stage_handle, stage_before, stage_new)
             if not stage_proved:
@@ -871,6 +873,7 @@ class TestDecapsulateKeyErrors:
                 operation="C_DecapsulateKey",
                 canonical=int(CKR_UNWRAPPING_KEY_HANDLE_INVALID),
                 refusal_rv=int(rv),
+                known=(*before, int(secret.value)),
             )
             new_handles = sorted(set(after) - set(before))
             proved_new = _proved_new(int(secret.value), before, new_handles)

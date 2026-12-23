@@ -95,6 +95,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -3456,7 +3457,9 @@ def _adjudicate_uses(
 _FIND_PAGE_SIZE = 256
 
 
-def _run_inventory(rs: Any, ptr: Any, count: int, *, record_label: str) -> list[int]:
+def _run_inventory(
+    rs: Any, ptr: Any, count: int, *, record_label: str, known: Iterable[int] = ()
+) -> list[int]:
     """Exhaust one Find search, validating every reported count (P6).
 
     Loops Find batches until an empty page (F12/N6): a provider may
@@ -3507,7 +3510,7 @@ def _run_inventory(rs: Any, ptr: Any, count: int, *, record_label: str) -> list[
         raise
     rv = rs.raw.C_FindObjectsFinal(rs.sh)
     expect_rv(rv, CKR_OK)
-    return out
+    return with_known_handles(rs.raw, rs.sh, out, known)
 
 
 def _find_by_label(rs: Any, label: str) -> list[int]:
@@ -3516,15 +3519,17 @@ def _find_by_label(rs: Any, label: str) -> list[int]:
     return _run_inventory(rs, tmpl.ptr, tmpl.count, record_label=label)
 
 
-def _find_all(rs: Any) -> list[int]:
+def _find_all(rs: Any, known: Iterable[int] = ()) -> list[int]:
     """Inventory EVERY live object visible to the session (empty template).
 
     The refusal legs delta against this full inventory (P2): an object
     present after the attempt but absent before it is independently
     proved new -- and owned by this attempt -- whatever label (if any)
     it carries, so a label-dropped partial creation cannot hide.
+    ``known`` holds the handles from before the attempt and the returned one:
+    a module may give a found object a new handle.
     """
-    return _run_inventory(rs, None, 0, record_label="full inventory")
+    return _run_inventory(rs, None, 0, record_label="full inventory", known=known)
 
 
 @dataclass
@@ -3776,7 +3781,7 @@ def _adjudicate_malformed_refusal(
     retained = _record_rv_validity(rv, label=label, operation=operation, kind="policy")
     inventory_operation = "C_FindObjects"
     try:
-        after = _find_all(rs)
+        after = _find_all(rs, (*before, *outputs))
         inventory_operation = "C_GetAttributeValue"
         before_set = set(before)
         delta = [handle for handle in after if handle not in before_set]

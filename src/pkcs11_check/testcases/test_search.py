@@ -67,7 +67,9 @@ class TestObjectSearch:
             for name, key in keys.items():
                 which = "longer" if name == long_label else "shorter"
                 label = f"C_FindObjects by the {which} of two labels"
-                found = observe_exact_search(rs, {CKA_LABEL: name}, label=label).handles
+                found = observe_exact_search(
+                    rs, {CKA_LABEL: name}, label=label, known=keys.values()
+                ).handles
                 if found is not None and found != (key,):
                     C.record_as(
                         "self_contradiction",

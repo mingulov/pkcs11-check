@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
+    CKR_SESSION_COUNT,
     CKR_USER_ALREADY_LOGGED_IN,
     CKS_RO_USER_FUNCTIONS,
     CKS_RW_SO_FUNCTIONS,
@@ -58,6 +59,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     get_pin_bytes,
+    skip_if_token_write_protected,
     skip_unless_create_object_supported,
 )
 
@@ -153,6 +155,7 @@ def test_private_object_is_closed_to(
     rs = p11_raw_session
     if kind in _MECHANISMS and not rs.has_mechanism(_MECHANISMS[kind]):
         pytest.skip(f"CKM_{_MECHANISMS[kind]} not supported")
+    skip_if_token_write_protected(rs.raw, rs.slot_id)
     label = new_object_label()
     name = {"public": "public session", "so": "security officer session"}[viewer]
     context = f"private {kind.replace('_', ' ')} in a {name}"
@@ -182,7 +185,7 @@ def test_private_object_is_closed_to(
             )
         rv, expected = _use(rs.raw, rs.sh, owned, kind)
         if (
-            owned not in find_objects(rs.raw, rs.sh, search)
+            owned not in find_objects(rs.raw, rs.sh, search, known=(owned,))
             or rv != CKR_OK
             or (kind == "data" and expected != _MARKER)
         ):
@@ -199,7 +202,7 @@ def test_private_object_is_closed_to(
                 officer_logout = int(rs.raw.C_Logout(other))
         else:
             officer_logout = None
-            other = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+            other = _second_session(rs)
             try:
                 breaches = _attempts(rs, other, kind, label, search, owned, expected)
             finally:
@@ -221,6 +224,16 @@ def test_private_object_is_closed_to(
         # After a logout the old private handle may be dead or reused, so search again.
         stale = {owned} if logged_out else set()
         _cleanup(rs, pin, search, set(handles) - stale, context)
+
+
+def _second_session(rs: Any) -> int:
+    """A session besides the owner's; a token may have no more than one."""
+    try:
+        return open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+    except CkrAssertionError as exc:
+        if exc.rv == CKR_SESSION_COUNT:
+            pytest.skip("the token gives only one session")
+        raise
 
 
 def _logout(rs: Any, context: str) -> None:

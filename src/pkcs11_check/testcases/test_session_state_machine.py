@@ -1467,9 +1467,9 @@ class TestLogoutEffects:
                 tmpl_priv = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: priv_label})
                 tmpl_pub = template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: pub_label})
                 tmpl_tok = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: tok_label})
-                assert priv_h in find_objects(rs.raw, s1, tmpl_priv)
-                assert pub_h in find_objects(rs.raw, s2, tmpl_pub)
-                assert tok_h in find_objects(rs.raw, s2, tmpl_tok)
+                assert priv_h in find_objects(rs.raw, s1, tmpl_priv, known=(priv_h,))
+                assert pub_h in find_objects(rs.raw, s2, tmpl_pub, known=(pub_h,))
+                assert tok_h in find_objects(rs.raw, s2, tmpl_tok, known=(tok_h,))
 
                 # Stage held-open operations for the observation legs.
                 find_staged = _stage_held_open_find(rs.raw, s1)

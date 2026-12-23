@@ -31,6 +31,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_SESSION_INFO,
@@ -965,6 +966,7 @@ class TestActiveSearchInvalidation:
             pre_buf = (CK_OBJECT_HANDLE * capacity)()
             rv_pre = int(rs.raw.C_FindObjects(s1, pre_buf, capacity, byref(pre_count)))
             pre_hits: list[int] = []
+            new_numbers = False
             if rv_pre == CKR_OK:
                 raw_pre = int(pre_count.value)
                 if raw_pre > capacity:
@@ -988,7 +990,9 @@ class TestActiveSearchInvalidation:
                             "buffer": buffer_obs,
                         },
                     )
-                pre_hits = [int(pre_buf[i]) for i in range(raw_pre)]
+                delivered = [int(pre_buf[i]) for i in range(raw_pre)]
+                pre_hits = with_known_handles(rs.raw, s1, delivered, (key,))
+                new_numbers = delivered != pre_hits
             if rv_pre != CKR_OK or key not in pre_hits:
                 _raise_stale_staging(
                     label=label,
@@ -1103,6 +1107,10 @@ class TestActiveSearchInvalidation:
                         },
                     )
                 found = [int(fresh_buf[i]) for i in range(raw_fresh)]
+                if new_numbers and found:
+                    # The module numbers each found object anew. Only the staged object ever
+                    # had this label, so the hit is it.
+                    staged = found[0]
                 # Release the fresh search. The terminator result is
                 # recorded without terminating (P5): the Find verdicts
                 # below are unchanged, but a bad Final is never silent.

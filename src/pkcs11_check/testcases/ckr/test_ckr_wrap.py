@@ -252,6 +252,7 @@ def _inventory_or_unproved(
     mechanism: str,
     canonical: int,
     refusal_rv: int | None = None,
+    known: tuple[int, ...] = (),
 ) -> list[int]:
     """Full inventory, or an unproved-effect verdict on failure (M2).
 
@@ -259,7 +260,7 @@ def _inventory_or_unproved(
     an undefined inventory RV keeps its metadata failure classification.
     """
     try:
-        return _find_all(rs)
+        return _find_all(rs, known)
     except CkrAssertionError as exc:
         detail: dict[str, Any] = {
             "disposition": "unproved-effect",
@@ -578,6 +579,7 @@ class TestWrapKeyErrors:
                 mechanism="CKM_AES_KEY_WRAP",
                 canonical=int(CKR_KEY_HANDLE_INVALID),
                 refusal_rv=int(rv),
+                known=tuple(before),
             )
             new_handles = sorted(set(after) - set(before))
             # C_WrapKey creates no output handle: any delta is unproved
@@ -638,6 +640,7 @@ class TestWrapKeyErrors:
                 mechanism="CKM_AES_KEY_WRAP",
                 canonical=int(CKR_WRAPPING_KEY_HANDLE_INVALID),
                 refusal_rv=int(rv),
+                known=tuple(before),
             )
             new_handles = sorted(set(after) - set(before))
             # No output handle to correlate: delta stays unproved/alive.
@@ -1048,6 +1051,7 @@ class TestUnwrapKeyErrors:
                 mechanism="CKM_AES_KEY_WRAP",
                 canonical=int(CKR_UNWRAPPING_KEY_HANDLE_INVALID),
                 refusal_rv=int(rv),
+                known=(*before, handle_after),
             )
             new_handles = sorted(set(after) - set(before))
             # Only an output handle proved new by delta membership (and

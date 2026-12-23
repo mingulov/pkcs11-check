@@ -866,7 +866,9 @@ class TestOmittedUsageFlagDefaults:
             inventory_failed = False
             inventory_rv: int | None = None
             try:
-                inventory_after = find_objects_exhaustive(rs.raw, rs.sh)
+                inventory_after = find_objects_exhaustive(
+                    rs.raw, rs.sh, known=(*inventory_before, out_value)
+                )
                 proved_new, unproved_new = partition_proved_new(
                     rs.raw,
                     rs.sh,
