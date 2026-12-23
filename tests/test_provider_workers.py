@@ -138,6 +138,7 @@ def _stable(value: Any) -> Any:
     if isinstance(value, str):
         value = re.sub(r"in \d+\.\d+s( \(\d+:\d+:\d+\))?", "in Ns", value)
         value = re.sub(r"0x[0-9a-f]{8,}", "0xN", value)  # thread ids in a crash trace
+        value = re.sub(r"(Stack of \S+) \(\d+\)", r"\1 (N)", value)  # and after a timeout
         return re.sub(r"pkcs11-check-[\w-]+?-\w{8}\.(jsonl|txt)", r"tmp.\1", value)
     return value
 
