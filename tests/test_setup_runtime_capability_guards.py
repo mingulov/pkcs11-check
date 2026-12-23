@@ -882,13 +882,14 @@ def test_access_levels_public_session_capacity_reject_is_skip(
         )
 
     monkeypatch.setattr(test_access_levels, "raw_open_session", _open_session_limit)
-    rs = SimpleNamespace(raw=object(), slot_id=1, has_mechanism=lambda *_a: True)
+    raw = SimpleNamespace(C_CloseSession=lambda _sh: int(CKR_OK))
+    rs = SimpleNamespace(raw=raw, sh=1, slot_id=1, has_mechanism=lambda *_a: True)
 
     assert_skips(
         test_access_levels.TestPublicSessionVisibility().test_public_session_can_digest,
         rs,
         SimpleNamespace(),
-        match="additional session",
+        match="no further session",
     )
 
 
@@ -1304,19 +1305,15 @@ def test_session_state_machine_extra_session_capacity_reject_is_skip(
             int(CKR_SESSION_COUNT),
         )
 
-    open_attr = (
-        "_raw_open_session"
-        if hasattr(test_session_state_machine, "_raw_open_session")
-        else "raw_open_session"
-    )
-    monkeypatch.setattr(test_session_state_machine, open_attr, _open_session_limit)
-    rs = SimpleNamespace(raw=object(), slot_id=1)
+    monkeypatch.setattr(test_session_state_machine, "raw_open_session", _open_session_limit)
+    raw = SimpleNamespace(C_CloseSession=lambda _sh: int(CKR_OK))
+    rs = SimpleNamespace(raw=raw, sh=1, slot_id=1)
 
     assert_skips(
         test_session_state_machine.TestSessionFlags().test_rw_session_flag,
         rs,
         SimpleNamespace(),
-        match="additional session",
+        match="no further session",
     )
 
 

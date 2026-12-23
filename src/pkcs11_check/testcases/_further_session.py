@@ -141,6 +141,96 @@ def further_or_own_session(
         (closer or close_session_quietly)(rs.raw, sh)
 
 
+@contextmanager
+def writer_and_other(
+    rs: Any, *, opener: Opener | None = None, closer: Callable[[Any, int], object] | None = None
+) -> Iterator[tuple[int, int]]:
+    """For a test about two sessions at once: one that writes, and another one.
+
+    Both are new where the token gives two. Otherwise the session of the test is one of them:
+    the other one beside a new writer, or the writer beside a new read-only session.
+    Only sessions opened here are closed here.
+    """
+    writer = _try_open(rs.raw, rs.slot_id, READ_WRITE, held=1, opener=opener)
+    if writer is None:
+        other = _try_open(rs.raw, rs.slot_id, READ_ONLY, held=1, opener=opener)
+        if other is None:
+            pytest.skip(NO_FURTHER_SESSION)
+        opened, pair = [other], (rs.sh, other)
+    else:
+        other = _try_open(rs.raw, rs.slot_id, READ_WRITE, held=2, opener=opener)
+        opened = [writer] if other is None else [writer, other]
+        pair = (writer, rs.sh if other is None else other)
+    try:
+        yield pair
+    finally:
+        for sh in reversed(opened):
+            (closer or close_session_quietly)(rs.raw, sh)
+
+
+@contextmanager
+def writer_then_other(
+    rs: Any, *, opener: Opener | None = None, closer: Callable[[Any, int], object] | None = None
+) -> Iterator[tuple[int, Callable[[], int]]]:
+    """Like ``writer_and_other``, for a second session opened after work in the first one.
+
+    Yields the writing session and the function that gives the other one. Where the session of
+    the test has to write, the other one is opened here, so that a skip comes before any work.
+    """
+    opened: list[int] = []
+
+    def keep(sh: int | None) -> int | None:
+        if sh is not None:
+            opened.append(sh)
+        return sh
+
+    try:
+        writer = keep(_try_open(rs.raw, rs.slot_id, READ_WRITE, held=1, opener=opener))
+        if writer is None:
+            reader = keep(_try_open(rs.raw, rs.slot_id, READ_ONLY, held=1, opener=opener))
+            if reader is None:
+                pytest.skip(NO_FURTHER_SESSION)
+            yield rs.sh, lambda: reader
+        else:
+
+            def other() -> int:
+                sh = keep(_try_open(rs.raw, rs.slot_id, READ_WRITE, held=2, opener=opener))
+                return rs.sh if sh is None else sh
+
+            yield writer, other
+    finally:
+        for sh in reversed(opened):
+            (closer or close_session_quietly)(rs.raw, sh)
+
+
+@contextmanager
+def several_writers(
+    rs: Any,
+    count: int,
+    *,
+    opener: Opener | None = None,
+    closer: Callable[[Any, int], object] | None = None,
+) -> Iterator[list[int]]:
+    """``count`` read/write sessions open at once, or as many as the token gives, two at least.
+
+    The session of the test is one of them where the token gives fewer than ``count`` new ones.
+    """
+    opened: list[int] = []
+    try:
+        while len(opened) < count:
+            sh = _try_open(rs.raw, rs.slot_id, READ_WRITE, held=1 + len(opened), opener=opener)
+            if sh is None:
+                break
+            opened.append(sh)
+        sessions = opened if len(opened) == count else [rs.sh, *opened]
+        if len(sessions) < 2:
+            pytest.skip(NO_FURTHER_SESSION)
+        yield sessions
+    finally:
+        for sh in opened:
+            (closer or close_session_quietly)(rs.raw, sh)
+
+
 def open_in_place(
     rs: Any, flags: int = READ_WRITE, *, held: int = 0, opener: Opener | None = None
 ) -> int:
