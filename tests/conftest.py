@@ -107,6 +107,7 @@ def _every_fake_module_is_new() -> None:
 
     rv.key_facts.clear()
     rv.ever_accepted.clear()
+    rv.share_accepted(None)
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()

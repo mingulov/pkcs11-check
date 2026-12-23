@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import datetime
+import hashlib
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -122,6 +123,22 @@ class PackedAttribute:
     length_arg: LengthArg
 
 
+def _numbers(params: Any, storage: Any) -> tuple[object, ...]:
+    """The numbers in a mechanism parameter, such as a salt or MAC length; no data or IV."""
+    if isinstance(params, ctypes.Structure):
+        found: list[object] = []
+        for field in params._fields_:
+            value = getattr(params, field[0])
+            if isinstance(value, ctypes.Structure):
+                found.append(_numbers(value, None))
+            elif isinstance(value, int) and field[1] is not ctypes.c_void_p:  # no address
+                found.append(value)
+        return tuple(found)
+    if isinstance(storage, ctypes.Array) and ctypes.sizeof(storage) == ctypes.sizeof(CK_ULONG):
+        return (bytes(storage),)
+    return ()
+
+
 class PackedMechanism:
     """A CK_MECHANISM with owned parameter storage.
 
@@ -152,6 +169,15 @@ class PackedMechanism:
         # diff-safe; only the param ids, never key material). See rv-trace-design.
         if sub_mechanisms:
             self.ck._rv_trace_sub = dict(sub_mechanisms)
+        self.ck._numbers = _numbers(params, storage)
+
+    def describe(self) -> tuple[object, ...]:
+        """All that is known about the parameter: its numbers, and a digest of its data."""
+        data = hashlib.sha256()
+        for part in (self.storage, *self._keepalive):
+            if isinstance(part, ctypes.Array):
+                data.update(len(part).to_bytes(8, "big") + bytes(part))
+        return (self.ck.ulParameterLen, self.ck._numbers, data.hexdigest())
 
     def byref(self) -> Any:
         if self.sub_mechanisms:

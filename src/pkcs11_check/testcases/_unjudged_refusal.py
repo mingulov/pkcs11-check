@@ -14,21 +14,10 @@ from typing import Literal
 
 from pkcs11_check.classification import record_as
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.rv import Asked, CkrAssertionError, ckr_name, was_accepted
+from pkcs11_check.raw.rv import REFUSAL_RVS, Asked, CkrAssertionError, ckr_name, was_accepted
 from pkcs11_check.raw.types_std import (
-    CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_READ_ONLY,
-    CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_CURVE_NOT_SUPPORTED,
-    CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_KEY_SIZE_RANGE,
-    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
@@ -49,28 +38,6 @@ _STARTS_USE = frozenset(
     | {"C_SignRecoverInit", "C_VerifyRecoverInit", "C_VerifySignatureInit"}
     | {"C_MessageEncryptInit", "C_MessageDecryptInit", "C_MessageSignInit"}
     | {"C_MessageVerifyInit"}
-)
-
-#: Codes that say "I do not do this". Device, memory and general errors, invalid
-#: handles, and verdicts about data or signatures say something else. So does
-#: CKR_KEY_FUNCTION_NOT_PERMITTED: the module made that key for this use.
-_REFUSALS = frozenset(
-    int(code)
-    for code in (
-        CKR_ARGUMENTS_BAD,
-        CKR_ATTRIBUTE_READ_ONLY,
-        CKR_ATTRIBUTE_TYPE_INVALID,
-        CKR_ATTRIBUTE_VALUE_INVALID,
-        CKR_CURVE_NOT_SUPPORTED,
-        CKR_DOMAIN_PARAMS_INVALID,
-        CKR_FUNCTION_NOT_SUPPORTED,
-        CKR_KEY_SIZE_RANGE,
-        CKR_KEY_TYPE_INCONSISTENT,
-        CKR_MECHANISM_INVALID,
-        CKR_MECHANISM_PARAM_INVALID,
-        CKR_TEMPLATE_INCOMPLETE,
-        CKR_TEMPLATE_INCONSISTENT,
-    )
 )
 
 Verdict = tuple[Literal["skip", "xfail"], str]
@@ -103,7 +70,7 @@ def _says_no(exc: BaseException) -> bool:
     if exc.operation == "C_CreateObject":
         return exc.rv in IMPORT_STORAGE_SHAPE_REJECTS
     function = exc.called or exc.operation
-    return int(exc.rv) in _REFUSALS and function in _MAKES_KEY | _STARTS_USE
+    return int(exc.rv) in REFUSAL_RVS and function in _MAKES_KEY | _STARTS_USE
 
 
 def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict | None:

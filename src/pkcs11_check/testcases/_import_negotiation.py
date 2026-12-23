@@ -16,6 +16,7 @@ import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
+    CKA_CHECK_VALUE,
     CKA_CLASS,
     CKA_EXTRACTABLE,
     CKA_ID,
@@ -35,8 +36,11 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_HOST_MEMORY,
+    CKR_SESSION_READ_ONLY,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_WRITE_PROTECTED,
+    CKR_USER_NOT_LOGGED_IN,
 )
 
 # C_CreateObject storage-shape rejects: the template rejects plus the clean codes
@@ -52,6 +56,15 @@ IMPORT_STORAGE_SHAPE_REJECTS: tuple[int, ...] = (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_ATTRIBUTE_READ_ONLY,
+)
+
+_NO_TOKEN_OBJECTS_HERE: tuple[int, ...] = (CKR_SESSION_READ_ONLY, CKR_TOKEN_WRITE_PROTECTED)
+
+_ABOUT_THE_SESSION: tuple[int, ...] = (
+    CKR_DEVICE_MEMORY,
+    CKR_HOST_MEMORY,
+    *_NO_TOKEN_OBJECTS_HERE,
+    CKR_USER_NOT_LOGGED_IN,
 )
 
 # Benign policy attributes a storage variant may DROP on a clean shape reject
@@ -72,6 +85,7 @@ _IMPORT_SHAPE_WINNERS: dict[tuple[Any, ...], int] = {}
 # each kind of request, and by size for each class and key type. Sent again, one tells a
 # module that stopped working from one that does not take a certain size or attribute.
 _ACCEPTED: dict[tuple[Any, ...], tuple[dict[Any, Any], int]] = {}
+_MOST_KINDS = 256  # certificates are all different; the latest kinds are enough
 _ACCEPTED_SIZES: dict[tuple[Any, ...], dict[int, tuple[dict[Any, Any], int]]] = {}
 
 # Classes with key types of which the module accepted at least one object.
@@ -216,7 +230,10 @@ def _learn(
     _TAKEN_TYPES.add((base.get(CKA_CLASS), base.get(CKA_KEY_TYPE)))
     value = {CKA_VALUE: sent[CKA_VALUE]} if CKA_VALUE in sent else {}
     kind, a_type, size = _kinds(rs, {**base, **value})
+    _ACCEPTED.pop(kind, None)
     _ACCEPTED[kind] = _ACCEPTED_SIZES.setdefault(a_type, {})[size] = (dict(sent), handle)
+    if len(_ACCEPTED) > _MOST_KINDS:
+        del _ACCEPTED[next(iter(_ACCEPTED))]
 
 
 def _most_similar(rs: Any, base: Mapping[Any, Any]) -> tuple[dict[Any, Any], int] | None:
@@ -258,12 +275,15 @@ def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) ->
     secret = again.get(CKA_CLASS) == CKO_SECRET_KEY and looks_random(again.get(CKA_VALUE, b""))
     if secret:  # the same value may be forbidden too, while the earlier key exists
         again[CKA_VALUE] = _ordinary_value(len(again[CKA_VALUE]))
+        again.pop(CKA_CHECK_VALUE, None)  # it belongs to the other value
     try:
         handle = create_object(rs.raw, rs.sh, again)
     except CkrAssertionError as exc:
-        if exc.rv in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY):
-            return False
         if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+            # No memory, or a session that may not do this: nothing about the object. A fault
+            # of the module is not excused by the refusal that led here either.
+            if exc.rv in _ABOUT_THE_SESSION:
+                return False
             raise
         code = exc.rv
     else:
@@ -386,6 +406,7 @@ def create_object_negotiated(
         order = [0, *sorted({i for i in _IMPORT_SHAPE_WINNERS.values() if 0 < i < len(forms)})]
 
     contradictions: list[CkrAssertionError] = []
+    first_refusal: list[CkrAssertionError] = []
 
     def attempt(delta: Mapping[Any, Any]) -> int:
         try:
@@ -393,6 +414,12 @@ def create_object_negotiated(
         except CkrAssertionError as exc:
             if exc.accepted_before:
                 contradictions.append(exc)
+            only_ours = delta.get(CKA_TOKEN) and not base.get(CKA_TOKEN)
+            if only_ours and first_refusal and exc.rv in _NO_TOKEN_OBJECTS_HERE:
+                # Nobody asked for a token object: the refusal of the session object counts.
+                raise first_refusal[0] from exc
+            if exc.rv in IMPORT_STORAGE_SHAPE_REJECTS:
+                first_refusal.append(exc)
             raise
 
     cached = _IMPORT_SHAPE_WINNERS.get(_import_shape_key(base))
@@ -402,7 +429,7 @@ def create_object_negotiated(
         except CkrAssertionError as exc:
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 _import_unavailable(on_unsupported)
-            if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+            if exc.rv not in (*IMPORT_STORAGE_SHAPE_REJECTS, *_NO_TOKEN_OBJECTS_HERE):
                 raise
             # The learned winner stopped working: re-learn from canonical.
         else:
@@ -428,7 +455,9 @@ def create_object_negotiated(
             raise
         proven_working = _still_takes_what_it_took(rs, base, purpose)
         exc.accepted_before = bool(contradictions) and not proven_working
-        if type_key is not None and not given_up:
+        if exc.accepted_before:
+            pass  # it stopped working: ask again each time, and let each test say so
+        elif type_key is not None and not given_up:
             _remember_refusal(rs, type_key, forms, exc.rv)
         elif type_key is not None and looks_random(base[CKA_VALUE]):
             rs.refused_imports.setdefault(sized, (exc.rv, 1))

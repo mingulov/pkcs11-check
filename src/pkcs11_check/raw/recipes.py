@@ -638,6 +638,12 @@ def looks_random(value: bytes) -> bool:
     return len(set(value)) * 4 > len(value)
 
 
+def _is_ordinary(value: bytes) -> bool:
+    """Whether ``value`` is no weak key: it looks random and none of its parts repeats."""
+    parts = [value[i : i + 8] for i in range(0, len(value), 8)]
+    return looks_random(value) and len(set(parts)) == len(parts)
+
+
 def _describe_value(attr: int, given: Any, is_key: bool) -> object:
     if isinstance(given, ctypes.Structure | ctypes.Array | bytearray):
         given = bytes(given)
@@ -690,7 +696,12 @@ def _note_key(handle: int, *templates: Mapping[Any, Any] | None) -> None:
             size = len(given) * 8
     if CKA_EC_PARAMS in attrs:
         size = None  # the curve says it, for both keys of a pair
-    key_facts[int(handle)] = (*(attrs.get(attr) for attr in _KEY_KIND), size)
+    exponent = attrs.get(CKA_PUBLIC_EXPONENT)
+    if isinstance(exponent, bytes):
+        exponent = int.from_bytes(exponent, "big")
+    value = attrs.get(CKA_VALUE)
+    ordinary = not isinstance(value, bytes) or _is_ordinary(value)
+    key_facts[int(handle)] = (*(attrs.get(attr) for attr in _KEY_KIND), size, exponent, ordinary)
 
 
 def gen_aes_key(
@@ -3091,7 +3102,7 @@ def unwrap_key(
     )
     used = key_facts.get(int(unwrapping_key))
     asked = ("C_UnwrapKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    expect_rv(rv, CKR_OK, request=asked)
+    expect_rv(rv, CKR_OK, request=asked, details=(len(wrapped_key), *mech.describe()))
     _note_key(handle.value, attrs)
     return handle.value
 
@@ -3119,7 +3130,7 @@ def derive_key(
     )
     used = key_facts.get(int(base_key))
     asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    expect_rv(rv, CKR_OK, request=asked)
+    expect_rv(rv, CKR_OK, request=asked, details=mech.describe())
     _note_key(handle.value, attrs)
     return handle.value
 
