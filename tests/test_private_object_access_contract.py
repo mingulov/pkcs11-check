@@ -128,6 +128,8 @@ class _Token:
             return int(CKR_FUNCTION_FAILED)
         if "logout_does_nothing" in self.bugs:
             return int(CKR_OK)
+        if self.user == CKU_SO and "so_logout_refused" in self.bugs:
+            return int(CKR_FUNCTION_FAILED)
         if self.user == CKU_SO and "so_logout_does_nothing" in self.bugs:
             return int(CKR_OK)
         self.logouts += 1
@@ -462,6 +464,14 @@ def test_a_refused_pin_is_not_tried_again(bug: str) -> None:
     assert token.refused_logins == 1
     assert not token.all_closed
     assert "stays on the token" in C.get_records()[-1].label
+
+
+def test_a_refused_officer_logout_is_not_called_ok() -> None:
+    assert _run(_Token("so_logout_refused"), "so", "secret_key") == "xfail"
+    # The user cannot log in again after that, which is a record of its own.
+    seen = [(r.outcome, r.operation, r.actual_ckr) for r in C.get_records()]
+    assert ("xfail", "C_Logout", "CKR_FUNCTION_FAILED") in seen
+    assert "fail" not in [outcome for outcome, *_ in seen]
 
 
 def test_an_officer_logout_that_does_nothing_fails() -> None:

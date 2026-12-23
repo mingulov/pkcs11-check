@@ -172,13 +172,13 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2314),
         ("explicit_mechanism_readback", 330),
-        ("non_readback", 1922),
+        ("non_readback", 1923),
         ("safe_mechanism_free_readback", 3514),
         ("unresolved", 2882),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="93414bcc306efad168978b5a0ac75a40f345451644eff206c79142067b5d3275",
+    digest="b2ff2cd05a5b619d440120476847ea76782f7b492324c37afc191f3c6fcac49b",
     candidate_digest="bec20bea3457844e88cacb4234888da3234441a61f5aa9659ea9b93c515a4628",
     direct_emitter_census=(
         ("assert_correct", 302),

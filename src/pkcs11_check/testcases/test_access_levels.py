@@ -500,7 +500,11 @@ def _logout_safe(raw: Any, sh: int) -> None:
 
 def _gen_access_aes_key(rs: Any, sh: int, *, attrs: dict[Any, Any] | None = None) -> int:
     """Generate a setup AES key for access-level tests, preserving provider findings."""
-    require_operational_aes_keygen(rs)
+    if attrs and attrs.get(CKA_PRIVATE) is False:
+        # The caller may not be able to create private objects, such as the SO.
+        require_operational_aes_keygen(rs, attrs={CKA_PRIVATE: False})
+    else:
+        require_operational_aes_keygen(rs)
     try:
         return gen_aes_key(rs.raw, sh, 128, attrs=attrs)
     except CkrAssertionError as exc:
@@ -1160,6 +1164,8 @@ class TestTrustedAttribute:
                     s1,
                     attrs={
                         CKA_TOKEN: False,
+                        # The SO cannot create a private object, and that is a common default.
+                        CKA_PRIVATE: False,
                         CKA_WRAP: True,
                         CKA_TRUSTED: True,
                     },

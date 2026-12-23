@@ -69,6 +69,7 @@ class _Mutex:
         self.lock = threading.Lock()
         self.holder: int | None = None
         self.depth = 0
+        self.stuck = False
         self.releases = 0
 
 
@@ -129,12 +130,15 @@ class MutexTracker:
         me = threading.get_ident()
         if mutex.holder == me:
             self.violations.add("LockMutex by the thread that already holds the mutex")
+        elif mutex.stuck:
+            return int(CKR_GENERAL_ERROR)  # Reported once; more waits would end in a timeout.
         else:
             # A slow holder releases it now and then; only a mutex that is not
             # released at all for the whole timeout is stuck.
             released = mutex.releases
             while not mutex.lock.acquire(timeout=LOCK_TIMEOUT):
                 if mutex.releases == released:
+                    mutex.stuck = True
                     self.violations.add(
                         f"LockMutex waited {LOCK_TIMEOUT:.0f} s for a mutex never unlocked"
                     )

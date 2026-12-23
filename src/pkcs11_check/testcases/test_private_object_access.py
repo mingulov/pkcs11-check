@@ -196,7 +196,9 @@ def test_private_object_is_closed_to(
         if viewer == "so":
             with so_session(rs, p11_config) as other:
                 breaches = _attempts(rs, other, kind, label, search, owned, expected)
+                officer_logout = int(rs.raw.C_Logout(other))
         else:
+            officer_logout = None
             other = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
             try:
                 breaches = _attempts(rs, other, kind, label, search, owned, expected)
@@ -211,7 +213,8 @@ def test_private_object_is_closed_to(
                 mechanism=None,
                 inherit_mechanism=False,
             )
-        if viewer == "so":
+        if officer_logout is not None:
+            _check_logout(context, officer_logout)
             # A login that survived the officer's logout is visible on any session.
             _assert_logged_out(rs, context, (CKS_RW_SO_FUNCTIONS,))
     finally:
@@ -222,10 +225,13 @@ def test_private_object_is_closed_to(
 
 def _logout(rs: Any, context: str) -> None:
     """Log the normal user out, and check the session says so."""
-    rv = rs.raw.C_Logout(rs.sh)
+    _check_logout(context, rs.raw.C_Logout(rs.sh))
+    _assert_logged_out(rs, context, (CKS_RO_USER_FUNCTIONS, CKS_RW_USER_FUNCTIONS))
+
+
+def _check_logout(context: str, rv: int) -> None:
     if rv != CKR_OK:
         xfail_as("not_operational", label=f"{context}: logout", operation="C_Logout", actual=rv)
-    _assert_logged_out(rs, context, (CKS_RO_USER_FUNCTIONS, CKS_RW_USER_FUNCTIONS))
 
 
 def _assert_logged_out(rs: Any, context: str, logged_in: tuple[int, ...]) -> None:

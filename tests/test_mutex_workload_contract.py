@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DEVICE_MEMORY,
     CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
     CKR_MUTEX_BAD,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -298,6 +299,20 @@ def test_correct_libraries_pass(
 def test_defects_fail(monkeypatch: pytest.MonkeyPatch, bug: str, text: str) -> None:
     assert _run(monkeypatch, _Library(bug)) == "fail"
     assert text in C.get_records()[-1].label
+
+
+def test_a_stuck_mutex_costs_one_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe, "LOCK_TIMEOUT", 0.2)
+    tracker = probe.MutexTracker()
+    handle = ctypes.c_void_p()
+    tracker.create(ctypes.addressof(handle))
+    holder = threading.Thread(target=tracker.lock, args=(handle.value,))
+    holder.start()
+    holder.join()
+    started = time.monotonic()
+    assert {tracker.lock(handle.value) for _ in range(20)} == {int(CKR_GENERAL_ERROR)}
+    assert time.monotonic() - started < 2
+    assert any("never unlocked" in text for text in tracker.violations)
 
 
 @pytest.mark.parametrize(
