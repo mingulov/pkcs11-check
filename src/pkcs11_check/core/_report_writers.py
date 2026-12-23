@@ -355,6 +355,7 @@ def write_isolated_json_report(
     run: dict[str, Any] | None = None,
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
+    workers: Mapping[str, Any] | None = None,
     unfinished_units: int = 0,
 ) -> dict[str, Any]:
     """Write an aggregated JSON report for an isolated run in unified format."""
@@ -370,6 +371,7 @@ def write_isolated_json_report(
         run=run,
         profile_unstarted_units=profile_unstarted_units,
         profile_limit_reason=profile_limit_reason,
+        workers=workers,
         unfinished_units=unfinished_units,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -395,6 +397,7 @@ def _build_isolated_json_payload(
     run: dict[str, Any] | None = None,
     profile_unstarted_units: int = 0,
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
+    workers: Mapping[str, Any] | None = None,
     unfinished_units: int = 0,
 ) -> dict[str, Any]:
     details = per_unit_details or {}
@@ -692,8 +695,15 @@ def _build_isolated_json_payload(
     child_crash, child_timeout = compute_child_subprocess_counts(units_out)
     summary["child_crash"] = child_crash
     summary["child_timeout"] = child_timeout
+    # Results that a missing token caused look like findings about the module.
+    lost_targets = [
+        {"id": target["id"], **target["lost"]}
+        for target in (workers or {}).get("targets", ())
+        if "lost" in target
+    ]
     summary["incomplete"] = (
         bool(profile_unstarted_units)
+        or bool(lost_targets)
         or bool(unfinished_units)
         or run_is_incomplete(summary, units_out)
     )
@@ -716,6 +726,10 @@ def _build_isolated_json_payload(
         payload["selection"] = selection.to_dict()
     if disabled_baseline is not None:
         payload["disabled_baseline"] = dict(disabled_baseline)
+    if workers is not None:
+        payload["workers"] = dict(workers)
+    if lost_targets:
+        payload["lost_targets"] = lost_targets
     if coverage:
         payload["coverage"] = coverage
     if call_counters:
