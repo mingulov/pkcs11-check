@@ -128,7 +128,8 @@ def _setup(ctx: ProbeContext, which: str, handles: list[int]) -> tuple[Any, int]
         handles.append(handle)
         return handle
 
-    base = secret(bytes(range(16)))
+    # HKDF wants a base key as long as the hash output (PKCS#11 v3.2 section 6.62.3).
+    base = secret(bytes(range(32 if which == "HKDF_DERIVE" else 16)))
     if which == "CONCATENATE_BASE_AND_KEY":
         return mech_ulong(CKM_CONCATENATE_BASE_AND_KEY, secret(bytes(range(16, 32)))), base
     if which == "CONCATENATE_BASE_AND_DATA":

@@ -5,7 +5,8 @@ concatenation return an error when the requested key needs more bytes than they 
 (sections 6.20.5 and 6.43), ECDH takes the key from the shared secret (6.3.18), and HKDF
 stops at 255 hash lengths (RFC 5869 section 2.3). So a huge length must be refused.
 
-Any clean refusal passes. ``CKR_OK`` means the module made a key of some other length
+A refusal with a code that fits passes, another standard code is a deviation (xfail) and
+an undefined code fails. ``CKR_OK`` means the module made a key of some other length
 (fail), and a crash or a hang fails.
 """
 
@@ -16,10 +17,24 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as
-from pkcs11_check.raw.types_std import _CK_ULONG_MAX, CKR_OK
+from pkcs11_check.raw.types_std import (
+    _CK_ULONG_MAX,
+    CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
+    CKR_KEY_SIZE_RANGE,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+)
 from pkcs11_check.testcases._probes.derive_value_len import CONTROL_LEN
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
     handle_child_provider_finding,
@@ -33,6 +48,19 @@ _MECHANISMS = (
     "CONCATENATE_BASE_AND_KEY",
     "CONCATENATE_BASE_AND_DATA",
     "HKDF_DERIVE",
+)
+# The codes security/test_secret_key_value_len.py takes for an oversized length.
+_REFUSALS = (
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_KEY_SIZE_RANGE,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_ARGUMENTS_BAD,
+    CKR_MECHANISM_INVALID,
+    CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
 )
 
 
@@ -89,3 +117,11 @@ def test_derive_with_huge_value_len(
             expected=f"CKR_OK with {CONTROL_LEN} bytes",
             actual=f"rv={after} length={length}",
         )
+    classify_negative_rv(
+        int(target, 0),
+        _REFUSALS,
+        label=context,
+        kind="crypto",
+        operation="C_DeriveKey",
+        mechanism=f"CKM_{mechanism}",
+    )

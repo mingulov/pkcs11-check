@@ -17,9 +17,11 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import (
     _CK_ULONG_MAX,
+    CK_HKDF_PARAMS,
     CK_ULONG,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKM_HKDF_DERIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
@@ -37,14 +39,14 @@ from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKE
 from pkcs11_check.testcases.security import test_derive_value_len as subject
 from tests._skip_assert import assert_skips
 
-_REFUSALS = (
+_FITTING = (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_KEY_SIZE_RANGE,
-    CKR_DEVICE_MEMORY,
-    CKR_HOST_MEMORY,
     CKR_FUNCTION_FAILED,
 )
+_OTHER_STANDARD = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, CKR_DEVICE_ERROR)
+_UNDEFINED = 0x7FFF0001
 
 
 class _CrashError(BaseException):
@@ -65,6 +67,9 @@ class _Module:
         self.keys: dict[int, int] = {}
         self.next_handle = 10
         self.huge_seen = False
+        self.imported: list[int] = []
+        self.asked: list[int] = []
+        self.hkdf: list[tuple[bool, bool]] = []
 
     def has_mechanism(self, name: str) -> bool:
         return name != self.absent
@@ -75,10 +80,12 @@ class _Module:
         out._obj.value = self.next_handle
         return int(CKR_OK)
 
-    def C_CreateObject(self, _sh: int, _tmpl: Any, _count: int, out: Any) -> int:  # noqa: N802
+    def C_CreateObject(self, _sh: int, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
         if "base_refused" in self.bugs:
             return int(CKR_FUNCTION_FAILED)
-        return self._new(16, out)
+        length = next(tmpl[i].ulValueLen for i in range(count) if tmpl[i].type == CKA_VALUE)
+        self.imported.append(int(length))
+        return self._new(length, out)
 
     def C_GenerateKeyPair(self, *args: Any) -> int:  # noqa: N802
         if "base_refused" in self.bugs:
@@ -87,13 +94,18 @@ class _Module:
         return self._new(32, args[-1])
 
     def C_DeriveKey(  # noqa: N802
-        self, _sh: int, _mech: Any, _base: int, tmpl: Any, count: int, out: Any
+        self, _sh: int, mech: Any, _base: int, tmpl: Any, count: int, out: Any
     ) -> int:
+        mechanism = mech._obj
+        if mechanism.mechanism == CKM_HKDF_DERIVE:
+            params = CK_HKDF_PARAMS.from_address(mechanism.pParameter)
+            self.hkdf.append((bool(params.bExtract), bool(params.bExpand)))
         asked = next(
             CK_ULONG.from_address(tmpl[i].pValue).value
             for i in range(count)
             if tmpl[i].type == CKA_VALUE_LEN
         )
+        self.asked.append(asked)
         if asked != probe.CONTROL_LEN:
             self.huge_seen = True
             if "crash" in self.bugs:
@@ -195,11 +207,33 @@ def test_verdicts(
     assert _run(monkeypatch, _Module(*bugs), mechanism, length) == expected
 
 
-@pytest.mark.parametrize("refusal", _REFUSALS, ids=str)
-def test_any_clean_refusal_passes(monkeypatch: pytest.MonkeyPatch, refusal: int) -> None:
+@pytest.mark.parametrize(
+    ("refusal", "expected"),
+    [
+        *((rv, "pass") for rv in _FITTING),
+        *((rv, "xfail") for rv in _OTHER_STANDARD),
+        (_UNDEFINED, "fail"),
+    ],
+)
+def test_the_refusal_code_is_judged(
+    monkeypatch: pytest.MonkeyPatch, refusal: int, expected: str
+) -> None:
     module = _Module(refusal=refusal)
-    assert _run(monkeypatch, module, "HKDF_DERIVE", 1 << 31) == "pass"
+    assert _run(monkeypatch, module, "HKDF_DERIVE", 1 << 31) == expected
     assert module.huge_seen
+
+
+@pytest.mark.parametrize("mechanism", subject._MECHANISMS)
+@pytest.mark.parametrize("length", [int(_CK_ULONG_MAX), 1 << 31])
+def test_the_module_gets_the_stated_inputs(
+    monkeypatch: pytest.MonkeyPatch, mechanism: str, length: int
+) -> None:
+    module = _Module()
+    assert _run(monkeypatch, module, mechanism, length) == "pass"
+    assert module.asked == [probe.CONTROL_LEN, length, probe.CONTROL_LEN]
+    imported = {"HKDF_DERIVE": [32], "CONCATENATE_BASE_AND_KEY": [16, 16], "ECDH1_DERIVE": []}
+    assert module.imported == imported.get(mechanism, [16])
+    assert module.hkdf == ([(True, True)] * 3 if mechanism == "HKDF_DERIVE" else [])
 
 
 @pytest.mark.parametrize(
