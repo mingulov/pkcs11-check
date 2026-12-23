@@ -18,6 +18,9 @@ def vector_workload(plan: ShardPlan) -> dict[str, Any]:
         # Verified vector plans do not consume file timings. Their receipts
         # still identify the exact transport, not a different set of work.
         ignored = ignored | {"duration_history"}
+    if not plan.split_files:
+        # Keep the identity of every plan without a split-only file.
+        ignored = ignored | {"split_files"}
     data = {
         field.name: getattr(plan, field.name) for field in fields(plan) if field.name not in ignored
     }

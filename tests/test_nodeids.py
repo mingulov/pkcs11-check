@@ -145,7 +145,7 @@ class TestGuardCollector:
         assert STUB_RECIPE_VERSION == 2
         repo_root = Path(__file__).resolve().parents[1]
         got = collect_guard_ids(repo_root=repo_root)
-        assert len(got.test_level_ids) == 2481
+        assert len(got.test_level_ids) == 2482
         stateful = "testcases/test_stateful.py::"
         assert {nid for nid in got.ids if nid.startswith(stateful)} == {
             f"{stateful}test_generate_use_destroy_cycle",
@@ -245,7 +245,7 @@ class TestGuardCollector:
         monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
         default = collect_guard_ids(repo_root=repo_root)
         assert autoload_off == default
-        assert len(default.test_level_ids) == 2481
+        assert len(default.test_level_ids) == 2482
         assert default.skips == ()
         assert len(default.files_collected) == 23
 

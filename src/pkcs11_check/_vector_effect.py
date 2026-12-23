@@ -27,6 +27,11 @@ class VectorCase:
             pytest.fail(f"vector protocol: cannot go from {self.stage} to {new}")
         self.stage = new
 
+    def restart(self) -> None:
+        """Before the same case runs again because a leaked operation blocked it."""
+        self.stage = "idle"
+        self.reason = None
+
     def prepare(self) -> None:
         """Before prerequisite setup that can fail or be xfailed."""
         self._advance("idle", "preparing")

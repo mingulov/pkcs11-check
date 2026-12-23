@@ -13,6 +13,9 @@ from typing import Any
 import pytest
 
 from pkcs11_check import _plugin_counters
+from pkcs11_check._blocked_case import (
+    pytest_pyfunc_call_vectors as pytest_pyfunc_call_vectors,
+)
 from pkcs11_check._plugin_finalize import (
     _TEARDOWN_FINALIZE_TIMEOUT_S as _TEARDOWN_FINALIZE_TIMEOUT_S,
 )
@@ -942,8 +945,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 @pytest.hookimpl(specname="pytest_collection_modifyitems", wrapper=True, tryfirst=True)
 def pytest_collection_modifyitems_vectors(config: pytest.Config, items: list[pytest.Item]) -> Any:
     """Apply the exact projection only after ordinary filters and disabled items."""
-    yield
     scope_path = os.environ.get("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", "")
+    if scope_path.endswith(".split.json"):
+        from pkcs11_check.core.vector_dispatch import guard_split_items
+
+        try:
+            guard_split_items(Path(scope_path), items, final=False)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise pytest.UsageError(f"invalid planned split scope: {exc}") from exc
+    yield
     if not scope_path.endswith(".vectors.json"):
         return
     from pkcs11_check.core.vector_dispatch import select_items
@@ -975,6 +985,17 @@ def _enforce_shard_allowlist(items: Any) -> None:
             select_items(Path(scope_path), items, final=True)
         except (OSError, ValueError, RecursionError) as exc:
             raise pytest.UsageError(f"invalid final vector scope: {exc}") from exc
+        return
+    if scope_path.endswith(".split.json"):
+        from pkcs11_check.core.vector_dispatch import guard_split_items
+
+        # The runner names other shards' cases and those a retry must not repeat.
+        named = os.environ.get("PKCS11_CHECK_DESELECT_FILE")
+        try:
+            done = parse_disabled_nodeids(Path(named).read_text(encoding="utf-8")) if named else ()
+            guard_split_items(Path(scope_path), items, final=True, deselected=frozenset(done))
+        except (OSError, ValueError, RecursionError) as exc:
+            raise pytest.UsageError(f"invalid final split scope: {exc}") from exc
         return
     from pkcs11_check.core.nodeids import normalize_nodeid
 

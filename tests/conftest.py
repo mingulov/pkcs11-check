@@ -176,6 +176,7 @@ _MIXED_VECTOR_MODULES: dict[str, tuple[Path, ...]] = {
 _VECTOR_DEPENDENT_MODULES: dict[str, tuple[Path, ...]] = {
     "test_acvp_ecdh_loader.py": (WYCHEPROOF_DIR,),
     "test_acvp_rsa_pss_loader.py": (ACVP_DIR,),
+    "test_split_vector_order.py": (WYCHEPROOF_DIR,),
     "test_wycheproof_dsa_loader.py": (WYCHEPROOF_DIR,),
     "test_wycheproof_ecdh_guards.py": (WYCHEPROOF_DIR,),
     "test_wycheproof_ed25519_loader.py": (WYCHEPROOF_DIR,),
