@@ -52,10 +52,13 @@ from pkcs11_check.raw.types_std import (
     CKM,
     CKM_AES_CCM,
     CKM_AES_GCM,
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_DEVICE_ERROR,
+    CKR_ENCRYPTED_DATA_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_SESSION_COUNT,
+    CKR_WRAPPED_KEY_INVALID,
 )
 from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
 from pkcs11_check.testcases._generated_key import (
@@ -164,51 +167,88 @@ def fill_pattern(packed: PackedMechanism, buffer: str) -> None:
     ctypes.memmove(storage, PATTERN[:length], min(length, len(PATTERN)))
 
 
+class Wrapped(NamedTuple):
+    """One wrapped key: the reported IV, the output with its tag, and the parameters."""
+
+    iv: bytes
+    output: bytes
+    params: PackedMechanism
+
+
+#: The module's own wrapped key does not open with the IV and tag that it reported.
+UNWRAP_INTEGRITY_RVS = (
+    CKR_AEAD_DECRYPT_FAILED,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_WRAPPED_KEY_INVALID,
+)
+
+
 def check_second_wrap(
     name: str,
+    generator: CKG,
     operation: str,
     parameter: str,
-    first: tuple[bytes, bytes],
-    again: Callable[[], tuple[bytes, bytes]],
-) -> C.Classification | None:
+    first: Wrapped,
+    again: Callable[[], Wrapped],
+) -> tuple[Wrapped | None, C.Classification | None]:
     """Wrap the same key again: equal output proves that the generated IV was used twice.
 
-    ``first`` and the result of ``again`` are the reported IV and the output with its tag. The
-    wrap parameters have the same rule: "Each IV must be unique for a given session."
+    Returns the second wrap, whose IV the caller still has to check, or what is wrong. The wrap
+    parameters have the same rule: "Each IV must be unique for a given session."
     """
     try:
-        second_iv, second_output = again()
+        second = again()
     except CkrAssertionError as exc:
         if exc.rv == CKR_DEVICE_ERROR or not (
             is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)
         ):
             raise
-        return C.record_as(
+        return None, C.record_as(
             "not_operational",
             kind="crypto",
-            label=f"{name}: second {operation} with a generated {parameter}",
+            label=f"{name}: second {operation} with a generated {parameter} ({generator})",
             operation=operation,
             mechanism=name,
             actual=exc.rv,
         )
-    first_iv, first_output = first
-    if second_output != first_output:
-        return None
-    return C.record_as(
+    if second.output != first.output:
+        return second, None
+    return None, C.record_as(
         "wrong_result",
         kind="crypto",
-        label=f"{name}:{parameter} used twice",
+        label=f"{name}:{parameter} used twice ({generator})",
         operation=operation,
         mechanism=name,
         spec_ref=_SPEC_REF,
         summary=(
-            f"{name}: two {operation} calls with a generated {parameter} gave the same output, "
-            "so the module used one IV twice under one key"
+            f"{name}: two {operation} calls with {generator} gave the same output, "
+            f"so the module used one {parameter} twice under one key"
         ),
         detail={
-            "reported_ivs": [first_iv.hex(), second_iv.hex()],
-            "repeated_output": second_output.hex(),
+            "reported_ivs": [first.iv.hex(), second.iv.hex()],
+            "repeated_output": second.output.hex(),
         },
+    )
+
+
+def wrong_wrap_iv(
+    name: str, generator: CKG, operation: str, parameter: str, iv: bytes, rv: int | None = None
+) -> C.Classification:
+    """Record that a wrapped key does not open with the IV that the module reported."""
+    what = (
+        f"the generated IV was not written to {parameter}"
+        if iv == PATTERN
+        else f"the IV in {parameter} is not the one the key was wrapped with"
+    )
+    return C.record_as(
+        "wrong_result",
+        kind="crypto",
+        label=f"{name}:{operation} ({generator}): {what}",
+        operation=operation,
+        mechanism=name,
+        spec_ref=_SPEC_REF,
+        actual=rv,
+        detail={"reported_iv": iv.hex()},
     )
 
 

@@ -618,7 +618,8 @@ class _WrapModule:
 
     def unwrap(self, _raw: Any, _sh: int, _key: int, wrapped: bytes, *_a: Any, **kw: Any) -> int:
         self.calls.append("unwrap")
-        if kw["mech_param"] != self.sealed[wrapped]:
+        used = self.sealed[wrapped]
+        if kw["mech_param"] != used:
             raise CkrAssertionError("tag mismatch", int(CKR_ENCRYPTED_DATA_INVALID))
         return 12
 
@@ -655,18 +656,20 @@ def test_authenticated_wrap_accepts_any_first_generated_iv(
     module = _WrapModule(ivs)
     _run_generated_iv_wrap(monkeypatch, module)
     assert C.get_records() == []
-    assert module.calls == ["wrap", "wrap", "unwrap"]
-    assert module.destroyed == [12, 10, 11]
+    assert module.calls == ["wrap", "wrap", "unwrap", "unwrap"]
+    assert module.destroyed == [12, 12, 10, 11]
 
 
 @pytest.mark.parametrize(
     ("used", "reported", "label"),
     [
         ([_ZERO, _ZERO], None, "pIv used twice"),
-        ([_ZERO, _ONE], [PATTERN, PATTERN], "did not write the generated IV to pIv"),
+        ([_ZERO, _ONE], [PATTERN, PATTERN], "was not written to pIv"),
         ([_ZERO, _ONE], [_ONE, _ZERO], "is not the one the key was wrapped with"),
+        ([_ZERO, _ONE], [_ZERO, PATTERN], "was not written to pIv"),
+        ([_ZERO, _ONE], [_ZERO, _ZERO], "is not the one the key was wrapped with"),
     ],
-    ids=["reused", "never-written", "reports-another"],
+    ids=["reused", "never-written", "reports-another", "writes-only-first", "repeats-first"],
 )
 def test_authenticated_wrap_names_the_generated_iv_fault(
     monkeypatch: pytest.MonkeyPatch, used: list[bytes], reported: list[bytes] | None, label: str
