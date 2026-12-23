@@ -273,8 +273,14 @@ def _derive_hkdf_data_or_xfail(
     hash_mech: Any = None,
     salt_type: int | None = None,
     salt_key: int = 0,
+    salt_key_is_optional: bool = False,
 ) -> int:
-    """Run C_DeriveKey, xfail only the established HKDF derive refusals."""
+    """Run C_DeriveKey, xfail only the established HKDF derive refusals.
+
+    With ``salt_key_is_optional``, CKR_MECHANISM_PARAM_INVALID means that the module does not
+    support a salt given as a key, which is a capability ("Which parameter values are supported
+    by a given mechanism can vary from token to token"), so the case is skipped.
+    """
     try:
         handle = _hkdf_data_derive(
             rs,
@@ -288,6 +294,11 @@ def _derive_hkdf_data_or_xfail(
     except CkrAssertionError as exc:
         if exc.rv not in _DERIVE_ERROR_RVS:
             raise
+        if salt_key_is_optional and exc.rv == CKR_MECHANISM_PARAM_INVALID:
+            pytest.skip(
+                "CKM_HKDF_DATA does not support a salt key (CKF_HKDF_SALT_KEY): "
+                "CKR_MECHANISM_PARAM_INVALID"
+            )
         C.xfail_as(
             "not_operational",
             label="CKM_HKDF_DATA C_DeriveKey",
@@ -878,7 +889,12 @@ class TestHKDFData:
                 "salt_key": salt_key,
             }
             derived_1 = _derive_hkdf_data_or_xfail(
-                rs, base_key, matrix_case["salt"], matrix_case["info"], **derive_kwargs
+                rs,
+                base_key,
+                matrix_case["salt"],
+                matrix_case["info"],
+                salt_key_is_optional=bool(salt_key),
+                **derive_kwargs,
             )
             derived_2 = _derive_hkdf_data_or_xfail(
                 rs, base_key, matrix_case["salt"], matrix_case["info"], **derive_kwargs

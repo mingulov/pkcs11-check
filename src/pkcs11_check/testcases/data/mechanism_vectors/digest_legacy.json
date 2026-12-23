@@ -1,0 +1,143 @@
+{
+  "mechanism": "CKM_MD2 / CKM_MD5 / CKM_RIPEMD128 / CKM_RIPEMD160 / CKM_GOSTR3411",
+  "family": "digest_legacy",
+  "key_type": null,
+  "source": "published test values, see each vector",
+  "vectors": [
+    {
+      "id": "MD2_empty",
+      "type": "positive",
+      "mechanism_name": "CKM_MD2",
+      "input_hex": "",
+      "digest_hex": "8350e5a3e24c153df2275c9f80692773",
+      "digest_len": 16,
+      "source": "RFC 1319"
+    },
+    {
+      "id": "MD2_abc",
+      "type": "positive",
+      "mechanism_name": "CKM_MD2",
+      "input_hex": "616263",
+      "digest_hex": "da853b0d3f88d99b30283a69e6ded6bb",
+      "digest_len": 16,
+      "source": "RFC 1319"
+    },
+    {
+      "id": "MD2_80_digits",
+      "type": "positive",
+      "mechanism_name": "CKM_MD2",
+      "input_hex": "3132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930",
+      "digest_hex": "d5976f79d83d3a0dc9806c3c66f3efd8",
+      "digest_len": 16,
+      "source": "RFC 1319"
+    },
+    {
+      "id": "MD5_empty",
+      "type": "positive",
+      "mechanism_name": "CKM_MD5",
+      "input_hex": "",
+      "digest_hex": "d41d8cd98f00b204e9800998ecf8427e",
+      "digest_len": 16,
+      "source": "RFC 1321"
+    },
+    {
+      "id": "MD5_abc",
+      "type": "positive",
+      "mechanism_name": "CKM_MD5",
+      "input_hex": "616263",
+      "digest_hex": "900150983cd24fb0d6963f7d28e17f72",
+      "digest_len": 16,
+      "source": "RFC 1321"
+    },
+    {
+      "id": "MD5_80_digits",
+      "type": "positive",
+      "mechanism_name": "CKM_MD5",
+      "input_hex": "3132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930",
+      "digest_hex": "57edf4a22be3c955ac49da2e2107b67a",
+      "digest_len": 16,
+      "source": "RFC 1321"
+    },
+    {
+      "id": "RIPEMD128_empty",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD128",
+      "input_hex": "",
+      "digest_hex": "cdf26213a150dc3ecb610f18f6b38b46",
+      "digest_len": 16,
+      "source": "Dobbertin, Bosselaers, Preneel: RIPEMD-160, A Strengthened Version of RIPEMD"
+    },
+    {
+      "id": "RIPEMD128_abc",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD128",
+      "input_hex": "616263",
+      "digest_hex": "c14a12199c66e4ba84636b0f69144c77",
+      "digest_len": 16,
+      "source": "Dobbertin, Bosselaers, Preneel: RIPEMD-160, A Strengthened Version of RIPEMD"
+    },
+    {
+      "id": "RIPEMD128_80_digits",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD128",
+      "input_hex": "3132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930",
+      "digest_hex": "3f45ef194732c2dbb2c4a2c769795fa3",
+      "digest_len": 16,
+      "source": "Dobbertin, Bosselaers, Preneel: RIPEMD-160, A Strengthened Version of RIPEMD"
+    },
+    {
+      "id": "RIPEMD160_empty",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD160",
+      "input_hex": "",
+      "digest_hex": "9c1185a5c5e9fc54612808977ee8f548b2258d31",
+      "digest_len": 20,
+      "source": "Dobbertin, Bosselaers, Preneel: RIPEMD-160, A Strengthened Version of RIPEMD"
+    },
+    {
+      "id": "RIPEMD160_abc",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD160",
+      "input_hex": "616263",
+      "digest_hex": "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc",
+      "digest_len": 20,
+      "source": "Dobbertin, Bosselaers, Preneel: RIPEMD-160, A Strengthened Version of RIPEMD"
+    },
+    {
+      "id": "RIPEMD160_80_digits",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD160",
+      "input_hex": "3132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930",
+      "digest_hex": "9b752e45573d4b39f4dbd3323cab82bf63326bfb",
+      "digest_len": 20,
+      "source": "Dobbertin, Bosselaers, Preneel: RIPEMD-160, A Strengthened Version of RIPEMD"
+    },
+    {
+      "id": "GOSTR3411_empty",
+      "type": "positive",
+      "mechanism_name": "CKM_GOSTR3411",
+      "input_hex": "",
+      "digest_hex": "981e5f3ca30c841487830f84fb433e13ac1101569b9c13584ac483234cd656c0",
+      "digest_len": 32,
+      "source": "RFC 5831 with the parameter set id-GostR3411-94-CryptoProParamSet of RFC 4357"
+    },
+    {
+      "id": "GOSTR3411_abc",
+      "type": "positive",
+      "mechanism_name": "CKM_GOSTR3411",
+      "input_hex": "616263",
+      "digest_hex": "b285056dbf18d7392d7677369524dd14747459ed8143997e163b2986f92fd42c",
+      "digest_len": 32,
+      "source": "RFC 5831 with the parameter set id-GostR3411-94-CryptoProParamSet of RFC 4357"
+    },
+    {
+      "id": "GOSTR3411_80_digits",
+      "type": "positive",
+      "mechanism_name": "CKM_GOSTR3411",
+      "input_hex": "3132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930",
+      "digest_hex": "6bc7b38989b28cf93ae8842bf9d752905910a7528a61e5bce0782de43e610c90",
+      "digest_len": 32,
+      "source": "RFC 5831 with the parameter set id-GostR3411-94-CryptoProParamSet of RFC 4357"
+    }
+  ]
+}
