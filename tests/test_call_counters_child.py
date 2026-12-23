@@ -904,7 +904,6 @@ def _make_call_double(stub_map: dict[str, Any]) -> Any:
     """Minimal RawPKCS11 double driving ``_call`` without a provider."""
     from collections import Counter, defaultdict
 
-
     raw = object.__new__(RawPKCS11)
     raw._funcs = dict(stub_map)
     raw._call_log = defaultdict(int)
@@ -965,7 +964,6 @@ def test_get_interface_raise_counts_entry_only(tmp_path: Path) -> None:
     # (crash parity), not silence.
     from unittest.mock import patch
 
-
     def _raising(_name: Any, _version: Any, _iface_pp: Any, _flags: Any) -> int:
         raise OSError("module blew up")
 
@@ -988,7 +986,6 @@ def test_get_interface_raise_counts_entry_only(tmp_path: Path) -> None:
 
 def test_get_function_list_raise_counts_entry_only(tmp_path: Path) -> None:
     from unittest.mock import patch
-
 
     def _raising(_fn_list_pp: Any) -> int:
         raise OSError("module blew up")
