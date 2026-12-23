@@ -1751,7 +1751,7 @@ def assert_correct(
 # size/mech and then said it cannot do it. Narrow on purpose -- GENERAL_ERROR /
 # DEVICE_ERROR / wrong-output / crash are excluded and stay hard findings
 # (DEVICE_ERROR can mask a crypto failure on some modules). Same narrow-explicit-reject-set
-# pattern as _DIGEST_OP_REJECT_RVS (test_sha3/test_crossverify).
+# pattern as _DIGEST_OP_REJECT_RVS (digest/test_sha3, test_crossverify).
 _IN_RANGE_NOT_OPERATIONAL_RVS: tuple[int, ...] = (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_SIZE_RANGE,

@@ -9,7 +9,7 @@ One resolver, used by both, so they cannot drift again.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +104,15 @@ def format_disabled_baseline_zero_match_warning(
         f"({nodeid_count} entries): the file may list node-ids in the wrong "
         "layout (source vs installed paths) or stale ids -- nothing was deselected"
     )
+
+
+def format_unresolved_moves(unresolved: Iterable[tuple[str, str]]) -> list[str]:
+    """One line for each disabled entry of a moved file that excludes nothing."""
+    return [
+        f"disabled entry '{entry}' excludes nothing: its file moved to {new_file} and "
+        "this selection has no such test there (filtered out, renamed or removed)"
+        for entry, new_file in unresolved
+    ]
 
 
 def build_disabled_baseline_block(

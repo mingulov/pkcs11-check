@@ -101,6 +101,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._error_tuples import (
     DATA_ERRORS,
+    DECAPSULATE_BAD_CIPHERTEXT_RVS,
     HANDLE_ERRORS,
     KEY_SIZE_ERRORS,
     MECHANISM_ERRORS,
@@ -3390,11 +3391,9 @@ CKR_KEM: dict[str, CkrExpectation] = {
     "decap_ciphertext_invalid": CkrExpectation(
         function="C_DecapsulateKey",
         condition="garbage_ciphertext",
-        spec_ckr=CKR_ENCRYPTED_DATA_INVALID,
+        spec_ckr=DECAPSULATE_BAD_CIPHERTEXT_RVS,
         compat_tuple=(
-            CKR_ENCRYPTED_DATA_INVALID,
-            CKR_ENCRYPTED_DATA_LEN_RANGE,
-            CKR_ARGUMENTS_BAD,
+            *DECAPSULATE_BAD_CIPHERTEXT_RVS,
             CKR_MECHANISM_INVALID,
             CKR_TEMPLATE_INCOMPLETE,
             CKR_TEMPLATE_INCONSISTENT,

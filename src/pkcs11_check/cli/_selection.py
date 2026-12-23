@@ -6,13 +6,20 @@ without depending on either CLI implementation. Only raw markers are expanded.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterable
 from pathlib import Path
 
 from rich.console import Console
+from rich.markup import escape
 
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core._run_units import _absolute_nodeid
-from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
+from pkcs11_check.core.disabled_baseline import (
+    format_unresolved_moves,
+    resolve_disabled_nodeids,
+)
+from pkcs11_check.core.moved_tests import shipped_moved_tests
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import prepare_selection_matcher
 
@@ -85,6 +92,32 @@ def _build_list_selection_args(
     return args + pytest_filter_args(marker=combined_marker, match=match, category=category)
 
 
+def follow_moved_targets(targets: list[str], *, console: Console) -> list[str]:
+    """Replace a path that is gone with the place its file moved to, and say so."""
+    current: list[str] = []
+    for target in targets:
+        head = target.partition("::")[0]
+        if not Path(head).exists():
+            moved = shipped_moved_tests()
+            # A path given from inside the tree names testcases/ only once it is absolute.
+            absolute = os.path.abspath(head) + target.removeprefix(head)
+            new = moved.new_nodeid(target) or moved.new_nodeid(absolute)
+            if new is not None and Path(new.partition("::")[0]).is_file():
+                console.print(
+                    f"[yellow]Moved test file:[/yellow] {escape(target)} is now {escape(new)}",
+                    soft_wrap=True,
+                )
+                target = new
+        current.append(target)
+    return current
+
+
+def print_unresolved_moves(unresolved: Iterable[tuple[str, str]], *, console: Console) -> None:
+    """Warn before a run or a listing that a disabled entry excludes nothing."""
+    for line in format_unresolved_moves(unresolved):
+        console.print(f"[yellow]Warning:[/yellow] {escape(line)}", soft_wrap=True)
+
+
 def enabled_listing_pairs(
     pairs: list[tuple[str, str]], *, stderr: Console
 ) -> list[tuple[str, str]]:
@@ -106,6 +139,7 @@ def enabled_listing_pairs(
         prepared.append((display, canonical, file_key, display.partition("::")[2]))
         item_forms.append((display, canonical))
     matcher = prepare_selection_matcher(disabled, item_forms)
+    print_unresolved_moves(matcher.unresolved_moves, console=stderr)
     return [
         (display, file_key)
         for display, canonical, file_key, tail in prepared

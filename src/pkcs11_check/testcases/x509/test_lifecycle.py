@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     read_attributes,
@@ -35,12 +36,36 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify
-from pkcs11_check.testcases.x509.conftest import classify_positive_ckr, import_cert_object
+from pkcs11_check.testcases._exact_search import (
+    expected_among_record,
+    expected_not_among_record,
+    observe_exact_search,
+)
+from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases.conftest import (
+    assert_correct,
+    reject_or_classify,
+    skip_if_token_write_protected,
+)
+from pkcs11_check.testcases.x509.conftest import (
+    classify_positive_ckr,
+    import_cert_object,
+    skip_unless_cert_storage,
+)
 
 pytestmark = [pytest.mark.cert, pytest.mark.object]
+
+# X.509 certificates: "Only the CKA_ID, CKA_ISSUER, and CKA_SERIAL_NUMBER attributes may be
+# modified after the object is created", so a module may refuse to change the label.
+_LABEL_CHANGE_REFUSALS = (
+    CKR_ACTION_PROHIBITED,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_TEMPLATE_INCONSISTENT,
+)
 
 
 @pytest.fixture(scope="module")
@@ -153,17 +178,71 @@ class TestCertificateLifecycle:
                 refusal = exc
             reject_or_classify(
                 refusal,
-                (
-                    CKR_ACTION_PROHIBITED,
-                    CKR_ATTRIBUTE_READ_ONLY,
-                    CKR_ATTRIBUTE_VALUE_INVALID,
-                    CKR_TEMPLATE_INCONSISTENT,
-                ),
+                _LABEL_CHANGE_REFUSALS,
                 label="X509:modify CKA_LABEL on CKA_MODIFIABLE=False certificate",
                 kind="policy",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
+
+    @pytest.mark.parametrize("token", [False, True], ids=["session", "token"])
+    def test_cert_label_change_takes_effect(
+        self,
+        p11_raw_session: Any,
+        sample_cert_der: bytes,
+        p11_interface_version: str,
+        token: bool,
+    ) -> None:
+        """After a successful label change the certificate has the new label, not the old one."""
+        rs = p11_raw_session
+        skip_unless_cert_storage(rs)
+        old, new = new_object_label(), new_object_label()
+        label = "X509:C_SetAttributeValue(CKA_LABEL) of a certificate"
+        try:
+            h = import_cert_object(
+                rs.raw,
+                rs.sh,
+                sample_cert_der,
+                interface_version=p11_interface_version,
+                extra_attrs={CKA_LABEL: old, CKA_TOKEN: token},
+            )
+        except CkrAssertionError as exc:
+            if token and exc.rv == CKR_TOKEN_WRITE_PROTECTED:
+                skip_if_token_write_protected(rs.raw, rs.slot_id)
+            classify_positive_ckr(
+                exc,
+                label="X509:certificate creation for a label change",
+                summary="certificate creation was refused",
+            )
+            return
+        try:
+            try:
+                set_attributes(rs.raw, rs.sh, h, {CKA_LABEL: new})
+            except CkrAssertionError as exc:
+                reject_or_classify(exc, _LABEL_CHANGE_REFUSALS, label=label, kind="metadata")
+                return
+            value = attr_or_record(
+                read_attributes(rs.raw, rs.sh, h, [CKA_LABEL]),
+                CKA_LABEL,
+                label=f"{label}: readback",
+                inherit_mechanism=False,
+            )
+            if value is not MISSING_ATTRIBUTE and value != new:
+                C.record_as(
+                    "self_contradiction",
+                    kind="lifecycle",
+                    label=f"{label}: readback",
+                    operation="C_SetAttributeValue",
+                    inherit_mechanism=False,
+                    summary=f"{label}: CKR_OK, but the certificate does not have the new label",
+                    detail={"old": old, "new": new, "actual": repr(value)},
+                )
+            for name, check in ((new, expected_among_record), (old, expected_not_among_record)):
+                step = f"{label}: search by the {'new' if name == new else 'old'} label"
+                check(observe_exact_search(rs, {CKA_LABEL: name}, label=step), h, label=step)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, h)
+        C.raise_strongest(C.get_records())
 
     def test_cert_id_assignment(
         self,

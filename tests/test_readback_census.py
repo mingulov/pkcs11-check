@@ -148,35 +148,42 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The MAC length and operation cancel tests judge a table of mechanisms, so four sites
 # that named one mechanism are now unresolved, and four sites are new: two fail_as and
 # two xfail_as with a named operation. No unsafe state is added.
+# The secret key template tests: two fail_as with a named operation in create, two in
+# the read-back, four xfail_as. No mechanism (unresolved). No unsafe state is added.
+# The unwrap padding test adds record sites with a fixed operation and mechanism.
+# The operations batch (AEAD without data, label search, trusted keys, KEM output
+# attributes, HSS counter) adds its own sites. The 22 unsafe states keep their identities.
+# The post-quantum import tests (seed, value, CCTV vectors) add their own sites. The 22
+# unsafe states keep their identities.
 _PINNED = CensusDigest(
-    total=2655,
-    candidate_total=2091,
-    file_total=304,
+    total=2709,
+    candidate_total=2143,
+    file_total=309,
     statuses=(
-        ("explicit_mechanism_grouping", 796),
-        ("explicit_mechanism_readback", 58),
-        ("non_readback", 564),
-        ("safe_mechanism_free_readback", 314),
-        ("unresolved", 923),
+        ("explicit_mechanism_grouping", 799),
+        ("explicit_mechanism_readback", 59),
+        ("non_readback", 566),
+        ("safe_mechanism_free_readback", 319),
+        ("unresolved", 966),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2243),
-        ("explicit_mechanism_readback", 326),
-        ("non_readback", 1871),
-        ("safe_mechanism_free_readback", 3426),
-        ("unresolved", 2785),
+        ("explicit_mechanism_grouping", 2269),
+        ("explicit_mechanism_readback", 328),
+        ("non_readback", 1900),
+        ("safe_mechanism_free_readback", 3484),
+        ("unresolved", 2856),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="8a93ef23b45dbb4c38e38fecc020a3a9eca72fc76423d000747e618878e1a972",
-    candidate_digest="014ae41bb08afcee6c452a0a469166e3dcd10a957fa73dcafc34fc57ff12a2cf",
+    digest="53f006da34fdfd1f6940fc8087ddf8c2715d20c3dc98c47dc9030fe9ad0c8442",
+    candidate_digest="c6677a01e895a9eca5cf3b921d5c23b90e9ca21dce4ae788283257b18082a1e6",
     direct_emitter_census=(
-        ("assert_correct", 299),
-        ("classify", 588),
-        ("fail_as", 528),
-        ("record_as", 499),
-        ("xfail_as", 430),
+        ("assert_correct", 301),
+        ("classify", 614),
+        ("fail_as", 537),
+        ("record_as", 506),
+        ("xfail_as", 436),
     ),
 )
 

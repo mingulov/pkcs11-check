@@ -26,7 +26,11 @@ from rich.console import Console
 from pkcs11_check import __version__ as _package_version
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
 from pkcs11_check.cli._expected import Review, request_review
-from pkcs11_check.cli._selection import _build_list_selection_args, enabled_listing_pairs
+from pkcs11_check.cli._selection import (
+    _build_list_selection_args,
+    enabled_listing_pairs,
+    print_unresolved_moves,
+)
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
 from pkcs11_check.core.characterization.shard_scope import (
@@ -1118,12 +1122,15 @@ def _plan_shards_inner(
             )
             if disabled:
                 baseline_digest = _disabled_content_digest(disabled)
+        unresolved_moves: list[tuple[str, str]] = []
         exclusions = admission_exclusions(
             selected_forms,
             disabled=disabled,
             destructive_enabled=destructive,
             root=root,
+            unresolved_moves=unresolved_moves,
         )
+        print_unresolved_moves(unresolved_moves, console=_err)
 
         admitted = tuple(n for n in selected if n not in exclusions)
 
