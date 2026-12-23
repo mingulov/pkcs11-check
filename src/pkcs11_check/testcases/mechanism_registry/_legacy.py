@@ -122,13 +122,13 @@ _RC2_SIZES = (40, 64, 128)
 _RC4_SIZES = (40, 128, 256)
 _RC5_SIZES = (128, 256)
 _IDEA_SIZES = (128,)
-_CAST_SIZES = (40, 128)
-_CAST3_SIZES = (40, 128)
+_CAST_SIZES = (40, 64)
+_CAST3_SIZES = (40, 64)
 _CAST128_SIZES = (40, 128)
-_CDMF_SIZES = (40,)
-_SKIPJACK_SIZES = (80,)
+_CDMF_SIZES = (64,)
+_SKIPJACK_SIZES = (96,)
 _BATON_SIZES = (320,)
-_JUNIPER_SIZES = (128,)
+_JUNIPER_SIZES = (320,)
 _BLOWFISH_SIZES = (128, 256, 448)
 _TWOFISH_SIZES = (128, 192, 256)
 
@@ -427,7 +427,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=_CAST_SIZES,
         keygen_recipe=_sym,
         expected_flags=CKF_GENERATE,
-        notes="CAST key generation (40-128 bit variable key size)",
+        notes="CAST key generation (1-8 byte key value)",
     )
 
     registry[CKM_CAST_ECB] = MechConfig(
@@ -505,7 +505,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=_CAST3_SIZES,
         keygen_recipe=_sym,
         expected_flags=CKF_GENERATE,
-        notes="CAST3 key generation (40-128 bit variable key size)",
+        notes="CAST3 key generation (1-8 byte key value)",
     )
 
     registry[CKM_CAST3_ECB] = MechConfig(
