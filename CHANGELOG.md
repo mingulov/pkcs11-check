@@ -10,11 +10,13 @@ verdicts you may be used to seeing change; see "Changed".
 
 ### Added
 
-- Provider Behavior Profile: `pkcs11-check profile` runs a small,
-  read-only selection of measurements on a configured test module, and
-  `pkcs11-check-report profile` reads the saved evidence offline into a
-  profile that separates what was measured from what was only
-  advertised or not measured. See `docs/profile.md`.
+- Provider Behavior Profile: `pkcs11-check profile` measures selected
+  behavior of a configured test module, and `pkcs11-check-report profile`
+  reads the saved evidence offline into a profile that separates what was
+  measured from what was only advertised or not measured. By default the
+  measurements are read-only. `--disposable` adds many that create session
+  objects, on a target you may change. `--quick` takes a fixed sample. See
+  `docs/profile.md`.
 - The profile now explains a digest that was not attempted. When the
   slot's mechanism list was read successfully and does not contain the
   mechanism, the report says it is not advertised, the inventory check
@@ -125,6 +127,41 @@ verdicts you may be used to seeing change; see "Changed".
 
 These can move verdicts in an existing report.
 
+- Wrong results that passed before now fail: wrong output of
+  `C_EncryptUpdate` in modes other than ECB, and a `C_FindObjects` that
+  reports more objects than asked for.
+- A mechanism key-size range that contains no AES key size, such as sizes
+  in bits, no longer switches off the cipher tests. They run.
+- Generated IVs and nonces: any first value is accepted, also zero, as
+  PKCS#11 v3.2 allows a counter. An IV that is used twice now fails, and so
+  do fixed bits that the module changes. This is checked for GCM and CCM
+  messages with all four generators, and for `C_WrapKey` and
+  `C_WrapKeyAuthenticated`. An IV that returns only in a second session, or
+  that cannot be checked, gets a note.
+- Tests that derive a generic secret now send `CKA_VALUE_LEN`, so a module
+  that needs it no longer fails them. New tests check the missing length on
+  its own.
+- ChaCha20-Poly1305 and Salsa20-Poly1305 tests give the nonce length in
+  bits, as PKCS#11 asks. Before, they gave it in bytes.
+- Re-initialize checks fail when `C_Finalize` returns success and the
+  library stays initialized.
+- A mechanism flag or key-size bound that could not be confirmed, and an
+  unknown `CKF_RNG` flag, are now expected failures that say so.
+- Calls that start an operation twice at the same time on one session, both
+  accepted, are now an expected failure.
+- `CKR_FUNCTION_FAILED` as the answer to a wrong PIN or a destroyed key is
+  an expected failure, not a failure. A token that reports a locked PIN and
+  still accepts the right one fails.
+- A corrupted wrapped key counts as refused only if the good one unwraps.
+- Tests no longer send requests that are not valid, such as a mechanism
+  without its required parameter or a `CK_BBOOL` of the wrong size. RSA
+  encryption that is not advertised is not judged, and a `CBC_PAD` length
+  query may be one block too high.
+- On a token without a random number generator, the tests of
+  `C_GenerateRandom` and `C_SeedRandom` are skipped. A closed session handle
+  is tried with `C_GetSessionInfo` and with `C_GenerateRandom`.
+- Tests with several threads run with as many threads as the token has
+  sessions for, and say so.
 - An output the module leaves alone, or only ORs into, after `CKR_OK` now
   fails. SoftHSM 2.6.1 does this to `CK_MECHANISM_INFO.flags` for six
   mechanisms.
@@ -214,6 +251,32 @@ These can move verdicts in an existing report.
 
 ### Fixed
 
+- A crash or early exit of the module is now reported once, as a crash, in
+  every isolation mode. The conformance report counted too few crashes, a
+  death during test setup could be a harness error, and one exit could be
+  counted twice.
+- With `--isolation none`, a module that crashed or called `exit` left the
+  old `results.json` in place, or ended with exit code 0. The run now exits
+  1, records the crash and is incomplete. For this the command now uses two
+  processes, so a debugger or tracer must follow child processes.
+- A correct module whose session handles have all bits set in the upper
+  half lost every test that needs a session.
+- The report named the vector data commit of the installed release, also
+  when the run used older data. It now names the commit recorded at run
+  time, or says that it was not recorded. A resumed run with data from two
+  commits reports `mixed`, and `test` warns about data of another commit
+  than the pinned one.
+- `differential` now refuses results that were resumed from a state file of
+  an earlier release, because their data commit is unknown. Run again
+  without `--resume`.
+- `test --resume` with a broken or empty state file now exits 2 and leaves
+  the file in place.
+- `pkcs11-check-report` ignored an unreadable `--module-issues` file and
+  exited 0. It now exits 2 and names the file.
+- Skip messages now name `pkcs11-check fetch-data` instead of a script that
+  the package does not contain.
+- `info` keeps the rows it has received when a later query of the module
+  crashes or hangs.
 - Under `pytest -n`, a finding that held a named PKCS#11 constant could end
   the whole run with an internal error.
 - A run that was interrupted, ended with an error, stopped at a failure
@@ -269,7 +332,8 @@ These can move verdicts in an existing report.
   instead of "not advertised".
 - A crash while no test was running, for example in the final
   `C_Finalize` of a test file, was lost when the other tests passed, and
-  the run could exit 0. It is now counted as a crash of that file.
+  the run could exit 0. It is now counted as a crash of that file, and a
+  hang there as a timeout.
 - `--isolation none` reported every clean run as incomplete and exited 1,
   with one invented harness error in JSON output. The records of the
   capability probe that runs first were counted as extra test sessions.
@@ -378,6 +442,8 @@ These can move verdicts in an existing report.
 - RSA-PSS vectors judge `CKR_KEY_HANDLE_INVALID` and
   `CKR_KEY_FUNCTION_NOT_PERMITTED` like the other signature vectors: an
   expected failure with the code of the module.
+
+- `pkcs11-check`, `--help` and `--version` start faster.
 
 ### Migration
 
