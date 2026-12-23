@@ -1,0 +1,228 @@
+"""``pkcs11-check test --worker-config``: what reaches the runner, and what is refused."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.cli import test_cmd
+from pkcs11_check.cli.app import app
+from pkcs11_check.core.doctor_probe import LoginProbe
+from pkcs11_check.core.preflight import CapabilityManifest
+from tests._plain_cli_runner import PlainCliRunner
+
+_LIST = """
+[[worker]]
+id = "a"
+slot = 0
+env = { DEMO_CONF = "one" }
+[[worker]]
+id = "b"
+slot = 0
+env = { DEMO_CONF = "two" }
+pin_env = "DEMO_PIN_B"
+[[worker]]
+id = "c"
+slot = 0
+env = { DEMO_CONF = "three" }
+"""
+
+
+class _Demo:
+    """Stands in for the provider processes and records what the run asks of them."""
+
+    def __init__(self) -> None:
+        self.preflights: list[tuple[str, int]] = []
+        self.logins: list[tuple[str, bytes]] = []
+        self.runs: list[dict[str, Any]] = []
+        self.failing: dict[str, dict[str, Any]] = {}
+        self.login_status: dict[str, str] = {}
+
+    def preflight(self, module: Path, **options: Any) -> CapabilityManifest:
+        conf = os.environ.get("DEMO_CONF", "none")
+        self.preflights.append((conf, options["counters"].attempt))
+        manifest = CapabilityManifest(
+            status="ok",
+            module_path=str(module),
+            requested_interface="auto",
+            interface_version="2.40",
+            slot_index=options["slot"],
+            slot_count=1,
+            mechanisms=["CKM_SHA256"],
+            selected_slot_id=7,
+            target_identity=conf if options.get("identify") else None,
+        )
+        return replace(manifest, **self.failing.get(conf, {}))
+
+    def login(self, _module: Path, **options: Any) -> LoginProbe:
+        conf = os.environ["DEMO_CONF"]
+        self.logins.append((conf, options["pin"]))
+        return LoginProbe(status=self.login_status.get(conf, "ok"), detail="demo")
+
+    def run(self, _units: Any, pytest_args: list[str], **options: Any) -> int:
+        self.runs.append({"pytest_args": pytest_args, "env": dict(os.environ), **options})
+        return 0
+
+
+@pytest.fixture()
+def demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Demo:
+    demo = _Demo()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DEMO_CONF", "caller")
+    monkeypatch.setenv("DEMO_PIN_B", "2222")
+    monkeypatch.setenv("P11TEST_PIN", "1111")
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", demo.preflight)
+    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", demo.login)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", demo.run)
+    monkeypatch.setattr(
+        test_cmd, "discover_pytest_units", lambda targets, default_root, **_: ["test_alpha.py"]
+    )
+    (tmp_path / "module.so").write_text("", encoding="utf-8")
+    (tmp_path / "workers.toml").write_text(_LIST, encoding="utf-8")
+    return demo
+
+
+def _test(*arguments: str, count: int = 2) -> Any:
+    before = dict(os.environ)
+    fixed = ["test", "--module", "module.so", "--isolation", "file", "--ignore-disabled-tests"]
+    result = PlainCliRunner().invoke(
+        app, [*fixed, "--worker-config", "workers.toml", "--workers", str(count), *arguments]
+    )
+    assert dict(os.environ) == before
+    return result
+
+
+def test_every_target_is_checked_once_and_given_to_the_runner(demo: _Demo) -> None:
+    result = _test()
+    assert result.exit_code == 0, result.output
+    assert demo.preflights == [("one", 0), ("two", 2)]
+    assert demo.logins == [("one", b"1111"), ("two", b"2222")]
+    (run,) = demo.runs
+    assert run["env"]["DEMO_CONF"] == "one" and "DEMO_PIN_B" not in run["env"]
+    assert [(w.id, w.env["DEMO_CONF"], w.env["P11TEST_PIN"]) for w in run["workers"]] == [
+        ("a", "one", "1111"),
+        ("b", "two", "2222"),
+    ]
+    assert list(run["workers"][0].pytest_args) == run["pytest_args"]
+
+
+@pytest.mark.parametrize("extra", [[], ["--resume"], ["--stop-on-failure"]])
+def test_one_worker_is_an_ordinary_run_on_the_first_target(demo: _Demo, extra: list[str]) -> None:
+    result = _test(*extra, count=1)
+    assert result.exit_code == 0, result.output
+    assert demo.preflights == [("one", 0)] and demo.logins == [("one", b"1111")]
+    assert list(demo.runs[0]["workers"]) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"status": "crashed", "error": "signal 11"}, 1),
+        ({"status": "timeout", "error": "no answer"}, 1),
+        ({"status": "error", "error": "no token"}, 2),
+        ({"status": "error", "error": "x", "reason": "module_unloadable"}, 3),
+        ({"mechanisms": []}, 2),
+        ({"target_identity": "one"}, 2),
+    ],
+)
+def test_a_second_target_that_cannot_be_used_stops_the_run_like_the_first(
+    demo: _Demo, changes: dict[str, Any], code: int
+) -> None:
+    demo.failing["two"] = changes
+    result = _test("--output", "json", "--output-file", "results.json")
+    assert result.exit_code == code, result.output
+    assert not demo.runs and not demo.logins and "b" in result.output
+    if code == 1:
+        saved = json.loads(Path("results.json").read_text(encoding="utf-8"))
+        assert saved["summary"][changes["status"]] == 1
+        assert saved["run"]["selection"]["failed_worker"] == "b"
+        assert "slot_index" not in saved["run"]["selection"]
+
+
+@pytest.mark.parametrize(("status", "code"), [("pin_incorrect", 2), ("crashed", 1)])
+def test_a_refused_login_on_a_second_target_stops_the_run(
+    demo: _Demo, status: str, code: int
+) -> None:
+    demo.login_status["two"] = status
+    result = _test(count=3)
+    assert result.exit_code == code, result.output
+    assert [conf for conf, _ in demo.logins] == ["one", "two"] and not demo.runs
+    assert "worker b" in result.output
+
+
+def test_a_target_that_answers_the_login_differently_stops_the_run(demo: _Demo) -> None:
+    demo.login_status["two"] = "pin_locked"
+    result = _test()
+    assert result.exit_code == 2 and "answer a login differently" in " ".join(result.output.split())
+    assert not demo.runs
+
+
+def test_a_target_without_a_pin_beside_one_with_a_pin_is_refused(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("P11TEST_PIN")
+    result = _test()
+    assert result.exit_code == 2 and "worker b has a PIN" in " ".join(result.output.split())
+    assert not demo.preflights and not demo.logins
+
+
+def test_the_target_is_confirmed_through_a_preflight_of_its_own(demo: _Demo) -> None:
+    assert _test().exit_code == 0
+    seen: list[dict[str, Any]] = []
+
+    def again(_module: Path, **options: Any) -> CapabilityManifest:
+        seen.append(options)
+        return replace(
+            demo.preflight(_module, counters=demo_counters, **options), target_identity="x"
+        )
+
+    demo_counters = type("Counters", (), {"attempt": -1})()
+    worker = demo.runs[0]["workers"][1]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(test_cmd, "run_preflight_subprocess", again)
+        assert worker.check(print) == "another token is in its place"
+    (options,) = seen
+    assert options["environment"]["DEMO_CONF"] == "two" and options["on_start"] is print
+    assert options["identify"] is True and options["slot"] == 0
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--resume"],
+        ["--stop-on-failure"],
+        ["--isolation", "none"],
+        ["--recover-mode", "wait"],
+        ["--wrap-key-handle", "5"],
+        ["--slot", "0"],
+        ["--uri", "pkcs11:token=A"],
+        ["--shard-plan", "plan"],
+    ],
+)
+def test_unsupported_combinations_are_refused_before_the_provider_is_asked(
+    demo: _Demo, extra: list[str]
+) -> None:
+    result = _test(*extra)
+    assert result.exit_code == 2, result.output
+    assert not demo.preflights and not demo.runs
+
+
+def test_a_missing_pin_is_refused_before_the_provider_is_asked(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEMO_PIN_B")
+    result = _test()
+    assert result.exit_code == 2 and "DEMO_PIN_B is not set" in result.output
+    assert not demo.preflights
+
+
+def test_the_number_alone_changes_nothing_and_says_so(demo: _Demo) -> None:
+    arguments = ["test", "--module", "module.so", "--isolation", "file", "--ignore-disabled-tests"]
+    result = PlainCliRunner().invoke(app, [*arguments, "--workers", "4"])
+    assert result.exit_code == 0 and "--workers needs --worker-config" in result.output
+    assert "workers" not in demo.runs[0] and demo.preflights == [("caller", 0)]
