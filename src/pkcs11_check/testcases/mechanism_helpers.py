@@ -6,6 +6,7 @@ used by all test_mech_*.py files. Avoids duplicating logic across files.
 
 from __future__ import annotations
 
+import ctypes
 import os
 from collections.abc import Callable
 from ctypes import byref
@@ -33,6 +34,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_rc5_mac_general,
     mech_salsa20,
     mech_salsa20_poly1305,
+    mech_tls_mac,
 )
 from pkcs11_check.raw.recipes import (
     gen_keypair,
@@ -45,6 +47,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_OTP_PARAMS,
     CKA_DECRYPT,
     CKA_EC_PARAMS,
     CKA_ENCRYPT,
@@ -547,6 +550,22 @@ def build_test_params(mech_id: int, recipe: ParamRecipe) -> Any:
     elif style == "mac_general":
         mac_len = d.get("mac_len", 8)
         return mech_ulong(CKM(mech_id), mac_len)
+    elif style == "t_bits":
+        # SHA-512/t: CK_MAC_GENERAL_PARAMS holds t in bits, not an output length.
+        return mech_ulong(CKM(mech_id), d["t_bits"])
+    elif style == "bytes":
+        # A fixed small structure, e.g. CK_VERSION or a WTLS version byte.
+        return mech_bytes(CKM(mech_id), d["value"])
+    elif style == "otp":
+        # CK_OTP_PARAMS with no entries: pParams NULL, ulCount 0.
+        return mech_bytes(CKM(mech_id), bytes(ctypes.sizeof(CK_OTP_PARAMS)))
+    elif style == "tls_mac":
+        return mech_tls_mac(
+            CKM(mech_id),
+            _resolve_const(d["prf_hash"]),
+            d["mac_len"],
+            1,  # server
+        )
     elif style == "pbe":
         password = b"test1234"
         salt = os.urandom(8)

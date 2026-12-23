@@ -185,6 +185,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=CKF_GENERATE,
         notes="TLS pre-master secret generation: requires TLS version param",
+        param_recipe=ParamRecipe("bytes", {"value": b"\x03\x03"}),
     )
 
     registry[CKM_TLS12_MASTER_KEY_DERIVE] = MechConfig(
@@ -255,6 +256,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
         notes="TLS MAC: requires CK_TLS_MAC_PARAMS (hash alg + label)",
+        param_recipe=ParamRecipe("tls_mac", {"prf_hash": "CKM_SHA256", "mac_len": 12}),
     )
 
     registry[CKM_TLS_KDF] = MechConfig(
@@ -275,6 +277,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
         notes="TLS 1.2 MAC: requires hash algorithm parameter",
+        param_recipe=ParamRecipe("tls_mac", {"prf_hash": "CKM_SHA256", "mac_len": 12}),
     )
 
     registry[CKM_TLS12_KDF] = MechConfig(
@@ -299,6 +302,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=CKF_GENERATE,
         notes="SSL 3.0 pre-master secret generation: requires TLS version param",
+        param_recipe=ParamRecipe("bytes", {"value": b"\x03\x00"}),
     )
 
     registry[CKM_SSL3_MASTER_KEY_DERIVE] = MechConfig(
@@ -339,6 +343,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
         notes="SSL 3.0 MD5 MAC: requires CK_MAC_GENERAL_PARAMS for output length",
+        param_recipe=ParamRecipe("mac_general", {"mac_len": 8}),
     )
 
     registry[CKM_SSL3_SHA1_MAC] = MechConfig(
@@ -349,6 +354,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
         notes="SSL 3.0 SHA-1 MAC: requires CK_MAC_GENERAL_PARAMS for output length",
+        param_recipe=ParamRecipe("mac_general", {"mac_len": 8}),
     )
 
     # ---------------------------------------------------------------------------
@@ -427,6 +433,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=CKF_GENERATE,
         notes="WTLS pre-master secret generation",
+        param_recipe=ParamRecipe("bytes", {"value": b"\x01"}),
     )
 
     registry[CKM_WTLS_MASTER_KEY_DERIVE] = MechConfig(

@@ -198,6 +198,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=CKF_DERIVE,
         notes="DES-ECB key derivation: derive key by DES-ECB encrypting data",
+        param_required=True,
     )
 
     registry[CKM_DES_CBC_ENCRYPT_DATA] = MechConfig(
@@ -330,6 +331,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=CKF_DERIVE,
         notes="3DES-ECB key derivation: derive key by 3DES-ECB encrypting data",
+        param_required=True,
     )
 
     registry[CKM_DES3_CBC_ENCRYPT_DATA] = MechConfig(

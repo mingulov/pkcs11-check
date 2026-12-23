@@ -434,6 +434,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         expected_flags=CKF_DERIVE,
         notes="AES-ECB key derivation: derive key by AES-ECB encrypting data",
+        param_required=True,
     )
 
     registry[CKM_AES_CBC_ENCRYPT_DATA] = MechConfig(

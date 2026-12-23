@@ -753,6 +753,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         expected_flags=_ENC_DEC,
         vector_file="skipjack_ecb64.json",
         notes="Skipjack-ECB64: 8-byte block ECB mode",
+        param_required=True,
+        param_recipe=_iv24,
     )
 
     registry[CKM_SKIPJACK_CBC64] = MechConfig(
@@ -889,6 +891,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=_ENC_DEC,
         notes="Baton-ECB128: 128-bit (16-byte) block ECB mode",
+        param_required=True,
+        param_recipe=_iv24,
     )
 
     registry[CKM_BATON_ECB96] = MechConfig(
@@ -901,6 +905,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=_ENC_DEC,
         notes="Baton-ECB96: 96-bit (12-byte) block ECB mode",
+        param_required=True,
+        param_recipe=_iv24,
     )
 
     registry[CKM_BATON_CBC128] = MechConfig(
@@ -926,6 +932,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=_ENC_DEC,
         notes="Baton counter mode stream cipher",
+        param_required=True,
+        param_recipe=_iv24,
     )
 
     registry[CKM_BATON_SHUFFLE] = MechConfig(
@@ -937,6 +945,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=_ENC_DEC,
         notes="Baton shuffle mode",
+        param_required=True,
+        param_recipe=_iv24,
     )
 
     registry[CKM_BATON_WRAP] = MechConfig(
@@ -971,6 +981,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=_ENC_DEC,
         notes="Juniper-ECB128: 128-bit (16-byte) block ECB mode",
+        param_required=True,
+        param_recipe=_iv24,
     )
 
     registry[CKM_JUNIPER_CBC128] = MechConfig(
@@ -996,6 +1008,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=_ENC_DEC,
         notes="Juniper counter mode stream cipher",
+        param_required=True,
+        param_recipe=_iv24,
     )
 
     registry[CKM_JUNIPER_SHUFFLE] = MechConfig(
@@ -1007,6 +1021,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_fixed,
         expected_flags=_ENC_DEC,
         notes="Juniper shuffle mode",
+        param_required=True,
+        param_recipe=_iv24,
     )
 
     registry[CKM_JUNIPER_WRAP] = MechConfig(
