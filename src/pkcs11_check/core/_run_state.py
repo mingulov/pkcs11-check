@@ -372,6 +372,28 @@ def _reconcile_recovery_attempts(
         _delete_unit_report_record_cache(path, target)
 
 
+def _load_dead_tests(raw: object) -> dict[str, dict[str, Any]]:
+    """Read the remembered crashes and hangs; a damaged part is left out."""
+    found: dict[str, dict[str, Any]] = {}
+    for unit, saved in raw.items() if isinstance(raw, dict) else ():
+        if not isinstance(saved, dict):
+            continue
+        tests, counts = saved.get("tests"), saved.get("counts")
+        if isinstance(tests, list) and isinstance(counts, dict):
+            found[unit] = {
+                **saved,
+                "tests": [
+                    entry
+                    for entry in tests
+                    if isinstance(entry, dict)
+                    and isinstance(entry.get("nodeid"), str)
+                    and isinstance(entry.get("outcome"), str)
+                ],
+                "counts": {key: n for key, n in counts.items() if type(n) is int and n >= 0},
+            }
+    return found
+
+
 def load_run_state(path: Path) -> FileRunState | None:
     """Load a resumable runner state from disk."""
     if not path.exists():
@@ -418,12 +440,6 @@ def load_run_state(path: Path) -> FileRunState | None:
         if isinstance(raw_recovery_events, list)
         else []
     )
-    raw_dead_tests = raw.get("dead_tests")
-    dead_tests = {
-        unit: [dict(entry) for entry in entries if isinstance(entry, Mapping)]
-        for unit, entries in (raw_dead_tests.items() if isinstance(raw_dead_tests, dict) else ())
-        if isinstance(entries, list)
-    }
     raw_counters_dir = raw.get("counters_dir")
     raw_module_snapshot = raw.get("module_snapshot")
     raw_run_started = raw.get("run_started_at")
@@ -455,7 +471,7 @@ def load_run_state(path: Path) -> FileRunState | None:
             and raw.get("process_observations_complete") is True
             and observations_well_formed
         ),
-        dead_tests=dead_tests,
+        dead_tests=_load_dead_tests(raw.get("dead_tests")),
         attempt_history=attempt_history,
         recovery_events=recovery_events,
         counters_dir=raw_counters_dir if isinstance(raw_counters_dir, str) else None,

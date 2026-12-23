@@ -1278,7 +1278,7 @@ class TestCheckValue:
             )
             expected_kcv, oracle = zero_key_kcv, "AES-128(key=00..00, plaintext=00..00)[:3]"
             if value != key_material:
-                encryptor = Cipher(algorithms.AES(value), modes.ECB()).encryptor()
+                encryptor = Cipher(algorithms.AES(value), modes.ECB()).encryptor()  # nosec B305
                 expected_kcv = encryptor.update(bytes(16))[:3]
                 oracle = "AES-128(key=CKA_VALUE of the generated key, plaintext=00..00)[:3]"
             kcv: Any = MISSING_ATTRIBUTE

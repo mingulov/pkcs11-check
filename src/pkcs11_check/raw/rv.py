@@ -83,6 +83,8 @@ class Asked(NamedTuple):
     whole: tuple[object, ...] = ()
     #: A key that it used has a list of allowed mechanisms without this one.
     forbidden: bool = False
+    #: The mechanism parameter has data that is not compared, such as an IV.
+    has_data: bool = False
 
 
 class _LastCall(threading.local):
@@ -330,7 +332,10 @@ def expect_rv(
         error.called, error.mechanism = seen[0][:2]
         error.accepted_before = was_accepted(seen[0], rv)
         if request is None and int(rv) in REFUSAL_RVS and _is_operation(seen[0]):
-            error.contradicts = bool(seen[0].whole) and _is_accepted_kind(tuple(seen[0]))
+            # The module may dislike an IV, for example because it was used before.
+            of_the_data = seen[0].has_data and int(rv) == int(CKR_MECHANISM_PARAM_INVALID)
+            if seen[0].whole and not of_the_data:
+                error.contradicts = _is_accepted_kind(tuple(seen[0]))
     if request is not None:
         gone = int(rv) in _ABOUT_THE_MECHANISM and error.accepted_before
         same = int(rv) in REFUSAL_RVS and _is_accepted_kind(request)

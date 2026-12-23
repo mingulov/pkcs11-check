@@ -232,7 +232,8 @@ def judge(workload: str, result: dict[str, Any]) -> None:
 
 def _check_session_refusal(rs: Any, result: dict[str, Any]) -> None:
     """Compare a refused session of the child with what the token declares."""
-    if result.get("alone") == "refused" and result["rv"] == CKR_SESSION_COUNT:
+    refused = result.get("alone") == "refused" and result["function"] == "C_OpenSession"
+    if refused and result["rv"] == CKR_SESSION_COUNT:
         check_session_count_refusal(rs.raw, rs.slot_id, flags=READ_ONLY)
         pytest.skip(NO_FURTHER_SESSION)
     if "session_refusal" not in result:

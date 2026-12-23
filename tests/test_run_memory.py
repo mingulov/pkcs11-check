@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import datetime
+import itertools
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -306,6 +308,7 @@ def test_a_run_with_a_module_uses_the_folder_of_the_run(tmp_path: Path) -> None:
             env={**os.environ, COUNTERS_DIR_ENV: str(tmp_path / "run")},
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=120,
         )
         assert f"SHARED {shared}" in done.stdout, done.stdout + done.stderr
@@ -507,16 +510,66 @@ def test_a_direct_import_counts_for_a_negotiated_one(tmp_path: Path) -> None:
         _import(_Importer(broken=True), bytes(range(32)))
 
 
-def test_an_object_of_this_process_may_be_a_duplicate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("key_class", [ck.CKO_DATA, ck.CKO_PUBLIC_KEY])
+def test_an_object_that_this_process_has_may_be_a_duplicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key_class: Any
 ) -> None:
+    """Another process told about it first, and then this one made an equal object."""
     _another_process(tmp_path)
-    module: Any = _Importer()
-    data = {ck.CKA_CLASS: ck.CKO_DATA, ck.CKA_TOKEN: False, ck.CKA_VALUE: b"some data"}
-    recipes.create_object(module, 1, data)
+    data = {
+        ck.CKA_CLASS: key_class,
+        ck.CKA_KEY_TYPE: ck.CKK_EC,
+        ck.CKA_TOKEN: False,
+        ck.CKA_LABEL: "a name",
+        ck.CKA_START_DATE: datetime.date(2026, 1, 2),
+        ck.CKA_ALLOWED_MECHANISMS: [ck.CKM_ECDSA],
+        ck.CKA_VALUE: b"some data",
+    }
+    recipes.create_object(_Importer(), 1, data)
     assert shared_objects.find_object(1, data) is None
     monkeypatch.setattr(os, "getpid", lambda: -1)
-    assert shared_objects.find_object(1, data) == data
+    assert shared_objects.find_object(1, data) is None
+    _another_process(tmp_path)
+    assert shared_objects.find_object(1, data) is not None
+
+
+def test_a_refused_iv_contradicts_nothing() -> None:
+    """A module may refuse an IV that it has seen before, but not the key it took."""
+    _another_process(None)
+    cbc = mech_bytes(ck.CKM_AES_CBC, bytes(16))
+    assert _init(ck.CKR_OK, cbc) is None
+    assert not _init(ck.CKR_MECHANISM_PARAM_INVALID, cbc).contradicts
+    assert _init(ck.CKR_KEY_SIZE_RANGE, cbc).contradicts
+    pss = _pss(32)
+    assert _init(ck.CKR_OK, pss, function="C_SignInit") is None
+    assert _init(ck.CKR_MECHANISM_PARAM_INVALID, pss, function="C_SignInit").contradicts
+
+
+def test_sessions_may_close_while_other_threads_make_keys() -> None:
+    _another_process(None)
+    stop = threading.Event()
+
+    def make() -> None:
+        for handle in itertools.cycle(range(10, 3000)):
+            if stop.is_set():
+                return
+            known_state.new_handle(2, handle)
+            known_state.session_opened(10_000 + handle, 0, True)
+            if handle % 2:
+                known_state.handle_gone(handle)
+                known_state.sessions.pop(10_000 + handle, None)
+
+    makers = [threading.Thread(target=make) for _ in range(4)]
+    for maker in makers:
+        maker.start()
+    try:
+        for session in range(5000, 5300):
+            known_state.session_opened(session, 0, True)
+            known_state.session_closed(session)
+    finally:
+        stop.set()
+        for maker in makers:
+            maker.join()
 
 
 def test_a_process_tells_about_a_few_sizes_only(tmp_path: Path) -> None:
@@ -541,6 +594,7 @@ def test_an_object_is_sent_again_as_it_was(tmp_path: Path, monkeypatch: pytest.M
         ck.CKA_ALLOWED_MECHANISMS: [int(ck.CKM_RSA_PKCS)],
     }
     recipes.create_object(module, 1, sent)
+    _another_process(tmp_path)
     monkeypatch.setattr(os, "getpid", lambda: -1)
     found = shared_objects.find_object(1, sent)
     assert found == {**sent, ck.CKA_START_DATE: "20260102"}

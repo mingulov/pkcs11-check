@@ -221,6 +221,7 @@ def test_two_sessions_fit_a_token_with_two_after_making_room() -> None:
     assert token.closed == [FIXTURE_SESSION]
 
 
+NO_PIN = SimpleNamespace(pin=None)
 PIN_TESTS = [
     (test_pin.TestWrongPIN, "test_wrong_pin_rejected"),
     (test_pin.TestWrongPIN, "test_wrong_pin_does_not_reveal_objects"),
@@ -231,14 +232,14 @@ PIN_TESTS = [
 @pytest.mark.parametrize(("cls", "name"), PIN_TESTS)
 def test_pin_tests_run_in_the_only_session(cls: type, name: str) -> None:
     token = Token(1)
-    getattr(cls(), name)(_rs(token))
+    getattr(cls(), name)(_rs(token), *([NO_PIN] if cls is test_pin.TestWrongPIN else []))
     _only_own(token)
     assert classification.get_records() == []
 
 
 @pytest.mark.parametrize("says", ODD, ids=ODD_IDS)
 def test_pin_tests_go_on_after_an_odd_refusal(says: tuple[int, int]) -> None:
-    test_pin.TestWrongPIN().test_wrong_pin_rejected(_rs(Token(1, says=says)))
+    test_pin.TestWrongPIN().test_wrong_pin_rejected(_rs(Token(1, says=says)), NO_PIN)
     _only_noted()
 
 

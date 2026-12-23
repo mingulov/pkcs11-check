@@ -24,7 +24,7 @@ from pkcs11_check.raw.recipes import (
     describe_request,
     destroy_quietly,
     pack_attrs,
-    read_attributes,
+    told_attribute,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -129,7 +129,7 @@ def _generate(raw: Any, sh: int, key_type: int, size: int, attrs: Mapping[Any, A
     if CKA_VALUE_LEN in asked:
         made: Any = None
         try:
-            made = read_attributes(raw, sh, key.value, [CKA_VALUE_LEN]).get(CKA_VALUE_LEN)
+            made = told_attribute(raw, sh, key.value, CKA_VALUE_LEN)
         except CkrAssertionError:
             destroy_quietly(raw, sh, key.value)
             raise
@@ -169,7 +169,7 @@ def _generate_readable(
         return None
     given = False
     try:
-        value = read_attributes(raw, sh, key, [CKA_VALUE]).get(CKA_VALUE)
+        value = told_attribute(raw, sh, key, CKA_VALUE)
         given = isinstance(value, bytes) and bool(value)
     finally:
         if not given:

@@ -448,6 +448,7 @@ def test_a_child_without_any_session_reports_the_refusal(
 ) -> None:
     result = _child(_Module(most=0), "digest", monkeypatch, capsys)
     assert (result["alone"], result["rv"]) == ("refused", int(CKR_SESSION_COUNT))
+    assert result["function"] == "C_OpenSession"
 
 
 class _TokenInfo:
@@ -499,9 +500,18 @@ def test_the_parent_reads_nothing_without_a_refusal(monkeypatch: pytest.MonkeyPa
     assert _parent(monkeypatch, _CLEAN, 2).reads == 0
 
 
+@pytest.mark.parametrize("function", ["C_GenerateKey", "C_Login", ""])
+def test_the_code_of_a_session_limit_from_another_function_is_no_skip(
+    monkeypatch: pytest.MonkeyPatch, function: str
+) -> None:
+    result = {"alone": "refused", "rv": int(CKR_SESSION_COUNT), "function": function}
+    with pytest.raises(pytest.xfail.Exception):
+        _parent(monkeypatch, result, 9)
+
+
 def test_no_session_for_the_child_is_a_checked_skip(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_notes()
-    result = {"alone": "refused", "rv": int(CKR_SESSION_COUNT), "function": ""}
+    result = {"alone": "refused", "rv": int(CKR_SESSION_COUNT), "function": "C_OpenSession"}
     with pytest.raises(pytest.skip.Exception, match="no further session"):
         _parent(monkeypatch, result, 9)
     assert any("but the token declares" in note.description for note in get_notes())

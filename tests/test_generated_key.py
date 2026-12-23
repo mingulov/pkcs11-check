@@ -21,7 +21,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     compliance.clear_notes()
     classification.clear()
     before = set(ever_accepted)
-    monkeypatch.setattr(gk, "read_attributes", lambda *_a: {ck.CKA_VALUE_LEN: 32})
+    monkeypatch.setattr(gk, "told_attribute", lambda *_a: {ck.CKA_VALUE_LEN: 32})
     yield
     classification.clear()
     compliance.clear_notes()
@@ -134,7 +134,9 @@ def test_a_key_type_without_generation_keeps_the_verdict() -> None:
 def test_the_value_is_read_back_when_a_test_compares_with_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(gk, "read_attributes", lambda *_a: {ck.CKA_VALUE: b"v" * 32})
+    monkeypatch.setattr(
+        gk, "told_attribute", lambda *a: b"v" * 32 if a[-1] == ck.CKA_VALUE else None
+    )
     given = gk.secret_key_with_known_value(
         _rs(_Raw()), lambda: 5, key_type=ck.CKK_AES, value=b"i" * 32
     )
@@ -150,7 +152,7 @@ def test_a_generated_key_of_another_size_fails(
     monkeypatch: pytest.MonkeyPatch, known_value: bool
 ) -> None:
     made = {ck.CKA_VALUE: b"v" * 16} if known_value else {ck.CKA_VALUE_LEN: 16}
-    monkeypatch.setattr(gk, "read_attributes", lambda *_a: made)
+    monkeypatch.setattr(gk, "told_attribute", lambda *a: made.get(a[-1]))
     raw = _Raw()
     with pytest.raises(pytest.fail.Exception, match="a key of 16 bytes, but was asked for 32"):
         if known_value:
@@ -167,7 +169,7 @@ def test_a_generated_key_of_another_size_fails(
 def test_a_length_that_the_module_does_not_tell_proves_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(gk, "read_attributes", lambda *_a: {})
+    monkeypatch.setattr(gk, "told_attribute", lambda *_a: None)
     assert _get(_Raw(), _raising(_refusal())) == 77
 
 
@@ -175,7 +177,7 @@ def test_a_broken_read_of_the_length_is_not_hidden(monkeypatch: pytest.MonkeyPat
     def refuse(*_a: Any) -> Any:
         expect_rv(ck.CKR_DEVICE_ERROR, ck.CKR_OK, operation="C_GetAttributeValue")
 
-    monkeypatch.setattr(gk, "read_attributes", refuse)
+    monkeypatch.setattr(gk, "told_attribute", refuse)
     raw = _Raw()
     with pytest.raises(CkrAssertionError) as caught:
         _get(raw, _raising(_refusal()))
@@ -185,7 +187,7 @@ def test_a_broken_read_of_the_length_is_not_hidden(monkeypatch: pytest.MonkeyPat
 def test_an_unreadable_value_keeps_the_verdict_of_the_import(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(gk, "read_attributes", lambda *_a: {})
+    monkeypatch.setattr(gk, "told_attribute", lambda *_a: None)
     raw, exc = _Raw(), _refusal()
     with pytest.raises(CkrAssertionError) as caught:
         gk.secret_key_with_known_value(
@@ -214,7 +216,7 @@ def test_a_probe_process_leaves_a_wrong_size_to_its_parent(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], known_value: bool
 ) -> None:
     made = {ck.CKA_VALUE: b"v" * 16} if known_value else {ck.CKA_VALUE_LEN: 16}
-    monkeypatch.setattr(gk, "read_attributes", lambda *_a: made)
+    monkeypatch.setattr(gk, "told_attribute", lambda *a: made.get(a[-1]))
     generate = gk.probe_readable_instead if known_value else gk.probe_generated_instead
     raw: Any = _Raw()
     with pytest.raises(SystemExit) as ended:

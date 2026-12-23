@@ -136,16 +136,17 @@ def session_opened(session: int, slot: int, writable: bool) -> None:
 
 def session_closed(session: int) -> None:
     """The module may use the handles of ``session`` again; its last one ends the login."""
-    for handle in [h for h, home in _key_sessions.items() if home == session]:
+    # Other threads may add keys and sessions meanwhile: list() copies in one step.
+    for handle in [h for h, home in list(_key_sessions.items()) if home == session]:
         handle_gone(handle)
     slot, _ = sessions.pop(session, (None, False))
-    if slot is not None and all(other != slot for other, _ in sessions.values()):
+    if slot is not None and all(other != slot for other, _ in list(sessions.values())):
         logins.pop(slot, None)
 
 
 def all_sessions_closed(slot: int | None) -> None:
     """Every session of ``slot`` was closed, or of all slots with None."""
-    for session in [s for s, (its, _) in sessions.items() if slot in (None, its)]:
+    for session in [s for s, (its, _) in list(sessions.items()) if slot in (None, its)]:
         session_closed(session)
     for facts in (key_facts, key_rules, _key_sessions):
         facts.clear()
