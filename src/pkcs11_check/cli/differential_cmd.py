@@ -227,8 +227,22 @@ def _check_sibling(report_path: Path, *, verify_provenance: bool) -> ProvenanceF
     if not verify_provenance:
         return None
     if (fingerprint := provenance_fingerprint(payload)) is None:
+        if _names_resumed_data(payload):
+            raise ValueError(
+                f"a resumed run does not have one known test data version for all of its "
+                f"results: {results_path}. Run that provider again without --resume, or "
+                "pass --allow-unverified-provenance."
+            )
         raise ValueError(f"incomplete framework/test-data provenance: {results_path}")
     return fingerprint
+
+
+def _names_resumed_data(payload: Mapping[str, Any]) -> bool:
+    provenance = payload.get("provenance")
+    entries = provenance.get("test_data") if isinstance(provenance, Mapping) else None
+    return isinstance(entries, list) and any(
+        isinstance(entry, Mapping) and "used_commits" in entry for entry in entries
+    )
 
 
 def differential_command(

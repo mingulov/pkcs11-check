@@ -724,7 +724,7 @@ def data_commit(entry: Mapping[str, Any]) -> str | None:
     fetched = entry.get("fetched")
     commit = fetched.get("commit") if isinstance(fetched, Mapping) else None
     commit = commit or entry.get("fetched_commit")
-    return commit if isinstance(commit, str) and commit else None
+    return commit if isinstance(commit, str) and commit.strip() else None
 
 
 def _present_data(provenance: Mapping[str, Any] | None) -> list[Mapping[str, Any]] | None:
@@ -751,12 +751,19 @@ def note_data_used(
     that nothing is known, as in a state file from an earlier release.
     """
     present = _present_data(provenance)
-    if present is None:
+    if present is None or provenance is None:
         return None
     noted = {name: list(commits) for name, commits in (used or {}).items()}
+    there = {entry["name"] for entry in present}
+    for entry in provenance["test_data"]:
+        # An empty list says that the invocation ran without this set.
+        if entry.get("name") and entry["name"] not in there:
+            commits = noted.setdefault(entry["name"], [])
+            if used is None and earlier_results:
+                commits.append(None)  # an earlier release did not record it
     for entry in present:
         commits = noted.setdefault(entry["name"], [])
-        if used is None and earlier_results:
+        if used is None and earlier_results and None not in commits:
             commits.append(None)
         if (commit := data_commit(entry)) not in commits:
             commits.append(commit)
@@ -777,10 +784,15 @@ def with_data_used(
     out = copy.deepcopy(provenance)
     for entry in out["test_data"]:
         name = entry.get("name")
-        commits = [None] if used is None else list(used.get(name, ()))
-        if used is None and entry.get("present") is False:
-            continue
-        if not commits or commits == [data_commit(entry)]:
+        if used is None:
+            if entry.get("present") is False:
+                continue
+            commits: list[str | None] = [None]
+        elif name in used:
+            commits = list(used[name])
+        else:
+            continue  # nothing ran
+        if commits == [data_commit(entry)] or (not commits and entry.get("present") is False):
             continue
         # The receipt on disk now does not describe all the results.
         entry.pop("fetched", None)

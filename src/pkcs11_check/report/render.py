@@ -111,6 +111,8 @@ def _data_handle(entry: dict[str, Any]) -> str:
     name = entry["name"]
     used = entry.get("used_commits")
     commits = used if isinstance(used, list) else [data_commit(entry)]
+    if not commits:
+        return f"{name} (not used by this run)"
     known = [str(commit)[:8] for commit in commits if commit]
     if not known:
         return f"{name} (commit not recorded)"

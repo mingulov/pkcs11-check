@@ -10,8 +10,9 @@ from typing import Any
 import pytest
 from rich.console import Console
 
+from pkcs11_check.cli.differential_cmd import _check_sibling
 from pkcs11_check.core import file_runner
-from pkcs11_check.core.differential import provenance_fingerprint
+from pkcs11_check.core.differential import provenance_fingerprint, provenance_fingerprints_agree
 from pkcs11_check.core.file_runner import IsolatedReportConfig, run_isolated_pytest_units
 from pkcs11_check.report.render import _provenance_line
 
@@ -53,6 +54,8 @@ class _Run:
         self.state = tmp_path / "state.json"
         self.results = tmp_path / "results.json"
         self.output = ""
+        self.absent: list[str] = []
+        self.extra = ""
 
     def __call__(self, commit: str | None, *, resume: bool) -> str:
         """Run with data of this commit; return the report's data line."""
@@ -68,11 +71,20 @@ class _Run:
             stop_on_failure=False,
             console=Console(file=console, force_terminal=False, width=1000),
             granularity="file",
-            provenance=_provenance(commit),
+            provenance=self.provenance(commit),
         )
         self.output = console.getvalue()
         payload = json.loads(self.results.read_text(encoding="utf-8"))
         return _provenance_line(payload["provenance"])
+
+    def provenance(self, commit: str | None) -> dict[str, Any]:
+        """The data on disk: acvp, plus sets that are absent or fetched later."""
+        out = _provenance(commit)
+        out["test_data"] += [{"name": n, "commit": _OLD, "present": False} for n in self.absent]
+        if self.extra:
+            entry = {"name": self.extra, "commit": _OLD, "present": True}
+            out["test_data"].append({**entry, "fetched": {"commit": "d" * 40}})
+        return out
 
     def forget_last_unit(self) -> None:
         state = json.loads(self.state.read_text(encoding="utf-8"))
@@ -137,3 +149,67 @@ def test_results_of_two_commits_are_not_compared_across_providers() -> None:
     assert provenance_fingerprint(payload) is not None
     entry["used_commits"] = [_OLD, _NEW]
     assert provenance_fingerprint(payload) is None
+
+
+@pytest.mark.parametrize("field", ["fetched", "fetched_commit"])
+def test_other_fetched_commit_does_not_compare_equal_to_the_pin(field: str) -> None:
+    def fingerprint(commit: str) -> Any:
+        entry: dict[str, Any] = {
+            "name": "acvp",
+            "repo": "r",
+            "commit": _NEW,
+            "archive_sha256": "0",
+            "present": True,
+        }
+        entry[field] = {"commit": commit} if field == "fetched" else commit
+        framework = {"version": "1", "dirty": False}
+        return provenance_fingerprint(
+            {"provenance": {"framework": framework, "test_data": [entry]}}
+        )
+
+    assert provenance_fingerprints_agree([fingerprint(_NEW), fingerprint(_NEW)])
+    assert not provenance_fingerprints_agree([fingerprint(_OLD), fingerprint(_NEW)])
+
+
+def test_data_fetched_after_the_run_is_not_reported_as_used(run: _Run) -> None:
+    run.absent = ["cctv"]
+    run(_OLD, resume=False)
+    run.absent = []
+    run.extra = "cctv"
+    line = run(_OLD, resume=True)
+    assert line == f"data: acvp@{_OLD[:8]}, cctv (not used by this run)"
+    assert run(_OLD, resume=True) == line
+
+
+def test_data_absent_throughout_stays_left_out(run: _Run) -> None:
+    run.absent = ["cctv"]
+    run(_OLD, resume=False)
+    assert run(_OLD, resume=True) == f"data: acvp@{_OLD[:8]}"
+
+
+def test_old_state_does_not_claim_that_absent_data_was_unused(run: _Run) -> None:
+    run.absent = ["cctv"]
+    run(_OLD, resume=False)
+    run.drop_data_field()
+    run.forget_last_unit()
+    run(_OLD, resume=True)
+    run.absent, run.extra = [], "cctv"
+    assert "cctv (commit not recorded)" in run(_OLD, resume=True)
+
+
+def test_differential_says_what_to_do_about_a_resumed_run(tmp_path: Path) -> None:
+    results = tmp_path / "results.json"
+    entry = {"name": "acvp", "present": True, "used_commits": [None]}
+    results.write_text(
+        json.dumps(
+            {
+                "summary": {"incomplete": False},
+                "provenance": {"framework": {"version": "1"}, "test_data": [entry]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    log = tmp_path / "report.jsonl"
+    log.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="without --resume.*--allow-unverified-provenance"):
+        _check_sibling(log, verify_provenance=True)

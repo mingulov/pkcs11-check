@@ -19,6 +19,7 @@ from typing import Any
 from pkcs11_check.core._report_records import _outcome_is_higher
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.report_log import map_report_record_outcome
+from pkcs11_check.provenance import data_commit
 
 # Test-level (node-id) verdict -> broad comparison class. Distinct from
 # compare_results.status_class, which maps unit-level statuses. "xfail" is kept its own
@@ -100,12 +101,9 @@ def provenance_fingerprint(payload: Mapping[str, Any]) -> ProvenanceFingerprint 
         # neither erase a pin conflict (the GX4 override did) nor hide
         # a genuine install fork. Blank/non-string receipt fields read
         # as unknown, never as values.
-        recorded_commit: str | None = None
+        recorded_commit = data_commit(item)
         recorded_archive: str | None = None
         if isinstance(fetched, Mapping):
-            fetched_commit = fetched.get("commit")
-            if isinstance(fetched_commit, str) and fetched_commit.strip():
-                recorded_commit = fetched_commit
             fetched_archive = fetched.get("archive_sha256")
             if isinstance(fetched_archive, str) and fetched_archive.strip():
                 recorded_archive = fetched_archive
