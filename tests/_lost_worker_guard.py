@@ -7,8 +7,9 @@ worker. The controller then exits 0 where a serial run fails.
 
 So a worker turns an exception in a closing hook into its own abnormal exit, and the
 controller checks the exit status of every worker process once all of them have ended.
-The traceback travels in a file, because a worker has no usable stderr on Windows. An error
-after the closing hooks goes there too, and so does the stack of a worker that takes long to exit.
+The traceback travels in a file, because a worker has no usable stderr on Windows. So does
+the stack of a worker that takes long to exit after the closing hooks, and an exception that ends
+its interpreter. An error in an ``atexit`` callback does not end it and stays silent.
 xdist gives a worker 5 seconds to finish and 10 to exit; a slower one counts as lost.
 An error in a ``config.add_cleanup`` callback of a worker stays silent. The hooks are
 inert without xdist.
@@ -35,7 +36,7 @@ _NODES: pytest.StashKey[list[Any]] = pytest.StashKey()
 _REPORTS: pytest.StashKey[tempfile.TemporaryDirectory[str]] = pytest.StashKey()
 _REPORT_FILE = "closing_error_file"
 _CLOSING_HOOK_FAILED = 70
-_SLOW_EXIT = 4  # seconds; execnet interrupts a worker after 5
+_SLOW_EXIT = 4  # seconds; the controller kills a worker after 10
 
 
 def _is_worker(config: pytest.Config) -> bool:
@@ -46,7 +47,10 @@ def _is_worker(config: pytest.Config) -> bool:
 def pytest_configure_node_lost_worker(node: Any) -> None:
     stash = node.config.stash
     if _REPORTS not in stash:
-        stash[_REPORTS] = tempfile.TemporaryDirectory(prefix="pkcs11-check-workers-")
+        stash[_REPORTS] = tempfile.TemporaryDirectory(
+            prefix="pkcs11-check-workers-",
+            ignore_cleanup_errors=True,  # Windows: a killed worker can still hold its file
+        )
     node.workerinput[_REPORT_FILE] = str(Path(stash[_REPORTS].name) / node.gateway.id)
 
 
