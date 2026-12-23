@@ -3297,6 +3297,18 @@ def _write_final_reports(
     return merged_details, reports_incomplete or without_result.total > 0
 
 
+def _print_units_without_result(
+    console: Console, units: int, tests: Sequence[int | None], *, stopped: bool
+) -> None:
+    """Say how many units have no final result and why; ``tests`` are their known tests."""
+    if not units:
+        return
+    known = [number for number in tests if number is not None]
+    count = f" with {sum(known)} test(s)" if len(known) == len(tests) == units else ""
+    why = "the run stopped at a failure" if stopped else "the run ended before they were finished"
+    console.print(f"[red]INCOMPLETE[/red] {units} test unit(s){count}: no final result, {why}")
+
+
 def _print_tests_without_result(
     console: Console, without_result: WithoutResult, *, isolation_hint: bool
 ) -> None:
@@ -5361,6 +5373,7 @@ def _run_isolated_pytest_units_impl(
         return None
 
     pool: WorkerPool | None = None
+    stopped: int | None = None
     try:
         if workers:
             pool = WorkerPool(workers, console, kill_tree=_kill_process_tree)
@@ -5391,7 +5404,16 @@ def _run_isolated_pytest_units_impl(
         left = without_result()
         if profile_unstarted:
             left = replace(left, units=0)  # the report counts these as unstarted
-        _print_tests_without_result(console, left, isolation_hint=granularity == "file")
+        waiting = units_remaining_for_resume(units, state)
+        _print_units_without_result(
+            console,
+            left.units,
+            [None if (tests := tests_of(unit)) is None else len(tests) for unit in waiting],
+            stopped=stopped is not None,
+        )
+        _print_tests_without_result(
+            console, left, isolation_hint=granularity == "file" and not stop_on_failure
+        )
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,

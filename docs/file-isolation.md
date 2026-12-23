@@ -284,6 +284,9 @@ If the tests of the file cannot be collected, their number is unknown. The file 
 one unfinished unit. The exit code stays that of the crash or timeout. A resumed run does not run
 these tests and reports them again.
 
+Units that never started, because the run stopped at a failure or was cut off, have a console line
+of their own with the reason. A resumed run does run them.
+
 ## Scope And Limits
 
 - `--sessions` is ignored in isolated modes.
