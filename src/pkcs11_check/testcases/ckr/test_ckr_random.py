@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
+from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
 pytestmark = pytest.mark.access
@@ -33,6 +34,7 @@ class TestSeedRandomErrors:
         seed = (ctypes.c_ubyte * 32)(*([0x42] * 32))
         rv = rs.raw.C_SeedRandom(rs.sh, seed, 32)
         if rv != CKR_OK:
+            skip_if_no_generator(rs, rv)
             classify_negative_rv(
                 rv,
                 (CKR_RANDOM_SEED_NOT_SUPPORTED, CKR_FUNCTION_NOT_SUPPORTED),
@@ -49,6 +51,7 @@ class TestGenerateRandomErrors:
         rs = p11_raw_session
         buf = (ctypes.c_ubyte * 1)()  # minimal buffer
         rv = rs.raw.C_GenerateRandom(rs.sh, buf, CK_ULONG(0))
+        skip_if_no_generator(rs, rv)
         # Zero-length is a genuinely ambiguous edge case: spec-correct to accept
         # (CKR_OK) or to reject with CKR_ARGUMENTS_BAD. Anything else is a deviation.
         classify_negative_rv(
@@ -58,6 +61,7 @@ class TestGenerateRandomErrors:
             allow_ok=True,
             operation="C_GenerateRandom",
         )
+        require_generator(rs, rv)
 
     @pytest.mark.slow
     def test_generate_random_large(self, p11_raw_session: Any) -> None:
@@ -77,6 +81,7 @@ class TestGenerateRandomErrors:
                     summary="C_GenerateRandom returned CKR_OK but short buffer",
                 )
         else:
+            skip_if_no_generator(rs, rv)
             classify(
                 "not_operational",
                 label="C_GenerateRandom large (1MB) request",

@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._well_formed import require_generator
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 
@@ -28,8 +29,8 @@ def _check_null_result(
     rc: int,
     out: str,
     err: str,
-) -> None:
-    """Validate NULL parameter test result.
+) -> int:
+    """Validate NULL parameter test result and return its code.
 
     Expected outcomes:
     - CKR_ARGUMENTS_BAD (0x07): correct per spec
@@ -64,6 +65,7 @@ def _check_null_result(
             ComplianceLevel.NOT_RECOMMENDED,
             reference="PKCS#11 v3.2: CKR_ARGUMENTS_BAD",
         )
+    return ckr
 
 
 class TestNullParameters:
@@ -111,7 +113,9 @@ class TestNullParameters:
         )
         _check_null_result("C_OpenSession", result.returncode, result.stdout, result.stderr)
 
-    def test_generate_random_null_buffer(self, p11_config: Any) -> None:
+    def test_generate_random_null_buffer(
+        self, p11_config: Any, request: pytest.FixtureRequest
+    ) -> None:
         """C_GenerateRandom with NULL buffer -> CKR_ARGUMENTS_BAD or segfault.
 
         Runs at Level.LOGIN: the probe infra opens a logged-in session (the PIN
@@ -132,4 +136,5 @@ class TestNullParameters:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _check_null_result("C_GenerateRandom", result.returncode, result.stdout, result.stderr)
+        rv = _check_null_result("C_GenerateRandom", result.returncode, result.stdout, result.stderr)
+        require_generator(request, rv)

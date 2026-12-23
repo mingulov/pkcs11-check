@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._well_formed import skip_if_no_generator
 
 pytestmark = pytest.mark.stress
 
@@ -246,4 +247,7 @@ class TestConcurrentUnderOSLocking:
             timeout=120,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        judge(workload, _result(child, f"threading:{workload}"))
+        result = _result(child, f"threading:{workload}")
+        if result.get("alone") == "refused" and result["function"] == "C_GenerateRandom":
+            skip_if_no_generator(p11_public_raw_session, result["rv"])
+        judge(workload, result)

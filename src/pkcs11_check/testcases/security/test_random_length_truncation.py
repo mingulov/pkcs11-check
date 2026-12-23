@@ -27,11 +27,11 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
-    CKR_RANDOM_NO_RNG,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
@@ -47,14 +47,13 @@ pytestmark = [
 # 0x100000008: low 32 bits == 8, so a (int)/(word32) truncation writes only 8 bytes.
 _OVERSIZE_LEN = (1 << 32) + 8
 
-# CKRs that constitute a conformant rejection of an oversized random length.
+# CKRs that constitute a conformant rejection of an oversized random length. The codes for
+# "no generator" are not here: they are right only for a token without CKF_RNG.
 _GENRAND_REJECT_RVSS = (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
-    CKR_RANDOM_NO_RNG,
 )
 
 # CKRs that constitute a conformant rejection for C_SeedRandom.
@@ -64,7 +63,6 @@ _SEEDRAND_REJECT_RVSS = (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
-    CKR_RANDOM_NO_RNG,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
 
@@ -139,6 +137,7 @@ class TestGenerateRandomLengthTruncation:
     def test_generate_random_oversized_length_rejects_or_honors(
         self,
         p11_config: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
         """C_GenerateRandom must reject or fully honor a 4 GiB+ output length.
 
@@ -180,11 +179,13 @@ class TestGenerateRandomLengthTruncation:
 
         if rv != 0:
             # Module rejected the oversized length -- classify (pass or xfail).
+            skip_if_no_generator(request, rv)
             classify_negative_rv(
                 rv,
                 _GENRAND_REJECT_RVSS,
                 label="C_GenerateRandom rejects oversized 64-bit length",
             )
+            require_generator(request, rv)
         elif underfill == 1:
             # CKR_OK but only ~8 bytes written: silent truncation.
             classify_negative_rv(
@@ -220,6 +221,7 @@ class TestSeedRandomLengthTruncation:
     def test_seed_random_oversized_length_return_code(
         self,
         p11_config: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
         """C_SeedRandom with a 4 GiB+ seed length must reject or return CKR_OK cleanly.
 
@@ -256,11 +258,13 @@ class TestSeedRandomLengthTruncation:
 
         if rv != 0:
             # Module rejected the oversized seed length -- classify (pass or xfail).
+            skip_if_no_generator(request, rv)
             classify_negative_rv(
                 rv,
                 _SEEDRAND_REJECT_RVSS,
                 label="C_SeedRandom rejects oversized 64-bit length",
             )
+            require_generator(request, rv, "C_SeedRandom")
         else:
             # CKR_OK: cannot distinguish truncation from honor by return code alone.
             # Record as a compliance note only -- not a fail.

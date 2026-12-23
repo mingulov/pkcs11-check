@@ -368,7 +368,7 @@ def _run_seed_random(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
     rv = raw.C_SeedRandom(sh, None, 32)
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 def _run_generate_random(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -377,7 +377,7 @@ def _run_generate_random(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
     rv = raw.C_GenerateRandom(sh, None, 32)
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------
