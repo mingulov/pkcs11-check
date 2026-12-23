@@ -3425,7 +3425,12 @@ def _run_isolated_pytest_units_impl(
     # and escalation children inherit them from the base env directly).
     isolation_value = env.get(ISOLATION_ENV)
     run_id_value = env.get(RUN_ID_ENV)
-    deselect_by_file = {unit: set(nodeids) for unit, nodeids in (deselect_by_file or {}).items()}
+    # All of a unit's tests are in its file. With the absolute path a child finds
+    # them also when its pytest rootdir is not the one of the planning collection.
+    deselect_by_file = {
+        unit: {normalize_nodeid(_absolute_nodeid(_unit_file_key(unit), n)) for n in nodeids}
+        for unit, nodeids in (deselect_by_file or {}).items()
+    }
     file_test_counts: dict[str, int] = {}
     for item in collected_items or ():
         file_key = normalize_policy_file_key(item.file_path)
@@ -3783,15 +3788,11 @@ def _run_isolated_pytest_units_impl(
                     missing = [m for m in required if m not in available_mechanisms]
                     if missing:
                         reason = f"{', '.join(missing)} not supported by module"
-                        # Worker-effective count (tier-1 F5): file units
-                        # count survivors after baseline deselection, like
-                        # the worker would; test units were already
-                        # excluded by the planner when disabled.
-                        static_disabled = (
-                            set(deselect_by_file.get(unit, set()))
-                            if unit_granularity == "file"
-                            else set()
-                        )
+                        # Worker-effective count (tier-1 F5): file, class
+                        # and function units count survivors after baseline
+                        # deselection, like the worker would; single tests
+                        # were already excluded by the planner when disabled.
+                        static_disabled = set(deselect_by_file.get(unit, set()))
                         try:
                             file_skip_detail = _synthetic_file_skip_detail(
                                 unit,
@@ -3846,9 +3847,7 @@ def _run_isolated_pytest_units_impl(
                         continue
 
             start = time.monotonic()
-            unit_disabled_nodeids = (
-                set(deselect_by_file.get(unit, set())) if unit_granularity == "file" else set()
-            )
+            unit_disabled_nodeids = set(deselect_by_file.get(unit, set()))
 
             # Keep JSONL detail for every isolated subprocess so harness exits
             # and incomplete sessions retain direct evidence at any granularity.
