@@ -167,6 +167,7 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._secrets import SECRET_ARGV_FLAGS, redact_secret_args
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
 from pkcs11_check.core.collection_errors import collection_failure_sidecar_path
+from pkcs11_check.core.moved_tests import MovedTestsError, shipped_moved_tests
 from pkcs11_check.core.preflight import (
     PREFLIGHT_EVIDENCE_ENV,
     load_manifest,
@@ -417,6 +418,12 @@ def load_run_state(path: Path) -> FileRunState | None:
         if isinstance(raw_recovery_events, list)
         else []
     )
+    raw_dead_tests = raw.get("dead_tests")
+    dead_tests = {
+        unit: [dict(entry) for entry in entries if isinstance(entry, Mapping)]
+        for unit, entries in (raw_dead_tests.items() if isinstance(raw_dead_tests, dict) else ())
+        if isinstance(entries, list)
+    }
     raw_counters_dir = raw.get("counters_dir")
     raw_module_snapshot = raw.get("module_snapshot")
     raw_run_started = raw.get("run_started_at")
@@ -448,6 +455,7 @@ def load_run_state(path: Path) -> FileRunState | None:
             and raw.get("process_observations_complete") is True
             and observations_well_formed
         ),
+        dead_tests=dead_tests,
         attempt_history=attempt_history,
         recovery_events=recovery_events,
         counters_dir=raw_counters_dir if isinstance(raw_counters_dir, str) else None,
@@ -496,6 +504,8 @@ def save_run_state(path: Path, state: FileRunState) -> None:
         "attempt_history": state.attempt_history,
         "recovery_events": state.recovery_events,
     }
+    if state.dead_tests:
+        payload["dead_tests"] = state.dead_tests
     if state.counters_dir is not None:
         payload["counters_dir"] = state.counters_dir
     if state.module_snapshot is not None:
@@ -784,6 +794,25 @@ def build_state_fingerprint(
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def moved_units_hint(units: list[str]) -> str:
+    """Name the units of a saved run whose test file has moved since, or return nothing."""
+    try:
+        moved = shipped_moved_tests()
+    except MovedTestsError:
+        return ""
+    places = {}
+    for unit in units:
+        path = unit.partition("::")[0]
+        # A file that is still there has not moved, whatever its name is.
+        if (new := moved.new_nodeid(path)) is not None and not Path(path).exists():
+            places[path] = new
+    if not places:
+        return ""
+    names = [f"{old} is now {new}" for old, new in places.items()]
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return f"test files have moved since it was saved: {', '.join(names[:5])}{more}; "
 
 
 def units_remaining_for_resume(units: list[str], state: FileRunState | None) -> list[str]:

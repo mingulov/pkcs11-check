@@ -296,6 +296,9 @@ from pkcs11_check.core._run_state import (
     load_run_state as load_run_state,
 )
 from pkcs11_check.core._run_state import (
+    moved_units_hint,
+)
+from pkcs11_check.core._run_state import (
     save_run_state as save_run_state,
 )
 from pkcs11_check.core._run_state import (
@@ -450,7 +453,9 @@ from pkcs11_check.core._unit_tests import (
     UNCOLLECTED,
     WithoutResult,
     name_in_file,
+    remember_dead_tests,
     restore_crash_counts,
+    restore_dead_tests,
     session_cut_off,
     tests_in_unit,
     tests_with_a_result,
@@ -2956,15 +2961,7 @@ def _exit_code_for_no_pending_units(
             units=state.units,
             inline_records_by_unit=inline_report_records_by_unit,
         )
-        for result in state.results:
-            if result.status not in {"crashed", "timeout"}:
-                continue
-            resume_detail = merged_details.setdefault(
-                result.target,
-                {"counts": _empty_counts(), "tests": []},
-            )
-            counts = resume_detail.setdefault("counts", _empty_counts())
-            counts[result.status] = max(counts.get(result.status, 0), 1)
+        restore_crash_counts(state, merged_details)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
         owner_aliases = _build_report_owner_aliases(
             list(
@@ -3199,6 +3196,8 @@ def _write_final_reports(
                 )
             if resume:
                 restore_crash_counts(state, merged_details, executed_units)
+            else:
+                restore_dead_tests(state, merged_details)
             if report_config.output_format == "json":
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
@@ -3277,6 +3276,10 @@ def _write_final_reports(
             merged_details,
             per_unit_details,
         )
+        if resume:
+            restore_crash_counts(state, merged_details, executed_units)
+        else:
+            restore_dead_tests(state, merged_details)
         owner_aliases = _build_report_owner_aliases(
             list(
                 dict.fromkeys(
@@ -3292,6 +3295,18 @@ def _write_final_reports(
             state, merged_details, owner_aliases, console=console
         )
     return merged_details, reports_incomplete or without_result.total > 0
+
+
+def _print_units_without_result(
+    console: Console, units: int, tests: Sequence[int | None], *, stopped: bool
+) -> None:
+    """Say how many units have no final result and why; ``tests`` are their known tests."""
+    if not units:
+        return
+    known = [number for number in tests if number is not None]
+    count = f" with {sum(known)} test(s)" if len(known) == len(tests) == units else ""
+    why = "the run stopped at a failure" if stopped else "the run ended before they were finished"
+    console.print(f"[red]INCOMPLETE[/red] {units} test unit(s){count}: no final result, {why}")
 
 
 def _print_tests_without_result(
@@ -3568,6 +3583,7 @@ def _run_isolated_pytest_units_impl(
             _apply_counters_barrier_plan(state_file, counters_barrier_plan, units, console)
         msg = (
             f"state file {state_file} belongs to a different isolated run; "
+            f"{moved_units_hint(previous_state.units)}"
             "use a different --state-file or remove the old one"
         )
         raise StateFingerprintMismatchError(msg)
@@ -3756,6 +3772,9 @@ def _run_isolated_pytest_units_impl(
         nonlocal profile_unstarted, profile_limit_reason, stop_profile_user
         index = 0
         retrying: str | None = None
+        # A confirmation reports a hang as a timeout, as the process of a unit does. Without
+        # the mark, its hang looks like a failure of the report log.
+        confirmation_env = {**env, _UNIT_CHILD_ENV: "1"}
 
         def settle_retry() -> None:
             """The retried unit is finished: its result is no longer provisional."""
@@ -3799,6 +3818,7 @@ def _run_isolated_pytest_units_impl(
             """Finish a unit with too many crashes and name its tests that did not run."""
             if detail is not None:
                 per_unit_details[unit] = detail
+                remember_dead_tests(state, unit, detail)
             _record_result(
                 state,
                 FileRunResult(
@@ -3922,6 +3942,7 @@ def _run_isolated_pytest_units_impl(
                         )
                         for recovery_unit in recovery_units:
                             per_unit_details.pop(recovery_unit, None)
+                            state.dead_tests.pop(recovery_unit, None)
                         if candidate is not None:
                             rewind_to = (
                                 candidate if rewind_to is None else min(rewind_to, candidate)
@@ -3950,6 +3971,7 @@ def _run_isolated_pytest_units_impl(
 
             unit_granularity = _effective_granularity(unit, granularity, group_units)
             executed_units.add(unit)
+            state.dead_tests.pop(unit, None)
             prior_cache_snapshot: Path | None = None
             if resume:
                 prior_cache = _report_record_cache_path(state_file, unit)
@@ -4208,6 +4230,12 @@ def _run_isolated_pytest_units_impl(
                                     console.print(
                                         f"[yellow]Confirming timeout culprit:[/yellow] {culprit}"
                                     )
+                                    remember_dead_tests(
+                                        state,
+                                        unit,
+                                        to_accum_detail,
+                                        unconfirmed=(culprit, iter_status, iter_returncode),
+                                    )
                                     confirmation_target = _absolute_nodeid(
                                         _unit_file_key(unit), culprit
                                     )
@@ -4229,7 +4257,7 @@ def _run_isolated_pytest_units_impl(
                                                 "--report-log",
                                                 str(confirm_jsonl_path),
                                             ],
-                                            env=env,
+                                            env=confirmation_env,
                                             timeout=_unit_timeout_seconds(timeout, "test"),
                                             state=state,
                                             state_file=state_file,
@@ -4330,20 +4358,23 @@ def _run_isolated_pytest_units_impl(
                                         "returncode": confirm_rc,
                                         "completion_verified": confirm_completion_verified,
                                     }
-                                    if iter_status == "crashed" and confirm_status not in {
-                                        "crashed",
-                                        "timeout",
-                                    }:
+                                    timed_out_alone = (
+                                        ", its confirmation timed out"
+                                        if confirm_status == "timeout"
+                                        else ""
+                                    )
+                                    if iter_status == "crashed" and confirm_status != "crashed":
                                         # The crash stays a finding of the test that ran.
                                         to_culprit_entry["outcome"] = culprit_outcome = "crashed"
                                         to_culprit_entry["isolation_outcome"] = (
-                                            "passed-in-isolation"
-                                            if confirm_status == "passed"
+                                            f"{confirm_status}-in-isolation"
+                                            if confirm_status in {"passed", "timeout"}
                                             else "failed-in-isolation"
                                         )
                                         to_culprit_entry["longrepr"] = (
                                             "The test process crashed while this test was active; "
-                                            "the test did not crash in isolation. "
+                                            "the test did not crash in isolation"
+                                            f"{timed_out_alone}. "
                                             f"Original crash detail: {to_crash_output}"
                                         )
                                     elif culprit_outcome in {
@@ -4373,6 +4404,7 @@ def _run_isolated_pytest_units_impl(
                                             if confirm_status == "crashed"
                                             else iter_returncode
                                         )
+                                    remember_dead_tests(state, unit, to_accum_detail)
                                     to_deselect.add(culprit)
                                 elif iter_status == "crashed":
                                     # No test was running, as in the final C_Finalize.
@@ -4611,6 +4643,7 @@ def _run_isolated_pytest_units_impl(
                                 to_iter_jsonl = retry_jsonl_path
                                 # Continue the while loop
 
+                            remember_dead_tests(state, unit, to_accum_detail)
                         finally:
                             all_iter_jsonls = to_report_jsonl_paths
                             _write_unit_report_record_cache_from_jsonl_paths(
@@ -4858,6 +4891,12 @@ def _run_isolated_pytest_units_impl(
                                     console.print(
                                         f"[yellow]Confirming crash culprit:[/yellow] {culprit}"
                                     )
+                                    remember_dead_tests(
+                                        state,
+                                        unit,
+                                        accumulated_detail,
+                                        unconfirmed=(culprit, iter_status, iter_returncode),
+                                    )
                                     confirmation_target = _absolute_nodeid(
                                         _unit_file_key(unit), culprit
                                     )
@@ -4879,7 +4918,7 @@ def _run_isolated_pytest_units_impl(
                                                 "--report-log",
                                                 str(confirm_jsonl_path),
                                             ],
-                                            env=env,
+                                            env=confirmation_env,
                                             timeout=_unit_timeout_seconds(timeout, "test"),
                                             state=state,
                                             state_file=state_file,
@@ -4965,12 +5004,13 @@ def _run_isolated_pytest_units_impl(
                                         and confirm_completion_verified
                                     )
                                     # Record culprit as a standalone result
-                                    if confirm_status in {"crashed", "timeout"}:
-                                        culprit_outcome = confirm_status
+                                    if confirm_status == "crashed":
+                                        culprit_outcome = "crashed"
                                     elif not confirm_completion_verified:
                                         culprit_outcome = "error"
                                     else:
-                                        culprit_outcome = "crashed"
+                                        # What the file's process did stays the finding.
+                                        culprit_outcome = iter_status
                                     culprit_entry: dict[str, Any] = {
                                         "nodeid": culprit,
                                         "outcome": culprit_outcome,
@@ -4982,8 +5022,9 @@ def _run_isolated_pytest_units_impl(
                                         "returncode": confirm_rc,
                                         "completion_verified": confirm_completion_verified,
                                     }
-                                    if confirm_status in {"crashed", "timeout"} or (
-                                        not confirm_completion_verified
+                                    if (
+                                        confirm_status in {"crashed", iter_status}
+                                        or not confirm_completion_verified
                                     ):
                                         culprit_entry["longrepr"] = (
                                             confirm_err.strip()
@@ -4991,17 +5032,21 @@ def _run_isolated_pytest_units_impl(
                                             or f"confirmation exited with code {confirm_rc}"
                                         )
                                     else:
-                                        crash_detail = (
-                                            captured_stderr.strip()
-                                            or captured_stdout.strip()
-                                            or f"file-level pytest run crashed with rc={returncode}"
+                                        ended = "crash" if iter_status == "crashed" else "timeout"
+                                        alone = (
+                                            confirm_err
+                                            if confirm_status == "timeout"
+                                            else f"the test {confirm_status} in isolation"
                                         )
                                         culprit_entry["longrepr"] = (
-                                            "File-level pytest run crashed while this test was "
-                                            "active; the test passed in isolation. "
-                                            f"Original crash detail: {crash_detail}"
+                                            "File-level pytest run "
+                                            f"{'crashed' if ended == 'crash' else 'timed out'} "
+                                            f"while this test was active; {alone}. "
+                                            f"Original {ended} detail: {iter_crash_output}"
                                         )
-                                        culprit_entry["isolation_outcome"] = "passed-in-isolation"
+                                        culprit_entry["isolation_outcome"] = (
+                                            f"{confirm_status}-in-isolation"
+                                        )
                                     if confirm_out.strip():
                                         culprit_entry["stdout"] = confirm_out
                                     if confirm_err.strip():
@@ -5013,9 +5058,10 @@ def _run_isolated_pytest_units_impl(
                                         accumulated_detail["incomplete"] = True
                                         accumulated_detail["harness_error"] = True
                                     if culprit_outcome == "error":
-                                        # The file-level crash remains a finding even when
-                                        # confirmation itself only produced harness evidence.
-                                        _increment_diagnostic_count(accumulated_detail, "crashed")
+                                        # The file-level crash or timeout remains a finding even
+                                        # when confirmation only produced harness evidence.
+                                        _increment_diagnostic_count(accumulated_detail, iter_status)
+                                    remember_dead_tests(state, unit, accumulated_detail)
                                     deselect_set.add(culprit)
                                     crash_count += 1
                                     if (
@@ -5245,6 +5291,7 @@ def _run_isolated_pytest_units_impl(
                                 )
                                 # Continue the while loop
 
+                            remember_dead_tests(state, unit, accumulated_detail)
                         finally:
                             all_iter_jsonls = report_jsonl_paths
                             _write_unit_report_record_cache_from_jsonl_paths(
@@ -5326,6 +5373,7 @@ def _run_isolated_pytest_units_impl(
         return None
 
     pool: WorkerPool | None = None
+    stopped: int | None = None
     try:
         if workers:
             pool = WorkerPool(workers, console, kill_tree=_kill_process_tree)
@@ -5356,7 +5404,16 @@ def _run_isolated_pytest_units_impl(
         left = without_result()
         if profile_unstarted:
             left = replace(left, units=0)  # the report counts these as unstarted
-        _print_tests_without_result(console, left, isolation_hint=granularity == "file")
+        waiting = units_remaining_for_resume(units, state)
+        _print_units_without_result(
+            console,
+            left.units,
+            [None if (tests := tests_of(unit)) is None else len(tests) for unit in waiting],
+            stopped=stopped is not None,
+        )
+        _print_tests_without_result(
+            console, left, isolation_hint=granularity == "file" and not stop_on_failure
+        )
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,

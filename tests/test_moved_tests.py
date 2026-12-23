@@ -23,7 +23,11 @@ from pkcs11_check.cli._selection import follow_moved_targets
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import moved_tests, test_selection
 from pkcs11_check.core._report_records import _isolated_unit_report
-from pkcs11_check.core._run_state import build_state_fingerprint, save_run_state
+from pkcs11_check.core._run_state import (
+    build_state_fingerprint,
+    moved_units_hint,
+    save_run_state,
+)
 from pkcs11_check.core._run_units import FileRunResult, FileRunState
 from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.collection_identity import admission_exclusions, collection_identity_v2
@@ -1447,7 +1451,7 @@ def test_resume_does_not_inherit_work_from_the_old_layout(
     Path(old_unit).rename(new_unit)
     # --isolation auto starts from the saved units, the other modes from the new collection.
     for resumed in (units, [stays, str(new_unit)]):
-        with pytest.raises(StateFingerprintMismatchError):
+        with pytest.raises(StateFingerprintMismatchError) as refused:
             run_isolated_pytest_units(
                 resumed,
                 args,
@@ -1462,6 +1466,19 @@ def test_resume_does_not_inherit_work_from_the_old_layout(
                 baseline_fingerprint="fp",
             )
         assert state_file.read_bytes() == saved
+        assert f"{old_unit} is now {new_unit.as_posix()}; use a different" in str(refused.value)
+        assert stays not in str(refused.value)
+
+
+def test_a_refused_resume_names_only_files_that_moved(
+    ledger: Callable[..., Path], old_tree: Path
+) -> None:
+    old_unit = old_tree / "test_sha3.py"
+    # The old file is still there, as in a copy of an older version.
+    assert moved_units_hint([str(old_unit), str(old_tree / "test_digest.py")]) == ""
+    old_unit.unlink()
+    hint = moved_units_hint([f"{old_unit}::test_a", f"{old_unit}::test_b"])
+    assert hint.count(" is now ") == 1
 
 
 def test_saved_plan_does_not_match_the_new_layout(old_tree: Path) -> None:
