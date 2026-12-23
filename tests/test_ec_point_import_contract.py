@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DEVICE_ERROR,
+    CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_OK,
     CKR_PUBLIC_KEY_INVALID,
@@ -205,6 +206,7 @@ _ALL = [(curve, kind) for curve in subject._POINT_CURVES for kind in subject._BA
         (CKR_PUBLIC_KEY_INVALID, "pass"),
         (CKR_TEMPLATE_INCONSISTENT, "xfail"),
         (CKR_DEVICE_ERROR, "xfail"),
+        (CKR_DOMAIN_PARAMS_INVALID, "xfail"),
     ],
     ids=str,
 )
@@ -224,7 +226,7 @@ def test_raw_point_token_passes(curve: str, kind: str) -> None:
     [
         (("lazy",), "off_curve", "pass"),
         (("lazy",), "infinity", "pass"),
-        (("lazy",), "truncated", "xfail"),
+        (("lazy",), "truncated", "pass"),
         (("lazy",), "bad_der_length", "xfail"),
         (("late_other_code",), "off_curve", "xfail"),
         (("accepts",), "off_curve", "xfail"),
@@ -236,6 +238,9 @@ def test_raw_point_token_passes(curve: str, kind: str) -> None:
         (("accepts", "verify_accepts_all"), "off_curve", "fail"),
         (("repairs_the_point",), "off_curve", "fail"),
         (("repairs_the_point",), "truncated", "fail"),
+        # Only the outer DER length is wrong: the right key is kept and verifies.
+        (("repairs_the_point",), "bad_der_length", "xfail"),
+        (("repairs_the_point", "unreadable"), "bad_der_length", "xfail"),
         (("repairs_the_point", "unreadable"), "off_curve", "fail"),
         (("import_broken",), "off_curve", "xfail"),
         (("verify_never_works",), "off_curve", "xfail"),
@@ -247,7 +252,7 @@ def test_accepting_tokens(curve: str, bugs: tuple[str, ...], kind: str, expected
 
 
 @pytest.mark.parametrize("bugs", [("stores_another_key",), ("stores_another_key", "raw_readback")])
-@pytest.mark.parametrize("kind", ["off_curve", "truncated"])
+@pytest.mark.parametrize("kind", ["off_curve", "truncated", "bad_der_length"])
 def test_a_swapped_key_fails_on_readback(bugs: tuple[str, ...], kind: str) -> None:
     # The stored key is another one, so no signature verifies: only the readback shows it.
     assert _run(_Token(*bugs), "secp256r1", kind) == "fail"
@@ -264,12 +269,12 @@ def test_broken_points_differ_in_the_intended_way_only(curve_name: str, size: in
     off_curve = subject._malformed_point("off_curve", point, True)
     assert off_curve[: len(head)] == head
     assert len(off_curve) == len(head) + size
-    assert not subject._is_point(curve, off_curve)
+    assert subject._point_of(curve, off_curve) is None
     assert subject._malformed_point("truncated", point, True)[-(size - 1) :] == point[:-1]
     assert subject._malformed_point("bad_der_length", point, True)[len(head) :] == point
     assert subject._malformed_point("infinity", point, True) == b"\x04\x01\x00"
-    assert subject._is_point(curve, point)
-    assert subject._is_point(curve, subject._der_octets(point))
+    assert subject._point_of(curve, point) == point
+    assert subject._point_of(curve, subject._der_octets(point)) == point
 
 
 def test_skips_without_ecdsa() -> None:

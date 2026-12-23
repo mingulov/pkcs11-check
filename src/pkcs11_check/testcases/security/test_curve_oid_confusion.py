@@ -255,19 +255,19 @@ def _malformed_point(kind: str, point: bytes, der: bool) -> bytes:
     return _encode_point(b"\x00", der)  # the point at infinity
 
 
-def _is_point(curve: ec.EllipticCurve, value: bytes) -> bool:
-    """Whether *value*, raw or DER-wrapped, is a point of *curve*."""
+def _point_of(curve: ec.EllipticCurve, value: bytes) -> bytes | None:
+    """The uncompressed point of *curve* that *value* holds, raw or DER-wrapped."""
     candidates = [value]
     for head in (2, 3):
         if value[:1] == b"\x04" and value == _der_octets(value[head:]):
             candidates.append(value[head:])
     for candidate in candidates:
         try:
-            ec.EllipticCurvePublicKey.from_encoded_point(curve, candidate)
+            key = ec.EllipticCurvePublicKey.from_encoded_point(curve, candidate)
         except ValueError:
             continue
-        return True
-    return False
+        return key.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    return None
 
 
 def _raw_signature(r: int, s: int, order: int) -> bytes:
@@ -299,7 +299,8 @@ class TestMalformedECPoint:
         CKR_PUBLIC_KEY_INVALID "may be returned by C_CreateObject ... or by C_VerifyInit"
         for a key that fails public key validation. So an import that is accepted is only a
         deviation, unless the object then verifies a signature (the genuine one, or for the
-        point at infinity a forged one) or reads back as a different, valid key.
+        point at infinity a forged one) or reads back as a different, valid key. With only
+        the outer DER length wrong, verifying the genuine signature shows the key is right.
         """
         rs = p11_raw_session
         skip_unless_create_object_supported(rs)
@@ -378,7 +379,8 @@ class TestMalformedECPoint:
                 s = int.from_bytes(_DIGEST, "big") * pow(nonce, -1, order) % order
                 signature, what = _raw_signature(r, s, order), "a forged signature"
             init, verified = _verify(rs, handle, signature)
-            if verified == CKR_OK:
+            # A wrong DER length over the right point leaves the right key.
+            if verified == CKR_OK and kind != "bad_der_length":
                 fail_as(
                     "accepted_invalid",
                     kind="crypto",
@@ -387,7 +389,7 @@ class TestMalformedECPoint:
                     mechanism="CKM_ECDSA",
                     actual=verified,
                 )
-            stored: Any = None
+            held = None
             with contextlib.suppress(CkrAssertionError):  # an unreadable point proves nothing
                 attrs = read_attributes(rs.raw, rs.sh, handle, [int(CKA_EC_POINT)])
                 stored = attr_or_record(
@@ -397,14 +399,16 @@ class TestMalformedECPoint:
                     reason="not_operational",
                     inherit_mechanism=False,
                 )
-            if isinstance(stored, bytes) and _is_point(curve, stored):
+                if stored is not MISSING_ATTRIBUTE:
+                    held = _point_of(curve, stored)
+            if held is not None and held != point:
                 fail_as(
                     "wrong_result",
                     kind="crypto",
                     label=f"{label}: the object reads back as a different, valid point",
                     operation="C_GetAttributeValue",
                 )
-            if init == CKR_PUBLIC_KEY_INVALID and kind in ("off_curve", "infinity"):
+            if init == CKR_PUBLIC_KEY_INVALID and kind != "bad_der_length":
                 compliance.note(
                     f"{label}: accepted, then refused at C_VerifyInit with CKR_PUBLIC_KEY_INVALID",
                     compliance.ComplianceLevel.STANDARD,
