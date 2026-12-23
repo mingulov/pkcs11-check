@@ -27,6 +27,7 @@ import pytest
 from pkcs11_check.raw.types_std import CKA_UNWRAP
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._so_login import NO_SO_PIN, resolve_so_pin
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._well_formed import require_generator
 from pkcs11_check.testcases.conftest import (
@@ -294,6 +295,12 @@ class TestNullRandomBuffer:
 # ---------------------------------------------------------------------------
 
 
+def _need_so_pin(p11_config: Any) -> None:
+    """These calls can count as a wrong SO PIN; none is sent without a configured SO PIN."""
+    if resolve_so_pin(p11_config)[0] is None:
+        pytest.skip(NO_SO_PIN)
+
+
 @pytest.mark.destructive
 class TestNullPinBuffer:
     """NULL PIN pointer with non-zero length in PIN management ops.
@@ -313,6 +320,7 @@ class TestNullPinBuffer:
         self,
         p11_config: Any,
     ) -> None:
+        _need_so_pin(p11_config)
         result = run_probe(
             "ffi_null_pointer",
             {
@@ -731,6 +739,7 @@ class TestNullInitToken:
     """
 
     def test_init_token_null_pin(self, p11_config: Any) -> None:
+        _need_so_pin(p11_config)
         result = run_probe(
             "ffi_null_pointer",
             {
@@ -750,6 +759,7 @@ class TestNullInitToken:
         )
 
     def test_init_token_null_label(self, p11_config: Any) -> None:
+        _need_so_pin(p11_config)
         result = run_probe(
             "ffi_null_pointer",
             {

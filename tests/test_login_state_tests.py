@@ -236,7 +236,8 @@ def test_an_accepted_wrong_pin_fails_and_the_login_is_restored(
     assert token.who == CKU_USER
 
 
-ALL = USER_AGAIN + AFTER_LOGOUT + WRONG_PIN
+# CKF_LOGIN_REQUIRED is about the user: it excuses no wrong SO PIN (see the count tests).
+ALL = USER_AGAIN + AFTER_LOGOUT + [t for t in WRONG_PIN if t[0] is not test_so_pin.TestSOLogin]
 
 
 @pytest.mark.parametrize(("cls", "name"), ALL, ids=ids(ALL))

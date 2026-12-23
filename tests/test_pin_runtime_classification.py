@@ -51,9 +51,13 @@ def test_wrong_pin_accepted_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     assert record.label == "C_Login with a wrong PIN"
     assert record.mechanism is None
     assert record.operation == "C_Login"
-    assert record.expected_ckr is None
+    assert record.expected_ckr == [
+        "CKR_PIN_INCORRECT",
+        "CKR_PIN_LEN_RANGE",
+        "CKR_PIN_LOCKED",
+        "CKR_ARGUMENTS_BAD",
+    ]
     assert record.actual_ckr == "CKR_OK"
-    assert record.summary == "module accepted a wrong PIN (authentication bypass)"
     assert record.spec_ref == "PKCS#11 v3.2 · C_Login"
     assert record.detail is None
 

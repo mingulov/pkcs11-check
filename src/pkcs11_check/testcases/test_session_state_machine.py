@@ -125,6 +125,7 @@ from pkcs11_check.testcases._login_state import (
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import (
+    NO_SO_PIN,
     guard_so_lockout,
     resolve_so_pin,
     skip_if_so_pin_rejected,
@@ -416,7 +417,8 @@ class TestLoginConflicts:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         so_pin, explicit = resolve_so_pin(p11_config)
-        assert so_pin is not None
+        if so_pin is None:
+            pytest.skip(NO_SO_PIN)  # a module that looks at the PIN first would count a try
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
@@ -1829,7 +1831,8 @@ class TestROvsRWSessionState:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         so_pin, explicit = resolve_so_pin(p11_config)
-        assert so_pin is not None
+        if so_pin is None:
+            pytest.skip(NO_SO_PIN)  # a module that looks at the PIN first would count a try
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         flags = CKF_SERIAL_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)

@@ -158,13 +158,13 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The medium provider gaps (derive length, nested templates, EC points, mutex callbacks,
 # private objects, second concatenation key) add their own sites, no unsafe state.
 _PINNED = CensusDigest(
-    total=2798,
+    total=2793,
     candidate_total=2212,
     file_total=319,
     statuses=(
         ("explicit_mechanism_grouping", 775),
         ("explicit_mechanism_readback", 57),
-        ("non_readback", 586),
+        ("non_readback", 581),
         ("safe_mechanism_free_readback", 325),
         ("unresolved", 1055),
         ("unsafe_inherited_readback", 0),
@@ -172,20 +172,20 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2213),
         ("explicit_mechanism_readback", 330),
-        ("non_readback", 1991),
+        ("non_readback", 2003),
         ("safe_mechanism_free_readback", 3522),
-        ("unresolved", 3113),
+        ("unresolved", 3111),
         ("unsafe_inherited_readback", 24),
     ),
     mixed_unsafe_states=24,
-    digest="c046ce32751f0e9445e3da672fc3f74a2f016ea55392c76867385e6c80f491f1",
-    candidate_digest="68462776aa7d1ae0f19f64bc86a86710204f27069eee770ba86977060dbeea61",
+    digest="d04142ef19bec8e10c1327c86b602897c4fec9c68b04958354d4479829bfc227",
+    candidate_digest="3da02c25c73d564ad5dc6382acab33a3927f65016baf644c1cc01aae424dadee",
     direct_emitter_census=(
         ("assert_correct", 302),
-        ("classify", 615),
+        ("classify", 614),
         ("fail_as", 567),
         ("record_as", 516),
-        ("xfail_as", 460),
+        ("xfail_as", 456),
     ),
 )
 

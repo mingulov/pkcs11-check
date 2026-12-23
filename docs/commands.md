@@ -125,10 +125,44 @@ serializing commands does not isolate objects on a shared token.
 ### SO PIN (CKU_SO tests)
 
 ```bash
-# Distinct SO PIN for CKU_SO tests (CKA_TRUSTED import; SO tests otherwise fall back
-# to trying the user PIN). Prefer the env var over the flag:
+# SO PIN for the CKU_SO tests (CKA_TRUSTED import and others). Without it they skip:
+# the user PIN is never tried as SO PIN. Prefer the env var over the flag:
 P11TEST_SO_PIN=... uv run pkcs11-check test --module /path/to/module.so --pin 1234 --destructive
 ```
+
+### Wrong PINs that a run sends
+
+These are the most that one `pkcs11-check test` run of one token sends. They assume that the
+configured PINs are right.
+
+**Default run.** A default run sends one wrong user PIN (`test_wrong_pin`, only with a
+configured PIN) and no wrong SO PIN. That test does not run when the token shows
+`CKF_USER_PIN_COUNT_LOW`, `_FINAL_TRY` or `_LOCKED` after a good login.
+
+A correct module counts nothing else. A module that also counts the following as wrong tries
+can see two more, so three in the worst case:
+
+- `C_LoginUser` with the right PIN and an empty user name: once. After a refusal it is not
+  sent again, and it is not sent while a `CKF_USER_PIN_*` counter flag is set.
+- `C_Login` with a NULL PIN pointer and length 8 (a crash probe). No login follows it.
+
+**Destructive run** (`--destructive`). Up to 66 wrong user tries: the wrong-PIN test above (1),
+the same through `C_LoginUser` (1),
+the PIN timing test (50), six PIN content tests (6), five unknown user names (5), and the
+empty user name, the NULL PIN login and a `C_SetPIN` with a NULL old PIN (3, only on a module
+that counts them). A good login follows each try of a login test, so a token that resets its
+counter does not lock. A token that does not reset it can be locked: use a disposable token.
+
+With a configured SO PIN, up to 4 wrong SO tries: the wrong SO PIN test (1, followed by a
+good SO login) and three crash probes with NULL arguments (3, only on a module that counts
+them; no login follows). Without a configured SO PIN: none.
+
+The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
+token and are not counted here.
+
+**Crash or hang.** A crash or hang during one of these calls repeats it once, because the
+runner runs that test again alone to confirm it, and no good login comes in between. An
+interrupted run that is started again can send it again.
 
 ### Test profiles (marker selection)
 

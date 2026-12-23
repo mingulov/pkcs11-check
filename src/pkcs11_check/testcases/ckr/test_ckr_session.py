@@ -86,18 +86,24 @@ class TestLoginErrors:
     """Error conditions for C_Login (Sec.5.6.7)."""
 
     def test_wrong_pin(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """Wrong PIN -> CKR_PIN_INCORRECT."""
+        """Wrong PIN -> CKR_PIN_INCORRECT.
+
+        The only wrong try of a default run. It needs a configured PIN, so that a good
+        login follows, and a token whose flags show no earlier try after a good login.
+        """
         rs = p11_raw_session
+        pin = pin_from_config(p11_config)
+        if pin is None:
+            pytest.skip("No PIN configured: no good login would follow the wrong one")
         # A further session where the token has one; login state is shared anyway.
         with further_or_own_session(
             rs, opener=_raw_open_session, closer=close_session_quietly
         ) as sh:
-            guard_user_lockout(rs, p11_config)
-            pin = pin_from_config(p11_config)
+            guard_user_lockout(rs, p11_config, require_pristine=True)
             wrong_pin = wrong_pin_like(pin)
             pin_buf = (ctypes.c_ubyte * len(wrong_pin))(*wrong_pin)
             # With the user logged in, the module refuses before it looks at the PIN.
-            with logged_out(rs, None if pin is None else pin.encode("utf-8")):
+            with logged_out(rs, pin.encode("utf-8")):
                 rv = rs.raw.C_Login(sh, CKU_USER, pin_buf, len(wrong_pin))
                 # CKR_OK means that the module accepted a wrong PIN -> fail;
                 # a non-spec reject code -> xfail; CKR_PIN_INCORRECT -> pass.

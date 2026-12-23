@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
     CKF_LOGIN_REQUIRED,
+    CKF_USER_PIN_INITIALIZED,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_USER_ALREADY_LOGGED_IN,
@@ -31,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
     CKS_RO_USER_FUNCTIONS,
     CKS_RW_USER_FUNCTIONS,
+    CKU_SO,
     CKU_USER,
 )
 from pkcs11_check.testcases.conftest import assert_no_module_fault, classify_negative_rv
@@ -39,12 +41,17 @@ USER_STATES = (int(CKS_RO_USER_FUNCTIONS), int(CKS_RW_USER_FUNCTIONS))
 NEEDS_NO_LOGIN = "the token needs no login (CKF_LOGIN_REQUIRED not set)"
 
 
-def login_required(rs: Any) -> bool:
+def _token_flags(rs: Any) -> int | None:
     read = getattr(rs.raw, "C_GetTokenInfo", None)
     info = CK_TOKEN_INFO()
     if read is None or read(rs.slot_id, byref(info)) != CKR_OK:
-        return True  # nothing says that the answer is allowed
-    return bool(info.flags & CKF_LOGIN_REQUIRED)
+        return None
+    return int(info.flags)
+
+
+def login_required(rs: Any) -> bool:
+    flags = _token_flags(rs)
+    return flags is None or bool(flags & CKF_LOGIN_REQUIRED)  # unreadable allows nothing
 
 
 def require_state(rs: Any, sh: int, states: tuple[int, ...], *, label: str) -> None:
@@ -79,10 +86,26 @@ def judge_second_login(
     classify_negative_rv(rv, (expected,), label=label, operation=operation)
 
 
-def judge_wrong_pin(rs: Any, rv: int, expected: tuple[int, ...], *, label: str) -> None:
-    """Judge a login with a wrong PIN, asked for while nobody is logged in."""
-    if rv in (CKR_OK, CKR_USER_TYPE_INVALID) and not login_required(rs):
-        pytest.skip(f"{NEEDS_NO_LOGIN}: C_Login returned {ckr_name(rv)}")
+def judge_wrong_pin(
+    rs: Any,
+    rv: int,
+    expected: tuple[int, ...],
+    *,
+    label: str,
+    user_type: int = CKU_USER,
+) -> None:
+    """Judge a login with a wrong PIN, asked for while nobody is logged in.
+
+    The caller has a configured PIN. CKF_LOGIN_REQUIRED says whether "some cryptographic
+    functions" need a login; it does not allow a login with a PIN that does not match
+    (CKR_PIN_INCORRECT). So a token with an initialized user PIN must not accept one, and
+    the flag says nothing about the security officer.
+    """
+    if user_type == CKU_USER and rv in (CKR_OK, CKR_USER_TYPE_INVALID):
+        flags = _token_flags(rs)
+        has_user_pin = rv == CKR_OK and flags is not None and flags & CKF_USER_PIN_INITIALIZED
+        if flags is not None and not flags & CKF_LOGIN_REQUIRED and not has_user_pin:
+            pytest.skip(f"{NEEDS_NO_LOGIN}: C_Login returned {ckr_name(rv)}")
     assert_no_module_fault(rv, label)
     classify_negative_rv(rv, expected, label=label, operation="C_Login")
 
@@ -121,7 +144,8 @@ def logged_out(rs: Any, pin: bytes | None, *, sh: int | None = None) -> Iterator
     """Nobody is logged in during the block; the user is again afterwards, also after a failure.
 
     A C_Logout that the module refuses is judged here. Logging the user in again also
-    resets the retry counter that a wrong PIN in the block may have moved.
+    resets the user's retry counter that a wrong user PIN in the block may have moved; it
+    does not reset the security officer's (see ``officer_login_after``).
     """
     session = rs.sh if sh is None else sh
     rv = rs.raw.C_Logout(session)
@@ -139,3 +163,26 @@ def logged_out(rs: Any, pin: bytes | None, *, sh: int | None = None) -> Iterator
                 if primary is None:
                     raise
                 primary.add_note(f"logging the user in again also failed: {exc}")
+
+
+@contextmanager
+def officer_login_after(rs: Any, sh: int, so_pin: bytes) -> Iterator[None]:
+    """A good SO login follows the block, also after a failure; only it resets the SO counter.
+
+    Use inside ``logged_out``: ``sh`` must be a read/write session with nobody logged in.
+    """
+    try:
+        yield
+    finally:
+        primary = sys.exception()
+        try:
+            rs.raw.C_Logout(sh)  # whatever the block logged in
+            pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
+            rv = rs.raw.C_Login(sh, CKU_SO, pin_buf, len(so_pin))
+            if rv != CKR_USER_TYPE_INVALID:  # a token without an SO has no counter to reset
+                expect_rv(rv, CKR_OK)
+                rs.raw.C_Logout(sh)
+        except AssertionError as exc:
+            if primary is None:
+                raise
+            primary.add_note(f"the SO login after the wrong SO PIN also failed: {exc}")

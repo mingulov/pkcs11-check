@@ -21,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
+    CKS_RW_USER_FUNCTIONS,
 )
 from pkcs11_check.testcases import _login_state
 from pkcs11_check.testcases import test_v30_session as tv
@@ -63,10 +64,15 @@ def test_login_user_already_logged_in_after_logout_xfails(
 ) -> None:
     monkeypatch.setattr(tv, "_pin_bytes", lambda _cfg: b"1234")
     monkeypatch.setattr(tv, "_raw_login_user", lambda *_a, **_k: int(CKR_USER_ALREADY_LOGGED_IN))
+    rs = _session_with_login_user()
+
+    def reads_logged_in(_sh: int, ref: Any) -> int:  # the logout did not take
+        ref._obj.state = int(CKS_RW_USER_FUNCTIONS)
+        return int(CKR_OK)
+
+    rs.raw.C_GetSessionInfo = reads_logged_in
     with pytest.raises(XFailed):
-        tv.TestCLoginUser().test_c_login_user_empty_username_user_type(
-            _session_with_login_user(), _Cfg()
-        )
+        tv.TestCLoginUser().test_c_login_user_empty_username_user_type(rs, _Cfg())
 
 
 def test_session_cancel_undefined_ckr_is_hard_failure() -> None:

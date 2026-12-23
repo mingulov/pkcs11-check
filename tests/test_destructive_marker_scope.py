@@ -206,6 +206,20 @@ _REASONS = {
         "so_login",
         ("test_so_import_trusted_cert",),
     ),
+    "test_v30_session.py::TestCLoginUser": (
+        "pin",
+        (
+            "test_c_login_user_long_username",
+            "test_c_login_user_non_empty_username",
+            "test_c_login_user_username_with_embedded_nul",
+            "test_c_login_user_utf8_multibyte_username",
+            "test_c_login_user_wrong_pin",
+        ),
+    ),
+    "test_v30_session.py::TestLoginUserWithNameRecipe": (
+        "pin",
+        ("test_login_user_with_name_nonempty_username",),
+    ),
 }
 
 #: Marked by mistake until 0.4.0; each must run by default.

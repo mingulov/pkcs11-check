@@ -137,6 +137,7 @@ from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._login_state import logged_out
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import (
+    NO_SO_PIN,
     guard_so_lockout,
     resolve_so_pin,
     skip_if_so_pin_rejected,
@@ -830,7 +831,9 @@ class TestUserSessionCapabilities:
     def test_user_cannot_login_as_so(self, p11_raw_session: Any, p11_config: Any) -> None:
         """USER session cannot switch to SO login."""
         so_pin, explicit = resolve_so_pin(p11_config)
-        if so_pin is None or get_pin_bytes(p11_config) is None:
+        if so_pin is None:
+            pytest.skip(NO_SO_PIN)  # a module that looks at the PIN first would count a try
+        if get_pin_bytes(p11_config) is None:
             pytest.skip("No PIN configured")  # without the user PIN there is no USER session
         rs = p11_raw_session
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
@@ -2556,7 +2559,7 @@ class TestSOOnROSession:
         """C_Login(SO) on R/O session must fail per spec."""
         so_pin, explicit = resolve_so_pin(p11_config)
         if so_pin is None:
-            pytest.skip("No PIN configured")
+            pytest.skip(NO_SO_PIN)
         rs = p11_raw_session
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         flags_ro = CKF_SERIAL_SESSION

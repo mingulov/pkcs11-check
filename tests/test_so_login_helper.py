@@ -86,15 +86,15 @@ class TestResolveSoPin:
     def test_explicit_so_pin_wins(self) -> None:
         assert _so_login.resolve_so_pin(_cfg(so_pin="so123", pin="u456")) == (b"so123", True)
 
-    def test_falls_back_to_user_pin_guess(self) -> None:
-        assert _so_login.resolve_so_pin(_cfg(pin="u456")) == (b"u456", False)
+    def test_the_user_pin_is_not_tried_as_so_pin(self) -> None:
+        assert _so_login.resolve_so_pin(_cfg(pin="u456")) == (None, False)
 
     def test_none_when_no_pins(self) -> None:
         assert _so_login.resolve_so_pin(_cfg()) == (None, False)
 
-    def test_config_without_so_pin_attr_falls_back(self) -> None:
+    def test_config_without_so_pin_attr_has_none(self) -> None:
         cfg = SimpleNamespace(pin=SecretStr("u456"))
-        assert _so_login.resolve_so_pin(cfg) == (b"u456", False)
+        assert _so_login.resolve_so_pin(cfg) == (None, False)
 
 
 class TestGuardSoLockout:
@@ -182,14 +182,17 @@ class TestSoSession:
         assert raw.login_calls == [int(CKU_SO)]
         assert raw.logout_calls >= 2  # clear-stale-login logout + final logout
 
-    def test_no_pin_at_all_skips(self) -> None:
-        rs = SimpleNamespace(raw=_FakeRaw(), slot_id=0)
+    @pytest.mark.parametrize("pin", [None, "u456"])
+    def test_no_so_pin_skips_without_a_login(self, pin: str | None) -> None:
+        raw = _FakeRaw()
+        rs = SimpleNamespace(raw=raw, slot_id=0)
 
         def _enter() -> None:
-            with _so_login.so_session(rs, _cfg()):
+            with _so_login.so_session(rs, _cfg(pin=pin)):
                 pass
 
-        assert_skips(_enter, match="No PIN configured")
+        assert_skips(_enter, match="No SO PIN configured")
+        assert raw.login_calls == []
 
     def test_pin_incorrect_skips_and_caches(self) -> None:
         raw = _FakeRaw(login_rv=int(CKR_PIN_INCORRECT))
@@ -209,7 +212,7 @@ class TestSoSession:
         rs = SimpleNamespace(raw=raw, slot_id=0)
 
         def _enter() -> None:
-            with _so_login.so_session(rs, _cfg(pin="u456")):
+            with _so_login.so_session(rs, _cfg(so_pin="so123")):
                 pass
 
         assert_skips(_enter, match="Another user already logged in")

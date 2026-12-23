@@ -60,6 +60,8 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._further_session import open_in_place
 from pkcs11_check.testcases._login_state import (
+    USER_STATES,
+    judge_wrong_pin,
     logged_out,
     login_after_logout,
     logout_after_login,
@@ -67,13 +69,12 @@ from pkcs11_check.testcases._login_state import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import guard_user_lockout
-from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
     gen_aes_key_or_xfail,
-    xfail_if_known_ckr,
 )
 
 pytestmark = [pytest.mark.access]
@@ -159,6 +160,51 @@ def _handle_cancel_rv(rv: int, label: str) -> None:
     classify_negative_rv(rv, (), label=label)
 
 
+def _judge_login_user(rs: Any, rv: int, sh: int, label: str, *, named: bool) -> None:
+    """One set of answers for every C_LoginUser with the right PIN, nobody logged in.
+
+    ``named``: a user name was given; a token without named users may refuse it. An
+    undefined CK_RV fails, any other refusal is an expected failure. After CKR_OK, and
+    after CKR_USER_ALREADY_LOGGED_IN, the session state has to read as logged in.
+    """
+    if rv in (CKR_OK, CKR_USER_ALREADY_LOGGED_IN):
+        require_state(rs, sh, USER_STATES, label=f"{label}: login state after {ckr_name(rv)}")
+    if rv == CKR_OK:
+        return
+    if rv == CKR_FUNCTION_NOT_SUPPORTED:
+        _skip_login_user_not_implemented()
+    if named and rv in _LOGIN_REJECT:
+        return
+    _classify_unexpected_login_rv(rv, label)
+    xfail_as(
+        "not_operational",
+        label=label,
+        operation="C_LoginUser",
+        actual=rv,
+        summary=f"{label}: C_LoginUser returned an unexpected clean CKR: {ckr_name(rv)}",
+    )
+
+
+# A module may count a refused empty user name as a wrong try. So one refusal is all a
+# process sends: the further tests judge the same answer.
+_EMPTY_NAME_REFUSED: int | None = None
+
+
+def _login_with_empty_name(rs: Any, sh: int, pin: bytes) -> int:
+    """C_LoginUser with an empty user name, sent again only after it was accepted."""
+    if _EMPTY_NAME_REFUSED is not None:
+        return _EMPTY_NAME_REFUSED
+    rv = _raw_login_user(rs.raw, sh, CKU_USER, pin, b"")
+    _remember_empty_name_refusal(rv)
+    return rv
+
+
+def _remember_empty_name_refusal(rv: int) -> None:
+    global _EMPTY_NAME_REFUSED
+    if rv not in (CKR_OK, CKR_FUNCTION_NOT_SUPPORTED):
+        _EMPTY_NAME_REFUSED = rv
+
+
 class TestCLoginUser:
     """C_LoginUser (v3.0+) exercises the username parameter path.
 
@@ -192,22 +238,35 @@ class TestCLoginUser:
             pytest.skip("C_LoginUser not in module function list")
 
         # With the user logged in, the module refuses before it looks at the name.
-        guard_user_lockout(rs, p11_config)
+        guard_user_lockout(rs, p11_config, require_pristine=True)
         with logged_out(rs, pin):
-            rv = _raw_login_user(rs.raw, rs.sh, CKU_USER, pin, b"")
+            rv = _login_with_empty_name(rs, rs.sh, pin)
+            _judge_login_user(rs, rv, rs.sh, "C_LoginUser", named=False)
+
+    @pytest.mark.destructive
+    @pytest.mark.needs_function("C_LoginUser")
+    def test_c_login_user_wrong_pin(
+        self,
+        p11_raw_session: Any,
+        p11_config: Any,
+    ) -> None:
+        """C_LoginUser with a wrong PIN -> CKR_PIN_INCORRECT, as for C_Login."""
+        rs = p11_raw_session
+        pin = _pin_bytes(p11_config)
+        if pin is None:
+            pytest.skip("No PIN configured: no good login would follow the wrong one")
+        if "C_LoginUser" not in rs.raw.available_function_names():
+            pytest.skip("C_LoginUser not in module function list")
+        if _EMPTY_NAME_REFUSED is not None:
+            pytest.skip("C_LoginUser refuses the right PIN with an empty user name")
+
+        wrong = wrong_pin_like(pin)
+        guard_user_lockout(rs, p11_config, require_pristine=True)
+        with logged_out(rs, pin):
+            rv = _raw_login_user(rs.raw, rs.sh, CKU_USER, wrong, b"")
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
                 _skip_login_user_not_implemented()
-            elif rv == CKR_OK:
-                pass  # Accepted.
-            else:
-                _classify_unexpected_login_rv(rv, "C_LoginUser")
-                xfail_as(
-                    "not_operational",
-                    label="C_LoginUser",
-                    operation="C_LoginUser",
-                    actual=rv,
-                    summary=f"C_LoginUser returned an unexpected clean CKR: {ckr_name(rv)}",
-                )
+            judge_wrong_pin(rs, rv, (CKR_PIN_INCORRECT,), label="C_LoginUser with a wrong PIN")
 
     def test_c_login_user_not_available_on_v240(
         self,
@@ -226,6 +285,7 @@ class TestCLoginUser:
             "C_LoginUser should not be in the v2.40 function list"
         )
 
+    @pytest.mark.destructive
     @pytest.mark.needs_function("C_LoginUser")
     def test_c_login_user_non_empty_username(
         self,
@@ -249,25 +309,12 @@ class TestCLoginUser:
             pytest.skip("C_LoginUser not in module function list")
 
         # With the user logged in, the module refuses before it looks at the name.
-        guard_user_lockout(rs, p11_config)
+        guard_user_lockout(rs, p11_config, require_pristine=True)
         with logged_out(rs, pin):
             rv = _raw_login_user(rs.raw, rs.sh, CKU_USER, pin, b"user")
-            if rv == CKR_OK:
-                pass  # Accepted.
-            elif rv == CKR_FUNCTION_NOT_SUPPORTED:
-                _skip_login_user_not_implemented()
-            elif rv in _LOGIN_REJECT:
-                pass  # Module does not support named users - acceptable.
-            else:
-                _classify_unexpected_login_rv(rv, "C_LoginUser")
-                xfail_as(
-                    "not_operational",
-                    label="C_LoginUser",
-                    operation="C_LoginUser",
-                    actual=rv,
-                    summary=f"C_LoginUser returned an unexpected clean CKR: {ckr_name(rv)}",
-                )
+            _judge_login_user(rs, rv, rs.sh, "C_LoginUser", named=True)
 
+    @pytest.mark.destructive
     @pytest.mark.needs_function("C_LoginUser")
     def test_c_login_user_utf8_multibyte_username(
         self,
@@ -290,28 +337,12 @@ class TestCLoginUser:
         # "用户" = "user" in Chinese; 6 bytes of UTF-8 from 2 code points
         username = "用户".encode()
         # With the user logged in, the module refuses before it looks at the name.
-        guard_user_lockout(rs, p11_config)
+        guard_user_lockout(rs, p11_config, require_pristine=True)
         with logged_out(rs, pin):
             rv = _raw_login_user(rs.raw, rs.sh, CKU_USER, pin, username)
-            if rv == CKR_OK:
-                pass  # Module accepted the multi-byte username.
-            elif rv == CKR_FUNCTION_NOT_SUPPORTED:
-                _skip_login_user_not_implemented()
-            elif rv in _LOGIN_REJECT:
-                pass  # Reject is OK; named-users not implemented.
-            else:
-                _classify_unexpected_login_rv(rv, "C_LoginUser:utf8-username")
-                xfail_as(
-                    "not_operational",
-                    label="C_LoginUser:utf8-username",
-                    operation="C_LoginUser",
-                    actual=rv,
-                    summary=(
-                        f"C_LoginUser with a UTF-8 multi-byte username returned an "
-                        f"unexpected clean CKR: {ckr_name(rv)}"
-                    ),
-                )
+            _judge_login_user(rs, rv, rs.sh, "C_LoginUser:utf8-username", named=True)
 
+    @pytest.mark.destructive
     @pytest.mark.needs_function("C_LoginUser")
     def test_c_login_user_long_username(
         self,
@@ -332,31 +363,12 @@ class TestCLoginUser:
 
         username = b"u" * 1024
         # With the user logged in, the module refuses before it looks at the name.
-        guard_user_lockout(rs, p11_config)
+        guard_user_lockout(rs, p11_config, require_pristine=True)
         with logged_out(rs, pin):
             rv = _raw_login_user(rs.raw, rs.sh, CKU_USER, pin, username)
-            # Any defined CKR is acceptable.  What we're catching is a segfault
-            # (which manifests as an unhandled signal in the parent process).
-            # Most modules reject with CKR_USER_TYPE_INVALID or similar.
-            if rv == CKR_OK:
-                pass
-            elif rv == CKR_FUNCTION_NOT_SUPPORTED:
-                _skip_login_user_not_implemented()
-            elif rv in _LOGIN_REJECT or rv == CKR_ARGUMENTS_BAD:
-                pass
-            else:
-                _classify_unexpected_login_rv(rv, "C_LoginUser:long-username")
-                xfail_as(
-                    "not_operational",
-                    label="C_LoginUser:long-username",
-                    operation="C_LoginUser",
-                    actual=rv,
-                    summary=(
-                        f"C_LoginUser with a 1024-byte username returned an "
-                        f"unexpected clean CKR: {ckr_name(rv)}"
-                    ),
-                )
+            _judge_login_user(rs, rv, rs.sh, "C_LoginUser:long-username", named=True)
 
+    @pytest.mark.destructive
     @pytest.mark.needs_function("C_LoginUser")
     def test_c_login_user_username_with_embedded_nul(
         self,
@@ -379,27 +391,10 @@ class TestCLoginUser:
 
         username = b"user\x00admin"  # 10 bytes, embedded NUL at index 4
         # With the user logged in, the module refuses before it looks at the name.
-        guard_user_lockout(rs, p11_config)
+        guard_user_lockout(rs, p11_config, require_pristine=True)
         with logged_out(rs, pin):
             rv = _raw_login_user(rs.raw, rs.sh, CKU_USER, pin, username)
-            if rv == CKR_OK:
-                pass
-            elif rv == CKR_FUNCTION_NOT_SUPPORTED:
-                _skip_login_user_not_implemented()
-            elif rv in _LOGIN_REJECT or rv == CKR_ARGUMENTS_BAD:
-                pass
-            else:
-                _classify_unexpected_login_rv(rv, "C_LoginUser:embedded-nul-username")
-                xfail_as(
-                    "not_operational",
-                    label="C_LoginUser:embedded-nul-username",
-                    operation="C_LoginUser",
-                    actual=rv,
-                    summary=(
-                        f"C_LoginUser with an embedded-NUL username returned an "
-                        f"unexpected clean CKR: {ckr_name(rv)}"
-                    ),
-                )
+            _judge_login_user(rs, rv, rs.sh, "C_LoginUser:embedded-nul-username", named=True)
 
 
 # ---------------------------------------------------------------------------
@@ -687,25 +682,13 @@ class TestLoginLogoutCycle:
         if "C_LoginUser" not in rs.raw.available_function_names():
             pytest.skip("Module does not implement C_LoginUser (not in function list)")
 
+        guard_user_lockout(rs, p11_config, require_pristine=True)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         sh2 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             with logged_out(rs, pin, sh=sh2):
-                rv = _raw_login_user(rs.raw, sh2, CKU_USER, pin, b"")
-                if rv == CKR_FUNCTION_NOT_SUPPORTED:
-                    _skip_login_user_not_implemented()
-                elif rv != CKR_OK:
-                    _classify_unexpected_login_rv(rv, "C_LoginUser:positive-login")
-                    xfail_as(
-                        "not_operational",
-                        label="C_LoginUser:positive-login",
-                        operation="C_LoginUser",
-                        actual=rv,
-                        summary=(
-                            f"C_LoginUser (positive login) returned an unexpected clean CKR: "
-                            f"{ckr_name(rv)}"
-                        ),
-                    )
+                rv = _login_with_empty_name(rs, sh2, pin)
+                _judge_login_user(rs, rv, sh2, "C_LoginUser:positive-login", named=False)
                 logout_after_login(rs, sh2)
         finally:
             close_session_quietly(rs.raw, sh2)
@@ -1059,25 +1042,21 @@ class TestLoginUserWithNameRecipe:
         pin = _pin_bytes(p11_config)
         if pin is None:
             pytest.skip("No PIN configured")
-        guard_user_lockout(rs, p11_config)
+        guard_user_lockout(rs, p11_config, require_pristine=True)
         with logged_out(rs, pin):
-            try:
-                login_user_with_name(rs.raw, rs.sh, CKU_USER, pin)
-                logout_quietly(rs.raw, rs.sh)
-            except CkrAssertionError as exc:
-                from pkcs11_check.raw.types_std import CKR_OPERATION_NOT_INITIALIZED
-                from pkcs11_check.testcases.conftest import xfail_if_known_ckr
+            rv = _EMPTY_NAME_REFUSED
+            if rv is None:
+                try:
+                    login_user_with_name(rs.raw, rs.sh, CKU_USER, pin)
+                    require_state(rs, rs.sh, USER_STATES, label="C_LoginUser: login state")
+                    logout_quietly(rs.raw, rs.sh)
+                    return
+                except CkrAssertionError as exc:
+                    rv = exc.rv
+                    _remember_empty_name_refusal(rv)
+            _judge_login_user(rs, rv, rs.sh, "C_LoginUser", named=False)
 
-                if exc.rv == int(CKR_FUNCTION_NOT_SUPPORTED):
-                    _skip_login_user_not_implemented()
-                xfail_if_known_ckr(
-                    exc,
-                    {CKR_OPERATION_NOT_INITIALIZED},
-                    "Module exposes C_LoginUser but returns a known unsupported/deviation CKR "
-                    "(expected CKR_OK or CKR_USER_ALREADY_LOGGED_IN per PKCS#11 v3.0 spec)",
-                )
-                raise
-
+    @pytest.mark.destructive
     def test_login_user_with_name_nonempty_username(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:
@@ -1092,20 +1071,11 @@ class TestLoginUserWithNameRecipe:
         pin = _pin_bytes(p11_config)
         if pin is None:
             pytest.skip("No PIN configured")
-        guard_user_lockout(rs, p11_config)
+        guard_user_lockout(rs, p11_config, require_pristine=True)
         with logged_out(rs, pin):
             try:
                 login_user_with_name(rs.raw, rs.sh, CKU_USER, pin, username=b"testuser")
+                require_state(rs, rs.sh, USER_STATES, label="C_LoginUser: login state")
                 logout_quietly(rs.raw, rs.sh)
             except CkrAssertionError as exc:
-                if exc.rv == int(CKR_FUNCTION_NOT_SUPPORTED):
-                    _skip_login_user_not_implemented()
-                from pkcs11_check.raw.types_std import CKR_OPERATION_NOT_INITIALIZED
-
-                xfail_if_known_ckr(
-                    exc,
-                    # The empty-username test above accepts this refusal too.
-                    _LOGIN_REJECT | {CKR_OPERATION_NOT_INITIALIZED},
-                    "C_LoginUser with a non-empty username is not operational",
-                )
-                raise
+                _judge_login_user(rs, exc.rv, rs.sh, "C_LoginUser:recipe-named", named=True)
