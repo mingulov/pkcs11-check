@@ -9,11 +9,12 @@ re-exports these names, so ``from ...conftest import create_object_negotiated, .
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NoReturn
 
 import pytest
 
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_EXTRACTABLE,
@@ -21,6 +22,8 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_SENSITIVE,
     CKA_TOKEN,
+    CKA_VALUE,
+    CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -100,10 +103,63 @@ def _import_shape_key(base: Mapping[Any, Any]) -> tuple[Any, ...]:
     )
 
 
+class RefusedImportError(CkrAssertionError):
+    """Every form of an import was cleanly refused.
+
+    ``remembered`` tells that this import was not sent: the same session had
+    already refused an ordinary key of the same type, size and attributes.
+    """
+
+    def __init__(self, rv: int, purpose: str, *, remembered: bool = False) -> None:
+        how = (
+            "not sent again, every form was refused earlier" if remembered else "every form refused"
+        )
+        super().__init__(f"{purpose}: {how} with {ckr_name(rv)}", rv, "C_CreateObject")
+        self.remembered = remembered
+
+
+def _ordinary_value(size: int) -> bytes:
+    """An unremarkable key of ``size`` bytes: no weak key, odd parity for DES."""
+    seven = ((37 * i + 41) & 0xFE for i in range(size))
+    return bytes(b | (1 - b.bit_count() % 2) for b in seven)
+
+
+def _refusal_key(rs: Any, base: Mapping[Any, Any], preserve: bool) -> tuple[Any, ...] | None:
+    """What a remembered refusal applies to, or None if it must not be remembered.
+
+    Only the shared session of the vector tests has a fixed login state. A test
+    with its own session always sends its import.
+    """
+    value = base.get(CKA_VALUE)
+    if getattr(rs, "reopen", None) is None or base.get(CKA_CLASS) != CKO_SECRET_KEY:
+        return None
+    if not isinstance(value, bytes) or not value:
+        return None
+    rest = sorted((int(k), repr(v)) for k, v in base.items() if k not in (CKA_VALUE, CKA_LABEL))
+    return (rs.sh, len(value), preserve, tuple(rest))
+
+
 def _import_unavailable(on_unsupported: Callable[[str, str], None] | None) -> NoReturn:
     if on_unsupported is not None:
         on_unsupported("C_CreateObject", "CKR_FUNCTION_NOT_SUPPORTED")
     pytest.skip("Module does not implement C_CreateObject")
+
+
+def _refuses_ordinary_key(rs: Any, variants: Sequence[Mapping[Any, Any]]) -> bool:
+    """Whether an ordinary key is refused in every form too, so the value is not the reason."""
+    from pkcs11_check.raw.recipes import create_object, destroy_quietly
+
+    for variant in variants:
+        value = _ordinary_value(len(variant[CKA_VALUE]))
+        try:
+            handle = create_object(rs.raw, rs.sh, {**variant, CKA_VALUE: value})
+        except CkrAssertionError as exc:
+            if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+                return False
+        else:
+            destroy_quietly(rs.raw, rs.sh, handle)
+            return False
+    return True
 
 
 def create_object_negotiated(
@@ -135,10 +191,12 @@ def create_object_negotiated(
     index falls outside the preserved range, so the range guard re-learns.
     """
     from pkcs11_check.raw.recipes import create_object
-    from pkcs11_check.raw.rv import CkrAssertionError as _CkrError
     from pkcs11_check.testcases._negotiation import negotiate_request
 
     base = dict(attrs)
+    refusal_key = _refusal_key(rs, base, preserve_policy_attrs)
+    if refusal_key is not None and refusal_key in getattr(rs, "refused_imports", {}):
+        raise RefusedImportError(rs.refused_imports[refusal_key], purpose, remembered=True)
     variants = _storage_variants(base, preserve_policy_attrs=preserve_policy_attrs)
     shape_key = _import_shape_key(base)
 
@@ -149,7 +207,7 @@ def create_object_negotiated(
     if cached is not None and 0 < cached < len(variants):
         try:
             return attempt(variants[cached])
-        except _CkrError as exc:
+        except CkrAssertionError as exc:
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 _import_unavailable(on_unsupported)
             if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
@@ -160,12 +218,16 @@ def create_object_negotiated(
         result, idx = negotiate_request(
             attempt, variants, label=purpose, shape_rejects=IMPORT_STORAGE_SHAPE_REJECTS
         )
-    except _CkrError as exc:
+    except CkrAssertionError as exc:
         # No C_CreateObject at all (Cloud-KMS-class / no-import module):
         # every import setup site routes here, so skip uniformly rather
         # than hard-failing each. Capability absent -> skip (genuine), not xfail.
         if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
             _import_unavailable(on_unsupported)
-        raise
+        if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+            raise
+        if refusal_key is not None and _refuses_ordinary_key(rs, variants):
+            rs.refused_imports = {**getattr(rs, "refused_imports", {}), refusal_key: exc.rv}
+        raise RefusedImportError(exc.rv, purpose) from exc
     _IMPORT_SHAPE_WINNERS[shape_key] = idx
     return result

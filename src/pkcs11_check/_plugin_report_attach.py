@@ -568,6 +568,41 @@ def _convert_missing_function_to_skip(report: Any, call: pytest.CallInfo[Any]) -
     report.longrepr = (str(getattr(report, "fspath", "")), (lineno or 0) + 1, f"Skipped: {message}")
 
 
+def _convert_refused_import(report: Any, call: pytest.CallInfo[Any]) -> None:
+    """A cleanly refused C_CreateObject that no test judged is an expected failure.
+
+    The object was valid and the module refused it: a noted deviation, whatever
+    the test wanted to do with the object. Other errors of the call stay failures.
+    """
+    from pkcs11_check.classification import record_as
+    from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.testcases._import_negotiation import IMPORT_STORAGE_SHAPE_REJECTS
+
+    if getattr(report, "when", None) not in ("setup", "call"):
+        return
+    excinfo = getattr(call, "excinfo", None)
+    if getattr(report, "outcome", None) != "failed" or excinfo is None:
+        return
+    exc = excinfo.value
+    if not isinstance(exc, CkrAssertionError) or exc.operation != "C_CreateObject":
+        return
+    if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+        return
+    record = record_as(
+        "not_operational",
+        label="object import refused",
+        operation="C_CreateObject",
+        mechanism=None,
+        inherit_mechanism=False,
+        actual=exc.rv,
+        summary=f"object import refused; the test could not start its operation: {exc}",
+        detail={"remembered": bool(getattr(exc, "remembered", False))},
+    )
+    setattr(exc, "_pkcs11_check_classification", record)
+    report.outcome = "skipped"
+    report.wasxfail = record.summary
+
+
 def _remember_module_session_call_outcome(item: pytest.Item, report: Any) -> None:
     """Mark failed call phases so fast shared-session reuse checks before reuse."""
     if getattr(report, "when", None) != "call":

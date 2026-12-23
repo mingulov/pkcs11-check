@@ -781,7 +781,7 @@ def import_secret_key(
     handle = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, operation="C_CreateObject")
 
     return handle.value
 
@@ -1048,7 +1048,7 @@ def create_object(
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, operation="C_CreateObject")
     return handle.value
 
 
