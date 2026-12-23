@@ -486,3 +486,41 @@ def test_a_reported_iv_that_could_not_be_checked_is_said(
     assert run(monkeypatch, module) == ("pass", [])
     (note,) = compliance.get_notes()
     assert f"{case.iv_field} was not checked" in note.description
+
+
+# --- a wrong output is named by its own name ---
+
+
+@CASES
+@pytest.mark.parametrize("key_visible", [True, False])
+def test_a_tag_that_was_never_written_is_no_wrong_iv(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase, key_visible: bool
+) -> None:
+    class NoTag(Module):
+        def C_EncryptMessage(self, session: int, param: Any, *rest: Any) -> int:  # noqa: N802
+            rv = super().C_EncryptMessage(session, param, *rest)
+            ctypes.memset(self._fields(param)[4], 0, 16)
+            return rv
+
+    module = NoTag(case)
+    module.key_visible = key_visible
+    outcome, records = run(monkeypatch, module)
+    assert outcome == "fail"
+    (record,) = records
+    assert f"the tag in {case.tag_field} is wrong" in record.label
+
+
+@CASES
+def test_a_wrong_ciphertext_is_no_wrong_iv(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase
+) -> None:
+    class Truncates(Module):
+        def C_EncryptMessage(self, *args: Any) -> int:  # noqa: N802
+            rv = super().C_EncryptMessage(*args)
+            args[8]._obj.value -= 1
+            return rv
+
+    outcome, records = run(monkeypatch, Truncates(case))
+    assert outcome == "fail"
+    (record,) = records
+    assert "the ciphertext is wrong" in record.label

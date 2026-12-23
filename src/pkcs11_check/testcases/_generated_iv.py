@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 import pytest
-from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
 
 from pkcs11_check import classification as C  # noqa: N812
@@ -87,6 +86,7 @@ class AeadCase:
     iv_buffer: str
     tag_buffer: str
     iv_field: str
+    tag_field: str
     #: Where NIST asks for an IV that is unique for the key, not only for the session.
     unique_per_key: str
 
@@ -112,21 +112,32 @@ class AeadCase:
         fill_pattern(packed, self.iv_buffer)
         return packed
 
-    def opens(self, key_value: bytes, message: Message) -> bool:
-        """Whether the message decrypts with the IV that the module reported."""
+    def wrong_output(self, key_value: bytes | None, message: Message) -> str | None:
+        """Which output of the message is wrong: "iv", "tag" or "ciphertext"; None if none is.
+
+        The host encrypts the same message with the reported IV. Without the key value only a
+        tag that was never written shows itself.
+        """
+        ciphertext, tag = message.output[:-TAG_LEN], message.output[-TAG_LEN:]
+        if key_value is None:
+            return None if any(tag) else "tag"
         cipher = (
             AESGCM(key_value)
             if self.mechanism == CKM_AES_GCM
             else AESCCM(key_value, tag_length=TAG_LEN)
         )
-        try:
-            return cipher.decrypt(message.iv, message.output, AAD) == PLAINTEXT
-        except InvalidTag:
-            return False
+        sealed = cipher.encrypt(message.iv, PLAINTEXT, AAD)
+        if ciphertext == sealed[:-TAG_LEN]:
+            return None if tag == sealed[-TAG_LEN:] else "tag"
+        if tag == sealed[-TAG_LEN:] or len(ciphertext) != len(PLAINTEXT):
+            return "ciphertext"
+        return "iv"
 
 
-GCM = AeadCase("CKM_AES_GCM", CKM_AES_GCM, "iv", "tag", "pIv", "NIST SP 800-38D section 8")
-CCM = AeadCase("CKM_AES_CCM", CKM_AES_CCM, "nonce", "mac", "pNonce", "NIST SP 800-38C section 5.3")
+GCM = AeadCase("CKM_AES_GCM", CKM_AES_GCM, "iv", "tag", "pIv", "pTag", "NIST SP 800-38D section 8")
+CCM = AeadCase(
+    "CKM_AES_CCM", CKM_AES_CCM, "nonce", "mac", "pNonce", "pMAC", "NIST SP 800-38C section 5.3"
+)
 
 
 class Message(NamedTuple):
@@ -315,11 +326,29 @@ def judge(
     # The reported IV must be the used one. Without the key value, one IV for two different
     # outputs still shows that it is not.
     outputs: dict[bytes, bytes] = {}
+    found = [(m, case.wrong_output(key_value, m)) for m in messages]
+    for output, text in (
+        ("tag", f"the tag in {case.tag_field} is wrong"),
+        ("ciphertext", "the ciphertext is wrong"),
+    ):
+        bad = [m for m, what in found if what == output]
+        if bad:
+            records.append(
+                _finding(
+                    case,
+                    generator,
+                    "wrong_result",
+                    f"{text}; the message does not open with it",
+                    reported_iv=bad[0].iv.hex(),
+                    ciphertext=bad[0].output[:-TAG_LEN].hex(),
+                    tag=bad[0].output[-TAG_LEN:].hex(),
+                    messages=f"{len(bad)} of {len(messages)}",
+                )
+            )
     wrong = [
         m
-        for m in messages
-        if (key_value is not None and not case.opens(key_value, m))
-        or outputs.setdefault(m.iv, m.output) != m.output
+        for m, what in found
+        if what == "iv" or (what is None and outputs.setdefault(m.iv, m.output) != m.output)
     ]
     if wrong:
         never_written = all(m.iv == PATTERN for m in wrong)
