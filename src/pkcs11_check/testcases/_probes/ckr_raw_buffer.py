@@ -859,8 +859,6 @@ def _hmac_buffer_too_small(ctx: ProbeContext, *, general: bool, multipart: bool)
     print(f"RETURNED_COUNT:{small_len.value}")
     print(f"GUARD_OVERWRITTEN:{sum(byte != guard for byte in small[1:])}")
     if rv == CKR_OK:
-        # One byte cannot hold the MAC, so a claimed success is wrong at any length.
-        print("BREAK:a 1-byte output buffer was accepted instead of CKR_BUFFER_TOO_SMALL")
         print(f"OUTPUT_LENGTH_WITHIN_DECLARED:{int(small_len.value <= 1)}")
     elif rv == CKR_BUFFER_TOO_SMALL:
         print(f"RETRY_USABLE:{int(small_len.value >= mac_len)}")

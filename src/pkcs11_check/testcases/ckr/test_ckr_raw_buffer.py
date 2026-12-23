@@ -818,7 +818,17 @@ def _collect_buffer_measurement(
             ),
         )
 
-    if ckr is not None and schema.expected_ckr is not None and ckr != schema.expected_ckr:
+    if ckr == int(CKR_OK) and schema.expected_ckr == int(CKR_BUFFER_TOO_SMALL):
+        # The declared size cannot hold the output: whatever was delivered is not all of it.
+        add(
+            "self_contradiction",
+            kind="lifecycle",
+            summary=(
+                f"{context}: returned CKR_OK, but the output does not fit the declared size "
+                "(expected CKR_BUFFER_TOO_SMALL)"
+            ),
+        )
+    elif ckr is not None and schema.expected_ckr is not None and ckr != schema.expected_ckr:
         add(
             "honest_deviation",
             summary=(
