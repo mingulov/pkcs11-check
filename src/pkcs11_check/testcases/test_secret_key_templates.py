@@ -10,6 +10,7 @@ on, so a key derivation or a MAC can pass while the refusal is reported here.
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -43,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 
 _KEY_TYPES = {"generic_secret": CKK_GENERIC_SECRET, "aes": CKK_AES}
 _AES_MECHANISMS = (
@@ -100,9 +102,9 @@ def _create(rs: Any, key_type: int, length: int | None) -> tuple[int, int]:
     return rv, handle
 
 
-def _read_and_destroy(rs: Any, handle: int, label: str) -> dict[Any, Any]:
+def _read_and_destroy(rs: Any, handle: int, label: str) -> Mapping[Any, Any]:
     try:
-        return dict(read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE, CKA_VALUE_LEN]))
+        return read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE, CKA_VALUE_LEN])
     except CkrAssertionError as error:
         if error.rv == CKR_OBJECT_HANDLE_INVALID:
             fail_as(
@@ -128,10 +130,11 @@ def _read_and_destroy(rs: Any, handle: int, label: str) -> dict[Any, Any]:
         destroy_quietly(rs.raw, rs.sh, handle)
 
 
-def _judge_key(found: dict[Any, Any], label: str) -> None:
-    """The key must not have another value than the given one, or another length."""
-    value, length = found.get(CKA_VALUE), found.get(CKA_VALUE_LEN)
-    if value is not None and value != _VALUE:
+def _judge_key(found: Mapping[Any, Any], label: str) -> None:
+    """The key must have the given value and its length. A missing one is recorded."""
+    value = attr_or_record(found, CKA_VALUE, label=label, inherit_mechanism=False)
+    length = attr_or_record(found, CKA_VALUE_LEN, label=label, inherit_mechanism=False)
+    if value is not MISSING_ATTRIBUTE and value != _VALUE:
         fail_as(
             "wrong_result",
             kind="crypto",
@@ -141,29 +144,13 @@ def _judge_key(found: dict[Any, Any], label: str) -> None:
             detail={"length": len(value) if isinstance(value, bytes) else None},
             **_COMMON,
         )
-    if length is not None and length != len(_VALUE):
+    if length is not MISSING_ATTRIBUTE and length != len(_VALUE):
         fail_as(
             "self_contradiction",
             kind="metadata",
             label=label,
             operation="C_GetAttributeValue",
             summary=f"{label}: CKA_VALUE_LEN is {length} for a key of {len(_VALUE)} bytes",
-            mechanism=None,
-            inherit_mechanism=False,
-            spec_ref=_REF,
-        )
-
-
-def _judge_readable(found: dict[Any, Any], label: str) -> None:
-    value, length = found.get(CKA_VALUE), found.get(CKA_VALUE_LEN)
-    if value is None or length is None:
-        missing = "CKA_VALUE" if value is None else "CKA_VALUE_LEN"
-        xfail_as(
-            "honest_deviation",
-            kind="metadata",
-            label=label,
-            operation="C_GetAttributeValue",
-            summary=f"{label}: {missing} of the new key is not available",
             mechanism=None,
             inherit_mechanism=False,
             spec_ref=_REF,
@@ -224,9 +211,7 @@ def test_create_without_value_len(p11_raw_session: Any, name: str) -> None:
             summary=f"{label} was refused with {ckr_name(rv)}; with it, it was {text}",
             **_COMMON,
         )
-    found = _read_and_destroy(rs, handle, label)
-    _judge_key(found, label)
-    _judge_readable(found, label)
+    _judge_key(_read_and_destroy(rs, handle, label), label)
 
 
 @pytest.mark.parametrize("name", list(_KEY_TYPES))
@@ -241,9 +226,7 @@ def test_create_with_the_true_value_len(p11_raw_session: Any, name: str) -> None
     label = f"{name}: C_CreateObject with the true CKA_VALUE_LEN"
     rv, handle = _create(rs, key_type, len(_VALUE))
     if rv == CKR_OK:
-        found = _read_and_destroy(rs, handle, label)
-        _judge_key(found, label)
-        _judge_readable(found, label)
+        _judge_key(_read_and_destroy(rs, handle, label), label)
         note(f"{label} was accepted", ComplianceLevel.NOT_RECOMMENDED, _REF)
         return
     if _answer(rs, key_type, None) != CKR_OK:

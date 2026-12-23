@@ -29,7 +29,8 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # Profile PQ: +1 strict public-value projection after the public identity proof.
 # Key policy checks: +3 for copied and derived keys, +5 for repeated attributes (all guarded).
 # Provider gaps: +2 KEM output attributes, +1 trusted key, +1 certificate label, +1 HSS counter.
-EXPECTED_ATTR_OR_RECORD_SITES = 488
+# Secret key templates: +2; new keys of the unwrap padding test: +1 (all guarded).
+EXPECTED_ATTR_OR_RECORD_SITES = 491
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:

@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._attribute_values import attr_or_record, refusal_for
 from pkcs11_check.testcases.conftest import gen_rsa_keypair_or_xfail, skip_unless_mechanism_flag
 from pkcs11_check.testcases.security._leak_statistics import tells_apart
 from pkcs11_check.testcases.security.test_padding_oracle import (
@@ -167,12 +168,20 @@ def _unwrap(rs: Any, key: int, ciphertext: bytes, attrs: Mapping[Any, Any]) -> _
     if rv != CKR_OK:
         return _Attempt(rv)
     found = {}
+    label = "CKM_RSA_PKCS: the new key"
     try:
         for name in (CKA_VALUE, CKA_VALUE_LEN):
             try:
-                found[name] = read_attributes(rs.raw, rs.sh, handle.value, [name]).get(name)
+                attrs_read = read_attributes(rs.raw, rs.sh, handle.value, [name])
             except CkrAssertionError:  # audit-ok: an unreadable key is reported below
                 continue  # A sensitive key, for example. The other one can still be read.
+            refusal = refusal_for(attrs_read, name)
+            if refusal is not None and refusal.leaked_len is None and not refusal.malformed:
+                continue  # The same, with the refusal of this one attribute.
+            # A refusal that gives the bytes all the same is recorded here.
+            found[name] = attr_or_record(
+                attrs_read, name, label=label, optional_if_absent=True, inherit_mechanism=False
+            )
     finally:
         destroy_quietly(rs.raw, rs.sh, handle.value)
     value, length = found.get(CKA_VALUE), found.get(CKA_VALUE_LEN)

@@ -15,6 +15,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from pkcs11_check.classification import get_records
+from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -218,11 +219,17 @@ def _run(monkeypatch: pytest.MonkeyPatch, module: _Module) -> _Module:
     def read(_raw: Any, _session: Any, handle: int, attrs: list[Any]) -> dict[Any, Any]:
         value, sensitive = module.objects[handle]
         (name,) = attrs
+        found = AttrReadResult()
         if name == CKA_VALUE_LEN:
-            return {name: len(value)}
-        if sensitive:
+            found[name] = len(value)
+        elif not sensitive:
+            found[name] = value
+        elif module.options.get("read_raises"):
             raise CkrAssertionError("sensitive", int(CKR_ATTRIBUTE_SENSITIVE))
-        return {name: value}
+        else:
+            leaked = len(value) if module.options.get("leaks_sensitive") else None
+            found.refusals[int(name)] = AttrRefusal(int(CKR_ATTRIBUTE_SENSITIVE), leaked)
+        return found
 
     monkeypatch.setattr(subject, "gen_rsa_keypair_or_xfail", lambda *_args, **_options: (1, 2))
     monkeypatch.setattr(
@@ -457,9 +464,24 @@ def test_an_exposed_key_in_the_second_look_fails() -> None:
         subject._look_alike_or_fail(samples, one)
 
 
-def test_a_key_that_cannot_be_read_is_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("read_raises", [False, True])
+def test_a_key_that_cannot_be_read_is_noted(
+    monkeypatch: pytest.MonkeyPatch, read_raises: bool
+) -> None:
     """Implicit rejection with sensitive keys is in order; only the check is incomplete."""
     notes: list[str] = []
     monkeypatch.setattr(subject, "note", lambda text, _level: notes.append(text))
-    _run(monkeypatch, _Module(GOOD["implicit"], only_sensitive=True))
+    before = len(get_records())
+    _run(monkeypatch, _Module(GOOD["implicit"], only_sensitive=True, read_raises=read_raises))
+    assert len(get_records()) == before
     assert len(notes) == 1 and "was not checked that it is no part" in notes[0]
+
+
+def test_a_refused_value_that_is_given_all_the_same_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = len(get_records())
+    _run(monkeypatch, _Module(GOOD["same code"], only_sensitive=True, leaks_sensitive=True))
+    records = get_records()[before:]
+    # The two correct blocks gave a key.
+    assert [(r.outcome, r.reason, r.operation) for r in records] == [
+        ("fail", "self_contradiction", "C_GetAttributeValue")
+    ] * 2

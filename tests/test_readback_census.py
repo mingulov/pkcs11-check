@@ -149,19 +149,19 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # that named one mechanism are now unresolved, and four sites are new: two fail_as and
 # two xfail_as with a named operation. No unsafe state is added.
 # The secret key template tests: two fail_as with a named operation in create, two in
-# the read-back, five xfail_as. No mechanism (unresolved). No unsafe state is added.
+# the read-back, four xfail_as. No mechanism (unresolved). No unsafe state is added.
 # The unwrap padding test adds record sites with a fixed operation and mechanism.
 # The operations batch (AEAD without data, label search, trusted keys, KEM output
 # attributes, HSS counter) adds its own sites. The 22 unsafe states keep their identities.
 _PINNED = CensusDigest(
-    total=2682,
-    candidate_total=2116,
+    total=2681,
+    candidate_total=2115,
     file_total=306,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 59),
         ("non_readback", 566),
-        ("safe_mechanism_free_readback", 319),
+        ("safe_mechanism_free_readback", 318),
         ("unresolved", 943),
         ("unsafe_inherited_readback", 0),
     ),
@@ -169,19 +169,19 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_grouping", 2259),
         ("explicit_mechanism_readback", 328),
         ("non_readback", 1896),
-        ("safe_mechanism_free_readback", 3465),
+        ("safe_mechanism_free_readback", 3478),
         ("unresolved", 2828),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="739718fd722e5962017e72c702bd9a2d4aecdf6f78f545f3e00890177279bce9",
-    candidate_digest="7c3ac49979cb9f361efb306404c54fcf31a0a3b5cef63a03a952c4a5bdf9610e",
+    digest="45b1fc3311c3f8bb77835d11bfee52a4c993a615c2a5964297fb153e444e9a55",
+    candidate_digest="26e4fbfa3470cb3ec54e108410078a16e05ef061b1d3c96114ff82a31b4bc262",
     direct_emitter_census=(
         ("assert_correct", 300),
         ("classify", 590),
         ("fail_as", 537),
         ("record_as", 506),
-        ("xfail_as", 437),
+        ("xfail_as", 436),
     ),
 )
 

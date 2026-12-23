@@ -26,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKK_GENERIC_SECRET,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
@@ -92,6 +93,12 @@ class _Module:
         for i in range(count):
             hidden = self.faults.get("hidden") == int(attrs[i].type)
             data = value if attrs[i].type == CKA_VALUE else bytes(CK_ULONG(length))
+            if self.faults.get("leaks") == int(attrs[i].type):
+                if attrs[i].pValue:
+                    ctypes.memmove(attrs[i].pValue, data, len(data))
+                attrs[i].ulValueLen = len(data)
+                worst = CKR_ATTRIBUTE_SENSITIVE
+                continue
             if hidden:
                 attrs[i].ulValueLen = CK_UNAVAILABLE_INFORMATION
                 worst = CKR_ATTRIBUTE_TYPE_INVALID
@@ -123,6 +130,8 @@ def _run(
     assert not module.objects, "a key was left on the token"
     records = get_records()[before:]
     assert outcome in ("pass", "skip") or records[-1].outcome == outcome
+    if outcome == "pass" and records:  # The report takes a recorded deviation over.
+        outcome = min((r.outcome for r in records), key=("fail", "xfail", "pass").index)
     return outcome, records[-1].reason if records else ""
 
 
@@ -222,6 +231,7 @@ def test_a_refused_template_is_reported_although_the_work_goes_on() -> None:
         (FALSE, {"cut": True}, ("fail", "wrong_result")),
         (WITHOUT, {"hidden": int(CKA_VALUE_LEN)}, ("xfail", "honest_deviation")),
         (WITH, {"hidden": int(CKA_VALUE)}, ("xfail", "honest_deviation")),
+        (WITHOUT, {"leaks": int(CKA_VALUE)}, ("fail", "self_contradiction")),
         (WITHOUT, {"lost": True}, ("fail", "self_contradiction")),
         (WITHOUT, {"read": OTHER}, NO_WAY),
         (FALSE, {"read": OTHER}, NO_WAY),
