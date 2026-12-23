@@ -47,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases import test_dh_key_agreement as dh_case
@@ -139,7 +140,8 @@ class _PeerEncodingRaw:
         if self.getattr_rv is not None:
             return self.getattr_rv
         stored = self.objects.get(int(handle))
-        assert stored is not None, f"read from unknown handle {handle}"
+        if stored is None:
+            return int(CKR_OBJECT_HANDLE_INVALID)
         row_rvs: list[int] = []
         for i in range(count):
             attr = int(tmpl[i].type)
@@ -478,7 +480,9 @@ def test_allowed_leg_unproved_handle_xfails_and_touches_nothing(
     rec = _assert_xfail_record("honest_deviation")
     assert rec.detail["disposition"] == "unproved-handle"
     assert alien not in fake.destroyed
-    assert alien not in fake.attr_reads
+    # Only a handle returned with CKR_OK that the inventory does not list is looked up:
+    # a module may list the same object under another handle.
+    assert (alien in fake.attr_reads) == (handle_kind == "dead-nonzero")
     assert sorted(fake.destroyed) == sorted(fake.setup_handles)
 
 
@@ -627,7 +631,6 @@ def test_malformed_leg_acceptance_with_unproved_handle_fails_without_touching(
     _assert_fails(_run_leg, method, _rs(fake))
     _assert_fail_record("accepted_invalid", None)
     assert 9999 not in fake.destroyed
-    assert 9999 not in fake.attr_reads
     assert len(fake.derived_handles) == 1
     assert fake.derived_handles[0] not in fake.destroyed
     assert sorted(fake.destroyed) == sorted(fake.setup_handles)

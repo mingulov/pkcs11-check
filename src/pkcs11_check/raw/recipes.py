@@ -34,7 +34,7 @@ from .pack import (
 )
 from .rng_evidence import observe_rng_flag
 from .rv import CkrAssertionError, ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
-from .same_object import with_known_handles
+from .same_object import read_or_none, with_known_handles
 from .struct_evidence import observe_written_members
 from .types_std import (
     CK_ATTRIBUTE,
@@ -1071,6 +1071,21 @@ def destroy_quietly(raw: RawPKCS11, session: int, handle: int) -> int | None:
         return None
     except (AttributeError, ctypes.ArgumentError):
         return None
+
+
+def destroy_labeled(
+    raw: RawPKCS11, session: int, found: Iterable[int], label: str | bytes
+) -> list[int]:
+    """Destroy the found objects that show ``label``, and return their handles.
+
+    A search that ignores its template returns the objects of the user too, so a search
+    result alone never proves that an object is ours to destroy.
+    """
+    want = label.encode() if isinstance(label, str) else label
+    ours = [h for h in dict.fromkeys(found) if read_or_none(raw, session, h, CKA_LABEL) == want]
+    for handle in ours:
+        destroy_quietly(raw, session, handle)
+    return ours
 
 
 def encrypt_single(

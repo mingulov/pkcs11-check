@@ -318,6 +318,7 @@ _VISIBILITY_STUBS: dict[str, Any] = {
     "close_session_quietly": lambda *a, **k: None,
     "_find_data_by_label": lambda *a, **k: [7],
     "destroy_quietly": lambda *a, **k: None,
+    "destroy_labeled": lambda *a, **k: [],
 }
 
 _VISIBILITY_READBACKS = [

@@ -43,6 +43,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_BASE,
@@ -1741,7 +1742,7 @@ def _qc9a_after_inventory_or_judge(
     CKR_OK on an allowed leg keeps the historical not-operational xfail.
     """
     try:
-        return find_objects_exhaustive(rs.raw, rs.sh, known=(*before, handle))
+        return find_objects_exhaustive(rs.raw, rs.sh, known=(*before, *returned(rv, handle)))
     except CkrAssertionError as exc:
         inv_rv = int(exc.rv)
         detail: dict[str, Any] = {

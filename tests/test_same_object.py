@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import ast
 import ctypes
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import pkcs11_check.testcases
 from pkcs11_check.raw import recipes
-from pkcs11_check.raw.same_object import with_known_handles
+from pkcs11_check.raw.same_object import returned, with_known_handles
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ID,
@@ -19,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKO_DATA,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
+    CKR_GENERAL_ERROR,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
@@ -43,7 +47,7 @@ class _Module:
         self.page: list[int] = []
 
     def C_GetAttributeValue(self, _sh: int, handle: int, attr: Any, _count: int) -> int:  # noqa: N802
-        entry = attr._obj
+        entry = attr._obj if hasattr(attr, "_obj") else attr[0]
         self.reads.append((int(handle), int(entry.type)))
         if handle not in self.names:
             return int(CKR_OBJECT_HANDLE_INVALID)
@@ -161,3 +165,49 @@ def test_a_foreign_object_is_never_taken_for_the_staged_one() -> None:
     del user[CKA_LABEL]
     assert _staged_among(module, 1, [5, 6], "unique") == (5, "unknown")
     assert _staged_among(module, 1, [5, 7], "unique") == (7, "ours")
+
+
+def test_only_a_successful_call_returns_a_handle() -> None:
+    assert returned(CKR_OK, 5, 0, 0x51515151, 6) == (5, 6)
+    assert returned(CKR_GENERAL_ERROR, 5) == ()
+
+
+def test_an_object_that_hides_an_attribute_is_another_object() -> None:
+    hidden = _key()
+    del hidden[CKA_LABEL]
+    module = _Module({5: _key(b"ours"), 9: hidden}, [])
+    assert with_known_handles(module, 1, [9], [5]) == [9]
+
+
+def test_a_known_handle_given_twice_counts_once() -> None:
+    module = _Module({5: _key(b"twin"), 8: _key(b"twin"), 9: _key(b"twin")}, [])
+    assert with_known_handles(module, 1, [8, 9], iter([5, 5])) == [5, 9]
+
+
+def test_only_objects_with_our_label_are_destroyed(monkeypatch: pytest.MonkeyPatch) -> None:
+    hidden = _key()
+    del hidden[CKA_LABEL]
+    module = _Module({5: _key(b"payroll"), 6: _key(b"ours"), 7: hidden}, [])
+    destroyed: list[int] = []
+    monkeypatch.setattr(recipes, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
+    assert recipes.destroy_labeled(module, 1, [5, 6, 7, 6, 8], "ours") == [6]
+    assert destroyed == [6]
+
+
+def test_no_test_destroys_search_results_unseen() -> None:
+    """A search that ignores its template returns the objects of the user."""
+    bad = []
+    for path in Path(pkcs11_check.testcases.__path__[0]).rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.For) or not isinstance(node.target, ast.Name):
+                continue
+            source = ast.unparse(node.iter)
+            if "find" not in source and "found" not in source and "_search" not in source:
+                continue
+            for call in ast.walk(node):
+                if isinstance(call, ast.Call) and call.args:
+                    name = ast.unparse(call.func).rsplit(".", 1)[-1]
+                    if name in ("destroy_quietly", "C_DestroyObject"):
+                        if ast.unparse(call.args[-1]) == node.target.id:
+                            bad.append(f"{path.name}:{node.lineno}")
+    assert bad == []

@@ -32,6 +32,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -867,7 +868,7 @@ class TestOmittedUsageFlagDefaults:
             inventory_rv: int | None = None
             try:
                 inventory_after = find_objects_exhaustive(
-                    rs.raw, rs.sh, known=(*inventory_before, out_value)
+                    rs.raw, rs.sh, known=(*inventory_before, *returned(rv, out_value))
                 )
                 proved_new, unproved_new = partition_proved_new(
                     rs.raw,

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sys
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from ctypes import byref
 from typing import Any, NoReturn
@@ -37,6 +37,7 @@ from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
     derive_key,
+    destroy_labeled,
     destroy_quietly,
     find_objects,
     find_objects_exhaustive,
@@ -49,6 +50,7 @@ from pkcs11_check.raw.recipes import (
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_SESSION_INFO,
@@ -177,8 +179,7 @@ def _label_template(label: str) -> Any:
 
 def _cleanup_label(rs: Any, sh: int, label: str) -> None:
     """Destroy all objects matching ``label`` on the given session."""
-    for h in find_objects(rs.raw, sh, _label_template(label)):
-        destroy_quietly(rs.raw, sh, h)
+    destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, _label_template(label)), label)
 
 
 def _read_private_claim(
@@ -1156,10 +1157,12 @@ class _Qc10aRestorationError(Exception):
         self.detail = detail
 
 
-def _qc10a_sweep_find(rs: Any, sh: int, tmpl: Any, *, label: str, what: str) -> list[int]:
+def _qc10a_sweep_find(
+    rs: Any, sh: int, tmpl: Any, *, label: str, what: str, known: Iterable[int] = ()
+) -> list[int]:
     """One sweep inventory: a failed find upgrades the pass, never passes silently."""
     try:
-        return find_objects_exhaustive(rs.raw, sh, tmpl)
+        return find_objects_exhaustive(rs.raw, sh, tmpl, known=known)
     except CkrAssertionError as exc:
         inv_rv = int(exc.rv)
         if not _qc10a_is_clean(inv_rv):
@@ -1226,8 +1229,7 @@ def _qc10a_sweep_restored_user(
             rs, sh, _label_template(attempt_label), label=label, what="armed-label"
         )
         if found:
-            for leaked in found:
-                destroy_quietly(rs.raw, sh, leaked)
+            destroy_labeled(rs.raw, sh, found, attempt_label)
             C.fail_as(
                 "self_contradiction",
                 kind="policy",
@@ -1246,7 +1248,7 @@ def _qc10a_sweep_restored_user(
                     "SO session (found by the post-restoration sweep)"
                 ),
             )
-    full = _qc10a_sweep_find(rs, sh, None, label=label, what="full-remainder")
+    full = _qc10a_sweep_find(rs, sh, None, label=label, what="full-remainder", known=before)
     remainder = sorted(set(full) - {int(handle) for handle in before})
     if remainder:
         C.xfail_as(
@@ -1511,7 +1513,7 @@ def _qc10a_after_inventory_or_judge(
     is an unproved-creation xfail, never a pass.
     """
     try:
-        return find_objects_exhaustive(rs.raw, sh, known=(*before, handle))
+        return find_objects_exhaustive(rs.raw, sh, known=(*before, *returned(rv, handle)))
     except CkrAssertionError as exc:
         inv_rv = int(exc.rv)
         detail: dict[str, Any] = {

@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKF_USER_PIN_FINAL_TRY,
     CKF_USER_PIN_INITIALIZED,
     CKF_USER_PIN_LOCKED,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -1570,6 +1571,8 @@ class _BindingRaw:
             return self._flags_rv
         for i in range(int(count)):
             attr = int(tmpl[i].type)
+            if count == 1 and attr not in (int(CKA_PRIVATE), int(CKA_TOKEN)):
+                return int(CKR_ATTRIBUTE_TYPE_INVALID)
             assert attr in (int(CKA_PRIVATE), int(CKA_TOKEN)), attr
             idx = 0 if attr == int(CKA_PRIVATE) else 1
             if not self._flags_write[idx]:
@@ -1579,7 +1582,8 @@ class _BindingRaw:
             else:
                 flag = self._private if attr == int(CKA_PRIVATE) else self._token
                 payload = b"\x01" if flag else b"\x00"
-            ctypes.memmove(tmpl[i].pValue, payload, 1)
+            if tmpl[i].pValue:
+                ctypes.memmove(tmpl[i].pValue, payload, 1)
             tmpl[i].ulValueLen = self._flag_lens[idx] if self._flag_lens is not None else 1
         return int(CKR_OK)
 

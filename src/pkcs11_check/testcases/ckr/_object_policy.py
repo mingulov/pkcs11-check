@@ -3526,8 +3526,8 @@ def _find_all(rs: Any, known: Iterable[int] = ()) -> list[int]:
     present after the attempt but absent before it is independently
     proved new -- and owned by this attempt -- whatever label (if any)
     it carries, so a label-dropped partial creation cannot hide.
-    ``known`` holds the handles from before the attempt and the returned one:
-    a module may give a found object a new handle.
+    ``known`` holds the handles from before the attempt: a module may give a
+    found object a new handle.
     """
     return _run_inventory(rs, None, 0, record_label="full inventory", known=known)
 
@@ -3781,7 +3781,7 @@ def _adjudicate_malformed_refusal(
     retained = _record_rv_validity(rv, label=label, operation=operation, kind="policy")
     inventory_operation = "C_FindObjects"
     try:
-        after = _find_all(rs, (*before, *outputs))
+        after = _find_all(rs, before)
         inventory_operation = "C_GetAttributeValue"
         before_set = set(before)
         delta = [handle for handle in after if handle not in before_set]

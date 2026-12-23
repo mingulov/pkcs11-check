@@ -31,6 +31,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -295,7 +296,7 @@ def _staging_inventory(rs: Any, known: tuple[int, ...] = ()) -> list[int]:
 
 
 def _staging_partition(
-    rs: Any, before: list[int], handle_after: int
+    rs: Any, before: list[int], handle_after: int, rv: int
 ) -> tuple[list[int], list[int] | None, int | None]:
     """Partition a staging output against a best-effort post inventory.
 
@@ -306,7 +307,7 @@ def _staging_partition(
     undefined inventory RV keeps its metadata failure.
     """
     try:
-        after = _qc4._find_all(rs, (*before, handle_after))
+        after = _qc4._find_all(rs, (*before, *returned(rv, handle_after)))
     except CkrAssertionError as exc:
         if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
             fail_as(
@@ -527,7 +528,7 @@ class TestEncapsulateKeyErrors:
                 operation="C_EncapsulateKey",
                 canonical=int(CKR_KEY_HANDLE_INVALID),
                 refusal_rv=int(rv),
-                known=(*before, int(secret.value)),
+                known=(*before, *returned(rv, int(secret.value))),
             )
             new_handles = sorted(set(after) - set(before))
             proved_new = _proved_new(int(secret.value), before, new_handles)
@@ -667,7 +668,9 @@ class TestDecapsulateKeyErrors:
             if rv != CKR_OK:
                 # Early-exit cleanup (R10-02): a staging refusal may still
                 # have created the secret, which must not leak alive.
-                proved, new_handles, inv_rv = _staging_partition(rs, stage_before, stage_handle)
+                proved, new_handles, inv_rv = _staging_partition(
+                    rs, stage_before, stage_handle, int(rv)
+                )
                 _probe_cleanup(rs, proved_new_handles=proved)
                 if not (is_standard_ckr(int(rv)) or is_vendor_defined_ckr(int(rv))):
                     fail_as(
@@ -785,7 +788,7 @@ class TestDecapsulateKeyErrors:
                 )
             if not (0 < int(stage_len.value) <= _CT_LEN):
                 proved, new_handles, part_inv_rv = _staging_partition(
-                    rs, stage_before, stage_handle
+                    rs, stage_before, stage_handle, int(rv)
                 )
                 _probe_cleanup(rs, proved_new_handles=proved)
                 fail_as(
@@ -808,7 +811,7 @@ class TestDecapsulateKeyErrors:
             # The staging output handle is owned only when the exhaustive
             # delta proves it new; a pre-existing handle handed back as
             # the staged secret is never destroyed here (R9-01).
-            stage_after = _staging_inventory(rs, (*stage_before, stage_handle))
+            stage_after = _staging_inventory(rs, (*stage_before, *returned(int(rv), stage_handle)))
             stage_new = sorted(set(stage_after) - set(stage_before))
             stage_proved = _proved_new(stage_handle, stage_before, stage_new)
             if not stage_proved:
@@ -873,7 +876,7 @@ class TestDecapsulateKeyErrors:
                 operation="C_DecapsulateKey",
                 canonical=int(CKR_UNWRAPPING_KEY_HANDLE_INVALID),
                 refusal_rv=int(rv),
-                known=(*before, int(secret.value)),
+                known=(*before, *returned(rv, int(secret.value))),
             )
             new_handles = sorted(set(after) - set(before))
             proved_new = _proved_new(int(secret.value), before, new_handles)

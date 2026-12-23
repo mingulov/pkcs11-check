@@ -990,7 +990,6 @@ class TestActiveSearchInvalidation:
             pre_buf = (CK_OBJECT_HANDLE * capacity)()
             rv_pre = int(rs.raw.C_FindObjects(s1, pre_buf, capacity, byref(pre_count)))
             pre_hits: list[int] = []
-            new_numbers = False
             if rv_pre == CKR_OK:
                 raw_pre = int(pre_count.value)
                 if raw_pre > capacity:
@@ -1014,9 +1013,7 @@ class TestActiveSearchInvalidation:
                             "buffer": buffer_obs,
                         },
                     )
-                delivered = [int(pre_buf[i]) for i in range(raw_pre)]
-                pre_hits = with_known_handles(rs.raw, s1, delivered, (key,))
-                new_numbers = delivered != pre_hits
+                pre_hits = with_known_handles(rs.raw, s1, pre_buf[:raw_pre], (key,))
             if rv_pre != CKR_OK or key not in pre_hits:
                 _raise_stale_staging(
                     label=label,
@@ -1146,8 +1143,7 @@ class TestActiveSearchInvalidation:
                             "final_rv": ckr_name(rv_fresh_final),
                         },
                     )
-                hits = [staged] if staged in found else found if new_numbers else []
-                if (hit := _staged_among(rs.raw, s2, hits, search_label)) is not None:
+                if (hit := _staged_among(rs.raw, s2, found, search_label)) is not None:
                     staged, state = hit
                     if state == "unknown":
                         xfail_as(

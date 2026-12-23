@@ -197,12 +197,15 @@ class _SearchRaw:
     def C_GetAttributeValue(  # noqa: N802
         self, _sh: int, handle: int, attr: Any, _count: int
     ) -> int:
-        """The generated key shows its token flag and label; a foreign handle shows nothing."""
+        """The generated key shows its token flag and label; _OTHER is a live foreign object."""
         gone = self._destroy_script is not None and self._destroy_script[:1] == [_OBJECT_INVALID]
-        if handle != self._gen_handle or gone or not self.genkey_calls:
+        foreign = handle == _OTHER
+        if not foreign and (handle != self._gen_handle or gone or not self.genkey_calls):
             return _OBJECT_INVALID
-        entry = attr._obj
-        label = self.label or str(self.genkey_calls[-1]["attrs"].get(int(CKA_LABEL), ""))
+        entry = attr._obj if hasattr(attr, "_obj") else attr[0]
+        label = self.label or "foreign"
+        if not foreign and not self.label:
+            label = str(self.genkey_calls[-1]["attrs"].get(int(CKA_LABEL), ""))
         shown = {int(CKA_TOKEN): b"\x00", int(CKA_LABEL): label.encode(), int(CKA_CLASS): bytes(8)}
         value = None if entry.type in self.refused else shown.get(int(entry.type))
         if value is None:

@@ -45,6 +45,7 @@ from pkcs11_check.raw.recipes import (
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_INFO,
     CK_OBJECT_HANDLE,
@@ -1212,10 +1213,10 @@ def _judge_override(
             rs.raw,
             rs.sh,
             template(attr_bytes(CKA_LABEL, label_text.encode())),
-            known=(*inventory_before, handle_value),
+            known=(*inventory_before, *returned(rv, handle_value)),
         )
     before_set = set(inventory_before)
-    inventory_after = _inventory(rs, (*inventory_before, handle_value, *found))
+    inventory_after = _inventory(rs, (*inventory_before, *returned(rv, handle_value), *found))
     new_handles = sorted(set(inventory_after) - before_set)
     proved_new, unproved_new = partition_proved_new(
         rs.raw,

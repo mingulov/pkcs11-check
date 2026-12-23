@@ -19,6 +19,7 @@ from pkcs11_check.raw.recipes import (
     create_object as _raw_create_object,
 )
 from pkcs11_check.raw.recipes import (
+    destroy_labeled,
     destroy_quietly,
     find_objects,
     read_attributes,
@@ -233,8 +234,7 @@ class TestTokenObjectPersistence:
             assert len(found) >= 1, "Token object did not persist"
         finally:
             # Cleanup
-            for fh in _find_by_label(rs.raw, sh2, label):
-                destroy_quietly(rs.raw, sh2, fh)
+            destroy_labeled(rs.raw, sh2, _find_by_label(rs.raw, sh2, label), label)
             close_session_quietly(rs.raw, sh2)
 
     def test_token_data_object_survives_session(
@@ -274,8 +274,7 @@ class TestTokenObjectPersistence:
                     kind="metadata",
                 )
         finally:
-            for fh in _find_data_by_label(rs.raw, sh2, label):
-                destroy_quietly(rs.raw, sh2, fh)
+            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
             close_session_quietly(rs.raw, sh2)
 
     def test_token_object_value_preserved(self, p11_raw_session: Any, p11_config: Any) -> None:
@@ -331,8 +330,7 @@ class TestTokenObjectPersistence:
                     kind="metadata",
                 )
         finally:
-            for fh in _find_data_by_label(rs.raw, sh2, label):
-                destroy_quietly(rs.raw, sh2, fh)
+            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
             close_session_quietly(rs.raw, sh2)
 
 
@@ -372,8 +370,9 @@ class TestPrivateVisibility:
                 close_session_quietly(rs.raw, sh_pub)
         finally:
             sh_cleanup = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
-            for fh in _find_data_by_label(rs.raw, sh_cleanup, label):
-                destroy_quietly(rs.raw, sh_cleanup, fh)
+            destroy_labeled(
+                rs.raw, sh_cleanup, _find_data_by_label(rs.raw, sh_cleanup, label), label
+            )
             close_session_quietly(rs.raw, sh_cleanup)
 
     def test_public_object_visible_without_login(
@@ -425,8 +424,9 @@ class TestPrivateVisibility:
                 close_session_quietly(rs.raw, sh_pub)
         finally:
             sh_cleanup = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
-            for fh in _find_data_by_label(rs.raw, sh_cleanup, label):
-                destroy_quietly(rs.raw, sh_cleanup, fh)
+            destroy_labeled(
+                rs.raw, sh_cleanup, _find_data_by_label(rs.raw, sh_cleanup, label), label
+            )
             close_session_quietly(rs.raw, sh_cleanup)
 
     def test_private_object_visible_after_login(
@@ -466,8 +466,7 @@ class TestPrivateVisibility:
                     kind="metadata",
                 )
         finally:
-            for fh in _find_data_by_label(rs.raw, sh2, label):
-                destroy_quietly(rs.raw, sh2, fh)
+            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
             close_session_quietly(rs.raw, sh2)
 
 
@@ -505,10 +504,10 @@ class TestCrossSessionModification:
                     close_session_quietly(rs.raw, sh_b)
             finally:
                 # Clean up by new label (may have changed)
-                for fh in _find_data_by_label(rs.raw, sh_a, new_label):
-                    destroy_quietly(rs.raw, sh_a, fh)
-                for fh in _find_data_by_label(rs.raw, sh_a, label):
-                    destroy_quietly(rs.raw, sh_a, fh)
+                destroy_labeled(
+                    rs.raw, sh_a, _find_data_by_label(rs.raw, sh_a, new_label), new_label
+                )
+                destroy_labeled(rs.raw, sh_a, _find_data_by_label(rs.raw, sh_a, label), label)
         finally:
             close_session_quietly(rs.raw, sh_a)
 
@@ -583,8 +582,7 @@ class TestCrossSessionModification:
                 finally:
                     close_session_quietly(rs.raw, sh_b)
             finally:
-                for fh in _find_data_by_label(rs.raw, sh_a, label):
-                    destroy_quietly(rs.raw, sh_a, fh)
+                destroy_labeled(rs.raw, sh_a, _find_data_by_label(rs.raw, sh_a, label), label)
         finally:
             close_session_quietly(rs.raw, sh_a)
 
@@ -711,8 +709,7 @@ class TestTokenPrivateInteraction:
             found = _find_data_by_label(rs.raw, sh2, label)
             assert len(found) >= 1, "Public token object not found in new session"
         finally:
-            for fh in _find_data_by_label(rs.raw, sh2, label):
-                destroy_quietly(rs.raw, sh2, fh)
+            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
             close_session_quietly(rs.raw, sh2)
 
     def test_private_token_obj_persists_with_login(
@@ -759,8 +756,7 @@ class TestTokenPrivateInteraction:
                     kind="metadata",
                 )
         finally:
-            for fh in _find_data_by_label(rs.raw, sh2, label):
-                destroy_quietly(rs.raw, sh2, fh)
+            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
             close_session_quietly(rs.raw, sh2)
 
 

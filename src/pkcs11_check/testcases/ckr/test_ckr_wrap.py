@@ -22,6 +22,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_BBOOL,
@@ -1051,7 +1052,7 @@ class TestUnwrapKeyErrors:
                 mechanism="CKM_AES_KEY_WRAP",
                 canonical=int(CKR_UNWRAPPING_KEY_HANDLE_INVALID),
                 refusal_rv=int(rv),
-                known=(*before, handle_after),
+                known=(*before, *returned(rv, handle_after)),
             )
             new_handles = sorted(set(after) - set(before))
             # Only an output handle proved new by delta membership (and

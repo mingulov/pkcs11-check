@@ -21,6 +21,7 @@ from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_labeled,
     destroy_quietly,
     find_objects,
     read_attributes,
@@ -209,7 +210,7 @@ def test_private_object_is_closed_to(
     finally:
         # After a logout the old private handle may be dead or reused, so search again.
         stale = {owned} if logged_out else set()
-        _cleanup(rs, pin, search, set(handles) - stale, context)
+        _cleanup(rs, pin, search, label, set(handles) - stale, context)
 
 
 def _second_session(rs: Any) -> int:
@@ -244,7 +245,7 @@ def _assert_logged_out(rs: Any, context: str, logged_in: tuple[int, ...]) -> Non
         )
 
 
-def _cleanup(rs: Any, pin: bytes, search: Any, handles: set[int], context: str) -> None:
+def _cleanup(rs: Any, pin: bytes, search: Any, label: str, handles: set[int], context: str) -> None:
     """Destroy the objects as the user; a refused re-login is recorded.
 
     The record does not replace a failure already decided. A refused PIN is not tried
@@ -264,7 +265,8 @@ def _cleanup(rs: Any, pin: bytes, search: Any, handles: set[int], context: str) 
         rs.raw.C_CloseAllSessions(rs.slot_id)
         extra = sh = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
         rv = rs.raw.C_Login(sh, CKU_USER, buffer, len(pin))
-    for handle in {*find_objects(rs.raw, sh, search), *handles}:
+    done = destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, search), label)
+    for handle in handles.difference(done):
         destroy_quietly(rs.raw, sh, handle)
     if extra:
         rs.raw.C_CloseSession(extra)
