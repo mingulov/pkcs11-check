@@ -204,7 +204,8 @@ def attempt_store_cert(rs: Any, template: dict[int, Any]) -> tuple[int | None, i
     try:
         return _create_object(rs.raw, rs.sh, template), None
     except _CkrAssertionError as exc:
-        if exc.rv not in _CERT_STORAGE_REFUSAL_CKRS:
+        # A vendor-defined code is a refusal too: nothing says it means a fault.
+        if exc.rv not in _CERT_STORAGE_REFUSAL_CKRS and not is_vendor_defined_ckr(exc.rv):
             raise
         return None, exc.rv
 
@@ -212,8 +213,8 @@ def attempt_store_cert(rs: Any, template: dict[int, Any]) -> tuple[int | None, i
 def cert_storage_supported(rs: Any) -> bool:
     """Cached behavioral probe: can the module store ANY certificate object? Tries every
     cert_storage_templates() shape, then the spec-incomplete omit-CKA_SUBJECT minimal
-    template as a last-resort fallback (a module that only accepts the minimal template --
-    which import_cert_raw also tries first -- is still detected as supported). True on first
+    template as a last-resort fallback (a module that only accepts the minimal template
+    is still detected as supported). True on first
     success, False ONLY if all are cleanly refused (exhaustive). Non-refusal CKR propagates."""
     cached = _CERT_STORAGE_SUPPORTED.get(rs.slot_id)
     if cached is not None:
@@ -589,34 +590,23 @@ def import_cert_raw(
     sh: int,
     der_data: bytes,
     extra_attrs: dict[int, Any] | None = None,
-) -> tuple[int, bool]:
-    """Import a DER certificate using a minimal template (CKA_VALUE only).
+) -> int:
+    """Import a DER certificate as it is, with the names and serial number cut out of it.
 
-    Returns (handle, needed_explicit_attrs).
+    CKA_SUBJECT must be given at creation. test_cert_storage_requires_subject covers a
+    template without it. The parser copies the bytes, so an odd encoding stays as it was.
     """
     from asn1crypto.x509 import Certificate as Asn1Cert  # type: ignore[import-untyped]
 
-    minimal: dict[int, Any] = {
-        CKA_CLASS: CKO_CERTIFICATE,
-        CKA_CERTIFICATE_TYPE: CKC_X_509,
-        CKA_VALUE: der_data,
+    parsed = Asn1Cert.load(der_data)
+    template: dict[int, Any] = {
+        **_minimal_cert_template(der_data),
+        CKA_SUBJECT: parsed.subject.dump(),
+        CKA_ISSUER: parsed.issuer.dump(),
+        CKA_SERIAL_NUMBER: parsed["tbs_certificate"]["serial_number"].dump(),
+        **(extra_attrs or {}),
     }
-    if extra_attrs:
-        minimal.update(extra_attrs)
-
-    try:
-        return create_object(raw, sh, minimal), False
-    except CkrAssertionError as e:
-        if e.rv != int(CKR_TEMPLATE_INCOMPLETE):
-            raise
-
-    # Module requires explicit SUBJECT/ISSUER/SERIAL_NUMBER
-    cert_asn1 = Asn1Cert.load(der_data)
-    full: dict[int, Any] = dict(minimal)
-    full[CKA_SUBJECT] = cert_asn1.subject.dump()
-    full[CKA_ISSUER] = cert_asn1.issuer.dump()
-    full[CKA_SERIAL_NUMBER] = cert_asn1["tbs_certificate"]["serial_number"].dump()
-    return create_object(raw, sh, full), True
+    return create_object(raw, sh, template)
 
 
 def load_limbo_testcases() -> list[dict[str, Any]]:

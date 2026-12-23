@@ -161,9 +161,9 @@ def test_negative_subject_verdict_mapping(monkeypatch):
     suite.test_cert_storage_requires_subject(rs)
     assert calls == []
 
-    # rejected with another clean code -> nonspec_reject
-    monkeypatch.setattr(
-        "pkcs11_check.raw.recipes.create_object", _raise(int(CKR_ATTRIBUTE_VALUE_INVALID))
-    )
-    suite.test_cert_storage_requires_subject(rs)
-    assert calls == ["nonspec_reject"]
+    # rejected with another clean code, one of the vendor too -> nonspec_reject
+    for code in (int(CKR_ATTRIBUTE_VALUE_INVALID), 0x80000105):
+        calls.clear()
+        monkeypatch.setattr("pkcs11_check.raw.recipes.create_object", _raise(code))
+        suite.test_cert_storage_requires_subject(rs)
+        assert calls == ["nonspec_reject"]
