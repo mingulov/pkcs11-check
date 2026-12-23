@@ -11,6 +11,7 @@ from typing import Any
 import psutil
 import pytest
 
+from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -37,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
     CKR_SESSION_COUNT,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
@@ -163,7 +165,10 @@ class TestMemoryLeaks:
 
 
 def _check_destroyed_key_code(refused: CkrAssertionError, usual: str) -> None:
-    rv, operation = refused.rv, refused.called or usual
+    _judge_destroyed_key(refused.rv, refused.called or usual)
+
+
+def _judge_destroyed_key(rv: int, operation: str) -> None:
     assert_no_module_fault(rv, f"{operation} with a destroyed key")
     classify_negative_rv(
         rv,
@@ -202,11 +207,19 @@ class TestUseAfterDestroy:
         """Destroying an already-destroyed object must fail cleanly."""
         rs = p11_raw_session
         key = _aes_resource_key(rs)
-        destroy_quietly(rs.raw, rs.sh, key)
-        # Second destroy - should not crash (destroy_quietly swallows errors)
-        rv = rs.raw.C_DestroyObject(rs.sh, key)
-        # Crash-only check -- any CKR is acceptable
-        assert rv is not None
+        first = rs.raw.C_DestroyObject(rs.sh, key)
+        if first != CKR_OK:
+            assert_no_module_fault(first, "C_DestroyObject")
+            xfail_as(
+                "not_operational",
+                label="C_DestroyObject",
+                operation="C_DestroyObject",
+                inherit_mechanism=False,
+                expected=CKR_OK,
+                actual=first,
+                summary=f"the module does not destroy its own key: {ckr_name(first)}",
+            )
+        _judge_destroyed_key(rs.raw.C_DestroyObject(rs.sh, key), "C_DestroyObject")
 
     def test_read_attribute_after_destroy(self, p11_raw_session: Any) -> None:
         """Reading attributes of destroyed object must fail cleanly."""
@@ -215,8 +228,9 @@ class TestUseAfterDestroy:
         rs = p11_raw_session
         key = _aes_resource_key(rs, attrs={CKA_LABEL: "destroy-attr"})
         destroy_quietly(rs.raw, rs.sh, key)
-        with pytest.raises(AssertionError):
+        with pytest.raises(CkrAssertionError) as refused:
             read_attributes(rs.raw, rs.sh, key, [CKA_LABEL])
+        _check_destroyed_key_code(refused.value, "C_GetAttributeValue")
 
 
 class TestSessionChurn:

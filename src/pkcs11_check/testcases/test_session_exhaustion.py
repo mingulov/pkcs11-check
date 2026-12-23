@@ -442,9 +442,9 @@ def _judge_session_exhaustion(
 
     The outcomes: the limit is where the token says, or the token does not declare it, and
     the code is CKR_SESSION_COUNT (pass); the same with another clean code (xfail); the
-    refusal comes earlier than the declared maxima allow (fail). A maximum may also be
-    declared as "no practical limit" (0, CK_EFFECTIVELY_INFINITE) or as unavailable (None
-    here), which means that the token does not tell; it may still be the one that was
+    refusal comes earlier than the declared maxima allow (fail). That includes a token that
+    declares "no practical limit" (0, CK_EFFECTIVELY_INFINITE) and has one. A maximum may
+    also be unavailable (None here): the token does not tell, and it may be the one that was
     reached. ``read_only_refused`` says that a read-only session was refused as well, so
     the maximum for read/write sessions does not explain the refusal.
 
