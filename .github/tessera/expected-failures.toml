@@ -3,20 +3,6 @@
 version = 1
 
 [[case]]
-nodeid = 'testcases/security/test_ffi_length_boundary.py::TestUpdateOutputGuard::test_encrypt_update_one_byte_output_preserves_guard'
-note = "CKR_OK with no output into a one-byte buffer; the test should accept this"
-reason = "accepted_invalid"
-actual_ckr = "CKR_OK"
-expected_ckr = ["CKR_BUFFER_TOO_SMALL"]
-
-[[case]]
-nodeid = 'testcases/security/test_ffi_length_boundary.py::TestUpdateOutputGuard::test_decrypt_update_one_byte_output_preserves_guard'
-note = "CKR_OK with no output into a one-byte buffer; the test should accept this"
-reason = "accepted_invalid"
-actual_ckr = "CKR_OK"
-expected_ckr = ["CKR_BUFFER_TOO_SMALL"]
-
-[[case]]
 nodeid = 'testcases/test_keypair_consistency.py::TestRSAModulusBits::test_create_with_modulus_bits_rejected[wrong]'
 note = "C_CreateObject accepts CKA_MODULUS_BITS"
 reason = "accepted_invalid"
@@ -31,3 +17,48 @@ note = "AES key generation accepts CKA_ENCAPSULATE"
 reason = "accepted_invalid"
 actual_ckr = "CKR_OK"
 expected_ckr = ["CKR_TEMPLATE_INCONSISTENT", "CKR_ATTRIBUTE_TYPE_INVALID", "CKR_ATTRIBUTE_VALUE_INVALID", "CKR_FUNCTION_NOT_SUPPORTED"]
+
+[[case]]
+nodeid = 'testcases/test_ec_import_export.py::TestECPublicKeyImport::test_generate_export_import_verify[secp256r1]'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_ec_import_export.py::TestECPublicKeyImport::test_generate_export_import_verify[secp384r1]'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_ec_import_export.py::TestECPublicKeyImport::test_generate_export_import_verify[secp521r1]'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_key_lifecycle.py::TestECKeyLifecycle::test_ec_export_import_verify'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_rsa_key_import.py::TestRSAPublicKeyImport::test_imported_public_key_verifies'
+note = "C_VerifyInit does not accept the handle of an imported RSA public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_SHA256_RSA_PKCS"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
