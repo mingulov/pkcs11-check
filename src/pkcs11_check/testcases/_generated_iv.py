@@ -449,12 +449,12 @@ def check_generated_ivs(
     key_value: bytes | None,
     *,
     fixed_bits: int = 0,
-    new_operations: bool = True,
+    second_session: bool = True,
 ) -> None:
     """Encrypt one plaintext several times under one key and judge the generated IVs.
 
-    Two messages in one operation; with ``new_operations`` also one after a second
-    ``C_MessageEncryptInit`` and one in a second session.
+    Two messages in one operation and one after a second ``C_MessageEncryptInit``; with
+    ``second_session`` also one there.
     """
     messages: list[Message] = []
     stopped: Exception | None = None
@@ -475,8 +475,8 @@ def check_generated_ivs(
 
     try:
         encrypt(rs.sh, count=2, operation=1)
-        if new_operations:
-            encrypt(rs.sh, count=1, operation=2)
+        encrypt(rs.sh, count=1, operation=2)
+        if second_session:
             second = open_session(rs.raw, rs.slot_id, int(CKF_SERIAL_SESSION))
             encrypt(second, count=1, operation=3)
     except (_RefusedError, CkrAssertionError) as exc:

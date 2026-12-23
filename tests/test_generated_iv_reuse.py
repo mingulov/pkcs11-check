@@ -221,8 +221,8 @@ def test_correct_generators_pass(
     """A counter that starts at zero and goes on is right, and so is a random generator."""
     module = kind(case)
     assert run(monkeypatch, module, generator, fixed=fixed) == ("pass", [])
-    assert module.calls.count("encrypt") == (2 if fixed else 4)
-    assert module.calls.count("init") == (1 if fixed else 3)
+    assert module.calls.count("encrypt") == (3 if fixed else 4)
+    assert module.calls.count("init") == (2 if fixed else 3)
 
 
 @CASES
@@ -524,3 +524,20 @@ def test_a_wrong_ciphertext_is_no_wrong_iv(
     assert outcome == "fail"
     (record,) = records
     assert "the ciphertext is wrong" in record.label
+
+
+@CASES
+def test_a_counter_that_restarts_only_with_fixed_bits_fails(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase
+) -> None:
+    class RestartsWithFixedBits(Module):
+        def init_rv(self, session: int, generator: int, fixed: int) -> int:
+            if fixed:
+                self.total = itertools.count()
+            return 0
+
+    assert run(monkeypatch, RestartsWithFixedBits(case)) == ("pass", [])
+    outcome, records = run(monkeypatch, RestartsWithFixedBits(case), fixed=True)
+    assert outcome == "fail"
+    (record,) = records
+    assert "after a new C_MessageEncryptInit in the same session" in record.label

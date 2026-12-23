@@ -1744,7 +1744,7 @@ class TestMessageEncrypt:
     ) -> None:
         """The first ulIvFixedBits bits stay as given, and the rest still never repeats."""
         _check_generated_ivs(
-            p11_module_session, case, generator, fixed_bits=32, new_operations=False
+            p11_module_session, case, generator, fixed_bits=32, second_session=False
         )
 
     @pytest.mark.needs_function("C_MessageEncryptInit")
