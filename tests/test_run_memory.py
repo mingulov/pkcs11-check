@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
-from pkcs11_check.raw import recipes, rv, shared_objects
+from pkcs11_check.raw import known_state, recipes, rv, shared_objects
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.pack import mech_bytes, mech_simple, mech_ulong
@@ -36,8 +36,9 @@ def _clean() -> Iterator[None]:
 def _another_process(folder: Path | None) -> None:
     """Forget everything that a new process does not know, and use the folder of the run."""
     rv.ever_accepted.clear()
-    rv.key_facts.clear()
-    rv.key_uses.clear()
+    known_state.forget_everything()
+    known_state.session_opened(1, 0, True)
+    known_state.logged_in(1, int(ck.CKU_USER))
     rv.last_call.seen = None
     negotiation.reset_import_negotiation_cache()
     shared_objects.forget_told_objects()
@@ -52,7 +53,7 @@ def _raw() -> RawPKCS11:
 
 def _init(code: int, mechanism: Any, facts: Any = AES, function: str = "C_EncryptInit") -> Any:
     """Ask for an operation; return the error of a refusal."""
-    rv.key_facts[7] = facts
+    known_state.key_facts[7] = facts
     raw = _raw()
     result = raw._invoke(
         function,
@@ -167,7 +168,7 @@ def test_another_iv_is_the_same_request(tmp_path: Path) -> None:
 
 def _derive(code: int, info: bytes, wrapped: bytes | None = None) -> Any:
     """Derive with the parameter data ``info``, or unwrap ``wrapped`` with it."""
-    rv.key_facts[7] = AES
+    known_state.key_facts[7] = AES
     raw: Any = SimpleNamespace(C_DeriveKey=lambda *_a: int(code), C_UnwrapKey=lambda *_a: int(code))
     mech = mech_bytes(ck.CKM_AES_ECB_ENCRYPT_DATA, info)
     attrs = {ck.CKA_KEY_TYPE: ck.CKK_AES}
@@ -220,10 +221,10 @@ def test_no_key_value_is_written(tmp_path: Path) -> None:
     recipes.create_object(
         raw, 1, {ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_AES, ck.CKA_VALUE: value}
     )
-    (file,) = tmp_path.iterdir()
-    lines = file.read_bytes().split()
-    assert len(lines) == 1 and len(lines[0]) == 24
-    assert value.hex().encode() not in file.read_bytes()
+    (requests,) = tmp_path.glob("accepted-requests-*")
+    assert {len(line) for line in requests.read_bytes().split()} == {24}
+    for file in tmp_path.iterdir():
+        assert value.hex().encode() not in file.read_bytes()
 
 
 def test_a_half_written_line_of_another_process_is_read_later(tmp_path: Path) -> None:
@@ -312,9 +313,9 @@ def test_a_run_with_a_module_uses_the_folder_of_the_run(tmp_path: Path) -> None:
 
 def _wrap(code: int, target: Any) -> Any:
     """Ask for a key to be wrapped; return the error of a refusal."""
-    rv.key_facts.update({7: AES, 8: target})
+    known_state.key_facts.update({7: AES, 8: target})
     kw = mech_simple(ck.CKM_AES_KEY_WRAP)
-    args = (1, kw.byref(), 7, 8, None, None)
+    args = (1, kw.byref(), 7, 8, (ctypes.c_ubyte * 40)(), None)
     result = _raw()._invoke("C_WrapKey", lambda *_a: int(code), args, int(kw.ck.mechanism), None, 0)
     try:
         rv.expect_rv(result, ck.CKR_OK)
@@ -347,10 +348,15 @@ def test_every_worker_remembers_its_own_token_only(tmp_path: Path) -> None:
 
 
 def _derive_from(code: int, base: Any) -> Any:
-    raw: Any = SimpleNamespace(C_DeriveKey=lambda *_a: int(code))
-    rv.key_facts.pop(7, None)
+    mechanism = int(ck.CKM_SHA256_KEY_DERIVATION)
+    raw: Any = SimpleNamespace(
+        C_DeriveKey=lambda *args: _raw()._invoke(
+            "C_DeriveKey", lambda *_a: int(code), args, mechanism, None, False
+        )
+    )
+    known_state.key_facts.pop(7, None)
     if base is not None:
-        rv.key_facts[7] = base
+        known_state.key_facts[7] = base
     attrs = {ck.CKA_KEY_TYPE: ck.CKK_AES, ck.CKA_VALUE_LEN: 16}
     try:
         recipes.derive_key(raw, 1, 7, ck.CKM_SHA256_KEY_DERIVATION, attrs)
@@ -369,7 +375,7 @@ def test_two_unknown_base_keys_are_not_the_same() -> None:
 
 def _unwrap_blob(code: int, blob: bytes, **more: Any) -> Any:
     raw: Any = SimpleNamespace(C_UnwrapKey=lambda *_a: int(code))
-    rv.key_facts[7] = RSA
+    known_state.key_facts[7] = RSA
     attrs = {ck.CKA_KEY_TYPE: ck.CKK_AES, **{getattr(ck, name): v for name, v in more.items()}}
     try:
         recipes.unwrap_key(raw, 1, 7, blob, ck.CKM_RSA_PKCS, attrs)
@@ -396,14 +402,14 @@ def test_a_reused_handle_tells_nothing_about_the_new_key(ending: str) -> None:
     _another_process(None)
     handle = ck.CK_OBJECT_HANDLE(9)
     _call("C_CreateObject", 5, None, 0, ctypes.byref(handle))
-    rv.key_facts[9] = AES
+    known_state.key_facts[9] = AES
     _call("C_CloseSession", 6)
-    assert rv.key_facts[9] == AES
+    assert known_state.key_facts[9] == AES
     _call(ending, {"C_CloseSession": 5}.get(ending))
-    assert 9 not in rv.key_facts
-    rv.key_facts[9] = AES
+    assert 9 not in known_state.key_facts
+    known_state.key_facts[9] = AES
     _call("C_CreateObject", 5, None, 0, ctypes.byref(handle))
-    assert 9 not in rv.key_facts
+    assert 9 not in known_state.key_facts
 
 
 def test_the_places_of_new_handles_are_those_of_the_standard() -> None:
@@ -438,14 +444,10 @@ def test_a_folder_that_cannot_be_written_is_no_error_of_the_module(
 
 
 class _Importer:
-    """Takes objects until it is broken. ``state`` is that of its session."""
+    """Takes objects until it is broken."""
 
-    def __init__(self, *, broken: bool = False, state: int = 3, most: int = 64) -> None:
-        self.broken, self.state, self.most, self.sent = broken, state, most, 0
-
-    def C_GetSessionInfo(self, _sh: int, info: Any) -> int:  # noqa: N802
-        info._obj.state = self.state
-        return int(ck.CKR_OK)
+    def __init__(self, *, broken: bool = False, most: int = 64) -> None:
+        self.broken, self.most, self.sent = broken, most, 0
 
     def C_CreateObject(self, _sh: int, attrs: Any, count: int, out: Any) -> int:  # noqa: N802
         self.sent += 1
@@ -474,7 +476,7 @@ def test_imports_that_stop_between_two_files_are_found(tmp_path: Path) -> None:
     key = bytes(range(16))
     _another_process(tmp_path)
     _import(_Importer(), key)
-    assert key.hex() not in "".join(rv.run_objects() or [])
+    assert key.hex() not in "".join(rv.run_objects())
     _another_process(tmp_path)
     with pytest.raises(pytest.fail.Exception, match="now also refuses"):
         _import(_Importer(broken=True), bytes(range(32)), CKA_ENCRYPT=True)
@@ -492,8 +494,9 @@ def test_another_login_state_proves_nothing(tmp_path: Path) -> None:
     _another_process(tmp_path)
     _import(_Importer(), bytes(range(16)))
     _another_process(tmp_path)
+    known_state.logged_in(1, None)
     with pytest.raises(negotiation.RefusedImportError):
-        _import(_Importer(broken=True, state=0), bytes(range(32)))
+        _import(_Importer(broken=True), bytes(range(32)))
 
 
 def test_a_direct_import_counts_for_a_negotiated_one(tmp_path: Path) -> None:
@@ -511,9 +514,9 @@ def test_an_object_of_this_process_may_be_a_duplicate(
     module: Any = _Importer()
     data = {ck.CKA_CLASS: ck.CKO_DATA, ck.CKA_TOKEN: False, ck.CKA_VALUE: b"some data"}
     recipes.create_object(module, 1, data)
-    assert shared_objects.find_object(module, 1, data) is None
+    assert shared_objects.find_object(1, data) is None
     monkeypatch.setattr(os, "getpid", lambda: -1)
-    assert shared_objects.find_object(module, 1, data) == data
+    assert shared_objects.find_object(1, data) == data
 
 
 def test_a_process_tells_about_a_few_sizes_only(tmp_path: Path) -> None:
@@ -521,7 +524,7 @@ def test_a_process_tells_about_a_few_sizes_only(tmp_path: Path) -> None:
     module: Any = _Importer()
     for size in range(16, 64):
         recipes.import_secret_key(module, 1, ck.CKK_GENERIC_SECRET, bytes(range(size)))
-    assert len(rv.run_objects() or []) == shared_objects._MOST_SIZES
+    assert len(rv.run_objects()) == shared_objects._MOST_SIZES
 
 
 def test_an_object_is_sent_again_as_it_was(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -539,7 +542,7 @@ def test_an_object_is_sent_again_as_it_was(tmp_path: Path, monkeypatch: pytest.M
     }
     recipes.create_object(module, 1, sent)
     monkeypatch.setattr(os, "getpid", lambda: -1)
-    found = shared_objects.find_object(module, 1, sent)
+    found = shared_objects.find_object(1, sent)
     assert found == {**sent, ck.CKA_START_DATE: "20260102"}
     recipes.pack_attrs(found)
 
@@ -557,7 +560,7 @@ def _made(**attrs: Any) -> int:
 
 def _use(code: int, mechanism: Any = None, function: str = "C_EncryptInit") -> Any:
     """`_init` with the key that exists already."""
-    return _init(code, mechanism or ECB, rv.key_facts.get(7), function)
+    return _init(code, mechanism or ECB, known_state.key_facts.get(7), function)
 
 
 def test_a_key_that_forbids_a_mechanism_contradicts_nothing() -> None:
@@ -565,29 +568,160 @@ def test_a_key_that_forbids_a_mechanism_contradicts_nothing() -> None:
     _made()
     assert _use(ck.CKR_OK) is None
     _made(CKA_ALLOWED_MECHANISMS=[int(ck.CKM_AES_CBC)])
-    assert not _use(ck.CKR_MECHANISM_INVALID).contradicts
+    refused = _use(ck.CKR_MECHANISM_INVALID)
+    assert not refused.contradicts and not refused.accepted_before
+    _made(CKA_ALLOWED_MECHANISMS=[int(ck.CKM_AES_CBC), int(ck.CKM_AES_ECB)])
+    refused = _use(ck.CKR_MECHANISM_INVALID)
+    assert not refused.contradicts and refused.accepted_before
     _made()
     assert _use(ck.CKR_MECHANISM_INVALID).contradicts
 
 
 @pytest.mark.parametrize("function", ["C_EncryptInit", "C_WrapKey", "C_DeriveKey", "C_SignInit"])
-def test_a_key_without_the_use_contradicts_nothing(function: str) -> None:
-    needed = rv._NEEDED_USE[function][0]
-    other = int(ck.CKA_DECRYPT)
-    rv.key_facts[7] = AES
-    rv.key_uses[7] = frozenset({needed})
-    allowed = rv.key_for(function, 7)
-    rv.key_uses[7] = frozenset({needed, other})
-    assert rv.key_for(function, 7) == allowed
-    rv.key_uses[7] = frozenset({other})
-    assert rv.key_for(function, 7) != allowed
+def test_a_key_without_the_use_is_another_kind(function: str) -> None:
+    needed, other = known_state.NEEDED_USE[function][0], int(ck.CKA_DECRYPT)
+    kinds = []
+    for uses in ({needed}, {needed, other}, {other}):
+        known_state.key_facts[7] = AES
+        known_state.key_rules[7] = known_state.KeyRules(frozenset(uses), None, "whole")
+        kinds.append(known_state.key_for(function, 7))
+    assert kinds[0] == kinds[1] != kinds[2]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"CKA_SENSITIVE": True},
+        {"CKA_EXTRACTABLE": False},
+        {"CKA_TOKEN": True},
+        {"CKA_TRUSTED": True},
+        {"CKA_WRAP": True},
+        {"CKA_DERIVE_TEMPLATE": "anything"},
+        {"CKA_ALWAYS_AUTHENTICATE": True},
+    ],
+    ids=lambda other: next(iter(other)),
+)
+def test_a_key_that_differs_in_any_attribute_contradicts_nothing(other: dict[str, Any]) -> None:
+    _another_process(None)
+    _note(7)
+    assert _use(ck.CKR_OK) is None
+    _note(7, **other)
+    assert not _use(ck.CKR_KEY_TYPE_INCONSISTENT).contradicts
+    _note(7)
+    assert _use(ck.CKR_KEY_TYPE_INCONSISTENT).contradicts
+
+
+def _note(handle: int, **attrs: Any) -> None:
+    """An AES key exists that was made with ``attrs``."""
+    template = {ck.CKA_KEY_TYPE: ck.CKK_AES, ck.CKA_VALUE_LEN: 32, ck.CKA_ENCRYPT: True}
+    template.update({getattr(ck, name): value for name, value in attrs.items()})
+    recipes._note_key("C_GenerateKey", handle, template)
+
+
+@pytest.mark.parametrize("change", ["read-only", "logged-out", "security-officer", "other-slot"])
+def test_another_session_state_contradicts_nothing(tmp_path: Path, change: str) -> None:
+    """A module may refuse to a public or read-only session what it does in another."""
+
+    def enter(state: str) -> None:
+        slot = 1 if state == "other-slot" else 0
+        known_state.session_opened(1, slot, state != "read-only")
+        users = {"logged-out": None, "security-officer": int(ck.CKU_SO)}
+        known_state.logged_in(1, users.get(state, int(ck.CKU_USER)))
+
+    def generate(code: int) -> Any:
+        raw: Any = SimpleNamespace(
+            C_GenerateKey=lambda *args: _raw()._invoke(
+                "C_GenerateKey", lambda *_a: int(code), args, int(ck.CKM_AES_KEY_GEN), None, False
+            )
+        )
+        try:
+            recipes.gen_aes_key(raw, 1, 256)
+        except rv.CkrAssertionError as exc:
+            return exc
+        return None
+
+    for process in (None, tmp_path):
+        _another_process(process)
+        assert generate(ck.CKR_OK) is None
+        assert _init(ck.CKR_OK, ECB) is None
+        if process is not None:
+            _another_process(process)
+        enter(change)
+        assert not generate(ck.CKR_TEMPLATE_INCONSISTENT).contradicts
+        assert not _init(ck.CKR_KEY_TYPE_INCONSISTENT, ECB).contradicts
+        enter("as before")
+        assert generate(ck.CKR_TEMPLATE_INCONSISTENT).contradicts
+        assert _init(ck.CKR_KEY_TYPE_INCONSISTENT, ECB).contradicts
+
+
+def test_the_call_layer_follows_sessions_and_logins() -> None:
+    _another_process(None)
+    known_state.forget_everything()
+    handle = ck.CK_SESSION_HANDLE(4)
+    rw = int(ck.CKF_SERIAL_SESSION | ck.CKF_RW_SESSION)
+    _call("C_OpenSession", 3, rw, None, None, ctypes.byref(handle))
+    assert known_state.session_state(4) == (3, True, None)
+    _call("C_Login", 4, ck.CKU_USER, None, 0)
+    _call("C_Login", 4, ck.CKU_CONTEXT_SPECIFIC, None, 0)
+    assert known_state.session_state(4) == (3, True, int(ck.CKU_USER))
+    _call("C_Logout", 4)
+    assert known_state.session_state(4) == (3, True, None)
+    _call("C_Login", 4, ck.CKU_USER, None, 0)
+    _call("C_CloseSession", 4)
+    assert known_state.session_state(4) is None and not known_state.logins
+
+
+def test_the_answer_to_a_length_query_is_no_accepted_wrap() -> None:
+    _another_process(None)
+    known_state.key_facts.update({7: AES, 8: AES})
+    kw = mech_simple(ck.CKM_AES_KEY_WRAP)
+    mechanism = int(kw.ck.mechanism)
+
+    def wrap(code: int, out: Any) -> int:
+        args = (1, kw.byref(), 7, 8, out, None)
+        return _raw()._invoke("C_WrapKey", lambda *_a: int(code), args, mechanism, None, False)
+
+    wrap(ck.CKR_OK, None)
+    with pytest.raises(rv.CkrAssertionError) as caught:
+        rv.expect_rv(wrap(ck.CKR_KEY_TYPE_INCONSISTENT, (ctypes.c_ubyte * 8)()), ck.CKR_OK)
+    assert not caught.value.accepted_before and not caught.value.contradicts
+
+
+@pytest.mark.parametrize("code", [ck.CKR_MECHANISM_INVALID, ck.CKR_FUNCTION_NOT_SUPPORTED])
+def test_a_mechanism_that_disappears_between_two_files_is_not_excused(
+    tmp_path: Path, code: int
+) -> None:
+    """These codes are about the mechanism, so another key or parameter does not matter."""
+    _another_process(tmp_path)
+    assert _derive_from(ck.CKR_OK, AES) is None
+    _another_process(tmp_path)
+    aes128 = (*AES[:3], 128, *AES[4:])
+    assert _derive_from(code, aes128).accepted_before
+    assert not _derive_from(ck.CKR_KEY_SIZE_RANGE, aes128).accepted_before
+
+
+def test_no_secret_is_written_down(tmp_path: Path) -> None:
+    _another_process(tmp_path)
+    secret = bytes(range(100, 164))
+    raw: Any = _Importer()
+    recipes.import_secret_key(raw, 1, ck.CKK_AES, secret[:32])
+    for key_class, attr in (
+        (ck.CKO_PRIVATE_KEY, ck.CKA_PRIVATE_EXPONENT),
+        (ck.CKO_OTP_KEY, ck.CKA_VALUE),
+        (ck.CKO_PROFILE, ck.CKA_VALUE),
+    ):
+        attrs = {ck.CKA_CLASS: key_class, ck.CKA_KEY_TYPE: ck.CKK_RSA, ck.CKA_VALUE: b"x"}
+        recipes.create_object(raw, 1, {**attrs, attr: secret})
+    written = b"".join(path.read_bytes() for path in tmp_path.iterdir())
+    assert len(rv.run_objects()) == 1
+    assert secret[:8].hex().encode() not in written and secret[:8] not in written
 
 
 def test_changed_attributes_end_what_is_known_about_a_key() -> None:
     _another_process(None)
     _made()
     _call("C_SetAttributeValue", 1, 7, None, 1)
-    assert rv.key_for("C_EncryptInit", 7) is None
+    assert known_state.key_for("C_EncryptInit", 7) is None
 
 
 def test_a_private_key_is_noted_with_its_own_uses() -> None:
@@ -604,6 +738,8 @@ def test_a_private_key_is_noted_with_its_own_uses() -> None:
         public_attrs={ck.CKA_VERIFY: True, ck.CKA_ENCRYPT: False},
         private_attrs={ck.CKA_SIGN: True, ck.CKA_DECRYPT: False},
     )
-    assert int(ck.CKA_SIGN) in rv.key_uses[8] and int(ck.CKA_VERIFY) not in rv.key_uses[8]
-    assert int(ck.CKA_VERIFY) in rv.key_uses[7] and int(ck.CKA_SIGN) not in rv.key_uses[7]
-    assert rv.key_facts[7][:4] == rv.key_facts[8][:4]
+    sign, verify = int(ck.CKA_SIGN), int(ck.CKA_VERIFY)
+    public, private = known_state.key_rules[7].uses, known_state.key_rules[8].uses
+    assert verify in public and sign not in public
+    assert sign in private and verify not in private
+    assert known_state.key_facts[7][:4] == known_state.key_facts[8][:4]

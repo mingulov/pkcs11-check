@@ -14,6 +14,7 @@ from typing import Any, NoReturn
 
 import pytest
 
+from pkcs11_check.raw.known_state import session_state
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.shared_objects import find_object, looks_random, ordinary_value
 from pkcs11_check.raw.types_std import (
@@ -206,15 +207,16 @@ def _accepts_ordinary_key(rs: Any, variants: Sequence[Mapping[Any, Any]], size: 
 def _kinds(rs: Any, base: Mapping[Any, Any]) -> tuple[tuple[Any, ...], tuple[Any, ...], int]:
     """The kind of request, the class and key type, and the size of ``base``.
 
-    A test with its own session may be in another login state, so it is kept apart.
+    A module may refuse in one session what it takes in another: slot, read-write flag and
+    user belong to both.
     """
     from pkcs11_check.raw.recipes import describe_request
 
     named = {attr: value for attr, value in base.items() if attr not in (CKA_ID, CKA_LABEL)}
-    shared = getattr(rs, "reopen", None) is not None
-    a_type = (shared, base.get(CKA_CLASS), base.get(CKA_KEY_TYPE))
+    state = session_state(rs.sh)
+    a_type = (state, base.get(CKA_CLASS), base.get(CKA_KEY_TYPE))
     size = max((len(value) for value in named.values() if isinstance(value, bytes)), default=0)
-    return (shared, describe_request(named)), a_type, size
+    return (state, describe_request(named)), a_type, size
 
 
 def _learn(
@@ -260,7 +262,7 @@ def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) ->
     )
 
     found = _most_similar(rs, base)
-    again, earlier = found or (find_object(rs.raw, rs.sh, base), None)
+    again, earlier = found or (find_object(rs.sh, base), None)
     if again is None:
         return False
     again = dict(again)

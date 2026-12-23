@@ -1,0 +1,169 @@
+"""What the calls so far tell about the keys and sessions that exist.
+
+The call layer and the recipes fill this in, so it costs no call. It answers two questions
+about a refused request. Is it of the same kind as an accepted one, as far as type, size and
+use of its keys go? Then the refusal is not excused. Is it the same in every respect: all
+attributes of the keys, where they came from, the slot, the kind of session and who is logged
+in? Only then the module contradicts itself, because anything else may be a good reason.
+"""
+
+from __future__ import annotations
+
+from typing import NamedTuple
+
+from .types_std import (
+    CKA_DECAPSULATE,
+    CKA_DECRYPT,
+    CKA_DERIVE,
+    CKA_ENCAPSULATE,
+    CKA_ENCRYPT,
+    CKA_EXTRACTABLE,
+    CKA_SIGN,
+    CKA_SIGN_RECOVER,
+    CKA_UNWRAP,
+    CKA_VERIFY,
+    CKA_VERIFY_RECOVER,
+    CKA_WRAP,
+    CKU_CONTEXT_SPECIFIC,
+)
+
+#: Type and size of the keys that exist, by handle.
+key_facts: dict[int, tuple[object, ...]] = {}
+
+
+class KeyRules(NamedTuple):
+    """What else is known about a key."""
+
+    #: The attributes that are true, among them the uses.
+    uses: frozenset[int]
+    #: The mechanisms that it allows, or None for all.
+    mechanisms: frozenset[int] | None
+    #: Its origin and a description of every attribute that it was asked for with.
+    whole: object
+
+
+key_rules: dict[int, KeyRules] = {}
+
+#: The session in which each object was made: closing it may free the handle.
+_key_sessions: dict[int, int] = {}
+
+#: Slot and read-write flag of the open sessions.
+sessions: dict[int, tuple[int, bool]] = {}
+
+#: The user who is logged in, by slot.
+logins: dict[int, int] = {}
+
+#: The use that each function needs of its keys. A key without it may be refused with any code.
+NEEDED_USE: dict[str, tuple[int, ...]] = {
+    "C_DecapsulateKey": (int(CKA_DECAPSULATE),),
+    "C_DecryptInit": (int(CKA_DECRYPT),),
+    "C_DeriveKey": (int(CKA_DERIVE),),
+    "C_EncapsulateKey": (int(CKA_ENCAPSULATE),),
+    "C_EncryptInit": (int(CKA_ENCRYPT),),
+    "C_MessageDecryptInit": (int(CKA_DECRYPT),),
+    "C_MessageEncryptInit": (int(CKA_ENCRYPT),),
+    "C_MessageSignInit": (int(CKA_SIGN),),
+    "C_MessageVerifyInit": (int(CKA_VERIFY),),
+    "C_SignInit": (int(CKA_SIGN),),
+    "C_SignRecoverInit": (int(CKA_SIGN_RECOVER),),
+    "C_UnwrapKey": (int(CKA_UNWRAP),),
+    "C_UnwrapKeyAuthenticated": (int(CKA_UNWRAP),),
+    "C_VerifyInit": (int(CKA_VERIFY),),
+    "C_VerifyRecoverInit": (int(CKA_VERIFY_RECOVER),),
+    "C_VerifySignatureInit": (int(CKA_VERIFY),),
+    "C_WrapKey": (int(CKA_WRAP), int(CKA_EXTRACTABLE)),
+    "C_WrapKeyAuthenticated": (int(CKA_WRAP), int(CKA_EXTRACTABLE)),
+}
+
+
+def is_known_key(facts: object) -> bool:
+    """Whether ``facts`` tell the type of a key and its size or curve."""
+    return (
+        isinstance(facts, tuple) and facts[0] is not None and any(f is not None for f in facts[1:4])
+    )
+
+
+def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | None:
+    """The kind of the key that a call gets as its key number ``place``."""
+    facts, rules = key_facts.get(handle), key_rules.get(handle)
+    needed = NEEDED_USE.get(function, ())
+    if facts is None or rules is None or place >= len(needed):
+        return facts
+    return (*facts, needed[place] in rules.uses)
+
+
+def forbids(handle: int, mechanism: int | None) -> bool:
+    """Whether the key has a list of allowed mechanisms without this one."""
+    rules = key_rules.get(handle)
+    return rules is not None and rules.mechanisms is not None and mechanism not in rules.mechanisms
+
+
+def whole_key(handle: int) -> object:
+    """Everything that is known about a key, or None if that is not enough."""
+    facts, rules = key_facts.get(handle), key_rules.get(handle)
+    return (facts, rules and rules.whole) if is_known_key(facts) else None
+
+
+def session_state(session: int) -> tuple[int, bool, int | None] | None:
+    """Slot, read-write flag and user of ``session``, or None if it was not seen to open."""
+    if session not in sessions:
+        return None
+    slot, writable = sessions[session]
+    return slot, writable, logins.get(slot)
+
+
+def forget_key(handle: int) -> None:
+    """What was known about the key of ``handle`` is no longer true."""
+    key_facts.pop(handle, None)
+    key_rules.pop(handle, None)
+
+
+def new_handle(session: int, handle: int) -> None:
+    """The module made an object: what was known about an older one with its handle is over."""
+    forget_key(handle)
+    _key_sessions[handle] = session
+
+
+def handle_gone(handle: int) -> None:
+    """The object of ``handle`` was destroyed."""
+    forget_key(handle)
+    _key_sessions.pop(handle, None)
+
+
+def session_opened(session: int, slot: int, writable: bool) -> None:
+    sessions[session] = (slot, writable)
+
+
+def session_closed(session: int) -> None:
+    """The module may use the handles of ``session`` again; its last one ends the login."""
+    for handle in [h for h, home in _key_sessions.items() if home == session]:
+        handle_gone(handle)
+    slot, _ = sessions.pop(session, (None, False))
+    if slot is not None and all(other != slot for other, _ in sessions.values()):
+        logins.pop(slot, None)
+
+
+def all_sessions_closed(slot: int | None) -> None:
+    """Every session of ``slot`` was closed, or of all slots with None."""
+    for session in [s for s, (its, _) in sessions.items() if slot in (None, its)]:
+        session_closed(session)
+    for facts in (key_facts, key_rules, _key_sessions):
+        facts.clear()
+    if slot is None:
+        logins.clear()
+
+
+def logged_in(session: int, user: int | None) -> None:
+    """``user`` logged in, or everybody out with None."""
+    if session not in sessions or user == int(CKU_CONTEXT_SPECIFIC):
+        return
+    slot = sessions[session][0]
+    if user is None:
+        logins.pop(slot, None)
+    else:
+        logins[slot] = user
+
+
+def forget_everything() -> None:
+    """Test hook: behave like a new process."""
+    all_sessions_closed(None)
