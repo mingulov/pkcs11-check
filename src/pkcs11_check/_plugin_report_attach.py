@@ -568,6 +568,48 @@ def _convert_missing_function_to_skip(report: Any, call: pytest.CallInfo[Any]) -
     report.longrepr = (str(getattr(report, "fspath", "")), (lineno or 0) + 1, f"Skipped: {message}")
 
 
+def _token_offers(item: pytest.Item, mechanism: int) -> bool | None:
+    """Whether the token of ``item`` lists ``mechanism``; None if that is not known."""
+    funcargs = getattr(item, "funcargs", None) or {}
+    for name in _RV_TRACE_RAW_SOURCES:
+        lookup = getattr(funcargs.get(name), "advertised_mechanism_id", None)
+        if lookup is None:
+            continue
+        try:
+            return lookup(mechanism) is not None
+        except AssertionError:
+            return None
+    return None
+
+
+def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:
+    """Give the common verdict to a clean refusal that no test judged.
+
+    The test asked for something valid and the module said no. If the token never
+    offered it, the test does not apply. If it did, that is an expected failure,
+    recorded with the function, the mechanism and the code of the module. Every
+    other error stays a failure: faults, undefined codes, wrong verdicts about
+    data, and handles or sessions that stop working.
+    """
+    if getattr(report, "when", None) not in ("setup", "call"):
+        return
+    excinfo = getattr(call, "excinfo", None)
+    if getattr(report, "outcome", None) != "failed" or excinfo is None:
+        return
+    from pkcs11_check.testcases._unjudged_refusal import judge
+
+    verdict = judge(excinfo.value, lambda mechanism: _token_offers(item, mechanism))
+    if verdict is None:
+        return
+    outcome, text = verdict
+    report.outcome = "skipped"
+    if outcome == "xfail":
+        report.wasxfail = text
+        return
+    lineno = item_location[1] if (item_location := getattr(report, "location", None)) else 0
+    report.longrepr = (str(getattr(report, "fspath", "")), (lineno or 0) + 1, f"Skipped: {text}")
+
+
 def _remember_module_session_call_outcome(item: pytest.Item, report: Any) -> None:
     """Mark failed call phases so fast shared-session reuse checks before reuse."""
     if getattr(report, "when", None) != "call":

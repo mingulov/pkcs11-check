@@ -146,6 +146,7 @@ from pkcs11_check.testcases.conftest import (
     is_known_error,
     require_operational_aes_keygen,
     skip_unless_create_object_supported,
+    skip_unless_generate_random_supported,
     xfail_if_known_ckr,
 )
 
@@ -698,6 +699,7 @@ class TestPublicSessionVisibility:
     ) -> None:
         """Public session can generate random (no login needed)."""
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs, length=16)
         pub_sh = _open_access_session_or_skip(rs, CKF_SERIAL_SESSION)
         try:
             rand = generate_random(rs.raw, pub_sh, 16)
