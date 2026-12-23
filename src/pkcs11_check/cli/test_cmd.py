@@ -99,6 +99,7 @@ from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
 )
 from pkcs11_check.core.characterization.profile_selection import native_profile_pytest_root_args
+from pkcs11_check.core.child_progress import is_started_test
 from pkcs11_check.core.collection import (
     CollectedPytestItem,
     CollectedSkip,
@@ -3852,7 +3853,7 @@ def _run_planned_shard(
                 started_portables: set[str] = set()
                 if jsonl_path is not None and jsonl_path.is_file():
                     for _rec in iter_report_log_records(jsonl_path):
-                        if _rec.get("$report_type") != "TestReport":
+                        if not is_started_test(_rec):
                             continue
                         _enid = _rec.get("nodeid")
                         if isinstance(_enid, str):

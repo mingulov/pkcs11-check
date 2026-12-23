@@ -465,6 +465,11 @@ from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
     profile_user_setup_unverified,
 )
+from pkcs11_check.core.child_progress import (
+    PROGRESS_ENV,
+    progress_file_for,
+    settle,
+)
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
     KIND_MODULE_FINALIZE,
@@ -2088,12 +2093,16 @@ def _run_outer_tee(
             env, _shard_binding_ctx, target, whole_file=role != "confirmation"
         )
     # FW2: per-attempt cleanup-evidence sidecar next to the report log.
+    report_path: Path | None = None
     if "--report-log" in cmd:
         _rl_index = cmd.index("--report-log") + 1
         if _rl_index < len(cmd):
-            env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(Path(cmd[_rl_index])))
+            report_path = Path(cmd[_rl_index])
+            env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(report_path))
+            env[PROGRESS_ENV] = str(progress_file_for(report_path))
     else:
         env.pop(CLEANUP_EVIDENCE_ENV, None)
+        env.pop(PROGRESS_ENV, None)
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -2111,6 +2120,9 @@ def _run_outer_tee(
         )
         save_run_state(state_file, state)
         raise
+    finally:
+        if report_path is not None:
+            settle(report_path)
 
     returncode = tee_result[0]
     captured_stdout = tee_result[1]

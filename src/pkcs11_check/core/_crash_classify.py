@@ -303,6 +303,7 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
+from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.crash_codes import (
     crash_detail_name as _crash_detail_name,
 )
@@ -530,10 +531,12 @@ def _record_crash_phase(
     rec: Mapping[str, Any],
 ) -> None:
     """Track pytest phase progress for crash culprit identification."""
-    if rec.get("$report_type", "TestReport") != "TestReport":
+    report_type = rec.get("$report_type", "TestReport")
+    if report_type not in ("TestReport", CUT_OFF_TYPE):
         return
     nodeid = rec.get("nodeid", "")
-    when = rec.get("when", "")
+    # A test that was running when its process ended had started its setup.
+    when = "setup" if report_type == CUT_OFF_TYPE else rec.get("when", "")
     if not isinstance(nodeid, str) or not nodeid:
         return
     if not when:

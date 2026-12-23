@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pkcs11_check.core._run_units import _absolute_nodeid
+from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.moved_tests import clean_path, shipped_moved_tests
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
@@ -599,16 +600,18 @@ def _collect_report_evidence(
             if nodeid and str(record.get("outcome", "")) == "failed":
                 outcomes.setdefault(nodeid, set()).add("error")
             continue
-        if report_type != "TestReport":
+        if report_type not in ("TestReport", CUT_OFF_TYPE):
             continue
 
         nodeid = str(record.get("nodeid", "")).strip()
         if not nodeid:
             continue
+        if report_type == CUT_OFF_TYPE:
+            when = "setup"  # it was running when its process ended
         if when:
             file_target = nodeid.split("::", 1)[0]
             phases_by_file.setdefault(file_target, {}).setdefault(nodeid, set()).add(when)
-        if when not in {"setup", "call", "teardown"}:
+        if report_type == CUT_OFF_TYPE or when not in {"setup", "call", "teardown"}:
             continue
         vote = logical_test_vote(when, _map_report_record_outcome(record))
         if vote is not None:

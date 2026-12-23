@@ -1,0 +1,120 @@
+"""A test process that ends early leaves word of what it was doing."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from io import StringIO
+from pathlib import Path
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from pkcs11_check.core import child_progress
+from pkcs11_check.core._crash_classify import _analyze_report_jsonl
+from pkcs11_check.core._unit_tests import culprit_entries
+from pkcs11_check.core.file_runner import IsolatedReportConfig, run_isolated_pytest_units
+
+SOURCE = """
+import os, pytest
+from pathlib import Path
+from pkcs11_check.core import loader
+
+def die(code):
+    os._exit(code) if code >= 0 else os.kill(os.getpid(), -code)
+
+class Module:
+    @staticmethod
+    def from_lib(path, interface):
+        die({code})
+
+@pytest.fixture
+def module(monkeypatch):
+    monkeypatch.setattr(loader, "RawPKCS11", Module)
+    loader.load_module(Path(__file__))
+
+@pytest.fixture
+def plugin():
+    die({code})
+
+"""
+
+
+def _run(tmp_path: Path, code: int, body: str, granularity: Any = "mixed") -> dict[str, Any]:
+    target = tmp_path / "test_a.py"
+    target.write_text(SOURCE.replace("{code}", str(code)) + body, encoding="utf-8")
+    results = tmp_path / "results.json"
+    run_isolated_pytest_units(
+        [str(target)],
+        ["-p", "no:cacheprovider"],
+        timeout=120,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", results, jsonl_path=tmp_path / "report.jsonl"),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO()),
+        granularity=granularity,
+    )
+    payload: dict[str, Any] = json.loads(results.read_text(encoding="utf-8"))
+    return payload
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_crash_in_a_setup_counts_once(tmp_path: Path) -> None:
+    body = "def test_1(): pass\ndef test_2(plugin): pass\ndef test_3(): pass\n"
+    payload = _run(tmp_path, -11, body)
+    summary = payload["summary"]
+    assert (summary["passed"], summary["crashed"], summary["total"]) == (2, 1, 3)
+    ((test,),) = [unit["tests"] for unit in payload["units"]]
+    assert test["nodeid"].endswith("test_a.py::test_2")
+    assert "crashed again when it ran alone" in test["longrepr"]
+    assert "Original crash detail" in test["longrepr"]
+
+
+@pytest.mark.parametrize("died", ["crashed", "timeout"])
+def test_one_entry_has_the_output_of_both_runs(died: str) -> None:
+    (entry,) = culprit_entries(
+        "a.py::t", died, "in file", alone=died, verified=True, returncode=-11, stdout="", stderr="B"
+    )
+    assert "B" in entry["longrepr"] and "in file" in entry["longrepr"]
+
+
+@pytest.fixture
+def progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setattr(child_progress, "_progress", child_progress._Progress())
+    monkeypatch.setenv(child_progress.PROGRESS_ENV, str(child_progress.progress_file_for(log)))
+    child_progress.begin()
+    return log
+
+
+def test_a_process_that_ends_normally_leaves_nothing(progress: Path) -> None:
+    assert child_progress.PROGRESS_ENV not in os.environ
+    child_progress.note_test("a.py::t")
+    child_progress.end()
+    child_progress.settle(progress)
+    assert list(progress.parent.iterdir()) == []
+
+
+def test_the_running_test_is_the_culprit_after_a_cut_line(progress: Path) -> None:
+    finished = {"$report_type": "TestReport", "nodeid": "a.py::one", "when": "teardown"}
+    progress.write_text(json.dumps(finished) + '\n{"$report_ty', encoding="utf-8")
+    child_progress.note_test("a.py::a_long_name")
+    child_progress.note_test("a.py::two")
+    child_progress.settle(progress)
+    assert _analyze_report_jsonl(progress)[1:3] == ("a.py::two", ["a.py::one"])
+    assert not child_progress.progress_file_for(progress).exists()
+
+
+def test_no_test_is_blamed_between_tests(progress: Path) -> None:
+    child_progress.note_test("a.py::one")
+    child_progress.note_test(None)
+    child_progress.note_module_load()
+    child_progress.settle(progress)
+    assert json.loads(progress.read_text(encoding="utf-8")) == {
+        "$report_type": child_progress.CUT_OFF_TYPE,
+        "module_loaded": True,
+    }
