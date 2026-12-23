@@ -149,6 +149,13 @@ the evidence through resume and merge, which exit `1` the same way.
   and makes the public exit `1`; raw `2`/`3`/`4` add the same evidence and return public `2` unless
   provider evidence makes it `1`. A complete raw `5` session is an empty pytest run and returns
   public `2` because the overall pkcs11-check run executed no tests.
+- With `--isolation none` the command waits for one process that runs all tests. If the module
+  crashes or ends that process, the finding is on the test that was running, the run is
+  `incomplete`, and the exit code is `1`, whatever code the module chose. While the tests run,
+  `results.json` is an `incomplete` report without units, and the reports of an earlier run are
+  renamed to `pkcs11-check-previous-*` in the same directory. They get their names back only if
+  the new reports cannot be written, and are deleted otherwise. A caller that runs the command
+  inside its own Python process has no waiting process and ends with the module.
 - A pytest collection/configuration failure that prevents a unit or run from starting is a
   harness error: it is represented by a failed `CollectReport`, counted under `error`, and marks
   the affected unit and run `incomplete`; it is not a provider fail, xfail, or crash finding. A

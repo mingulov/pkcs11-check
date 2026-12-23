@@ -1043,6 +1043,7 @@ def test_raw_get_function_list_raise_counts_entry_only() -> None:
 
 _COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
     # (relpath, enclosing scope) -> (expected CDLL-call count, justification)
+    ("cli/_supervise.py", "_end_with_parent"): (1, "the C library's prctl; no PKCS#11 module"),
     ("raw/api.py", "RawPKCS11._load_from_lib"): (
         1,
         "loader: C_GetInterface/C_GetFunctionList recorded as pairs at the call site",

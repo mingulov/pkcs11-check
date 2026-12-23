@@ -636,6 +636,43 @@ def _module_terminated_process(
     )
 
 
+def module_exit_record(nodeid: str, returncode: int, diagnostic: str) -> dict[str, Any]:
+    """Return the report record for a module that ended the test process with an exit code."""
+    crash = Classification(
+        reason="crash",
+        outcome="fail",
+        severity="HIGH",
+        kind=None,
+        label=nodeid,
+        summary=f"{nodeid}: process terminated itself (exit {returncode})",
+        operation=None,
+        mechanism=None,
+        expected_ckr=None,
+        actual_ckr=None,
+        spec_ref="",
+        source=None,
+        vector_id=None,
+        detail={
+            "mode": "abrupt-exit",
+            "returncode": returncode,
+            "recovery_obs_seq": None,
+            "recovery_pid": None,
+        },
+    )
+    return {
+        "$report_type": "TestReport",
+        "nodeid": nodeid,
+        "when": "call",
+        "outcome": "failed",
+        "longrepr": (
+            f"{diagnostic}\n"
+            f"[abrupt-exit] file-level pytest process terminated itself "
+            f"with exit code {returncode} without a SessionFinish record"
+        ),
+        "user_properties": [["pkcs11_classification", serialize([crash])]],
+    }
+
+
 def _unlink_cleanup_sidecar(jsonl_path: Path) -> None:
     """Remove an attempt's FW2 cleanup sidecar beside its report log.
 
@@ -1388,50 +1425,7 @@ def _cache_attempt_report(
             # in provider counts.  It must never become inferred harness_error.
             # It is the finding of the test that was running, when one was.
             marker_nodeid = evidence_nodeid or _identify_crash_culprit(jsonl_path)[0] or unit
-            abrupt = {
-                "$report_type": "TestReport",
-                "nodeid": marker_nodeid,
-                "when": "call",
-                "outcome": "failed",
-                "longrepr": (
-                    f"{diagnostic}\n"
-                    f"[abrupt-exit] file-level pytest process terminated itself "
-                    f"with exit code {returncode} without a SessionFinish record"
-                ),
-                "user_properties": [
-                    [
-                        "pkcs11_classification",
-                        serialize(
-                            [
-                                Classification(
-                                    reason="crash",
-                                    outcome="fail",
-                                    severity="HIGH",
-                                    kind=None,
-                                    label=marker_nodeid,
-                                    summary=(
-                                        f"{marker_nodeid}: process terminated itself "
-                                        f"(exit {returncode})"
-                                    ),
-                                    operation=None,
-                                    mechanism=None,
-                                    expected_ckr=None,
-                                    actual_ckr=None,
-                                    spec_ref="",
-                                    source=None,
-                                    vector_id=None,
-                                    detail={
-                                        "mode": "abrupt-exit",
-                                        "returncode": returncode,
-                                        "recovery_obs_seq": None,
-                                        "recovery_pid": None,
-                                    },
-                                )
-                            ]
-                        ),
-                    ]
-                ],
-            }
+            abrupt = module_exit_record(marker_nodeid, returncode, diagnostic)
             with jsonl_path.open("a", encoding="utf-8") as report_fh:
                 report_fh.write(json.dumps(abrupt) + "\n")
             # Read again with that record, so that the exit counts once: as in the

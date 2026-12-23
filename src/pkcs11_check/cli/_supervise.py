@@ -1,0 +1,157 @@
+"""A second process for ``--isolation none``, so that the module cannot decide the exit code.
+
+Without isolation the tests run in the process of the command. A module that crashes or calls
+``exit(0)`` there ends the command itself, and nothing in that process can still report it. The
+command therefore starts itself again: the second process does the run, and the first one only
+waits. It passes on the exit code when the run came to its end, and reports the end of the
+process as a finding when it did not.
+
+Only the ``pkcs11-check`` program does this. A caller of the Python functions stays in one process.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+RUN_ENV = "PKCS11_CHECK_SUPERVISED_RUN"
+
+_EXIT, _HANDOFF = "exit", "run.json"
+
+
+class _Role:
+    """What this process is: the one that waits (or may become it), the run, or neither."""
+
+    program = False
+    folder: Path | None = None
+
+
+def run_main(app: Callable[[], Any]) -> None:
+    """Call the command line program, and in the run process note its exit code."""
+    raw = os.environ.pop(RUN_ENV, "")  # not for the processes that the run starts
+    if not raw:
+        _Role.program = True
+        app()
+        return
+    _Role.folder = folder = Path(raw)
+    _end_with_parent()
+    _take_one_interrupt()
+    code = 1
+    try:
+        app()
+        code = 0
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+        raise
+    finally:
+        with contextlib.suppress(OSError):
+            (folder / _EXIT).write_text(str(code), encoding="utf-8")
+
+
+def can_supervise() -> bool:
+    """Whether this process is the program itself and has not started the run yet."""
+    return _Role.program
+
+
+def is_run() -> bool:
+    """Whether another process waits for this one."""
+    return _Role.folder is not None
+
+
+def hand_off(facts: Mapping[str, Any]) -> None:
+    """Tell the waiting process what it needs to finish the reports of this run."""
+    if _Role.folder is not None:
+        path = _Role.folder / _HANDOFF
+        path.write_text(json.dumps(facts, default=str), encoding="utf-8")
+
+
+def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
+    """Do the command in a second process and return its exit code.
+
+    ``finish(facts, returncode)`` reports a run whose process ended early; the code is ``None``
+    when a signal to this process stopped it.
+    """
+    with tempfile.TemporaryDirectory(prefix="pkcs11-check-run-") as raw:
+        # As the interpreter was started: only ``python -m`` puts the current folder first.
+        safe = [] if sys.path[0] in ("", os.getcwd()) else ["-P"]
+        process = subprocess.Popen(
+            [sys.executable, *safe, "-m", "pkcs11_check", *sys.argv[1:]],
+            env={**os.environ, RUN_ENV: raw},
+        )
+        stopped_by = _wait(process)
+        returncode = process.returncode
+        exit_file, facts_file = Path(raw, _EXIT), Path(raw, _HANDOFF)
+        planned = None
+        with contextlib.suppress(OSError, ValueError):
+            planned = int(exit_file.read_text(encoding="utf-8"))
+        facts: dict[str, Any] = {}
+        with contextlib.suppress(OSError, ValueError):
+            facts = json.loads(facts_file.read_text(encoding="utf-8"))
+        if stopped_by is None and planned is not None and returncode == planned:
+            return planned
+        code = finish({**facts, "planned": planned}, None if stopped_by else returncode)
+    if stopped_by is not None:
+        # End as a process without a handler would.
+        signal.signal(stopped_by, signal.SIG_DFL)
+        os.kill(os.getpid(), stopped_by)
+    return code
+
+
+def _wait(process: subprocess.Popen[bytes]) -> int | None:
+    """Wait for the run and pass on signals; return the one that was sent to end it."""
+    stopped_by: list[int] = []
+
+    def pass_on(number: int, _frame: Any) -> None:
+        if number != signal.SIGINT:
+            stopped_by.append(number)
+        if sys.platform != "win32":  # Windows gives Ctrl-C to both processes
+            process.send_signal(number)
+
+    names = ("SIGINT",) if sys.platform == "win32" else ("SIGINT", "SIGTERM", "SIGHUP")
+    previous = {}
+    for name in names:
+        number = getattr(signal, name)
+        if signal.getsignal(number) != signal.SIG_IGN:
+            previous[number] = signal.signal(number, pass_on)
+    try:
+        process.wait()
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    # A run that still reached its end was not stopped by the signal.
+    return stopped_by[0] if stopped_by and process.returncode == -stopped_by[0] else None
+
+
+def _take_one_interrupt() -> None:
+    """Take one Ctrl-C once: the terminal and the waiting process both send it."""
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        return
+    last = [float("-inf")]
+
+    def interrupt(number: int, frame: Any) -> None:
+        now = time.monotonic()
+        if now - last[0] >= 1:
+            last[0] = now
+            signal.default_int_handler(number, frame)
+
+    signal.signal(signal.SIGINT, interrupt)
+
+
+def _end_with_parent() -> None:
+    """Let the system end this process if the waiting one is killed (Linux only)."""
+    if not sys.platform.startswith("linux"):
+        return
+    import ctypes
+
+    set_parent_death_signal = 1
+    with contextlib.suppress(OSError, AttributeError):
+        ctypes.CDLL(None).prctl(set_parent_death_signal, signal.SIGKILL)
