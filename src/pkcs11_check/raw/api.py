@@ -217,7 +217,8 @@ def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     if mechanism is not None:
         used = getattr(args[1], "_obj", None)
         sub = getattr(used, "_rv_trace_sub", None) or {}
-        params = (getattr(used, "ulParameterLen", None), *sorted(sub.items()))
+        numbers = getattr(used, "_numbers", None)
+        params = (getattr(used, "ulParameterLen", None), numbers, *sorted(sub.items()))
     return Asked(name, mechanism, keys, params)
 
 

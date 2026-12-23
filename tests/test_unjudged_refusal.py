@@ -19,6 +19,7 @@ from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.rv import (
+    REFUSAL_RVS,
     Asked,
     CkrAssertionError,
     ever_accepted,
@@ -28,7 +29,6 @@ from pkcs11_check.raw.rv import (
 )
 from pkcs11_check.testcases._unjudged_refusal import (
     _MAKES_KEY,
-    _REFUSALS,
     _STARTS_USE,
     judge,
     refused_call_from,
@@ -101,7 +101,7 @@ def test_an_unlisted_mechanism_refused_with_another_code_is_recorded() -> None:
 
 
 @pytest.mark.parametrize("function", sorted(_MAKES_KEY | _STARTS_USE))
-@pytest.mark.parametrize("code", sorted(_REFUSALS))
+@pytest.mark.parametrize("code", sorted(REFUSAL_RVS))
 def test_every_clean_refusal_keeps_its_code_and_function(function: str, code: int) -> None:
     exc = _error(code, function)
     report = _judge(exc, _session(ECB))
@@ -245,7 +245,7 @@ def _raw() -> RawPKCS11:
     return raw
 
 
-@pytest.mark.parametrize("code", sorted(_REFUSALS))
+@pytest.mark.parametrize("code", sorted(REFUSAL_RVS))
 def test_a_refusal_of_what_was_accepted_before_stays_a_failure(code: int) -> None:
     """State left behind by the module looks exactly like this."""
     raw = _raw()
@@ -259,7 +259,7 @@ def test_a_refusal_of_what_was_accepted_before_stays_a_failure(code: int) -> Non
     assert _judge(caught.value, _session(int(ck.CKM_AES_CBC))).outcome == "skipped"
 
 
-@pytest.mark.parametrize("code", sorted(_REFUSALS))
+@pytest.mark.parametrize("code", sorted(REFUSAL_RVS))
 @pytest.mark.parametrize("known", [True, False], ids=["known-key", "unknown-key"])
 def test_a_module_that_stops_working_is_never_excused(code: int, known: bool) -> None:
     """The same kind of request worked in an earlier test: the same or a similar key."""
