@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_WRAP,
     CKD_SHA256_KDF,
+    CKG_GENERATE,
     CKK_AES,
     CKM_AES_GCM,
     CKM_AES_KEY_WRAP,
@@ -53,8 +54,10 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDH_COF_AES_KEY_WRAP,
     CKM_ECDH_X_AES_KEY_WRAP,
     CKO_SECRET_KEY,
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ARGUMENTS_BAD,
     CKR_DEVICE_ERROR,
+    CKR_ENCRYPTED_DATA_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -62,7 +65,9 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_NOT_WRAPPABLE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_WRAPPED_KEY_INVALID,
 )
+from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
 from pkcs11_check.testcases.conftest import (
@@ -94,6 +99,14 @@ _WRAP_RUNTIME_REJECT_RVS = (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 ) + TEMPLATE_SHAPE_REJECTS
+
+
+#: The token's own wrapped key does not open with the IV and tag that it reported.
+_UNWRAP_INTEGRITY_RVS = (
+    CKR_AEAD_DECRYPT_FAILED,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_WRAPPED_KEY_INVALID,
+)
 
 
 def _read_attr_or_record(
@@ -517,9 +530,6 @@ class TestAuthenticatedWrap:
         if not rs.has_mechanism("AES_GCM"):
             pytest.skip("CKM_AES_GCM not supported")
 
-        from pkcs11_check.raw.pack import mech_gcm_message_generated_iv
-        from pkcs11_check.raw.types_std import CKG_GENERATE
-
         wrap_h = 0
         target = 0
         unwrapped = 0
@@ -559,12 +569,7 @@ class TestAuthenticatedWrap:
                     bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
                 )
             aad = b"authenticated generated gcm wrap"
-            wrap_mech = mech_gcm_message_generated_iv(
-                CKM_AES_GCM,
-                iv_len=12,
-                iv_generator=CKG_GENERATE,
-                tag_bits=128,
-            )
+            wrap_mech = generated_iv.GCM.params(CKG_GENERATE, 0)
             try:
                 wrapped = wrap_key_authenticated(
                     rs.raw,
@@ -597,16 +602,6 @@ class TestAuthenticatedWrap:
                 raise
             iv = wrap_mech.buffer_bytes("iv")
             tag = wrap_mech.buffer_bytes("tag")
-            if not _has_nonzero_bytes(iv):
-                hard_results.append(
-                    _record_output_mismatch(
-                        label="CKM_AES_GCM:C_WrapKeyAuthenticated generated IV",
-                        expected="non-zero IV bytes",
-                        actual=repr(iv),
-                        operation="C_WrapKeyAuthenticated",
-                        mechanism="CKM_AES_GCM",
-                    )
-                )
             if not _has_nonzero_bytes(tag):
                 hard_results.append(
                     _record_output_mismatch(
@@ -618,18 +613,57 @@ class TestAuthenticatedWrap:
                     )
                 )
 
-            if _has_nonzero_bytes(iv) and _has_nonzero_bytes(tag):
-                unwrap_mech = mech_gcm_message_inherit_tag(CKM_AES_GCM, iv, source=wrap_mech)
-                unwrapped = unwrap_key_authenticated(
-                    rs.raw,
-                    rs.sh,
-                    wrap_h,
-                    wrapped,
-                    CKM_AES_GCM,
-                    attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
-                    aad=aad,
-                    mech_param=unwrap_mech,
+            if _has_nonzero_bytes(tag):
+
+                def wrap_again() -> tuple[bytes, bytes]:
+                    again = generated_iv.GCM.params(CKG_GENERATE, 0)
+                    output = wrap_key_authenticated(
+                        rs.raw, rs.sh, wrap_h, target, CKM_AES_GCM, aad=aad, mech_param=again
+                    )
+                    return again.buffer_bytes("iv"), output + again.buffer_bytes("tag")
+
+                reuse = generated_iv.check_second_wrap(
+                    "CKM_AES_GCM",
+                    "C_WrapKeyAuthenticated",
+                    "pIv",
+                    (iv, wrapped + tag),
+                    wrap_again,
                 )
+                if reuse is not None:
+                    hard_results.append(reuse)
+                # Any first value is right, also zero: the unwrap shows whether it was used.
+                unwrap_mech = mech_gcm_message_inherit_tag(CKM_AES_GCM, iv, source=wrap_mech)
+                try:
+                    unwrapped = unwrap_key_authenticated(
+                        rs.raw,
+                        rs.sh,
+                        wrap_h,
+                        wrapped,
+                        CKM_AES_GCM,
+                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        aad=aad,
+                        mech_param=unwrap_mech,
+                    )
+                except CkrAssertionError as exc:
+                    if exc.rv not in _UNWRAP_INTEGRITY_RVS:
+                        raise
+                    hard_results.append(
+                        C.record_as(
+                            "wrong_result",
+                            kind="crypto",
+                            label="CKM_AES_GCM:C_WrapKeyAuthenticated "
+                            + (
+                                "did not write the generated IV to pIv"
+                                if iv == generated_iv.PATTERN
+                                else "IV in pIv is not the one the key was wrapped with"
+                            ),
+                            operation="C_WrapKeyAuthenticated",
+                            mechanism="CKM_AES_GCM",
+                            actual=exc.rv,
+                            detail={"reported_iv": iv.hex()},
+                        )
+                    )
+                    C.raise_strongest(hard_results)
                 value = _read_attr_or_record(
                     rs.raw,
                     rs.sh,

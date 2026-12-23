@@ -22,7 +22,6 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -41,10 +40,9 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CCM,
     CKM_AES_GCM,
     CKO_SECRET_KEY,
-    CKR_DEVICE_ERROR,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._generated_iv import IV_LEN, PATTERN, fill_pattern
+from pkcs11_check.testcases._generated_iv import IV_LEN, PATTERN, check_second_wrap, fill_pattern
 from pkcs11_check.testcases.conftest import (
     skip_if_mech_param_unsupported,
     unwrap_key_for_mechanism_roundtrip,
@@ -147,59 +145,6 @@ def _record_parameter_mismatch(
                 "expected": expected,
                 "actual": repr(actual),
             }
-        },
-    )
-
-
-def _check_second_wrap(
-    rs: Any,
-    wrap_h: int,
-    target: int,
-    mechanism: CKM,
-    mech_param: PackedMechanism,
-    *,
-    buffer: str,
-    parameter: str,
-    first: tuple[bytes, bytes],
-) -> C.Classification | None:
-    """Wrap the same key again: equal output proves that the generated IV was used twice.
-
-    PKCS#11 v3.2 section 6.13.7 for the wrap parameters: "Each IV must be unique for a given
-    session."
-    """
-    name = str(mechanism)
-    try:
-        wrapped = wrap_key(rs.raw, rs.sh, wrap_h, target, mechanism, mech_param=mech_param)
-    except CkrAssertionError as exc:
-        if exc.rv == CKR_DEVICE_ERROR or not (
-            is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)
-        ):
-            raise
-        return C.record_as(
-            "not_operational",
-            kind="crypto",
-            label=f"{name}: second C_WrapKey with a generated {parameter}",
-            operation="C_WrapKey",
-            mechanism=name,
-            actual=exc.rv,
-        )
-    first_iv, first_wrapped = first
-    if wrapped != first_wrapped:
-        return None
-    second_iv = mech_param.buffer_bytes(buffer)
-    return C.record_as(
-        "wrong_result",
-        kind="crypto",
-        label=f"{name}:{parameter} used twice",
-        operation="C_WrapKey",
-        mechanism=name,
-        summary=(
-            f"{name}: two C_WrapKey calls with a generated {parameter} gave the same wrapped key, "
-            "so the module used one IV twice under one key"
-        ),
-        detail={
-            "reported_ivs": [first_iv.hex(), second_iv.hex()],
-            "repeated_output": wrapped.hex(),
         },
     )
 
@@ -359,16 +304,13 @@ def test_gcm_wrap_generated_iv_roundtrip(
             )
 
         if written:
-            reuse = _check_second_wrap(
-                rs,
-                wrap_h,
-                target,
-                CKM_AES_GCM,
-                generated_iv_params(),
-                buffer="iv",
-                parameter="pIv",
-                first=(iv, wrapped),
-            )
+
+            def wrap_again() -> tuple[bytes, bytes]:
+                again = generated_iv_params()
+                output = wrap_key(rs.raw, rs.sh, wrap_h, target, CKM_AES_GCM, mech_param=again)
+                return again.buffer_bytes("iv"), output
+
+            reuse = check_second_wrap("CKM_AES_GCM", "C_WrapKey", "pIv", (iv, wrapped), wrap_again)
             if reuse is not None:
                 hard_results.append(reuse)
             unwrap_mech = mech_gcm_wrap(CKM_AES_GCM, iv, aad=aad, tag_bits=128)
@@ -490,15 +432,14 @@ def test_ccm_wrap_generated_nonce_roundtrip(
             )
 
         if written:
-            reuse = _check_second_wrap(
-                rs,
-                wrap_h,
-                target,
-                CKM_AES_CCM,
-                generated_nonce_params(),
-                buffer="nonce",
-                parameter="pNonce",
-                first=(nonce, wrapped),
+
+            def wrap_again() -> tuple[bytes, bytes]:
+                again = generated_nonce_params()
+                output = wrap_key(rs.raw, rs.sh, wrap_h, target, CKM_AES_CCM, mech_param=again)
+                return again.buffer_bytes("nonce"), output
+
+            reuse = check_second_wrap(
+                "CKM_AES_CCM", "C_WrapKey", "pNonce", (nonce, wrapped), wrap_again
             )
             if reuse is not None:
                 hard_results.append(reuse)

@@ -14,6 +14,7 @@ ciphertext and tag are equal exactly when the IV that was used is equal.
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
 from ctypes import byref
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -143,6 +144,54 @@ def fill_pattern(packed: PackedMechanism, buffer: str) -> None:
     """Fill an output buffer of the mechanism parameters with PATTERN."""
     storage, length = packed.buffer_storage(buffer)
     ctypes.memmove(storage, PATTERN[:length], min(length, len(PATTERN)))
+
+
+def check_second_wrap(
+    name: str,
+    operation: str,
+    parameter: str,
+    first: tuple[bytes, bytes],
+    again: Callable[[], tuple[bytes, bytes]],
+) -> C.Classification | None:
+    """Wrap the same key again: equal output proves that the generated IV was used twice.
+
+    ``first`` and the result of ``again`` are the reported IV and the output with its tag. The
+    wrap parameters have the same rule: "Each IV must be unique for a given session."
+    """
+    try:
+        second_iv, second_output = again()
+    except CkrAssertionError as exc:
+        if exc.rv == CKR_DEVICE_ERROR or not (
+            is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)
+        ):
+            raise
+        return C.record_as(
+            "not_operational",
+            kind="crypto",
+            label=f"{name}: second {operation} with a generated {parameter}",
+            operation=operation,
+            mechanism=name,
+            actual=exc.rv,
+        )
+    first_iv, first_output = first
+    if second_output != first_output:
+        return None
+    return C.record_as(
+        "wrong_result",
+        kind="crypto",
+        label=f"{name}:{parameter} used twice",
+        operation=operation,
+        mechanism=name,
+        spec_ref=_SPEC_REF,
+        summary=(
+            f"{name}: two {operation} calls with a generated {parameter} gave the same output, "
+            "so the module used one IV twice under one key"
+        ),
+        detail={
+            "reported_ivs": [first_iv.hex(), second_iv.hex()],
+            "repeated_output": second_output.hex(),
+        },
+    )
 
 
 def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
