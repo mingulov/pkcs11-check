@@ -102,6 +102,13 @@ These can move verdicts in an existing report.
   `"incomplete": false`. It is now incomplete in every report format,
   and `unfinished_units` in `results.json` says how many files or tests
   have no final result.
+- With `--isolation auto` (the default) or `file`, a class or function
+  given as a target, such as `test_digest.py::TestDigest`, ran its
+  disabled tests too. They are now left out, as for a file, and a target
+  with only disabled tests is not run.
+- With `--isolation auto` or `file`, a test file outside the package could
+  run its disabled tests, because its child process named them differently.
+  They are now left out.
 - The check that the suite recovers from a lost initialization stopped
   with a Python error on a module that answers success with no slots
   after `C_Finalize`, as NSS does. It is now an expected failure that
