@@ -342,7 +342,8 @@ class TestWeakKeySizeAcceptance:
         )
 
         rs = p11_raw_session
-        if not rs.has_mechanism(mech_name):
+        # The AES cases only generate a key: no cipher mode has to be offered for that.
+        if keygen_name != "AES_KEY_GEN" and not rs.has_mechanism(mech_name):
             pytest.skip(f"CKM_{mech_name} not supported")
         if not rs.has_mechanism(keygen_name):
             pytest.skip(f"CKM_{keygen_name} not supported")

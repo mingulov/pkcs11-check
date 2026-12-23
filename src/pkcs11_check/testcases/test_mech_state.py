@@ -50,7 +50,6 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKK_CHACHA20,
     CKK_SHA256_HMAC,
-    CKM_AES_ECB,
     CKM_AES_GCM,
     CKM_CHACHA20_POLY1305,
     CKM_SHA256,
@@ -74,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -163,8 +163,7 @@ class TestEncryptState:
     def test_encrypt_without_init(self, p11_raw_session: RawSession) -> None:
         """C_Encrypt without prior C_EncryptInit must return CKR_OPERATION_NOT_INITIALIZED."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        block_cipher_or_skip(rs)
 
         plaintext = b"\xaa" * 16
         in_buf = (ctypes.c_ubyte * len(plaintext)).from_buffer_copy(plaintext)
@@ -181,8 +180,7 @@ class TestEncryptState:
     def test_encrypt_final_without_init(self, p11_raw_session: RawSession) -> None:
         """C_EncryptFinal without init must return CKR_OPERATION_NOT_INITIALIZED."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        block_cipher_or_skip(rs)
 
         out_buf = (ctypes.c_ubyte * 32)()
         out_len = CK_ULONG(32)
@@ -196,20 +194,19 @@ class TestEncryptState:
     def test_double_encrypt_init(self, p11_raw_session: RawSession) -> None:
         """C_EncryptInit twice -> second call must return CKR_OPERATION_ACTIVE."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("AES keygen not supported")
 
         key = gen_aes_key_or_xfail(rs, 256)
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv1 = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             if rv1 != CKR_OK:
                 pytest.skip(f"First C_EncryptInit failed: 0x{rv1:08x}")
 
             # Second init while operation is active
-            mech2 = mech_simple(CKM_AES_ECB)
+            mech2 = cipher.packed()
             rv2 = rs.raw.C_EncryptInit(rs.sh, mech2.byref(), key)
             classify_negative_rv(
                 rv2,
@@ -230,8 +227,7 @@ class TestDecryptState:
     def test_decrypt_without_init(self, p11_raw_session: RawSession) -> None:
         """C_Decrypt without prior C_DecryptInit must return CKR_OPERATION_NOT_INITIALIZED."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        block_cipher_or_skip(rs)
 
         ct = b"\xbb" * 16
         in_buf = (ctypes.c_ubyte * len(ct)).from_buffer_copy(ct)
@@ -248,8 +244,7 @@ class TestDecryptState:
     def test_decrypt_final_without_init(self, p11_raw_session: RawSession) -> None:
         """C_DecryptFinal without init must return CKR_OPERATION_NOT_INITIALIZED."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        block_cipher_or_skip(rs)
 
         out_buf = (ctypes.c_ubyte * 32)()
         out_len = CK_ULONG(32)
@@ -545,14 +540,13 @@ class TestMultiPartCrossSession:
         from pkcs11_check.raw.types_std import CKF_SERIAL_SESSION
 
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
 
         key = gen_aes_key_or_xfail(rs, 256)
         sh_b = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
 
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv1 = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             if rv1 != CKR_OK:
                 pytest.skip(f"C_EncryptInit in session A failed: 0x{rv1:08x}")
@@ -626,23 +620,22 @@ class TestZeroDataFinal:
     def test_encrypt_final_no_update(self, p11_raw_session: RawSession) -> None:
         """EncryptInit then EncryptFinal with no Update — zero input, zero output."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
 
         key = gen_aes_key_or_xfail(rs, 256)
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv1 = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             if rv1 != CKR_OK:
                 _classify_positive_rejection(
                     rv1,
                     label="C_EncryptInit:zero-data encrypt setup",
                     operation="C_EncryptInit",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                 )
 
             # Supplied 64-byte non-NULL buffer pre-filled with a canary: this
-            # is NOT a length query. ECB has no padding so 0 input -> 0 output
+            # is NOT a length query. The mode has no padding so 0 input -> 0 output
             # is the only correct CKR_OK answer, and the buffer must be
             # untouched. A module that reports bytes or scribbles on the caller
             # buffer has a zero-input memory-corruption bug.
@@ -655,7 +648,7 @@ class TestZeroDataFinal:
                     rv,
                     label="C_EncryptFinal:zero-data encrypt final",
                     operation="C_EncryptFinal",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                 )
             if out_len.value != 0:
                 fail_as(
@@ -663,11 +656,11 @@ class TestZeroDataFinal:
                     kind="crypto",
                     label="C_EncryptFinal:zero-data encrypt final",
                     operation="C_EncryptFinal",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                     summary=(
                         "C_EncryptFinal:zero-data encrypt final: CKR_OK with "
                         f"{out_len.value} output bytes for zero input; expected "
-                        "exactly 0 (ECB has no padding)"
+                        f"exactly 0 ({cipher.name[4:]} has no padding)"
                     ),
                 )
             if bytes(out_buf) != canary:
@@ -676,7 +669,7 @@ class TestZeroDataFinal:
                     kind="lifecycle",
                     label="C_EncryptFinal:zero-data encrypt final",
                     operation="C_EncryptFinal",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                     summary=(
                         "C_EncryptFinal:zero-data encrypt final: CKR_OK with "
                         "zero output length but the caller buffer was mutated"

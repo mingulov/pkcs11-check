@@ -258,16 +258,17 @@ class TestEncryptDataErrors:
             destroy_quietly(rs.raw, rs.sh, key)
 
     def test_empty_data(self, p11_raw_session: Any, ckr_strict: bool) -> None:
-        """AES-ECB with empty data must return empty ciphertext (positive test).
+        """A block mode of AES with empty data must return empty ciphertext (positive test).
 
         H-2: 0 bytes are block-aligned, so empty plaintext is valid input and
         CKR_OK with 0-byte output is the only correct outcome. A clean
         refusal is a deviation (xfail); nonzero output is wrong output (fail).
         """
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-ECB empty-data setup")
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             if rv != CKR_OK:
                 pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
@@ -279,19 +280,19 @@ class TestEncryptDataErrors:
                     classify(
                         "wrong_result",
                         kind="crypto",
-                        label="C_Encrypt of empty data under AES-ECB",
+                        label=f"C_Encrypt of empty data under {cipher.name.replace('_', '-')}",
                         operation="C_Encrypt",
-                        mechanism="AES_ECB",
+                        mechanism=cipher.name,
                         actual=f"{out_len.value} bytes",
-                        summary="ECB encryption of empty input must yield empty "
+                        summary=f"{cipher.name[4:]} encryption of empty input must yield empty "
                         f"ciphertext, got {out_len.value} bytes",
                     )
             else:
                 _xfail_on_valid_input_reject(
                     rv,
-                    label="C_Encrypt of empty data under AES-ECB",
+                    label=f"C_Encrypt of empty data under {cipher.name.replace('_', '-')}",
                     operation="C_Encrypt",
-                    mechanism="AES_ECB",
+                    mechanism=cipher.name,
                     input_desc="empty input",
                 )
         finally:

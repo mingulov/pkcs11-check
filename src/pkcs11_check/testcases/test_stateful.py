@@ -13,10 +13,8 @@ import pytest
 
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
-    decrypt_single,
     destroy_quietly,
     digest_single,
-    encrypt_single,
     find_objects,
     gen_aes_key,
     generate_random,
@@ -28,13 +26,13 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_TOKEN,
-    CKM_AES_ECB,
     CKM_SHA256,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_RANDOM_NO_RNG,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     require_operational_aes_keygen,
@@ -63,6 +61,7 @@ def _gen_stateful_aes_key(rs: Any, attrs: Mapping[Any, Any]) -> int:
 def test_pkcs11_stateful(p11_raw_session: Any) -> None:
     """Run the stateful state machine test."""
     rs = p11_raw_session
+    cipher = block_cipher_or_skip(rs)
     require_operational_aes_keygen(rs)
     # Stateful lifecycle: create, use, search, destroy, verify gone
     key1 = _gen_stateful_aes_key(rs, attrs={CKA_LABEL: "stateful-manual-1"})
@@ -70,14 +69,14 @@ def test_pkcs11_stateful(p11_raw_session: Any) -> None:
 
     try:
         # Both keys should work
-        ct1 = encrypt_single(rs.raw, rs.sh, key1, CKM_AES_ECB, b"0123456789abcdef")
-        ct2 = encrypt_single(rs.raw, rs.sh, key2, CKM_AES_ECB, b"0123456789abcdef")
+        ct1 = cipher.encrypt(rs, key1, b"0123456789abcdef")
+        ct2 = cipher.encrypt(rs, key2, b"0123456789abcdef")
         assert ct1 != ct2  # Different keys, different ciphertext
 
         # Destroy one, other still works
         destroy_quietly(rs.raw, rs.sh, key1)
         key1 = 0
-        pt2 = decrypt_single(rs.raw, rs.sh, key2, CKM_AES_ECB, ct2)
+        pt2 = cipher.decrypt(rs, key2, ct2)
         assert pt2 == b"0123456789abcdef"
 
         # Search should only find key2
@@ -94,6 +93,7 @@ def test_pkcs11_stateful(p11_raw_session: Any) -> None:
 def test_generate_use_destroy_cycle(p11_raw_session: Any) -> None:
     """Generate keys, use them, destroy them - verify lifecycle consistency."""
     rs = p11_raw_session
+    cipher = block_cipher_or_skip(rs)
     require_operational_aes_keygen(rs)
     keys: list[int] = []
     labels: list[str] = []
@@ -108,8 +108,8 @@ def test_generate_use_destroy_cycle(p11_raw_session: Any) -> None:
 
         # Each key should work for encrypt/decrypt
         for key in keys:
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"lifecycle test!!")
-            pt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
+            ct = cipher.encrypt(rs, key, b"lifecycle test!!")
+            pt = cipher.decrypt(rs, key, ct)
             assert pt == b"lifecycle test!!"
 
         # Read attributes should work
@@ -133,8 +133,8 @@ def test_generate_use_destroy_cycle(p11_raw_session: Any) -> None:
 
         # Remaining keys should still work
         for key in keys[3:]:
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"still working!!!")
-            pt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
+            ct = cipher.encrypt(rs, key, b"still working!!!")
+            pt = cipher.decrypt(rs, key, ct)
             assert pt == b"still working!!!"
 
         # Digest should always work (when advertised; the lifecycle

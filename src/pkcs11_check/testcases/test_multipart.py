@@ -7,15 +7,12 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.recipes import (
-    decrypt_single,
     destroy_quietly,
     digest_single,
-    encrypt_single,
     sign_single,
     verify_single,
 )
 from pkcs11_check.raw.types_std import (
-    CKM_AES_ECB,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
     CKM_SHA512,
@@ -30,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
@@ -67,24 +65,24 @@ def _digest_or_xfail(rs: Any, mechanism: int, mech_name: str, data: bytes) -> by
     raise
 
 
-def _aes_key_for_multipart_smoke(rs: Any) -> int:
-    _require_mechanism(rs, "AES_ECB")
-    return gen_aes_key_or_xfail(rs, 128, purpose="legacy one-shot smoke")
+def _aes_key_for_multipart_smoke(rs: Any) -> tuple[BlockCipher, int]:
+    cipher = block_cipher_or_skip(rs)
+    return cipher, gen_aes_key_or_xfail(rs, 128, purpose="legacy one-shot smoke")
 
 
-def _encrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
+def _encrypt_or_xfail(rs: Any, cipher: BlockCipher, key: int, data: bytes) -> bytes:
     try:
-        return encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.encrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _OPERATION_REJECT_RVS, "AES_ECB encrypt rejected")
+        xfail_if_known_ckr(exc, _OPERATION_REJECT_RVS, f"{cipher.name} encrypt rejected")
     raise
 
 
-def _decrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
+def _decrypt_or_xfail(rs: Any, cipher: BlockCipher, key: int, data: bytes) -> bytes:
     try:
-        return decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.decrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _OPERATION_REJECT_RVS, "AES_ECB decrypt rejected")
+        xfail_if_known_ckr(exc, _OPERATION_REJECT_RVS, f"{cipher.name} decrypt rejected")
     raise
 
 
@@ -137,11 +135,11 @@ class TestMultiPartEncrypt:
     def test_encrypt_16kb(self, p11_raw_session: Any) -> None:
         """Encrypt 16KB of data (multiple AES blocks)."""
         rs = p11_raw_session
-        key = _aes_key_for_multipart_smoke(rs)
+        cipher, key = _aes_key_for_multipart_smoke(rs)
         plaintext = b"X" * (1024 * 16)
         try:
-            ct = _encrypt_or_xfail(rs, key, plaintext)
-            pt = _decrypt_or_xfail(rs, key, ct)
+            ct = _encrypt_or_xfail(rs, cipher, key, plaintext)
+            pt = _decrypt_or_xfail(rs, cipher, key, ct)
             assert pt == plaintext
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -149,24 +147,24 @@ class TestMultiPartEncrypt:
     def test_encrypt_various_block_sizes(self, p11_raw_session: Any) -> None:
         """Encrypt at different sizes that are multiples of block size."""
         rs = p11_raw_session
-        key = _aes_key_for_multipart_smoke(rs)
+        cipher, key = _aes_key_for_multipart_smoke(rs)
         try:
             for num_blocks in [1, 2, 4, 8, 16, 64]:
                 plaintext = bytes(range(256))[:16] * num_blocks
-                ct = _encrypt_or_xfail(rs, key, plaintext)
-                pt = _decrypt_or_xfail(rs, key, ct)
+                ct = _encrypt_or_xfail(rs, cipher, key, plaintext)
+                pt = _decrypt_or_xfail(rs, cipher, key, ct)
                 assert pt == plaintext
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
     def test_encrypt_same_key_deterministic(self, p11_raw_session: Any) -> None:
-        """AES-ECB with same key and plaintext produces same ciphertext."""
+        """One AES mode with same key and plaintext produces same ciphertext."""
         rs = p11_raw_session
-        key = _aes_key_for_multipart_smoke(rs)
+        cipher, key = _aes_key_for_multipart_smoke(rs)
         plaintext = b"deterministic!!!"
         try:
-            ct1 = _encrypt_or_xfail(rs, key, plaintext)
-            ct2 = _encrypt_or_xfail(rs, key, plaintext)
+            ct1 = _encrypt_or_xfail(rs, cipher, key, plaintext)
+            ct2 = _encrypt_or_xfail(rs, cipher, key, plaintext)
             assert ct1 == ct2
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

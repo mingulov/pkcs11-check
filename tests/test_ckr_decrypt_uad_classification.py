@@ -18,6 +18,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases import _block_cipher
 from pkcs11_check.testcases.ckr import test_ckr_decrypt
 
 
@@ -31,7 +32,7 @@ def _session(destroy_rv: int, init_rv: int) -> SimpleNamespace:
 
 def _run(monkeypatch: pytest.MonkeyPatch, *, destroy_rv: int, init_rv: int) -> None:
     monkeypatch.setattr(test_ckr_decrypt, "gen_aes_key_or_xfail", lambda *_a, **_k: 1)
-    monkeypatch.setattr(test_ckr_decrypt, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
     test_ckr_decrypt.TestDecryptDataErrors().test_key_handle_invalid(
         _session(destroy_rv, init_rv), ckr_strict=False
     )

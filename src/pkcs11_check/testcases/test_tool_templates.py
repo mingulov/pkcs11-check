@@ -15,9 +15,7 @@ import pytest
 
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
-    decrypt_single,
     destroy_quietly,
-    encrypt_single,
     find_objects,
     gen_aes_key,
     sign_single,
@@ -35,10 +33,10 @@ from pkcs11_check.raw.types_std import (
     CKA_UNWRAP,
     CKA_VERIFY,
     CKA_WRAP,
-    CKM_AES_ECB,
     CKM_SHA256_RSA_PKCS,
     CKO_SECRET_KEY,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
@@ -87,6 +85,7 @@ class TestDefaultToolTemplates:
     def test_pkcs11_tool_aes_defaults(self, p11_raw_session: Any) -> None:
         """pkcs11-tool AES keygen: encrypt+decrypt+wrap+unwrap."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         require_operational_aes_keygen(rs)
         key = gen_aes_key(
             rs.raw,
@@ -100,8 +99,8 @@ class TestDefaultToolTemplates:
             },
         )
         try:
-            ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"\x00" * 16)
-            pt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
+            ct = cipher.encrypt(rs, key, b"\x00" * 16)
+            pt = cipher.decrypt(rs, key, ct)
             assert pt == b"\x00" * 16
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

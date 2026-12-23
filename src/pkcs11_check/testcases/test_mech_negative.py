@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases.conftest import (
@@ -1775,8 +1776,7 @@ class TestMissingPermission:
     def test_encrypt_without_flag(self, p11_raw_session: RawSession) -> None:
         """Key with CKA_ENCRYPT=False cannot EncryptInit."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
 
         key = gen_aes_key_or_xfail(
             rs,
@@ -1785,7 +1785,7 @@ class TestMissingPermission:
             purpose="encrypt-permission negative test setup",
         )
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             assert rv != CKR_OK, (
                 "C_EncryptInit with CKA_ENCRYPT=False should fail but returned CKR_OK"
@@ -1796,8 +1796,7 @@ class TestMissingPermission:
     def test_decrypt_without_flag(self, p11_raw_session: RawSession) -> None:
         """Key with CKA_DECRYPT=False cannot DecryptInit."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
 
         key = gen_aes_key_or_xfail(
             rs,
@@ -1806,7 +1805,7 @@ class TestMissingPermission:
             purpose="decrypt-permission negative test setup",
         )
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
             assert rv != CKR_OK, (
                 "C_DecryptInit with CKA_DECRYPT=False should fail but returned CKR_OK"

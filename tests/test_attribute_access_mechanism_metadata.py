@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_WRAP_TEMPLATE,
 )
+from pkcs11_check.testcases import _block_cipher
 from pkcs11_check.testcases import test_mech_attribute as ta
 from pkcs11_check.testcases import test_mech_keygen as tk
 from pkcs11_check.testcases import test_mech_message as tmsg
@@ -585,10 +586,10 @@ def test_wrap_original_value_missing_still_completes_roundtrip(
     monkeypatch.setattr(mw, "_make_wrap_mech_param", lambda _entry: None)
     monkeypatch.setattr(mw, "_build_aes_wrap_key", lambda *_a, **_k: 101)
     monkeypatch.setattr(mw, "_build_target_aes_key", lambda *_a, **_k: 201)
-    monkeypatch.setattr(mw, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
     monkeypatch.setattr(mw, "wrap_key", lambda *_a, **_k: b"wrapped-blob")
     monkeypatch.setattr(mw, "unwrap_key_for_mechanism_roundtrip", lambda *_a, **_k: 301)
-    monkeypatch.setattr(mw, "decrypt_single", lambda *_a, **_k: _PLAINTEXT)
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *_a, **_k: _PLAINTEXT)
     monkeypatch.setattr(mw, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(mw, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
@@ -620,7 +621,7 @@ def test_wrap_unwrapped_value_missing_in_diagnostic_path_is_recorded_and_cleans_
     monkeypatch.setattr(mw, "_make_wrap_mech_param", lambda _entry: None)
     monkeypatch.setattr(mw, "_build_aes_wrap_key", lambda *_a, **_k: 101)
     monkeypatch.setattr(mw, "_build_target_aes_key", lambda *_a, **_k: 201)
-    monkeypatch.setattr(mw, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
     monkeypatch.setattr(mw, "wrap_key", lambda *_a, **_k: b"wrapped-blob")
     monkeypatch.setattr(mw, "unwrap_key_for_mechanism_roundtrip", lambda *_a, **_k: 301)
 
@@ -637,7 +638,8 @@ def test_wrap_unwrapped_value_missing_in_diagnostic_path_is_recorded_and_cleans_
         return b"unused-diagnostic-block"
 
     monkeypatch.setattr(mw, "read_attributes", _read_attrs)
-    monkeypatch.setattr(mw, "decrypt_single", _decrypt)
+    monkeypatch.setattr(_block_cipher, "decrypt_single", _decrypt)
+    monkeypatch.setattr(mw, "decrypt_single", _decrypt)  # the diagnostic block
     monkeypatch.setattr(mw, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
     rs = _raw_session(has_mechanism=lambda _n: True)

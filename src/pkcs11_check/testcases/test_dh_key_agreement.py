@@ -28,10 +28,8 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.recipes import (
     create_object,
-    decrypt_single,
     derive_key,
     destroy_quietly,
-    encrypt_single,
     find_objects_exhaustive,
     partition_proved_new,
     read_attributes,
@@ -64,7 +62,6 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKK_DH,
     CKK_GENERIC_SECRET,
-    CKM_AES_ECB,
     CKM_DH_PKCS_DERIVE,
     CKM_DH_PKCS_KEY_PAIR_GEN,
     CKM_DH_PKCS_PARAMETER_GEN,
@@ -88,6 +85,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._copy_mutability import (
     COPY_FORBIDDEN_REFUSE_RVS,
     classify_rv_validity_or_none,
@@ -682,6 +680,7 @@ class TestDHKeyAgreement:
         """Derived AES key from DH can encrypt/decrypt data."""
         rs = p11_raw_session
         _skip_no_dh(rs)
+        cipher = block_cipher_or_skip(rs)
 
         alice_pub = alice_priv = bob_pub = bob_priv = 0
         try:
@@ -751,16 +750,16 @@ class TestDHKeyAgreement:
 
                 plaintext = b"DH key agreement!" + b"\x00" * 15  # pad to 32 bytes
                 plaintext = plaintext[:32]
-                ct = encrypt_single(rs.raw, rs.sh, shared_key, CKM_AES_ECB, plaintext)
+                ct = cipher.encrypt(rs, shared_key, plaintext)
                 if ct == plaintext:
                     classify(
                         "wrong_result",
                         kind="crypto",
-                        label="CKM_AES_ECB:ciphertext must differ from plaintext",
+                        label=f"CKM_{cipher.name}:ciphertext must differ from plaintext",
                         operation="C_Encrypt",
-                        mechanism="CKM_AES_ECB",
+                        mechanism=f"CKM_{cipher.name}",
                         summary=(
-                            "CKM_AES_ECB with a DH-derived key returned ciphertext equal "
+                            f"CKM_{cipher.name} with a DH-derived key returned ciphertext equal "
                             "to the plaintext -- encryption was a no-op"
                         ),
                     )
@@ -783,13 +782,16 @@ class TestDHKeyAgreement:
                     },
                     label="bob AES derive",
                 )
-                pt = decrypt_single(rs.raw, rs.sh, bob_key, CKM_AES_ECB, ct)
+                pt = cipher.decrypt(rs, bob_key, ct)
                 assert_correct(
                     actual=pt,
                     expected=plaintext,
-                    label="CKM_DH_PKCS_DERIVE:AES-ECB roundtrip (both parties)",
+                    label=(
+                        f"CKM_DH_PKCS_DERIVE:{cipher.name.replace('_', '-')} roundtrip "
+                        "(both parties)"
+                    ),
                     operation="C_Decrypt",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                 )
                 _dh_raise_hard(public_records)
             finally:
