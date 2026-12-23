@@ -103,6 +103,7 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import (
@@ -148,6 +149,7 @@ def raw_open_session(raw: Any, slot_id: int, flags: int) -> int:
         return _raw_open_session(raw, slot_id, flags)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(raw, slot_id, flags=flags)
             pytest.skip(
                 "Cannot open additional session required by session-state test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"

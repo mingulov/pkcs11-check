@@ -72,6 +72,7 @@ from pkcs11_check.raw.types_std import (
     CKU_CONTEXT_SPECIFIC,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.conftest import is_known_error
@@ -965,6 +966,9 @@ def _qc10b_open_session_or_skip(rs: Any) -> int:
         return raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
     except CkrAssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(
+                rs.raw, rs.slot_id, flags=CKF_SERIAL_SESSION | CKF_RW_SESSION
+            )
             pytest.skip(
                 "Cannot open the second session required by the context-auth matrix: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"

@@ -22,8 +22,6 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_SENSITIVE,
     CKA_VALUE,
-    CKF_RW_SESSION,
-    CKF_SERIAL_SESSION,
     CKM_AES_ECB,
     CKM_SHA256,
     CKR_OBJECT_HANDLE_INVALID,
@@ -35,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
 from pkcs11_check.testcases.conftest import (
@@ -53,11 +52,8 @@ class TestCKRPinErrors:
     def test_ckr_pin_incorrect(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Wrong PIN triggers CKR_PIN_INCORRECT."""
         rs = p11_raw_session
-        # Open a new session for this test
-        from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
-
-        sh = open_session(rs.raw, rs.slot_id, (CKF_SERIAL_SESSION | CKF_RW_SESSION))
-        try:
+        # A further session where the token has one; login state is shared anyway.
+        with further_or_own_session(rs) as sh:
             guard_user_lockout(rs.raw, rs.slot_id)
             wrong_pin = wrong_pin_like(pin_from_config(p11_config))
             pin_buf = (ctypes.c_ubyte * len(wrong_pin))(*wrong_pin)
@@ -69,8 +65,6 @@ class TestCKRPinErrors:
             classify_negative_rv(
                 rv, (CKR_PIN_INCORRECT,), label="C_Login with a wrong PIN", operation="C_Login"
             )
-        finally:
-            close_session_quietly(rs.raw, sh)
 
 
 class TestCKRMechanismErrors:

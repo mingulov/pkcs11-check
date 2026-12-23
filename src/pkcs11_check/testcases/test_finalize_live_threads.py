@@ -18,12 +18,15 @@ process, so even a crash leaves nothing on the token.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
 from pkcs11_check.raw.rv import is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
@@ -32,7 +35,9 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
     CKR_OK,
+    CKR_SESSION_COUNT,
 )
+from pkcs11_check.testcases._further_session import READ_WRITE, check_session_count_refusal
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -475,28 +480,74 @@ def _lookup_finalize_rv_kind(rv: int) -> str:
     return "undefined"
 
 
+#: A worker that the module refused a session, and one that stopped because of that.
+_NO_SESSION = f":open_session:0x{int(CKR_SESSION_COUNT):08x}"
+_STOPPED_BY_ANOTHER = ":BrokenBarrierError"
+
+
+def sessions_the_workers_got(result: ProbeResult, *, workers: int) -> int | None:
+    """How many workers got a session, when only refused sessions stopped the leg.
+
+    None when no session was refused, when anything else went wrong, or when no worker
+    got one: the leg then keeps its verdict.
+    """
+    records = parse_child_records(result.stdout)
+    if result.returncode != 0 or records.worker_crash or records.cleanup_failed:
+        return None
+    refused = sum(line.endswith(_NO_SESSION) for line in records.worker_failed)
+    others = [
+        line
+        for line in records.worker_failed
+        if not line.endswith((_NO_SESSION, _STOPPED_BY_ANOTHER))
+    ]
+    if not refused or others or refused >= workers:
+        return None
+    return workers - refused
+
+
 def _run_finalize_case(
     p11_config: Any,
     *,
     workers: int,
     join_first: bool,
     context: str,
+    token: Callable[[], tuple[Any, int]] | None = None,
 ) -> None:
-    """Run one leg on the configured module: child, crash gate, verdict."""
-    result = run_probe(
-        "finalize_live_threads",
-        {
-            "module_path": str(p11_config.module),
-            "slot_id": p11_config.slot,
-            "workers": workers,
-            "join_first": join_first,
-            "throwaway": False,
-        },
-        pin=pin_from_config(p11_config),
-        timeout=OUTER_BUDGET_SECONDS,
-        coverage="session",
-        interface=getattr(p11_config, "interface", "auto"),
-    )
+    """Run one leg on the configured module: child, crash gate, verdict.
+
+    A token that allows fewer sessions than the leg has threads runs it with as many
+    threads as it allows. ``token`` gives the module and slot to read its limits from.
+    """
+
+    def child(count: int) -> ProbeResult:
+        return run_probe(
+            "finalize_live_threads",
+            {
+                "module_path": str(p11_config.module),
+                "slot_id": p11_config.slot,
+                "workers": count,
+                "join_first": join_first,
+                "throwaway": False,
+            },
+            pin=pin_from_config(p11_config),
+            timeout=OUTER_BUDGET_SECONDS,
+            coverage="session",
+            interface=getattr(p11_config, "interface", "auto"),
+        )
+
+    result = child(workers)
+    fitting = None if token is None else sessions_the_workers_got(result, workers=workers)
+    if token is not None and fitting is not None:
+        raw, slot_id = token()
+        check_session_count_refusal(raw, slot_id, flags=READ_WRITE, held=fitting)
+        note(
+            f"{context}: the token allows {fitting} session(s) at a time, so the leg ran "
+            f"with {fitting} thread(s) instead of {workers}",
+            ComplianceLevel.STANDARD,
+            reference="PKCS#11 v3.2 CK_TOKEN_INFO ulMaxSessionCount",
+        )
+        workers = fitting
+        result = child(workers)
     _verdict_from_result(
         result, workers=workers, join_first=join_first, throwaway=False, context=context
     )
@@ -526,31 +577,52 @@ def _verdict_from_result(
     apply_finalize_decision(decision, context=context)
 
 
+def _token(request: pytest.FixtureRequest, p11_config: Any) -> Callable[[], tuple[Any, int]]:
+    """Load the module here only when a child was refused a session."""
+
+    def token() -> tuple[Any, int]:
+        raw = request.getfixturevalue("p11_module").raw
+        slot_id = resolve_slot_id(slot_positions(raw), p11_config.slot)
+        assert slot_id is not None
+        return raw, slot_id
+
+    return token
+
+
 class TestFinalizeLiveThreads:
     """Finalize-with-live-threads (#116): N=4, N=16, join-first control."""
 
-    def test_finalize_n4_closed_sessions(self, p11_config: Any) -> None:
+    def test_finalize_n4_closed_sessions(
+        self, p11_config: Any, request: pytest.FixtureRequest
+    ) -> None:
         _run_finalize_case(
             p11_config,
             workers=N4_WORKERS,
             join_first=False,
             context="finalize-live-threads:n4",
+            token=_token(request, p11_config),
         )
 
-    def test_finalize_n16_closed_sessions(self, p11_config: Any) -> None:
+    def test_finalize_n16_closed_sessions(
+        self, p11_config: Any, request: pytest.FixtureRequest
+    ) -> None:
         _run_finalize_case(
             p11_config,
             workers=N16_WORKERS,
             join_first=False,
             context="finalize-live-threads:n16",
+            token=_token(request, p11_config),
         )
 
-    def test_finalize_join_first_control(self, p11_config: Any) -> None:
+    def test_finalize_join_first_control(
+        self, p11_config: Any, request: pytest.FixtureRequest
+    ) -> None:
         _run_finalize_case(
             p11_config,
             workers=N4_WORKERS,
             join_first=True,
             context="finalize-live-threads:join-first",
+            token=_token(request, p11_config),
         )
 
 

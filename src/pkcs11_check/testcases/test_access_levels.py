@@ -130,6 +130,11 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._further_session import (
+    check_session_count_refusal,
+    further_or_own_session,
+    open_in_place,
+)
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import (
     guard_so_lockout,
@@ -538,6 +543,7 @@ def _open_access_session_or_skip(rs: Any, flags: int) -> int:
         return raw_open_session(rs.raw, rs.slot_id, flags)
     except CkrAssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
             pytest.skip(
                 "Cannot open additional session required by access-level test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"
@@ -574,7 +580,7 @@ class TestPublicSessionVisibility:
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         # Create a non-private object while logged in
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             _create_access_data_object(
@@ -638,7 +644,7 @@ class TestPublicSessionVisibility:
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         # Create a private token object while logged in
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             _gen_access_aes_key(
@@ -725,7 +731,7 @@ class TestUserSessionCapabilities:
         label = new_object_label()
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             key_h = _gen_access_aes_key(
@@ -759,7 +765,7 @@ class TestUserSessionCapabilities:
         label = new_object_label()
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             _create_access_data_object(
@@ -943,9 +949,9 @@ class TestSOSessionCapabilities:
         label = new_object_label()
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
+        # Create a private key while logged in as USER
+        user_sh = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
-            # Create a private key while logged in as USER
-            user_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
             try:
                 _login_user_raw(rs.raw, user_sh, pin_bytes)
                 owned = _gen_access_aes_key(
@@ -1008,12 +1014,11 @@ class TestSOSessionCapabilities:
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         with so_session(rs, p11_config):
-            # Try USER login on a second session - should fail (login is token-wide)
-            s2 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
-            try:
+            # Try USER login on a second session - should fail (login is token-wide, so
+            # where the token has no third session, the test's own shows the same).
+            with further_or_own_session(rs, held=2, opener=raw_open_session) as s2:
                 pin_buf = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
                 rv2 = rs.raw.C_Login(s2, CKU_USER, pin_buf, len(pin_bytes))
                 _classify_negative_operation_rv(
@@ -1028,8 +1033,6 @@ class TestSOSessionCapabilities:
                     mechanism=None,
                     kind="policy",
                 )
-            finally:
-                close_session_quietly(rs.raw, s2)
 
 
 # ---------------------------------------------------------------------------
@@ -2298,7 +2301,7 @@ class TestAccessLevelMatrix:
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         # Create session object (PRIVATE=False, TOKEN=False) while logged in
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             _create_access_data_object(
@@ -2314,7 +2317,7 @@ class TestAccessLevelMatrix:
             )
 
             # Open another session without login on same token
-            s2 = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
+            s2 = open_in_place(rs, CKF_SERIAL_SESSION, held=1, opener=raw_open_session)
             try:
                 tmpl = template_from_dict(
                     {
@@ -2350,7 +2353,7 @@ class TestAccessLevelMatrix:
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         # Create token object
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             _create_access_data_object(
@@ -2416,7 +2419,7 @@ class TestAccessLevelMatrix:
         label = new_object_label()
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             _gen_access_aes_key(
@@ -2471,7 +2474,7 @@ class TestAccessLevelMatrix:
         label = new_object_label()
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             _gen_access_aes_key(
@@ -2514,7 +2517,7 @@ class TestAccessLevelMatrix:
             (True, True, new_object_label()),  # token, private
         ]
 
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+        s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         with ExitStack() as cleanup:
             cleanup.callback(close_session_quietly, rs.raw, s1)
             cleanup.callback(_logout_safe, rs.raw, s1)
@@ -2564,7 +2567,7 @@ class TestSOOnROSession:
         rs = p11_raw_session
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         flags_ro = CKF_SERIAL_SESSION
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags_ro)
+        s1 = open_in_place(rs, flags_ro, opener=raw_open_session)
         try:
             pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
             rv = rs.raw.C_Login(s1, CKU_SO, pin_buf, len(so_pin))

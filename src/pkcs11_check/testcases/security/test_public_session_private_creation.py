@@ -97,6 +97,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
 from pkcs11_check.testcases._so_login import (
     guard_so_lockout,
@@ -146,6 +147,7 @@ def _open_access_session_or_skip(rs: Any, flags: int) -> int:
         return raw_open_session(rs.raw, rs.slot_id, flags)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
             pytest.skip(
                 "Cannot open additional session required by public-session test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"
