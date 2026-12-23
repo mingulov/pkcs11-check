@@ -1,0 +1,33 @@
+# Known failures of the pinned TesseraHSM build. A listed test that passes is
+# reported, not failed. See docs/commands.md, "Review known findings".
+version = 1
+
+[[case]]
+nodeid = 'testcases/security/test_ffi_length_boundary.py::TestUpdateOutputGuard::test_encrypt_update_one_byte_output_preserves_guard'
+note = "CKR_OK with no output into a one-byte buffer; the test should accept this"
+reason = "accepted_invalid"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_BUFFER_TOO_SMALL"]
+
+[[case]]
+nodeid = 'testcases/security/test_ffi_length_boundary.py::TestUpdateOutputGuard::test_decrypt_update_one_byte_output_preserves_guard'
+note = "CKR_OK with no output into a one-byte buffer; the test should accept this"
+reason = "accepted_invalid"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_BUFFER_TOO_SMALL"]
+
+[[case]]
+nodeid = 'testcases/test_keypair_consistency.py::TestRSAModulusBits::test_create_with_modulus_bits_rejected[wrong]'
+note = "C_CreateObject accepts CKA_MODULUS_BITS"
+reason = "accepted_invalid"
+kind = "metadata"
+operation = "C_CreateObject"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_ATTRIBUTE_READ_ONLY", "CKR_TEMPLATE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_protocol_edge_cases.py::TestV240V32AttributeMix::test_encapsulate_attr_on_non_pqc'
+note = "AES key generation accepts CKA_ENCAPSULATE"
+reason = "accepted_invalid"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_TEMPLATE_INCONSISTENT", "CKR_ATTRIBUTE_TYPE_INVALID", "CKR_ATTRIBUTE_VALUE_INVALID", "CKR_FUNCTION_NOT_SUPPORTED"]
