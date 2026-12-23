@@ -57,6 +57,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
+from pkcs11_check.testcases._generated_key import generated_instead
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_WRAP, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import make_bool_attr_overlong
 from pkcs11_check.testcases.ckr._object_policy import _find_all
@@ -689,8 +690,18 @@ class TestWrapKeyErrors:
                 CKR_TEMPLATE_INCOMPLETE,
                 CKR_TEMPLATE_INCONSISTENT,
             ):
-                pytest.skip(f"Module rejected generic-secret key import for wrap test: {exc}")
-            raise
+                generated = generated_instead(
+                    rs,
+                    exc,
+                    key_type=CKK_GENERIC_SECRET,
+                    size=32,
+                    attrs={CKA_WRAP: True, CKA_EXTRACTABLE: True},
+                )
+                if generated is None:
+                    pytest.skip(f"Module rejected generic-secret key import for wrap test: {exc}")
+                wrap_key = generated
+            else:
+                raise
 
         target = gen_aes_key(
             rs.raw,

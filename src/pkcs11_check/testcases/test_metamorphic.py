@@ -52,6 +52,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import (
@@ -175,10 +176,20 @@ class TestRoundTripInvariants:
             purpose="AES key-wrap metamorphic invariant",
         )
         key_bytes = bytes(range(16))
-        original = import_secret_key_negotiated(
+        original, key_bytes = secret_key_with_known_value(
             rs,
-            CKK_AES,
-            key_bytes,
+            lambda: import_secret_key_negotiated(
+                rs,
+                CKK_AES,
+                key_bytes,
+                attrs={
+                    CKA_TOKEN: False,
+                    CKA_EXTRACTABLE: True,
+                    CKA_SENSITIVE: False,
+                },
+            ),
+            key_type=CKK_AES,
+            value=key_bytes,
             attrs={
                 CKA_TOKEN: False,
                 CKA_EXTRACTABLE: True,

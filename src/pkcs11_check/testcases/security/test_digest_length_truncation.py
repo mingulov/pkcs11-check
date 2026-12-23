@@ -240,7 +240,9 @@ class TestHmacInputLengthTruncation:
             assert hmac_hex is not None, (
                 f"TARGET_RV=CKR_OK but HMAC_HEX line missing: {result.stdout[-300:]}"
             )
-            key_material = bytes(range(32))
+            # The probe names the value if it could not import this one and generated a key.
+            generated = _parse_prefixed_str_optional(result.stdout, "KEY_HEX:")
+            key_material = bytes(range(32)) if generated is None else bytes.fromhex(generated)
             ref_trunc = hmac.new(
                 key_material, b"\x00" * (_OVERSIZE_LEN & 0xFFFFFFFF), hashlib.sha256
             ).digest()

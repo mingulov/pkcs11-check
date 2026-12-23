@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKM_AES_GCM,
 )
+from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
@@ -45,6 +46,17 @@ def _import_aes(rs: Any, key_bytes: bytes) -> int:
             CKA_DECRYPT: True,
             CKA_TOKEN: False,
         },
+    )
+
+
+def _import_aes_or_generate(rs: Any, key_bytes: bytes) -> int:
+    """`_import_aes` for a test that takes any AES key: nothing is compared with its value."""
+    return secret_key_or_generate(
+        rs,
+        lambda: _import_aes(rs, key_bytes),
+        key_type=CKK_AES,
+        size=len(key_bytes),
+        attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
     )
 
 
@@ -320,7 +332,7 @@ class TestAESGCMProviderGeneratedIV:
         key_bytes = bytes(range(32))
         plaintext = b"classic GCM generated IV strict"
         aad = b"generated-iv-aad"
-        key = _import_aes(rs, key_bytes)
+        key = _import_aes_or_generate(rs, key_bytes)
         try:
             mech = mech_gcm_generated_iv(
                 CKM_AES_GCM,
@@ -375,7 +387,7 @@ class TestAESGCMProviderGeneratedIV:
         key_bytes = bytes(range(32))
         plaintext = b"classic GCM generated IV zeroed"
         aad = b"generated-iv-aad"
-        key = _import_aes(rs, key_bytes)
+        key = _import_aes_or_generate(rs, key_bytes)
         try:
             mech = mech_gcm_generated_iv(
                 CKM_AES_GCM,

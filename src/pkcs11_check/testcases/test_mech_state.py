@@ -74,6 +74,10 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._generated_key import (
+    secret_key_or_generate,
+    secret_key_with_known_value,
+)
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -310,17 +314,16 @@ class TestSignState:
 
         key = 0
         try:
+            attrs = {CKA_SIGN: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
             try:
-                key = import_secret_key(
-                    rs.raw,
-                    rs.sh,
-                    CKK_SHA256_HMAC,
-                    bytes(range(32)),
-                    attrs={
-                        CKA_SIGN: True,
-                        CKA_TOKEN: False,
-                        CKA_SENSITIVE: False,
-                    },
+                key = secret_key_or_generate(
+                    rs,
+                    lambda: import_secret_key(
+                        rs.raw, rs.sh, CKK_SHA256_HMAC, bytes(range(32)), attrs=attrs
+                    ),
+                    key_type=CKK_SHA256_HMAC,
+                    size=32,
+                    attrs=attrs,
                 )
             except AssertionError as exc:
                 xfail_if_known_ckr(
@@ -855,7 +858,16 @@ class TestAeadWithoutData:
     def test_encrypt_final_without_update(self, p11_raw_session: RawSession, name: str) -> None:
         """C_EncryptInit and C_EncryptFinal alone deliver the tag of the empty message."""
         rs = p11_raw_session
-        key = self._import_key(rs, name, int(CKF_ENCRYPT), CKA_ENCRYPT)
+        aead = _AEADS[name]
+        attrs = {CKA_ENCRYPT: True, CKA_TOKEN: False}
+        key, value = secret_key_with_known_value(
+            rs,
+            lambda: self._import_key(rs, name, int(CKF_ENCRYPT), CKA_ENCRYPT),
+            key_type=aead.key_type,
+            value=_AEAD_KEY,
+            attrs=attrs,
+        )
+        reference = aead.reference if value == _AEAD_KEY else type(aead.reference)(value)
         try:
             for nonce, parts in ((bytes(12), (_AEAD_DATA,)), (bytes(11) + b"\1", ())):
                 self._require(
@@ -865,7 +877,7 @@ class TestAeadWithoutData:
                     name,
                     nonce,
                     *parts,
-                    expected=_AEADS[name].reference.encrypt(nonce, b"".join(parts), _AEAD_AAD),
+                    expected=reference.encrypt(nonce, b"".join(parts), _AEAD_AAD),
                     label="a message with data" if parts else "no data",
                 )
         finally:

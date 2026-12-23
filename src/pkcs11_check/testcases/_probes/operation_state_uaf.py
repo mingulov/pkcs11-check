@@ -98,6 +98,7 @@ from pkcs11_check.testcases._ec_export import (
     ProviderECPointEncodingError,
     parse_provider_ec_point,
 )
+from pkcs11_check.testcases._generated_key import probe_generated_instead
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -197,9 +198,19 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:HMAC key import rejected: {ckr_name(rv)}")
-        cleanup()
-        raise SystemExit(0)
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_TOKEN: False, CKA_SIGN: True},
+        )
+        if generated is None:
+            print(f"SETUP_XFAIL:HMAC key import rejected: {ckr_name(rv)}")
+            cleanup()
+            raise SystemExit(0)
+        key = CK_OBJECT_HANDLE(generated)
 
     # --- C_SignInit ---
     mech = CK_MECHANISM()
@@ -350,9 +361,19 @@ def _run_digest(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:key import rejected: {ckr_name(rv)}")
-        cleanup()
-        raise SystemExit(0)
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True},
+        )
+        if generated is None:
+            print(f"SETUP_XFAIL:key import rejected: {ckr_name(rv)}")
+            cleanup()
+            raise SystemExit(0)
+        key = CK_OBJECT_HANDLE(generated)
 
     if "C_DigestKey" not in raw.available_function_names():
         print("SETUP_XFAIL:C_DigestKey is not exposed by this interface")
@@ -422,9 +443,19 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:HMAC verify key import rejected: {ckr_name(rv)}")
-        cleanup()
-        raise SystemExit(0)
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_TOKEN: False, CKA_VERIFY: True},
+        )
+        if generated is None:
+            print(f"SETUP_XFAIL:HMAC verify key import rejected: {ckr_name(rv)}")
+            cleanup()
+            raise SystemExit(0)
+        key = CK_OBJECT_HANDLE(generated)
 
     # --- C_VerifyInit ---
     mech = CK_MECHANISM()
@@ -669,9 +700,19 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(token_key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:TOKEN HMAC key creation not operational: {ckr_name(rv)}")
-        cleanup()
-        raise SystemExit(0)
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_TOKEN: True, CKA_SIGN: True},
+        )
+        if generated is None:
+            print(f"SETUP_XFAIL:TOKEN HMAC key creation not operational: {ckr_name(rv)}")
+            cleanup()
+            raise SystemExit(0)
+        token_key = CK_OBJECT_HANDLE(generated)
 
     # --- open session B on the same slot ---
     sh_b = CK_SESSION_HANDLE(0)

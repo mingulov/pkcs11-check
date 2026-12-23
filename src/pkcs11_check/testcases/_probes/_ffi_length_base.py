@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._generated_key import probe_generated_instead
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     ZeroRegion,
@@ -156,6 +157,16 @@ def _import_hmac_key(ctx: ProbeContext, *, sign: bool = False, verify: bool = Fa
         sh, ctypes.cast(attrs, ctypes.POINTER(CK_ATTRIBUTE)), 6, ctypes.byref(key)
     )
     if rv != CKR_OK:
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_SIGN: sign, CKA_VERIFY: verify, CKA_TOKEN: False},
+        )
+        if generated is not None:
+            return generated
         print(f"{SETUP_XFAIL_PREFIX}HMAC key import rejected: {ckr_name(rv)}")
         raise _SetupRejected
     return key.value
@@ -206,6 +217,16 @@ def _import_hmac_key_notop(ctx: ProbeContext, *, sign: bool = False, verify: boo
         sh, ctypes.cast(attrs, ctypes.POINTER(CK_ATTRIBUTE)), 5, ctypes.byref(key)
     )
     if rv != CKR_OK:
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=32,
+            attrs={CKA_SIGN if sign else CKA_VERIFY: True, CKA_TOKEN: False},
+        )
+        if generated is not None:
+            return generated
         print(f"{SETUP_XFAIL_PREFIX}HMAC key import not operational 0x{rv:08x}")
         raise _SetupRejected
     return key.value
@@ -260,6 +281,16 @@ def _import_generic_secret_derive_key(
         sh, ctypes.cast(key_tmpl, ctypes.POINTER(CK_ATTRIBUTE)), 5, ctypes.byref(base_key)
     )
     if rv != CKR_OK:
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=value_len,
+            attrs={CKA_DERIVE: True, CKA_TOKEN: False},
+        )
+        if generated is not None:
+            return generated
         print(f"{SETUP_XFAIL_PREFIX}{reject_label} base key import not operational 0x{rv:08x}")
         raise _SetupRejected
     return base_key.value
@@ -336,6 +367,16 @@ def _import_derive_base_key(ctx: ProbeContext, *, value_len: int, label: str) ->
         sh, ctypes.cast(key_tmpl, ctypes.POINTER(CK_ATTRIBUTE)), 5, ctypes.byref(base_key)
     )
     if rv != CKR_OK:
+        generated = probe_generated_instead(
+            rv,
+            raw,
+            sh,
+            key_type=CKK_GENERIC_SECRET,
+            size=value_len,
+            attrs={CKA_DERIVE: True, CKA_TOKEN: False},
+        )
+        if generated is not None:
+            return generated
         print(f"{SETUP_XFAIL_PREFIX}{label} base-key import rejected: {ckr_name(rv)}")
         raise _SetupRejected
     return base_key.value

@@ -87,6 +87,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases.conftest import (
@@ -348,12 +349,18 @@ def _import_wrong_secret_key_or_xfail(
 ) -> int:
     wrong_key_type = _wrong_secret_key_type(entry)
     try:
-        return import_secret_key_negotiated(
+        return secret_key_or_generate(
             rs,
-            wrong_key_type,
-            b"\x42" * 32,
+            lambda: import_secret_key_negotiated(
+                rs,
+                wrong_key_type,
+                b"\x42" * 32,
+                attrs=attrs,
+                purpose=f"{entry.mech_name} wrong-key negative setup",
+            ),
+            key_type=wrong_key_type,
+            size=32,
             attrs=attrs,
-            purpose=f"{entry.mech_name} wrong-key negative setup",
         )
     except AssertionError as exc:
         xfail_if_known_ckr(
