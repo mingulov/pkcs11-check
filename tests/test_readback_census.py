@@ -153,32 +153,34 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The unwrap padding test adds record sites with a fixed operation and mechanism.
 # The operations batch (AEAD without data, label search, trusted keys, KEM output
 # attributes, HSS counter) adds its own sites. The 22 unsafe states keep their identities.
+# The post-quantum import tests (seed, value, CCTV vectors) add their own sites. The 22
+# unsafe states keep their identities.
 _PINNED = CensusDigest(
-    total=2681,
-    candidate_total=2115,
-    file_total=306,
+    total=2709,
+    candidate_total=2143,
+    file_total=309,
     statuses=(
-        ("explicit_mechanism_grouping", 795),
+        ("explicit_mechanism_grouping", 799),
         ("explicit_mechanism_readback", 59),
         ("non_readback", 566),
-        ("safe_mechanism_free_readback", 318),
-        ("unresolved", 943),
+        ("safe_mechanism_free_readback", 319),
+        ("unresolved", 966),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2259),
+        ("explicit_mechanism_grouping", 2269),
         ("explicit_mechanism_readback", 328),
-        ("non_readback", 1896),
-        ("safe_mechanism_free_readback", 3478),
-        ("unresolved", 2828),
+        ("non_readback", 1900),
+        ("safe_mechanism_free_readback", 3484),
+        ("unresolved", 2856),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="6fa5cea72482ee7c114c109432327e47a291c3e4d5d76c1526006cb6ee2a6bbd",
-    candidate_digest="c285dd26adba34378f49cafa4385f2299cc3232971cf3efbe3aaa320df5d3b46",
+    digest="53f006da34fdfd1f6940fc8087ddf8c2715d20c3dc98c47dc9030fe9ad0c8442",
+    candidate_digest="c6677a01e895a9eca5cf3b921d5c23b90e9ca21dce4ae788283257b18082a1e6",
     direct_emitter_census=(
-        ("assert_correct", 300),
-        ("classify", 590),
+        ("assert_correct", 301),
+        ("classify", 614),
         ("fail_as", 537),
         ("record_as", 506),
         ("xfail_as", 436),
