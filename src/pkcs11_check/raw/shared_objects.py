@@ -4,21 +4,21 @@ Each test file has its own process, and a module may stop taking objects between
 them. When an import is refused, an object that was accepted earlier in the run is sent
 again: a module that only dislikes a value, size or attribute still takes that one.
 
-The value of a secret key is never written down: another ordinary one of its size will do.
+No secret is ever written down. For a secret key another ordinary value of its size will do.
+Other objects are only told about if their class is public by its nature.
 """
 
 from __future__ import annotations
 
-import ctypes
 import datetime
 import json
 import os
 from collections.abc import Mapping
 from typing import Any
 
-from .rv import run_objects, share_object
+from .known_state import session_state
+from .rv import ever_accepted, objects_are_shared, run_objects, share_object
 from .types_std import (
-    CK_SESSION_INFO,
     CKA_CHECK_VALUE,
     CKA_CLASS,
     CKA_ID,
@@ -26,15 +26,19 @@ from .types_std import (
     CKA_LABEL,
     CKA_TOKEN,
     CKA_VALUE,
+    CKO_CERTIFICATE,
+    CKO_DATA,
+    CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
-    CKR_OK,
 )
 
 _MOST_BYTES = 16384
-#: Sizes of one class and key type that one process tells about. The nearest one is used.
+#: Sizes of one class and key type in one state that a process tells about. The nearest one is used.
 _MOST_SIZES = 4
 
-_told: dict[tuple[Any, Any], set[int]] = {}
+_PUBLIC = (CKO_CERTIFICATE, CKO_DATA, CKO_PUBLIC_KEY)
+
+_told: dict[tuple[Any, ...], set[int]] = {}
 
 
 def forget_told_objects() -> None:
@@ -61,17 +65,6 @@ def object_size(attrs: Mapping[Any, Any]) -> int:
     )
 
 
-def _session_state(raw: Any, session: int) -> int | None:
-    """The state of the session: who is logged in, and whether it may write."""
-    info = CK_SESSION_INFO()
-    try:
-        if raw.C_GetSessionInfo(session, ctypes.byref(info)) != CKR_OK:
-            return None
-    except (AttributeError, NotImplementedError):
-        return None
-    return int(info.state)
-
-
 def _written(value: Any) -> Any:
     """``value`` of an attribute as JSON takes it. The kinds are those of ``pack.attr_auto``."""
     if isinstance(value, bytes | bytearray | memoryview):
@@ -94,8 +87,8 @@ def _entry(attrs: Mapping[Any, Any], size: int) -> dict[str, Any] | None:
         if not isinstance(value, bytes) or not looks_random(value):
             return None
         length = len(value)
-    elif kept.get(CKA_TOKEN):
-        return None  # it may still exist then, and be refused as a duplicate
+    elif kept.get(CKA_CLASS) not in _PUBLIC or kept.get(CKA_TOKEN):
+        return None  # a token object may still exist then, and be refused as a duplicate
     try:
         pairs = [[int(attr), _written(value)] for attr, value in kept.items()]
     except TypeError:
@@ -103,17 +96,17 @@ def _entry(attrs: Mapping[Any, Any], size: int) -> dict[str, Any] | None:
     return {"process": os.getpid(), "size": size, "secret": length, "attrs": pairs}
 
 
-def note_object(raw: Any, session: int, attrs: Mapping[Any, Any]) -> None:
+def note_object(session: int, attrs: Mapping[Any, Any]) -> None:
     """The module accepted ``attrs`` in C_CreateObject."""
-    objects = run_objects()
-    if objects is None:
+    if not objects_are_shared():
         return
-    size = object_size(attrs)
-    sizes = _told.setdefault((attrs.get(CKA_CLASS), attrs.get(CKA_KEY_TYPE)), set())
-    if size in sizes or len(sizes) >= _MOST_SIZES:
+    state, size = session_state(session), object_size(attrs)
+    kind = (state, attrs.get(CKA_CLASS), attrs.get(CKA_KEY_TYPE))
+    sizes = _told.setdefault(kind, set())
+    if state is None or size in sizes or len(sizes) >= _MOST_SIZES:
         return
     entry = _entry(attrs, size)
-    if entry is None or (state := _session_state(raw, session)) is None:
+    if entry is None:
         return
     line = json.dumps({**entry, "state": state})
     if len(line) <= _MOST_BYTES:
@@ -121,30 +114,37 @@ def note_object(raw: Any, session: int, attrs: Mapping[Any, Any]) -> None:
         share_object(line)
 
 
-def find_object(raw: Any, session: int, attrs: Mapping[Any, Any]) -> dict[Any, Any] | None:
+def _may_exist(entry: Mapping[str, Any], its: Mapping[Any, Any]) -> bool:
+    """Whether this process may have an object like this one, which makes it a duplicate."""
+    from .recipes import describe_request
+
+    if entry["secret"] is not None:
+        return False  # it is sent with another value
+    return entry["process"] == os.getpid() or (
+        ("C_CreateObject", describe_request(its)) in ever_accepted
+    )
+
+
+def find_object(session: int, attrs: Mapping[Any, Any]) -> dict[Any, Any] | None:
     """The accepted object of this run most like ``attrs``, for a session in the same state.
 
     Without one of its key type, any object of its class will do.
     """
     found = []
-    for line in run_objects() or ():
+    state = session_state(session)
+    for line in run_objects():
         try:
             entry = json.loads(line)
         except ValueError:
             continue
-        # An object without a secret value may still exist in this process: a duplicate.
-        if entry["secret"] is None and entry["process"] == os.getpid():
+        if state is None or entry["state"] != list(state):
             continue
         its = {
             attr: bytes.fromhex(value["hex"]) if isinstance(value, dict) else value
             for attr, value in entry["attrs"]
         }
-        if its.get(CKA_CLASS) == attrs.get(CKA_CLASS):
+        if its.get(CKA_CLASS) == attrs.get(CKA_CLASS) and not _may_exist(entry, its):
             found.append((entry, its))
-    if not found:
-        return None
-    state = _session_state(raw, session)
-    found = [(entry, its) for entry, its in found if entry["state"] == state]
     key_type = attrs.get(CKA_KEY_TYPE)
     found = [each for each in found if each[1].get(CKA_KEY_TYPE) == key_type] or found
     if not found:

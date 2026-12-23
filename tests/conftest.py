@@ -100,12 +100,10 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _every_fake_module_is_new() -> None:
     """What one test's fake module accepted says nothing about the next one."""
-    from pkcs11_check.raw import rv
+    from pkcs11_check.raw import known_state, rv
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
 
-    rv.key_facts.clear()
-    rv.key_uses.clear()
-    rv.key_mechanisms.clear()
+    known_state.forget_everything()
     rv.ever_accepted.clear()
     rv.share_accepted(None)
     reset_import_negotiation_cache()

@@ -15,19 +15,9 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import metadata_std
+from . import known_state, metadata_std
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .rv import (
-    Asked,
-    ckr_name,
-    forget_key,
-    handle_gone,
-    key_for,
-    last_call,
-    new_handle,
-    note_accepted,
-    session_gone,
-)
+from .rv import Asked, ckr_name, last_call, note_accepted
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
 
@@ -225,20 +215,40 @@ _NEW_HANDLE_ARGS: dict[str, tuple[int, ...]] = {
 }
 
 
-def _follow_handles(name: str, args: tuple[Any, ...]) -> None:
-    """After a success: keep what is known about keys apart from what the call ended."""
+#: Where the calls that can be asked for a length only get their output buffer.
+_OUTPUT_ARGS = {"C_WrapKey": 4, "C_WrapKeyAuthenticated": 6, "C_EncapsulateKey": 5}
+
+
+def _follow(name: str, args: tuple[Any, ...]) -> None:
+    """After a success: note what the call changed about keys and sessions."""
     if name in _NEW_HANDLE_ARGS:
         for i in _NEW_HANDLE_ARGS[name]:
             if i < len(args) and (made := getattr(args[i], "_obj", None)) is not None:
-                new_handle(_handle(args[0]), _handle(made))
+                known_state.new_handle(_handle(args[0]), _handle(made))
     elif name == "C_DestroyObject":
-        handle_gone(_handle(args[1]))
+        known_state.handle_gone(_handle(args[1]))
     elif name == "C_SetAttributeValue":
-        forget_key(_handle(args[1]))
+        known_state.forget_key(_handle(args[1]))
     elif name == "C_CloseSession":
-        session_gone(_handle(args[0]))
-    elif name in ("C_CloseAllSessions", "C_Finalize"):
-        session_gone(None)
+        known_state.session_closed(_handle(args[0]))
+    elif name == "C_CloseAllSessions":
+        known_state.all_sessions_closed(_handle(args[0]))
+    elif name == "C_Finalize":
+        known_state.all_sessions_closed(None)
+    elif name == "C_OpenSession":
+        made = _handle(getattr(args[4], "_obj", None))
+        writable = bool(_handle(args[1]) & int(CKF_RW_SESSION))
+        known_state.session_opened(made, _handle(args[0]), writable)
+    elif name in ("C_Login", "C_LoginUser"):
+        known_state.logged_in(_handle(args[0]), _handle(args[1]))
+    elif name == "C_Logout":
+        known_state.logged_in(_handle(args[0]), None)
+
+
+def _asks_for_a_length(name: str, args: tuple[Any, ...]) -> bool:
+    """Whether the call only asks how long its output is: an answer proves no more."""
+    place = _OUTPUT_ARGS.get(name)
+    return place is not None and place < len(args) and not args[place]
 
 
 def _handle(value: Any) -> int:
@@ -249,20 +259,24 @@ def _handle(value: Any) -> int:
 
 def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     """What this call asks for, from arguments that are safe to read."""
-    places = _KEY_ARGS.get(name)
-    if places is None:
+    if name not in _KEY_ARGS and name not in _MECHANISM_ARG_FUNCS and name != "C_CreateObject":
         return Asked(name, mechanism)
-    keys = tuple(
-        key_for(name, _handle(args[i]), mechanism, place) if i < len(args) else None
-        for place, i in enumerate(places)
-    )
+    handles = [_handle(args[i]) if i < len(args) else -1 for i in _KEY_ARGS.get(name, ())]
+    keys = tuple(known_state.key_for(name, handle, place) for place, handle in enumerate(handles))
+    state = known_state.session_state(_handle(args[0])) if args else None
+    whole_keys = tuple(known_state.whole_key(handle) for handle in handles)
+    whole: tuple[object, ...] = (whole_keys, state)
+    if state is None or None in whole_keys or _asks_for_a_length(name, args):
+        whole = ()
     params: tuple[object, ...] = ()
-    if mechanism is not None:
+    if mechanism is not None and len(args) > 1:
         used = getattr(args[1], "_obj", None)
         sub = getattr(used, "_rv_trace_sub", None) or {}
         numbers = getattr(used, "_numbers", None)
         params = (getattr(used, "ulParameterLen", None), numbers, *sorted(sub.items()))
-    return Asked(name, mechanism, keys, params)
+    # The list of a key is about the mechanisms it is used with, not about being wrapped.
+    forbidden = known_state.forbids(handles[0], mechanism) if handles else False
+    return Asked(name, mechanism, keys, params, whole, forbidden)
 
 
 _MECHANISM_ARG_FUNCS = frozenset(
@@ -977,9 +991,10 @@ class RawPKCS11:
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1
-            if name != "C_CreateObject":  # only its recipes know which object it was
+            # Only its recipes know which object C_CreateObject made.
+            if name != "C_CreateObject" and not _asks_for_a_length(name, args):
                 note_accepted(asked)
-            _follow_handles(name, args)
+            _follow(name, args)
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
         last_call.seen = (asked, result)

@@ -23,6 +23,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
+from .known_state import KeyRules, key_facts, key_for, key_rules
 from .metadata_std import MECHANISM_NAMES
 from .pack import (
     PackedMechanism,
@@ -37,13 +38,8 @@ from .rv import (
     CkrAssertionError,
     ckr_name,
     expect_rv,
-    is_known_key,
     is_standard_ckr,
     is_vendor_defined_ckr,
-    key_facts,
-    key_for,
-    key_mechanisms,
-    key_uses,
 )
 from .same_object import read_or_none, with_known_handles
 from .shared_objects import looks_random, note_object
@@ -61,16 +57,13 @@ from .types_std import (
     CK_VERSION,
     CKA,
     CKA_ALLOWED_MECHANISMS,
-    CKA_ALWAYS_AUTHENTICATE,
     CKA_BASE,
     CKA_CLASS,
     CKA_COEFFICIENT,
     CKA_DECRYPT,
-    CKA_DERIVE_TEMPLATE,
     CKA_EC_PARAMS,
     CKA_EC_POINT,
     CKA_ENCRYPT,
-    CKA_END_DATE,
     CKA_EXPONENT_1,
     CKA_EXPONENT_2,
     CKA_EXTRACTABLE,
@@ -90,16 +83,12 @@ from .types_std import (
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_SIGN_RECOVER,
-    CKA_START_DATE,
     CKA_SUBPRIME,
     CKA_TOKEN,
-    CKA_UNWRAP_TEMPLATE,
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_VERIFY_RECOVER,
-    CKA_WRAP_TEMPLATE,
-    CKA_WRAP_WITH_TRUSTED,
     CKF_ARRAY_ATTRIBUTE,
     CKF_DECRYPT,
     CKF_DIGEST,
@@ -642,19 +631,6 @@ _KEY_NUMBERS = frozenset(
     )
 )
 _NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
-#: What else a key does not allow, though its type and use fit.
-_LIMITS = tuple(
-    int(attr)
-    for attr in (
-        CKA_ALWAYS_AUTHENTICATE,
-        CKA_DERIVE_TEMPLATE,
-        CKA_END_DATE,
-        CKA_START_DATE,
-        CKA_UNWRAP_TEMPLATE,
-        CKA_WRAP_TEMPLATE,
-        CKA_WRAP_WITH_TRUSTED,
-    )
-)
 #: What tells one kind of key from another: its type, and its size or curve.
 _KEY_KIND = (CKA_KEY_TYPE, CKA_EC_PARAMS, CKA_PARAMETER_SET)
 
@@ -707,14 +683,15 @@ def _plain(value: Any) -> object:
 
 
 def _note_key(
+    origin: str,
     handle: int,
     *templates: Mapping[Any, Any] | None,
     policy: Mapping[Any, Any] | None = None,
 ) -> None:
-    """Remember the type and size of a new key, and what it may be used for.
+    """Remember the key that ``origin`` made: its type and size, and all its attributes.
 
-    ``policy`` says the latter if it is not in ``templates``: the size of a private key is
-    in the template of its public key, but its uses are not.
+    ``policy`` says what it may be used for if ``templates`` do not: the size of a private
+    key is in the template of its public key, but its uses are not.
     """
     attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
     size: object = None
@@ -737,17 +714,16 @@ def _note_key(
     ordinary = not isinstance(value, bytes) or _is_ordinary(value)
     rules = templates if policy is None else (policy,)
     given_as = {int(attr): value for each in rules for attr, value in (each or {}).items()}
-    limits = tuple(
-        (attr, _describe_value(attr, given_as[attr], False)) for attr in _LIMITS if attr in given_as
-    )
     kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
-    key_facts[int(handle)] = (*kind, size, exponent, ordinary, limits)
+    key_facts[int(handle)] = (*kind, size, exponent, ordinary)
     allowed = given_as.get(int(CKA_ALLOWED_MECHANISMS))
-    key_mechanisms.pop(int(handle), None)
-    if allowed is not None:  # a list in a form that is not read here allows nothing for sure
-        listed = allowed if isinstance(allowed, list | tuple) else ()
-        key_mechanisms[int(handle)] = frozenset(int(each) for each in listed)
-    key_uses[int(handle)] = frozenset(attr for attr, value in given_as.items() if value == 1)
+    # A list in a form that is not read here allows nothing for sure.
+    listed = allowed if isinstance(allowed, list | tuple) else ()
+    key_rules[int(handle)] = KeyRules(
+        uses=frozenset(attr for attr, value in given_as.items() if value == 1),
+        mechanisms=None if allowed is None else frozenset(int(each) for each in listed),
+        whole=(origin, describe_request(*templates, policy)),
+    )
 
 
 def gen_aes_key(
@@ -775,7 +751,7 @@ def gen_aes_key(
     rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
     attrs = {**_defaults, CKA_VALUE_LEN: bits // 8}
     expect_rv(rv, CKR_OK, request=("C_GenerateKey", int(mechanism), describe_request(attrs)))
-    _note_key(key.value, attrs)
+    _note_key("C_GenerateKey", key.value, attrs)
     return key.value
 
 
@@ -819,9 +795,22 @@ def gen_keypair(
     ]
     asked = describe_request(*fixed, public_attrs, private_attrs)
     expect_rv(rv, CKR_OK, request=("C_GenerateKeyPair", int(mechanism), asked))
-    _note_key(pub_handle.value, {CKA_KEY_TYPE: int(mechanism)}, fixed[0], public_attrs)
+    _note_key(
+        "C_GenerateKeyPair",
+        pub_handle.value,
+        {CKA_KEY_TYPE: int(mechanism)},
+        fixed[0],
+        public_attrs,
+    )
     kind = {CKA_KEY_TYPE: int(mechanism)}
-    _note_key(priv_handle.value, kind, fixed[0], public_attrs, policy=private_attrs or {})
+    _note_key(
+        "C_GenerateKeyPair",
+        priv_handle.value,
+        kind,
+        fixed[0],
+        public_attrs,
+        policy=private_attrs or {},
+    )
     return pub_handle.value, priv_handle.value
 
 
@@ -944,8 +933,8 @@ def import_secret_key(
     sent = {**(attrs or {}), CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
     asked = ("C_CreateObject", describe_request(sent))
     expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
-    _note_key(handle.value, sent)
-    note_object(raw, session, sent)
+    _note_key("C_CreateObject", handle.value, sent)
+    note_object(session, sent)
 
     return handle.value
 
@@ -1214,8 +1203,8 @@ def create_object(
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
     asked = ("C_CreateObject", describe_request(attrs))
     expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
-    _note_key(handle.value, attrs)
-    note_object(raw, session, attrs)
+    _note_key("C_CreateObject", handle.value, attrs)
+    note_object(session, attrs)
     return handle.value
 
 
@@ -3149,14 +3138,14 @@ def unwrap_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    used = key_for("C_UnwrapKey", int(unwrapping_key), int(mech.ck.mechanism))
+    used = key_for("C_UnwrapKey", int(unwrapping_key))
     asked = ("C_UnwrapKey", int(mech.ck.mechanism), used, describe_request(attrs))
     details: tuple[object, ...] = (len(wrapped_key), *mech.describe())
     if CKA_VALUE_LEN not in (attrs or {}):
         # The size of the wrapped key is not known: under RSA every blob is equally long.
         details = (*details, hashlib.sha256(wrapped_key).hexdigest())
-    expect_rv(rv, CKR_OK, request=asked, details=details, comparable=is_known_key(used))
-    _note_key(handle.value, attrs)
+    expect_rv(rv, CKR_OK, request=asked, details=details)
+    _note_key("C_UnwrapKey", handle.value, attrs)
     return handle.value
 
 
@@ -3181,10 +3170,10 @@ def derive_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    used = key_for("C_DeriveKey", int(base_key), int(mech.ck.mechanism))
+    used = key_for("C_DeriveKey", int(base_key))
     asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    expect_rv(rv, CKR_OK, request=asked, details=mech.describe(), comparable=is_known_key(used))
-    _note_key(handle.value, attrs)
+    expect_rv(rv, CKR_OK, request=asked, details=mech.describe())
+    _note_key("C_DeriveKey", handle.value, attrs)
     return handle.value
 
 

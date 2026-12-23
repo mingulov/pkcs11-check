@@ -15,7 +15,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check._plugin_report_attach import _judge_unjudged_refusal
-from pkcs11_check.raw import recipes
+from pkcs11_check.raw import known_state, recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.rv import (
@@ -24,7 +24,6 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ever_accepted,
     expect_rv,
-    key_facts,
     last_call,
 )
 from pkcs11_check.testcases._unjudged_refusal import (
@@ -40,11 +39,11 @@ ECB = int(ck.CKM_AES_ECB)
 
 @pytest.fixture(autouse=True)
 def _fresh() -> Any:
-    for reset in (C.clear, ever_accepted.clear, key_facts.clear):
+    for reset in (C.clear, ever_accepted.clear, known_state.forget_everything):
         reset()
     last_call.seen = None
     yield
-    for reset in (C.clear, ever_accepted.clear, key_facts.clear):
+    for reset in (C.clear, ever_accepted.clear, known_state.forget_everything):
         reset()
     last_call.seen = None
 
@@ -265,7 +264,7 @@ def test_a_module_that_stops_working_is_never_excused(code: int, known: bool) ->
     """The same kind of request worked in an earlier test: the same or a similar key."""
     raw = _raw()
     if known:
-        key_facts.update({7: ("AES", 256), 8: ("AES", 256), 9: ("AES", 128)})
+        known_state.key_facts.update({7: ("AES", 256), 8: ("AES", 256), 9: ("AES", 128)})
     expect_rv(_call(raw, ck.CKR_OK, key=7), ck.CKR_OK)
     for key, contradiction in ((7, True), (8, True), (9, not known)):
         if code in (ck.CKR_MECHANISM_INVALID, ck.CKR_FUNCTION_NOT_SUPPORTED):
@@ -278,10 +277,10 @@ def test_a_module_that_stops_working_is_never_excused(code: int, known: bool) ->
 
 def test_facts_about_a_key_end_with_the_key() -> None:
     raw = _raw()
-    key_facts[7] = ("AES", 256)
+    known_state.key_facts[7] = ("AES", 256)
     last_call.seen = None
     assert raw._invoke("C_DestroyObject", lambda *_a: 0, (1, 7), None, None, False) == 0
-    assert 7 not in key_facts
+    assert 7 not in known_state.key_facts
 
 
 def test_a_key_size_is_refused_the_same_way_whatever_came_before() -> None:
