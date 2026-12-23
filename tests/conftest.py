@@ -98,6 +98,17 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _every_fake_module_is_new() -> None:
+    """What one test's fake module accepted says nothing about the next one."""
+    from pkcs11_check.raw import rv
+    from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
+
+    rv.accepted.clear()
+    rv.ever_accepted.clear()
+    reset_import_negotiation_cache()
+
+
+@pytest.fixture(autouse=True)
 def _keep_run_state_out_of_the_checkout(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     """Fail a test that runs ``pkcs11-check test`` on the checkout's own state files.
 

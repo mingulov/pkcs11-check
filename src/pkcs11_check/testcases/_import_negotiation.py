@@ -65,10 +65,20 @@ _import_label_counter = itertools.count(1)
 # to the full canonical-first sequence and re-learns.
 _IMPORT_SHAPE_WINNERS: dict[tuple[Any, ...], int] = {}
 
+# The last object of each class, and of each key type, that the module accepted, exactly as
+# it was sent. Sent again, it tells a module that stopped working from one that does not
+# take a certain size or attribute.
+_ACCEPTED: dict[tuple[Any, ...], dict[Any, Any]] = {}
+
+# Classes with key types of which the module accepted at least one object.
+_TAKEN_TYPES: set[tuple[Any, Any]] = set()
+
 
 def reset_import_negotiation_cache() -> None:
-    """Test hook: forget learned storage-variant winners."""
+    """Test hook: forget what was learned about the module."""
     _IMPORT_SHAPE_WINNERS.clear()
+    _ACCEPTED.clear()
+    _TAKEN_TYPES.clear()
 
 
 def _next_import_label() -> bytes:
@@ -111,12 +121,12 @@ class RefusedImportError(CkrAssertionError):
 
     ``remembered`` tells that this import was not sent: the same session had
     already refused an ordinary key of the same type, size and attributes.
-    ``plain_only`` tells that only the plain form was sent, because every other
-    form had been refused for ordinary keys of other sizes.
+    ``given_up`` tells that only the plain form and forms known to work were
+    sent, because ordinary keys of usual sizes had been refused in every form.
     """
 
     def __init__(
-        self, rv: int, purpose: str, *, remembered: bool = False, plain_only: bool = False
+        self, rv: int, purpose: str, *, remembered: bool = False, given_up: bool = False
     ) -> None:
         from pkcs11_check.testcases._provisioning import record_provisioning_event
 
@@ -124,8 +134,8 @@ class RefusedImportError(CkrAssertionError):
         how = "every form refused"
         if remembered:
             how = "not sent again, this size was refused earlier"
-        elif plain_only:
-            how = "plain form refused, the other forms were refused earlier,"
+        elif given_up:
+            how = "refused; the forms not tried were refused earlier,"
         super().__init__(f"{purpose}: {how} with {ckr_name(rv)}", rv, "C_CreateObject")
         self.remembered = remembered
         self.wanted_ok = True
@@ -135,11 +145,6 @@ def _ordinary_value(size: int) -> bytes:
     """An unremarkable key of ``size`` bytes: no weak key, odd parity for DES."""
     seven = ((37 * i + 41) & 0xFE for i in range(size))
     return bytes(b | (1 - b.bit_count() % 2) for b in seven)
-
-
-def _looks_random(value: bytes) -> bool:
-    """Whether nothing about ``value`` itself, such as repeated bytes, invites a refusal."""
-    return len(set(value)) * 4 > len(value)
 
 
 def _refusal_key(rs: Any, base: Mapping[Any, Any], preserve: bool) -> tuple[Any, ...] | None:
@@ -163,61 +168,127 @@ def _import_unavailable(on_unsupported: Callable[[str, str], None] | None) -> No
     pytest.skip("Module does not implement C_CreateObject")
 
 
-def _refuses_ordinary_key(rs: Any, variants: Sequence[Mapping[Any, Any]], size: int) -> bool:
-    """Whether an ordinary key of ``size`` bytes is cleanly refused in each of ``variants``."""
+def _accepts_ordinary_key(rs: Any, variants: Sequence[Mapping[Any, Any]], size: int) -> bool:
+    """Whether an ordinary key of ``size`` bytes is accepted in one of ``variants``.
+
+    An answer that is no clean refusal counts as accepted: nothing may be concluded from it.
+    """
     from pkcs11_check.raw.recipes import create_object, destroy_quietly
 
-    for variant in variants:
+    for index, variant in enumerate(variants):
+        attrs = {**variant, CKA_VALUE: _ordinary_value(size)}
         try:
-            handle = create_object(rs.raw, rs.sh, {**variant, CKA_VALUE: _ordinary_value(size)})
+            handle = create_object(rs.raw, rs.sh, attrs)
         except CkrAssertionError as exc:
             if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
-                return False
+                return True
         else:
             destroy_quietly(rs.raw, rs.sh, handle)
-            return False
-    return True
+            _learn(rs, variants[0], attrs, index)
+            return True
+    return False
 
 
-#: A size that a module which takes keys of a type at all should take.
-_ORDINARY_SIZES: dict[Any, int] = {CKK_DES: 8, CKK_DES2: 16, CKK_DES3: 24}
+def _kinds(rs: Any, base: Mapping[Any, Any]) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    """Where to look for an accepted object like ``base``, the most similar one first.
+
+    A test with its own session may be in another login state, so it is kept apart.
+    """
+    shared = getattr(rs, "reopen", None) is not None
+    return (shared, base.get(CKA_CLASS), base.get(CKA_KEY_TYPE)), (shared, base.get(CKA_CLASS))
+
+
+def _learn(rs: Any, base: Mapping[Any, Any], sent: Mapping[Any, Any], index: int) -> None:
+    """Note that the module accepted ``sent``, which is form ``index`` of ``base``."""
+    _IMPORT_SHAPE_WINNERS[_import_shape_key(base)] = index
+    _TAKEN_TYPES.add((base.get(CKA_CLASS), base.get(CKA_KEY_TYPE)))
+    for kind in _kinds(rs, base):
+        _ACCEPTED[kind] = dict(sent)
+
+
+def _fail_if_accepted_before(rs: Any, base: Mapping[Any, Any], purpose: str) -> None:
+    """Fail if the module now refuses the very object that it accepted earlier.
+
+    Called after ``base`` was refused in every form. A module that only dislikes this value,
+    size or attribute still accepts the earlier object.
+    """
+    from pkcs11_check.classification import fail_as
+    from pkcs11_check.raw.recipes import create_object, destroy_quietly
+
+    before = next((_ACCEPTED[kind] for kind in _kinds(rs, base) if kind in _ACCEPTED), None)
+    if before is None:
+        return
+    if CKA_LABEL in before:  # some modules allow a label only once
+        before = {**before, CKA_LABEL: _next_import_label()}
+    try:
+        handle = create_object(rs.raw, rs.sh, before)
+    except CkrAssertionError as exc:
+        if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+            raise
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label="object import stopped working",
+            operation="C_CreateObject",
+            mechanism=None,
+            inherit_mechanism=False,
+            expected="CKR_OK",
+            actual=exc.rv,
+            summary=f"{purpose}: C_CreateObject refused this object, and now also refuses "
+            f"one that it accepted earlier in the run, with {ckr_name(exc.rv)}",
+        )
+    destroy_quietly(rs.raw, rs.sh, handle)
+
+
+#: Sizes of which a module that takes keys of a type at all should take one.
+_USUAL_SIZES: dict[Any, tuple[int, ...]] = {CKK_DES: (8,), CKK_DES2: (16,), CKK_DES3: (24,)}
 
 
 def _remember_refusal(
     rs: Any, key: tuple[Any, ...], variants: Sequence[Mapping[Any, Any]], rv: int
 ) -> None:
     """Remember a refusal that has nothing to do with the value, or with the size either."""
-    size = len(variants[0][CKA_VALUE])
-    if not _refuses_ordinary_key(rs, variants, size):
+    from pkcs11_check.raw.recipes import looks_random
+
+    value, key_type = variants[0][CKA_VALUE], variants[0].get(CKA_KEY_TYPE)
+    if not looks_random(value) and _accepts_ordinary_key(rs, variants, len(value)):
         return
-    rs.refused_imports[(*key, size)] = rv
-    usual = _ORDINARY_SIZES.get(variants[0].get(CKA_KEY_TYPE), 32)
-    if (*key, usual) in rs.refused_imports or _refuses_ordinary_key(rs, variants, usual):
-        rs.refused_imports[(*key, usual)] = rv
-        rs.refused_imports[key] = rv
+    rs.refused_imports[(*key, len(value))] = (rv, 1)
+    for size in _USUAL_SIZES.get(key_type, (16, 32)):
+        if (CKO_SECRET_KEY, key_type) in _TAKEN_TYPES:
+            return
+        if (*key, size) in rs.refused_imports:
+            continue
+        if _accepts_ordinary_key(rs, variants, size):
+            return
+        rs.refused_imports[(*key, size)] = (rv, 1)
+    rs.refused_imports[key] = (rv, 1)
 
 
-def _import_refused_type(rs: Any, key: tuple[Any, ...], base: dict[Any, Any], purpose: str) -> int:
-    """Import a key of a type that was refused in every form and in a usual size.
+def _is_due(rs: Any, sized: tuple[Any, ...]) -> bool:
+    """Count one more import of a refused kind; tell whether to ask the module again.
 
-    A new size is still asked for, once and in the plain form: a module may take
-    only some sizes.
+    It is asked after 1, 2, 4, 8 ... imports, so that a refusal that was only temporary
+    does not last for the whole session.
     """
-    from pkcs11_check.raw.recipes import create_object
+    rv, times = rs.refused_imports[sized]
+    rs.refused_imports[sized] = (rv, times + 1)
+    return bool(times & (times + 1) == 0)
 
-    sized = (*key, len(base[CKA_VALUE]))
+
+def _forget_refusals(rs: Any, sized: tuple[Any, ...]) -> None:
+    """The module accepted an import of a kind that it had refused before."""
+    from pkcs11_check.compliance import ComplianceLevel, note
+
     if sized in rs.refused_imports:
-        raise RefusedImportError(rs.refused_imports[sized], purpose, remembered=True)
-    try:
-        return create_object(rs.raw, rs.sh, base)
-    except CkrAssertionError as exc:
-        if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
-            raise
-        if _looks_random(base[CKA_VALUE]):
-            rs.refused_imports[sized] = exc.rv
-        refused = RefusedImportError(exc.rv, purpose, plain_only=True)
-        refused.accepted_before = exc.accepted_before
-        raise refused from exc
+        rv, times = rs.refused_imports[sized]
+        note(
+            f"C_CreateObject refused this kind of key {times} times with {ckr_name(rv)} "
+            "and then accepted it",
+            ComplianceLevel.STANDARD,
+            reference="PKCS#11 C_CreateObject",
+        )
+    rs.refused_imports.clear()
 
 
 def create_object_negotiated(
@@ -248,35 +319,47 @@ def create_object_negotiated(
     full list (same templates at indexes 0..N), and a cached dropped-winner
     index falls outside the preserved range, so the range guard re-learns.
     """
-    from pkcs11_check.raw.recipes import create_object
+    from pkcs11_check.raw.recipes import create_object, looks_random
     from pkcs11_check.testcases._negotiation import negotiate_request
 
     base = dict(attrs)
-    refusal_key = _refusal_key(rs, base, preserve_policy_attrs)
-    if refusal_key is not None:
-        sized = (*refusal_key, len(base[CKA_VALUE]))
-        if sized in rs.refused_imports or refusal_key in rs.refused_imports:
-            return _import_refused_type(rs, refusal_key, base, purpose)
-    variants = _storage_variants(base, preserve_policy_attrs=preserve_policy_attrs)
-    shape_key = _import_shape_key(base)
+    forms = _storage_variants(base, preserve_policy_attrs=preserve_policy_attrs)
+    order = list(range(len(forms)))
+    type_key = _refusal_key(rs, base, preserve_policy_attrs)
+    sized = () if type_key is None else (*type_key, len(base[CKA_VALUE]))
+    given_up = type_key is not None and (
+        sized in rs.refused_imports or type_key in rs.refused_imports
+    )
+    if given_up:
+        if sized in rs.refused_imports and not _is_due(rs, sized):
+            raise RefusedImportError(rs.refused_imports[sized][0], purpose, remembered=True)
+        order = [0, *sorted({i for i in _IMPORT_SHAPE_WINNERS.values() if 0 < i < len(forms)})]
 
     def attempt(delta: Mapping[Any, Any]) -> int:
         return create_object(rs.raw, rs.sh, dict(delta))
 
-    cached = _IMPORT_SHAPE_WINNERS.get(shape_key)
-    if cached is not None and 0 < cached < len(variants):
+    cached = _IMPORT_SHAPE_WINNERS.get(_import_shape_key(base))
+    if cached is not None and 0 < cached < len(forms):
         try:
-            return attempt(variants[cached])
+            handle = attempt(forms[cached])
         except CkrAssertionError as exc:
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 _import_unavailable(on_unsupported)
             if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
                 raise
             # The learned winner stopped working: re-learn from canonical.
+        else:
+            _learn(rs, base, forms[cached], cached)
+            if given_up:
+                _forget_refusals(rs, sized)
+            return handle
 
     try:
         result, idx = negotiate_request(
-            attempt, variants, label=purpose, shape_rejects=IMPORT_STORAGE_SHAPE_REJECTS
+            attempt,
+            [forms[i] for i in order],
+            label=purpose,
+            shape_rejects=IMPORT_STORAGE_SHAPE_REJECTS,
         )
     except CkrAssertionError as exc:
         # No C_CreateObject at all (Cloud-KMS-class / no-import module):
@@ -286,10 +369,13 @@ def create_object_negotiated(
             _import_unavailable(on_unsupported)
         if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
             raise
-        if refusal_key is not None:
-            _remember_refusal(rs, refusal_key, variants, exc.rv)
-        refused = RefusedImportError(exc.rv, purpose)
-        refused.accepted_before = exc.accepted_before
-        raise refused from exc
-    _IMPORT_SHAPE_WINNERS[shape_key] = idx
+        _fail_if_accepted_before(rs, base, purpose)
+        if type_key is not None and not given_up:
+            _remember_refusal(rs, type_key, forms, exc.rv)
+        elif type_key is not None and looks_random(base[CKA_VALUE]):
+            rs.refused_imports.setdefault(sized, (exc.rv, 1))
+        raise RefusedImportError(exc.rv, purpose, given_up=given_up) from exc
+    _learn(rs, base, forms[order[idx]], order[idx])
+    if given_up:
+        _forget_refusals(rs, sized)
     return result

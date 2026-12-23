@@ -14,7 +14,7 @@ from typing import Literal
 
 from pkcs11_check.classification import record_as
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, was_accepted
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
@@ -88,11 +88,18 @@ def is_clean_refusal(exc: BaseException) -> bool:
         return False
     if exc.called is not None and exc.operation not in (None, exc.called):
         return False  # the code of one call, judged after another
-    earlier = exc.__context__
+    earlier: BaseException | None = exc
     while earlier is not None:
-        if not isinstance(earlier, CkrAssertionError):
+        if not _says_no(earlier):
             return False
         earlier = earlier.__context__
+    return True
+
+
+def _says_no(exc: BaseException) -> bool:
+    """Whether ``exc`` is a refusal of a valid request with a code that means just that."""
+    if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok:
+        return False
     if exc.operation == "C_CreateObject":
         return exc.rv in IMPORT_STORAGE_SHAPE_REJECTS
     function = exc.called or exc.operation
@@ -157,6 +164,7 @@ def refused_call_from(stdout: str) -> CkrAssertionError | None:
         return None
     exc = CkrAssertionError(f"probe process: {function} returned {ckr_name(rv)}", rv, function)
     exc.called, exc.mechanism, exc.wanted_ok = function, mechanism, True
+    exc.accepted_before = was_accepted(function, mechanism, rv)
     setattr(exc, "offered", facts.get("offered"))
     return exc if is_clean_refusal(exc) else None
 

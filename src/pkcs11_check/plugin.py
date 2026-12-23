@@ -1054,6 +1054,7 @@ def pytest_runtest_logstart(nodeid: str, location: Any) -> None:
     from pkcs11_check.core.process_observation import set_active_item
 
     set_active_item(nodeid)
+    accepted.clear()  # before the fixtures, which are part of the test
 
 
 def pytest_runtest_logfinish(nodeid: str, location: Any) -> None:
@@ -1173,7 +1174,6 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
         for ev in get_provisioning_events():
             prov_counts[(ev.obj_class, ev.method)] += 1
     clear_provisioning_events()
-    accepted.clear()
 
     if not _is_testcase_item(item):
         return

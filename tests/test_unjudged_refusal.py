@@ -8,7 +8,6 @@ disappear from the report. Everything that is a fault must stay a failure.
 from __future__ import annotations
 
 import ctypes
-import inspect
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,6 +15,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check._plugin_report_attach import _judge_unjudged_refusal
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.rv import CkrAssertionError, accepted, expect_rv, last_call
@@ -243,6 +243,8 @@ def test_a_refusal_of_what_was_accepted_before_stays_a_failure(code: int) -> Non
     """State left behind by the module looks exactly like this."""
     raw = _raw()
     expect_rv(_call(raw, ck.CKR_OK), ck.CKR_OK)
+    if code in (ck.CKR_KEY_SIZE_RANGE, ck.CKR_CURVE_NOT_SUPPORTED):
+        return  # may be about another key, see the next test
     with pytest.raises(CkrAssertionError) as caught:
         expect_rv(_call(raw, code), ck.CKR_OK)
     assert _judge(caught.value, _session()).outcome == "failed" and not C.get_records()
@@ -252,10 +254,57 @@ def test_a_refusal_of_what_was_accepted_before_stays_a_failure(code: int) -> Non
     assert _judge(caught.value, _session(int(ck.CKM_AES_CBC))).outcome == "skipped"
 
 
-def test_the_plugin_forgets_what_was_accepted_after_each_test() -> None:
+def test_a_module_that_drops_a_mechanism_fails_in_every_later_test() -> None:
+    raw = _raw()
+    expect_rv(_call(raw, ck.CKR_OK), ck.CKR_OK)
+    for code, outcome in (
+        (ck.CKR_MECHANISM_INVALID, "failed"),
+        (ck.CKR_FUNCTION_NOT_SUPPORTED, "failed"),
+        (ck.CKR_KEY_SIZE_RANGE, "skipped"),  # the key of another test
+        (ck.CKR_MECHANISM_PARAM_INVALID, "skipped"),
+    ):
+        accepted.clear()  # the next test begins
+        with pytest.raises(CkrAssertionError) as caught:
+            expect_rv(_call(raw, code), ck.CKR_OK)
+        assert _judge(caught.value, _session()).outcome == outcome, code
+
+
+def test_a_key_size_is_refused_the_same_way_whatever_came_before() -> None:
+    """AES-128 only: AES-256 is refused, alone and after AES-128 was accepted."""
+    codes = {16: int(ck.CKR_OK), 32: int(ck.CKR_KEY_SIZE_RANGE)}
+    size = [0]
+    raw: Any = SimpleNamespace(C_GenerateKey=lambda *_a: codes[size[0]])
+
+    def generate(bits: int) -> CkrAssertionError | None:
+        size[0] = bits // 8
+        try:
+            recipes.gen_aes_key(raw, 1, bits)
+        except CkrAssertionError as exc:
+            exc.called, exc.mechanism = "C_GenerateKey", int(ck.CKM_AES_KEY_GEN)
+            return exc
+        return None
+
+    verdicts = []
+    for before in ((), (128,), (128, 128)):
+        for bits in before:
+            assert generate(bits) is None
+        refused = generate(256)
+        assert refused is not None
+        verdicts.append(_judge(refused, _session(int(ck.CKM_AES_KEY_GEN))).outcome)
+    assert verdicts == ["skipped"] * 3
+    codes[16] = int(ck.CKR_KEY_SIZE_RANGE)
+    broken = generate(128)
+    assert broken is not None
+    assert _judge(broken, _session(int(ck.CKM_AES_KEY_GEN))).outcome == "failed"
+
+
+def test_what_a_test_did_is_forgotten_before_the_fixtures_of_the_next() -> None:
     from pkcs11_check import plugin
 
-    assert "accepted.clear()" in inspect.getsource(plugin)
+    accepted.add(("C_SignInit", 1))
+    plugin.pytest_runtest_logstart("next", None)
+    plugin.pytest_runtest_logfinish("next", None)
+    assert not accepted
 
 
 def test_a_refusal_during_cleanup_does_not_replace_the_error_of_the_test() -> None:
