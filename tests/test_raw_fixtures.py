@@ -218,6 +218,7 @@ class _HolderForModuleSession:
         self.skip_health_args: list[bool] = []
         self.required_health_checks = 0
         self.health_metrics = {"checks": 1, "duration_s": 0.25}
+        self.refused_imports: dict[Any, tuple[int, int]] = {}
 
     def get_session(self, *, skip_health_check: bool = False) -> tuple[int, int, dict[str, int]]:
         self.skip_health_args.append(skip_health_check)

@@ -154,6 +154,12 @@ def _build_provisioning_report(counts: Counter[tuple[str, str]]) -> dict[str, An
     by_class: dict[str, dict[str, int]] = {}
     for (obj_class, method), n in counts.items():
         by_class.setdefault(obj_class, {})[method] = n
-    methods = ("ran_via_create", "ran_via_unwrap", "ran_via_external", "skipped_no_path")
+    methods = (
+        "ran_via_create",
+        "ran_via_unwrap",
+        "ran_via_external",
+        "skipped_no_path",
+        "refused_import",
+    )
     totals = {m: sum(c.get(m, 0) for c in by_class.values()) for m in methods}
     return {"by_class": by_class, "totals": totals}

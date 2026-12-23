@@ -191,6 +191,7 @@ class _FakeRaw:
         self.creations: list[tuple[int, dict[int, Any]]] = []
         self.reads: list[tuple[int, int, list[int]]] = []
         self.finds: list[tuple[int, bytes | None, list[int]]] = []
+        self._answered: set[int] = set()
         self.destroys: list[tuple[int, int]] = []
 
     # -- sessions ------------------------------------------------------
@@ -390,6 +391,9 @@ class _FakeRaw:
         return tmpl_ptr is None or count == 0
 
     def C_FindObjects(self, session: int, buf: Any, max_count: int, out: Any) -> int:  # noqa: N802
+        if int(session) in self._answered:  # the whole answer fitted into the first call
+            _fill_ulong(out, 0)
+            return int(CKR_OK)
         klass, label, held_open = self._searches.get(int(session), (None, None, False))
         if held_open and not self.logged_in:
             # The held-open observation leg continues its NULL-template
@@ -417,12 +421,14 @@ class _FakeRaw:
             if self.logged_in and not obj.label.startswith(self._unusable_reacquired_prefixes):
                 obj.valid = True
         _fill_ulong(out, min(len(matches), int(max_count)))
+        self._answered.add(int(session))
         self.finds.append((int(session), label, matches))
         self.ops.append(f"find:{label!r}")
         return int(CKR_OK)
 
     def C_FindObjectsFinal(self, session: int) -> int:  # noqa: N802
         self._searches.pop(int(session), None)
+        self._answered.discard(int(session))
         self.ops.append("find_final")
         return int(CKR_OK)
 

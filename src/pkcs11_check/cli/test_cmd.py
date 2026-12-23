@@ -128,12 +128,12 @@ from pkcs11_check.core.file_runner import (
     PublicationError,
     StateFingerprintMismatchError,
     _collection_failure_reporting_copy,
-    _emit_external_provision_banner,
     _is_foreign_state,
     _is_owned_counters_dir,
     _reset_fresh_run_artifacts,
     _resume_exit_code,
     _run_artifact_guard_paths,
+    announce_provisioning,
     append_junit_incomplete_case,
     discover_auto_isolation_units,
     discover_pytest_units,
@@ -2399,8 +2399,7 @@ def _assemble_json_artifacts_from_jsonl(
         provisioning_path.write_text(
             json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
         )
-        if provisioning_data["totals"].get("ran_via_external", 0) > 0:
-            _emit_external_provision_banner(provisioning_data["totals"]["ran_via_external"])
+        announce_provisioning(provisioning_data["totals"])
     else:
         provisioning_path.unlink(missing_ok=True)
     try:

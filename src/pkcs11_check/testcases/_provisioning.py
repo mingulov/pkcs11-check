@@ -250,6 +250,7 @@ def _split_provision_cmd(cmd_str: str) -> list[str]:
 class ProvisioningEvent:
     obj_class: str  # "secret" | "private" | "public" | "cert" | "data"
     method: str  # "ran_via_create" | "ran_via_unwrap" | "ran_via_external" | "skipped_no_path"
+    # | "refused_import"
 
 
 _provisioning_events: list[ProvisioningEvent] = []

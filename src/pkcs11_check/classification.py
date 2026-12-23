@@ -21,6 +21,7 @@ Usage in tests::
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, NoReturn, cast
@@ -468,6 +469,17 @@ def classify(
         raise_for_record(rec)
 
 
+def _contradicts(refused: BaseException | None, actual: object, operation: str | None) -> bool:
+    """Whether the refusal being judged is one of a request that the module accepted before."""
+    if not getattr(refused, "contradicts", False) or not getattr(refused, "wanted_ok", False):
+        return False
+    if isinstance(actual, int):
+        return int(actual) == getattr(refused, "rv", None)
+    # Without a code the record may be about another call than the one that was refused.
+    calls = (getattr(refused, "operation", None), getattr(refused, "called", None))
+    return operation is None or operation in calls
+
+
 def record_as(
     reason: str,
     *,
@@ -496,6 +508,11 @@ def record_as(
         mechanism = _active_mechanism
     if operation is None:
         operation = _active_operation
+    refused = sys.exc_info()[1]
+    if reason == "not_operational" and _contradicts(refused, actual, operation):
+        # "Advertised but not operational" is not what happened, whichever helper says it.
+        reason, kind = "self_contradiction", "lifecycle"
+        summary = f"{summary or label}; the module accepted the same request earlier in this run"
     outcome, severity = derive_verdict(reason, kind)
     expected_names = _ckr_names(expected)
     actual_name = _ckr_name(actual)
