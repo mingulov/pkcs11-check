@@ -82,6 +82,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
+from pkcs11_check.testcases._find_pages import read_find_pages
 from pkcs11_check.testcases.ckr import _object_policy as _qc4
 from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_attr_null_pointer,
@@ -721,37 +722,34 @@ class TestFindObjectsErrors:
                 )
             search_started = True
 
-            found: list[int] = []
-            for _ in range(128):
-                handles = (CK_OBJECT_HANDLE * 16)()
-                count = CK_ULONG(0)
-                rv = rs.raw.C_FindObjects(rs.sh, handles, len(handles), byref(count))
-                if rv != CKR_OK:
-                    xfail_as(
-                        "not_operational",
-                        label="C_FindObjects:null-template-match-all",
-                        operation="C_FindObjects",
-                        actual=rv,
-                        summary=(
-                            "C_FindObjects after C_FindObjectsInit(NULL_PTR, 0) rejected "
-                            f"a valid search: {ckr_name(rv)}"
-                        ),
-                    )
-                assert count.value <= len(handles), (
-                    "C_FindObjects returned more handles than the caller's ulMaxObjectCount"
+            pages = read_find_pages(rs.raw, rs.sh)
+            if pages.end == "refused":
+                xfail_as(
+                    "not_operational",
+                    label="C_FindObjects:null-template-match-all",
+                    operation="C_FindObjects",
+                    actual=pages.rv,
+                    summary=(
+                        "C_FindObjects after C_FindObjectsInit(NULL_PTR, 0) rejected "
+                        f"a valid search: {ckr_name(pages.rv)}"
+                    ),
                 )
-                found.extend(int(handles[i]) for i in range(count.value))
-                if count.value == 0:
-                    break
-            else:
+            assert not pages.excess, (
+                "C_FindObjects returned more handles than the caller's ulMaxObjectCount"
+            )
+            if pages.end != "empty":
                 # The match-all search never reported the terminating empty page
                 # within a sane bound: a non-terminating operation -> fail.
                 fail_as(
                     "crash",
                     label="C_FindObjects:null-template-match-all",
                     operation="C_FindObjects",
-                    summary="C_FindObjects(NULL_PTR, 0) did not finish within 2048 handles",
+                    summary=(
+                        "C_FindObjects(NULL_PTR, 0) did not end the search after "
+                        f"{len(pages.handles)} handles"
+                    ),
                 )
+            found = pages.handles
 
             rv = rs.raw.C_FindObjectsFinal(rs.sh)
             search_started = False
