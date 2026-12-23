@@ -34,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases import test_nested_template_enforcement_extended as nested_case
 from pkcs11_check.testcases import test_remaining_gaps as gaps_case
 
 
@@ -181,27 +182,39 @@ def test_derive_template_missing_readback_still_fails_on_successful_derive(
     assert raw.derive_calls == 2
 
 
-def test_derive_template_check_asks_for_the_length(monkeypatch: pytest.MonkeyPatch) -> None:
+class _NeedsLength(_DeriveTemplateRaw):
     """A generic secret has no fixed length, so a module may refuse a request without one."""
 
-    class NeedsLength(_DeriveTemplateRaw):
-        def C_DeriveKey(  # noqa: N802
-            self, _sh: int, _mech: Any, _base: int, tmpl_ptr: Any, count: int, handle: Any
-        ) -> int:
-            entries = ctypes.cast(tmpl_ptr, ctypes.POINTER(CK_ATTRIBUTE))
-            sent = {int(e.type): ctypes.string_at(e.pValue, e.ulValueLen) for e in entries[:count]}
-            if int.from_bytes(sent.get(int(CKA_VALUE_LEN), b""), sys.byteorder) != 32:
-                return int(CKR_TEMPLATE_INCOMPLETE)
-            self.derive_calls += 1
-            handle._obj.value = 940
-            allowed = sent[int(CKA_LABEL)].endswith(b"allowed")
-            return int(CKR_OK if allowed else CKR_TEMPLATE_INCONSISTENT)
+    def C_DeriveKey(  # noqa: N802
+        self, _sh: int, _mech: Any, _base: int, tmpl_ptr: Any, count: int, handle: Any
+    ) -> int:
+        entries = ctypes.cast(tmpl_ptr, ctypes.POINTER(CK_ATTRIBUTE))
+        sent = {int(e.type): ctypes.string_at(e.pValue, e.ulValueLen) for e in entries[:count]}
+        if int.from_bytes(sent.get(int(CKA_VALUE_LEN), b""), sys.byteorder) != 32:
+            return int(CKR_TEMPLATE_INCOMPLETE)
+        self.derive_calls += 1
+        handle._obj.value = 940
+        allowed = sent[int(CKA_LABEL)].endswith(b"allowed")
+        return int(CKR_OK if allowed else CKR_TEMPLATE_INCONSISTENT)
 
-    raw = NeedsLength()
+
+def test_derive_template_check_asks_for_the_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = _NeedsLength()
     rs = _session(mechanisms={"CONCATENATE_BASE_AND_DATA"}, raw=raw)
     monkeypatch.setattr(gaps_case, "read_attributes", lambda *_a, **_k: {CKA_DERIVE_TEMPLATE: b""})
     monkeypatch.setattr(gaps_case, "destroy_quietly", lambda *_a, **_k: None)
     gaps_case.TestTemplateConstraintAttributes().test_derive_template_enforces_created_object_attributes(
+        rs
+    )
+    assert raw.derive_calls == 2
+
+
+def test_hkdf_derive_template_check_asks_for_the_length(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = _NeedsLength()
+    rs = _session(mechanisms={"HKDF_DERIVE"}, raw=raw)
+    monkeypatch.setattr(nested_case, "_read_claimed_template", lambda *_a, **_k: (True, None))
+    monkeypatch.setattr(nested_case, "destroy_quietly", lambda *_a, **_k: None)
+    nested_case.TestHkdfDeriveTemplateEnforcement().test_hkdf_derive_template_enforces_created_object_label(
         rs
     )
     assert raw.derive_calls == 2
