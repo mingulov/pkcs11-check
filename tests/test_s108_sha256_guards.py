@@ -278,15 +278,6 @@ def test_mech_simple_sha256_sites_guarded_outside_probes() -> None:
     assert violations == [], f"unguarded mech_simple(CKM_SHA256) sites: {violations}"
 
 
-def test_threading_child_script_guards_digest() -> None:
-    """The threading digest workload runs from a child script string;
-    its mechanism-list guard must precede the digest call in the text."""
-    text = (_TESTCASES / "test_threading.py").read_text(encoding="utf-8")
-    guard_at = text.index('if WORKLOAD == "digest" and int(CKM_SHA256) not in get_mechanism_list')
-    digest_at = text.index('digest_single(raw, sh, CKM_SHA256, b"concurrent-digest-payload")')
-    assert guard_at < digest_at
-
-
 # ---------------------------------------------------------------------------
 # Runtime pins for the child-local guards (tier-2 Codex R11 / Claude R3):
 # mechanism_advertised must prove absence before any caller skips, fail

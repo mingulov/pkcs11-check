@@ -13,14 +13,17 @@ import re
 import stat
 import tempfile
 from pathlib import Path
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
 from rich.markup import escape
 
 from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.core.doctor_probe import run_login_probe_subprocess
 from pkcs11_check.core.preflight import run_preflight_subprocess
+from pkcs11_check.core.target_binding import encode_binding
 
 console = Console()
 
@@ -104,8 +107,11 @@ def doctor_command(
         None, "--pin", help="PIN to verify login (prefer P11TEST_PIN env). Single attempt."
     ),
     timeout: int = typer.Option(30, "--timeout", "-t", help="Per-probe timeout (seconds)"),
+    uri: Annotated[str | None, typer.Option("--uri", help=URI_HELP)] = None,
+    ctx: typer.Context = None,  # type: ignore[assignment]  # injected by typer
 ) -> None:
     """Diagnose a PKCS#11 module setup and print the next step for any problem."""
+    target_uri = canonical_uri(ctx, uri) if uri is not None else None
     console.print(f"[bold]pkcs11-check doctor[/bold] — {module}\n")
     ok = True
 
@@ -120,6 +126,8 @@ def doctor_command(
     manifest_fd, manifest_raw = tempfile.mkstemp(prefix="pkcs11-check-doctor-", suffix=".json")
     os.close(manifest_fd)
     manifest_path = Path(manifest_raw)
+    # Passed only when set, so both probes are called as before without --uri.
+    request: dict[str, Any] = {} if target_uri is None else {"target_uri": target_uri}
     try:
         manifest = run_preflight_subprocess(
             module,
@@ -127,6 +135,7 @@ def doctor_command(
             slot=slot,
             timeout=max(10, min(timeout, 60)),
             output_path=manifest_path,
+            **request,
         )
     finally:
         manifest_path.unlink(missing_ok=True)
@@ -147,7 +156,13 @@ def doctor_command(
         ok = False
         err = manifest.error or "unknown error"
         _line(_BAD, "module load / slots", _strip_exception_class(err))
-        if "not found" in err and "slot" in err:
+        if err.startswith("TargetSelectionError: "):
+            _line(
+                _SKIP,
+                "hint",
+                "`pkcs11-check info --module <module> --show-uri` lists a URI for each token.",
+            )
+        elif "not found" in err and "slot" in err:
             _line(
                 _SKIP,
                 "hint",
@@ -166,7 +181,17 @@ def doctor_command(
         raise typer.Exit(code=1)
 
     _line(_OK, "module loads + C_Initialize", f"interface v{manifest.interface_version}")
-    _line(_OK, "slot index", f"{slot} valid ({manifest.slot_count} token-present slot(s))")
+    bound: dict[str, Any] = {}
+    chosen = "valid"
+    if target_uri is not None:
+        if manifest.target_identity is None or manifest.selected_slot_id is None:
+            _line(_BAD, "token", "--uri did not resolve to a token")
+            raise typer.Exit(code=1)
+        slot, chosen = manifest.slot_index, "selected by --uri"
+        bound["target_binding"] = encode_binding(
+            target_uri, module, slot, manifest.selected_slot_id, manifest.target_identity
+        )
+    _line(_OK, "slot index", f"{slot} {chosen} ({manifest.slot_count} token-present slot(s))")
     _line(_OK, "mechanisms advertised", f"{len(manifest.mechanisms)}")
 
     # 3. Vector data, per source (informational). Bundled KATs need no
@@ -214,6 +239,7 @@ def doctor_command(
             slot=slot,
             pin=pin_value.encode("utf-8", "surrogateescape"),
             timeout=max(10, min(timeout, 60)),
+            **bound,
         )
         if probe.status == "ok":
             _line(_OK, "token + PIN", "C_Login succeeded")

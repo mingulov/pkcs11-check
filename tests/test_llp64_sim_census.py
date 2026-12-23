@@ -69,6 +69,7 @@ _WINDOWS_REQUIRED: frozenset[str] = frozenset(
         "tests/test_no_literal_width_ulong_params.py",
         "tests/test_platform_width_guard.py",
         "tests/test_raw_constants.py",
+        "tests/test_run_state_replace.py",
         "tests/test_sentinel_width_invariant.py",
     }
 )

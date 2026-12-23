@@ -302,7 +302,7 @@ def test_generic_secret_hmac_runtime_general_error_is_xfail(
 def test_sign_recover_subprocess_keygen_fatal_is_probe_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(test_sign_recover, "_has_rsa_x509", lambda _module: True)
+    monkeypatch.setattr(test_sign_recover, "_has_rsa_x509", lambda *_: True)
     monkeypatch.setattr(
         test_sign_recover,
         "run_probe",

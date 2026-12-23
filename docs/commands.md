@@ -28,6 +28,70 @@ broken local test code from being counted as provider evidence.
 uv run pkcs11-check test --module /path/to/module.so --pin 1234
 ```
 
+### Selecting a token
+
+A run targets one token. `--slot N` is its position, counted from 0, in the ordered list of slots that hold a token; it is not the module's slot ID. `--uri` is the alternative: a [PKCS#11 URI](https://www.rfc-editor.org/rfc/rfc7512.html) that names the token by its own fields. `test`, `profile` and `doctor` accept it.
+
+```bash
+uv run pkcs11-check info --module /path/to/module.so --show-uri
+uv run pkcs11-check test --module /path/to/module.so --uri 'pkcs11:token=Lab%20A;serial=000731' --pin 1234
+```
+
+`info --show-uri` prints, for every token, a URI that matches only that token in the same inventory. It uses as few token fields as it can, so a serial number appears only when it is needed to tell tokens apart; `info` without the option prints no serial numbers. A URI marked as transient relies on the slot ID, which a module may assign differently next time. When no URI can be given, `info` says why, for example because the token information changed between two reads.
+
+| Attribute | Matches |
+|---|---|
+| `token`, `serial`, `manufacturer`, `model` | The token's label, serial number, manufacturer and model |
+| `slot-description`, `slot-manufacturer` | The description and manufacturer of the slot that holds the token |
+| `slot-id` | The module's numeric `CK_SLOT_ID`, in decimal; not a position |
+
+Every attribute given must match exactly. Values keep their case and their leading zeros, only the standard blank padding is ignored, `+` is a literal plus sign, and reserved or non-ASCII characters are percent-encoded. Other attributes and every query part (`pin-value`, `pin-source`, `module-path` and the rest) are refused: pass the module with `--module` and the PIN as usual. Error messages never repeat the URI.
+
+A URI cannot be combined with a slot given in any other way: `--slot` (including `--slot 0`), `P11TEST_SLOT`, or `slot` in `pkcs11_check.toml`. The run stops before the module is loaded.
+
+The URI must match exactly one token whose fields the module reports consistently; no match, several matches or an unreadable field stop the run. The URI is resolved once, and each process that later uses the token first confirms that it is still the same token in the same position. If it cannot, for example because the token was swapped or `C_GetTokenInfo` now fails, the affected tests fail or end as errors; they are not skipped or expected to fail, and no other token is used. A test that re-initializes the selected token changes what identifies it, so later tests then fail in the same way. `--resume` needs the same selection as the run it continues.
+
+With `--uri` the confirmation makes additional `C_GetTokenInfo` calls (and `C_GetSlotInfo` calls for the slot attributes). They are counted as session provisioning, not as calls made by a test. Planned shard runs, disposable profile runs and session-object profiling do not accept `--uri`; use `--slot` there.
+
+### Using several tokens at once
+
+A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N of them. This shortens a run when the provider, not the computer, is the slow part.
+
+```toml
+# workers.toml
+[[worker]]
+id = "a"
+uri = "pkcs11:token=Lab%20A"        # or: slot = 0
+env = { SOFTHSM2_CONF = "/lab/a.conf" }
+pin_env = "LAB_A_PIN"               # name of the variable that holds the PIN
+
+[[worker]]
+id = "b"
+uri = "pkcs11:token=Lab%20B"
+env = { SOFTHSM2_CONF = "/lab/b.conf" }
+pin_env = "LAB_B_PIN"
+```
+
+```bash
+uv run pkcs11-check test --module /path/to/module.so --worker-config workers.toml --workers 2
+```
+
+| Setting | Meaning |
+|---|---|
+| `id` | Name of the target in messages and results |
+| `slot` or `uri` | The token, selected as described above; give exactly one |
+| `env` | Variables that configure the provider for this target. Names that configure the test tool, pytest or Python are refused |
+| `pin_env`, `so_pin_env` | Names of the variables that hold the user PIN and the SO PIN. The PIN itself never goes into the file |
+| `independent` | `true` states that this target is separate although the tool cannot tell it from another one |
+
+**What stays the same.** A test file runs on one token from start to end, in its normal order, and no two test processes ever use one token at the same time. Results are reported in the normal order. Crashes, timeouts, retries and `--max-crashes-per-file` are handled as in a run with one token. There is no list of tests that are allowed to run this way: every selected test runs.
+
+**What must be true of the tokens.** They must be separate, with the same mechanisms and capabilities. Before any test starts, each token is opened and compared with the first one, and each PIN is tried once. The run stops if a token is missing, refuses its PIN, answers the login differently from the others, differs in its capabilities, is listed twice, or cannot be told apart from another. Either every token has a PIN or none has; the same goes for the SO PIN. A target without `pin_env` uses the PIN of the run. Test processes also run side by side, so a daemon or a device behind the tokens must accept that. If the provider limits sessions or slows down under load, that limit applies to all the tokens together and can change results; compare with a run on one token before you rely on it.
+
+`--workers` is 1 by default; then only the first target is used. The list replaces `--slot`, `--uri`, `P11TEST_SLOT` and `slot` in `pkcs11_check.toml`, and cannot be combined with them. With several workers, profile runs, `--isolation none`, `--resume`, `--stop-on-failure`, the recovery options and `--wrap-key-handle` are refused. `results.json` names the target of every test file under `workers`. If a target crashes or does not answer before the tests start, `failed_worker` names it.
+
+**If a token is lost during the run.** After a file that did not pass, and once more at the end, a worker confirms that its token is still there. A lost token gets no more files; the other workers run them. The last worker goes on, as a run on one token does. The run then fails and is marked incomplete, and `lost_targets` in `results.json` gives the reason and the files that ran since the token was last confirmed: findings in them can come from the missing token and not from the module. A merge keeps this, and the report shows it first. A file that gives its token a new label or serial number looks like a lost token too; use `--workers 1` for such tests.
+
 ### Shared or network HSMs
 
 Run against a **dedicated, disposable test token or partition**. Use one
@@ -403,6 +467,30 @@ form), `--out` (output directory), `--module-issues PATH` (known-issue enrichmen
 `PKCS11_CHECK_MODULE_ISSUES` env). Writes `<provider>.md` + `<provider>.jsonl` per provider, and
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
+
+### What the tests checked (`pkcs11-check-report checks`)
+
+A test passes when its own check passes, and that check can be strong or weak: the right
+bytes, the right length, or only that there was output. This command shows which one it was.
+It reads a saved `report.jsonl` and loads no provider.
+
+```bash
+pkcs11-check-report checks --report-log new/report.jsonl
+pkcs11-check-report checks --report-log new/report.jsonl --before old/report.jsonl
+```
+
+With `--before`, every test that passed before is looked up in the new report. It is listed,
+and the exit code is 1, when it checks less than before, no longer passes or is not there. So
+use reports of the same selection and the same module. A comparison with another input or
+another reference does not replace a lost one. `--json` prints every name and every check.
+
+A test that ran more than once has the outcome that the other reports show: a later pass does
+not erase a failure or a crash. When a process dies during a test, the checks of that attempt
+are lost and the test is listed as started without a saved result. A test that has a record in
+only one of the two reports cannot be compared; it is listed and does not change the exit code.
+
+So far only the digest tests of `test_mech_digest.py` record their checks. All other tests,
+and older reports, count as unknown. Unknown does not mean that nothing was checked.
 
 ## Exact case batching (`--selection-manifest`)
 

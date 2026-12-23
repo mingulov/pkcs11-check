@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -320,3 +320,18 @@ def pytest_terminal_summary(
         "release evidence; see docs/releasing.md.",
         yellow=True,
     )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_pyfunc_call(pyfuncitem: pytest.Function) -> Any:
+    """Fail a test of a file with ``NO_SKIP_OR_XFAIL = True`` that skips or xfails.
+
+    Such a test runs a provider test with a scripted module. When that one starts to skip or
+    xfail by mistake, the exception would end the outer test too, and the run would be green.
+    """
+    try:
+        return (yield)
+    except (pytest.skip.Exception, pytest.xfail.Exception) as outcome:
+        if getattr(pyfuncitem.module, "NO_SKIP_OR_XFAIL", False):
+            raise AssertionError(f"unexpected {type(outcome).__name__}: {outcome}") from outcome
+        raise

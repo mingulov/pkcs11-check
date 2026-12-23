@@ -435,6 +435,8 @@ class RawPKCS11:
         self._interface_version: str | None = None
         self._missing_function_list_names: set[str] = set()
         self._lib: ctypes.CDLL | None = None
+        #: File loaded by from_lib; None for handles built from a function list.
+        self.library_path: str | None = None
         # Windows DLL-search handles kept alive for the process (see _windows_dll_directory).
         self._dll_dir_handles: list[Any] = []
         self._call_log: dict[str, int] = defaultdict(int)
@@ -628,6 +630,7 @@ class RawPKCS11:
         if interface not in _SUPPORTED_INTERFACES:
             msg = f"Unknown interface {interface!r}; must be one of {_SUPPORTED_INTERFACES}"
             raise ValueError(msg)
+        self.library_path = lib_path
         directory = _windows_dll_directory(lib_path)
         if directory is not None and sys.platform == "win32":
             self._dll_dir_handles.append(os.add_dll_directory(directory))

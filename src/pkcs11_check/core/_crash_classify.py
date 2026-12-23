@@ -11,6 +11,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
 )
@@ -615,7 +616,7 @@ def _analyze_report_jsonl(
         with tmp_path.open("w", encoding="utf-8") as out_fh:
             detail = _build_detail_from_report_records(iter_records(out_fh))
         if wrote_cache:
-            tmp_path.replace(cache_path)
+            replace_when_free(tmp_path, cache_path)
         else:
             tmp_path.unlink(missing_ok=True)
             cache_path.unlink(missing_ok=True)

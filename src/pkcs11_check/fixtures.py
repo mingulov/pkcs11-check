@@ -159,7 +159,11 @@ def p11_config(request: pytest.FixtureRequest) -> P11TestConfig:
     module_path = request.config.getoption("p11_module")
     if module_path is None:
         pytest.skip("No --p11-module specified")
-    return resolve_cli_settings(module_path, request.config.getoption)
+    settings = resolve_cli_settings(module_path, request.config.getoption)
+    from pkcs11_check.testcases._probes.runner import set_selected_slot
+
+    set_selected_slot(settings.slot)
+    return settings
 
 
 @pytest.fixture(scope="session")
@@ -394,6 +398,7 @@ def _open_or_reinit(
     that is reopening after a previously healthy session became unusable. The
     same CKR during initial bootstrap still propagates immediately.
     """
+    from pkcs11_check.raw.bootstrap import TargetNotConfirmedError
     from pkcs11_check.raw.rv import CkrAssertionError
 
     restart_rvs = _restart_signature_rvs(
@@ -414,7 +419,10 @@ def _open_or_reinit(
         # is handled as retryable by the loop below, not here.
         if isinstance(exc, OSError):
             return True
-        return isinstance(exc, CkrAssertionError) and int(getattr(exc, "rv", -1)) in restart_rvs
+        # Under --uri the token is confirmed first, so it can meet the restart first.
+        if not isinstance(exc, (CkrAssertionError, TargetNotConfirmedError)):
+            return False
+        return exc.rv is not None and int(exc.rv) in restart_rvs
 
     def open_session() -> tuple[RawPKCS11, int, int, bool]:
         if public_only:
@@ -423,7 +431,7 @@ def _open_or_reinit(
 
     try:
         return open_session()
-    except (CkrAssertionError, OSError) as exc:
+    except (CkrAssertionError, TargetNotConfirmedError, OSError) as exc:
         if not _is_restart(exc):
             raise
         last_exc: BaseException = exc
@@ -442,7 +450,7 @@ def _open_or_reinit(
                 result = open_session()  # preserve public vs. configured mode after reconnect
             finally:
                 _CURRENT_RECOVERY_ATTEMPT.reset(_attempt_token)
-        except CkrAssertionError as exc:
+        except (CkrAssertionError, TargetNotConfirmedError) as exc:
             if not _is_restart(exc):
                 # IN12: terminal rejection row before the finding propagates.
                 _record_recovery(

@@ -9,6 +9,7 @@ mechanism paths the existing tests do **not** reach:
 - RSA-OAEP unwrap (``CKA_UNWRAP_TEMPLATE`` on an RSA private key, ``CKM_RSA_PKCS_OAEP``)
 - ECDH derive (``CKA_DERIVE_TEMPLATE`` on an EC private key, ``CKM_ECDH1_DERIVE``)
 - HKDF derive (``CKA_DERIVE_TEMPLATE`` on a generic-secret base, ``CKM_HKDF_DERIVE``)
+- AES key unwrap with two values for one attribute (``CKA_UNWRAP_TEMPLATE``, ``CKM_AES_KEY_WRAP``)
 
 Each probe mirrors the canonical pattern: generate/import a key with the
 nested-template attribute, read it back to confirm the module *claims* the
@@ -29,6 +30,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
+    PackedAttribute,
     attr_bool,
     attr_bytes,
     attr_template,
@@ -39,7 +41,7 @@ from pkcs11_check.raw.pack import (
     mech_simple,
     template,
 )
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, to_ubyte_buf, wrap_key
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -65,11 +67,15 @@ from pkcs11_check.raw.types_std import (
     CKD_NULL,
     CKF_EC_COMPRESS,
     CKF_EC_UNCOMPRESS,
+    CKF_UNWRAP,
+    CKF_WRAP,
     CKG_MGF1_SHA1,
     CKK_AES,
     CKK_EC,
     CKK_GENERIC_SECRET,
     CKK_RSA,
+    CKM_AES_KEY_GEN,
+    CKM_AES_KEY_WRAP,
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDH1_DERIVE,
     CKM_HKDF_DERIVE,
@@ -112,6 +118,8 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
+    negative_rv_record,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.compliance
@@ -802,3 +810,180 @@ class TestHkdfDeriveTemplateEnforcement:
                 if handle:
                     destroy_quietly(rs.raw, rs.sh, handle)
         C.raise_strongest(deferred_records)
+
+
+class TestUnwrapTemplateRepeatedAttributes:
+    """A repeated attribute must not bypass the CKA_UNWRAP_TEMPLATE of the unwrapping key."""
+
+    def test_unwrap_template_with_repeated_attributes(self, p11_raw_session: Any) -> None:
+        """Unwrap with two values for CKA_SENSITIVE and CKA_EXTRACTABLE, one of them forbidden.
+
+        PKCS#11 v3.2 section 5.18.4: a conflict with CKA_UNWRAP_TEMPLATE SHALL give
+        CKR_TEMPLATE_INCONSISTENT; section 4.1.1 item 5 names two different values for one
+        attribute as an inconsistent template. A key without the protection is a bypass (fail);
+        an accepted request that still gives a protected key is a deviation (xfail). Both
+        orders are tested, because a module may keep the first value or the last.
+        """
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_WRAP), int(CKF_WRAP))
+        skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_WRAP), int(CKF_UNWRAP))
+        mechanism = "CKM_AES_KEY_WRAP"
+        sealed = (attr_bool(CKA_SENSITIVE, True), attr_bool(CKA_EXTRACTABLE, False))
+        opened = (attr_bool(CKA_SENSITIVE, False), attr_bool(CKA_EXTRACTABLE, True))
+        target = gen_aes_key_or_xfail(
+            rs,
+            attrs={CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True},
+            purpose="unwrap-template target key",
+        )
+        kek = CK_OBJECT_HANDLE(0)
+
+        def unwrap(*attributes: PackedAttribute) -> tuple[int, bool]:
+            """Return the CKR and whether the created key lacks the required protection."""
+            tmpl = template(
+                attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
+                attr_ulong(CKA_KEY_TYPE, CKK_AES),
+                attr_bool(CKA_TOKEN, False),
+                *attributes,
+            )
+            key = CK_OBJECT_HANDLE(0)
+            rv = rs.raw.C_UnwrapKey(
+                rs.sh,
+                mech_simple(CKM_AES_KEY_WRAP).byref(),
+                kek.value,
+                to_ubyte_buf(wrapped),
+                len(wrapped),
+                tmpl.ptr,
+                tmpl.count,
+                byref(key),
+            )
+            if rv != CKR_OK:
+                return rv, False
+            try:
+                attrs = read_attributes(
+                    rs.raw, rs.sh, key.value, [CKA_SENSITIVE, CKA_EXTRACTABLE, CKA_VALUE]
+                )
+            finally:
+                destroy_quietly(rs.raw, rs.sh, key.value)
+            label = "CKA_UNWRAP_TEMPLATE: readback of the unwrapped key"
+            sensitive = attr_or_record(
+                attrs, CKA_SENSITIVE, label=label, inherit_mechanism=False, strict_delivery=True
+            )
+            extractable = attr_or_record(
+                attrs, CKA_EXTRACTABLE, label=label, inherit_mechanism=False, strict_delivery=True
+            )
+            value = attr_or_record(
+                attrs,
+                CKA_VALUE,
+                label=label,
+                inherit_mechanism=False,
+                strict_delivery=True,
+                sensitive_is_conformant=True,
+            )
+            unprotected = (
+                # Any delivered byte is a leak; an empty value shows nothing.
+                (value is not MISSING_ATTRIBUTE and len(value) > 0)
+                or (sensitive is not MISSING_ATTRIBUTE and sensitive is False)
+                or (extractable is not MISSING_ATTRIBUTE and extractable is True)
+            )
+            return rv, unprotected
+
+        def record_unprotected(case: str) -> None:
+            C.record_as(
+                "self_contradiction",
+                kind="policy",
+                label=f"CKA_UNWRAP_TEMPLATE, {case}",
+                operation="C_UnwrapKey",
+                mechanism=mechanism,
+                expected=CKR_TEMPLATE_INCONSISTENT,
+                actual=CKR_OK,
+                summary=(
+                    f"CKA_UNWRAP_TEMPLATE, {case}: C_UnwrapKey created a key without the "
+                    "CKA_SENSITIVE / CKA_EXTRACTABLE protection of the template"
+                ),
+            )
+
+        try:
+            kek_tmpl = template(
+                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_bool(CKA_TOKEN, False),
+                attr_bool(CKA_WRAP, True),
+                attr_bool(CKA_UNWRAP, True),
+                attr_template(CKA_UNWRAP_TEMPLATE, template(*sealed)),
+            )
+            rv = rs.raw.C_GenerateKey(
+                rs.sh,
+                mech_simple(CKM_AES_KEY_GEN).byref(),
+                kek_tmpl.ptr,
+                kek_tmpl.count,
+                byref(kek),
+            )
+            if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
+                pytest.skip(f"CKA_UNWRAP_TEMPLATE not supported at key generation: {ckr_name(rv)}")
+            if rv != CKR_OK:
+                C.xfail_as(
+                    "not_operational",
+                    label="CKA_UNWRAP_TEMPLATE key",
+                    operation="C_GenerateKey",
+                    actual=rv,
+                )
+            try:
+                wrapped = wrap_key(rs.raw, rs.sh, kek.value, target, CKM_AES_KEY_WRAP)
+            except CkrAssertionError as exc:
+                C.xfail_as(
+                    "not_operational",
+                    label="wrapped key",
+                    operation="C_WrapKey",
+                    mechanism=mechanism,
+                    actual=exc.rv,
+                )
+
+            # Control: a request without a conflict gives a protected key. Some modules want
+            # the caller to repeat the attributes of the template, others may refuse that.
+            rv, unprotected = unwrap()
+            if rv != CKR_OK:
+                rv, unprotected = unwrap(*sealed)
+            if rv != CKR_OK:
+                C.xfail_as(
+                    "not_operational",
+                    label="CKA_UNWRAP_TEMPLATE without a conflict",
+                    operation="C_UnwrapKey",
+                    mechanism=mechanism,
+                    actual=rv,
+                )
+            if unprotected:
+                # The template has no effect at all, so the other requests add nothing.
+                record_unprotected("request without a conflict")
+                C.raise_strongest(C.get_records())
+
+            for case, attributes in (
+                ("conflicting values alone", opened),
+                ("repeated attributes, conflict last", sealed + opened),
+                ("repeated attributes, conflict first", opened + sealed),
+            ):
+                rv, unprotected = unwrap(*attributes)
+                if unprotected:
+                    record_unprotected(case)
+                elif rv == CKR_OK:
+                    C.record_as(
+                        "honest_deviation",
+                        kind="policy",
+                        label=f"CKA_UNWRAP_TEMPLATE, {case}: accepted, key still protected",
+                        operation="C_UnwrapKey",
+                        mechanism=mechanism,
+                        expected=CKR_TEMPLATE_INCONSISTENT,
+                        actual=rv,
+                    )
+                else:
+                    negative_rv_record(
+                        rv,
+                        (CKR_TEMPLATE_INCONSISTENT,),
+                        kind="policy",
+                        label=f"CKA_UNWRAP_TEMPLATE, {case}",
+                        operation="C_UnwrapKey",
+                        mechanism=mechanism,
+                    )
+        finally:
+            for handle in (kek.value, target):
+                if handle:
+                    destroy_quietly(rs.raw, rs.sh, handle)
+        C.raise_strongest(C.get_records())

@@ -31,19 +31,23 @@ Dispatch on ``params.extra["probe"]``:
   ``"ecdsa_sign"``  -- EC private key destroyed between C_SignInit(CKM_ECDSA) and C_Sign.
   ``"rsa_decrypt"`` -- RSA private key destroyed between C_DecryptInit(CKM_RSA_PKCS) and
                        C_Decrypt (invalid 256-zero-byte ciphertext; clean error acceptable).
+  ``"closed_session"`` -- AES session key of session A, read and used from session B after
+                       C_CloseSession(A) destroyed it; the same calls work before the close.
 """
 
 from __future__ import annotations
 
 import ctypes
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh
 from pkcs11_check.raw.recipes import (
     RSAUsage,
@@ -718,6 +722,45 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     cleanup()
 
 
+def _run_closed_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
+    """Use the handle of a session key from another session, before and after its owner closes."""
+    raw, sh = ctx.raw, ctx.sh
+    assert sh is not None and ctx.slot_id is not None, "probe requires Level.LOGIN"
+    try:
+        owner = open_session(raw, ctx.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+        key = gen_aes_key(raw, owner, attrs={CKA_TOKEN: False})
+    except CkrAssertionError as exc:
+        print(f"SETUP_XFAIL:session key in a second session: {ckr_name(exc.rv)}")
+        return
+
+    def use_key() -> Iterator[tuple[str, int]]:
+        """Yield each call and its CKR; a refused C_EncryptInit ends the sequence."""
+        key_class = CK_ULONG(0)
+        address = ctypes.cast(ctypes.byref(key_class), ctypes.c_void_p)
+        attrs = (CK_ATTRIBUTE * 1)(CK_ATTRIBUTE(CKA_CLASS, address, ctypes.sizeof(key_class)))
+        yield "C_GetAttributeValue", raw.C_GetAttributeValue(sh, key, attrs, 1)
+        rv = raw.C_EncryptInit(sh, mech_simple(CKM_AES_ECB).byref(), key)
+        yield "C_EncryptInit", rv
+        if rv == CKR_OK:
+            block = (ctypes.c_ubyte * 16)()
+            out_len = CK_ULONG(16)
+            out = (ctypes.c_ubyte * 16)()
+            yield "C_Encrypt", raw.C_Encrypt(sh, block, 16, out, ctypes.byref(out_len))
+
+    for operation, rv in use_key():
+        if rv != CKR_OK:
+            print(f"SETUP_XFAIL:{operation} from another session before the close: {ckr_name(rv)}")
+            return
+    rv = raw.C_CloseSession(owner)
+    if rv != CKR_OK:
+        print(f"SETUP_XFAIL:C_CloseSession of the owner session: {ckr_name(rv)}")
+        return
+    # Create nothing from here on: a new object could take over the old handle.
+    for operation, rv in use_key():
+        print(f"{operation}:0x{rv:08x}", flush=True)
+    print("OK")
+
+
 def _run_ecdsa_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """EC private key destroyed between C_SignInit(CKM_ECDSA) and C_Sign."""
     raw = ctx.raw
@@ -834,6 +877,7 @@ _DISPATCH: dict[str, Callable[[ProbeContext, dict[str, Any]], None]] = {
     "verify": _run_verify,
     "derive": _run_derive,
     "cross_session": _run_cross_session,
+    "closed_session": _run_closed_session,
     "ecdsa_sign": _run_ecdsa_sign,
     "rsa_decrypt": _run_rsa_decrypt,
 }

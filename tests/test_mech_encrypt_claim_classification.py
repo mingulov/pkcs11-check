@@ -177,7 +177,7 @@ def test_digest_sanctioned_refusal_returns_none(monkeypatch: pytest.MonkeyPatch)
         "digest_single",
         _raise(int(CKR_OPERATION_NOT_VALIDATED), "CKR_OPERATION_NOT_VALIDATED"),
     )
-    result = tmd._digest_or_xfail(_rs(), _digest_entry(), b"test")  # type: ignore[arg-type]
+    result = tmd._digest_or_xfail(_rs(), _digest_entry(), b"test", "reference", "x")  # type: ignore[arg-type]
     assert result is None
     assert notes and "CKR_OPERATION_NOT_VALIDATED" in notes[0]
 
@@ -190,7 +190,7 @@ def test_digest_unlisted_clean_ckr_xfails(monkeypatch: pytest.MonkeyPatch) -> No
         _raise(int(CKR_SESSION_HANDLE_INVALID), "CKR_SESSION_HANDLE_INVALID"),
     )
     with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
-        tmd._digest_or_xfail(_rs(), _digest_entry(), b"test")  # type: ignore[arg-type]
+        tmd._digest_or_xfail(_rs(), _digest_entry(), b"test", "reference", "x")  # type: ignore[arg-type]
 
 
 def test_digest_sanctioned_refusal_stops_test_early(monkeypatch: pytest.MonkeyPatch) -> None:

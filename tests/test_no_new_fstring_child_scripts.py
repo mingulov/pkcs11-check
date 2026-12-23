@@ -14,12 +14,6 @@ What is allowed (and why the gate still passes on the clean tree):
   inline script and are not flagged.
 - external-tool CLIs (openssl / p11-kit / ``/bin/sh -c <mint-cmd>``) -- these do
   not invoke ``sys.executable``, so they are not flagged.
-- ``test_threading.py`` -- the one legitimate remaining ``sys.executable -c``
-  child.  It runs a **static module-level constant** workload (not an f-string:
-  every parameter, including the PIN, travels via the child *environment*) in a
-  dedicated process that does its own ``C_Initialize(CKF_OS_LOCKING_OK)`` and
-  real OS threads -- something ``run_probe``'s single-shot probe model cannot
-  express.  It is sanctioned explicitly below.
 """
 
 from __future__ import annotations
@@ -40,9 +34,9 @@ _HELPER_MODULES = {
     # (the rv-trace wire-protocol parser moved to core/subprocess_trace.py — no longer here)
 }
 
-# Files with a sanctioned, reviewed inline ``sys.executable -c`` child.  See the
-# module docstring for why test_threading.py cannot use run_probe.
-_SANCTIONED = {"test_threading.py"}
+# Files with a sanctioned, reviewed inline ``sys.executable -c`` child. None is left:
+# test_threading.py, the last one, uses run_probe now.
+_SANCTIONED: frozenset[str] = frozenset()
 
 # Launchers removed by the migration -- a call to any of these is a regression.
 _REMOVED_LAUNCHERS = {
@@ -160,9 +154,8 @@ def test_no_inline_python_c_child_scripts() -> None:
 def test_sanctioned_files_still_contain_an_inline_child() -> None:
     """Each sanctioned file must still contain the inline child it is exempted for.
 
-    Prevents a stale exemption: if test_threading.py is ever migrated to
-    ``run_probe`` (or deleted), the sanction must be removed so the gate stays
-    tight for that filename.
+    Prevents a stale exemption: if such a file is migrated to ``run_probe`` (or
+    deleted), the sanction must be removed so the gate stays tight for that filename.
     """
     stale = []
     for name in _SANCTIONED:

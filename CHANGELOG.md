@@ -20,23 +20,27 @@ verdicts you may be used to seeing change; see "Changed".
   mechanism, the report says it is not advertised, the inventory check
   completed, the digest was not attempted and runtime support is
   unknown. A failed or inconsistent mechanism list is still an error.
+- New conformance checks for output buffers, key policy and object
+  lifetime. A provider that passed before can now get new failures or
+  expected failures from them:
+  - HMAC `C_Sign` and `C_SignFinal` with an output buffer that is too
+    small.
+  - `C_CopyObject` keeps the usage flags, `CKA_ALLOWED_MECHANISMS`,
+    `CKA_WRAP_TEMPLATE` and `CKA_UNWRAP_TEMPLATE` of the source key,
+    checked by reading them back and by using the copy.
+  - One attribute given twice with different values, in `C_CreateObject`
+    and in `C_UnwrapKey` with a key that has `CKA_UNWRAP_TEMPLATE`.
+  - `C_DeriveKey` with an HKDF base key, a second key to concatenate, or
+    an HKDF salt key that has `CKA_DERIVE` set to false. Using such a
+    salt key is only an expected failure, because the standard does not
+    name it.
+  - The handle of a session key, used from another session after the
+    session that created the key was closed.
 - Vector-case sharding no longer needs a calibration run:
   `plan-shards` splits files that declare independent vector cases (HMAC
   and SLH-DSA ACVP, and the AES CFB8, CFB128 and OFB cases) across
   workers using case counts, with `--vector-layout` to choose the
   placement.
-- `plan-shards` also splits the Wycheproof DSA and ECDSA files. All
-  vectors of one ECDSA curve, and each DSA vector file, stay together
-  and in order. These files keep their ordinary reports and give no
-  vector evidence. Such a plan uses schema 3, which older versions
-  refuse to read. `--whole-files` turns all splitting off. See
-  `docs/ci-sharding.md`.
-- A test that a rejected DSA verification ends the operation, next to
-  the existing RSA and ECDSA tests. It uses a published key, so it also
-  covers modules that only verify DSA.
-- `plan-shards` prints why it does not use a `--duration-history` file,
-  and `merge-shards --require-vectors` prints how many split-only cases
-  the requirement does not cover.
 - `merge-shards --case-junit` writes a case-level JUnit file for a
   planned merge.
 - Reviewing known classified cases: `--expected-failures` checks a short
@@ -46,6 +50,13 @@ verdicts you may be used to seeing change; see "Changed".
 - `merge-shards --record-vector-checks` and `--preserve-vector-checks`
   keep the exact vector cases that were checked, so a later plan with a
   different worker count or layout must still check each of them.
+- `pkcs11-check-report checks` shows what the digest tests really checked:
+  the right bytes, the length, or only that there was output. With
+  `--before` it lists tests that still pass but check less than before.
+- `test`, `profile` and `doctor` select the token with a PKCS#11 URI:
+  `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
+  it still has the same token before it uses it. `info --show-uri` prints a
+  URI for each token. See "Selecting a token" in `docs/commands.md`.
 - Profile files can be planned into shards (`plan-shards
   --profile-target`). These shards are whole-file, read-only and use no
   credentials.
@@ -77,6 +88,9 @@ These can move verdicts in an existing report.
   decrypt flag for that mechanism.
 - On SoftHSM2, the AES key-wrap flag check moved from pass to expected
   failure for the same reason.
+- A `CKM_HKDF_DATA` case that gives the salt as a key is now skipped
+  instead of reported as an expected failure when the module answers
+  `CKR_MECHANISM_PARAM_INVALID`: it does not support that form of salt.
 - An interface entry outside the selected function table is skipped
   instead of passing. On SoftHSM2, 36 such entries moved from pass to
   skip.
@@ -102,16 +116,9 @@ These can move verdicts in an existing report.
   from pass to skip on every provider tried: ECDSA, which has no vectors
   in this check, and, where the module offers them, ECDSA with a hash and
   EdDSA, which sign their inputs but have no reference comparison.
-- A known-answer case that is blocked because the module left an earlier
-  operation active, and cannot cancel it, now fails with a finding that
-  names that operation. The case then runs again on a new session and its
-  own result is recorded too.
 
 ### Fixed
 
-- An invalid signature that a module accepts is no longer reported only as
-  a low-severity expected failure when an earlier operation, left active
-  by the module, blocked the first attempt at that case.
 - A run that was interrupted, ended with an error, stopped at a failure
   or left out a file on `--resume` could still report
   `"incomplete": false`. It is now incomplete in every report format,
@@ -125,6 +132,10 @@ These can move verdicts in an existing report.
 - The re-initialize and session-object checks ignored a failed
   `C_Finalize` or `C_CloseSession`, and accepted a session opened before
   `C_Finalize` as still valid. Each is now reported.
+- With `--slot` above 0, tests that run in a child process used the first
+  token: they logged in there with the selected token's PIN and spent its
+  PIN attempts. They now use the selected token, so results for these tests
+  can change.
 - The check that a session object disappears with its session deleted
   every object the module's search returned. It now deletes only
   the object it created.

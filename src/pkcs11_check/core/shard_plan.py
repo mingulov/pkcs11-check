@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core.preflight import (
     CapabilityCatalogEntryV1,
     CapabilityIdentityV1,
@@ -1100,7 +1101,7 @@ def build_shard_plan(
         staging.chmod(0o755)
         if out_dir.exists():
             raise ShardPlanError(f"plan output already exists: {out_dir}")
-        os.replace(staging, out_dir)
+        replace_when_free(staging, out_dir)
     except BaseException:
         import shutil
 
