@@ -31,7 +31,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm_message_generated_nonce,
     mech_gcm_message_generated_iv,
 )
-from pkcs11_check.raw.recipes import _cancel_operation, read_attributes, to_ubyte_buf
+from pkcs11_check.raw.recipes import _cancel_operation, gen_aes_key, to_ubyte_buf, told_attribute
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -51,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKF_SERIAL_SESSION,
     CKG,
     CKG_GENERATE,
+    CKK_AES,
     CKM,
     CKM_AES_CCM,
     CKM_AES_GCM,
@@ -59,15 +60,17 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_COUNT,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
-from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
+from pkcs11_check.testcases._generated_key import import_refused, secret_key_with_known_value
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, import_secret_key_negotiated
 
 IV_LEN = 12
 TAG_LEN = 16
 #: What the IV buffer holds before each call, so that one the module never wrote shows it.
 #: CKG_GENERATE_COUNTER_XOR takes it as its input, which must not vary from call to call.
 PATTERN = bytes(range(0xA1, 0xA1 + IV_LEN))
+KEY_VALUE = bytes(range(32))
 PLAINTEXT = b"one plaintext for every message!"
 AAD = b"generated-iv-aad"
 
@@ -195,31 +198,49 @@ def check_second_wrap(
     )
 
 
+class _NoImportError(Exception):
+    """The module has no C_CreateObject."""
+
+
+def _no_import(function: str, code: str) -> None:
+    raise _NoImportError(f"{function}: {code}")
+
+
 def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
-    """Generate a fresh AES key, and read its value where the module shows it."""
-    key = gen_aes_key_or_xfail(
-        rs,
-        256,
-        attrs={
-            CKA_TOKEN: False,
-            CKA_ENCRYPT: True,
-            CKA_DECRYPT: True,
-            CKA_SENSITIVE: False,
-            CKA_EXTRACTABLE: True,
-        },
-        purpose=f"{case.name} generated-IV key",
-    )
-    value = attr_or_record(
-        read_attributes(rs.raw, rs.sh, key, [CKA_VALUE]),
-        CKA_VALUE,
-        label=f"{case.name}: generated-IV key CKA_VALUE readback",
-        reason="not_operational",
-        inherit_mechanism=False,
-    )
-    # Without the value the outputs still show a repeat; only the reported IV stays unproven.
-    if value is MISSING_ATTRIBUTE or not isinstance(value, bytes) or len(value) != 32:
-        return key, None
-    return key, value
+    """An AES-256 key, and its value where it is known.
+
+    Imported, or generated where the module refuses that. A token that has only sensitive keys
+    still gets the check: the outputs show a repeat without the value.
+    """
+    attrs: dict[Any, Any] = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
+    purpose = f"{case.name} generated-IV key"
+    ask_readable = False
+    try:
+        return secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key_negotiated(
+                rs, CKK_AES, KEY_VALUE, attrs=attrs, purpose=purpose, on_unsupported=_no_import
+            ),
+            key_type=CKK_AES,
+            value=KEY_VALUE,
+            attrs=attrs,
+        )
+    except _NoImportError:
+        ask_readable = True
+    except CkrAssertionError as exc:
+        if not import_refused(exc):
+            raise  # otherwise a readable generated key was refused too
+    if ask_readable:
+        readable = {**attrs, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
+        try:
+            key = gen_aes_key(rs.raw, rs.sh, 256, attrs=readable)
+        except CkrAssertionError as exc:
+            if not is_clean_refusal(exc):
+                raise
+        else:
+            value = told_attribute(rs.raw, rs.sh, key, CKA_VALUE)
+            return key, value if isinstance(value, bytes) and len(value) == 32 else None
+    return gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose=purpose), None
 
 
 def _encrypt(
@@ -432,6 +453,13 @@ def check_generated_ivs(
         if second:
             close_session_quietly(rs.raw, second)
     C.raise_strongest(judge(case, generator, messages, key_value=key_value, fixed_bits=fixed_bits))
+    if key_value is None and messages:
+        note(
+            f"{case.name} {generator}: the module does not show the value of the key, so "
+            f"the IV in {case.iv_field} was not checked against the one that was used",
+            ComplianceLevel.STANDARD,
+            reference=_SPEC_REF,
+        )
     if isinstance(stopped, _RefusedError):
         _judge_refusal(stopped, case, generator, fixed_bits, worked=bool(messages))
     elif isinstance(stopped, CkrAssertionError):

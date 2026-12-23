@@ -12,7 +12,9 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check import compliance
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import ever_accepted
 from pkcs11_check.testcases import _generated_iv as giv
 from pkcs11_check.testcases import test_mech_message as message_tests
 
@@ -23,8 +25,13 @@ CASES = pytest.mark.parametrize("case", [giv.GCM, giv.CCM], ids=lambda case: cas
 @pytest.fixture(autouse=True)
 def _clear_classifications() -> Iterator[None]:
     C.clear()
+    compliance.clear_notes()
+    before = set(ever_accepted)
     yield
     C.clear()
+    compliance.clear_notes()
+    ever_accepted.clear()
+    ever_accepted.update(before)
 
 
 class Module:
@@ -400,3 +407,81 @@ def test_writeback_accepts_zero_and_names_a_wrong_iv(
         test(rs)
     (record,) = C.get_records()
     assert outcome in record.label
+
+
+# --- the key of the check: imported, or else generated, readable or not ---
+
+
+class _KeyModule:
+    """Refuses imports with ``import_rv``; generates readable keys only if ``readable``."""
+
+    def __init__(self, import_rv: int, *, readable: bool) -> None:
+        self.import_rv, self.readable = import_rv, readable
+        self.asked: list[bool] = []
+        self.destroyed: list[int] = []
+
+    def C_CreateObject(self, _sh: int, _t: Any, _n: int, key: Any) -> int:  # noqa: N802
+        ctypes.cast(key, ctypes.POINTER(ck.CK_OBJECT_HANDLE))[0] = 5
+        return self.import_rv
+
+    def C_GenerateKey(self, _sh: int, _m: Any, attrs: Any, n: int, key: Any) -> int:  # noqa: N802
+        entries = ctypes.cast(attrs, ctypes.POINTER(ck.CK_ATTRIBUTE))
+        wants_value = any(int(entries[i].type) == ck.CKA_SENSITIVE for i in range(n))
+        self.asked.append(wants_value)
+        if wants_value and not self.readable:
+            return int(ck.CKR_TEMPLATE_INCONSISTENT)
+        ctypes.cast(key, ctypes.POINTER(ck.CK_OBJECT_HANDLE))[0] = 6
+        return 0
+
+    def C_DestroyObject(self, _sh: int, key: int) -> int:  # noqa: N802
+        self.destroyed.append(int(key))
+        return 0
+
+
+def _make_key(monkeypatch: pytest.MonkeyPatch, module: _KeyModule) -> tuple[int, bytes | None]:
+    from pkcs11_check.testcases import _generated_key
+
+    def told(_raw: Any, _sh: int, _key: int, attribute: int) -> Any:
+        return KEY if attribute == ck.CKA_VALUE and module.asked[-1] else None
+
+    monkeypatch.setattr(giv, "told_attribute", told)
+    monkeypatch.setattr(_generated_key, "told_attribute", told)
+    rs: Any = SimpleNamespace(
+        raw=module, sh=1, refused_imports={}, has_mechanism=lambda _name: True
+    )
+    return giv.make_key(rs, giv.GCM)
+
+
+def test_the_key_is_imported_where_the_module_takes_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _KeyModule(0, readable=True)
+    assert _make_key(monkeypatch, module) == (5, giv.KEY_VALUE)
+    assert module.asked == []
+
+
+@pytest.mark.parametrize("rv", [ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_FUNCTION_NOT_SUPPORTED])
+@pytest.mark.parametrize("readable", [True, False])
+def test_a_module_without_import_gets_a_generated_key(
+    monkeypatch: pytest.MonkeyPatch, rv: int, readable: bool
+) -> None:
+    """Also a token that has only sensitive keys is checked: the outputs still show a repeat."""
+    module = _KeyModule(int(rv), readable=readable)
+    assert _make_key(monkeypatch, module) == (6, KEY if readable else None)
+    assert module.asked == ([True] if readable else [True, False])
+
+
+def test_a_broken_import_is_not_routed_around(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _KeyModule(int(ck.CKR_DEVICE_ERROR), readable=True)
+    with pytest.raises(AssertionError):
+        _make_key(monkeypatch, module)
+    assert module.asked == []
+
+
+@CASES
+def test_a_reported_iv_that_could_not_be_checked_is_said(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase
+) -> None:
+    module = Module(case)
+    module.key_visible = False
+    assert run(monkeypatch, module) == ("pass", [])
+    (note,) = compliance.get_notes()
+    assert f"{case.iv_field} was not checked" in note.description
