@@ -42,6 +42,7 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
     CK_OBJECT_HANDLE,
@@ -163,7 +164,8 @@ class Workload:
         found, count = (CK_OBJECT_HANDLE * 4)(), CK_ULONG(0)
         _call(self.raw, "C_FindObjects", session, found, 4, byref(count))
         _call(self.raw, "C_FindObjectsFinal", session)
-        return [int(handle) for handle in found[: count.value]]
+        # A module may return the object under a new handle.
+        return with_known_handles(self.raw, session, found[: count.value], (self.key,))
 
 
 def run_threads(

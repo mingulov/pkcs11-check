@@ -42,8 +42,9 @@ prepared independent SoftHSM2 test instances.
    `--worker-config FILE --workers N`
    ([commands.md](commands.md#using-several-tokens-at-once)). Select them
    with `slot`; `uri` is refused in planned shards. The plan does not
-   change, and merge treats such a shard like any other. `--isolation file`
-   is still required.
+   change, and merge treats such a shard like any other. The merged result
+   does not say which token ran a file; the `workers` field in the shard's
+   own `results.json` does.
 3. **Merge** (one job, runs even when workers failed):
    `pkcs11-check merge-shards --plan PLAN_DIR SHARD_DIR…
    --output MERGED_DIR` (`--plan` takes the bundle directory or the
@@ -133,7 +134,8 @@ For a first run with the prepared data and compatible disposable workers:
 pkcs11-check plan-shards --module "$MODULE" --shards 3 \
   --runtime-equivalence-sha256 "$RUNTIME" --match test_acvp_hmac --out plan
 pkcs11-check inspect-plan plan
-# Run the three normal planned workers from step 2 above, indices 0, 1, 2.
+# Run the three planned workers from step 2 above, indices 0, 1, 2, each with
+# the same --match test_acvp_hmac.
 pkcs11-check merge-shards --plan plan attempt-0 attempt-1 attempt-2 \
   --require-vectors applicable --output merged
 ```

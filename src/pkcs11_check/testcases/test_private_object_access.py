@@ -21,13 +21,14 @@ from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_labeled,
     destroy_quietly,
     find_objects,
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
-    CK_ATTRIBUTE,
     CK_SESSION_INFO,
     CK_ULONG,
     CKA_CLASS,
@@ -45,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
+    CKR_SESSION_COUNT,
     CKR_USER_ALREADY_LOGGED_IN,
     CKS_RO_USER_FUNCTIONS,
     CKS_RW_SO_FUNCTIONS,
@@ -58,6 +60,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     get_pin_bytes,
+    skip_if_token_write_protected,
     skip_unless_create_object_supported,
 )
 
@@ -74,27 +77,13 @@ def _login_user(rs: Any, pin: bytes) -> None:
         xfail_as("not_operational", label="normal user login", operation="C_Login", actual=rv)
 
 
-def _read(raw: Any, sh: int, handle: int, attribute: int) -> bytes | None:
-    """The attribute value the session obtains, or None when it is refused."""
-    attr = CK_ATTRIBUTE(attribute, None, 0)
-    if raw.C_GetAttributeValue(sh, handle, ctypes.byref(attr), 1) != CKR_OK:
-        return None
-    if attr.ulValueLen > 4096:
-        return None
-    buffer = (ctypes.c_ubyte * attr.ulValueLen)()
-    attr.pValue = ctypes.cast(buffer, ctypes.c_void_p)
-    if raw.C_GetAttributeValue(sh, handle, ctypes.byref(attr), 1) != CKR_OK:
-        return None
-    return bytes(buffer)[: attr.ulValueLen]
-
-
 def _use(raw: Any, sh: int, handle: int, kind: str) -> tuple[int, bytes]:
     """Use the object as its owner would: (CK_RV, what the use produced).
 
     AES-ECB and RSA PKCS#1 v1.5 are deterministic, so the output names the key.
     """
     if kind == "data":
-        value = _read(raw, sh, handle, CKA_VALUE)
+        value = read_or_none(raw, sh, handle, CKA_VALUE)
         return (-1, b"") if value is None else (int(CKR_OK), value)
     secret = kind == "secret_key"
     mech = mech_simple(CKM_AES_ECB if secret else CKM_SHA256_RSA_PKCS)
@@ -153,6 +142,7 @@ def test_private_object_is_closed_to(
     rs = p11_raw_session
     if kind in _MECHANISMS and not rs.has_mechanism(_MECHANISMS[kind]):
         pytest.skip(f"CKM_{_MECHANISMS[kind]} not supported")
+    skip_if_token_write_protected(rs.raw, rs.slot_id)
     label = new_object_label()
     name = {"public": "public session", "so": "security officer session"}[viewer]
     context = f"private {kind.replace('_', ' ')} in a {name}"
@@ -182,7 +172,7 @@ def test_private_object_is_closed_to(
             )
         rv, expected = _use(rs.raw, rs.sh, owned, kind)
         if (
-            owned not in find_objects(rs.raw, rs.sh, search)
+            owned not in find_objects(rs.raw, rs.sh, search, known=(owned,))
             or rv != CKR_OK
             or (kind == "data" and expected != _MARKER)
         ):
@@ -199,7 +189,7 @@ def test_private_object_is_closed_to(
                 officer_logout = int(rs.raw.C_Logout(other))
         else:
             officer_logout = None
-            other = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+            other = _second_session(rs)
             try:
                 breaches = _attempts(rs, other, kind, label, search, owned, expected)
             finally:
@@ -220,7 +210,17 @@ def test_private_object_is_closed_to(
     finally:
         # After a logout the old private handle may be dead or reused, so search again.
         stale = {owned} if logged_out else set()
-        _cleanup(rs, pin, search, set(handles) - stale, context)
+        _cleanup(rs, pin, search, label, set(handles) - stale, context)
+
+
+def _second_session(rs: Any) -> int:
+    """A session besides the owner's; a token may have no more than one."""
+    try:
+        return open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+    except CkrAssertionError as exc:
+        if exc.rv == CKR_SESSION_COUNT:
+            pytest.skip("the token gives only one session")
+        raise
 
 
 def _logout(rs: Any, context: str) -> None:
@@ -245,7 +245,7 @@ def _assert_logged_out(rs: Any, context: str, logged_in: tuple[int, ...]) -> Non
         )
 
 
-def _cleanup(rs: Any, pin: bytes, search: Any, handles: set[int], context: str) -> None:
+def _cleanup(rs: Any, pin: bytes, search: Any, label: str, handles: set[int], context: str) -> None:
     """Destroy the objects as the user; a refused re-login is recorded.
 
     The record does not replace a failure already decided. A refused PIN is not tried
@@ -265,7 +265,8 @@ def _cleanup(rs: Any, pin: bytes, search: Any, handles: set[int], context: str) 
         rs.raw.C_CloseAllSessions(rs.slot_id)
         extra = sh = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
         rv = rs.raw.C_Login(sh, CKU_USER, buffer, len(pin))
-    for handle in {*find_objects(rs.raw, sh, search), *handles}:
+    done = destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, search), label)
+    for handle in handles.difference(done):
         destroy_quietly(rs.raw, sh, handle)
     if extra:
         rs.raw.C_CloseSession(extra)
@@ -294,7 +295,7 @@ def _attempts(
         breaches.append("the search returned it")
     for handle, how in [*((h, "a found handle") for h in found), (old, "the old handle")]:
         # Only an object that still shows our label is ours: handle numbers may be reused.
-        seen = _read(rs.raw, sh, handle, CKA_LABEL) == label.encode()
+        seen = read_or_none(rs.raw, sh, handle, CKA_LABEL) == label.encode()
         if seen:
             breaches.append(f"{how} reads its label")
         # A use that gives the owner's own output proves the object even without the label.

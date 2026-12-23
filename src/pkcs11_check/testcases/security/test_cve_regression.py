@@ -23,6 +23,7 @@ from pkcs11_check.raw.pack import attr_bool, attr_bytes, mech_simple, template
 from pkcs11_check.raw.recipes import (
     create_object,
     decrypt_single,
+    destroy_labeled,
     destroy_quietly,
     encrypt_single,
     find_objects,
@@ -801,8 +802,7 @@ class TestSessionObjectsAfterLogout:
         tmpl2 = template(attr_bytes(CKA_LABEL, private_label))
         found_after = find_objects(rs.raw, rs.sh, tmpl2)
         if len(found_after) > 0:
-            for h in found_after:
-                destroy_quietly(rs.raw, rs.sh, h)
+            destroy_labeled(rs.raw, rs.sh, found_after, private_label)
         _assert_post_relogin_presence(
             found=len(found_after) > 0,
             must_exist=False,
@@ -875,8 +875,7 @@ class TestSessionObjectsAfterLogout:
                 "legitimately remain",
             )
             # Cleanup surviving objects
-            for h in found_default:
-                destroy_quietly(rs.raw, rs.sh, h)
+            destroy_labeled(rs.raw, rs.sh, found_default, default_label)
 
 
 class TestROCAFingerprint:

@@ -27,6 +27,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
@@ -562,9 +563,9 @@ _QC7_HANDLE_SENTINEL = 0x51515151
 _KNOWN_RSA_CACHE: dict[str, tuple[int, bytes, bytes]] = {}
 
 
-def _qc7_inventory(rs: Any) -> list[int]:
+def _qc7_inventory(rs: Any, known: tuple[int, ...] = ()) -> list[int]:
     """All currently visible object handles (exhaustive unfiltered search)."""
-    return find_objects_exhaustive(rs.raw, rs.sh)
+    return find_objects_exhaustive(rs.raw, rs.sh, known=known)
 
 
 def _qc7_handle_class(
@@ -850,9 +851,14 @@ class TestRSAModulusBits:
         )
         try:
             found = find_objects_exhaustive(
-                rs.raw, rs.sh, template(attr_bytes(CKA_LABEL, label_text.encode()))
+                rs.raw,
+                rs.sh,
+                template(attr_bytes(CKA_LABEL, label_text.encode())),
+                known=(*inventory_before, *returned(rv, int(handle.value))),
             )
-            inventory_after = _qc7_inventory(rs)
+            inventory_after = _qc7_inventory(
+                rs, (*inventory_before, *returned(rv, int(handle.value)), *found)
+            )
             before_set = set(inventory_before)
             new_handles = sorted(set(inventory_after) - before_set)
             handle_after = int(handle.value)

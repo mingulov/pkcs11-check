@@ -40,6 +40,7 @@ from pkcs11_check.raw.recipes import (
     gen_rsa_keypair as _raw_gen_rsa_keypair,
 )
 from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_UTF8CHAR,
@@ -475,7 +476,12 @@ class TestROTokenObjectMutation:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
                 tmpl = template_from_dict({CKA_LABEL: label})
-                found = find_objects(rs.raw, ro_sh, tmpl)
+                # Only an object that shows our label may be risked.
+                found = [
+                    handle
+                    for handle in find_objects(rs.raw, ro_sh, tmpl)
+                    if read_or_none(rs.raw, ro_sh, handle, CKA_LABEL) == label.encode()
+                ]
                 assert len(found) >= 1, "Token object not found in RO session"
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
                 classify_negative_rv(
@@ -741,7 +747,12 @@ class TestROExactCKR:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
                 tmpl = template_from_dict({CKA_LABEL: label})
-                found = find_objects(rs.raw, ro_sh, tmpl)
+                # Only an object that shows our label may be risked.
+                found = [
+                    handle
+                    for handle in find_objects(rs.raw, ro_sh, tmpl)
+                    if read_or_none(rs.raw, ro_sh, handle, CKA_LABEL) == label.encode()
+                ]
                 assert len(found) >= 1, "Token object not found in RO session"
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
                 classify_negative_rv(

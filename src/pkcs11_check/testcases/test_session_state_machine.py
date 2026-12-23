@@ -42,6 +42,7 @@ from pkcs11_check.raw.recipes import (
     create_object as _raw_create_object,
 )
 from pkcs11_check.raw.recipes import (
+    destroy_labeled,
     destroy_quietly,
     digest_single,
     find_objects,
@@ -196,13 +197,15 @@ def _logout_safe(raw: Any, sh: int) -> None:
     _ = rv
 
 
-def _cleanup_owned_token_object(raw: Any, sh: int, pin_bytes: bytes | None, tmpl: Any) -> None:
+def _cleanup_owned_token_object(
+    raw: Any, sh: int, pin_bytes: bytes | None, tmpl: Any, label: str
+) -> None:
     """Best-effort destroy of an owned private token object (P1).
 
     Token objects survive logout and session close, so a terminal
     verdict must not leak them. The object is reacquired by exact
     template -- relogging in first when it is invisible in the public
-    state -- and everything found is destroyed. A cleanup failure is
+    state -- and everything found with its label is destroyed. A cleanup failure is
     noted on the primary exception when one is in flight and otherwise
     raised, so the primary finding is never masked and a leak is never
     silent.
@@ -213,8 +216,7 @@ def _cleanup_owned_token_object(raw: Any, sh: int, pin_bytes: bytes | None, tmpl
         if not found:
             _login_user_raw(raw, sh, pin_bytes)
             found = find_objects(raw, sh, tmpl)
-        for handle in found:
-            destroy_quietly(raw, sh, handle)
+        destroy_labeled(raw, sh, found, label)
     except Exception as exc:  # cleanup must never mask the primary verdict
         if pending is None:
             raise
@@ -334,8 +336,7 @@ class TestLoginStateTransitions:
             # Re-login to clean up
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             tmpl2 = template_from_dict({CKA_LABEL: label})
-            for h in find_objects(rs.raw, test_sh, tmpl2):
-                destroy_quietly(rs.raw, test_sh, h)
+            destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, tmpl2), label)
         finally:
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
@@ -623,8 +624,7 @@ class TestConcurrentSessionLogin:
             # Re-login to clean up
             _login_user_raw(rs.raw, s1, pin_bytes)
             tmpl2 = template_from_dict({CKA_LABEL: label})
-            for h in find_objects(rs.raw, s1, tmpl2):
-                destroy_quietly(rs.raw, s1, h)
+            destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl2), label)
         finally:
             _logout_safe(rs.raw, s1)
             close_session_quietly(rs.raw, s2)
@@ -1367,8 +1367,7 @@ class TestLogoutEffects:
                     CKA_LABEL: label,
                 }
             )
-            for h in find_objects(rs.raw, test_sh, tmpl2):
-                destroy_quietly(rs.raw, test_sh, h)
+            destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, tmpl2), label)
         finally:
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
@@ -1467,9 +1466,9 @@ class TestLogoutEffects:
                 tmpl_priv = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: priv_label})
                 tmpl_pub = template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: pub_label})
                 tmpl_tok = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: tok_label})
-                assert priv_h in find_objects(rs.raw, s1, tmpl_priv)
-                assert pub_h in find_objects(rs.raw, s2, tmpl_pub)
-                assert tok_h in find_objects(rs.raw, s2, tmpl_tok)
+                assert priv_h in find_objects(rs.raw, s1, tmpl_priv, known=(priv_h,))
+                assert pub_h in find_objects(rs.raw, s2, tmpl_pub, known=(pub_h,))
+                assert tok_h in find_objects(rs.raw, s2, tmpl_tok, known=(tok_h,))
 
                 # Stage held-open operations for the observation legs.
                 find_staged = _stage_held_open_find(rs.raw, s1)
@@ -1582,10 +1581,8 @@ class TestLogoutEffects:
                         want_class=int(CKO_SECRET_KEY),
                         want_label=tok_label,
                     )
-                for h in found_pub:
-                    destroy_quietly(rs.raw, s2, h)
-                for h in found_tok:
-                    destroy_quietly(rs.raw, s1, h)
+                destroy_labeled(rs.raw, s2, found_pub, pub_label)
+                destroy_labeled(rs.raw, s1, found_tok, tok_label)
                 tok_cleaned = True
             finally:
                 if tok_created and not tok_cleaned and tok_label is not None:
@@ -1594,6 +1591,7 @@ class TestLogoutEffects:
                         s1,
                         pin_bytes,
                         template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: tok_label}),
+                        tok_label,
                     )
                 _logout_safe(rs.raw, s2)
                 close_session_quietly(rs.raw, s2)
@@ -1802,8 +1800,7 @@ class TestSessionCloseEffects:
             tmpl = template_from_dict({CKA_LABEL: label})
             found = find_objects(rs.raw, s2, tmpl)
             assert len(found) >= 1, "Token object did not survive session close"
-            for h in found:
-                destroy_quietly(rs.raw, s2, h)
+            destroy_labeled(rs.raw, s2, found, label)
         finally:
             _logout_safe(rs.raw, s2)
             close_session_quietly(rs.raw, s2)

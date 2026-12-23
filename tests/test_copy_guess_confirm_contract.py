@@ -311,7 +311,7 @@ def test_inventory_object_set_unfiltered(monkeypatch: pytest.MonkeyPatch) -> Non
 
     seen: list[Any] = []
 
-    def _find(_raw: Any, _sh: int, tmpl: Any) -> list[int]:
+    def _find(_raw: Any, _sh: int, tmpl: Any, *, known: Any = ()) -> list[int]:
         seen.append(tmpl)
         return [9]
 
@@ -359,7 +359,7 @@ def test_guess_legs_session_delta_proves_creation(monkeypatch: pytest.MonkeyPatc
 
     pages = iter([[9], [9, 200], [9], [9]])
 
-    def _find(_raw: Any, _sh: int, _tmpl: Any) -> list[int]:
+    def _find(_raw: Any, _sh: int, _tmpl: Any, *, known: Any = ()) -> list[int]:
         return next(pages)
 
     def _refuse(_raw: Any, _sh: int, _handle: int, _attrs: Any) -> int:
@@ -392,7 +392,7 @@ def test_guess_legs_token_delta_without_correlation_is_unproved(
 
     pages = iter([[9], [9, 200], [9], [9]])
 
-    def _find(_raw: Any, _sh: int, _tmpl: Any) -> list[int]:
+    def _find(_raw: Any, _sh: int, _tmpl: Any, *, known: Any = ()) -> list[int]:
         return next(pages)
 
     def _refuse(_raw: Any, _sh: int, _handle: int, _attrs: Any) -> int:
@@ -428,7 +428,7 @@ def test_guess_legs_unreadable_delta_is_unproved(monkeypatch: pytest.MonkeyPatch
 
     pages = iter([[9], [9, 200], [9], [9]])
 
-    def _find(_raw: Any, _sh: int, _tmpl: Any) -> list[int]:
+    def _find(_raw: Any, _sh: int, _tmpl: Any, *, known: Any = ()) -> list[int]:
         return next(pages)
 
     def _refuse(_raw: Any, _sh: int, _handle: int, _attrs: Any) -> int:
@@ -461,7 +461,7 @@ def test_inventory_object_set_retains_refusal_rv(monkeypatch: pytest.MonkeyPatch
     """R3F3: a refused inventory returns (None, rv); validity grades in the judge."""
     import pkcs11_check.testcases.test_keymgmt as km
 
-    def _refuse(_raw: Any, _sh: int, _tmpl: Any) -> list[int]:
+    def _refuse(_raw: Any, _sh: int, _tmpl: Any, *, known: Any = ()) -> list[int]:
         raise CkrAssertionError("inventory refused", 0x80000001)
 
     monkeypatch.setattr(km, "find_objects_exhaustive", _refuse)
@@ -476,7 +476,7 @@ def test_vendor_inventory_does_not_mask_sibling_leg(monkeypatch: pytest.MonkeyPa
     attempts: list[dict[Any, Any]] = []
     finds: list[Any] = [CkrAssertionError("inventory refused", 0x80000001), [9], [9]]
 
-    def _find(_raw: Any, _sh: int, _tmpl: Any) -> list[int]:
+    def _find(_raw: Any, _sh: int, _tmpl: Any, *, known: Any = ()) -> list[int]:
         item = finds.pop(0)
         if isinstance(item, BaseException):
             raise item
@@ -601,7 +601,7 @@ def test_recycled_handle_leak_still_fails(monkeypatch: pytest.MonkeyPatch) -> No
     finds = iter([set(), set(), {101}])
     copies = iter([101, CkrAssertionError("copy refused", CKR_ATTRIBUTE_READ_ONLY)])
 
-    def _find(_raw: Any, _sh: int, _tmpl: Any) -> list[int]:
+    def _find(_raw: Any, _sh: int, _tmpl: Any, *, known: Any = ()) -> list[int]:
         return list(next(finds))
 
     def _copy(_raw: Any, _sh: int, _handle: int, _attrs: Any) -> int:

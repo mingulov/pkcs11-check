@@ -37,6 +37,7 @@ from pkcs11_check.raw.recipes import (
     create_object,
     decrypt_single,
     derive_key,
+    destroy_labeled,
     destroy_quietly,
     digest_single,
     encrypt_single,
@@ -621,8 +622,7 @@ class TestPublicSessionVisibility:
                     CKA_LABEL: label,
                 }
             )
-            for h in find_objects(rs.raw, cleanup_sh, tmpl2):
-                destroy_quietly(rs.raw, cleanup_sh, h)
+            destroy_labeled(rs.raw, cleanup_sh, find_objects(rs.raw, cleanup_sh, tmpl2), label)
         finally:
             _logout_safe(rs.raw, cleanup_sh)
             close_session_quietly(rs.raw, cleanup_sh)
@@ -671,8 +671,12 @@ class TestPublicSessionVisibility:
         cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
         try:
             _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-            for h in find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})):
-                destroy_quietly(rs.raw, cleanup_sh, h)
+            destroy_labeled(
+                rs.raw,
+                cleanup_sh,
+                find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})),
+                label,
+            )
         finally:
             _logout_safe(rs.raw, cleanup_sh)
             close_session_quietly(rs.raw, cleanup_sh)
@@ -739,8 +743,7 @@ class TestUserSessionCapabilities:
             assert len(found) >= 1, "Private object not visible in USER session"
 
             # Cleanup
-            for h in found:
-                destroy_quietly(rs.raw, s1, h)
+            destroy_labeled(rs.raw, s1, found, label)
         finally:
             _logout_safe(rs.raw, s1)
             close_session_quietly(rs.raw, s1)
@@ -776,8 +779,7 @@ class TestUserSessionCapabilities:
             )
             found = find_objects(rs.raw, s1, tmpl)
             assert len(found) >= 1, "Public object not visible in USER session"
-            for h in find_objects(rs.raw, s1, tmpl):
-                destroy_quietly(rs.raw, s1, h)
+            destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl), label)
         finally:
             _logout_safe(rs.raw, s1)
             close_session_quietly(rs.raw, s1)
@@ -987,8 +989,12 @@ class TestSOSessionCapabilities:
             cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
             try:
                 _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-                for h in find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})):
-                    destroy_quietly(rs.raw, cleanup_sh, h)
+                destroy_labeled(
+                    rs.raw,
+                    cleanup_sh,
+                    find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})),
+                    label,
+                )
             finally:
                 _logout_safe(rs.raw, cleanup_sh)
                 close_session_quietly(rs.raw, cleanup_sh)
@@ -2385,12 +2391,14 @@ class TestAccessLevelMatrix:
         cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
         try:
             _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-            for h in find_objects(
+            destroy_labeled(
                 rs.raw,
                 cleanup_sh,
-                template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label}),
-            ):
-                destroy_quietly(rs.raw, cleanup_sh, h)
+                find_objects(
+                    rs.raw, cleanup_sh, template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label})
+                ),
+                label,
+            )
         finally:
             _logout_safe(rs.raw, cleanup_sh)
             close_session_quietly(rs.raw, cleanup_sh)
@@ -2440,8 +2448,12 @@ class TestAccessLevelMatrix:
         cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
         try:
             _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-            for h in find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})):
-                destroy_quietly(rs.raw, cleanup_sh, h)
+            destroy_labeled(
+                rs.raw,
+                cleanup_sh,
+                find_objects(rs.raw, cleanup_sh, template_from_dict({CKA_LABEL: label})),
+                label,
+            )
         finally:
             _logout_safe(rs.raw, cleanup_sh)
             close_session_quietly(rs.raw, cleanup_sh)
@@ -2707,8 +2719,12 @@ class TestPublicSessionRestrictions:
             if created is not None:
                 destroy_quietly(rs.raw, s1, created)
             else:
-                for h in find_objects(rs.raw, s1, template_from_dict({CKA_LABEL: label})):
-                    destroy_quietly(rs.raw, s1, h)
+                destroy_labeled(
+                    rs.raw,
+                    s1,
+                    find_objects(rs.raw, s1, template_from_dict({CKA_LABEL: label})),
+                    label,
+                )
             close_session_quietly(rs.raw, s1)
 
     def test_public_can_create_non_private_data(
@@ -2761,8 +2777,7 @@ class TestPublicSessionRestrictions:
                     CKA_LABEL: label,
                 }
             )
-            for h in find_objects(rs.raw, s1, tmpl):
-                destroy_quietly(rs.raw, s1, h)
+            destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl), label)
         finally:
             close_session_quietly(rs.raw, s1)
 

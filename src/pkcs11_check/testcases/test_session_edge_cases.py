@@ -8,7 +8,7 @@ from __future__ import annotations
 import uuid
 from ctypes import byref
 from dataclasses import dataclass, field
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 import pytest
 
@@ -31,10 +31,13 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import read_or_none, with_known_handles
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
     CK_SESSION_INFO,
     CK_ULONG,
+    CKA_CLASS,
     CKA_EXTRACTABLE,
     CKA_LABEL,
     CKA_PRIVATE,
@@ -757,6 +760,28 @@ class TestStaleSessionHandles:
         )
 
 
+def _staged_among(
+    raw: Any, sh: int, hits: list[int], label: str
+) -> tuple[int, Literal["ours", "gone", "unknown"]] | None:
+    """The hit that is the staged session object, one that names nothing, or one not shown.
+
+    A handle number proves nothing: it may be reused, and a search that ignores its template
+    returns objects of the user. Only the unique label makes an object ours to destroy.
+    """
+    unknown: int | None = None
+    for handle in hits:
+        attr = CK_ATTRIBUTE(CKA_CLASS, None, 0)
+        if raw.C_GetAttributeValue(sh, handle, byref(attr), 1) == CKR_OBJECT_HANDLE_INVALID:
+            return handle, "gone"
+        token = read_or_none(raw, sh, handle, CKA_TOKEN)
+        shown = read_or_none(raw, sh, handle, CKA_LABEL)
+        if token == b"\x00" and shown == label.encode():
+            return handle, "ours"
+        if token is None or shown is None:
+            unknown = handle
+    return None if unknown is None else (unknown, "unknown")
+
+
 class TestActiveSearchInvalidation:
     """Active-search invalidation across session close (QC6c).
 
@@ -988,7 +1013,7 @@ class TestActiveSearchInvalidation:
                             "buffer": buffer_obs,
                         },
                     )
-                pre_hits = [int(pre_buf[i]) for i in range(raw_pre)]
+                pre_hits = with_known_handles(rs.raw, s1, pre_buf[:raw_pre], (key,))
             if rv_pre != CKR_OK or key not in pre_hits:
                 _raise_stale_staging(
                     label=label,
@@ -1118,8 +1143,29 @@ class TestActiveSearchInvalidation:
                             "final_rv": ckr_name(rv_fresh_final),
                         },
                     )
-                if staged in found:
-                    liveness_rv = int(rs.raw.C_DestroyObject(s2, staged))
+                if (hit := _staged_among(rs.raw, s2, found, search_label)) is not None:
+                    staged, state = hit
+                    if state == "unknown":
+                        xfail_as(
+                            "not_operational",
+                            label=label,
+                            operation="C_GetAttributeValue",
+                            mechanism=None,
+                            inherit_mechanism=False,
+                            expected="CKA_TOKEN and CKA_LABEL of the found object",
+                            actual="refused",
+                            summary=(
+                                f"{label}: object {staged} found after the reopen does not show "
+                                "whether it is the staged one"
+                            ),
+                            detail={"fresh_handle": s2, "staged_handle": staged, "found": found},
+                        )
+                    # Only our own object is ever destroyed.
+                    liveness_rv = int(
+                        rs.raw.C_DestroyObject(s2, staged)
+                        if state == "ours"
+                        else CKR_OBJECT_HANDLE_INVALID
+                    )
                     if liveness_rv == CKR_OK:
                         _fail_stale_search(
                             reason="self_contradiction",

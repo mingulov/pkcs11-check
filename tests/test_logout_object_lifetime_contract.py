@@ -532,7 +532,9 @@ def test_surviving_explicit_private_session_object_fails(
     post_login = raw.ops[login_at + 1 :]
     reads = [i for i, op in enumerate(post_login) if op.startswith("read:")]
     finds = [i for i, op in enumerate(post_login) if op.startswith("find:")]
-    assert reads and finds and max(reads) < min(finds)
+    # The cleanup after the last find reads the label of what it may destroy.
+    probes = [i for i in reads if i < max(finds)]
+    assert probes and finds and max(probes) < min(finds)
 
 
 def test_old_private_handle_usable_after_logout_fails() -> None:
@@ -1242,7 +1244,7 @@ def test_owned_token_cleanup_without_primary_raises_r6(
     monkeypatch.setattr(tssm, "find_objects", _boom_find)
 
     with pytest.raises(RuntimeError, match="cleanup find boom"):
-        tssm._cleanup_owned_token_object(object(), 1, b"1234", object())
+        tssm._cleanup_owned_token_object(object(), 1, b"1234", object(), "label")
 
 
 def test_token_label_unique_across_runs_p1() -> None:

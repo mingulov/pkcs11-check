@@ -26,6 +26,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     decrypt_single,
+    destroy_labeled,
     destroy_quietly,
     encrypt_single,
     find_objects,
@@ -131,8 +132,7 @@ class TestTokenObjectLifecycle:
             assert len(found) >= 1, f"Token object '{label}' not found in new session"
 
             # Cleanup
-            for h in found:
-                destroy_quietly(rs.raw, s2, h)
+            destroy_labeled(rs.raw, s2, found, label)
         finally:
             close_session_quietly(rs.raw, s2)
 

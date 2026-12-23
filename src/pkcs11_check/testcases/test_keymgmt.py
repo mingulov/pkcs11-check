@@ -5,7 +5,7 @@ Uses the raw PKCS#11 API via pkcs11_check.raw.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, NoReturn
 
 import pytest
@@ -885,7 +885,9 @@ def _check_copy_identity_override(
 _RSA_GUESS_MESSAGE = b"pkcs11-check guess-confirm probe"
 
 
-def _inventory_object_set(rs: Any, *, label: str) -> tuple[set[int] | None, int | None]:
+def _inventory_object_set(
+    rs: Any, *, label: str, known: Iterable[int] = ()
+) -> tuple[set[int] | None, int | None]:
     """Exhaustive all-object inventory; (None, rv) when the module refuses it.
 
     Unfiltered: a refused copy creating a token object must not hide
@@ -896,7 +898,7 @@ def _inventory_object_set(rs: Any, *, label: str) -> tuple[set[int] | None, int 
     never assumed absent.
     """
     try:
-        handles = find_objects_exhaustive(rs.raw, rs.sh, template_from_dict({}))
+        handles = find_objects_exhaustive(rs.raw, rs.sh, template_from_dict({}), known=known)
         return {int(handle) for handle in handles}, None
     except CkrAssertionError as exc:
         return None, exc.rv
@@ -1306,7 +1308,7 @@ def _run_guess_legs(
                 inventory_rvs.append(before_rv)
                 deltas.append(frozenset())
                 continue
-            after, after_rv = _inventory_object_set(rs, label=label)
+            after, after_rv = _inventory_object_set(rs, label=label, known=before)
             if after is None:
                 created.append(None)
                 inventory_rvs.append(after_rv)
