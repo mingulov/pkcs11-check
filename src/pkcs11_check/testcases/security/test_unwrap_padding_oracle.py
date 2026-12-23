@@ -8,6 +8,9 @@ PKCS#11 does not demand equal return codes. Two designs are safe and both pass: 
 block is refused in the same way, or every bad block gives CKR_OK and an unrelated key
 (implicit rejection). Such a key can have a length that the module does not take, so a few
 refusals belong to that design. What counts is that all kinds of bad blocks look alike.
+
+Not found: a difference in time, and an answer that only a few blocks of one kind get. One of
+five blocks is found in about half of the runs, one of ten hardly ever.
 """
 
 from __future__ import annotations
@@ -58,7 +61,11 @@ from pkcs11_check.testcases.security.test_padding_oracle import (
     _sample_bleichenbacher_cat2,
 )
 
-pytestmark = pytest.mark.security
+pytestmark = [
+    pytest.mark.security,
+    # 110 calls for most modules, and up to about 600 when there is a second look.
+    pytest.mark.timeout(600),
+]
 
 #: A key value of this length is not by chance a part of the block that was decrypted.
 _NOT_BY_CHANCE = 8
@@ -68,6 +75,8 @@ _SUSPICIOUS = 0.01
 _PROVEN = 0.0001
 _SECOND_LOOK = 80
 
+_VALUE_SIZE = 32
+
 _NO_PREFIX = "does not start with 00"
 _PREFIX = "00 02 and no separator"
 _SHORT = "00 02 and short padding"
@@ -75,7 +84,8 @@ _ZERO = "00 and not 02"
 _COMMON: dict[str, Any] = {"operation": "C_UnwrapKey", "mechanism": "CKM_RSA_PKCS"}
 
 #: No key length is given, so none can be wrong. The later ones are for a module that takes
-#: no readable or no generic key this way; there a random key shows less.
+#: no readable or no generic key this way, or none without a length; there a random key
+#: shows less.
 _TEMPLATES: tuple[dict[Any, Any], ...] = tuple(
     {
         CKA_CLASS: CKO_SECRET_KEY,
@@ -83,7 +93,9 @@ _TEMPLATES: tuple[dict[Any, Any], ...] = tuple(
         CKA_TOKEN: False,
         CKA_SENSITIVE: sensitive,
         CKA_EXTRACTABLE: not sensitive,
+        **length,
     }
+    for length in ({}, {CKA_VALUE_LEN: _VALUE_SIZE})
     for sensitive in (False, True)
     for key_type in (CKK_GENERIC_SECRET, CKK_AES)
 )
@@ -206,8 +218,22 @@ def _seen(attempt: _Attempt, usual_length: int, repeated: frozenset[bytes]) -> f
     return frozenset(seen)
 
 
-def _look_alike_or_fail(samples: list[_Sample], more: Callable[[str], list[_Sample]]) -> None:
-    """Fail when a kind of bad block has answers of its own, also with new blocks."""
+def _in_turns(counts: Mapping[str, int], one: Callable[[str], _Sample]) -> list[_Sample]:
+    """One block of each kind after the other, so a module that changes changes for all."""
+    return [
+        one(category)
+        for turn in range(max(counts.values()))
+        for category, count in counts.items()
+        if turn < count
+    ]
+
+
+def _look_alike_or_fail(samples: list[_Sample], one: Callable[[str], _Sample]) -> list[_Sample]:
+    """Fail when a kind of bad block has answers of its own, also with new blocks.
+
+    Returns the new samples.
+    """
+    new: list[_Sample] = []
     lengths = [sample.attempt.length for sample in samples if sample.attempt.length is not None]
     usual = median_low(lengths) if lengths else 0
     values = Counter(sample.attempt.value for sample in samples)
@@ -219,15 +245,14 @@ def _look_alike_or_fail(samples: list[_Sample], more: Callable[[str], list[_Samp
         return [_seen(s.attempt, usual, repeated) for s in source if s.category == category]
 
     for category in (_PREFIX, _SHORT, _ZERO):
-        suspicious = tells_apart(
-            answers(samples, category), answers(samples, _NO_PREFIX), _SUSPICIOUS
-        )
-        if not suspicious:
+        first = tells_apart(answers(samples, category), answers(samples, _NO_PREFIX), _SUSPICIOUS)
+        if not first:
             continue
-        again = more(category) + more(_NO_PREFIX)
+        again = _in_turns({category: _SECOND_LOOK, _NO_PREFIX: _SECOND_LOOK}, one)
+        _fail_when_exposed(again)
+        new += again
         proven = tells_apart(answers(again, category), answers(again, _NO_PREFIX), _PROVEN)
-        for answer in sorted(suspicious.keys() & proven.keys()):
-            mine, theirs = proven[answer]
+        for answer, (mine, theirs) in sorted(proven.items()):
             what = f"CKM_RSA_PKCS: unwrap of a block with bad padding ({category})"
             fail_as(
                 "oracle",
@@ -236,9 +261,10 @@ def _look_alike_or_fail(samples: list[_Sample], more: Callable[[str], list[_Samp
                 summary=f"{what} gave {answer} for {mine} of {_SECOND_LOOK} blocks, but for "
                 f"{theirs} of {_SECOND_LOOK} that do not start with 00, so an attacker can "
                 "recover a wrapped key",
-                detail={"first look": {a: list(c) for a, c in suspicious.items()}},
+                detail={"first look": {a: list(c) for a, c in first.items()}},
                 **_COMMON,
             )
+    return new
 
 
 def _fail_when_exposed(samples: list[_Sample]) -> None:
@@ -289,7 +315,12 @@ def _judge_codes_and_keys(samples: list[_Sample], repeats: list[tuple[_Attempt, 
     if not accepted:
         return
     if any(attempt.value is None for attempt in accepted):
-        deviation("returned CKR_OK and a key that cannot be read, so it can be a part of the block")
+        note(
+            "C_UnwrapKey with CKM_RSA_PKCS gives a key for a block with bad padding. The key "
+            "cannot be read, so it was not checked that it is no part of that block.",
+            ComplianceLevel.EXTENDED,
+        )
+        return
     if 2 * len({attempt.value for attempt in accepted}) <= len(accepted):
         deviation("returned CKR_OK and often the same key, which an attacker then knows")
     if any(one != other for one, other in repeats):
@@ -323,8 +354,8 @@ def test_unwrap_does_not_tell_how_the_padding_is_bad(p11_raw_session: Any) -> No
             number = pow(int.from_bytes(block, "big"), e, n)
             return _unwrap(rs, private, number.to_bytes(k, "big"), attrs)
 
-        value = secrets.token_bytes(32)
-        correct = b"\x00\x02" + _nonzero(k - 35) + b"\x00" + value
+        value = secrets.token_bytes(_VALUE_SIZE)
+        correct = b"\x00\x02" + _nonzero(k - 3 - _VALUE_SIZE) + b"\x00" + value
         first = attempt(correct, _TEMPLATES[0])
         control, attrs = first, _TEMPLATES[0]
         for other in _TEMPLATES[1:]:
@@ -332,20 +363,16 @@ def test_unwrap_does_not_tell_how_the_padding_is_bad(p11_raw_session: Any) -> No
                 break
             control, attrs = attempt(correct, other), other
 
-        def sample(category: str, count: int) -> list[_Sample]:
-            blocks = [_BAD_BLOCKS[category][1](n, k) for _ in range(count)]
-            return [_Sample(category, block, attempt(block, attrs)) for block in blocks]
+        def sample(category: str) -> _Sample:
+            block = _BAD_BLOCKS[category][1](n, k)
+            return _Sample(category, block, attempt(block, attrs))
 
-        # In turns, so that a module that changes over time changes for all of them.
-        samples = []
-        for turn in range(40):
-            for category, (count, _make) in _BAD_BLOCKS.items():
-                samples += sample(category, 1 if turn < count else 0)
+        samples = _in_turns({kind: count for kind, (count, _) in _BAD_BLOCKS.items()}, sample)
         repeats = [(s.attempt, attempt(s.block, attrs)) for s in samples[:4]]
         after = attempt(correct, attrs)
         _fail_when_exposed(samples)
         # Also when no correct block was accepted: the codes can still tell something.
-        _look_alike_or_fail(samples, lambda category: sample(category, _SECOND_LOOK))
+        samples += _look_alike_or_fail(samples, sample)
     finally:
         destroy_quietly(rs.raw, rs.sh, public)
         destroy_quietly(rs.raw, rs.sh, private)

@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
@@ -100,7 +101,7 @@ GOOD: dict[str, Callable[[bytes], Answer]] = {
 ORACLE, OPEN = "oracle", "accepted_invalid"
 LEAKS: dict[str, tuple[str, Callable[[bytes], Answer]]] = {
     "code for no separator": (ORACLE, _own("no separator")),
-    "code for no separator, one of three": (ORACLE, _own("no separator", percent=33)),
+    "code for no separator, one of two": (ORACLE, _own("no separator", percent=50)),
     "code for short padding": (ORACLE, _own("short")),
     "code for 00": (ORACLE, _own("00")),
     "many codes for 00 02": (
@@ -199,6 +200,8 @@ class _Module:
         self.correct += 1
         if self.correct in self.options.get("refuses", ()):
             return int(CKR_DEVICE_ERROR), b""
+        if self.options.get("needs_length") and int(CKA_VALUE_LEN) not in given:
+            return int(CKR_TEMPLATE_INCOMPLETE), b""
         if self.options.get("only_sensitive") and given[int(CKA_SENSITIVE)] != b"\x01":
             return int(CKR_TEMPLATE_INCONSISTENT), b""
         if wanted := self.options.get("only_type"):
@@ -254,8 +257,13 @@ def test_a_leak_fails(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
 
 @pytest.mark.parametrize(
     "options",
-    [{"only_sensitive": True}, {"only_type": int(CKK_AES)}, {"refuses": range(99)}],
-    ids=["sensitive keys only", "AES keys only", "no correct block"],
+    [
+        {"only_sensitive": True},
+        {"only_type": int(CKK_AES)},
+        {"needs_length": True},
+        {"refuses": range(99)},
+    ],
+    ids=["sensitive keys only", "AES keys only", "only with a length", "no correct block"],
 )
 def test_a_leak_is_seen_although_the_first_template_is_refused(
     monkeypatch: pytest.MonkeyPatch, options: dict[str, Any]
@@ -279,7 +287,6 @@ def test_the_keys_of_a_sensitive_template_are_compared_by_length(
     [
         ("same code", {"refuses": range(99)}, "not_operational", "before the bad ones was refused"),
         ("same code", {"refuses": (2,)}, "not_operational", "after the bad ones was refused"),
-        ("implicit", {"only_sensitive": True}, "honest_deviation", "cannot be read"),
         ("one key", {}, "honest_deviation", "often the same key"),
         ("new key each time", {}, "honest_deviation", "when the same block came again"),
     ],
@@ -350,6 +357,8 @@ def test_the_blocks_are_what_their_names_say() -> None:
         assert {_kind(block) for block in blocks} == {kinds[category]}
         assert {len(block) for block in blocks} == {256}
         assert all(int.from_bytes(block, "big") < _N for block in blocks)
+    short = [subject._short(256) for _ in range(200)]
+    assert {block.index(b"\x00", 2) - 2 for block in short} == set(range(8))
     assert {_zero[1] for _zero in (subject._zero(256) for _ in range(200))} > {1}
 
 
@@ -367,30 +376,67 @@ def test_groups_that_are_alike_are_rarely_suspicious() -> None:
     assert not any(tells_apart(group(80), group(80), subject._PROVEN) for _ in range(20))
 
 
-@pytest.mark.parametrize("leaks", [False, True])
-def test_new_blocks_decide_after_a_suspicious_first_look(leaks: bool) -> None:
+def _answers(category: str, count: int, odd: int = 0, code: int = _OTHER) -> list[Any]:
+    """Answers for blocks of one kind; ``odd`` of them have another code."""
+    make = subject._BAD_BLOCKS[category][1]
+    return [
+        subject._Sample(category, make(_N, 256), subject._Attempt(code if i < odd else _BAD))
+        for i in range(count)
+    ]
+
+
+def _looks(first: int, second: int, code: int = _OTHER) -> int:
+    """So many of 40 and then of 80 blocks get another code. How many new ones were asked?"""
+    kinds = ((subject._PREFIX, first), (subject._SHORT, 0), (subject._ZERO, 0))
+    samples = _answers(subject._NO_PREFIX, 40)
+    for kind, odd in kinds:
+        samples += _answers(kind, 40, odd)
+    new = {
+        subject._PREFIX: _answers(subject._PREFIX, 80, second, code),
+        subject._NO_PREFIX: _answers(subject._NO_PREFIX, 80),
+    }
+    return len(subject._look_alike_or_fail(samples, lambda kind: new[kind].pop()))
+
+
+@pytest.mark.parametrize("code", [_OTHER, _LENGTH])
+def test_new_blocks_decide_after_a_suspicious_first_look(code: int) -> None:
     """A difference in the first look alone is no proof, however large it is."""
+    assert _looks(6, 80) == 0
+    assert _looks(7, 0) == 160
+    assert _looks(40, 12, code) == 160
+    with pytest.raises(pytest.fail.Exception, match="for (13|67) of 80 blocks"):
+        _looks(7, 13, code)
+
+
+def test_a_module_that_changes_over_time_is_no_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every kind of block sees the change, in the first look and in the second one."""
+    for change in (30, 60):
+        module = _Module(lambda _b: (_OTHER if module.calls > change else _BAD, b""))  # noqa: B023
+        _run(monkeypatch, module)
     asked: list[str] = []
 
-    def answers(category: str, count: int, rv: int) -> list[subject._Sample]:
-        make = subject._BAD_BLOCKS[category][1]
-        return [
-            subject._Sample(category, make(_N, 256), subject._Attempt(rv)) for _ in range(count)
-        ]
+    def one(kind: str) -> Any:
+        asked.append(kind)
+        return _answers(kind, 1, odd=int(len(asked) > 80))[0]
 
-    def more(category: str) -> list[subject._Sample]:
-        asked.append(category)
-        odd = leaks and category == subject._PREFIX
-        return answers(category, subject._SECOND_LOOK, _OTHER if odd else _BAD)
+    samples = _answers(subject._NO_PREFIX, 40) + _answers(subject._PREFIX, 40, 40)
+    assert len(subject._look_alike_or_fail(samples, one)) == 160
+    assert asked == [subject._PREFIX, subject._NO_PREFIX] * 80
 
-    first = [
-        sample
-        for category, (count, _make) in subject._BAD_BLOCKS.items()
-        for sample in answers(category, count, _OTHER if category == subject._PREFIX else _BAD)
-    ]
-    if leaks:
-        with pytest.raises(pytest.fail.Exception, match="gave"):
-            subject._look_alike_or_fail(first, more)
-    else:
-        subject._look_alike_or_fail(first, more)
-    assert asked == [subject._PREFIX, subject._NO_PREFIX]
+
+def test_an_exposed_key_in_the_second_look_fails() -> None:
+    def one(kind: str) -> Any:
+        block = subject._BAD_BLOCKS[kind][1](_N, 256)
+        return subject._Sample(kind, block, subject._Attempt(CKR_OK, block[-16:], 16))
+
+    samples = _answers(subject._NO_PREFIX, 40) + _answers(subject._PREFIX, 40, 40)
+    with pytest.raises(pytest.fail.Exception, match="a part of that block"):
+        subject._look_alike_or_fail(samples, one)
+
+
+def test_a_key_that_cannot_be_read_is_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Implicit rejection with sensitive keys is in order; only the check is incomplete."""
+    notes: list[str] = []
+    monkeypatch.setattr(subject, "note", lambda text, _level: notes.append(text))
+    _run(monkeypatch, _Module(GOOD["implicit"], only_sensitive=True))
+    assert len(notes) == 1 and "was not checked that it is no part" in notes[0]

@@ -120,7 +120,9 @@ def _read_and_destroy(rs: Any, handle: int, label: str) -> dict[Any, Any]:
             operation="C_GetAttributeValue",
             actual=error.rv,
             summary=f"{label} was accepted, but the new key cannot be read ({ckr_name(error.rv)})",
-            **_COMMON,
+            mechanism=None,
+            inherit_mechanism=False,
+            spec_ref=_REF,
         )
     finally:
         destroy_quietly(rs.raw, rs.sh, handle)
@@ -146,7 +148,9 @@ def _judge_key(found: dict[Any, Any], label: str) -> None:
             label=label,
             operation="C_GetAttributeValue",
             summary=f"{label}: CKA_VALUE_LEN is {length} for a key of {len(_VALUE)} bytes",
-            **_COMMON,
+            mechanism=None,
+            inherit_mechanism=False,
+            spec_ref=_REF,
         )
 
 
@@ -160,7 +164,9 @@ def _judge_readable(found: dict[Any, Any], label: str) -> None:
             label=label,
             operation="C_GetAttributeValue",
             summary=f"{label}: {missing} of the new key is not available",
-            **_COMMON,
+            mechanism=None,
+            inherit_mechanism=False,
+            spec_ref=_REF,
         )
 
 
