@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
+from pydantic import SecretStr
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -44,6 +45,7 @@ from tests.test_login_state_tests import CONFIG, PINS, Token, run
 ROOT = Path(__file__).resolve().parents[1]
 OUTCOMES = (CkrAssertionError, AssertionError, Failed, Skipped, XFailed)
 NO_SO_PIN_CONFIG = SimpleNamespace(pin=CONFIG.pin, so_pin=None)
+EMPTY_SO_PIN_CONFIG = SimpleNamespace(pin=CONFIG.pin, so_pin=SecretStr(""))
 
 
 class Counting(Token):
@@ -287,11 +289,12 @@ def test_a_wrong_pin_is_not_judged_at_a_pin_reader(
     assert not token.logins
 
 
+@pytest.mark.parametrize("config", [NO_SO_PIN_CONFIG, EMPTY_SO_PIN_CONFIG], ids=["none", "empty"])
 def test_no_so_pin_sends_no_so_login_in_a_destructive_run(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, config: Any
 ) -> None:
     token = Counting()
-    _session(monkeypatch, token, _TESTS, NO_SO_PIN_CONFIG)
+    _session(monkeypatch, token, _TESTS, config)
     assert not [login for login in token.logins if login[0] == CKU_SO]
 
 
@@ -513,5 +516,10 @@ def test_the_documents_state_the_numbers(document: str) -> None:
     text = " ".join((ROOT / document).read_text(encoding="utf-8").split())
     assert "A default run sends one wrong user PIN" in text
     if document.endswith("commands.md"):
-        for stated in ("Up to 66 wrong user tries", "up to 4 wrong SO tries", "two in the worst"):
+        for stated in (
+            "Up to 66 wrong user tries",
+            "so up to 68",
+            "up to 4 wrong SO tries",
+            "two in the worst",
+        ):
             assert stated in text
