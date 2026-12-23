@@ -480,7 +480,7 @@ from pkcs11_check.core.collection_errors import (
 from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
-from pkcs11_check.core.provider_workers import RunWorker, WorkerLane, WorkerPool
+from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker, WorkerLane, WorkerPool
 from pkcs11_check.core.recovery import (
     Liveness,
     RecoveryConfig,
@@ -3368,7 +3368,7 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
 
 
 def _worker_environment(env: Mapping[str, str], worker: RunWorker) -> dict[str, str]:
-    merged: dict[str, str | None] = {**env, **worker.env}
+    merged: dict[str, str | None] = {**env, **worker.env, WORKER_ENV: worker.id}
     return {name: value for name, value in merged.items() if value is not None}
 
 

@@ -4,16 +4,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sys
 import threading
-import warnings
 from pathlib import Path
 from typing import NamedTuple
 
 from . import metadata_std
 from .extensions import lookup_symbol_name
 from .types_std import (
+    CKA_DECAPSULATE,
+    CKA_DECRYPT,
+    CKA_DERIVE,
+    CKA_ENCAPSULATE,
+    CKA_ENCRYPT,
+    CKA_EXTRACTABLE,
     CKA_ID,
     CKA_LABEL,
+    CKA_SIGN,
+    CKA_SIGN_RECOVER,
+    CKA_UNWRAP,
+    CKA_VERIFY,
+    CKA_VERIFY_RECOVER,
+    CKA_WRAP,
     CKR,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
@@ -86,8 +99,52 @@ class _LastCall(threading.local):
 
 last_call = _LastCall()
 
-#: Type and size of the keys that exist, by handle. The recipes fill it.
+#: Type, size and restrictions of the keys that exist, by handle. The recipes fill it.
 key_facts: dict[int, tuple[object, ...]] = {}
+
+#: What a key may be used for, by handle.
+key_uses: dict[int, frozenset[int]] = {}
+
+#: The use that each function needs of its keys. A key without it may be refused with any code.
+_NEEDED_USE: dict[str, tuple[int, ...]] = {
+    "C_DecapsulateKey": (int(CKA_DECAPSULATE),),
+    "C_DecryptInit": (int(CKA_DECRYPT),),
+    "C_DeriveKey": (int(CKA_DERIVE),),
+    "C_EncapsulateKey": (int(CKA_ENCAPSULATE),),
+    "C_EncryptInit": (int(CKA_ENCRYPT),),
+    "C_MessageDecryptInit": (int(CKA_DECRYPT),),
+    "C_MessageEncryptInit": (int(CKA_ENCRYPT),),
+    "C_MessageSignInit": (int(CKA_SIGN),),
+    "C_MessageVerifyInit": (int(CKA_VERIFY),),
+    "C_SignInit": (int(CKA_SIGN),),
+    "C_SignRecoverInit": (int(CKA_SIGN_RECOVER),),
+    "C_UnwrapKey": (int(CKA_UNWRAP),),
+    "C_UnwrapKeyAuthenticated": (int(CKA_UNWRAP),),
+    "C_VerifyInit": (int(CKA_VERIFY),),
+    "C_VerifyRecoverInit": (int(CKA_VERIFY_RECOVER),),
+    "C_VerifySignatureInit": (int(CKA_VERIFY),),
+    "C_WrapKey": (int(CKA_WRAP), int(CKA_EXTRACTABLE)),
+    "C_WrapKeyAuthenticated": (int(CKA_WRAP), int(CKA_EXTRACTABLE)),
+}
+
+
+def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | None:
+    """What matters to ``function`` about the key that it gets as its key number ``place``."""
+    facts = key_facts.get(handle)
+    needed = _NEEDED_USE.get(function, ())
+    if facts is None or place >= len(needed):
+        return facts
+    return (*facts, needed[place] in key_uses.get(handle, ()))
+
+
+def forget_key(handle: int) -> None:
+    """What was known about the key of ``handle`` is no longer true."""
+    key_facts.pop(handle, None)
+    key_uses.pop(handle, None)
+
+
+#: The session in which each of these keys was made: closing it may free their handles.
+_key_sessions: dict[int, int] = {}
 
 #: Every kind of request that the module accepted in this process. A module that accepted
 #: a request once and refuses the same kind later contradicts itself, however many tests
@@ -121,51 +178,95 @@ REFUSAL_RVS = frozenset(
 )
 
 
+def _only_for_us(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
 class _RunMemory:
     """Requests that the module accepted in any process of this run, in one shared file.
 
     Every test file runs in its own process, and a module may stop working between two of
     them. Each new kind of request is added as one short line when it is accepted. The file
-    is read only when a refusal has to be judged.
+    is read only when a refusal has to be judged. Every worker has files of its own, because
+    it has a token of its own.
     """
 
-    def __init__(self, path: Path) -> None:
-        self._path = path
+    def __init__(self, folder: Path, worker: str) -> None:
+        name = hashlib.sha256(worker.encode()).hexdigest()[:8] if worker else "run"
+        self._path = folder / f"accepted-requests-{name}.txt"
+        self._objects = folder / f"accepted-objects-{name}.jsonl"
         self._seen: set[str] = set()
         self._read = 0
+        self._lock = threading.Lock()
+        self._warned = False
 
     @staticmethod
     def _line(kind: tuple[object, ...]) -> str:
         text = json.dumps(kind, default=repr)
         return hashlib.sha256(text.encode()).hexdigest()[:24]
 
-    def add(self, kind: tuple[object, ...]) -> None:
+    def _append(self, path: Path, line: str) -> None:
         try:
-            with open(self._path, "ab", buffering=0) as file:
-                file.write(self._line(kind).encode() + b"\n")
+            with open(path, "ab", buffering=0, opener=_only_for_us) as file:
+                file.write(line.encode() + b"\n")
         except OSError as exc:
-            warnings.warn(f"accepted requests are not shared: {exc}", UserWarning, stacklevel=2)
+            # Never an exception: the module did nothing wrong.
+            if not self._warned:
+                print(f"pkcs11-check: accepted requests are not shared: {exc}", file=sys.stderr)
+            self._warned = True
+
+    def add(self, kind: tuple[object, ...]) -> None:
+        self._append(self._path, self._line(kind))
 
     def has(self, kind: tuple[object, ...]) -> bool:
+        with self._lock:
+            try:
+                with open(self._path, "rb") as file:
+                    file.seek(self._read)
+                    new = file.read()
+            except OSError:
+                new = b""
+            whole = new[: new.rfind(b"\n") + 1]  # another process may be writing the last line
+            self._read += len(whole)
+            self._seen.update(whole.decode("ascii", "replace").split())
+            return self._line(kind) in self._seen
+
+    def add_object(self, entry: str) -> None:
+        self._append(self._objects, entry)
+
+    def objects(self) -> list[str]:
         try:
-            with open(self._path, "rb") as file:
-                file.seek(self._read)
-                new = file.read()
+            data = self._objects.read_bytes()
         except OSError:
-            new = b""
-        whole = new[: new.rfind(b"\n") + 1]  # another process may be writing the last line
-        self._read += len(whole)
-        self._seen.update(whole.decode("ascii", "replace").split())
-        return self._line(kind) in self._seen
+            return []
+        return data[: data.rfind(b"\n") + 1].decode("utf-8", "replace").splitlines()
 
 
 _run_memory: _RunMemory | None = None
 
 
-def share_accepted(folder: Path | None) -> None:
-    """Share what the module accepts with the other processes that use ``folder``."""
+def share_accepted(folder: Path | None, worker: str = "") -> None:
+    """Share what the module accepts with the other processes of ``worker`` in ``folder``."""
     global _run_memory
-    _run_memory = None if folder is None else _RunMemory(folder / "accepted-requests.txt")
+    _run_memory = None if folder is None else _RunMemory(folder, worker)
+
+
+def share_object(entry: str) -> None:
+    """Keep a line that describes an accepted object for the later processes of the run."""
+    if _run_memory is not None:
+        _run_memory.add_object(entry)
+
+
+def run_objects() -> list[str] | None:
+    """What `share_object` was given in this run so far, or None if nothing is shared."""
+    return None if _run_memory is None else _run_memory.objects()
+
+
+def is_known_key(facts: object) -> bool:
+    """Whether ``facts`` tell the type of a key and its size or curve."""
+    return (
+        isinstance(facts, tuple) and facts[0] is not None and any(f is not None for f in facts[1:4])
+    )
 
 
 def _is_known(asked: Asked) -> bool:
@@ -173,12 +274,11 @@ def _is_known(asked: Asked) -> bool:
 
     Calls that take a template are known only by the description that a recipe gives.
     """
-    if asked.mechanism is None or not asked.function.endswith("Init"):
+    if asked.mechanism is None or not (
+        asked.function.endswith("Init") or asked.function == "C_WrapKey"
+    ):
         return False
-    return all(
-        isinstance(facts, tuple) and facts[0] is not None and any(f is not None for f in facts[1:4])
-        for facts in asked.keys
-    )
+    return all(is_known_key(facts) for facts in asked.keys)
 
 
 def _is_accepted_kind(kind: tuple[object, ...]) -> bool:
@@ -194,6 +294,27 @@ def _names_the_object(request: tuple[object, ...]) -> bool:
         if isinstance(each, tuple)
         for pair in each
     )
+
+
+def new_handle(session: int, handle: int) -> None:
+    """The module made an object: what was known about an older one with its handle is over."""
+    forget_key(handle)
+    _key_sessions[handle] = session
+
+
+def handle_gone(handle: int) -> None:
+    """The object of ``handle`` was destroyed."""
+    forget_key(handle)
+    _key_sessions.pop(handle, None)
+
+
+def session_gone(session: int | None) -> None:
+    """``session``, or every session, was closed: the module may use its handles again."""
+    for handle in [h for h, home in _key_sessions.items() if session in (None, home)]:
+        handle_gone(handle)
+    if session is None:
+        key_facts.clear()
+        key_uses.clear()
 
 
 def note_accepted(asked: Asked) -> None:
@@ -241,6 +362,7 @@ def expect_rv(
     operation: str | None = None,
     request: tuple[object, ...] | None = None,
     details: tuple[object, ...] = (),
+    comparable: bool = True,
 ) -> int:
     """Return rv if allowed, otherwise raise ``CkrAssertionError`` (an AssertionError).
 
@@ -249,7 +371,8 @@ def expect_rv(
     describes the whole request, so that its refusal can be told from the
     refusal of a similar one, such as another key size. ``details`` are what a module may
     also dislike, such as the data in a mechanism parameter: only a request with the same
-    details is the same one.
+    details is the same one. ``comparable`` is false when something that matters is not known,
+    such as the size of the key that was used: its refusal then contradicts nothing.
     """
     if rv in allowed:
         if request is not None and rv == CKR_OK:
@@ -276,7 +399,8 @@ def expect_rv(
         error.accepted_before = whole or same
         # A refused import may be about a duplicate: its negotiation finds out.
         named = request[0] == "C_CreateObject" or _names_the_object(request)
-        error.contradicts = same and not named and _is_accepted_kind((*request, *details))
+        whole_same = same and _is_accepted_kind((*request, *details))
+        error.contradicts = comparable and not named and whole_same
     error.accepted_before = error.accepted_before or error.contradicts
     raise error
 
@@ -286,13 +410,22 @@ __all__ = [
     "Asked",
     "REFUSAL_RVS",
     "share_accepted",
+    "share_object",
+    "run_objects",
     "ckr_name",
     "ever_accepted",
     "expect_rv",
+    "handle_gone",
+    "is_known_key",
     "is_standard_ckr",
+    "forget_key",
     "key_facts",
+    "key_for",
+    "key_uses",
     "last_call",
+    "new_handle",
     "note_accepted",
+    "session_gone",
     "is_vendor_defined_ckr",
     "was_accepted",
 ]

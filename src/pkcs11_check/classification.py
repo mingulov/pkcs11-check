@@ -469,13 +469,15 @@ def classify(
         raise_for_record(rec)
 
 
-def _contradicts(refused: BaseException | None, actual: object) -> bool:
+def _contradicts(refused: BaseException | None, actual: object, operation: str | None) -> bool:
     """Whether the refusal being judged is one of a request that the module accepted before."""
-    return (
-        bool(getattr(refused, "contradicts", False))
-        and bool(getattr(refused, "wanted_ok", False))
-        and (not isinstance(actual, int) or int(actual) == getattr(refused, "rv", None))
-    )
+    if not getattr(refused, "contradicts", False) or not getattr(refused, "wanted_ok", False):
+        return False
+    if isinstance(actual, int):
+        return int(actual) == getattr(refused, "rv", None)
+    # Without a code the record may be about another call than the one that was refused.
+    calls = (getattr(refused, "operation", None), getattr(refused, "called", None))
+    return operation is None or operation in calls
 
 
 def record_as(
@@ -507,7 +509,7 @@ def record_as(
     if operation is None:
         operation = _active_operation
     refused = sys.exc_info()[1]
-    if reason == "not_operational" and _contradicts(refused, actual):
+    if reason == "not_operational" and _contradicts(refused, actual, operation):
         # "Advertised but not operational" is not what happened, whichever helper says it.
         reason, kind = "self_contradiction", "lifecycle"
         summary = f"{summary or label}; the module accepted the same request earlier in this run"
