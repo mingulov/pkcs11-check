@@ -1,12 +1,17 @@
-"""Session tests on tokens that allow few sessions, or only read-only ones.
+"""Session tests on tokens that allow few sessions, or only one operation in each.
 
 A small token model stands in for the module: it counts its sessions and refuses more
 than it allows. A correct token must never get a failure or an expected failure here.
+The second part has a session model for the tests in which two threads share a session.
 """
 
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import threading
+import time
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,14 +25,19 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CKF_RW_SESSION,
+    CKR_CANT_LOCK,
+    CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
     CKR_OK,
+    CKR_OPERATION_ACTIVE,
+    CKR_OPERATION_NOT_INITIALIZED,
     CKR_SESSION_COUNT,
     CKR_SESSION_HANDLE_INVALID,
     CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases import test_session_exhaustion as tse
+from pkcs11_check.testcases import test_session_op_race as race
 from tests._skip_assert import assert_skips, assert_xfails
 
 OK = int(CKR_OK)
@@ -269,3 +279,229 @@ def test_a_session_is_closed_when_its_login_fails(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(CkrAssertionError):
         tse.TestSessionExhaustion().test_session_close_frees_resources(rs, SimpleNamespace(pin=pin))
     assert _only_the_fixture_session_is_open(token)
+
+
+# --- two threads in one session ---------------------------------------------------
+
+
+class SharedSession:
+    """One session that digests. ``fault`` acts on an operation that two threads met in."""
+
+    def __init__(self, fault: str = "") -> None:
+        self.fault = fault
+        self.data: bytes | None = None
+        self.crossed = False  # in the current operation
+        self.pairs = 0
+        self.release = threading.Event()
+        self._inside = 0
+        self._lock = threading.Lock()
+
+    def _enter(self) -> None:
+        with self._lock:
+            self._inside += 1
+            self.crossed = self.crossed or self._inside > 1
+        time.sleep(0.002)  # long enough for the other thread to come in
+
+    def _leave(self) -> None:
+        with self._lock:
+            self._inside -= 1
+
+    def _init(self) -> int:
+        self._enter()
+        try:
+            if self.crossed and self.fault == "hang":
+                self.release.wait()
+            if self.crossed and self.fault == "both refused":
+                return int(CKR_FUNCTION_FAILED)
+            with self._lock:
+                if self.data is None:
+                    self.data = b""
+                    return OK
+            if self.fault == "never refuses" or (self.crossed and self.fault == "both accepted"):
+                return OK
+            return int(CKR_FUNCTION_FAILED if self.fault == "other code" else CKR_OPERATION_ACTIVE)
+        finally:
+            self._leave()
+
+    def C_DigestInit(self, _session: int, _mechanism: object) -> int:  # noqa: N802
+        return self._init()
+
+    def C_SignInit(self, _session: int, _mechanism: object, _key: int) -> int:  # noqa: N802
+        return self._init()
+
+    def C_DigestUpdate(self, _session: int, data: Any, _size: int) -> int:  # noqa: N802
+        self._enter()
+        self._leave()
+        if self.data is None:
+            return int(CKR_OPERATION_NOT_INITIALIZED)
+        self.data += bytes(data)
+        return OK
+
+    def C_DigestFinal(self, _session: int, out: Any, size: Any) -> int:  # noqa: N802
+        data, self.data = self.data, None
+        crossed, self.crossed = self.crossed, False
+        self.pairs += crossed
+        if data is None or (crossed and self.fault == "lost"):
+            return int(CKR_OPERATION_NOT_INITIALIZED)
+        result = bytearray(hashlib.sha256(data).digest())
+        if crossed and self.fault == "wrong digest":
+            result[0] ^= 1
+        ctypes.memmove(out, bytes(result), len(result))
+        size._obj.value = len(result)
+        return OK
+
+    def C_Digest(self, _s: int, data: Any, _size: int, out: Any, size: Any) -> int:  # noqa: N802
+        if self.data is not None:
+            self.data = bytes(data)
+        return self.C_DigestFinal(0, out, size)
+
+
+@pytest.fixture
+def _no_hang_left() -> Iterator[None]:
+    yield
+    race._hung.clear()
+
+
+RACES = ("test_digest_init_race", "test_digest_init_then_sign_init_other_thread")
+
+
+def _race(module: SharedSession, name: str) -> None:
+    rs: Any = SimpleNamespace(raw=module, sh=1, has_mechanism=lambda wanted: wanted == "SHA256")
+    getattr(race.TestSameSessionInitRace(), name)(rs)
+
+
+@pytest.mark.parametrize("name", RACES)
+def test_a_correct_shared_session_passes(name: str) -> None:
+    module = SharedSession()
+    _race(module, name)
+    assert module.pairs >= race.OVERLAPS
+    assert classification.get_records() == []
+
+
+@pytest.mark.parametrize("name", RACES)
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [("wrong digest", "wrong_result"), ("lost", "self_contradiction")],
+)
+def test_an_accepted_operation_must_give_its_result(name: str, fault: str, reason: str) -> None:
+    with pytest.raises(pytest.fail.Exception, match="C_DigestInit returned|C_SignInit returned"):
+        _race(SharedSession(fault), name)
+    (record,) = classification.get_records()
+    assert record.reason == reason
+    assert record.detail is not None
+    assert len(record.detail["calls"]) == 2
+
+
+@pytest.mark.parametrize("name", RACES)
+def test_a_second_operation_after_the_first_call_returned_fails(name: str) -> None:
+    """No threads overlap here, so the standard gives no freedom."""
+    with pytest.raises(pytest.fail.Exception, match="was active"):
+        _race(SharedSession("never refuses"), name)
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind) == ("accepted_invalid", "lifecycle")
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("both accepted", "honest_deviation"),
+        ("other code", "nonspec_reject"),
+    ],
+)
+@pytest.mark.parametrize("name", RACES)
+def test_what_the_standard_leaves_open_is_a_deviation(name: str, fault: str, reason: str) -> None:
+    assert_xfails(_race, SharedSession(fault), name)
+    (record,) = classification.get_records()
+    assert record.reason == reason
+
+
+def test_a_session_that_refuses_both_threads_and_stays_blocked_fails() -> None:
+    with pytest.raises(pytest.fail.Exception, match="blocked after both"):
+        _race(SharedSession("both refused"), "test_digest_init_race")
+
+
+@pytest.mark.parametrize("name", RACES)
+def test_calls_that_never_overlap_do_not_pass(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    together = race._run_threads
+
+    def one_after_the_other(*work: Any, first_leads: bool = False) -> list[race.Call]:
+        return [together(item)[0] for item in work]  # whatever first_leads says
+
+    monkeypatch.setattr(race, "_run_threads", one_after_the_other)
+    monkeypatch.setattr(race, "MAX_PAIRS", 3)
+    skipped = assert_skips(_race, SharedSession(), name)
+    assert "never overlapped in 3 attempts" in str(skipped)
+
+
+@pytest.mark.usefixtures("_no_hang_left")
+def test_a_call_that_hangs_is_reported_in_bounded_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(race, "HANG_SECONDS", 0.5)
+    module = SharedSession("hang")
+    try:
+        with pytest.raises(pytest.fail.Exception, match="did not return within 0.5 s"):
+            _race(module, "test_digest_init_race")
+    finally:
+        module.release.set()
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind) == ("crash", "lifecycle")
+    assert race._hung
+
+
+@pytest.mark.usefixtures("_no_hang_left")
+def test_a_hang_of_one_thread_alone_is_reported_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(race, "HANG_SECONDS", 0.5)
+    module = SharedSession("hang")
+    module.crossed = True  # as if an earlier test had left the module in this state
+    try:
+        with pytest.raises(pytest.fail.Exception, match="C_DigestInit did not return"):
+            _race(module, "test_digest_init_race")
+    finally:
+        module.release.set()
+
+
+class Library:
+    """Records how the library is initialized."""
+
+    def __init__(self, answer: int = OK) -> None:
+        self.answer = answer
+        self.calls: list[str] = []
+
+    def C_Initialize(self, args: Any) -> int:  # noqa: N802
+        self.calls.append("plain" if args is None else f"flags {args._obj.flags}")
+        return OK if args is None else self.answer
+
+    def C_Finalize(self, _reserved: None) -> int:  # noqa: N802
+        self.calls.append("finalize")
+        return OK
+
+
+def _announce(module: Any) -> Iterator[str | None]:
+    return iter(race.threads_announced.__wrapped__(module))  # type: ignore[attr-defined]
+
+
+def test_the_library_is_told_about_threads_and_then_restored() -> None:
+    raw = Library()
+    steps = _announce(SimpleNamespace(raw=raw, owns_initialization=True))
+    assert next(steps) is None
+    assert raw.calls == ["finalize", "flags 2"]
+    assert next(steps, "end") == "end"
+    assert raw.calls == ["finalize", "flags 2", "finalize", "plain"]
+
+
+def test_a_library_that_cannot_lock_is_not_raced() -> None:
+    raw = Library(int(CKR_CANT_LOCK))
+    steps = _announce(SimpleNamespace(raw=raw, owns_initialization=True))
+    assert "CKR_CANT_LOCK" in str(next(steps))
+    assert raw.calls == ["finalize", "flags 2", "plain"]
+
+
+@pytest.mark.usefixtures("_no_hang_left")
+def test_a_library_with_a_hanging_call_is_left_alone() -> None:
+    raw = Library()
+    module = SimpleNamespace(raw=raw, owns_initialization=True)
+    steps = _announce(module)
+    next(steps)
+    race._hung.append("C_DigestInit")
+    assert next(steps, "end") == "end"
+    assert raw.calls == ["finalize", "flags 2"]
+    assert module.owns_initialization is False
