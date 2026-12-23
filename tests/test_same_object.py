@@ -14,6 +14,7 @@ from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ID,
     CKA_LABEL,
+    CKA_TOKEN,
     CKA_VALUE,
     CKO_DATA,
     CKO_SECRET_KEY,
@@ -22,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search
+from pkcs11_check.testcases.test_session_edge_cases import _staged_among
 
 
 def _number(value: int) -> bytes:
@@ -145,3 +147,14 @@ def test_exact_search_still_finds_faults(exact: list[int], changed: list[int]) -
     """The last two return the object for a wrong value, under a handle not seen before."""
     with pytest.raises(pytest.fail.Exception):
         _exact_search(exact, changed)
+
+
+def test_a_foreign_object_is_never_taken_for_the_staged_one() -> None:
+    """A search that ignores the label returns objects of the user; they must not be destroyed."""
+    session = {CKA_TOKEN: b"\x00"}
+    ours, user = {**_key(b"unique"), **session}, {**_key(b"payroll"), **session}
+    kept = {**_key(b"unique"), CKA_TOKEN: b"\x01"}
+    module = _Module({5: user, 6: kept, 7: ours})
+    assert _staged_among(module, 1, [5, 6], "unique") is None
+    assert _staged_among(module, 1, [5, 6, 7], "unique") == (7, False)
+    assert _staged_among(module, 1, [5, 99], "unique") == (99, True)

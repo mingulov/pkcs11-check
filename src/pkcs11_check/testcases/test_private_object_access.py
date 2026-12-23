@@ -26,8 +26,8 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
-    CK_ATTRIBUTE,
     CK_SESSION_INFO,
     CK_ULONG,
     CKA_CLASS,
@@ -76,27 +76,13 @@ def _login_user(rs: Any, pin: bytes) -> None:
         xfail_as("not_operational", label="normal user login", operation="C_Login", actual=rv)
 
 
-def _read(raw: Any, sh: int, handle: int, attribute: int) -> bytes | None:
-    """The attribute value the session obtains, or None when it is refused."""
-    attr = CK_ATTRIBUTE(attribute, None, 0)
-    if raw.C_GetAttributeValue(sh, handle, ctypes.byref(attr), 1) != CKR_OK:
-        return None
-    if attr.ulValueLen > 4096:
-        return None
-    buffer = (ctypes.c_ubyte * attr.ulValueLen)()
-    attr.pValue = ctypes.cast(buffer, ctypes.c_void_p)
-    if raw.C_GetAttributeValue(sh, handle, ctypes.byref(attr), 1) != CKR_OK:
-        return None
-    return bytes(buffer)[: attr.ulValueLen]
-
-
 def _use(raw: Any, sh: int, handle: int, kind: str) -> tuple[int, bytes]:
     """Use the object as its owner would: (CK_RV, what the use produced).
 
     AES-ECB and RSA PKCS#1 v1.5 are deterministic, so the output names the key.
     """
     if kind == "data":
-        value = _read(raw, sh, handle, CKA_VALUE)
+        value = read_or_none(raw, sh, handle, CKA_VALUE)
         return (-1, b"") if value is None else (int(CKR_OK), value)
     secret = kind == "secret_key"
     mech = mech_simple(CKM_AES_ECB if secret else CKM_SHA256_RSA_PKCS)
@@ -307,7 +293,7 @@ def _attempts(
         breaches.append("the search returned it")
     for handle, how in [*((h, "a found handle") for h in found), (old, "the old handle")]:
         # Only an object that still shows our label is ours: handle numbers may be reused.
-        seen = _read(rs.raw, sh, handle, CKA_LABEL) == label.encode()
+        seen = read_or_none(rs.raw, sh, handle, CKA_LABEL) == label.encode()
         if seen:
             breaches.append(f"{how} reads its label")
         # A use that gives the owner's own output proves the object even without the label.

@@ -192,6 +192,10 @@ class _SearchRaw:
         self.info_sessions.append(int(sh))
         return self._info_rv
 
+    def C_GetAttributeValue(self, *_args: Any) -> int:  # noqa: N802
+        """Show nothing, so that a foreign handle stays foreign."""
+        return _OBJECT_INVALID
+
     def C_FindObjectsInit(self, sh: int, tmpl: Any, count: int) -> int:  # noqa: N802
         self.ops.append("init")
         self.init_sessions.append(int(sh))
@@ -2108,6 +2112,10 @@ class _ScriptedFindRaw:
         self._page: tuple[int, ...] = ()
         self._served = True
         self._tail_rv: int | None = None
+
+    def C_GetAttributeValue(self, *_args: Any) -> int:  # noqa: N802
+        """Show nothing, so that a foreign handle stays foreign."""
+        return _OBJECT_INVALID
 
     def C_FindObjectsInit(self, _sh: int, tmpl: Any, count: int) -> int:  # noqa: N802
         self.inits += 1

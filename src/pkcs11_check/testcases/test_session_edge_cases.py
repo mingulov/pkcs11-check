@@ -31,11 +31,13 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
-from pkcs11_check.raw.same_object import with_known_handles
+from pkcs11_check.raw.same_object import read_or_none, with_known_handles
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
     CK_SESSION_INFO,
     CK_ULONG,
+    CKA_CLASS,
     CKA_EXTRACTABLE,
     CKA_LABEL,
     CKA_PRIVATE,
@@ -758,6 +760,22 @@ class TestStaleSessionHandles:
         )
 
 
+def _staged_among(raw: Any, sh: int, found: list[int], label: str) -> tuple[int, bool] | None:
+    """The hit that is the staged session object, or a handle that names nothing (True).
+
+    For modules that number found objects anew. A search that ignores its template returns
+    objects of the user, so a hit counts as ours only by its unique label.
+    """
+    for handle in found:
+        attr = CK_ATTRIBUTE(CKA_CLASS, None, 0)
+        if raw.C_GetAttributeValue(sh, handle, byref(attr), 1) == CKR_OBJECT_HANDLE_INVALID:
+            return handle, True
+        session_object = read_or_none(raw, sh, handle, CKA_TOKEN) == b"\x00"
+        if session_object and read_or_none(raw, sh, handle, CKA_LABEL) == label.encode():
+            return handle, False
+    return None
+
+
 class TestActiveSearchInvalidation:
     """Active-search invalidation across session close (QC6c).
 
@@ -1107,10 +1125,6 @@ class TestActiveSearchInvalidation:
                         },
                     )
                 found = [int(fresh_buf[i]) for i in range(raw_fresh)]
-                if new_numbers and found:
-                    # The module numbers each found object anew. Only the staged object ever
-                    # had this label, so the hit is it.
-                    staged = found[0]
                 # Release the fresh search. The terminator result is
                 # recorded without terminating (P5): the Find verdicts
                 # below are unchanged, but a bad Final is never silent.
@@ -1126,8 +1140,14 @@ class TestActiveSearchInvalidation:
                             "final_rv": ckr_name(rv_fresh_final),
                         },
                     )
+                dead = False
+                if new_numbers and staged not in found:
+                    staged, dead = _staged_among(rs.raw, s2, found, search_label) or (staged, False)
                 if staged in found:
-                    liveness_rv = int(rs.raw.C_DestroyObject(s2, staged))
+                    # Only our own object is ever destroyed; a dead handle is not touched.
+                    liveness_rv = int(
+                        CKR_OBJECT_HANDLE_INVALID if dead else rs.raw.C_DestroyObject(s2, staged)
+                    )
                     if liveness_rv == CKR_OK:
                         _fail_stale_search(
                             reason="self_contradiction",
