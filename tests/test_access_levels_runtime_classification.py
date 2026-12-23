@@ -328,7 +328,13 @@ def test_so_trusted_missing_disables_only_dependent_check(
         yield 1
 
     monkeypatch.setattr(tal, "so_session", _so_session)
-    monkeypatch.setattr(tal, "_gen_access_aes_key", lambda *_a, **_k: 7)
+    templates: list[dict[int, object]] = []
+
+    def _generate(*_args: object, attrs: dict[int, object]) -> int:
+        templates.append(attrs)
+        return 7
+
+    monkeypatch.setattr(tal, "_gen_access_aes_key", _generate)
     monkeypatch.setattr(tal, "read_attributes", lambda *_a, **_k: _GetForbiddenMapping())
     destroyed: list[int] = []
     monkeypatch.setattr(tal, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle))
@@ -343,6 +349,8 @@ def test_so_trusted_missing_disables_only_dependent_check(
     assert records[0].operation == "C_GetAttributeValue"
     assert records[0].mechanism is None
     assert destroyed == [7]
+    # The SO cannot create private objects, and some modules make keys private by default.
+    assert templates[0][int(CKA_PRIVATE)] is False
 
 
 def test_present_malformed_trusted_is_a_hard_failure(monkeypatch: pytest.MonkeyPatch) -> None:

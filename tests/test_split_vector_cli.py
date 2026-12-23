@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+import sys
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import pytest
 
 from pkcs11_check.cli import shard_cmd, test_cmd
 from pkcs11_check.cli.app import app
-from pkcs11_check.core import _run_units, file_runner, preflight, vector_partition
+from pkcs11_check.core import preflight, vector_partition
 from pkcs11_check.core.shard_plan import load_shard_plan
 from tests._child_crash import CRASH
 from tests._plain_cli_runner import PlainCliRunner
@@ -534,23 +535,34 @@ def test_the_crash_limit_counts_per_shard_and_never_hides_a_crash(
     assert split.keys() == whole.keys() and set(split.values()) == {"crashed"}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="every path has a backslash there")
 def test_a_case_left_out_by_the_limit_is_named_with_windows_paths(
     curved: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A plan writes the path of a case with ``/``, the runner on Windows with a backslash."""
-
-    def windows(file_unit: str, nodeid: str) -> str:
-        return file_unit.replace("/", "\\") + "::" + nodeid.partition("::")[2]
-
-    monkeypatch.setattr(file_runner, "_absolute_nodeid", windows)
-    monkeypatch.setattr(_run_units, "_absolute_nodeid", windows)
+    """A plan writes the path of a case with ``/``, the runner as the system does."""
+    tree = curved["root"] / "win\\dir"
+    tree.mkdir()
     head = "def test_value(vec_id, vec):\n"
     source = PER_FILE_SOURCE.replace(head, f"{head}    {CRASH}\n")
-    (curved["tree"] / CURVED).unlink()
-    (curved["tree"] / PER_FILE).write_text(source, encoding="utf-8")
-    run(curved, "wCRASH", 1, "--isolation", "auto", planning=("--whole-files",))
-    seen = sorted(ledger(curved, "wCRASH", 1).values())
+    (tree / PER_FILE).write_text(source, encoding="utf-8")
+    monkeypatch.setattr(test_cmd, "get_testcases_root", lambda: tree)
+    monkeypatch.setattr(test_cmd, "_TESTCASES_DIR", tree)
+    env = {**curved, "tree": tree}
+    run(env, "wCRASH", 1, "--isolation", "auto", planning=("--whole-files",))
+    seen = sorted(ledger(env, "wCRASH", 1).values())
     assert seen == ["crash_limited"] + ["crashed"] * 10
+
+
+def test_a_saved_unit_is_found_under_both_spellings() -> None:
+    """Resume looks up the units an escalation saved: the file, or one case."""
+    root = PureWindowsPath("D:/tests")
+    case = "sub/test_a.py::test_x[a\\b]"
+    forms = {case: (case, f"D:/tests/{case}")}
+    assert test_cmd._cases_by_unit(root, [case], forms) == {  # type: ignore[arg-type]
+        "D:\\tests\\sub\\test_a.py": {case},
+        "D:/tests/sub/test_a.py::test_x[a\\b]": {case},
+        "D:\\tests\\sub\\test_a.py::test_x[a\\b]": {case},
+    }
 
 
 @pytest.mark.parametrize(

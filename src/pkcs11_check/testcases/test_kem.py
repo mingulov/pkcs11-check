@@ -1070,7 +1070,7 @@ class TestMLKEMKeyDerivation:
                     "KEM-derived keys "
                     "-- the ML-KEM shared secret is always 32 bytes per FIPS 203.",
                     ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 v3.2 Sec.5.14.8; FIPS 203",
+                    reference="PKCS#11 v3.2 Sec.5.18.9; FIPS 203",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1632,7 +1632,7 @@ class TestMLKEMNegative:
     def test_decapsulate_missing_permission_flag(self, p11_module_session: Any) -> None:
         """Decapsulate fails if CKA_DECAPSULATE is False on private key.
 
-        Spec (PKCS#11 v3.2 Sec.5.14.8): CKR_KEY_FUNCTION_NOT_PERMITTED when
+        Spec (PKCS#11 v3.2 Sec.5.18.9): CKR_KEY_FUNCTION_NOT_PERMITTED when
         CKA_DECAPSULATE is False.  Some modules return CKR_BUFFER_TOO_SMALL if
         they validate output buffer availability before checking key permissions.
         """
@@ -1716,7 +1716,7 @@ class TestMLKEMNegative:
                 _record_policy_enforcement(
                     claimed=claimed,
                     label="decapsulate with CKA_DECAPSULATE=False on private key "
-                    "(PKCS#11 v3.2 Sec.5.14.8 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
+                    "(PKCS#11 v3.2 Sec.5.18.9 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
                     operation="C_DecapsulateKey",
                     mechanism="CKM_ML_KEM",
                     hard_results=hard_results,
@@ -1731,7 +1731,7 @@ class TestMLKEMNegative:
     def test_encapsulate_missing_permission_flag(self, p11_module_session: Any) -> None:
         """Encapsulate fails if CKA_ENCAPSULATE is False on public key.
 
-        Spec (PKCS#11 v3.2 Sec.5.14.7): CKR_KEY_FUNCTION_NOT_PERMITTED when
+        Spec (PKCS#11 v3.2 Sec.5.18.8): CKR_KEY_FUNCTION_NOT_PERMITTED when
         CKA_ENCAPSULATE is False.  Some modules validate output buffer
         availability before checking key permissions and return
         CKR_BUFFER_TOO_SMALL on the size-query call.
@@ -1778,7 +1778,7 @@ class TestMLKEMNegative:
                     size_rv,
                     (CKR_KEY_FUNCTION_NOT_PERMITTED,),
                     label="encapsulate with CKA_ENCAPSULATE=False on public key "
-                    "(PKCS#11 v3.2 Sec.5.14.7 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
+                    "(PKCS#11 v3.2 Sec.5.18.8 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
                 )
                 return
             size_query_succeeded = size_rv == CKR_OK
@@ -1810,7 +1810,7 @@ class TestMLKEMNegative:
                         rv,
                         expected_rvs,
                         label="encapsulate with CKA_ENCAPSULATE=False on public key "
-                        "(PKCS#11 v3.2 Sec.5.14.7 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
+                        "(PKCS#11 v3.2 Sec.5.18.8 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
                     )
                     return
 
@@ -1870,7 +1870,7 @@ class TestMLKEMNegative:
                     _record_policy_enforcement(
                         claimed=claimed,
                         label="encapsulate with CKA_ENCAPSULATE=False on public key "
-                        "(PKCS#11 v3.2 Sec.5.14.7 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
+                        "(PKCS#11 v3.2 Sec.5.18.8 requires CKR_KEY_FUNCTION_NOT_PERMITTED)",
                         operation="C_EncapsulateKey",
                         mechanism="CKM_ML_KEM",
                         hard_results=hard_results,

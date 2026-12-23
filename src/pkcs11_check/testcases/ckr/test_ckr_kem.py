@@ -3,7 +3,7 @@
 v3.2 only - requires ML-KEM mechanism support.
 Few modules currently implement KEM operations.
 
-Source: PKCS#11 v3.2 Sec.5.14.7 (C_EncapsulateKey), Sec.5.14.8 (C_DecapsulateKey).
+Source: PKCS#11 v3.2 Sec.5.18.8 (C_EncapsulateKey), Sec.5.18.9 (C_DecapsulateKey).
 """
 
 from __future__ import annotations
@@ -392,7 +392,7 @@ def _generate_ml_kem_keypair(
 
 @pytest.mark.needs_function("C_EncapsulateKey")
 class TestEncapsulateKeyErrors:
-    """Error conditions for C_EncapsulateKey (Sec.5.14.7)."""
+    """Error conditions for C_EncapsulateKey (Sec.5.18.8)."""
 
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Using AES mechanism for encapsulate -> CKR_MECHANISM_INVALID."""
@@ -547,7 +547,7 @@ class TestEncapsulateKeyErrors:
 
 @pytest.mark.needs_function("C_DecapsulateKey")
 class TestDecapsulateKeyErrors:
-    """Error conditions for C_DecapsulateKey (Sec.5.14.8)."""
+    """Error conditions for C_DecapsulateKey (Sec.5.18.9)."""
 
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Using AES mechanism for decapsulate -> CKR_MECHANISM_INVALID."""

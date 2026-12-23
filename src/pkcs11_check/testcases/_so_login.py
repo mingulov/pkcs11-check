@@ -27,6 +27,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.bootstrap import close_session_quietly
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
 from pkcs11_check.raw.rv import expect_rv
@@ -42,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INCORRECT,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
+    CKR_USER_TYPE_INVALID,
     CKU_SO,
 )
 
@@ -114,8 +116,9 @@ def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
     """Open a session and authenticate as CKU_SO; logout + close on exit.
 
     Skips (never fails) on: no PIN configured, lockout-gate refusal, SO PIN
-    rejected (cached process-wide), another user already logged in. Any other
-    non-OK C_Login CK_RV is a real finding and propagates via expect_rv.
+    rejected (cached process-wide), another user already logged in. A token with no
+    SO user (CKR_USER_TYPE_INVALID) xfails. Any other non-OK C_Login CK_RV is a
+    real finding and propagates via expect_rv.
     """
     pin_bytes, explicit = resolve_so_pin(p11_config)
     if pin_bytes is None:
@@ -133,6 +136,15 @@ def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
         skip_if_so_pin_rejected(rv, explicit=explicit)
         if rv in (CKR_USER_ALREADY_LOGGED_IN, CKR_USER_ANOTHER_ALREADY_LOGGED_IN):
             pytest.skip("Another user already logged in on this token")
+        if rv == CKR_USER_TYPE_INVALID:
+            xfail_as(
+                "not_operational",
+                label="security officer login",
+                operation="C_Login",
+                actual=rv,
+                mechanism=None,
+                inherit_mechanism=False,
+            )
         expect_rv(rv, CKR_OK)
         yield sh
     finally:
