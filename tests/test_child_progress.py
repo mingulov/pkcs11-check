@@ -62,6 +62,52 @@ def _run(tmp_path: Path, code: int, body: str, granularity: Any = "mixed") -> di
     return payload
 
 
+def _records(tmp_path: Path, kind: str) -> list[dict[str, Any]]:
+    lines = (tmp_path / "report.jsonl").read_text(encoding="utf-8").splitlines()
+    return [row for row in map(json.loads, lines) if row["$report_type"] == kind]
+
+
+def _classified(tmp_path: Path) -> list[str]:
+    return [
+        entry["reason"]
+        for row in _records(tmp_path, "TestReport")
+        for name, value in row["user_properties"]
+        if name == "pkcs11_classification"
+        for entry in value
+    ]
+
+
+@pytest.mark.parametrize("code", [0, 1, 7])
+def test_module_exit_in_the_first_setup_is_a_crash_of_that_test(tmp_path: Path, code: int) -> None:
+    payload = _run(tmp_path, code, "def test_1(module): pass\ndef test_2(): pass\n", "file")
+    assert _classified(tmp_path) == ["crash"]
+    assert _records(tmp_path, "HarnessError") == []
+    (unit,) = payload["units"]
+    assert [test["nodeid"].rpartition("::")[2] for test in unit["tests"]] == ["test_1"]
+    assert (payload["summary"]["failed"], payload["summary"]["error"]) == (1, 0)
+    # The other test did not run; the one that ended the process is not among them.
+    assert [name.rpartition("::")[2] for name in payload["unfinished_tests"]] == ["test_2"]
+
+
+def test_exit_without_the_module_stays_a_harness_error(tmp_path: Path) -> None:
+    payload = _run(tmp_path, 0, "def test_1(plugin): pass\n")
+    assert _classified(tmp_path) == []
+    assert len(_records(tmp_path, "HarnessError")) == 1
+    assert (payload["summary"]["failed"], payload["summary"]["error"]) == (0, 1)
+
+
+def test_module_exit_while_the_tests_are_collected_is_a_crash(tmp_path: Path) -> None:
+    body = "loader.RawPKCS11 = Module\nloader.load_module(Path(__file__))\ndef test_1(): pass\n"
+    _run(tmp_path, 0, body, granularity="file")
+    assert _classified(tmp_path) == ["crash"]
+
+
+def test_module_exit_in_a_later_test_counts_once(tmp_path: Path) -> None:
+    payload = _run(tmp_path, 0, "def test_1(): pass\ndef test_2(): die(0)\n")
+    assert (payload["summary"]["passed"], payload["summary"]["failed"]) == (1, 1)
+    assert payload["summary"]["total"] == 2
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 def test_crash_in_a_setup_counts_once(tmp_path: Path) -> None:
     body = "def test_1(): pass\ndef test_2(plugin): pass\ndef test_3(): pass\n"

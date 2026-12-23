@@ -466,6 +466,7 @@ from pkcs11_check.core.characterization.profile_auth import (
     profile_user_setup_unverified,
 )
 from pkcs11_check.core.child_progress import (
+    CUT_OFF_TYPE,
     PROGRESS_ENV,
     progress_file_for,
     settle,
@@ -591,6 +592,14 @@ def _stream_has_test_reports(jsonl_path: Path | None) -> bool:
     return False
 
 
+def _stream_has_module_load(jsonl_path: Path | None) -> bool:
+    """Whether the process ended early and had begun to load the module."""
+    return jsonl_path is not None and any(
+        record.get("$report_type") == CUT_OFF_TYPE and record.get("module_loaded") is True
+        for record in iter_report_log_records(jsonl_path)
+    )
+
+
 def _module_terminated_process(
     *,
     returncode: int,
@@ -610,8 +619,10 @@ def _module_terminated_process(
       genuine no-tests-collected exit 5 and every all-pass exit 0);
     * no Python traceback in captured output (every Python-level death,
       including pytest internal errors, leaves one);
-    * at least one test-phase record (the provider only loads inside test
-      setup, so pre-first-record deaths cannot be attributed to it).
+    * proof that the module could have done it: a test-phase record, or, for a
+      death in the first setup or in the collection, the process's own note
+      that it had begun to load the module. Without either, for example when a
+      broken plugin ends the process, it stays harness evidence.
     """
 
     return (
@@ -621,7 +632,7 @@ def _module_terminated_process(
         and session_exitstatus is None
         and _PYTHON_TRACEBACK_MARKER not in stderr
         and _PYTHON_TRACEBACK_MARKER not in stdout
-        and _stream_has_test_reports(jsonl_path)
+        and (_stream_has_test_reports(jsonl_path) or _stream_has_module_load(jsonl_path))
     )
 
 
@@ -1375,6 +1386,8 @@ def _cache_attempt_report(
             # The module terminated its own process (e.g. a C exit() from
             # inside a PKCS#11 call): a crash finding by project doctrine, kept
             # in provider counts.  It must never become inferred harness_error.
+            # It is the finding of the test that was running, when one was.
+            marker_nodeid = evidence_nodeid or _identify_crash_culprit(jsonl_path)[0] or unit
             abrupt = {
                 "$report_type": "TestReport",
                 "nodeid": marker_nodeid,
@@ -1421,8 +1434,10 @@ def _cache_attempt_report(
             }
             with jsonl_path.open("a", encoding="utf-8") as report_fh:
                 report_fh.write(json.dumps(abrupt) + "\n")
+            # Read again with that record, so that the exit counts once: as in the
+            # report that is made from the log.
             detail = _merge_special_entries_into_detail(
-                detail,
+                _analyze_report_jsonl(jsonl_path)[0],
                 [
                     {
                         "nodeid": marker_nodeid,

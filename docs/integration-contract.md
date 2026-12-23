@@ -77,8 +77,11 @@ the evidence through resume and merge, which exit `1` the same way.
   `summary.total`. A unit whose tests cannot be collected counts once and has no names. In a
   planned shard the list has the same tests as `unaccounted_nodeids` of the receipt when a file
   ends early. Only a test that was running when the module ended the process with an exit code is
-  not in the list: `summary` already counts it as the error or failure of its file. A merge joins
-  the lists.
+  not in the list: `summary` already counts it as failed. A merge joins the lists.
+- When a test process ends early, the runner adds a `ProcessCutOff` record to `report.jsonl`:
+  `nodeid` is the test that was running, if one was, and `module_loaded` says whether the process
+  had begun to load the module. A process that ends itself with an exit code is a `crash` finding
+  when a test phase was recorded or the module was loaded, and a `HarnessError` otherwise.
 - `status` ∈ `passed | failed | crashed | timeout | empty | escalated | crash_limited`.
   `escalated` means a file-level crash was expanded to per-test isolation;
   `crash_limited` means remaining tests were abandoned after the configured crash budget.
