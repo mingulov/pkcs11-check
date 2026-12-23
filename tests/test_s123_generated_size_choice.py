@@ -85,6 +85,28 @@ def test_disjoint_ranges_still_withhold_request(
         _picker_request(monkeypatch, (16, 16), (32, 32))
 
 
+@pytest.mark.parametrize(
+    ("op", "gen", "want"),
+    [
+        ((16, 32), (128, 256), 128),  # the generator reports bits
+        ((24, 32), (128, 256), 192),
+        ((128, 256), (16, 32), 128),  # the operation reports bits
+        ((128, 256), (128, 256), 128),
+        ((16, 32), (17, 20), 128),  # no AES key has such a size
+        ((16, 32), (1, 8), 128),
+    ],
+)
+def test_a_range_without_any_aes_size_does_not_stop_the_test(
+    monkeypatch: pytest.MonkeyPatch, op: tuple[int, int], gen: tuple[int, int], want: int
+) -> None:
+    """Wrong mechanism information is a finding of its own, not a reason to skip the cipher."""
+    try:
+        size = _picker_request(monkeypatch, op, gen)
+    except pytest.skip.Exception as skipped:
+        pytest.fail(f"the cipher is not tested: {skipped}")
+    assert size == want
+
+
 def test_open_ended_registry_keeps_range_derivation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

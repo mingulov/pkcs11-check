@@ -211,21 +211,26 @@ def slot_positions(raw: RawPKCS11, token_present: bool = True) -> Sequence[int |
         return exc.entries
 
 
+# No byte pattern that a module is likely to return: every value but zero is a valid handle,
+# also one with all high bits set (a sign-extended 32-bit handle).
+_UNWRITTEN_HANDLE = CK_SESSION_HANDLE(0x9E3779B97F4A7C15).value
+
+
 def session_handle_output() -> CK_SESSION_HANDLE:
     # CK_INVALID_HANDLE catches only a completely unwritten zero output. A
     # nonzero prefill also makes a short write observable. Do not retry opens.
-    return CK_SESSION_HANDLE(-1)
+    return CK_SESSION_HANDLE(_UNWRITTEN_HANDLE)
 
 
 def confirmed_session_handle(value: int) -> int:
     """Refuse a handle that ``C_OpenSession`` did not write, or wrote only in part.
 
-    A write that is too short leaves the end of the output untouched. One byte with the
-    value of the prefill proves nothing: 255 is an ordinary handle.
+    A write of 32 bits into a handle of 64 leaves the second half of the output untouched.
     """
     size = ctypes.sizeof(CK_SESSION_HANDLE)
-    unwritten = value.to_bytes(size, sys.byteorder)[size // 2 :]
-    if value == CK_INVALID_HANDLE or unwritten == b"\xff" * len(unwritten):
+    kept = slice(4 if size == 8 else 0, None)
+    unwritten = _UNWRITTEN_HANDLE.to_bytes(size, sys.byteorder)[kept]
+    if value == CK_INVALID_HANDLE or value.to_bytes(size, sys.byteorder)[kept] == unwritten:
         # No state-changing confirmation, login or close on an ambiguous handle.
         raise UnconfirmedSessionHandleError(
             "C_OpenSession returned CKR_OK without a confirmed handle"

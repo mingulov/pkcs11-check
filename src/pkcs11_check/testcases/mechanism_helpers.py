@@ -137,6 +137,17 @@ _MECH_INFO_BYTES_UNIT: frozenset[int] = frozenset(
 )
 
 
+def _byte_range_in_bits(mechanism: int, low: int, high: int) -> tuple[int, int] | None:
+    """A range of CK_MECHANISM_INFO in bits, or None if it cannot be a range in bytes.
+
+    A range without the size of any AES key, such as 128..256 from a module that counts bits,
+    says nothing about the sizes the module takes. The test then runs without it.
+    """
+    bits = (low * 8, high * 8 if high else 0xFFFFFFFF)
+    sizes = (256, 512) if mechanism == _CKM_AES_XTS_KEY_GEN_VAL else (128, 192, 256)
+    return bits if any(bits[0] <= size <= bits[1] for size in sizes) else None
+
+
 def _entry_bit_range(entry: MechEntry) -> tuple[int, int] | None:
     """Setup search interval in bits, or None when the unit is unknown.
 
@@ -146,8 +157,7 @@ def _entry_bit_range(entry: MechEntry) -> tuple[int, int] | None:
     """
     if int(entry.mech_id) not in _MECH_INFO_BYTES_UNIT:
         return None
-    max_bits = entry.max_key_size * 8 if entry.max_key_size else 0xFFFFFFFF
-    return ((entry.min_key_size or 0) * 8, max_bits)
+    return _byte_range_in_bits(int(entry.mech_id), entry.min_key_size or 0, entry.max_key_size or 0)
 
 
 def _generator_bit_range(rs: Any, keygen_mech: int) -> tuple[int, int] | None:
@@ -172,8 +182,7 @@ def _generator_bit_range(rs: Any, keygen_mech: int) -> tuple[int, int] | None:
         raise
     except Exception:  # noqa: BLE001 - any query failure means "unknown range"
         return None
-    max_bits = info["max_key_size"] * 8 if info["max_key_size"] != 0 else 0xFFFFFFFF
-    return (info["min_key_size"] * 8, max_bits)
+    return _byte_range_in_bits(int(keygen_mech), info["min_key_size"], info["max_key_size"])
 
 
 def _pick_generated_key_size(
