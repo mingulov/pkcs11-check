@@ -964,7 +964,9 @@ def test_ckr_session_wrong_pin_capacity_reject_is_skip(
     monkeypatch.setattr(test_ckr_session, open_attr, _open_session_limit)
     rs = SimpleNamespace(raw=object(), slot_id=1)
 
-    assert_skips(test_ckr_session.TestLoginErrors().test_wrong_pin, rs, match="additional session")
+    config = SimpleNamespace(pin=None)
+    test = test_ckr_session.TestLoginErrors().test_wrong_pin
+    assert_skips(test, rs, config, match="additional session")
 
 
 def test_ckr_session_logout_capacity_reject_is_skip(
