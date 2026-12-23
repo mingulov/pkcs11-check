@@ -479,9 +479,16 @@ def main(argv: list[str] | None = None) -> int:
         from pkcs11_check.report.profile import main as profile
 
         return profile(argv[1:])
+    if argv and argv[0] == "checks":
+        from pkcs11_check.report.checks import main as checks
+
+        return checks(argv[1:])
     parser = argparse.ArgumentParser(
         prog="pkcs11-check-report",
-        epilog="For the Provider Behavior Profile: pkcs11-check-report profile --help",
+        epilog=(
+            "For the Provider Behavior Profile: pkcs11-check-report profile --help. "
+            "For what the tests checked: pkcs11-check-report checks --help."
+        ),
     )
     parser.add_argument(
         "--report-log",
@@ -540,6 +547,8 @@ def main(argv: list[str] | None = None) -> int:
             if gap == _OPEN_SESSION_GAP and _recovered_run(payload):
                 # The crash left its session open, and the run then recovered.
                 gap = None
+            if lost := payload.get("lost_targets"):
+                payload["summary"] = {**(payload.get("summary") or {}), "lost_targets": lost}
             unfinished = payload.get("unfinished_units")
             if isinstance(unfinished, int) and unfinished > 0:
                 payload["summary"] = {

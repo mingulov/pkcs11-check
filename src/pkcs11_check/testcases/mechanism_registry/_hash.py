@@ -203,6 +203,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         input_constraint="digest_only",
         expected_flags=CKF_DIGEST,
         notes="RIPEMD-128 digest",
+        vector_file="digest_legacy.json",
     )
 
     registry[CKM_RIPEMD160] = MechConfig(
@@ -212,4 +213,5 @@ def populate(registry: dict[int, MechConfig]) -> None:
         input_constraint="digest_only",
         expected_flags=CKF_DIGEST,
         notes="RIPEMD-160 digest",
+        vector_file="digest_legacy.json",
     )

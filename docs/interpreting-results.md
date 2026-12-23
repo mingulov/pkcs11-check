@@ -63,6 +63,16 @@ during a multipart operation have different diagnostics. A sanctioned
 policy refusal can pass without a comparison. Keep the final case
 verdict, including fixture failures, separate from this observation.
 
+## What a digest test checked
+
+`pkcs11_check_evidence` in the **call** TestReport's `user_properties` lists the checks of
+one test, so far only for `test_mech_digest.py`. `planned` is the number of inputs that the
+test was going to check. Each entry of `checks` names the operation, the input, the kind of
+check (`reference_bytes`, `length`, `same_output` or `presence`) and its `status`: `match`,
+`mismatch`, `not_checked` with a reason, or `refused` with the return code. It never changes
+the outcome. No property means unknown, not unchecked. `pkcs11-check-report checks` reads it;
+see [commands.md](commands.md).
+
 ## Inventory smoke is a local policy, not a profile verdict
 
 Five existing inventory tests retain their IDs and predicates. Their

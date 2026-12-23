@@ -1826,6 +1826,15 @@ CKR_VERIFY: dict[str, CkrExpectation] = {
         mechanisms=["SHA256_HMAC"],
         priority_note="Higher priority than CKR_SIGNATURE_INVALID",
     ),
+    "mac_length_range": CkrExpectation(
+        function="C_Verify",
+        condition="MAC_of_another_length",
+        spec_ckr=CKR_SIGNATURE_LEN_RANGE,
+        compat_tuple=(CKR_SIGNATURE_LEN_RANGE, CKR_SIGNATURE_INVALID, CKR_FUNCTION_FAILED),
+        spec_ref="PKCS#11 v3.2",
+        priority_note="Higher priority than CKR_SIGNATURE_INVALID",
+        kind="crypto",
+    ),
     "eddsa_signature_len_range": CkrExpectation(
         function="C_Verify",
         condition="EdDSA_wrong_length_signature",

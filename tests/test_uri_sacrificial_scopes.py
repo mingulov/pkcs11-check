@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import os
-import subprocess
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
-from pkcs11_check.testcases import _throwaway_token, test_threading
+from pkcs11_check.testcases import _throwaway_token
 from pkcs11_check.testcases.ckr import test_ckr_destructive
 
 _CONF_VAR = "PKCS11_CHECK_TEST_CONF"
@@ -40,23 +37,3 @@ def test_without_a_config_switch_the_selection_stays(monkeypatch: pytest.MonkeyP
     monkeypatch.delenv("PKCS11_CHECK_TOKEN_CONF_ENV")
     with test_ckr_destructive._conf_env("conf"):
         assert os.environ[TARGET_BINDING_ENV] == "bound"
-
-
-@pytest.mark.parametrize("conf,expected", [("conf", None), (None, "bound")])
-def test_the_threaded_workload_keeps_the_selection_only_on_the_selected_token(
-    monkeypatch: pytest.MonkeyPatch, conf: str | None, expected: str | None
-) -> None:
-    seen: list[dict[str, str]] = []
-
-    def fake_run(*_args: Any, **kwargs: Any) -> Any:
-        seen.append(kwargs["env"])
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    monkeypatch.setattr(test_threading, "_ingest_workload_counters", lambda _out: None)
-    config = SimpleNamespace(module="m", slot=0, pin=None, interface="auto")
-    test_threading._run_threaded_workload(
-        config, workload="random", threads=1, iters=1, throwaway_conf=conf
-    )
-    assert seen[0].get(TARGET_BINDING_ENV) == expected
-    assert os.environ[TARGET_BINDING_ENV] == "bound"

@@ -10,10 +10,9 @@ import pytest
 
 from pkcs11_check import fixtures
 from pkcs11_check.core.target_binding import encode_binding, select_by_uri
-from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
-from pkcs11_check.testcases import test_init, test_interface, test_sign_recover, test_threading
-from pkcs11_check.testcases._probes import runner, subprocess_safety
+from pkcs11_check.testcases import test_init, test_interface, test_sign_recover
+from pkcs11_check.testcases._probes import concurrent_sessions, runner, subprocess_safety
 from tests._token_double import TokenDouble, token
 
 #: Position 0 carries the label one probe used to search for; position 1 is selected.
@@ -175,7 +174,7 @@ def test_the_token_info_check_reads_the_selected_token() -> None:
     assert asked[0] == SELECTED and OTHER not in asked
 
 
-def _workload(monkeypatch: pytest.MonkeyPatch, slot: str) -> list[int]:
+def _workload(slot: int) -> list[int]:
     opened: list[int] = []
 
     class Threaded(_Module):
@@ -183,53 +182,24 @@ def _workload(monkeypatch: pytest.MonkeyPatch, slot: str) -> list[int]:
             opened.append(raw_id)
             return super().C_OpenSession(raw_id, *args)
 
-        def C_Login(self, *args: Any) -> int:  # noqa: N802
-            return 0
-
         def C_GenerateRandom(self, *args: Any) -> int:  # noqa: N802
             return 0
 
-    monkeypatch.setattr(RawPKCS11, "from_lib", classmethod(lambda *_a, **_k: Threaded()))
-    for key, value in {
-        "P11_THREAD_MODULE": "module.so",
-        "P11_THREAD_SLOT": slot,
-        "P11_THREAD_THREADS": "1",
-        "P11_THREAD_ITERS": "1",
-        "P11_THREAD_WORKLOAD": "random",
-        "P11_THREAD_PIN": "1234",
-    }.items():
-        monkeypatch.setenv(key, value)
+    context = SimpleNamespace(raw=Threaded(), slot_id=slot)
     try:
-        exec(compile(test_threading._WORKLOAD_SCRIPT, "workload", "exec"), {"__name__": "w"})  # noqa: S102
-    except (IndexError, SystemExit):
+        concurrent_sessions._run_case(
+            context,  # type: ignore[arg-type]
+            {"workload": "random", "threads": 2, "rounds": 1},
+        )
+    except IndexError:
         pass
     return opened
 
 
-def test_the_thread_workload_uses_the_selected_position(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _workload(monkeypatch, "1") == [SELECTED]
+def test_the_thread_workload_uses_the_selected_position() -> None:
+    opened = _workload(1)
+    assert len(opened) == 3 and set(opened) == {SELECTED}
 
 
-def test_the_thread_workload_never_falls_back_to_the_first_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert _workload(monkeypatch, "2") == []
-
-
-def test_a_throwaway_workload_uses_its_only_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, str] = {}
-
-    def run(*_args: Any, env: dict[str, str], **_kwargs: Any) -> Any:
-        captured.update(env)
-        return SimpleNamespace(returncode=0, stdout="OK", stderr="")
-
-    monkeypatch.setenv("PKCS11_CHECK_TOKEN_CONF_ENV", "FIXTURE_CONF")
-    monkeypatch.setattr(test_threading.subprocess, "run", run)
-    config = SimpleNamespace(module="module.so", interface="auto", slot=1, pin=None)
-
-    test_threading._run_threaded_workload(
-        config, workload="random", threads=1, iters=1, throwaway_conf="disposable"
-    )
-    assert captured["P11_THREAD_SLOT"] == "0"
-    test_threading._run_threaded_workload(config, workload="random", threads=1, iters=1)
-    assert captured["P11_THREAD_SLOT"] == "1"
+def test_the_thread_workload_never_falls_back_to_the_first_token() -> None:
+    assert _workload(2) == []
