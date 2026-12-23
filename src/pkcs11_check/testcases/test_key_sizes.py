@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
@@ -204,6 +205,7 @@ class TestRSAKeySizes:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             key_bits,
+            KeyUse.SIGN,
             public_attrs={CKA_VERIFY: True},
             private_attrs={CKA_SIGN: True},
         )
@@ -227,6 +229,7 @@ class TestRSAKeySizes:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             key_bits,
+            KeyUse.DECRYPT,
             public_attrs={CKA_ENCRYPT: True},
             private_attrs={CKA_DECRYPT: True},
         )

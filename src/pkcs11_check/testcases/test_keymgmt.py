@@ -119,6 +119,7 @@ from pkcs11_check.testcases._ec_export import (
     read_ec_public_key_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
@@ -382,7 +383,7 @@ class TestKeyExport:
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
             modulus = attr_or_record(
@@ -606,7 +607,7 @@ class TestKeyDerive:
         derived = 0
         try:
             _pub_a, priv_a = gen_ec_keypair_or_xfail(
-                rs, curve_oid, private_attrs={CKA_DERIVE: True}
+                rs, curve_oid, private_attrs={CKA_DERIVE: True}, needs=KeyUse.DERIVE
             )
             pub_b, _priv_b = gen_ec_keypair_or_xfail(rs, curve_oid)
             peer_point = read_conventional_ec_point_or_xfail(

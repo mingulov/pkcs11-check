@@ -63,6 +63,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER, parse_raw_dss_or_classify
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import (
     gen_ec_keypair_or_xfail,
@@ -115,7 +116,7 @@ def _require_sign_mechanism(rs: Any, mechanism: Any) -> str:
 
 
 def _rsa_keypair_for_signing(rs: Any) -> tuple[int, int]:
-    return gen_rsa_keypair_or_xfail(rs, 2048)
+    return gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
 
 
 def _sign_or_xfail(
@@ -163,7 +164,7 @@ class TestRSASignature:
     def test_rsa_generate_keypair(self, p11_raw_session: Any) -> None:
         """Generate an RSA-2048 key pair."""
         rs = p11_raw_session
-        pub, priv = _rsa_keypair_for_signing(rs)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
         try:
             assert pub != 0
             assert priv != 0

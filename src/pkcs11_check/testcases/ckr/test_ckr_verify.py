@@ -97,6 +97,7 @@ from pkcs11_check.testcases._ec_export import (
     assert_exact_dss_width_or_classify,
     parse_raw_dss_or_classify,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import (
     OP_NOT_OPERATIONAL_RVS,
     SIGNATURE_REJECT_RVS,
@@ -366,7 +367,7 @@ class TestVerifyInitErrors:
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Using encrypt mechanism for verify -> CKR_MECHANISM_INVALID."""
         rs = p11_raw_session
-        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
@@ -402,7 +403,7 @@ class TestVerifyInitErrors:
     def test_key_handle_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Verify with destroyed key handle -> CKR_KEY_HANDLE_INVALID."""
         rs = p11_raw_session
-        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         destroy_quietly(rs.raw, rs.sh, _priv)
         destroy_rv = rs.raw.C_DestroyObject(rs.sh, pub)
         mech = mech_simple(CKM_SHA256_RSA_PKCS)
@@ -426,7 +427,7 @@ class TestVerifyErrors:
         """Tampered RSA signature -> CKR_SIGNATURE_INVALID."""
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, int(CKF_VERIFY))
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             data = b"CKR compliance test data"
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
@@ -471,7 +472,7 @@ class TestVerifyErrors:
         """RSA signature with wrong length -> CKR_SIGNATURE_LEN_RANGE."""
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, int(CKF_VERIFY))
-        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             exp = CKR_VERIFY["signature_len_range"]
             data = b"CKR compliance test data"

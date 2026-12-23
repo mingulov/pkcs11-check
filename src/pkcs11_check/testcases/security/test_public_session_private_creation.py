@@ -42,7 +42,6 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     find_objects_exhaustive,
     gen_aes_key,
-    gen_ec_keypair,
     partition_proved_new,
     read_attributes,
     to_ubyte_buf,
@@ -98,6 +97,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
 from pkcs11_check.testcases._so_login import (
     guard_so_lockout,
     resolve_so_pin,
@@ -428,6 +428,7 @@ class TestPublicSessionPrivateCreation:
                         CKA_DERIVE: True,
                         CKA_LABEL: label,
                     },
+                    needs=KeyUse.DERIVE,
                 )
             except AssertionError as exc:
                 xfail_if_known_ckr(

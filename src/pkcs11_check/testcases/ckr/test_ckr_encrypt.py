@@ -34,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_ENCRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
     CIPHER_INIT_RUNTIME_REJECT_RVS,
@@ -135,7 +136,7 @@ class TestEncryptInitErrors:
     def test_key_type_inconsistent(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """RSA public key with AES mechanism -> CKR_KEY_TYPE_INCONSISTENT."""
         rs = p11_raw_session
-        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), pub)
@@ -294,7 +295,7 @@ class TestEncryptDataErrors:
     def test_rsa_pkcs_too_long(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """RSA-PKCS data > k-11 bytes -> CKR_DATA_LEN_RANGE."""
         rs = p11_raw_session
-        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), pub)
