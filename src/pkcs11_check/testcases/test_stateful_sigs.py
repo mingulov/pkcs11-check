@@ -15,13 +15,16 @@ All tests require PKCS#11 v3.2 interface.  Auto-skips on v3.1 and earlier.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from ctypes import byref
+from itertools import pairwise
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     attr_array,
@@ -31,6 +34,7 @@ from pkcs11_check.raw.pack import (
     template,
 )
 from pkcs11_check.raw.recipes import (
+    copy_object,
     destroy_quietly,
     read_attributes,
     sign_single,
@@ -46,7 +50,9 @@ from pkcs11_check.raw.rv import (
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
+    CKA_COPYABLE,
     CKA_EXTRACTABLE,
+    CKA_HSS_KEYS_REMAINING,
     CKA_HSS_LEVELS,
     CKA_HSS_LMOTS_TYPES,
     CKA_HSS_LMS_TYPES,
@@ -56,6 +62,8 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKF_RW_SESSION,
+    CKF_SERIAL_SESSION,
     CKK_HSS,
     CKK_XMSS,
     CKK_XMSSMT,
@@ -67,12 +75,16 @@ from pkcs11_check.raw.types_std import (
     CKM_XMSSMT_KEY_PAIR_GEN,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
+    CKR_ACTION_PROHIBITED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_EXHAUSTED,
     CKR_OK,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
+    CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases.conftest import negative_rv_record
 
 pytestmark = [pytest.mark.pqc]
 
@@ -256,15 +268,15 @@ def _destroy_pair(rs: Any, pub: int, priv: int) -> None:
     destroy_quietly(rs.raw, rs.sh, priv)
 
 
-def _generate_hss_keypair(rs: Any) -> tuple[int, int]:
+def _generate_hss_keypair(rs: Any, *, token: bool = False) -> tuple[int, int]:
     """Generate an HSS key pair with the smallest parameter set."""
     pub_tmpl = template(
         attr_bool(CKA_VERIFY, True),
-        attr_bool(CKA_TOKEN, False),
+        attr_bool(CKA_TOKEN, token),
     )
     priv_tmpl = template(
         attr_bool(CKA_SIGN, True),
-        attr_bool(CKA_TOKEN, False),
+        attr_bool(CKA_TOKEN, token),
         attr_bool(CKA_SENSITIVE, True),
         attr_bool(CKA_EXTRACTABLE, False),
         attr_ulong(CKA_HSS_LEVELS, 1),
@@ -819,6 +831,198 @@ class TestHSSSignVerify:
 # ---------------------------------------------------------------------------
 # XMSS tests
 # ---------------------------------------------------------------------------
+
+
+# One LMS tree of height 5 with LMOTS W8. RFC 8554 section 6.2: the signature is
+# u32str(Nspk = levels - 1) and the LMS signature, which starts with u32str(q), the leaf.
+_HSS_LEAVES = 32
+_HSS_SIGNATURES = 5  # More than the block of 4 that a module may have reserved before.
+_HSS_SIGNATURE_BYTES = 4 + 4 + (4 + 32 + 32 * 34) + 4 + 32 * 5
+
+
+@contextmanager
+def _signing_session(rs: Any, *, reopen: bool) -> Iterator[int]:
+    """Yield the session of the test, or a new one that is closed again."""
+    if not reopen:
+        yield rs.sh
+        return
+    try:
+        sh = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+    except CkrAssertionError as exc:
+        classification.raise_for_record(
+            _record_positive_refusal(
+                exc,
+                kind="lifecycle",
+                label="HSS:new session for the next signature",
+                operation="C_OpenSession",
+                mechanism="CKM_HSS",
+            )
+        )
+        raise
+    try:
+        yield sh
+    finally:
+        close_session_quietly(rs.raw, sh)
+
+
+def _count_hss_keys(rs: Any, sh: int, priv: int, counts: list[int]) -> None:
+    """Add CKA_HSS_KEYS_REMAINING to *counts*, or record why there is no number."""
+    label = "HSS:CKA_HSS_KEYS_REMAINING"
+    try:
+        attrs = read_attributes(rs.raw, sh, priv, [CKA_HSS_KEYS_REMAINING])
+    except CkrAssertionError as exc:
+        _record_positive_refusal(
+            exc,
+            kind="metadata",
+            label=label,
+            operation="C_GetAttributeValue",
+            mechanism="CKM_HSS",
+        )
+        return
+    value = attr_or_record(
+        attrs, CKA_HSS_KEYS_REMAINING, label=label, inherit_mechanism=False, strict_delivery=True
+    )
+    if value is MISSING_ATTRIBUTE:
+        return
+    if type(value) is int:
+        counts.append(value)
+        return
+    classification.record_as(
+        "wrong_result",
+        kind="metadata",
+        label=label,
+        operation="C_GetAttributeValue",
+        inherit_mechanism=False,
+        summary=f"{label}: the value is not a CK_ULONG",
+    )
+
+
+def _sign_hss(rs: Any, sh: int, priv: int, message: bytes) -> int:
+    """Sign and return the leaf of the signature. One call: a length query is not needed."""
+    try:
+        signature = sign_single(rs.raw, sh, priv, CKM_HSS, message, output_size_hint=4096)
+    except CkrAssertionError as exc:
+        classification.raise_for_record(
+            _record_positive_refusal(
+                exc, kind="crypto", label="HSS:C_Sign", operation="C_Sign", mechanism="CKM_HSS"
+            )
+        )
+        raise
+    leaf = int.from_bytes(signature[4:8])
+    if len(signature) != _HSS_SIGNATURE_BYTES or any(signature[:4]) or leaf >= _HSS_LEAVES:
+        classification.fail_as(
+            "wrong_result",
+            kind="crypto",
+            label="HSS:signature format",
+            operation="C_Sign",
+            mechanism="CKM_HSS",
+            summary=(
+                f"HSS signature of {len(signature)} bytes with the start "
+                f"{signature[:8].hex()} does not fit one LMS_SHA256_M32_H5 / W8 tree"
+            ),
+        )
+    return leaf
+
+
+class TestHSSState:
+    """The state of an HSS private key: each one-time key signs once and is counted.
+
+    PKCS#11 v3.2 section 6.65 and RFC 8554: two signatures with the same leaf let anyone
+    forge signatures.
+    """
+
+    @pytest.mark.parametrize("reopen", [False, True], ids=["one-session", "new-sessions"])
+    def test_hss_signatures_use_up_the_key(self, p11_raw_session: Any, reopen: bool) -> None:
+        """Every signature has a new leaf, and CKA_HSS_KEYS_REMAINING goes down.
+
+        With new sessions the key is a token object that signs in one session after the other.
+        A module may reserve leaves in blocks: the counter may then stay the same for some
+        signatures and go down by more than one at once.
+        """
+        rs = p11_raw_session
+        _skip_if_no(rs, "HSS")
+        _skip_if_no(rs, "HSS_KEY_PAIR_GEN")
+
+        def generate(rs: Any) -> tuple[int, int]:
+            try:
+                return _generate_hss_keypair(rs, token=reopen)
+            except CkrAssertionError as exc:
+                if reopen and exc.rv == CKR_TOKEN_WRITE_PROTECTED:
+                    pytest.skip("The token is write-protected, so there is no HSS token key")
+                raise
+
+        pub, priv = _try_keygen(generate, rs, "HSS")
+        try:
+            leaves: list[int] = []
+            counts: list[int] = []
+            _count_hss_keys(rs, rs.sh, priv, counts)
+            for number in range(_HSS_SIGNATURES):
+                with _signing_session(rs, reopen=reopen) as sh:
+                    leaves.append(_sign_hss(rs, sh, priv, _MESSAGE + bytes([number])))
+                    _count_hss_keys(rs, sh, priv, counts)
+        finally:
+            _destroy_pair(rs, pub, priv)
+        if len(set(leaves)) < len(leaves):
+            classification.record_as(
+                "wrong_result",
+                kind="crypto",
+                label="HSS:one-time key used again",
+                operation="C_Sign",
+                mechanism="CKM_HSS",
+                summary=f"HSS signatures of different messages used the leaves {leaves}",
+                detail={"leaves": leaves},
+            )
+        rising = any(after > before for before, after in pairwise(counts))
+        stuck = len(counts) > 1 and counts[-1] >= counts[0]
+        if rising or stuck or max(counts, default=0) > _HSS_LEAVES:
+            classification.record_as(
+                "self_contradiction",
+                kind="metadata",
+                label="HSS:CKA_HSS_KEYS_REMAINING does not count the signatures",
+                operation="C_GetAttributeValue",
+                inherit_mechanism=False,
+                summary=(
+                    f"CKA_HSS_KEYS_REMAINING of a key with {_HSS_LEAVES} leaves was {counts} "
+                    "before the first and after each signature"
+                ),
+                detail={"keys_remaining": counts},
+            )
+        classification.raise_strongest(classification.get_records())
+
+    def test_hss_private_key_cannot_be_copied(self, p11_raw_session: Any) -> None:
+        """A copy would use the same one-time keys: "CKA_COPYABLE MUST be false for this key"."""
+        rs = p11_raw_session
+        _skip_if_no(rs, "HSS")
+        _skip_if_no(rs, "HSS_KEY_PAIR_GEN")
+        pub, priv = _try_keygen(_generate_hss_keypair, rs, "HSS")
+        refusal = int(CKR_OK)
+        try:
+            _read_expected_attributes(
+                rs.raw,
+                rs.sh,
+                priv,
+                [CKA_COPYABLE],
+                expected=((CKA_COPYABLE, False, "HSS:CKA_COPYABLE of the private key"),),
+                label="HSS:CKA_COPYABLE readback",
+                mechanism="CKM_HSS_KEY_PAIR_GEN",
+            )
+            try:
+                copy = copy_object(rs.raw, rs.sh, priv, {CKA_TOKEN: False})
+            except CkrAssertionError as exc:
+                refusal = exc.rv
+            else:
+                destroy_quietly(rs.raw, rs.sh, copy)
+        finally:
+            _destroy_pair(rs, pub, priv)
+        if refusal != CKR_FUNCTION_NOT_SUPPORTED:
+            negative_rv_record(
+                refusal,
+                (CKR_ACTION_PROHIBITED,),
+                label="C_CopyObject of an HSS private key",
+                kind="policy",
+                operation="C_CopyObject",
+            )
+        classification.raise_strongest(classification.get_records())
 
 
 class TestXMSSKeyGeneration:

@@ -28,7 +28,8 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # Profile: +2 strict sites for generated AES metadata and a fresh public EC point.
 # Profile PQ: +1 strict public-value projection after the public identity proof.
 # Key policy checks: +3 for copied and derived keys, +5 for repeated attributes (all guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 483
+# Provider gaps: +2 KEM output attributes, +1 trusted key, +1 certificate label, +1 HSS counter.
+EXPECTED_ATTR_OR_RECORD_SITES = 488
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:
