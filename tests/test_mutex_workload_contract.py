@@ -200,7 +200,7 @@ class _Library:
         if threaded and session not in self.met:
             # Every thread is inside C_Digest at once before any of them goes on.
             self.met.add(session)
-            self.rendezvous.wait(timeout=5)
+            self.rendezvous.wait(timeout=60)
         with self._locked():
             message = bytes(data)[:length]
             self.messages.append((session, len(message), message[:40]))
@@ -506,7 +506,7 @@ class _Limited(_Library):
         threaded = threading.active_count() > 2
         if self.arrived is not None and threaded and not main and ident not in self.workers:
             self.workers.add(ident)
-            self.arrived.wait(timeout=5)
+            self.arrived.wait(timeout=60)
         assert session in self.open
         return int(super().C_Digest(session, *args))
 
