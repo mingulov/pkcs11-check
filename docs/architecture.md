@@ -216,6 +216,41 @@ helpers - **use these instead of hand-rolling per-CKR allowlists or bare `pytest
 `import_*_negotiated` helpers (`testcases/conftest.py`); skip is only for genuinely-absent
 capability.
 
+## What a test is about and what it only needs
+
+Modules differ. A correct module may have no AES-ECB, no random generator, or no
+plaintext key import. That should cost only the tests of those features. For
+everything a test uses, ask whether it is the subject of the test or only a means to
+get there.
+
+| | The module does not offer it | It offers it, then refuses |
+|---|---|---|
+| Subject | skip, naming the feature | the test's own verdict |
+| Means | use another route and note it; skip only if there is none | expected failure, `not_operational` |
+
+Helpers for a means:
+
+| Need | Helper |
+|---|---|
+| Any cipher | `block_cipher_or_skip(rs)`, and `probe_block_cipher(ctx)` in a probe process (`testcases/_block_cipher.py`) |
+| Random input | `input_random_bytes(raw, session, length, context=rs)` (`raw/recipes.py`) |
+| An imported secret key | `import_secret_key_negotiated` (`testcases/_import_negotiation.py`) |
+| A generated key | the `_or_xfail` helpers above |
+
+A test of the cipher, the generator, the template or the refusal itself names it
+directly and does not use these.
+
+If a test still ends at a clean refusal that it did not judge, one rule does
+(`testcases/_unjudged_refusal.py`): a skip if the token does not list the mechanism,
+otherwise an expected failure with the function, the mechanism and the code. It never
+excuses a device error, an undefined code, a wrong result, or a refusal of something
+that the module accepted earlier in the same test. Do not add codes to that rule to
+make a test quiet, and do not rely on it for the subject of a test.
+
+A refused import is remembered for the shared session of a vector file, because the
+module may be a remote one and every request costs a round trip. The number of refused
+imports is printed at the end of the run and stored in `provisioning.json`.
+
 ## At-source test-outcome classification
 
 Tests emit a structured *classification* at the decision point - the moment a test decides what the
