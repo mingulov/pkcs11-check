@@ -27,8 +27,8 @@ import pytest
 from pkcs11_check.core import call_counters
 from pkcs11_check.core.process_observation import drain_process_observations
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.types_std import CK_SESSION_HANDLE, CK_ULONG, CKR_CANT_LOCK, CKR_OK
-from pkcs11_check.testcases import _raw_subprocess, _subprocess_preamble, test_threading
+from pkcs11_check.raw.types_std import CKR_OK
+from pkcs11_check.testcases import _raw_subprocess, _subprocess_preamble
 from pkcs11_check.testcases._probes import (
     _ckr_ctypes,
     _emit,
@@ -714,142 +714,6 @@ def test_ckr_null_login_not_exported_still_reports_cleanly(
     assert call_counters.serialize_current()["total_calls"] == 0
 
 
-# --- Final fix wave: threading workload child channel (I1.3) ---
-# The workload tests are skip-disabled, so these pin the MECHANISM with stubs:
-# marker present -> folded in, absent/unusable -> one lost probe.
-
-
-def _workload_stdout(payload: str) -> str:
-    return f"{test_threading._CALL_COUNTERS_MARKER}{payload}\nOK\n"
-
-
-def test_workload_counters_marker_merged_into_parent() -> None:
-    flat = [["C_Login", 0, 2], ["C_Login", 49, 1]]
-    with call_counters.counted_bucket("test"):
-        test_threading._ingest_workload_counters(_workload_stdout(json.dumps(flat)))
-    entry = _unknown_buckets(call_counters.serialize_current())["test"]["by_fn"]["C_Login"]
-    assert entry["calls"] == 3
-    assert entry["by_rv"]["0"]["count"] == 2
-    assert entry["by_rv"]["49"]["count"] == 1
-    assert call_counters.probes_lost() == 0
-
-
-def test_workload_counters_absent_marker_means_lost() -> None:
-    test_threading._ingest_workload_counters("OK\n")
-    assert call_counters.probes_lost() == 1
-    assert call_counters.serialize_current()["total_calls"] == 0
-
-
-@pytest.mark.parametrize(
-    "payload",
-    ["not-json{{{", '{"C_Login": 1}', "42", "null"],
-    ids=["bad-json", "dict", "int", "null"],
-)
-def test_workload_counters_unusable_marker_means_lost(payload: str) -> None:
-    test_threading._ingest_workload_counters(_workload_stdout(payload))
-    assert call_counters.probes_lost() == 1
-    assert call_counters.serialize_current()["total_calls"] == 0
-
-
-def test_workload_counters_garbage_rows_ignored_channel_ok() -> None:
-    # Parity with the coverage channel: a well-shaped marker means the channel
-    # worked, even when individual rows are garbage (dropped by ingest).
-    payload = json.dumps([["C_Login", 0, 1], "garbage", ["C_Login", "x", 1]])
-    test_threading._ingest_workload_counters(_workload_stdout(payload))
-    assert call_counters.probes_lost() == 0
-    assert call_counters.serialize_current()["total_calls"] == 1
-
-
-class _FakeWorkloadRaw:
-    """Stub RawPKCS11 behind ``from_lib`` so the workload script runs with no provider."""
-
-    def __init__(self, init_rv: int) -> None:
-        self._init_rv = init_rv
-
-    def C_Initialize(  # noqa: N802 - mirrors the C_* API name
-        self, _args: Any
-    ) -> int:
-        return self._init_rv
-
-    def C_Finalize(  # noqa: N802 - mirrors the C_* API name
-        self, _arg: Any
-    ) -> int:
-        return int(CKR_OK)
-
-    def C_GetSlotList(  # noqa: N802 - mirrors the C_* API name
-        self, _present: int, buf: Any, count_ref: Any
-    ) -> int:
-        count = ctypes.cast(count_ref, ctypes.POINTER(CK_ULONG))
-        if buf is None:
-            count.contents.value = 1
-        else:
-            buf[0] = 7
-            count.contents.value = 1
-        return int(CKR_OK)
-
-    def C_OpenSession(  # noqa: N802 - mirrors the C_* API name
-        self, _slot: int, _flags: int, _cb: Any, _notify: Any, session_ref: Any
-    ) -> int:
-        ctypes.cast(session_ref, ctypes.POINTER(CK_SESSION_HANDLE)).contents.value = 11
-        return int(CKR_OK)
-
-    def C_CloseSession(  # noqa: N802 - mirrors the C_* API name
-        self, _session: int
-    ) -> int:
-        return int(CKR_OK)
-
-
-def _exec_workload_script(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], init_rv: int
-) -> list[str]:
-    """Execute the real ``_WORKLOAD_SCRIPT`` source with stub env + stub module.
-
-    No provider: ``RawPKCS11.from_lib`` is monkeypatched to return the fake.
-    Returns the child stdout lines (SystemExit from the early-exit path is
-    consumed here after asserting its code).
-    """
-    monkeypatch.setenv("P11_THREAD_MODULE", "fake-module.so")
-    monkeypatch.setenv("P11_THREAD_THREADS", "1")
-    monkeypatch.setenv("P11_THREAD_ITERS", "0")
-    monkeypatch.setenv("P11_THREAD_WORKLOAD", "random")
-    monkeypatch.delenv("P11_THREAD_PIN", raising=False)
-    fake = _FakeWorkloadRaw(init_rv)
-    monkeypatch.setattr(
-        RawPKCS11, "from_lib", classmethod(lambda cls, lib_path, interface="auto": fake)
-    )
-    namespace: dict[str, Any] = {"__name__": "p11_workload_stub"}
-    try:
-        exec(test_threading._WORKLOAD_SCRIPT, namespace)
-    except SystemExit as exc:
-        assert exc.code == 0
-    return capsys.readouterr().out.splitlines()
-
-
-def _workload_marker_payload(lines: list[str]) -> Any:
-    marker_lines = [line for line in lines if line.startswith(test_threading._CALL_COUNTERS_MARKER)]
-    assert len(marker_lines) == 1
-    return json.loads(marker_lines[0].removeprefix(test_threading._CALL_COUNTERS_MARKER))
-
-
-def test_workload_script_cant_lock_exit_emits_counters_marker(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # The CKR_CANT_LOCK early exit prints the marker (executed, not grepped).
-    lines = _exec_workload_script(monkeypatch, capsys, int(CKR_CANT_LOCK))
-    assert "SKIP_CANT_LOCK" in lines
-    assert _workload_marker_payload(lines) == []
-
-
-def test_workload_script_clean_tail_emits_counters_marker(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # The clean tail prints the marker after C_Finalize (executed, not
-    # grepped); ITERS=0 runs the session open/close with no workload ops.
-    lines = _exec_workload_script(monkeypatch, capsys, int(CKR_OK))
-    assert "OK" in lines
-    assert _workload_marker_payload(lines) == []
-
-
 # --- Final fix wave: isolation grandchild channel (I1.4) ---
 
 
@@ -1040,8 +904,6 @@ def _make_call_double(stub_map: dict[str, Any]) -> Any:
     """Minimal RawPKCS11 double driving ``_call`` without a provider."""
     from collections import Counter, defaultdict
 
-    from pkcs11_check.raw.api import RawPKCS11
-
     raw = object.__new__(RawPKCS11)
     raw._funcs = dict(stub_map)
     raw._call_log = defaultdict(int)
@@ -1085,7 +947,6 @@ def test_call_crash_counts_entry_without_exit() -> None:
 
 def _make_load_double() -> Any:
     """RawPKCS11 double with just enough state for ``_load_from_lib``."""
-    from pkcs11_check.raw.api import RawPKCS11
 
     raw = object.__new__(RawPKCS11)
     raw._funcs = {}
@@ -1102,8 +963,6 @@ def test_get_interface_raise_counts_entry_only(tmp_path: Path) -> None:
     # A raising C_GetInterface attempt entered the module: entry-only
     # (crash parity), not silence.
     from unittest.mock import patch
-
-    from pkcs11_check.raw.api import RawPKCS11
 
     def _raising(_name: Any, _version: Any, _iface_pp: Any, _flags: Any) -> int:
         raise OSError("module blew up")
@@ -1127,8 +986,6 @@ def test_get_interface_raise_counts_entry_only(tmp_path: Path) -> None:
 
 def test_get_function_list_raise_counts_entry_only(tmp_path: Path) -> None:
     from unittest.mock import patch
-
-    from pkcs11_check.raw.api import RawPKCS11
 
     def _raising(_fn_list_pp: Any) -> int:
         raise OSError("module blew up")
@@ -1524,14 +1381,6 @@ def test_run_probe_empty_coverage_without_traceback_stays_abrupt(
     result = run_probe("_echo", {"module_path": "/x.so"})
     assert result.returncode == 0
     assert SUBPROCESS_ABRUPT_EXIT_MARKER in result.stderr
-    assert call_counters.probes_lost() == 1
-    assert call_counters.serialize_current()["total_calls"] == 0
-
-
-def test_workload_counters_deep_marker_json_is_lost() -> None:
-    # Critical R3: deep marker JSON must not escape before loss accounting.
-    deep = "[" * 100_000 + "]" * 100_000
-    test_threading._ingest_workload_counters(_workload_stdout(deep))
     assert call_counters.probes_lost() == 1
     assert call_counters.serialize_current()["total_calls"] == 0
 

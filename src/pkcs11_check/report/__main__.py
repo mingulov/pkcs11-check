@@ -547,6 +547,8 @@ def main(argv: list[str] | None = None) -> int:
             if gap == _OPEN_SESSION_GAP and _recovered_run(payload):
                 # The crash left its session open, and the run then recovered.
                 gap = None
+            if lost := payload.get("lost_targets"):
+                payload["summary"] = {**(payload.get("summary") or {}), "lost_targets": lost}
             unfinished = payload.get("unfinished_units")
             if isinstance(unfinished, int) and unfinished > 0:
                 payload["summary"] = {

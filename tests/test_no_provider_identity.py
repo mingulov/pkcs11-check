@@ -82,19 +82,10 @@ def test_no_silent_material_skip() -> None:
 def test_no_provider_name_branch_on_module() -> None:
     """No test may branch on a provider name AND the module path -- that is how
     deviations get masked per-provider. Classification is provider-general.
-
-    Allowlist: `test_threading.py` selects a token-provisioning primitive
-    (softhsm2-util) by module path; it never masks a deviation, it picks the
-    provisioning tool for the concurrency test.
     """
-    allow = {"test_threading.py"}
     pat = re.compile(
         r"(if|elif)\b.*\b(softhsm|kryoptic|nss|opencryptoki|tpm2|bouncyhsm|qrypto)\b.*"
         r"(p11_config\.module|module\.lower\(\)|in module)"
     )
-    bad = [
-        _rel(p)
-        for p in _files()
-        if p.name not in allow and pat.search(p.read_text(encoding="utf-8"))
-    ]
+    bad = [_rel(p) for p in _files() if pat.search(p.read_text(encoding="utf-8"))]
     assert not bad, f"provider-name branch on module path: {bad}"

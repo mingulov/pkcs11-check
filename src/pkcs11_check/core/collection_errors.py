@@ -21,6 +21,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core._secrets import redact_secret_args
 from pkcs11_check.core.report_log import SessionCompletionTracker
 
@@ -154,7 +155,7 @@ def ensure_failed_collection_report(
             if not inserted:
                 temporary.write(record_line.encode("utf-8"))
         assert temporary_path is not None
-        temporary_path.replace(path)
+        replace_when_free(temporary_path, path)
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)

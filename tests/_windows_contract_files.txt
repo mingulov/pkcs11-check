@@ -40,6 +40,7 @@ tests/test_protected_component_contract.py
 tests/test_quality_phase_contract.py
 tests/test_raw_constants.py
 tests/test_raw_rsa_sign_only_contract.py
+tests/test_run_state_replace.py
 tests/test_sealed_find_contract.py
 tests/test_search_lifecycle_contract.py
 tests/test_sentinel_width_invariant.py

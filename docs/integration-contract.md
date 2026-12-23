@@ -233,6 +233,19 @@ the evidence through resume and merge, which exit `1` the same way.
   absent or all-zero `counts`) from coverage claims, so they never double-count
   against a real unit for the same file.
 
+- `workers` (additive; only in a run with several provider workers):
+  `count`, and `targets` with one entry per target: its `id`, how it was
+  selected, and `units`, the test files or tests it ran in order. Readers can
+  ignore it: every result has the same form and order as without workers. A
+  target that disappeared during the run also has `lost`: the `reason`, and
+  `unconfirmed_units`, whose results can be wrong because the target was not
+  confirmed after them; such a run never exits with 0. The top-level
+  `lost_targets` repeats these entries with the `id`; merges keep it, add the
+  `shard` when they know it, and
+  `summary.incomplete` is true. If a target crashed or
+  did not answer before the tests started and results are written,
+  `failed_worker` in the run selection names its `id`.
+
 ### `coverage.json`
 Merged function- and mechanism-coverage:
 `{"function_coverage": {"available", "called", "called_names", "called_counts",

@@ -653,22 +653,25 @@ def test_worker_kill9_started_only_then_resume(tmp_path, qe3_so, monkeypatch) ->
         f"tc.get_testcases_root = lambda: __import__('pathlib').Path({str(root)!r})\n"
         "from pkcs11_check.cli.app import app\n"
         "from typer.testing import CliRunner\n"
-        "CliRunner().invoke(app, sys.argv[1:])\n",
+        "result = CliRunner().invoke(app, sys.argv[1:])\n"
+        "print(result.output, repr(result.exception))\n",
         encoding="utf-8",
     )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            str(driver),
-            str(qe3_so),
-            str(tmp_path / "plan"),
-            str(attempt_dir / "results.json"),
-        ],
-        env={**os.environ, "PYTHONPATH": str(REPO / "src")},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    output = tmp_path / "driver.out"
+    with output.open("wb") as sink:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                str(driver),
+                str(qe3_so),
+                str(tmp_path / "plan"),
+                str(attempt_dir / "results.json"),
+            ],
+            env={**os.environ, "PYTHONPATH": str(REPO / "src")},
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
     receipt_path = attempt_dir / "shard-receipt.json"
     # Wait until unit 1's result is saved in runner state (dispatch is
     # mid-flight on unit 2), not merely the started receipt.
@@ -682,12 +685,16 @@ def test_worker_kill9_started_only_then_resume(tmp_path, qe3_so, monkeypatch) ->
         return len(payload.get("results") or [])
 
     marker = tmp_path / "unit2-launched.marker"
-    deadline = time.time() + 90
-    while time.time() < deadline and not (_saved_results() >= 1 and marker.exists()):
+    deadline = time.time() + 150
+    while time.time() < deadline and proc.poll() is None:
+        # The marker first: on Windows an open state file delays the run that writes it.
+        if marker.exists() and _saved_results() >= 1:
+            break
         time.sleep(0.2)
-    assert receipt_path.exists(), "started receipt never appeared"
-    assert _saved_results() >= 1, "no unit result was saved before kill"
-    assert marker.exists(), "second unit child never launched"
+    seen = f"run ended: {proc.poll()}\n{output.read_text(encoding='utf-8', errors='replace')}"
+    assert receipt_path.exists(), f"started receipt never appeared; {seen}"
+    assert marker.exists(), f"second unit child never launched; {seen}"
+    assert _saved_results() >= 1, f"no unit result was saved before kill; {seen}"
     from pkcs11_check.core.shard_execution import load_shard_receipt
 
     assert load_shard_receipt(receipt_path).state == "started"
