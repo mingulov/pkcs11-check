@@ -81,7 +81,6 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKM_AES_CBC,
-    CKM_AES_ECB,
     CKM_AES_GCM,
     CKM_SHA256,
     CKM_SHA256_HMAC,
@@ -90,6 +89,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKU_SO,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 # ---------------------------------------------------------------------------
@@ -446,10 +446,7 @@ def _run_unwrap_key_null_data(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     sh = ctx.sh
     wrap_key = gen_aes_key(raw, sh, 256, attrs={CKA_UNWRAP: True})
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
+        mech = probe_block_cipher(ctx).packed()
         token_false = ctypes.c_ubyte(0)
         attr = CK_ATTRIBUTE()
         attr.type = CKA_TOKEN
@@ -458,7 +455,7 @@ def _run_unwrap_key_null_data(ctx: ProbeContext, _extra: dict[str, Any]) -> None
         out_key = CK_OBJECT_HANDLE(0)
         rv = raw.C_UnwrapKey(
             sh,
-            ctypes.byref(mech),
+            mech.byref(),
             wrap_key,
             None,
             32,
@@ -511,11 +508,8 @@ def _run_oneshot_encrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     sh = ctx.sh
     key = gen_aes_key(raw, sh, 256)
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
+        mech = probe_block_cipher(ctx).packed()
+        rv = raw.C_EncryptInit(sh, mech.byref(), key)
         print(f"init_rv={rv}")
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
@@ -535,11 +529,8 @@ def _run_oneshot_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     sh = ctx.sh
     key = gen_aes_key(raw, sh, 256)
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_DecryptInit(sh, ctypes.byref(mech), key)
+        mech = probe_block_cipher(ctx).packed()
+        rv = raw.C_DecryptInit(sh, mech.byref(), key)
         print(f"init_rv={rv}")
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
@@ -752,10 +743,7 @@ def _run_decapsulate_key_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
         return
     key = gen_aes_key(raw, sh, 256)
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_ECB
-        mech.pParameter = None
-        mech.ulParameterLen = 0
+        mech = probe_block_cipher(ctx).packed()
         token_false = ctypes.c_ubyte(0)
         cls_val = CK_ULONG(CKO_SECRET_KEY)
         kt_val = CK_ULONG(CKK_AES)
@@ -776,7 +764,7 @@ def _run_decapsulate_key_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
         out_key = CK_OBJECT_HANDLE(0)
         rv = raw.C_DecapsulateKey(
             sh,
-            ctypes.byref(mech),
+            mech.byref(),
             key,
             ctypes.cast(attrs, ctypes.POINTER(CK_ATTRIBUTE)),
             4,

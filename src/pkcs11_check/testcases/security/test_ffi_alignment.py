@@ -21,9 +21,9 @@ import pytest
 
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
-from pkcs11_check.raw.recipes import decrypt_single, encrypt_single
 from pkcs11_check.raw.rv import ckr_name
-from pkcs11_check.raw.types_std import CKA_TOKEN, CKM_AES_ECB
+from pkcs11_check.raw.types_std import CKA_TOKEN
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._probes.ffi_alignment import HOSTILE_CALLER_PREFIX
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
@@ -193,8 +193,7 @@ class TestMisalignedMechanismPointer:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("CKM_AES_KEY_GEN not supported")
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        block_cipher_or_skip(rs)
 
         result = run_probe(
             "ffi_alignment",
@@ -241,8 +240,7 @@ class TestAlignedAttributeValues:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("CKM_AES_KEY_GEN not supported")
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
 
         key = gen_aes_key_or_xfail(
             rs,
@@ -252,13 +250,13 @@ class TestAlignedAttributeValues:
         )
         try:
             try:
-                ciphertext = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _CONTROL_PLAINTEXT)
-                recovered = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ciphertext)
+                ciphertext = cipher.encrypt(rs, key, _CONTROL_PLAINTEXT)
+                recovered = cipher.decrypt(rs, key, ciphertext)
             except AssertionError as exc:
                 xfail_if_known_ckr(
                     exc,
                     CIPHER_OP_RUNTIME_REJECT_RVS,
-                    "AES_ECB advertised but the aligned-control roundtrip is not operational",
+                    f"{cipher.name} advertised but the aligned control is not operational",
                 )
                 raise
         finally:
@@ -266,9 +264,9 @@ class TestAlignedAttributeValues:
         assert_correct(
             actual=recovered,
             expected=_CONTROL_PLAINTEXT,
-            label="C_GenerateKey with aligned scalar attribute values: AES-ECB roundtrip",
+            label="C_GenerateKey with aligned scalar attribute values: AES roundtrip",
             operation="C_Decrypt",
-            mechanism="CKM_AES_ECB",
+            mechanism=f"CKM_{cipher.name}",
         )
 
 
@@ -283,8 +281,7 @@ class TestAlignedMechanismPointer:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("CKM_AES_KEY_GEN not supported")
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        cipher = block_cipher_or_skip(rs)
 
         key = gen_aes_key_or_xfail(
             rs,
@@ -293,13 +290,13 @@ class TestAlignedMechanismPointer:
         )
         try:
             try:
-                ciphertext = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, _CONTROL_PLAINTEXT)
-                recovered = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ciphertext)
+                ciphertext = cipher.encrypt(rs, key, _CONTROL_PLAINTEXT)
+                recovered = cipher.decrypt(rs, key, ciphertext)
             except AssertionError as exc:
                 xfail_if_known_ckr(
                     exc,
                     CIPHER_OP_RUNTIME_REJECT_RVS,
-                    "AES_ECB advertised but aligned C_EncryptInit/C_Encrypt is not operational",
+                    f"{cipher.name} advertised but aligned C_EncryptInit is not operational",
                 )
                 raise
         finally:
@@ -307,7 +304,7 @@ class TestAlignedMechanismPointer:
         assert_correct(
             actual=recovered,
             expected=_CONTROL_PLAINTEXT,
-            label="C_EncryptInit with aligned CK_MECHANISM_PTR: AES-ECB roundtrip",
+            label="C_EncryptInit with aligned CK_MECHANISM_PTR: AES roundtrip",
             operation="C_Decrypt",
-            mechanism="CKM_AES_ECB",
+            mechanism=f"CKM_{cipher.name}",
         )

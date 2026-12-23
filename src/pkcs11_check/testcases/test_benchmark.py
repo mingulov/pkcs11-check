@@ -39,6 +39,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_ec_keypair_or_xfail,
@@ -95,7 +96,7 @@ def rsa2048_keypair(p11_raw_session: Any) -> Any:
     rs = p11_raw_session
     if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
         pytest.skip("RSA key pair generation not supported")
-    pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+    pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
     yield pub, priv, rs
     destroy_quietly(rs.raw, rs.sh, pub)
     destroy_quietly(rs.raw, rs.sh, priv)

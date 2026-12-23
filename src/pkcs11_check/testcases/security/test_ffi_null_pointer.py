@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.types_std import CKA_UNWRAP
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import (
@@ -411,8 +412,7 @@ class TestNullWrapUnwrap:
         p11_config: Any,
     ) -> None:
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
+        block_cipher_or_skip(rs)
         _preflight_aes_key(
             rs,
             purpose="C_UnwrapKey NULL wrapped-data crash probe setup",
@@ -486,13 +486,13 @@ _ONESHOT_CASES = [
     pytest.param(
         "encrypt",
         "C_Encrypt",
-        "AES_ECB",
+        None,
         id="C_Encrypt",
     ),
     pytest.param(
         "decrypt",
         "C_Decrypt",
-        "AES_ECB",
+        None,
         id="C_Decrypt",
     ),
     pytest.param(
@@ -535,10 +535,12 @@ class TestNullDataOneShot:
         p11_config: Any,
         operation: str,
         func_name: str,
-        mech_check: str,
+        mech_check: str | None,
     ) -> None:
         rs = p11_raw_session
-        if not rs.has_mechanism(mech_check):
+        if mech_check is None:  # any cipher: the child makes the same choice
+            block_cipher_or_skip(rs)
+        elif not rs.has_mechanism(mech_check):
             pytest.skip(f"CKM_{mech_check} not supported")
 
         if operation in ("encrypt", "decrypt"):
@@ -669,8 +671,7 @@ class TestNullKemApi:
         p11_config: Any,
     ) -> None:
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported (needed for key gen)")
+        block_cipher_or_skip(rs)
         _preflight_aes_key(
             rs,
             purpose="C_DecapsulateKey NULL ciphertext crash probe setup",

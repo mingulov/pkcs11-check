@@ -95,6 +95,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
@@ -221,7 +222,7 @@ def test_c_verify_terminates_after_rejected_rsa_signature(p11_raw_session: Any) 
     rs = p11_raw_session
     if not rs.has_mechanism("SHA256_RSA_PKCS"):
         pytest.skip("SHA256_RSA_PKCS not supported by module")
-    pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+    pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
     try:
         msg = b"pkcs11-check operation-termination conformance probe"
         good_sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, msg)
@@ -364,7 +365,7 @@ def test_c_verify_final_terminates_after_rejected_signature(p11_raw_session: Any
     rs = p11_raw_session
     if not rs.has_mechanism("SHA256_RSA_PKCS"):
         pytest.skip("SHA256_RSA_PKCS not supported by module")
-    pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+    pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
     try:
         msg = b"pkcs11-check multipart verify-final termination conformance probe"
         chunks = [msg[: len(msg) // 2], msg[len(msg) // 2 :]]

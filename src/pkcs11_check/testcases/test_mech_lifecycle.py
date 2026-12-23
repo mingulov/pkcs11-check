@@ -93,6 +93,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
@@ -232,6 +233,7 @@ class TestECDHDerivedKeyUse:
                 rs,
                 p256_oid,
                 private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
+                needs=KeyUse.DERIVE,
             )
             pub_b, priv_b = gen_ec_keypair_or_xfail(rs, p256_oid)
 
@@ -415,6 +417,7 @@ class TestRSAOAEPWrapLifecycle:
             rsa_pub, rsa_priv = gen_rsa_keypair_or_xfail(
                 rs,
                 2048,
+                KeyUse.WRAP,
                 public_attrs={CKA_WRAP: True, CKA_ENCRYPT: True, CKA_TOKEN: False},
                 private_attrs={CKA_UNWRAP: True, CKA_DECRYPT: True, CKA_TOKEN: False},
             )
@@ -684,7 +687,7 @@ class TestRSASignVerifyLifecycle:
 
         pub, priv = 0, 0
         try:
-            pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+            pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
             data = b"rsa lifecycle test message" * 4
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
             ok = verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)

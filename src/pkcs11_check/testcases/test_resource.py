@@ -11,20 +11,18 @@ from typing import Any
 import psutil
 import pytest
 
+from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
-    decrypt_single,
     destroy_quietly,
     digest_single,
-    encrypt_single,
     find_objects,
     sign_single,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
-    CKM_AES_ECB,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
     CKO_SECRET_KEY,
@@ -34,13 +32,20 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
     CKR_SESSION_COUNT,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
+    assert_no_module_fault,
+    classify_negative_rv,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     get_pin_bytes,
@@ -98,20 +103,20 @@ def _digest_or_xfail(rs: Any, data: bytes) -> bytes:
 
 
 def _encrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
-    skip_unless_mechanism(rs, "AES_ECB")
+    cipher = block_cipher_or_skip(rs)
     try:
-        return encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.encrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _RESOURCE_OPERATION_REJECT_RVS, "AES_ECB encrypt rejected")
+        xfail_if_known_ckr(exc, _RESOURCE_OPERATION_REJECT_RVS, f"{cipher.name} encrypt rejected")
     raise
 
 
 def _decrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:
-    skip_unless_mechanism(rs, "AES_ECB")
+    cipher = block_cipher_or_skip(rs)
     try:
-        return decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
+        return cipher.decrypt(rs, key, data)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _RESOURCE_OPERATION_REJECT_RVS, "AES_ECB decrypt rejected")
+        xfail_if_known_ckr(exc, _RESOURCE_OPERATION_REJECT_RVS, f"{cipher.name} decrypt rejected")
     raise
 
 
@@ -133,7 +138,7 @@ class TestMemoryLeaks:
     def test_encrypt_cycle_no_leak(self, p11_raw_session: Any) -> None:
         """1000 encrypt/decrypt cycles - RSS should not grow significantly."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        block_cipher_or_skip(rs)
         key = _aes_resource_key(rs)
         plaintext = b"leak test data!!"  # 16 bytes
         try:
@@ -159,38 +164,62 @@ class TestMemoryLeaks:
         assert growth < 50, f"RSS grew by {growth:.1f}MB during 1000 digest cycles"
 
 
+def _check_destroyed_key_code(refused: CkrAssertionError, usual: str) -> None:
+    _judge_destroyed_key(refused.rv, refused.called or usual)
+
+
+def _judge_destroyed_key(rv: int, operation: str) -> None:
+    assert_no_module_fault(rv, f"{operation} with a destroyed key")
+    classify_negative_rv(
+        rv,
+        (CKR_KEY_HANDLE_INVALID, CKR_OBJECT_HANDLE_INVALID),
+        label=f"{operation} with a destroyed key",
+        operation=operation,
+    )
+
+
 class TestUseAfterDestroy:
     """Verify that using destroyed objects fails cleanly (no crash)."""
 
     def test_encrypt_after_destroy(self, p11_raw_session: Any) -> None:
         """Using a destroyed key for encryption must fail, not crash."""
         rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_ECB")
+        cipher = block_cipher_or_skip(rs)
         key = _aes_resource_key(rs)
         destroy_quietly(rs.raw, rs.sh, key)
         # Raw C_EncryptInit with destroyed handle should return error CKR
-        with pytest.raises(AssertionError):
-            encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, b"0123456789abcdef")
+        with pytest.raises(CkrAssertionError) as refused:
+            cipher.encrypt(rs, key, b"0123456789abcdef")
+        _check_destroyed_key_code(refused.value, "C_EncryptInit")
 
     def test_sign_after_destroy(self, p11_raw_session: Any) -> None:
         """Using a destroyed key for signing must fail, not crash."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         destroy_quietly(rs.raw, rs.sh, priv)
-        with pytest.raises(AssertionError):
+        with pytest.raises(CkrAssertionError) as refused:
             sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"data")
+        _check_destroyed_key_code(refused.value, "C_SignInit")
         destroy_quietly(rs.raw, rs.sh, pub)
 
     def test_double_destroy(self, p11_raw_session: Any) -> None:
         """Destroying an already-destroyed object must fail cleanly."""
         rs = p11_raw_session
         key = _aes_resource_key(rs)
-        destroy_quietly(rs.raw, rs.sh, key)
-        # Second destroy - should not crash (destroy_quietly swallows errors)
-        rv = rs.raw.C_DestroyObject(rs.sh, key)
-        # Crash-only check -- any CKR is acceptable
-        assert rv is not None
+        first = rs.raw.C_DestroyObject(rs.sh, key)
+        if first != CKR_OK:
+            assert_no_module_fault(first, "C_DestroyObject")
+            xfail_as(
+                "not_operational",
+                label="C_DestroyObject",
+                operation="C_DestroyObject",
+                inherit_mechanism=False,
+                expected=CKR_OK,
+                actual=first,
+                summary=f"the module does not destroy its own key: {ckr_name(first)}",
+            )
+        _judge_destroyed_key(rs.raw.C_DestroyObject(rs.sh, key), "C_DestroyObject")
 
     def test_read_attribute_after_destroy(self, p11_raw_session: Any) -> None:
         """Reading attributes of destroyed object must fail cleanly."""
@@ -199,8 +228,9 @@ class TestUseAfterDestroy:
         rs = p11_raw_session
         key = _aes_resource_key(rs, attrs={CKA_LABEL: "destroy-attr"})
         destroy_quietly(rs.raw, rs.sh, key)
-        with pytest.raises(AssertionError):
+        with pytest.raises(CkrAssertionError) as refused:
             read_attributes(rs.raw, rs.sh, key, [CKA_LABEL])
+        _check_destroyed_key_code(refused.value, "C_GetAttributeValue")
 
 
 class TestSessionChurn:

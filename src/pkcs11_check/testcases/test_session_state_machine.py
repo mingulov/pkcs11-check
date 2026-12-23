@@ -71,7 +71,6 @@ from pkcs11_check.raw.types_std import (
     CKF_GENERATE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
-    CKM_AES_ECB,
     CKM_AES_KEY_GEN,
     CKM_SHA256,
     CKO_DATA,
@@ -103,6 +102,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     refusal_rv_for,
 )
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import (
@@ -1715,7 +1715,7 @@ class TestSessionCloseEffects:
         """
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, int(CKM_AES_KEY_GEN), int(CKF_GENERATE))
-        skip_unless_mechanism_flag(rs, int(CKM_AES_ECB), int(CKF_ENCRYPT))
+        block_cipher_or_skip(rs, int(CKF_ENCRYPT))
         label = "session key used after C_CloseSession of its session"
         result = run_probe(
             "operation_state_uaf",

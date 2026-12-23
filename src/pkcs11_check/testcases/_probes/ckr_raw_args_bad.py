@@ -82,6 +82,11 @@ def _template_ptr(attrs: Any) -> Any:
     return cast(attrs.array, CK_ATTRIBUTE_PTR)
 
 
+def _judge(rv: int, *allowed: int) -> None:
+    """Report an allowed code as OK; the parent judges any other one."""
+    print("OK" if rv in allowed else f"OTHER_CKR:{int(rv)}")
+
+
 def _init_with_null_mech(ctx: ProbeContext, *, encrypt: bool, label: str) -> None:
     """Generate an AES key then call C_{En,De}cryptInit with a NULL mechanism."""
     attrs = template(
@@ -101,8 +106,7 @@ def _init_with_null_mech(ctx: ProbeContext, *, encrypt: bool, label: str) -> Non
     init = ctx.raw.C_EncryptInit if encrypt else ctx.raw.C_DecryptInit
     rv = init(ctx.sh, null_pointer().pointer, key.value)
     print(f"CKR:0x{rv:08x}")
-    assert rv in _NULL_MECH_OK, f"Got 0x{rv:08x}"  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
-    print("OK")
+    _judge(rv, *_NULL_MECH_OK)  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
 
 
 def _encrypt_init(ctx: ProbeContext) -> None:
@@ -117,31 +121,27 @@ def _sign_init(ctx: ProbeContext) -> None:
     # PKCS#11 v3.2: NULL mech ptr => ARGUMENTS_BAD; some modules interpret it as MECHANISM_INVALID
     rv = ctx.raw.C_SignInit(ctx.sh, null_pointer().pointer, 0)
     print(f"CKR:0x{rv:08x}")
-    assert rv in _NULL_MECH_OK, f"Got 0x{rv:08x}"  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
-    print("OK")
+    _judge(rv, *_NULL_MECH_OK)  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
 
 
 def _verify_init(ctx: ProbeContext) -> None:
     # PKCS#11 v3.2: NULL mech ptr => ARGUMENTS_BAD; some modules interpret it as MECHANISM_INVALID
     rv = ctx.raw.C_VerifyInit(ctx.sh, null_pointer().pointer, 0)
     print(f"CKR:0x{rv:08x}")
-    assert rv in _NULL_MECH_OK, f"Got 0x{rv:08x}"  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
-    print("OK")
+    _judge(rv, *_NULL_MECH_OK)  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
 
 
 def _digest_init(ctx: ProbeContext) -> None:
     rv = ctx.raw.C_DigestInit(ctx.sh, null_pointer().pointer)
     print(f"CKR:0x{rv:08x}")
-    assert rv in (CKR_ARGUMENTS_BAD, CKR_OK), f"Got 0x{rv:08x}"  # audit-ok: cancel, CKR_OK per v3+
-    print("OK")
+    _judge(rv, CKR_ARGUMENTS_BAD, CKR_OK)  # audit-ok: cancel, CKR_OK per v3+
 
 
 def _generate_key(ctx: ProbeContext) -> None:
     key = ctypes.c_ulong(0)
     rv = ctx.raw.C_GenerateKey(ctx.sh, null_pointer().pointer, None, 0, ctypes.byref(key))
     print(f"CKR:0x{rv:08x}")
-    assert rv == CKR_ARGUMENTS_BAD, f"Got 0x{rv:08x}"
-    print("OK")
+    _judge(rv, CKR_ARGUMENTS_BAD)
 
 
 def _wrap_key(ctx: ProbeContext) -> None:
@@ -150,13 +150,13 @@ def _wrap_key(ctx: ProbeContext) -> None:
     print(f"CKR:0x{rv:08x}")
     # Providers may validate the NULL mechanism first, or the deliberately invalid
     # zero object handles first.
-    assert rv in (
+    _judge(
+        rv,
         CKR_ARGUMENTS_BAD,
         CKR_KEY_HANDLE_INVALID,
         CKR_OBJECT_HANDLE_INVALID,
         CKR_MECHANISM_INVALID,
-    ), f"Got 0x{rv:08x}"
-    print("OK")
+    )
 
 
 def _derive_key(ctx: ProbeContext) -> None:
@@ -164,14 +164,14 @@ def _derive_key(ctx: ProbeContext) -> None:
     key = ctypes.c_ulong(0)
     rv = ctx.raw.C_DeriveKey(ctx.sh, null_pointer().pointer, 0, None, 0, ctypes.byref(key))
     print(f"CKR:0x{rv:08x}")
-    assert rv in (
+    _judge(
+        rv,
         CKR_ARGUMENTS_BAD,
         CKR_MECHANISM_INVALID,
         CKR_MECHANISM_PARAM_INVALID,
         CKR_KEY_HANDLE_INVALID,
         CKR_OBJECT_HANDLE_INVALID,
-    ), f"Got 0x{rv:08x}"
-    print("OK")
+    )
 
 
 _PROBES = {

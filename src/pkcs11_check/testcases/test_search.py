@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._exact_search import observe_exact_search
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
@@ -204,7 +205,7 @@ class TestKeyPairSearch:
     def test_find_public_key(self, p11_raw_session: Any) -> None:
         """Find generated public key."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)
@@ -216,7 +217,7 @@ class TestKeyPairSearch:
     def test_find_private_key(self, p11_raw_session: Any) -> None:
         """Find generated private key."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)

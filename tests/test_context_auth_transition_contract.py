@@ -551,6 +551,7 @@ def _rs(fake: _CtxAuthRaw) -> SimpleNamespace:
         sh=_FIXTURE_SH,
         slot_id=0,
         has_mechanism=lambda *_a: True,
+        has_mechanism_flag=lambda *_a: True,
     )
 
 

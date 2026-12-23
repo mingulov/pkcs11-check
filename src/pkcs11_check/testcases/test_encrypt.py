@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA_1,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -270,6 +271,7 @@ class TestRSAEncryption:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
         )
@@ -296,6 +298,7 @@ class TestRSAEncryption:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
         )
@@ -337,6 +340,7 @@ class TestRSAEncryption:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.DECRYPT,
             public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
             private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
         )

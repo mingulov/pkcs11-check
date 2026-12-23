@@ -42,6 +42,25 @@ _subprocess_call_ok_counts: Counter[str] = Counter()
 _subprocess_mechanism_rv_counts: defaultdict[int, Counter[int]] = defaultdict(Counter)
 
 
+def wrong_pin_like(pin: str | bytes | None) -> bytes:
+    """A wrong PIN that the token still has to compare: same length, same kinds of characters.
+
+    A token may refuse a PIN of a length that it never allows without looking at it. Nothing
+    but that shape is taken from the PIN, because a traceback may print local values.
+    """
+    if not pin:
+        return b"WRONG_PIN_XYZ_999"
+    raw = pin.encode() if isinstance(pin, str) else pin
+
+    def like(byte: int, digit: str, upper: str, lower: str, other: str) -> int:
+        char = chr(byte) if byte < 0x80 else ""
+        kind = digit if char.isdigit() else upper if char.isupper() else lower
+        return ord(kind if char.isalnum() else other)
+
+    wrong = bytes(like(byte, "9", "Z", "z", "#") for byte in raw)
+    return wrong if wrong != raw else bytes(like(byte, "8", "Y", "y", "*") for byte in raw)
+
+
 def pin_from_config(p11_config: Any) -> str | None:
     """Return the configured user PIN as a plain ``str`` (or None).
 

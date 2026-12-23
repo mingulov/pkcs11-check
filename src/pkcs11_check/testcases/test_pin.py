@@ -53,6 +53,8 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._probes import token_admin
+from pkcs11_check.testcases._so_login import guard_user_lockout
+from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
 from pkcs11_check.testcases.conftest import get_pin_bytes
 
 # Acceptable CKR codes when an invalid PIN is supplied and rejected.
@@ -75,16 +77,23 @@ def _try_login(raw: Any, sh: int, pin: bytes) -> int:
     return int(raw.C_Login(sh, CKU_USER, pin_buf, len(pin)))
 
 
+@pytest.fixture
+def spared_pin(p11_raw_session: Any, p11_config: Any) -> None:
+    """Skip a test that would spend the last try of the PIN."""
+    guard_user_lockout(p11_raw_session, p11_config)
+
+
+@pytest.mark.usefixtures("spared_pin")
 class TestWrongPIN:
     """Verify that wrong PINs are properly rejected."""
 
-    def test_wrong_pin_rejected(self, p11_raw_session: Any) -> None:
+    def test_wrong_pin_rejected(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Login with wrong PIN must return CKR_PIN_INCORRECT."""
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
-            rv = _try_login(rs.raw, test_sh, b"DEFINITELY_WRONG_PIN_999")
+            rv = _try_login(rs.raw, test_sh, wrong_pin_like(pin_from_config(p11_config)))
             assert rv in (
                 CKR_PIN_INCORRECT,
                 CKR_USER_ALREADY_LOGGED_IN,
@@ -115,7 +124,7 @@ class TestWrongPIN:
         # First: wrong PIN
         test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
-            _try_login(rs.raw, test_sh, b"WRONG_PIN_XYZ")
+            _try_login(rs.raw, test_sh, wrong_pin_like(pin_bytes))
         finally:
             close_session_quietly(rs.raw, test_sh)
 
@@ -131,13 +140,13 @@ class TestWrongPIN:
             rs.raw.C_Logout(test_sh2)
             close_session_quietly(rs.raw, test_sh2)
 
-    def test_wrong_pin_does_not_reveal_objects(self, p11_raw_session: Any) -> None:
+    def test_wrong_pin_does_not_reveal_objects(self, p11_raw_session: Any, p11_config: Any) -> None:
         """A failed login attempt must not expose any private objects."""
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
-            rv = _try_login(rs.raw, test_sh, b"WRONG_PIN_ABC")
+            rv = _try_login(rs.raw, test_sh, wrong_pin_like(pin_from_config(p11_config)))
             if rv == CKR_OK:
                 # A wrong PIN that logs in is an authentication bypass:
                 # fail outright -- "no objects found" must not rescue it.
@@ -153,6 +162,7 @@ class TestWrongPIN:
             close_session_quietly(rs.raw, test_sh)
 
 
+@pytest.mark.usefixtures("spared_pin")
 class TestPINEdgeCases:
     """PIN handling edge cases."""
 

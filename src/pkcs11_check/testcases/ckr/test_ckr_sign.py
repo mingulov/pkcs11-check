@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS_PSS,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_SIGN, assert_ckr
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
@@ -38,7 +39,7 @@ class TestSignInitErrors:
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Using encrypt mechanism for sign -> CKR_MECHANISM_INVALID."""
         rs = p11_raw_session
-        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
@@ -75,7 +76,7 @@ class TestSignInitErrors:
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256_RSA_PKCS_PSS"):
             pytest.skip("RSA-PSS not supported")
-        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             # RSA-PSS needs CK_RSA_PKCS_PSS_PARAMS - provide 3 garbage bytes
             mech = mech_bytes(CKM_SHA256_RSA_PKCS_PSS, b"\x00" * 3)
@@ -98,7 +99,7 @@ class TestSignInitErrors:
     def test_key_handle_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Sign with destroyed key handle -> CKR_KEY_HANDLE_INVALID."""
         rs = p11_raw_session
-        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         destroy_quietly(rs.raw, rs.sh, _pub)
         destroy_rv = rs.raw.C_DestroyObject(rs.sh, priv)
         mech = mech_simple(CKM_SHA256_RSA_PKCS)
@@ -124,7 +125,7 @@ class TestSignDataErrors:
         RSA-PKCS v1.5 signing: max data = k - 11 bytes = 245 for RSA-2048.
         """
         rs = p11_raw_session
-        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
