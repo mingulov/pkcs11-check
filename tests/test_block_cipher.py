@@ -150,7 +150,6 @@ def test_probes_that_name_ecb_are_about_ecb() -> None:
     # Zero length per mode; key policy; a sign, verify or KEM call with a cipher; unwrap by mode.
     assert {name: n for name, n in names.items() if n} == {
         "api_boundary.py": 1,
-        "ckr_raw_attrs.py": 2,
         "ckr_raw_state.py": 1,
         "ckr_v30_raw.py": 2,
         "ckr_v32_raw.py": 5,

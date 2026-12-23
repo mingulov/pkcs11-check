@@ -82,6 +82,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_rsa_keypair_or_xfail,
@@ -288,6 +289,7 @@ class TestAESKeyUsagePolicy:
     def test_decrypt_only_key_cannot_encrypt(self, p11_raw_session: Any) -> None:
         """AES key with DECRYPT=True, ENCRYPT=False cannot be used for encrypt."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         require_operational_aes_keygen(rs)
         key = gen_aes_key(
             rs.raw,
@@ -322,12 +324,12 @@ class TestAESKeyUsagePolicy:
             if record is not None:
                 hard_records.append(record)
 
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             _classify_policy_negative_rv(
                 rv,
                 operation="C_EncryptInit",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 label="C_EncryptInit on an AES key created CKA_ENCRYPT=False",
             )
             classification.raise_strongest(hard_records)
@@ -337,6 +339,7 @@ class TestAESKeyUsagePolicy:
     def test_sign_only_key_cannot_encrypt(self, p11_raw_session: Any) -> None:
         """Key with SIGN=True but ENCRYPT=False cannot encrypt."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         require_operational_aes_keygen(rs)
         key = gen_aes_key(
             rs.raw,
@@ -350,12 +353,12 @@ class TestAESKeyUsagePolicy:
             },
         )
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             _classify_policy_negative_rv(
                 rv,
                 operation="C_EncryptInit",
-                mechanism="CKM_AES_ECB",
+                mechanism=f"CKM_{cipher.name}",
                 label="C_EncryptInit on a SIGN-only AES key created CKA_ENCRYPT=False",
             )
         finally:
