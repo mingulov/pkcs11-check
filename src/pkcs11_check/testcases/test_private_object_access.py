@@ -208,6 +208,8 @@ def test_private_object_is_closed_to(
                 kind="policy",
                 label=f"{context}: {'; '.join(breaches)}",
                 operation="C_FindObjects" if "search" in breaches[0] else "C_GetAttributeValue",
+                mechanism=None,
+                inherit_mechanism=False,
             )
         if viewer == "so":
             # A login that survived the officer's logout is visible on any session.

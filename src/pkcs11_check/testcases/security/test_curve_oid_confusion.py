@@ -407,6 +407,8 @@ class TestMalformedECPoint:
                     kind="crypto",
                     label=f"{label}: the object reads back as a different, valid point",
                     operation="C_GetAttributeValue",
+                    mechanism=None,
+                    inherit_mechanism=False,
                 )
             if init == CKR_PUBLIC_KEY_INVALID and kind != "bad_der_length":
                 compliance.note(
