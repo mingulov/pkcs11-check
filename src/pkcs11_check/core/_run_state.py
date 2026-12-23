@@ -167,6 +167,7 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._secrets import SECRET_ARGV_FLAGS, redact_secret_args
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
 from pkcs11_check.core.collection_errors import collection_failure_sidecar_path
+from pkcs11_check.core.moved_tests import MovedTestsError, shipped_moved_tests
 from pkcs11_check.core.preflight import (
     PREFLIGHT_EVIDENCE_ENV,
     load_manifest,
@@ -371,6 +372,28 @@ def _reconcile_recovery_attempts(
         _delete_unit_report_record_cache(path, target)
 
 
+def _load_dead_tests(raw: object) -> dict[str, dict[str, Any]]:
+    """Read the remembered crashes and hangs; a damaged part is left out."""
+    found: dict[str, dict[str, Any]] = {}
+    for unit, saved in raw.items() if isinstance(raw, dict) else ():
+        if not isinstance(saved, dict):
+            continue
+        tests, counts = saved.get("tests"), saved.get("counts")
+        if isinstance(tests, list) and isinstance(counts, dict):
+            found[unit] = {
+                **saved,
+                "tests": [
+                    entry
+                    for entry in tests
+                    if isinstance(entry, dict)
+                    and isinstance(entry.get("nodeid"), str)
+                    and isinstance(entry.get("outcome"), str)
+                ],
+                "counts": {key: n for key, n in counts.items() if type(n) is int and n >= 0},
+            }
+    return found
+
+
 def load_run_state(path: Path) -> FileRunState | None:
     """Load a resumable runner state from disk."""
     if not path.exists():
@@ -448,6 +471,7 @@ def load_run_state(path: Path) -> FileRunState | None:
             and raw.get("process_observations_complete") is True
             and observations_well_formed
         ),
+        dead_tests=_load_dead_tests(raw.get("dead_tests")),
         attempt_history=attempt_history,
         recovery_events=recovery_events,
         counters_dir=raw_counters_dir if isinstance(raw_counters_dir, str) else None,
@@ -496,6 +520,8 @@ def save_run_state(path: Path, state: FileRunState) -> None:
         "attempt_history": state.attempt_history,
         "recovery_events": state.recovery_events,
     }
+    if state.dead_tests:
+        payload["dead_tests"] = state.dead_tests
     if state.counters_dir is not None:
         payload["counters_dir"] = state.counters_dir
     if state.module_snapshot is not None:
@@ -784,6 +810,25 @@ def build_state_fingerprint(
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def moved_units_hint(units: list[str]) -> str:
+    """Name the units of a saved run whose test file has moved since, or return nothing."""
+    try:
+        moved = shipped_moved_tests()
+    except MovedTestsError:
+        return ""
+    places = {}
+    for unit in units:
+        path = unit.partition("::")[0]
+        # A file that is still there has not moved, whatever its name is.
+        if (new := moved.new_nodeid(path)) is not None and not Path(path).exists():
+            places[path] = new
+    if not places:
+        return ""
+    names = [f"{old} is now {new}" for old, new in places.items()]
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return f"test files have moved since it was saved: {', '.join(names[:5])}{more}; "
 
 
 def units_remaining_for_resume(units: list[str], state: FileRunState | None) -> list[str]:

@@ -80,6 +80,9 @@ class FileRunState:
     report_records_by_unit: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     process_observations: list[dict[str, Any]] = field(default_factory=list)
     process_observations_complete: bool = True
+    # What the runner itself knows about a unit's crashes and hangs: the entries of the tests
+    # and the counts. The report log of a dead process does not say how the process ended.
+    dead_tests: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Attempts superseded by daemon recovery remain visible here even though their ordinary
     # results are removed before retry.  Keep this as JSON-shaped data for legacy state files and
     # forward-compatible additions to the recovery evidence contract.
