@@ -341,7 +341,7 @@ from pkcs11_check.core.run_metrics import (
     compute_child_subprocess_counts,
     run_is_incomplete,
 )
-from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION
+from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION, with_data_used
 
 
 def write_isolated_json_report(
@@ -363,6 +363,7 @@ def write_isolated_json_report(
     unfinished_tests: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Write an aggregated JSON report for an isolated run in unified format."""
+    provenance = with_data_used(provenance, state.data_used)
     payload = _build_isolated_json_payload(
         state,
         per_unit_details=per_unit_details,

@@ -314,11 +314,14 @@ def test_get_slot_ids_label_filter_survives_malformed_label_bytes() -> None:
     assert get_slot_ids(_raw_with_label(b"\xff\xfetoken"), label="\\xff") == [7]
 
 
-@pytest.mark.parametrize("handle", [1, 0xFF, 0x1FF, 0xFF00, 0xFFFF, 0xFF01])
-def test_a_written_handle_may_contain_the_prefill_byte(handle: int) -> None:
+@pytest.mark.parametrize("handle", [1, 0xFF, 0x1FF, 0xFF00, 0xFFFF, 0xFFFF0001, 0xA5A5A5A5, -5, -1])
+def test_every_written_handle_is_accepted(handle: int) -> None:
+    """Only zero is no session handle; a sign-extended 32-bit handle is one."""
     from pkcs11_check.raw.bootstrap import confirmed_session_handle
+    from pkcs11_check.raw.types_std import CK_SESSION_HANDLE
 
-    assert confirmed_session_handle(handle) == handle
+    value = CK_SESSION_HANDLE(handle).value
+    assert confirmed_session_handle(value) == value
 
 
 @pytest.mark.parametrize("written", [0, 1, 2, 4])
@@ -330,8 +333,8 @@ def test_a_short_write_never_confirms_a_handle(written: int) -> None:
     )
 
     output = session_handle_output()
-    if written >= ctypes.sizeof(output):
-        pytest.skip("the write fills a CK_SESSION_HANDLE of this size")
+    if written > 1 and ctypes.sizeof(output) == 4:
+        pytest.skip("two bytes of a 32-bit handle may equal the pattern by chance")
     ctypes.memset(ctypes.byref(output), 0x11, written)
     with pytest.raises(UnconfirmedSessionHandleError):
         confirmed_session_handle(output.value)

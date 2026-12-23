@@ -391,6 +391,20 @@ def _collect_module_reported_info(
     return None
 
 
+def _unusable_state_reason(state_file: Path) -> str | None:
+    """Why ``--resume`` cannot use this state file, or None (also when there is none)."""
+    if not state_file.exists():
+        return None
+    try:
+        load_run_state(state_file)
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        return f"cannot be read ({exc.__class__.__name__})"
+    if "units" not in raw and "results" not in raw:
+        return "holds no run"
+    return None
+
+
 def _build_run_provenance(
     manifest: Any,
     data_dir: Path,
@@ -2195,6 +2209,7 @@ def _persist_collection_failure(
         reporting_state = _dataclass_replace(
             base_state,
             units=[target],
+            data_used={},  # none of the other run's data is in these results
             results=[
                 FileRunResult(
                     target=target,
@@ -2630,6 +2645,11 @@ def _run_planned_shard(
         if receipt_results.is_symlink():
             raise ValueError("the canonical shard results path cannot be a symlink")
         state_file = attempt_dir / ".pkcs11-check-isolation-state.json"
+        if resume and (reason := _unusable_state_reason(state_file)):
+            raise ValueError(
+                f"state file {state_file} {reason}; it is left in place. "
+                "Use a new --shard-attempt-id to start over."
+            )
         receipt_path = attempt_dir / RECEIPT_FILENAME
         outcomes_path = attempt_dir / "outcomes.jsonl"
         diagnostics_path = attempt_dir / "diagnostics.jsonl"
@@ -5139,6 +5159,10 @@ def test_command(
         ):
             typer.echo("Error: --expected-failures and run artifacts must be separate", err=True)
             raise typer.Exit(2)
+    from pkcs11_check.cli.fetch_cmd import outdated_data_warning
+
+    if outdated_data := outdated_data_warning(resolve_data_dir()):
+        console.print(f"[yellow]Warning:[/yellow] {escape(outdated_data)}")
     if _shard_requested:
         from contextlib import closing, nullcontext
 
@@ -5416,6 +5440,14 @@ def test_command(
                 f"{case_selection.source!r}"
             )
             raise typer.Exit(code=2)
+
+    # Before anything else reads the state file, so that no path ends in a traceback.
+    if resume and (reason := _unusable_state_reason(state_file)):
+        console.print(
+            f"[red]Error:[/red] state file {escape(str(state_file))} {reason}; it is left "
+            "in place. Run again without --resume to start over."
+        )
+        raise typer.Exit(code=2)
 
     if not module.exists():
         console.print(f"[red]Error:[/red] Module not found: {module}")

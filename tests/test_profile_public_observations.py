@@ -1,5 +1,6 @@
 """Provider-free accounting for public session and random observations."""
 
+import ctypes
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_SESSION_HANDLE,
     CKF_RNG,
     CKF_SERIAL_SESSION,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -308,6 +310,9 @@ def test_additional_open_never_closes_unconfirmed_or_borrowed_handles(
     tmp_path,
     capsys,
 ):
+    if out_handle == "half" and ctypes.sizeof(CK_SESSION_HANDLE) == 4:
+        pytest.skip("two bytes of a 32-bit handle may equal the pattern by chance")
+
     def open_session(slot, flags, application, notify, output):
         assert (slot, flags, application, bool(notify)) == (17, CKF_SERIAL_SESSION, None, False)
         if isinstance(out_handle, str):

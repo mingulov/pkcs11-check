@@ -11,7 +11,7 @@ Mechanisms tested:
 Known module deviations (observed on some implementations):
 - RSA-PSS: Some modules only support hashAlg == mgf (no distinct hashes)
 
-Requires: scripts/fetch-optional-data.sh acvp
+Requires: pkcs11-check fetch-data acvp
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ pytestmark = [pytest.mark.kat, pytest.mark.acvp]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
-        "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+        "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
         allow_module_level=True,
     )
 

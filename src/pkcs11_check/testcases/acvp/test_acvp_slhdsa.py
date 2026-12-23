@@ -1,7 +1,7 @@
 """NIST ACVP SLH-DSA test vectors - the ONLY source for SLH-DSA vectors.
 
 Tests SLH-DSA key generation, signature verification and generation using official
-NIST ACVP vectors. Requires: scripts/fetch-optional-data.sh acvp
+NIST ACVP vectors. Requires: pkcs11-check fetch-data acvp
 
 Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 """
@@ -80,7 +80,7 @@ pytestmark = [pytest.mark.pqc, pytest.mark.kat, pytest.mark.acvp, pytest.mark.in
 
 if not ACVP_AVAILABLE:
     pytest.skip(
-        "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+        "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
         allow_module_level=True,
     )
 

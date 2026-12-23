@@ -630,6 +630,15 @@ class TestExhaustiveInventoryPartition:
             find_objects_exhaustive(raw, 7, page_size=2)
         assert raw.final_calls == 1
 
+    def test_a_plain_search_reports_an_impossible_count_too(self) -> None:
+        from pkcs11_check.raw.recipes import find_objects
+
+        raw: Any = _InventoryRaw({11: {}})
+        raw.count_override = 3
+        with pytest.raises(AssertionError, match="above capacity"):
+            find_objects(raw, 7, max_count=2)
+        assert raw.final_calls == 1
+
     def test_partition_proves_only_correlated_delta(self) -> None:
         from pkcs11_check.raw.recipes import partition_proved_new
         from pkcs11_check.raw.types_std import (
