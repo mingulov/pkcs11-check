@@ -38,6 +38,8 @@ from pkcs11_check.core._run_units import FileRunResult, _unit_file_key
 
 _SPOOL_BYTES = 1 << 20
 _JOIN_POLL_S = 0.2
+#: Tells the test processes of a worker which worker they belong to.
+WORKER_ENV = "PKCS11_CHECK_WORKER"
 #: Results that give no reason to doubt the target.
 _CLEAN = frozenset({"passed", "skipped", "empty"})
 

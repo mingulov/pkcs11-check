@@ -17,7 +17,16 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 from . import metadata_std
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .rv import Asked, ckr_name, key_facts, last_call, note_accepted
+from .rv import (
+    Asked,
+    ckr_name,
+    handle_gone,
+    key_facts,
+    last_call,
+    new_handle,
+    note_accepted,
+    session_gone,
+)
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
 
@@ -199,6 +208,34 @@ _KEY_ARGS: dict[str, tuple[int, ...]] = {
         (2,),
     ),
 }
+
+
+#: Where the calls that make an object return its handle.
+_NEW_HANDLE_ARGS: dict[str, tuple[int, ...]] = {
+    "C_CopyObject": (4,),
+    "C_CreateObject": (3,),
+    "C_DecapsulateKey": (7,),
+    "C_DeriveKey": (5,),
+    "C_EncapsulateKey": (7,),
+    "C_GenerateKey": (4,),
+    "C_GenerateKeyPair": (6, 7),
+    "C_UnwrapKey": (7,),
+    "C_UnwrapKeyAuthenticated": (9,),
+}
+
+
+def _follow_handles(name: str, args: tuple[Any, ...]) -> None:
+    """After a success: keep what is known about keys apart from what the call ended."""
+    if name in _NEW_HANDLE_ARGS:
+        for i in _NEW_HANDLE_ARGS[name]:
+            if i < len(args) and (made := getattr(args[i], "_obj", None)) is not None:
+                new_handle(_handle(args[0]), _handle(made))
+    elif name == "C_DestroyObject":
+        handle_gone(_handle(args[1]))
+    elif name == "C_CloseSession":
+        session_gone(_handle(args[0]))
+    elif name in ("C_CloseAllSessions", "C_Finalize"):
+        session_gone(None)
 
 
 def _handle(value: Any) -> int:
@@ -936,8 +973,7 @@ class RawPKCS11:
             self._call_log_ok[name] += 1
             if name != "C_CreateObject":  # only its recipes know which object it was
                 note_accepted(asked)
-            if name == "C_DestroyObject":
-                key_facts.pop(_handle(args[1]), None)
+            _follow_handles(name, args)
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
         last_call.seen = (asked, result)

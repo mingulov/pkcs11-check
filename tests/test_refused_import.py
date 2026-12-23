@@ -265,10 +265,10 @@ def test_a_form_that_works_is_found_and_reused(module: Any) -> None:
 
 def test_the_ordinary_key_has_odd_parity_and_is_not_weak() -> None:
     for size in (8, 16, 24, 32):
-        value = negotiation._ordinary_value(size)
+        value = negotiation.ordinary_value(size)
         assert len(value) == size and len(set(value)) > size // 2
         assert all(byte.bit_count() % 2 for byte in value)
-    halves = negotiation._ordinary_value(24)
+    halves = negotiation.ordinary_value(24)
     assert len({halves[:8], halves[8:16], halves[16:]}) == 3
 
 

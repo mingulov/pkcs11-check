@@ -648,9 +648,10 @@ def pytest_configure(config: pytest.Config) -> None:
 
     if config.getoption("p11_module", default=None):
         from pkcs11_check.core._durability_io import durability_dir
+        from pkcs11_check.core.provider_workers import WORKER_ENV
         from pkcs11_check.raw.rv import share_accepted
 
-        share_accepted(durability_dir())
+        share_accepted(durability_dir(), os.environ.get(WORKER_ENV, ""))
 
     for marker in MARKER_DEFINITIONS:
         config.addinivalue_line("markers", f"{marker.name}: {marker.description}")
