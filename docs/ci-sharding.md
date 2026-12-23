@@ -38,6 +38,12 @@ prepared independent SoftHSM2 test instances.
    upload keeps that directory for troubleshooting, but merge
    consumes receipt-bearing directories only, so the shard counts
    as missing (salvage).
+   One shard can itself use several tokens of its machine: add
+   `--worker-config FILE --workers N`
+   ([commands.md](commands.md#using-several-tokens-at-once)). Select them
+   with `slot`; `uri` is refused in planned shards. The plan does not
+   change, and merge treats such a shard like any other. `--isolation file`
+   is still required.
 3. **Merge** (one job, runs even when workers failed):
    `pkcs11-check merge-shards --plan PLAN_DIR SHARD_DIR…
    --output MERGED_DIR` (`--plan` takes the bundle directory or the

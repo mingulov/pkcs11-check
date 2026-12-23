@@ -568,8 +568,8 @@ def render_provider(
     out.append("")
 
     banner = health.incomplete_banner(summary, units or [])
-    if banner:
-        out.append(f"> {banner}")
+    for text in (*health.lost_target_banners(summary), *([banner] if banner else ())):
+        out.append(f"> {text}")
         out.append("")
 
     dq_raw = (quality or {}).get("data_quality_warnings")

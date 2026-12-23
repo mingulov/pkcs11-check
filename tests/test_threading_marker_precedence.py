@@ -1,113 +1,398 @@
-"""F8 pin: crash/hang dispositions precede capability markers.
+"""The verdicts of the thread tests, and that the child sees a module that mixes up threads.
 
-The threaded-digest child prints ``SKIP_NO_SHA256`` and exits 0 when
-SHA-256 is unadvertised. A child that prints the marker and then
-crashes during shutdown must classify as crash, never as skipped --
-crash precedence over capability markers.
+A crash or a hang comes before everything that the child printed.
 """
+
+# ruff: noqa: N802 -- the fake module has the names of the PKCS#11 functions
 
 from __future__ import annotations
 
-from pathlib import Path
+import hashlib
+import json
+import sys
+import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 
-from pkcs11_check.testcases import test_threading as threading_mod
+from pkcs11_check.classification import get_records
+from pkcs11_check.raw.types_std import (
+    CKA_LABEL,
+    CKF_OS_LOCKING_OK,
+    CKF_RW_SESSION,
+    CKR_BUFFER_TOO_SMALL,
+    CKR_CANT_LOCK,
+    CKR_DEVICE_ERROR,
+    CKR_GENERAL_ERROR,
+    CKR_MUTEX_BAD,
+    CKR_MUTEX_NOT_LOCKED,
+    CKR_OPERATION_ACTIVE,
+    CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SESSION_COUNT,
+    CKR_SESSION_HANDLE_INVALID,
+    CKR_TOKEN_WRITE_PROTECTED,
+)
+from pkcs11_check.testcases import test_threading as tests
+from pkcs11_check.testcases._probes import concurrent_sessions as probe
+
+#: How a child ends after an access violation.
+CRASH = 0xC0000005 if sys.platform == "win32" else -11
+
+_CLEAN: dict[str, Any] = {
+    "threads": 8,
+    "no_handle": 0,
+    "same_session_handles": 0,
+    "same_values": 0,
+    "wrong": 0,
+    "refused": [],
+    "internal": [],
+    "crashed": [],
+}
 
 
-class _CrashSentinelError(Exception):
-    def __init__(self, label: str) -> None:
-        super().__init__(label)
-        self.label = label
-
-
-class _HangSentinelError(Exception):
-    pass
-
-
-class _UnexpectedSkipError(Exception):
-    """A capability skip escaped where the pin expected a verdict.
-
-    Deliberately NOT an AssertionError: the substring regression pin
-    expects the production completion assert (AssertionError), so a
-    restored substring match -- which skips -- must fail that pin
-    with this distinct type instead of satisfying it.
-    """
-
-
-def _run(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    *,
-    rc: int | None,
-    stdout: str,
-    expect_skip: bool = False,
-) -> None:
-    def _fake_classify(*args: Any, **kwargs: Any) -> None:
-        raise _CrashSentinelError(str(kwargs.get("label", args[0] if args else "?")))
-
-    def _fake_fail_as(*args: Any, **kwargs: Any) -> None:
-        raise _HangSentinelError(str(kwargs.get("label", args[0] if args else "?")))
-
-    monkeypatch.setattr(threading_mod, "_mint_throwaway_token", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        threading_mod,
-        "_run_threaded_workload",
-        lambda *_a, **_k: (rc, stdout, ""),
-    )
-    monkeypatch.setattr(threading_mod, "classify", _fake_classify)
-    monkeypatch.setattr(threading_mod, "fail_as", _fake_fail_as)
+def _verdict(workload: str, **result: Any) -> str:
+    before = len(get_records())
     try:
-        threading_mod.TestConcurrentUnderOSLocking().test_concurrent_workload_os_locking(
-            object(), "digest", tmp_path
-        )
-    except BaseException as exc:
-        # Unless the pin explicitly expects the clean-exit skip, an
-        # escaping skip fails loudly -- never record the regression
-        # test itself as skipped.
-        if not expect_skip and type(exc).__name__ == "Skipped":
-            raise _UnexpectedSkipError(f"capability marker escaped as skip: {exc}") from exc
-        raise
+        tests.judge(workload, {**_CLEAN, **result})
+    except pytest.skip.Exception:
+        return "skip"
+    except (pytest.fail.Exception, pytest.xfail.Exception):
+        record = get_records()[before]
+        return f"{record.reason}/{record.kind}"
+    assert len(get_records()) == before
+    return "pass"
 
 
-def test_marker_then_crash_is_crash_not_skip(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("workload", "result", "expected"),
+    [
+        ("digest", {}, "pass"),
+        ("digest", {"wrong": 1}, "wrong_result/crypto"),
+        ("encrypt", {"wrong": 1}, "wrong_result/crypto"),
+        ("search", {"wrong": 1}, "wrong_result/lifecycle"),
+        ("random", {"same_values": 1}, "wrong_result/crypto"),
+        ("keygen", {"same_values": 1}, "self_contradiction/lifecycle"),
+        ("digest", {"same_session_handles": 1}, "self_contradiction/lifecycle"),
+        ("digest", {"no_handle": 1}, "self_contradiction/lifecycle"),
+        ("digest", {"crashed": ["0xc0000005"]}, "crash/lifecycle"),
+        ("digest", {"internal": ["ValueError: x"]}, "harness_error/None"),
+        (
+            "digest",
+            {"refused": [["C_DigestInit", int(CKR_OPERATION_ACTIVE)]]},
+            "self_contradiction/lifecycle",
+        ),
+        (
+            "digest",
+            {"refused": [["C_DigestInit", int(CKR_SESSION_HANDLE_INVALID)]]},
+            "self_contradiction/lifecycle",
+        ),
+        *(
+            ("digest", {"refused": [["C_DigestFinal", int(rv)]]}, "self_contradiction/lifecycle")
+            for rv in (CKR_BUFFER_TOO_SMALL, CKR_MUTEX_BAD, CKR_MUTEX_NOT_LOCKED)
+        ),
+        ("digest", {"refused": [["C_DigestInit", 0x7777]]}, "self_contradiction/metadata"),
+        (
+            "digest",
+            {"refused": [["C_DigestInit", int(CKR_DEVICE_ERROR)], ["C_DigestInit", 0x7777]]},
+            "self_contradiction/metadata",
+        ),
+        ("digest", {"refused": [["C_DigestInit", int(CKR_DEVICE_ERROR)]]}, "honest_deviation/None"),
+        # The worse one decides.
+        (
+            "digest",
+            {
+                "refused": [
+                    ["C_DigestInit", int(CKR_DEVICE_ERROR)],
+                    ["C_DigestUpdate", int(CKR_OPERATION_NOT_INITIALIZED)],
+                ]
+            },
+            "self_contradiction/lifecycle",
+        ),
+        # A limit on sessions is allowed, as long as two threads can work.
+        ("digest", {"refused": [["C_OpenSession", int(CKR_SESSION_COUNT)]], "threads": 3}, "pass"),
+        ("digest", {"refused": [["C_OpenSession", int(CKR_SESSION_COUNT)]], "threads": 1}, "skip"),
+        ("digest", {"cant_lock": True}, "skip"),
+        ("digest", {"no_pin": True}, "skip"),
+        (
+            "digest",
+            {"alone": "refused", "rv": int(CKR_DEVICE_ERROR), "function": ""},
+            "not_operational/None",
+        ),
+        ("digest", {"alone": "wrong result"}, "wrong_result/crypto"),
+    ],
+)
+def test_verdict(workload: str, result: dict[str, Any], expected: str) -> None:
+    assert _verdict(workload, **result) == expected
+
+
+def _ended(returncode: int, stdout: str) -> Any:
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="", observation=None)
+
+
+def test_crash_after_a_good_result_is_a_crash() -> None:
+    before = len(get_records())
+    tests_result = "RESULT:" + json.dumps(_CLEAN)
+    with pytest.raises(pytest.fail.Exception):
+        tests._result(_ended(CRASH, tests_result), "threading:digest")
+    assert get_records()[before].reason == "crash"
+
+
+@pytest.mark.parametrize("stdout", ["", "NO RESULT:{}", "RESULT:{}\nRESULT:{}"])
+def test_no_single_result_is_not_a_pass(stdout: str) -> None:
+    before = len(get_records())
+    with pytest.raises(pytest.fail.Exception):
+        tests._result(_ended(0, stdout), "threading:digest")
+    assert get_records()[before].reason == "harness_error"
+
+
+class _Module:
+    """A small token; ``fault`` names what it does wrong when a second thread is there."""
+
+    def __init__(self, fault: str = "") -> None:
+        self.fault = fault
+        self.flags = self.logins = self.finalized = 0
+        self.open: set[int] = set()
+        self.functions: list[str] = []
+        self._lock = threading.Lock()
+        self._next = 100
+        self._data: dict[int, bytes] = {}
+        self._objects: dict[int, bool] = {}
+        self._turn = threading.Barrier(2)
+
+    @property
+    def _shared(self) -> bool:
+        return threading.current_thread().name != "MainThread"
+
+    def _wrong(self, fault: str) -> bool:
+        return self.fault == fault and self._shared
+
+    def _new(self) -> int:
+        with self._lock:
+            self._next += 1
+            return self._next
+
+    # -- library, sessions --
+
+    def C_Initialize(self, args: Any) -> int:
+        self.flags = int(args._obj.flags)
+        return int(CKR_CANT_LOCK) if self.fault == "cannot lock" else 0
+
+    def C_Finalize(self, _reserved: Any) -> int:
+        self.finalized += 1
+        return int(CKR_GENERAL_ERROR) if self.fault == "bad end" else 0
+
+    def C_GetSlotList(self, _present: Any, slots: Any, count: Any) -> int:
+        if slots is not None:
+            slots[0] = 7
+        count._obj.value = 1
+        return 0
+
+    def C_OpenSession(self, _slot: Any, flags: int, _app: Any, _notify: Any, out: Any) -> int:
+        if self.fault == "read-only" and flags & CKF_RW_SESSION:
+            return int(CKR_TOKEN_WRITE_PROTECTED)
+        out._obj.value = max(self.open) if self._wrong("same session") else self._new()
+        self.open.add(out._obj.value)
+        return 0
+
+    def C_CloseSession(self, session: Any) -> int:
+        self.open.discard(int(session))
+        return 0
+
+    def C_Login(self, _session: Any, _user: Any, _pin: Any, _size: Any) -> int:
+        self.logins += 1
+        return 0
+
+    # -- digest and encryption: collect the data, then answer --
+
+    def _slot(self, session: int) -> int:
+        return 0 if self._wrong("one operation for all") else int(session)
+
+    def C_DigestInit(self, session: Any, _mech: Any) -> int:
+        with self._lock:
+            self._data[self._slot(session)] = b""
+        return 0
+
+    C_EncryptInit = lambda self, session, mech, _key: self.C_DigestInit(session, mech)  # noqa: E731
+
+    def C_DigestUpdate(self, session: Any, data: Any, size: int) -> int:
+        with self._lock:
+            self._data[self._slot(session)] += bytes(data)[:size]
+        if self._wrong("one operation for all"):
+            self._turn.wait(timeout=10)  # both threads are between Init and Final
+        return 0
+
+    def C_EncryptUpdate(self, session: Any, data: Any, size: int, _out: Any, done: Any) -> int:
+        done._obj.value = 0
+        return self.C_DigestUpdate(session, data, size)
+
+    def C_DigestFinal(self, session: Any, out: Any, size: Any) -> int:
+        with self._lock:
+            value = hashlib.sha256(self._data[self._slot(session)]).digest()
+        out[:32] = bytes(32) if self.fault == "always wrong" else value
+        size._obj.value = 32
+        if self._wrong("fault in a thread"):
+            raise OSError("[WinError -529697949] Windows Error 0xe06d7363")
+        return int(CKR_DEVICE_ERROR) if self._wrong("refuses") else 0
+
+    C_EncryptFinal = C_DigestFinal
+
+    def C_GenerateRandom(self, session: Any, out: Any, size: int) -> int:
+        value = 1 if self._wrong("same random") else self._new()
+        out[:size] = value.to_bytes(size, "big")
+        return 0
+
+    # -- objects --
+
+    def C_GenerateKey(self, _session: Any, _mech: Any, attrs: Any, count: int, key: Any) -> int:
+        types = {int(attrs[index].type) for index in range(count)}
+        key._obj.value = 5 if self._wrong("same object") else self._new()
+        with self._lock:
+            self._objects[key._obj.value] = int(CKA_LABEL) in types
+        return 0
+
+    def C_DestroyObject(self, _session: Any, key: Any) -> int:
+        with self._lock:
+            self._objects.pop(int(key), None)
+        return 0
+
+    def C_FindObjectsInit(self, _session: Any, _attrs: Any, _count: int) -> int:
+        return 0
+
+    def C_FindObjects(self, _session: Any, found: Any, _size: int, count: Any) -> int:
+        with self._lock:
+            matching = [key for key, labelled in self._objects.items() if labelled]
+        found[0] = matching[0]
+        count._obj.value = 0 if self._wrong("object not found") else len(matching)
+        return 0
+
+    def C_FindObjectsFinal(self, _session: Any) -> int:
+        return 0
+
+
+def _child(
+    module: _Module, workload: str, monkeypatch: pytest.MonkeyPatch, capsys: Any, rounds: int = 2
+) -> dict[str, Any]:
+    """What the parent reads after the real child code ran with ``module``."""
+    monkeypatch.setenv("_P11CHECK_PIN", "1234")
+    context: Any = SimpleNamespace(raw=module, slot_id=None)
+    probe._run_case(context, {"workload": workload, "threads": 2, "rounds": rounds})
+    return tests._result(_ended(0, capsys.readouterr().out), "threading")
+
+
+@pytest.mark.parametrize("workload", tests._WORKLOADS)
+@pytest.mark.parametrize("fault", ["", "read-only"])
+def test_a_good_module_passes(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, workload: str, fault: str
 ) -> None:
-    with pytest.raises(_CrashSentinelError) as excinfo:
-        _run(monkeypatch, tmp_path, rc=-11, stdout="SKIP_NO_SHA256")
-    assert excinfo.value.label.startswith("threading:digest")
+    module = _Module(fault)
+    assert _child(module, workload, monkeypatch, capsys) == {**_CLEAN, "threads": 2}
+    assert module.flags == CKF_OS_LOCKING_OK
+    assert (module.logins, module.finalized) == (1, 1)
+    assert len(module.open) == 1  # the main one; every thread closed its own
 
 
-def test_marker_then_hang_is_hang_not_skip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    with pytest.raises(_HangSentinelError):
-        _run(monkeypatch, tmp_path, rc=None, stdout="SKIP_NO_SHA256")
-
-
-def test_marker_on_clean_exit_still_skips(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    with pytest.raises(BaseException) as excinfo:
-        _run(monkeypatch, tmp_path, rc=0, stdout="SKIP_NO_SHA256", expect_skip=True)
-    assert type(excinfo.value).__name__ == "Skipped"
-
-
-def test_nonzero_exit_with_ok_text_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """R3-F7: ``OK`` text on a nonzero exit is not a pass."""
-    with pytest.raises(AssertionError):
-        _run(monkeypatch, tmp_path, rc=1, stdout="OK")
-
-
-def test_marker_substring_extra_is_not_a_skip(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("fault", "workload", "expected"),
+    [
+        ("one operation for all", "digest", "wrong_result/crypto"),
+        ("one operation for all", "encrypt", "wrong_result/crypto"),
+        ("always wrong", "digest", "wrong_result/crypto"),
+        ("object not found", "search", "wrong_result/lifecycle"),
+        ("same object", "keygen", "self_contradiction/lifecycle"),
+        ("same random", "random", "wrong_result/crypto"),
+        ("same session", "random", "self_contradiction/lifecycle"),
+        ("fault in a thread", "digest", "crash/lifecycle"),
+        ("refuses", "digest", "honest_deviation/None"),
+        ("bad end", "random", "honest_deviation/None"),
+        ("cannot lock", "random", "skip"),
+    ],
+)
+def test_a_fault_gives_its_verdict(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, fault: str, workload: str, expected: str
 ) -> None:
-    """R3-F7: markers match whole protocol lines only. The expected
-    outcome is the production completion assert -- a restored
-    substring match would skip instead (converted by _run to
-    _UnexpectedSkipError, which fails this pin)."""
-    with pytest.raises(AssertionError, match="OK"):
-        _run(monkeypatch, tmp_path, rc=0, stdout="SKIP_NO_SHA256_extra")
+    assert _verdict(workload, **_child(_Module(fault), workload, monkeypatch, capsys)) == expected
 
 
-def test_not_ok_line_is_not_a_pass(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """R3-F7/R5: whole-line OK matching -- ``NOT_OK`` must not pass."""
-    with pytest.raises(AssertionError, match="OK"):
-        _run(monkeypatch, tmp_path, rc=0, stdout="NOT_OK")
+def test_the_record_names_the_function(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    for fault, function in (("refuses", "C_DigestFinal"), ("always wrong", "C_DigestFinal")):
+        before = len(get_records())
+        _verdict("digest", **_child(_Module(fault), "digest", monkeypatch, capsys))
+        assert get_records()[before].operation == function
+
+
+def test_a_module_that_is_always_wrong_gets_no_threads(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    result = _child(_Module("always wrong"), "digest", monkeypatch, capsys)
+    assert result == {"alone": "wrong result"}
+
+
+def test_every_round_runs_unless_the_module_is_slow(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    def numbers() -> int:
+        module = _Module()
+        _child(module, "random", monkeypatch, capsys, rounds=5)
+        return module._next
+
+    all_rounds = numbers()
+    monkeypatch.setattr(probe, "_BUDGET_SECONDS", -1.0)
+    assert all_rounds - numbers() == 2 * 4  # one round per thread is left
+
+
+def test_child_names_a_refused_key_generation(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    """Not C_OpenSession: too many sessions is allowed there."""
+    real = probe.gen_aes_key
+
+    def refuse(*args: Any, **options: Any) -> int:
+        if threading.current_thread().name == "MainThread":
+            return real(*args, **options)
+        raise probe.CkrAssertionError("refused", int(CKR_SESSION_COUNT))
+
+    monkeypatch.setattr(probe, "gen_aes_key", refuse)
+    result = _child(_Module(), "keygen", monkeypatch, capsys)
+    assert result["refused"] == [["C_GenerateKey", int(CKR_SESSION_COUNT)]]
+    assert _verdict("keygen", **result) == "honest_deviation/None"
+
+
+def _start(monkeypatch: pytest.MonkeyPatch, workload: str, missing: str) -> dict[str, Any]:
+    """Run the test itself without the mechanism ``missing``; return what the child gets."""
+    started: dict[str, Any] = {}
+
+    def run(_probe: str, params: dict[str, Any], **options: Any) -> Any:
+        started.update(params, **options)
+        return _ended(0, "RESULT:" + json.dumps(_CLEAN))
+
+    monkeypatch.setattr(tests, "run_probe", run)
+    session = SimpleNamespace(has_mechanism=lambda name: name != missing)
+    config = SimpleNamespace(module="m.so", slot=3, pin=SecretStr("1234"))
+    tests.TestConcurrentUnderOSLocking().test_concurrent_workload_os_locking(
+        session, config, workload
+    )
+    return started
+
+
+def test_the_child_gets_the_token_and_enough_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = _start(monkeypatch, "random", missing="")
+    assert (started["slot_id"], started["pin"]) == (3, "1234")
+    assert started["threads"] >= 4 and started["rounds"] >= 10
+    assert 20 <= probe._BUDGET_SECONDS <= started["timeout"] / 4
+
+
+@pytest.mark.parametrize(
+    ("workload", "mechanism"),
+    [
+        ("digest", "SHA256"),
+        ("encrypt", "AES_CBC"),
+        ("encrypt", "AES_KEY_GEN"),
+        ("keygen", "AES_KEY_GEN"),
+        ("search", "AES_KEY_GEN"),
+    ],
+)
+def test_an_absent_mechanism_is_a_skip(
+    monkeypatch: pytest.MonkeyPatch, workload: str, mechanism: str
+) -> None:
+    with pytest.raises(pytest.skip.Exception, match=mechanism):
+        _start(monkeypatch, workload, missing=mechanism)
