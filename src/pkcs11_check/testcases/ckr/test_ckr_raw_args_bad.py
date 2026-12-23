@@ -11,6 +11,7 @@ env var (never embedded in source or params -- Invariant I3).
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -18,12 +19,18 @@ import pytest
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
+from pkcs11_check.testcases.conftest import classify_negative_rv
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 
 
 def _assert_ok(rc: int, out: str, err: str, name: str) -> None:
+    other = re.search(r"^OTHER_CKR:(\d+)$", out, re.MULTILINE)
+    if other is not None:
+        out = out.replace(other[0], "OK")  # the probe completed; its code is judged below
     assert_ckr_subprocess_ok(rc, out, err, context=name)
+    if other is not None:
+        classify_negative_rv(int(other[1]), (), label=name, operation=name.partition("(")[0])
 
 
 def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:

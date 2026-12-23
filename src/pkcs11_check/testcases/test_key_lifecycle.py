@@ -9,6 +9,7 @@ Uses the raw PKCS#11 API via pkcs11_check.raw.
 
 from __future__ import annotations
 
+import hashlib
 from ctypes import byref
 from typing import Any
 
@@ -335,7 +336,8 @@ class TestECKeyLifecycle:
         imported = 0
         try:
             # Sign
-            data = b"EC lifecycle test"
+            # CKM_ECDSA signs a digest; a token may refuse input that has no digest length.
+            data = hashlib.sha256(b"EC lifecycle test").digest()
             sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, data)
 
             # Export

@@ -61,6 +61,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
     CKU_USER,
 )
+from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -426,7 +427,7 @@ class TestPinTimingSideChannel:
             pytest.skip("No PIN configured (--p11-pin)")
 
         pin_bytes = p11_config.pin.get_secret_value().encode("utf-8")
-        wrong_pin = b"WRONG_PIN_FOR_TIMING_TEST_12345"
+        wrong_pin = wrong_pin_like(pin_bytes)
 
         # Ensure we start logged out
         logout_quietly(rs.raw, rs.sh)
