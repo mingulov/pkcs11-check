@@ -20,8 +20,9 @@ from ._platform import windows_dll_directory as _windows_dll_directory
 from .rv import (
     Asked,
     ckr_name,
+    forget_key,
     handle_gone,
-    key_facts,
+    key_for,
     last_call,
     new_handle,
     note_accepted,
@@ -232,6 +233,8 @@ def _follow_handles(name: str, args: tuple[Any, ...]) -> None:
                 new_handle(_handle(args[0]), _handle(made))
     elif name == "C_DestroyObject":
         handle_gone(_handle(args[1]))
+    elif name == "C_SetAttributeValue":
+        forget_key(_handle(args[1]))
     elif name == "C_CloseSession":
         session_gone(_handle(args[0]))
     elif name in ("C_CloseAllSessions", "C_Finalize"):
@@ -249,7 +252,10 @@ def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     places = _KEY_ARGS.get(name)
     if places is None:
         return Asked(name, mechanism)
-    keys = tuple(key_facts.get(_handle(args[i])) if i < len(args) else None for i in places)
+    keys = tuple(
+        key_for(name, _handle(args[i]), place) if i < len(args) else None
+        for place, i in enumerate(places)
+    )
     params: tuple[object, ...] = ()
     if mechanism is not None:
         used = getattr(args[1], "_obj", None)

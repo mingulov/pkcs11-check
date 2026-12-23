@@ -13,8 +13,20 @@ from typing import NamedTuple
 from . import metadata_std
 from .extensions import lookup_symbol_name
 from .types_std import (
+    CKA_DECAPSULATE,
+    CKA_DECRYPT,
+    CKA_DERIVE,
+    CKA_ENCAPSULATE,
+    CKA_ENCRYPT,
+    CKA_EXTRACTABLE,
     CKA_ID,
     CKA_LABEL,
+    CKA_SIGN,
+    CKA_SIGN_RECOVER,
+    CKA_UNWRAP,
+    CKA_VERIFY,
+    CKA_VERIFY_RECOVER,
+    CKA_WRAP,
     CKR,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
@@ -87,8 +99,49 @@ class _LastCall(threading.local):
 
 last_call = _LastCall()
 
-#: Type and size of the keys that exist, by handle. The recipes fill it.
+#: Type, size and restrictions of the keys that exist, by handle. The recipes fill it.
 key_facts: dict[int, tuple[object, ...]] = {}
+
+#: What a key may be used for, by handle.
+key_uses: dict[int, frozenset[int]] = {}
+
+#: The use that each function needs of its keys. A key without it may be refused with any code.
+_NEEDED_USE: dict[str, tuple[int, ...]] = {
+    "C_DecapsulateKey": (int(CKA_DECAPSULATE),),
+    "C_DecryptInit": (int(CKA_DECRYPT),),
+    "C_DeriveKey": (int(CKA_DERIVE),),
+    "C_EncapsulateKey": (int(CKA_ENCAPSULATE),),
+    "C_EncryptInit": (int(CKA_ENCRYPT),),
+    "C_MessageDecryptInit": (int(CKA_DECRYPT),),
+    "C_MessageEncryptInit": (int(CKA_ENCRYPT),),
+    "C_MessageSignInit": (int(CKA_SIGN),),
+    "C_MessageVerifyInit": (int(CKA_VERIFY),),
+    "C_SignInit": (int(CKA_SIGN),),
+    "C_SignRecoverInit": (int(CKA_SIGN_RECOVER),),
+    "C_UnwrapKey": (int(CKA_UNWRAP),),
+    "C_UnwrapKeyAuthenticated": (int(CKA_UNWRAP),),
+    "C_VerifyInit": (int(CKA_VERIFY),),
+    "C_VerifyRecoverInit": (int(CKA_VERIFY_RECOVER),),
+    "C_VerifySignatureInit": (int(CKA_VERIFY),),
+    "C_WrapKey": (int(CKA_WRAP), int(CKA_EXTRACTABLE)),
+    "C_WrapKeyAuthenticated": (int(CKA_WRAP), int(CKA_EXTRACTABLE)),
+}
+
+
+def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | None:
+    """What matters to ``function`` about the key that it gets as its key number ``place``."""
+    facts = key_facts.get(handle)
+    needed = _NEEDED_USE.get(function, ())
+    if facts is None or place >= len(needed):
+        return facts
+    return (*facts, needed[place] in key_uses.get(handle, ()))
+
+
+def forget_key(handle: int) -> None:
+    """What was known about the key of ``handle`` is no longer true."""
+    key_facts.pop(handle, None)
+    key_uses.pop(handle, None)
+
 
 #: The session in which each of these keys was made: closing it may free their handles.
 _key_sessions: dict[int, int] = {}
@@ -245,13 +298,13 @@ def _names_the_object(request: tuple[object, ...]) -> bool:
 
 def new_handle(session: int, handle: int) -> None:
     """The module made an object: what was known about an older one with its handle is over."""
-    key_facts.pop(handle, None)
+    forget_key(handle)
     _key_sessions[handle] = session
 
 
 def handle_gone(handle: int) -> None:
     """The object of ``handle`` was destroyed."""
-    key_facts.pop(handle, None)
+    forget_key(handle)
     _key_sessions.pop(handle, None)
 
 
@@ -261,6 +314,7 @@ def session_gone(session: int | None) -> None:
         handle_gone(handle)
     if session is None:
         key_facts.clear()
+        key_uses.clear()
 
 
 def note_accepted(asked: Asked) -> None:
@@ -364,7 +418,10 @@ __all__ = [
     "handle_gone",
     "is_known_key",
     "is_standard_ckr",
+    "forget_key",
     "key_facts",
+    "key_for",
+    "key_uses",
     "last_call",
     "new_handle",
     "note_accepted",
