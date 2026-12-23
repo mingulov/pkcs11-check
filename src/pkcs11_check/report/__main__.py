@@ -567,7 +567,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
 
-    explicit_mi = None if args.module_issues is None else Path(args.module_issues)
+    explicit_mi = Path(args.module_issues) if args.module_issues else None
     try:
         module_issues = _resolve_module_issues_text(explicit=explicit_mi)
     except ValueError as exc:

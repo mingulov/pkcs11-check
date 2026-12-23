@@ -76,7 +76,8 @@ def provenance_fingerprint(payload: Mapping[str, Any]) -> ProvenanceFingerprint 
         archive_sha256 = item.get("archive_sha256")
         present = item.get("present")
         if (
-            not isinstance(name, str)
+            "used_commits" in item
+            or not isinstance(name, str)
             or not name.strip()
             or not isinstance(repo, str)
             or not repo.strip()

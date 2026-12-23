@@ -666,7 +666,14 @@ spelling only (see the version-stamp gate below).
   recorded `test_data[].fetched.include_sha256`, present only when the
   receipt stamps it. The Markdown report names `fetched.commit`, the data the
   run used, and says `commit not recorded` when there is no receipt; it never
-  prints the pinned `commit` in its place. `test` warns once when a fetched
+  prints the pinned `commit` in its place. An incomplete receipt leaves only
+  `fetched_commit`. A resumed isolated run describes the data its results came
+  from, not the data there at resume time: the run state records the commits of
+  each invocation that ran tests (`data_used`). Where they differ from the
+  receipt on disk, `fetched` is left out and `fetched_commit` names the one
+  commit, or `used_commits` lists them all (`null`: not recorded, as for results
+  of a state file from an earlier release). `test --resume` warns when a run
+  used two commits. `test` warns once when a fetched
   commit differs from the pinned one. `framework` is `{version, dirty, source}` with `source`
   one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin),
   `git-describe`, or `package`; `environment` carries preflight facts only

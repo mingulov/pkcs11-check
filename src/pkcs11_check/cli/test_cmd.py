@@ -2195,6 +2195,7 @@ def _persist_collection_failure(
         reporting_state = _dataclass_replace(
             base_state,
             units=[target],
+            data_used={},  # none of the other run's data is in these results
             results=[
                 FileRunResult(
                     target=target,

@@ -118,7 +118,10 @@ def outdated_data_warning(data_dir: Path) -> str | None:
     fetched = _read_fetched_versions(data_dir)
     outdated = []
     for name, entry in _load_manifest().items():
-        status = _source_status(name, entry, fetched, data_dir)
+        try:
+            status = _source_status(name, entry, fetched, data_dir)
+        except OSError:
+            continue  # an unreadable folder must not stop the run
         if "commit" in status.mismatches and status.fetched:
             outdated.append(f"{name} {status.fetched[:8]} (pinned {status.pinned[:8]})")
     if not outdated:

@@ -57,3 +57,14 @@ def test_flag_replaces_an_unreadable_env_file(
     named = tmp_path / "issues.md"
     named.write_text("# issues\n", encoding="utf-8")
     assert main([*_args(tmp_path), "--module-issues", str(named)]) == 0
+
+
+@pytest.mark.parametrize("by_env", [False, True])
+def test_empty_module_issues_value_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_env: bool
+) -> None:
+    args = _args(tmp_path)
+    monkeypatch.setenv("PKCS11_CHECK_MODULE_ISSUES", "")
+    if not by_env:
+        args += ["--module-issues", ""]
+    assert main(args) == 0

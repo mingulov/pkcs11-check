@@ -11,8 +11,10 @@ import pytest
 from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.cli.fetch_cmd import outdated_data_warning
+from pkcs11_check.provenance import test_data_provenance as data_records
 from pkcs11_check.report.render import _provenance_line
-from pkcs11_check.testcases.data import SOURCES_TOML
+from pkcs11_check.testcases.data import SOURCES_TOML, read_fetched_versions
 
 _PINNED = "a" * 40
 _USED = "b" * 40
@@ -95,3 +97,18 @@ def test_no_warning_for_pinned_or_absent_data(tmp_path: Path) -> None:
     _fetched(tmp_path / "data", "acvp")
     assert "pinned commit" not in _run_test_command(tmp_path, tmp_path / "data")
     assert "pinned commit" not in _run_test_command(tmp_path, tmp_path / "none")
+
+
+def test_unreadable_data_folder_gives_no_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(self: Path) -> bool:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "is_dir", refuse)
+    assert outdated_data_warning(Path("data")) is None
+
+
+def test_receipt_without_a_fetch_time_still_names_the_commit(tmp_path: Path) -> None:
+    _fetched(tmp_path, "acvp", commit=_USED)  # these receipts carry no fetched_at
+    entries = data_records(_SOURCES, tmp_path, fetched_versions=read_fetched_versions(tmp_path))
+    acvp = [entry for entry in entries if entry["name"] == "acvp"]
+    assert _provenance_line({"test_data": acvp}) == f"data: acvp@{_USED[:8]}"
