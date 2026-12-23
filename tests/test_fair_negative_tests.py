@@ -13,11 +13,13 @@ from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.ckr import test_ckr_raw_args_bad as parent
 
 
-@pytest.mark.parametrize("pin", ["1234", "9999", "Secret-Pin", "zzz", "....", "\u00e4\u00f6", "0"])
+@pytest.mark.parametrize(
+    "pin", ["1234", "9999", "Secret-Pin", "zzz", "9999999912", "....", "\u00e4\u00f6", "0"]
+)
 def test_a_wrong_pin_looks_like_the_right_one(pin: str) -> None:
     right = pin.encode()
     wrong = wrong_pin_like(pin)
-    assert wrong != right and len(wrong) == len(right)
+    assert wrong[0] != right[0] and len(wrong) == len(right)
     assert wrong == wrong_pin_like(right)
     if any(char.isalnum() and char.isascii() for char in pin):
         for before, after in zip(right, wrong, strict=True):

@@ -66,6 +66,7 @@ from pkcs11_check.testcases._login_state import (
     login_after_logout,
     logout_after_login,
     require_state,
+    skip_at_pin_reader,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import guard_user_lockout
@@ -260,6 +261,7 @@ class TestCLoginUser:
         if _EMPTY_NAME_REFUSED is not None:
             pytest.skip("C_LoginUser refuses the right PIN with an empty user name")
 
+        skip_at_pin_reader(rs)
         wrong = wrong_pin_like(pin)
         guard_user_lockout(rs, p11_config, require_pristine=True)
         with logged_out(rs, pin):
@@ -668,6 +670,7 @@ class TestLoginLogoutCycle:
         finally:
             close_session_quietly(rs.raw, sh2)
 
+    @pytest.mark.destructive  # one more try on a module that counts an empty user name
     @pytest.mark.needs_function("C_LoginUser")
     def test_c_login_user_then_logout(self, p11_raw_session: Any, p11_config: Any) -> None:
         """C_LoginUser login followed by C_Logout is a clean round-trip.
@@ -1027,6 +1030,7 @@ class TestSessionCancel:
 class TestLoginUserWithNameRecipe:
     """Tests exercising the login_user_with_name() bootstrap recipe."""
 
+    @pytest.mark.destructive  # one more try on a module that counts an empty user name
     def test_login_user_with_name_empty_username(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:

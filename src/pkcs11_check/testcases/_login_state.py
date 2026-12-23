@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
     CKF_LOGIN_REQUIRED,
+    CKF_PROTECTED_AUTHENTICATION_PATH,
     CKF_USER_PIN_INITIALIZED,
     CKR_OK,
     CKR_PIN_INCORRECT,
@@ -52,6 +53,16 @@ def _token_flags(rs: Any) -> int | None:
 def login_required(rs: Any) -> bool:
     flags = _token_flags(rs)
     return flags is None or bool(flags & CKF_LOGIN_REQUIRED)  # unreadable allows nothing
+
+
+def skip_at_pin_reader(rs: Any) -> None:
+    """Skip a wrong-PIN test where the user enters the PIN at the token's own reader.
+
+    With CKF_PROTECTED_AUTHENTICATION_PATH the token may ignore the PIN of the call, so
+    neither answer says what the module does with a wrong PIN.
+    """
+    if (_token_flags(rs) or 0) & CKF_PROTECTED_AUTHENTICATION_PATH:
+        pytest.skip("the token takes the PIN at its own reader")
 
 
 def require_state(rs: Any, sh: int, states: tuple[int, ...], *, label: str) -> None:

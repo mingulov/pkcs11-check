@@ -17,7 +17,6 @@ counter metadata (no invented thresholds).
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
-from ctypes import byref
 from typing import Any
 
 import pytest
@@ -37,10 +36,8 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
-    CK_TOKEN_INFO,
     CK_UTF8CHAR,
     CKA_PRIVATE,
-    CKF_PROTECTED_AUTHENTICATION_PATH,
     CKF_SO_PIN_COUNT_LOW,
     CKF_SO_PIN_FINAL_TRY,
     CKF_SO_PIN_LOCKED,
@@ -61,6 +58,7 @@ from pkcs11_check.testcases._login_state import (
     logged_out,
     login_after_logout,
     login_required,
+    skip_at_pin_reader,
 )
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._so_login import guard_user_lockout
@@ -82,13 +80,6 @@ _INVALID_PIN_CKRS = (
 )
 
 
-def _skip_on_protected_path(rs: Any) -> None:
-    info = CK_TOKEN_INFO()
-    if rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)) == CKR_OK:
-        if info.flags & CKF_PROTECTED_AUTHENTICATION_PATH:
-            pytest.skip("the token takes the PIN at its own reader")
-
-
 pytestmark = [pytest.mark.security, pytest.mark.destructive]
 
 
@@ -103,6 +94,7 @@ def spared_pin(p11_raw_session: Any, p11_config: Any) -> None:
     """Skip a test that would spend the last try of the PIN, or that no good login can follow."""
     if get_pin_bytes(p11_config) is None:
         pytest.skip("No PIN configured: no good login would follow the wrong one")
+    skip_at_pin_reader(p11_raw_session)
     guard_user_lockout(p11_raw_session, p11_config)
 
 
@@ -129,7 +121,6 @@ class TestWrongPIN:
     def test_empty_pin_rejected(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Login with empty PIN must fail."""
         rs = p11_raw_session
-        _skip_on_protected_path(rs)  # there a NULL PIN asks the reader for one
         with _session_for_call(rs) as test_sh, logged_out(rs, get_pin_bytes(p11_config)):
             # Empty PIN - pass NULL pointer with length 0
             rv = rs.raw.C_Login(test_sh, CKU_USER, None, 0)

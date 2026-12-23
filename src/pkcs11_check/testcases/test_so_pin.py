@@ -68,7 +68,12 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._further_session import further_or_own_session
-from pkcs11_check.testcases._login_state import judge_wrong_pin, logged_out, officer_login_after
+from pkcs11_check.testcases._login_state import (
+    judge_wrong_pin,
+    logged_out,
+    officer_login_after,
+    skip_at_pin_reader,
+)
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._so_login import NO_SO_PIN, guard_so_lockout, resolve_so_pin
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
@@ -122,6 +127,7 @@ class TestSOLogin:
         so_pin, _ = resolve_so_pin(p11_config)
         if so_pin is None:
             pytest.skip(NO_SO_PIN)  # no good SO login would follow the wrong one
+        skip_at_pin_reader(rs)
         guard_so_lockout(rs.raw, rs.slot_id, explicit=False, require_pristine=True)
         with _session_for_call(rs) as test_sh:
             wrong_pin = wrong_pin_like(so_pin)

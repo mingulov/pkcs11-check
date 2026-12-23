@@ -140,16 +140,13 @@ configured PIN) and no wrong SO PIN. That test does not run when the token shows
 `CKF_USER_PIN_COUNT_LOW`, `_FINAL_TRY` or `_LOCKED` after a good login.
 
 A correct module counts nothing else. A module that also counts the following as wrong tries
-can see two more, so three in the worst case:
-
-- `C_LoginUser` with the right PIN and an empty user name: once. After a refusal it is not
-  sent again, and it is not sent while a `CKF_USER_PIN_*` counter flag is set.
-- `C_Login` with a NULL PIN pointer and length 8 (a crash probe). No login follows it.
+can see one more, so two in the worst case: `C_LoginUser` with the right PIN and an empty user
+name. It is sent once, and not while a `CKF_USER_PIN_*` counter flag is set.
 
 **Destructive run** (`--destructive`). Up to 66 wrong user tries: the wrong-PIN test above (1),
 the same through `C_LoginUser` (1),
 the PIN timing test (50), six PIN content tests (6), five unknown user names (5), and the
-empty user name, the NULL PIN login and a `C_SetPIN` with a NULL old PIN (3, only on a module
+empty user name (once in a process), the NULL PIN login and a `C_SetPIN` with a NULL old PIN (3, only on a module
 that counts them). A good login follows each try of a login test, so a token that resets its
 counter does not lock. A token that does not reset it can be locked: use a disposable token.
 
@@ -159,6 +156,9 @@ them; no login follows). Without a configured SO PIN: none.
 
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
+
+**PIN reader.** The wrong-PIN tests skip on a token with
+`CKF_PROTECTED_AUTHENTICATION_PATH`: it may ignore the PIN of the call.
 
 **Crash or hang.** A crash or hang during one of these calls repeats it once, because the
 runner runs that test again alone to confirm it, and no good login comes in between. An

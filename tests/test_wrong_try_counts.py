@@ -17,6 +17,7 @@ from _pytest.outcomes import Failed, Skipped, XFailed
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKF_LOGIN_REQUIRED,
+    CKF_PROTECTED_AUTHENTICATION_PATH,
     CKF_SO_PIN_COUNT_LOW,
     CKF_USER_PIN_COUNT_LOW,
     CKF_USER_PIN_INITIALIZED,
@@ -59,10 +60,13 @@ class Counting(Token):
         name_required: bool = False,
         login_required: bool = True,
         login_user_answers: int | None = None,
+        pin_reader: bool = False,
     ) -> None:
         super().__init__(required=login_required)
         #: C_LoginUser returns this and logs nobody in.
         self.login_user_answers = login_user_answers
+        #: The token asks at its own reader and ignores the PIN of the call.
+        self.pin_reader = pin_reader
         self.shows_flags = shows_flags
         self.resets = resets
         self.empty_name_counted = empty_name_counted
@@ -95,6 +99,8 @@ class Counting(Token):
 
     def C_Login(self, sh: int, user: int, pin: Any, length: int) -> int:  # noqa: N802
         value = bytes(pin[:length]) if pin is not None else b""
+        if self.pin_reader:
+            value = PINS[int(user)]
         if self.who is None and value != PINS[int(user)]:
             rv = self._wrong(int(user))
         elif value == PINS[int(user)]:
@@ -121,6 +127,7 @@ class Counting(Token):
     def C_GetTokenInfo(self, _slot: int, ref: Any) -> int:  # noqa: N802
         flags = int(CKF_USER_PIN_INITIALIZED)
         flags |= int(CKF_LOGIN_REQUIRED) if self.required else 0
+        flags |= int(CKF_PROTECTED_AUTHENTICATION_PATH) if self.pin_reader else 0
         if self.shows_flags:
             flags |= int(CKF_USER_PIN_COUNT_LOW) if self.counter[int(CKU_USER)] else 0
             flags |= int(CKF_SO_PIN_COUNT_LOW) if self.counter[int(CKU_SO)] else 0
@@ -215,6 +222,8 @@ def test_default_run(
 
 #: The wrong tries of each destructive test (user, SO), on a token that shows no flags.
 DESTRUCTIVE = {
+    "test_c_login_user_then_logout": (1, 0),
+    "test_login_user_with_name_empty_username": (1, 0),
     "test_c_login_user_wrong_pin": (1, 0),
     "test_c_login_user_non_empty_username": (1, 0),
     "test_c_login_user_utf8_multibyte_username": (1, 0),
@@ -234,7 +243,7 @@ DESTRUCTIVE = {
 
 @pytest.mark.parametrize(("cls", "name"), [t for t in _TESTS if _destructive(*t)])
 def test_destructive_test(monkeypatch: pytest.MonkeyPatch, cls: type, name: str) -> None:
-    token = Counting(shows_flags=False, resets=False)
+    token = Counting(shows_flags=False, resets=False, empty_name_counted=True)
     _session(monkeypatch, token, [(cls, name)], CONFIG)
     assert (token.tries[int(CKU_USER)], token.tries[int(CKU_SO)]) == DESTRUCTIVE[name]
     assert token.good_after_wrong == {int(CKU_USER): True, int(CKU_SO): True}
@@ -252,11 +261,30 @@ def test_destructive_test(monkeypatch: pytest.MonkeyPatch, cls: type, name: str)
 def test_a_counted_try_is_not_repeated_where_the_flags_show_it(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    token = Counting(resets=False)
+    token = Counting(resets=False, empty_name_counted=True)
     cls = next(c for c, n in _TESTS if n == name)
     _session(monkeypatch, token, [(cls, name), (cls, name)], CONFIG)
     # test_pin's own guard does not ask for COUNT_LOW: it spends tries until the last one.
     assert token.tries[int(CKU_USER)] == (2 if cls.__module__.endswith("test_pin") else 1)
+
+
+WRONG_PIN_TESTS = [
+    t for t in _TESTS if "wrong" in t[1] or t[0].__module__.endswith("test_pin") or "timing" in t[1]
+]
+
+
+@pytest.mark.parametrize(("cls", "name"), WRONG_PIN_TESTS)
+def test_a_wrong_pin_is_not_judged_at_a_pin_reader(
+    monkeypatch: pytest.MonkeyPatch, cls: type, name: str
+) -> None:
+    token = Counting(pin_reader=True)
+    with pytest.raises(Skipped, match="at its own reader"):
+        if cls.__module__.endswith("test_pin"):
+            rs = SimpleNamespace(raw=token, sh=1, slot_id=0)
+            test_pin.spared_pin.__wrapped__(rs, CONFIG)  # type: ignore[attr-defined]
+        else:
+            run(monkeypatch, cls, name, token)
+    assert not token.logins
 
 
 def test_no_so_pin_sends_no_so_login_in_a_destructive_run(
@@ -485,5 +513,5 @@ def test_the_documents_state_the_numbers(document: str) -> None:
     text = " ".join((ROOT / document).read_text(encoding="utf-8").split())
     assert "A default run sends one wrong user PIN" in text
     if document.endswith("commands.md"):
-        for stated in ("Up to 66 wrong user tries", "up to 4 wrong SO tries", "three in the worst"):
+        for stated in ("Up to 66 wrong user tries", "up to 4 wrong SO tries", "two in the worst"):
             assert stated in text

@@ -425,7 +425,7 @@ class TestPinTimingSideChannel:
         """
         from pkcs11_check.raw.bootstrap import logout_quietly
         from pkcs11_check.raw.types_std import CK_UTF8CHAR
-        from pkcs11_check.testcases._login_state import logged_out
+        from pkcs11_check.testcases._login_state import logged_out, skip_at_pin_reader
 
         rs = p11_raw_session
         if p11_config.pin is None:
@@ -433,6 +433,7 @@ class TestPinTimingSideChannel:
 
         pin_bytes = p11_config.pin.get_secret_value().encode("utf-8")
         wrong_pin = wrong_pin_like(pin_bytes)
+        skip_at_pin_reader(rs)
         guard_user_lockout(rs, p11_config)
 
         correct_times: list[int] = []

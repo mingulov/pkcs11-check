@@ -31,7 +31,12 @@ from pkcs11_check.testcases._further_session import (
     check_session_count_refusal,
     further_or_own_session,
 )
-from pkcs11_check.testcases._login_state import judge_second_login, judge_wrong_pin, logged_out
+from pkcs11_check.testcases._login_state import (
+    judge_second_login,
+    judge_wrong_pin,
+    logged_out,
+    skip_at_pin_reader,
+)
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
 from pkcs11_check.testcases.conftest import (
@@ -95,6 +100,7 @@ class TestLoginErrors:
         pin = pin_from_config(p11_config)
         if pin is None:
             pytest.skip("No PIN configured: no good login would follow the wrong one")
+        skip_at_pin_reader(rs)
         # A further session where the token has one; login state is shared anyway.
         with further_or_own_session(
             rs, opener=_raw_open_session, closer=close_session_quietly

@@ -61,7 +61,7 @@ from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 _SO_PIN_REJECTED = False
 
 NO_SO_PIN = (
-    "No SO PIN configured (--p11-so-pin); the user PIN is not tried as SO PIN, "
+    "No SO PIN configured (P11TEST_SO_PIN or --so-pin); the user PIN is not tried as SO PIN, "
     "a wrong try can lock the SO PIN"
 )
 
