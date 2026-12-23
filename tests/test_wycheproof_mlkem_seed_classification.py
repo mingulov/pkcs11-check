@@ -79,7 +79,10 @@ class _Module:
                 return int(CKR_FUNCTION_FAILED)
             return int(CKR_ATTRIBUTE_VALUE_INVALID)
         value = {"wrong dk": b"\x12" * 2400, "keeps no value": b""}.get(self.behaviour, _DK)
-        return self._new({int(CKA_VALUE): attrs.get(int(CKA_VALUE), value)}, handle)
+        given = attrs.get(int(CKA_VALUE), value)
+        if self.behaviour == "needs both, alters the value":
+            given = b"\x13" * 2400
+        return self._new({int(CKA_VALUE): given}, handle)
 
     def C_DestroyObject(self, _sh: int, handle: int) -> int:
         del self.objects[handle]
@@ -179,6 +182,13 @@ def test_a_correct_module_passes_the_key_derivation_vector() -> None:
         (_KEYGEN, _vector(), "keeps no value", pytest.xfail.Exception, "honest_deviation"),
         (_KEYGEN, _vector(), "refuses all", pytest.xfail.Exception, "nonspec_reject"),
         (_KEYGEN, _OTHER_SEED, "refuses other seeds", pytest.xfail.Exception, "nonspec_reject"),
+        (
+            _KEYGEN,
+            _vector(),
+            "needs both, alters the value",
+            pytest.fail.Exception,
+            "wrong_result",
+        ),
         # CKR_ATTRIBUTE_VALUE_INVALID says the value is bad, not that both are required.
         (
             _DECAPS,

@@ -47,13 +47,17 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._pqc_import_policy import skip_if_import_refused
+from pkcs11_check.testcases._pqc_import_policy import (
+    ONE_ATTRIBUTE_POLICY_RVS,
+    skip_if_import_refused,
+)
 from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
@@ -81,6 +85,7 @@ _IMPORT_REJECT_RVS = (
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -173,12 +178,12 @@ _KEYGEN_SEED_VECTORS = _load_all_mlkem_vectors(_KEYGEN_SEED_FILES)
 _ONE_ATTRIBUTE_CONTROL: dict[tuple[str, int], int | None] = {}
 
 
-def _skip_if_one_attribute_refused(
-    rs: Any, ps_bits: int, attribute: str, material: bytes | None, note: str = ""
-) -> None:
-    """Skip when the token refuses even valid ``material`` given as ``attribute`` alone."""
+def _one_attribute_refusal(
+    rs: Any, ps_bits: int, attribute: str, material: bytes | None
+) -> int | None:
+    """Return the CKR of importing valid ``material`` as ``attribute`` alone, None if it works."""
     if material is None:  # No vector to tell a policy from a bad key.
-        return
+        return None
     cached = (attribute, ps_bits)
     if cached not in _ONE_ATTRIBUTE_CONTROL:
         try:
@@ -191,9 +196,16 @@ def _skip_if_one_attribute_refused(
         else:
             destroy_quietly(rs.raw, rs.sh, key)
             _ONE_ATTRIBUTE_CONTROL[cached] = None
-    rv = _ONE_ATTRIBUTE_CONTROL[cached]
+    return _ONE_ATTRIBUTE_CONTROL[cached]
+
+
+def _skip_if_one_attribute_refused(
+    rs: Any, ps_bits: int, attribute: str, material: bytes | None
+) -> None:
+    """Skip when the token refuses even valid ``material`` given as ``attribute`` alone."""
+    rv = _one_attribute_refusal(rs, ps_bits, attribute, material)
     if rv is not None:
-        skip_if_import_refused(rv, parameter_set=f"ML-KEM-{ps_bits}", only=attribute, note=note)
+        skip_if_import_refused(rv, parameter_set=f"ML-KEM-{ps_bits}", only=attribute)
 
 
 def _import_from_dk(rs: Any, ps_bits: int, dk: bytes) -> int:
@@ -453,7 +465,8 @@ def test_mlkem_seed_decaps(vec_id: str, vec: dict[str, Any], p11_module_session:
 def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session: Any) -> None:
     """The key imported from a seed reads back as the decapsulation key of the vector.
 
-    A token that requires CKA_VALUE too does not show what it derives: skip.
+    A token that requires CKA_VALUE too gets both. It must read back the value it was given,
+    but that shows nothing about the derivation, so a correct readback is a skip.
     """
     rs = p11_module_session
     if not rs.has_mechanism("ML_KEM"):
@@ -464,13 +477,19 @@ def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session:
     seed = bytes.fromhex(vec["seed"])
     dk = bytes.fromhex(vec["dk"])
 
+    refusal: int | None = None  # The policy code, when the token got CKA_VALUE too.
     try:
-        priv = _import_from_seed(rs, ps_bits, seed)
+        try:
+            priv = _import_from_seed(rs, ps_bits, seed)
+        except CkrAssertionError:
+            control = _control_material(_SEED_VECTORS, ps_bits, "CKA_SEED")
+            refusal = _one_attribute_refusal(rs, ps_bits, "CKA_SEED", control)
+            if refusal not in ONE_ATTRIBUTE_POLICY_RVS:
+                if refusal == CKR_PARAMETER_SET_NOT_SUPPORTED:
+                    skip_if_import_refused(refusal, parameter_set=f"ML-KEM-{ps_bits}")
+                raise
+            priv = _import_from_seed(rs, ps_bits, seed, dk)
     except CkrAssertionError as exc:
-        control = _control_material(_SEED_VECTORS, ps_bits, "CKA_SEED")
-        _skip_if_one_attribute_refused(
-            rs, ps_bits, "CKA_SEED", control, note="derivation not visible: "
-        )
         _reject_valid_seed(exc, vec_id)
         return
 
@@ -513,5 +532,12 @@ def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session:
             source=vec.get("_source"),
             vector_id=vec.get("_vector_id"),
         )
+        if refusal is not None:
+            skip_if_import_refused(
+                refusal,
+                parameter_set=f"ML-KEM-{ps_bits}",
+                only="CKA_SEED",
+                note="derivation not visible: ",
+            )
     finally:
         destroy_quietly(rs.raw, rs.sh, priv)
