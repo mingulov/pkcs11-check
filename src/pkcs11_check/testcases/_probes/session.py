@@ -60,6 +60,7 @@ from pkcs11_check.raw.bootstrap import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_MECHANISM_INFO,
     CK_MECHANISM_TYPE,
     CK_ULONG,
     CKF_RW_SESSION,
@@ -139,6 +140,24 @@ def mechanism_advertised(ctx: ProbeContext, mechanism: int) -> bool:
     except Exception:
         return True
     return any(int(mech) == mechanism for mech in mechs)
+
+
+def mechanism_can(ctx: ProbeContext, mechanism: int, flag: int) -> bool:
+    """Whether the module's information about ``mechanism`` has ``flag``; no if it gives none."""
+    info = CK_MECHANISM_INFO()
+    try:
+        slot_id = ctx.slot_id
+        if slot_id is None:
+            return False
+        if ctx.raw.C_GetMechanismInfo(slot_id, mechanism, ctypes.byref(info)) != CKR_OK:
+            return False
+    except OSError as exc:
+        if ctypes_access_violation_code(exc) is not None:
+            raise
+        return False
+    except Exception:
+        return False
+    return bool(int(info.flags) & flag)
 
 
 # ---------------------------------------------------------------------------

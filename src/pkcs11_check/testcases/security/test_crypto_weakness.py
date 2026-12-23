@@ -431,7 +431,7 @@ class TestPinTimingSideChannel:
 
         pin_bytes = p11_config.pin.get_secret_value().encode("utf-8")
         wrong_pin = wrong_pin_like(pin_bytes)
-        guard_user_lockout(rs.raw, rs.slot_id)
+        guard_user_lockout(rs, p11_config)
 
         # Ensure we start logged out
         logout_quietly(rs.raw, rs.sh)

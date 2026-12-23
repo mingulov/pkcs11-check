@@ -58,7 +58,7 @@ class TestCKRPinErrors:
 
         sh = open_session(rs.raw, rs.slot_id, (CKF_SERIAL_SESSION | CKF_RW_SESSION))
         try:
-            guard_user_lockout(rs.raw, rs.slot_id)
+            guard_user_lockout(rs, p11_config)
             wrong_pin = wrong_pin_like(pin_from_config(p11_config))
             pin_buf = (ctypes.c_ubyte * len(wrong_pin))(*wrong_pin)
             rv = rs.raw.C_Login(sh, CKU_USER, pin_buf, len(wrong_pin))

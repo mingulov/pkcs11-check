@@ -27,10 +27,10 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import xfail_as
-from pkcs11_check.raw.bootstrap import close_session_quietly
+from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.bootstrap import close_session_quietly, login_user
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
@@ -43,12 +43,15 @@ from pkcs11_check.raw.types_std import (
     CKF_USER_PIN_LOCKED,
     CKR_OK,
     CKR_PIN_INCORRECT,
+    CKR_PIN_LOCKED,
     CKR_SESSION_COUNT,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
     CKU_SO,
+    CKU_USER,
 )
+from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 
 # Per-subprocess cache: once the resolved SO PIN was rejected with
 # CKR_PIN_INCORRECT, no further SO login is attempted in this process.
@@ -101,13 +104,45 @@ def guard_so_lockout(
         )
 
 
-def guard_user_lockout(raw: Any, slot_id: int) -> None:
-    """Skip a deliberate wrong user PIN that would lock the PIN, or meets a locked one."""
-    token_info = CK_TOKEN_INFO()
-    if raw.C_GetTokenInfo(slot_id, byref(token_info)) != CKR_OK:
-        return  # the gate is a safety net, not a new failure surface
-    if int(token_info.flags) & (CKF_USER_PIN_FINAL_TRY | CKF_USER_PIN_LOCKED):
-        pytest.skip("the user PIN is locked or has one try left; not spending it on a wrong PIN")
+def guard_user_lockout(rs: Any, p11_config: Any) -> None:
+    """Skip a deliberate wrong user PIN that would lock the PIN, or meets a locked one.
+
+    A locked PIN is proven with the right one, which costs no try: if that logs in, the
+    token claims something that is not true, and this must not hide what a wrong PIN does.
+    """
+
+    def flags() -> int:
+        info = CK_TOKEN_INFO()
+        if rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)) != CKR_OK:
+            return 0  # the gate is a safety net, not a new failure surface
+        return int(info.flags)
+
+    before = flags()
+    if before & CKF_USER_PIN_LOCKED:
+        pin = pin_from_config(p11_config)
+        if pin is None:
+            pytest.skip("the user PIN is locked")
+        rs.raw.C_Logout(rs.sh)
+        try:
+            login_user(rs.raw, rs.sh, CKU_USER, pin.encode("utf-8"))
+        except CkrAssertionError as exc:
+            if exc.rv not in (CKR_PIN_LOCKED, CKR_USER_ALREADY_LOGGED_IN):
+                raise
+            pytest.skip(f"the user PIN is locked: the right one gets {ckr_name(exc.rv)}")
+        before = flags()
+        if before & CKF_USER_PIN_LOCKED:
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label="CKF_USER_PIN_LOCKED",
+                operation="C_GetTokenInfo",
+                mechanism=None,
+                inherit_mechanism=False,
+                summary="C_GetTokenInfo reports CKF_USER_PIN_LOCKED before and after a login "
+                "with the user PIN that returned CKR_OK",
+            )
+    if before & CKF_USER_PIN_FINAL_TRY:
+        pytest.skip("the user PIN has one try left; not spending it on a wrong PIN")
 
 
 def skip_if_so_pin_rejected(rv: int, *, explicit: bool) -> None:

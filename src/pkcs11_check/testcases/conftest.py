@@ -52,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
@@ -69,8 +70,11 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_NOT_PRESENT,
 )
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE as _MISSING_ATTRIBUTE,
@@ -1457,13 +1461,18 @@ def classify_negative_rv(
 
 
 def assert_no_module_fault(rv: int, label: str) -> None:
-    """A device, memory or general error is no answer to an invalid request: fail."""
+    """An error that is not about the request is no answer to an invalid one: fail."""
     faults = (
+        CKR_CRYPTOKI_NOT_INITIALIZED,
         CKR_DEVICE_ERROR,
         CKR_DEVICE_MEMORY,
         CKR_DEVICE_REMOVED,
+        CKR_FUNCTION_FAILED,
         CKR_GENERAL_ERROR,
         CKR_HOST_MEMORY,
+        CKR_SESSION_CLOSED,
+        CKR_SESSION_HANDLE_INVALID,
+        CKR_TOKEN_NOT_PRESENT,
     )
     assert rv not in faults, f"{label}: the module reports a fault of its own: {ckr_name(rv)}"
 

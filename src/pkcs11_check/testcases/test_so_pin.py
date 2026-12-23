@@ -72,6 +72,7 @@ from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._so_login import guard_so_lockout, resolve_so_pin
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.conftest import (
+    assert_no_module_fault,
     classify_negative_rv,
     get_pin_bytes,
     is_known_error,
@@ -120,6 +121,7 @@ class TestSOLogin:
             wrong_pin = wrong_pin_like(so_pin if explicit else None)
             pin_buf = (CK_UTF8CHAR * len(wrong_pin))(*wrong_pin)
             rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(wrong_pin))
+            assert_no_module_fault(rv, "C_Login(SO) with a wrong SO PIN")
             classify_negative_rv(
                 rv,
                 (CKR_PIN_INCORRECT,),

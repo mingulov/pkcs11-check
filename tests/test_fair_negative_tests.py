@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
@@ -34,20 +36,46 @@ def test_a_wrong_pin_tells_only_the_shape_of_the_right_one() -> None:
     + [(int(flag), False) for flag in (ck.CKF_USER_PIN_FINAL_TRY, ck.CKF_USER_PIN_LOCKED)],
 )
 def test_the_last_try_is_not_spent_on_a_wrong_pin(flags: int, spent: bool) -> None:
+    if spent:
+        _guard(flags)
+    else:
+        with pytest.raises(pytest.skip.Exception, match="one try left|is locked"):
+            _guard(flags, login=ck.CKR_PIN_LOCKED)
+
+
+def _guard(*flags: int, login: int = ck.CKR_OK) -> None:
+    """Run the guard on a token that reports ``flags`` in turn; the last ones stay."""
     from types import SimpleNamespace
+
+    from pydantic import SecretStr
 
     from pkcs11_check.testcases._so_login import guard_user_lockout
 
-    def token_info(_slot: int, info: object) -> int:
-        info._obj.flags = flags  # type: ignore[attr-defined]
+    left = list(flags)
+
+    def token_info(_slot: int, info: Any) -> int:
+        info._obj.flags = left.pop(0) if len(left) > 1 else left[0]
         return int(ck.CKR_OK)
 
-    raw = SimpleNamespace(C_GetTokenInfo=token_info)
-    if spent:
-        guard_user_lockout(raw, 0)
-    else:
-        with pytest.raises(pytest.skip.Exception, match="one try left"):
-            guard_user_lockout(raw, 0)
+    raw = SimpleNamespace(
+        C_GetTokenInfo=token_info,
+        C_Logout=lambda _sh: int(ck.CKR_OK),
+        C_Login=lambda *_args: int(login),
+    )
+    config = SimpleNamespace(pin=SecretStr("1234"))
+    guard_user_lockout(SimpleNamespace(raw=raw, sh=1, slot_id=0), config)
+
+
+def test_a_pin_that_is_called_locked_but_works_is_a_finding() -> None:
+    """Otherwise a module that always sets the flag would hide that it accepts any PIN."""
+    with pytest.raises(pytest.fail.Exception, match="CKF_USER_PIN_LOCKED"):
+        _guard(int(ck.CKF_USER_PIN_LOCKED))
+    _guard(int(ck.CKF_USER_PIN_LOCKED), 0)  # the login with the right PIN cleared it
+
+
+def test_a_fault_in_the_check_of_a_locked_pin_is_not_skipped() -> None:
+    with pytest.raises(AssertionError, match="CKR_DEVICE_ERROR"):
+        _guard(int(ck.CKF_USER_PIN_LOCKED), login=ck.CKR_DEVICE_ERROR)
 
 
 def test_without_a_pin_there_is_still_a_wrong_one() -> None:

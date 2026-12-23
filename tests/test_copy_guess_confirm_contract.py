@@ -823,7 +823,8 @@ def test_node_runs_legs_before_third_probe(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(km, "_run_guess_legs", _legs)
     monkeypatch.setattr(km, "_probe_third_value", _probe)
     monkeypatch.setattr(km, "judge_guess_confirm", _judge)
-    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _m: True)
+    yes = lambda *_args: True  # noqa: E731
+    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=yes, has_mechanism_flag=yes)
     with pytest.raises(Failed, match="oracle"):
         km.TestCopyForbiddenMutation().test_copy_sealed_value_guess_confirm_identical(rs)
     assert order == ["legs", "probe"], order
@@ -1668,7 +1669,8 @@ def test_direct_copy_mismatch_fails_untouched(monkeypatch: pytest.MonkeyPatch) -
         (55, int(CKA_KEY_TYPE)): int(CKK_AES),
     }
     _script_identities(monkeypatch, script)
-    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _m: True)
+    yes = lambda *_args: True  # noqa: E731
+    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=yes, has_mechanism_flag=yes)
     with pytest.raises(Failed, match="not the attempt"):
         km.TestCopyForbiddenMutation().test_copy_different_value_material_ignored_or_refused(rs)
     assert checked == [], checked

@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
+    assert_no_module_fault,
     classify_negative_rv,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -161,7 +162,9 @@ class TestMemoryLeaks:
         assert growth < 50, f"RSS grew by {growth:.1f}MB during 1000 digest cycles"
 
 
-def _check_destroyed_key_code(rv: int, operation: str) -> None:
+def _check_destroyed_key_code(refused: CkrAssertionError, usual: str) -> None:
+    rv, operation = refused.rv, refused.called or usual
+    assert_no_module_fault(rv, f"{operation} with a destroyed key")
     classify_negative_rv(
         rv,
         (CKR_KEY_HANDLE_INVALID, CKR_OBJECT_HANDLE_INVALID),
@@ -182,7 +185,7 @@ class TestUseAfterDestroy:
         # Raw C_EncryptInit with destroyed handle should return error CKR
         with pytest.raises(CkrAssertionError) as refused:
             cipher.encrypt(rs, key, b"0123456789abcdef")
-        _check_destroyed_key_code(refused.value.rv, "C_EncryptInit")
+        _check_destroyed_key_code(refused.value, "C_EncryptInit")
 
     def test_sign_after_destroy(self, p11_raw_session: Any) -> None:
         """Using a destroyed key for signing must fail, not crash."""
@@ -192,7 +195,7 @@ class TestUseAfterDestroy:
         destroy_quietly(rs.raw, rs.sh, priv)
         with pytest.raises(CkrAssertionError) as refused:
             sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"data")
-        _check_destroyed_key_code(refused.value.rv, "C_SignInit")
+        _check_destroyed_key_code(refused.value, "C_SignInit")
         destroy_quietly(rs.raw, rs.sh, pub)
 
     def test_double_destroy(self, p11_raw_session: Any) -> None:

@@ -28,13 +28,54 @@ def _fresh_notes() -> Any:
     compliance.clear_notes()
 
 
-def _session(*names: str) -> Any:
+_ENC, _DEC = int(ck.CKF_ENCRYPT), int(ck.CKF_DECRYPT)
+
+
+def _session(*names: str, **flags: int) -> Any:
+    """A token that lists ``names``; each can do both, or what ``flags`` says for it."""
     return SimpleNamespace(
         has_mechanism=lambda name: name in names,
-        has_mechanism_flag=lambda name, flag: (name, flag) != ("AES_ECB", int(ck.CKF_ENCRYPT)),
+        has_mechanism_flag=lambda name, flag: bool(flags.get(name, _ENC | _DEC) & flag),
         sh=1,
         raw=None,
     )
+
+
+@pytest.mark.parametrize(
+    ("ecb", "cbc", "wanted"),
+    [
+        (_ENC | _DEC, _ENC | _DEC, "AES_ECB"),
+        (_DEC, _ENC | _DEC, "AES_CBC"),
+        (_ENC, _ENC | _DEC, "AES_CBC"),
+        (_DEC, _ENC, "AES_CBC"),
+        (_ENC, _DEC, "AES_ECB"),
+        (0, 0, "AES_ECB"),  # a module that forgets its flags may still work
+    ],
+)
+def test_the_usual_mode_can_do_most_and_does_not_depend_on_other_tests(
+    monkeypatch: pytest.MonkeyPatch, ecb: int, cbc: int, wanted: str
+) -> None:
+    """A probe that is told nothing, and one that runs after any other test, use the same."""
+    from pkcs11_check.testcases._probes import session
+
+    token = _session("AES_ECB", "AES_CBC", AES_ECB=ecb, AES_CBC=cbc)
+    able = {int(ck.CKM_AES_ECB): ecb, int(ck.CKM_AES_CBC): cbc}
+    monkeypatch.setattr(session, "mechanism_advertised", lambda _ctx, _mech: True)
+    monkeypatch.setattr(session, "mechanism_can", lambda _ctx, m, flag: bool(able[m] & flag))
+    for flag in (_ENC, _DEC, _ENC | _DEC):
+        try:
+            block_cipher_or_skip(token, flag)
+        except pytest.skip.Exception:
+            pass
+        assert _block_cipher.known_choice() is None
+    assert probe_block_cipher(SimpleNamespace()).name == wanted  # type: ignore[arg-type]
+    assert block_cipher_or_skip(token).name == _block_cipher.known_choice() == wanted
+
+
+def test_one_mode_costs_no_further_question() -> None:
+    token = _session("AES_CBC")
+    token.has_mechanism_flag = None  # a call would raise
+    assert block_cipher_or_skip(token).name == "AES_CBC"
 
 
 def test_a_module_with_ecb_sees_ecb_and_no_note() -> None:
@@ -70,21 +111,27 @@ def test_a_probe_process_makes_the_same_choice(
     from pkcs11_check.testcases._probes import session
 
     monkeypatch.setattr(session, "mechanism_advertised", lambda _ctx, mech: mech in offered)
+    monkeypatch.setattr(session, "mechanism_can", lambda *_args: True)
     assert probe_block_cipher(SimpleNamespace()).mechanism == wanted  # type: ignore[arg-type]
 
 
 def test_a_mode_that_cannot_do_what_the_test_needs_is_passed_over() -> None:
-    both = _session("AES_ECB", "AES_CBC")
+    both = _session("AES_ECB", "AES_CBC", AES_ECB=_DEC)
     assert block_cipher_or_skip(both, int(ck.CKF_DECRYPT)) is AES_ECB
     assert block_cipher_or_skip(both, int(ck.CKF_ENCRYPT)).mechanism == ck.CKM_AES_CBC
     with pytest.raises(pytest.skip.Exception):
-        block_cipher_or_skip(_session("AES_ECB"), int(ck.CKF_ENCRYPT))
+        block_cipher_or_skip(_session("AES_ECB", AES_ECB=_DEC), int(ck.CKF_ENCRYPT))
 
 
-def test_a_probe_that_was_told_the_mode_asks_nothing(capsys: pytest.CaptureFixture[str]) -> None:
-    ctx: Any = SimpleNamespace(block_cipher="AES_CBC")  # no module: any call would raise
-    assert probe_block_cipher(ctx).mechanism == ck.CKM_AES_CBC
-    assert capsys.readouterr().out == ""
+@pytest.mark.parametrize("name", ["AES_ECB", "AES_CBC"])
+def test_a_probe_that_was_told_the_mode_asks_nothing(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ctx: Any = SimpleNamespace(block_cipher=name)  # no module: any call would raise
+    assert probe_block_cipher(ctx).name == name
+    # Every test that did not use the usual mode says so, not only the first one.
+    said = "" if name == "AES_ECB" else f"{_block_cipher.CHOICE_PREFIX}{name}\n"
+    assert capsys.readouterr().out == said
 
 
 @pytest.mark.parametrize("name", ["AES_ECB", "AES_CBC"])
@@ -119,7 +166,10 @@ def test_the_choice_travels_to_the_next_probe(
 def test_a_failed_list_query_keeps_the_first_choice() -> None:
     from pkcs11_check.testcases._probes.session import ProbeContext
 
-    raw: Any = SimpleNamespace(C_GetMechanismList=lambda *_args: ck.CKR_DEVICE_ERROR)
+    raw: Any = SimpleNamespace(
+        C_GetMechanismList=lambda *_args: ck.CKR_DEVICE_ERROR,
+        C_GetMechanismInfo=lambda *_args: ck.CKR_DEVICE_ERROR,
+    )
     ctx = ProbeContext(raw=raw, sh=1, slot_id=0, cleanup=lambda: None, module_path="")
     assert probe_block_cipher(ctx) is AES_ECB
 
