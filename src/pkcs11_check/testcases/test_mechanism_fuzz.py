@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
 pytestmark = pytest.mark.security
@@ -117,7 +118,7 @@ class TestSignParameterFuzz:
     def test_rsa_pkcs_sign_with_random_param(self, p11_raw_session: Any) -> None:
         """RSA-PKCS sign with random mechanism_param should fail or be ignored."""
         rs = p11_raw_session
-        pub_h, priv_h = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub_h, priv_h = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         data_buf = (ctypes.c_ubyte * 14)(*b"fuzz test data")
 
         try:

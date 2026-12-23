@@ -45,6 +45,7 @@ from typing import Any
 
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
 from pkcs11_check.raw.recipes import get_mechanism_list
+from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
     CK_OBJECT_HANDLE,
@@ -59,6 +60,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_HMAC,
     CKR_OK,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 
@@ -91,9 +93,9 @@ def _gen_key(ctx: ProbeContext) -> int | None:
 
 
 def _double_encrypt_init(ctx: ProbeContext, key_handle: int) -> None:
-    mech = mech_simple(CKM_AES_ECB)
+    mech = probe_block_cipher(ctx).packed()
     rv1 = ctx.raw.C_EncryptInit(ctx.sh, mech.byref(), key_handle)
-    assert rv1 == CKR_OK, f"First EncryptInit failed: 0x{rv1:08x}"
+    expect_rv(rv1, CKR_OK)
     rv2 = ctx.raw.C_EncryptInit(ctx.sh, mech.byref(), key_handle)
     print(f"CKR:0x{rv2:08x}")
     # Second should be OPERATION_ACTIVE (or module may cancel first -> CKR_OK)
@@ -101,9 +103,9 @@ def _double_encrypt_init(ctx: ProbeContext, key_handle: int) -> None:
 
 
 def _encrypt_then_sign_init(ctx: ProbeContext, key_handle: int) -> None:
-    mech = mech_simple(CKM_AES_ECB)
+    mech = probe_block_cipher(ctx).packed()
     rv1 = ctx.raw.C_EncryptInit(ctx.sh, mech.byref(), key_handle)
-    assert rv1 == CKR_OK
+    expect_rv(rv1, CKR_OK)
 
     # Now try SignInit - should be OPERATION_ACTIVE
     sign_mech = mech_simple(CKM_SHA256_HMAC)
@@ -144,9 +146,9 @@ def _double_sign_init(ctx: ProbeContext, key_handle: int) -> None:
 
 
 def _double_decrypt_init(ctx: ProbeContext, key_handle: int) -> None:
-    mech = mech_simple(CKM_AES_ECB)
+    mech = probe_block_cipher(ctx).packed()
     rv1 = ctx.raw.C_DecryptInit(ctx.sh, mech.byref(), key_handle)
-    assert rv1 == CKR_OK, f"First DecryptInit: 0x{rv1:08x}"
+    expect_rv(rv1, CKR_OK)
     rv2 = ctx.raw.C_DecryptInit(ctx.sh, mech.byref(), key_handle)
     print(f"CKR:0x{rv2:08x}")
     print("OK")

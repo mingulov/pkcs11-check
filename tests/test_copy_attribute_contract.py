@@ -965,7 +965,12 @@ _ALL_MECHS = {"AES_ECB", "AES_CBC", "AES_KEY_GEN", "AES_KEY_WRAP"}
 
 def _rs(fake: _CopyFake, *, mechs: set[str] | None = None) -> SimpleNamespace:
     advertised = _ALL_MECHS if mechs is None else mechs
-    return SimpleNamespace(raw=fake, sh=1, has_mechanism=lambda name: name in advertised)
+    return SimpleNamespace(
+        raw=fake,
+        sh=1,
+        has_mechanism=lambda name: name in advertised,
+        has_mechanism_flag=lambda name, _flag: name in advertised,
+    )
 
 
 def _qc3a_material(rs: SimpleNamespace) -> None:

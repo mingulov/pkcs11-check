@@ -65,6 +65,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_ec_keypair_or_xfail,
@@ -309,6 +310,7 @@ class TestECDHDerive:
             rs,
             curve_oid,
             private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
+            needs=KeyUse.DERIVE,
         )
 
     def _extract_ec_point(self, rs: Any, pub_handle: int) -> ConventionalECPoint:

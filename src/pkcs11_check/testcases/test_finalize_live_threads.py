@@ -340,7 +340,7 @@ def decide_finalize_outcome(
         return OutcomeDecision(
             outcome="skip",
             summary=f"{context}: no random source ({records.skip_no_rng[0]}); "
-            "RAND stimulus is mandatory",
+            "and nothing else for the threads to do",
         )
     if records.setup_lines:
         return OutcomeDecision(

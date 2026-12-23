@@ -91,6 +91,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._adoption import OwnershipUnprovedError, adopt_correlated_output
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -616,6 +617,7 @@ def _stage_generated_objects(rs: Any) -> list[tuple[int, str, str]]:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
+            KeyUse.SIGN,
             public_attrs={CKA_LABEL: "qc7c-gen-rsa-pub", CKA_TOKEN: False},
             private_attrs={CKA_LABEL: "qc7c-gen-rsa-priv", CKA_TOKEN: False},
         )

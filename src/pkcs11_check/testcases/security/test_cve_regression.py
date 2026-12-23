@@ -29,7 +29,6 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     gen_aes_key,
     gen_ec_keypair,
-    gen_rsa_keypair,
     read_attributes,
     sign_single,
     unwrap_key,
@@ -93,6 +92,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import (
@@ -203,11 +203,11 @@ def _gen_cve_aes_key_or_xfail(
     raise
 
 
-def _gen_cve_rsa_keypair_or_xfail(rs: Any, bits: int) -> tuple[int, int]:
+def _gen_cve_rsa_keypair_or_xfail(rs: Any, bits: int, needs: KeyUse) -> tuple[int, int]:
     """Generate RSA setup keys for CVE tests without hiding provider findings."""
     skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
     try:
-        return gen_rsa_keypair(rs.raw, rs.sh, bits)
+        return gen_rsa_keypair(rs.raw, rs.sh, bits, needs)
     except CkrAssertionError as exc:
         xfail_if_known_ckr(
             exc,
@@ -888,7 +888,7 @@ class TestROCAFingerprint:
     def test_rsa_modulus_not_roca(self, p11_raw_session: Any) -> None:
         """Generated RSA-2048 modulus should not have ROCA fingerprint."""
         rs = p11_raw_session
-        pub, priv = _gen_cve_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = _gen_cve_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS])
             modulus = attr_or_record(
@@ -1079,7 +1079,7 @@ class TestBoundaryLengthCrypto:
         # #7). Gate on the operation flag, not mere presence -- a module that does
         # advertise CKF_ENCRYPT and then rejects the operation is still a finding.
         skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_ENCRYPT)
-        pub, priv = _gen_cve_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = _gen_cve_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             # Empty data - some modules reject
             try:
@@ -1291,7 +1291,7 @@ class TestMutexDeadlockRegression:
         """100 rapid RSA sign operations - must not deadlock."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        pub, priv = _gen_cve_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = _gen_cve_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
 
         try:
             for i in range(100):

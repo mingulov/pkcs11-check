@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_COUNT,
     CKU_USER,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -105,7 +106,7 @@ class TestROSessionOperations:
     def test_verify_in_ro_session(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Signature verification works in R/O session."""
         rs = p11_raw_session
-        pub_h, priv_h = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub_h, priv_h = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         data = b"verify in RO session"
         sig = sign_single(rs.raw, rs.sh, priv_h, CKM_SHA256_RSA_PKCS, data)
 

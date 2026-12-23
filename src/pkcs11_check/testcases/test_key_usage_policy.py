@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_WRAP,
+    CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_ECB,
     CKM_ML_KEM,
@@ -85,6 +86,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
+    skip_unless_mechanism_flag,
 )
 
 # Key-usage-policy guards classify 3-way via classify_negative_rv: running the
@@ -466,6 +468,10 @@ class TestRSAKeyUsagePolicy:
 
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), pub)
+            if rv == CKR_MECHANISM_INVALID and not rs.has_mechanism_flag("RSA_PKCS", CKF_ENCRYPT):
+                # Without CKF_ENCRYPT this refusal says nothing about the key policy.
+                classification.raise_strongest(hard_records)
+                skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_ENCRYPT)
             _classify_policy_negative_rv(
                 rv,
                 operation="C_EncryptInit",

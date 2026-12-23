@@ -35,10 +35,11 @@ from collections.abc import Callable
 from typing import Any
 
 from pkcs11_check.raw import types_std
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+from pkcs11_check.raw.pack import template
+from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, pack_attrs
 from pkcs11_check.raw.recipes import wrap_key as wrap_key_recipe
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
-    CK_ATTRIBUTE,
     CK_MECHANISM,
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -58,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
+    CKR_OK,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._probes._emit import emit_provider_finding
@@ -105,51 +107,45 @@ def _apply_corruption(wrapped_blob: bytes, corruption_type: str) -> bytes:
 
 
 def _apply_bit_flip(wrapped_blob: bytes, offset: int) -> bytes:
-    """Flip bit 0 at *offset* in the wrapped blob (mirrors _BIT_FLIP_CODE)."""
+    """Flip bit 0 at *offset* in the wrapped blob, which must have that byte."""
     blob = bytearray(wrapped_blob)
-    if offset < len(blob):
-        blob[offset] ^= 0x01
+    blob[offset] ^= 0x01
     return bytes(blob)
 
 
-def _do_unwrap(raw: Any, sh: int, wrap_key: int, corrupted: bytes, ckm: int) -> None:
-    """Attempt C_UnwrapKey on the corrupted blob (mirrors _UNWRAP_CODE)."""
-    tmpl_attrs = [
-        (int(CKA_CLASS), int(CKO_SECRET_KEY)),
-        (int(CKA_KEY_TYPE), int(CKK_AES)),
-        (int(CKA_ENCRYPT), 1),
-        (int(CKA_DECRYPT), 1),
-        (int(CKA_TOKEN), 0),
-    ]
-    attrs = (CK_ATTRIBUTE * len(tmpl_attrs))()
-    vals = []
-    for i, (atype, aval) in enumerate(tmpl_attrs):
-        attrs[i].type = atype
-        v = CK_ULONG(aval)
-        vals.append(v)
-        attrs[i].pValue = ctypes.cast(ctypes.pointer(v), ctypes.c_void_p)
-        attrs[i].ulValueLen = ctypes.sizeof(v)
-
+def _do_unwrap(raw: Any, sh: int, wrap_key: int, blob: bytes, ckm: int) -> int:
+    """Attempt C_UnwrapKey on *blob*, destroy a key that comes out, return the rv."""
+    tmpl = template(
+        *pack_attrs(
+            {
+                CKA_CLASS: CKO_SECRET_KEY,
+                CKA_KEY_TYPE: CKK_AES,
+                CKA_ENCRYPT: True,
+                CKA_DECRYPT: True,
+                CKA_TOKEN: False,
+            }
+        )
+    )
     mech = CK_MECHANISM()
     mech.mechanism = ckm
     mech.pParameter = None
     mech.ulParameterLen = 0
 
-    data_buf = (ctypes.c_ubyte * len(corrupted))(*corrupted)
+    data_buf = (ctypes.c_ubyte * len(blob))(*blob)
     new_key = CK_OBJECT_HANDLE(0)
     rv = raw.C_UnwrapKey(
         sh,
         ctypes.byref(mech),
         wrap_key,
         data_buf,
-        len(corrupted),
-        attrs,
-        len(tmpl_attrs),
+        len(blob),
+        tmpl.ptr,
+        tmpl.count,
         ctypes.byref(new_key),
     )
-    print(f"unwrap_rv={rv}")
-    if rv == 0:
+    if rv == CKR_OK:
         raw.C_DestroyObject(sh, new_key)
+    return int(rv)
 
 
 def _do_decrypt(
@@ -198,8 +194,10 @@ def _run_body(
     ckm_name: str,
     api: str,
     corrupt_fn: Callable[[bytes], bytes],
+    target_bits: int = 128,
 ) -> None:
     """Shared keygen + wrap + corrupt + unwrap/decrypt body for both probes."""
+    from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
     from pkcs11_check.testcases.security.conftest import child_setup_reject_known
 
     raw = ctx.raw
@@ -222,7 +220,7 @@ def _run_body(
     target_key = gen_aes_key(
         raw,
         sh,
-        128,
+        target_bits,
         attrs={
             CKA_EXTRACTABLE: True,
             CKA_SENSITIVE: False,
@@ -247,8 +245,19 @@ def _run_body(
         destroy_quietly(raw, sh, target_key)
 
         corrupted = corrupt_fn(wrapped_blob)
+        assert corrupted != wrapped_blob, "probe bug: the corruption changed nothing"
         if api == "unwrap":
-            _do_unwrap(raw, sh, wrap_key, corrupted, ckm)
+            rv = _do_unwrap(raw, sh, wrap_key, corrupted, ckm)
+            print(f"unwrap_rv={rv}", flush=True)
+            # A refusal shows an integrity check only if the unchanged blob is accepted.
+            if rv != CKR_OK:
+                control = _do_unwrap(raw, sh, wrap_key, wrapped_blob, ckm)
+                if control != CKR_OK:
+                    print(
+                        f"{SETUP_XFAIL_PREFIX}C_UnwrapKey refuses the unchanged wrapped key too: "
+                        f"{ckr_name(control)}",
+                        flush=True,
+                    )
         else:
             _do_decrypt(raw, sh, wrap_key, corrupted, ckm, ckm_name)
     finally:
@@ -274,6 +283,7 @@ def _run_bit_flip_unwrap(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         ckm_name=extra["ckm_name"],
         api="unwrap",
         corrupt_fn=lambda blob: _apply_bit_flip(blob, offset),
+        target_bits=256,  # a wrapped blob of 40 bytes, so that every offset exists
     )
 
 

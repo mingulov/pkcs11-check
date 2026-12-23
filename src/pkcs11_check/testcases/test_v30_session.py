@@ -1093,9 +1093,12 @@ class TestLoginUserWithNameRecipe:
         except CkrAssertionError as exc:
             if exc.rv == int(CKR_FUNCTION_NOT_SUPPORTED):
                 _skip_login_user_not_implemented()
+            from pkcs11_check.raw.types_std import CKR_OPERATION_NOT_INITIALIZED
+
             xfail_if_known_ckr(
                 exc,
-                _LOGIN_REJECT,
+                # The empty-username test above accepts this refusal too.
+                _LOGIN_REJECT | {CKR_OPERATION_NOT_INITIALIZED},
                 "C_LoginUser with a non-empty username is not operational",
             )
             raise

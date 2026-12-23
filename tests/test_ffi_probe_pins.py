@@ -126,6 +126,9 @@ class _RawSession:
         self.mechanisms.append(name)
         return True
 
+    def has_mechanism_flag(self, _name: str, _flag: int) -> bool:
+        return True
+
 
 def _cfg() -> SimpleNamespace:
     return SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=7, pin=_Pin())
@@ -201,7 +204,9 @@ def test_probe_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
         pytest.skip.Exception,
     ) as exc:
         pytest.fail(f"regression: {case[1]} raised {type(exc).__name__}: {exc}")
-    assert recorded["mechanisms"] == [mechanism]
+    # Any block cipher will do where AES-ECB is named, so the other one is looked up too.
+    asked = ["AES_ECB", "AES_CBC"] if mechanism == "AES_ECB" else [mechanism]
+    assert recorded["mechanisms"] == asked
     assert recorded["gen_key"][0] == 256
     assert recorded["gen_key"][1] == {"purpose": purpose}
     kind, payload = recorded["probe_args"]

@@ -43,6 +43,9 @@ class _RawSession:
     def has_mechanism(self, _name: str) -> bool:
         return True
 
+    def has_mechanism_flag(self, name: str, _flag: int) -> bool:
+        return self.has_mechanism(name)
+
 
 def test_assert_subprocess_no_crash_rejects_positive_exit() -> None:
     """A child Python error is not a valid no-crash pass."""

@@ -57,6 +57,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
@@ -205,7 +206,7 @@ class TestRSACrossVerify:
         """RSA PKCS#1 v1.5: sign with PKCS#11, verify with cryptography."""
         rs = p11_raw_session
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             data = b"RSA PKCS cross-verify test data"
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
@@ -220,7 +221,7 @@ class TestRSACrossVerify:
         """RSA-4096 PKCS#1 v1.5 cross-verification."""
         rs = p11_raw_session
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 4096)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 4096, KeyUse.SIGN)
         try:
             data = b"RSA-4096 cross-verify"
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
@@ -236,7 +237,7 @@ class TestRSACrossVerify:
         """RSA with SHA-512 cross-verification."""
         rs = p11_raw_session
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN", "SHA512_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             data = b"RSA SHA-512 cross-verify"
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA512_RSA_PKCS, data)
@@ -501,7 +502,7 @@ class TestRSAKeySizeCrossVerify:
         """RSA-3072 with SHA-384."""
         rs = p11_raw_session
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN", "SHA384_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 3072)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 3072, KeyUse.SIGN)
         try:
             data = b"RSA-3072 SHA-384 cross-verify"
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA384_RSA_PKCS, data)
@@ -522,7 +523,7 @@ class TestRSAKeySizeCrossVerify:
             ComplianceLevel.DEPRECATED,
             reference="NIST SP 800-131A Rev. 2",
         )
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             data = b"RSA SHA-1 cross-verify"
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA1_RSA_PKCS, data)
@@ -537,7 +538,7 @@ class TestRSAKeySizeCrossVerify:
         """RSA-2048 with SHA-224."""
         rs = p11_raw_session
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN", "SHA224_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             data = b"RSA SHA-224 cross-verify"
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA224_RSA_PKCS, data)
