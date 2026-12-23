@@ -20,7 +20,10 @@ fingerprints DIFFER are independent covered operations, never a rename;
 rename-hood is claimed ONLY by equal-fingerprint pairing (validated
 exclusively 1:1). The gate enforces paperwork validity plus reality
 match, never cross-key semantic equivalence -- fuzzy rename detection
-would false-red on genuinely independent delete+add pairs.
+would false-red on genuinely independent delete+add pairs. A whole test
+file that moved under a reviewed record is no such claim:
+:func:`compare_moved_lanes` compares it by its new name and keeps the
+unmapped verdict.
 
 OUT OF SCOPE (explicitly not implemented here): baseline
 freshness/replay (receipt/E4 domain); settle-N identical ledgers
@@ -33,9 +36,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from pkcs11_check.core.evidence.schema import LedgerHeader, LedgerRow, Outcome
+from pkcs11_check.core.moved_tests import shipped_moved_tests
+from pkcs11_check.core.nodeids import testcases_tail
 
 #: Version string a rotation-delta bundle must carry (ComparisonAdmissionV1).
 DELTA_BUNDLE_VERSION = "ComparisonAdmissionV1"
@@ -120,6 +125,9 @@ class ComparisonVerdict:
     unstable: list[str]  # "node_id::phase:axis" entries
     counts: Mapping[str, int]  # compared/regressions/improvements/
     # unstable/deltas_applied/deltas_stale
+    moved_files: Mapping[str, str] = field(default_factory=dict)  # old -> new
+    raw: ComparisonVerdict | None = None  # without that mapping
+    unmapped_files: Mapping[str, str] = field(default_factory=dict)  # old -> why not mapped
 
 
 def fingerprint(row: LedgerRow) -> tuple[str, ...]:
@@ -568,3 +576,45 @@ def compare_lanes(
             "deltas_stale": stale,
         },
     )
+
+
+def view_node_id(node_id: str, moved_files: Mapping[str, str]) -> str:
+    """The name a comparison with ``moved_files`` uses for one ledger case."""
+    if testcases_tail(node_id).partition("::")[0] not in moved_files:
+        return node_id
+    return shipped_moved_tests().new_nodeid(node_id) or node_id
+
+
+def compare_moved_lanes(
+    baseline: tuple[LedgerHeader, list[LedgerRow]],
+    candidate: tuple[LedgerHeader, list[LedgerRow]],
+    deltas: RotationDeltas,
+    quorum: QuorumPolicy,
+) -> ComparisonVerdict:
+    """:func:`compare_lanes`, then again with every moved test file under its new name.
+
+    Rows keep their phase, attempt, parameters and outcome; the inputs are not
+    changed. Without a moved file the plain verdict is returned. A file whose
+    old case ids are named by a delta is left alone, because the reviewer has
+    then declared these cases one by one. ``unmapped_files`` says why a recorded
+    move was not used.
+    """
+    raw = compare_lanes(baseline, candidate, deltas, quorum)
+    declared = {testcases_tail(entry.case_id).partition("::")[0] for entry in deltas.entries}
+    moved = shipped_moved_tests()
+    sides = [{row.node_id for row in rows} for _header, rows in (baseline, candidate)]
+    rename = moved.between(*sides)
+    unmapped = moved.not_between(*sides)
+    for old in declared & rename.keys():
+        del rename[old]
+        unmapped[old] = "a delta names a case at the old path"
+    if not rename:
+        return replace(raw, unmapped_files=unmapped)
+
+    def view(rows: list[LedgerRow]) -> list[LedgerRow]:
+        return [replace(row, node_id=view_node_id(row.node_id, rename)) for row in rows]
+
+    mapped = compare_lanes(
+        (baseline[0], view(baseline[1])), (candidate[0], view(candidate[1])), deltas, quorum
+    )
+    return replace(mapped, moved_files=rename, raw=raw, unmapped_files=unmapped)

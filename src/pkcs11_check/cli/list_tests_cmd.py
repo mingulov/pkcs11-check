@@ -17,6 +17,7 @@ from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
     _build_list_selection_args,
     enabled_listing_pairs,
+    follow_moved_targets,
 )
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
 
@@ -55,7 +56,7 @@ def enumerate_nodeids(
     stale resume-unit suppression the two can still differ on that
     corner alone.
     """
-    collect_targets = targets or [_TESTCASES_DIR]
+    collect_targets = follow_moved_targets(targets, console=_err) or [_TESTCASES_DIR]
     args = _build_list_selection_args(
         match=match,
         marker=marker,
