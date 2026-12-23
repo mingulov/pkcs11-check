@@ -662,3 +662,22 @@ def test_body():
     assert teardown["outcome"] == "failed"
     assert "teardown failure" in str(teardown.get("longrepr", ""))
     assert [entry["reason"] for entry in _phase_classifications(teardown)] == ["harness_error"]
+
+
+def test_named_constants_in_a_report_do_not_end_a_parallel_run(pytester: pytest.Pytester) -> None:
+    """pytest-xdist cannot send them, although they are numbers."""
+    pytester.makepyfile(
+        """
+        from pkcs11_check import classification as C
+        from pkcs11_check.raw.types_std import CKA_LABEL, CKF_RW_SESSION, CKR_OK
+
+        def test_finding():
+            detail = {CKA_LABEL: [CKF_RW_SESSION, (CKR_OK, True, None)]}
+            C.record_as("wrong_result", kind="metadata", label="x", detail=detail)
+
+        def test_property(record_property):
+            record_property("observed", [{"rv": CKR_OK}])
+        """
+    )
+    result = pytester.runpytest_subprocess("-n", "1", "-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1, failed=1)
