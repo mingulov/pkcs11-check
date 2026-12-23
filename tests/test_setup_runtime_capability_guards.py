@@ -1608,6 +1608,7 @@ def test_access_levels_user_setattr_trusted_reject_is_accepted(
             int(CKR_ATTRIBUTE_TYPE_INVALID),
         )
 
+    monkeypatch.setattr(test_access_levels, "_session_user", lambda _rs: "USER")
     monkeypatch.setattr(test_access_levels, "require_operational_aes_keygen", lambda _rs: None)
     monkeypatch.setattr(test_access_levels, "gen_aes_key", lambda *_args, **_kwargs: 1)
     monkeypatch.setattr(
@@ -1628,6 +1629,7 @@ def test_access_levels_user_setattr_trusted_setup_bug_propagates(
     def _broken_setup(*_args: Any, **_kwargs: Any) -> int:
         raise AssertionError("ctypes packing bug before trusted setattr")
 
+    monkeypatch.setattr(test_access_levels, "_session_user", lambda _rs: "USER")
     monkeypatch.setattr(test_access_levels, "_gen_access_aes_key", _broken_setup)
     monkeypatch.setattr(
         test_access_levels.pytest,

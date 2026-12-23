@@ -286,6 +286,46 @@ separately. A bare keyword such as `256` can catch a vector number from another 
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
 scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
 
+### When a test file moves to another directory
+
+A release can move a whole test file. The move is recorded in the package, and
+old paths keep working in these places:
+
+- A disabled-tests entry with the old path still excludes its test, in `test`,
+  `list-tests` and `plan-shards`. If the moved file has no such test in the
+  selection, a warning names the entry before anything runs. Entries for other
+  files behave as before. If a file of your own also has a test at the old
+  `testcases/...` path, the entry excludes both.
+- An old path or node-id given to `test` or `list-tests` selects the test at its
+  new place, and one line says so.
+- `compare-results` and `evidence-compare` compare the file under its new name
+  and also show the difference without that mapping. `compare-results` needs the
+  `report.jsonl` of both runs for this. Without it the file stays lost, the exit
+  code is 1, and the output names the file that is missing or not usable.
+  `evidence-compare` says why when it does not use a recorded move.
+
+Only a move of a whole file is followed, also when the file moves again or back.
+A renamed, split or removed test needs an updated entry. A saved plan or `--resume` state from before the move is
+refused: make a new plan or start a new run. An `--expected-failures` file is not
+translated: an old ID there is reported as `not_observed` until you update it.
+
+A direct `pytest` command does not know about moves. A missing path is an error,
+but an old `--deselect` is ignored without a message, so the test runs. Change
+both by hand. For a move from `testcases/test_example.py` to
+`testcases/digest/test_example.py`:
+
+```bash
+# path: before and after
+uv run pytest src/pkcs11_check/testcases/test_example.py --p11-module ./module.so
+uv run pytest src/pkcs11_check/testcases/digest/test_example.py --p11-module ./module.so
+
+# --deselect: before and after
+uv run pytest src/pkcs11_check/testcases --p11-module ./module.so \
+  --deselect "src/pkcs11_check/testcases/test_example.py::TestExample::test_one[a]"
+uv run pytest src/pkcs11_check/testcases --p11-module ./module.so \
+  --deselect "src/pkcs11_check/testcases/digest/test_example.py::TestExample::test_one[a]"
+```
+
 ## Review known findings without deselecting tests
 
 Use `--expected-failures gaps.toml` to check a short reviewed list against a
@@ -404,6 +444,11 @@ to a clean comparison. In JSON, check that `verdict` is `no-regressions` and tha
 `incomplete` is `false`: an incomplete input can still yield exit 0. Check the original
 test or merge exit statuses as well. Use strict merge's vector reference to compare
 individual positive vectors; the result comparator compares targets, not vector IDs.
+Only for a test file that moved between the two versions does it also compare the test
+cases, from the `report.jsonl` next to each `results.json`. A lost case is a regression.
+Keep each `report.jsonl` in the directory of its own `results.json`: when one is missing,
+damaged, or does not name as many cases as the results count, the cases are `unknown`, the
+moved file stays lost and the exit code is 1.
 `--output json` reports the same verdict as machine-readable JSON on stdout (schema, exit
 codes, and error envelope: [integration-contract.md](integration-contract.md), "Results
 comparison"); `--verbose` affects text only. Each side's verdict, tool version and

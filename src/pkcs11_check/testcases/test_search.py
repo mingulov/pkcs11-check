@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -23,6 +24,8 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._exact_search import observe_exact_search
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
 pytestmark = pytest.mark.search
@@ -46,6 +49,39 @@ class TestObjectSearch:
             assert len(found) >= 1
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+    def test_label_search_returns_each_key_exactly_once(self, p11_raw_session: Any) -> None:
+        """A label search returns the key with this label, once, and no other key.
+
+        One label is the start of the other one. PKCS#11 v3.2 section 5.7.7: C_FindObjectsInit
+        looks for objects "that match all attributes in the template" by exact comparison.
+        """
+        rs = p11_raw_session
+        long_label = new_object_label()
+        keys: dict[str, int] = {}
+        try:
+            for name in (long_label[:-2], long_label):
+                keys[name] = gen_aes_key_or_xfail(
+                    rs, 128, attrs={CKA_LABEL: name}, purpose="exact search by label"
+                )
+            for name, key in keys.items():
+                which = "longer" if name == long_label else "shorter"
+                label = f"C_FindObjects by the {which} of two labels"
+                found = observe_exact_search(rs, {CKA_LABEL: name}, label=label).handles
+                if found is not None and found != (key,):
+                    C.record_as(
+                        "self_contradiction",
+                        kind="metadata",
+                        label=label,
+                        operation="C_FindObjects",
+                        inherit_mechanism=False,
+                        summary=f"{label}: expected only key {key}, found {list(found)}",
+                        detail={"keys": list(keys.values()), "found": list(found)},
+                    )
+        finally:
+            for key in keys.values():
+                destroy_quietly(rs.raw, rs.sh, key)
+        C.raise_strongest(C.get_records())
 
     def test_find_by_class(self, p11_raw_session: Any) -> None:
         """Find objects by class (SECRET_KEY)."""

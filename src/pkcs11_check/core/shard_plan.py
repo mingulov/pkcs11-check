@@ -46,9 +46,12 @@ from pkcs11_check.core.preflight import (
     observed_mechanism_flags,
 )
 from pkcs11_check.core.sharding import place_planned_files
+from pkcs11_check.core.vector_partition import WHOLE_STREAMS
 
 SCHEMA = 1
 VECTOR_SCHEMA = 2
+#: Some file only permits splitting. Readers of schema 1 or 2 must refuse it.
+SPLIT_SCHEMA = 3
 PLANNER_REVISION = 1
 EXIT_POLICY = "pkcs11-check-v1"
 RESOURCE_POLICY_MODE = "exclusive_provider_instance_per_shard"
@@ -662,6 +665,19 @@ class ShardPlan:
     vector_files: tuple[str, ...] = ()
     vector_algorithm: str | None = None
     observed_flags: tuple[tuple[int, int], ...] = ()
+    #: Files that may be split but keep ordinary evidence: (file, case source
+    #: to stream). Never audited.
+    split_files: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+
+    @property
+    def stream_maps(self) -> dict[str, dict[str, str]]:
+        return {name: dict(m) for name, m in self.split_files}
+
+
+def _frozen_streams(
+    split_files: Mapping[str, Mapping[str, str]],
+) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+    return tuple((name, tuple(sorted(split_files[name].items()))) for name in sorted(split_files))
 
 
 def _vector_flag_observations(
@@ -733,7 +749,7 @@ def _validate_relations(
     exclusions: tuple[tuple[str, str], ...],
     groups: Sequence[tuple[str, Sequence[str]]],
     num_shards: int,
-    vector_files: tuple[str, ...] = (),
+    divisible: bool = False,
 ) -> None:
     if not set(admitted) <= set(selected):
         raise ShardPlanError("admitted roster is not a subset of selected roster")
@@ -768,7 +784,7 @@ def _validate_relations(
         raise ShardPlanError(f"shard count must be an integer: {num_shards!r}")
     if num_shards < 1:
         raise ShardPlanError(f"shard count must be >= 1: {num_shards}")
-    if not vector_files and num_shards > len(groups):
+    if not divisible and num_shards > len(groups):
         raise ShardPlanError(
             f"shard count {num_shards} exceeds nonempty affinity groups "
             f"{len(groups)}; planned mode does not create empty shards"
@@ -788,11 +804,14 @@ def _vector_partition(
     files: tuple[str, ...],
     num_shards: int,
     algorithm: str | None,
+    split_files: Mapping[str, Mapping[str, str]],
 ) -> tuple[tuple[str, ...], ...]:
     from pkcs11_check.core.vector_partition import partition_cases
 
     try:
-        return partition_cases(groups, files, num_shards, algorithm=algorithm)
+        return partition_cases(
+            groups, files, num_shards, algorithm=algorithm, split_files=split_files
+        )
     except ValueError as exc:
         raise ShardPlanError(f"invalid vector partition: {exc}") from exc
 
@@ -821,15 +840,18 @@ def build_shard_plan(
     guard_single_owner: bool = False,
     vector_files: tuple[str, ...] = (),
     vector_algorithm: str | None = None,
+    split_files: Mapping[str, Mapping[str, str]] | None = None,
 ) -> ShardPlan:
     """Validate inputs and materialize a complete plan bundle at ``out_dir``.
 
     Writes via a staging sibling + rename; validation failures write
     nothing. ``out_dir`` must not exist. The CLI can guard against a single
     owner of all unpriced ordinary files. Explicit vector declarations
-    select schema 2 with count-based placement. Both
+    select schema 2 with count-based placement. Files that only permit
+    splitting select schema 3, which also binds their streams. All
     contracts reject empty shards.
     """
+    split = dict(split_files or {})
     _require_sha256(runtime_equivalence_sha256, "runtime equivalence")
     _require_sha256(module_sha256, "module")
     _require_sha256(corpus_receipt_sha256, "corpus receipt")
@@ -876,7 +898,7 @@ def build_shard_plan(
         exclusions=exclusions_t,
         groups=groups,
         num_shards=num_shards,
-        vector_files=vector_files,
+        divisible=bool(vector_files or split),
     )
     if len(planner_preflight_raw) > MAX_PREFLIGHT_BYTES:
         raise ShardPlanError("planner preflight evidence exceeds size bound")
@@ -895,12 +917,14 @@ def build_shard_plan(
         vector_algorithm = default_vector_algorithm(vector_files)
     if not vector_files and vector_algorithm is not None:
         raise ShardPlanError("a vector layout requires admitted vector files")
-    schema = VECTOR_SCHEMA if vector_files else SCHEMA
+    schema = SPLIT_SCHEMA if split else VECTOR_SCHEMA if vector_files else SCHEMA
     work: list[tuple[tuple[str, ...], tuple[str, ...], float]] = []
-    if vector_files:
+    if vector_files or split:
         if estimated_costs is not None or duration_history.status == "accepted":
             raise ShardPlanError("file durations cannot be used for a vector partition")
-        for nodes in _vector_partition(members_by_file, vector_files, num_shards, vector_algorithm):
+        for nodes in _vector_partition(
+            members_by_file, vector_files, num_shards, vector_algorithm, split
+        ):
             heads = tuple(sorted({n.partition("::")[0] for n in nodes}))
             work.append((heads, nodes, float(len(nodes))))
     else:
@@ -993,6 +1017,13 @@ def build_shard_plan(
             "algorithm": vector_algorithm,
             "cost": "case-count",
             "files": list(vector_files),
+        }
+    if split:
+        semantic["assignment"].setdefault("partition", None)
+        semantic["assignment"]["split"] = {
+            "algorithm": WHOLE_STREAMS,
+            "cost": "case-count",
+            "files": {name: dict(m) for name, m in split.items()},
         }
     # Every semantic sidecar enters the plan id by digest ref.
     for rel_path, blob in shard_blobs.items():
@@ -1098,6 +1129,7 @@ def build_shard_plan(
         vector_files=vector_files,
         vector_algorithm=vector_algorithm,
         observed_flags=observed_flags,
+        split_files=_frozen_streams(split),
     )
 
 
@@ -1287,6 +1319,21 @@ def _parse_sidecar_ref(data: Any, path: str, label: str) -> dict[str, Any]:
     return obj
 
 
+def _parse_split_policy(data: Any) -> dict[str, dict[str, str]]:
+    """The recorded streams. The partition check proves they fit the roster."""
+    obj = _require_keys(data, {"algorithm", "cost", "files"}, "split")
+    files = obj["files"]
+    if (
+        obj["algorithm"] != WHOLE_STREAMS
+        or obj["cost"] != "case-count"
+        or not isinstance(files, dict)
+        or not files
+        or not all(isinstance(m, dict) for m in files.values())
+    ):
+        raise ShardPlanError("unsupported split policy")
+    return files
+
+
 def load_shard_plan(path: Path, *, testcases_root: Path | None = None) -> ShardPlan:
     """Load and fully verify a plan bundle (directory or its plan.json).
 
@@ -1325,7 +1372,7 @@ def _load_shard_plan_verified(
         TRANSPORT_FILE,
     )
     schema = _require_int(transport["schema"], "transport.schema")
-    if schema not in (SCHEMA, VECTOR_SCHEMA):
+    if schema not in (SCHEMA, VECTOR_SCHEMA, SPLIT_SCHEMA):
         raise ShardPlanError(f"unsupported transport schema: {transport['schema']!r}")
     transport_plan_id = _require_sha256(transport["plan_id"], "transport plan_id")
     entries_raw = transport["files"]
@@ -1500,11 +1547,18 @@ def _load_shard_plan_verified(
     if exclusions != sorted(exclusions):
         raise ShardPlanError("roster.excluded must be sorted by nodeid")
 
-    keys = {"shards", "partition"} if schema == VECTOR_SCHEMA else {"shards"}
+    keys = {"shards"}
+    if schema != SCHEMA:
+        keys.add("partition")
+    if schema == SPLIT_SCHEMA:
+        keys.add("split")
     assignment = _require_keys(plan_obj["assignment"], keys, "assignment")
     vector_files: tuple[str, ...] = ()
     vector_algorithm: str | None = None
-    if schema == VECTOR_SCHEMA:
+    split = _parse_split_policy(assignment["split"]) if schema == SPLIT_SCHEMA else {}
+    if split and duration_history.status == "accepted":
+        raise ShardPlanError("file durations cannot be used for a vector partition")
+    if schema == VECTOR_SCHEMA or (split and assignment["partition"] is not None):
         from pkcs11_check.core.vector_partition import PARTITIONS
 
         vector_policy = _require_keys(
@@ -1625,13 +1679,15 @@ def _load_shard_plan_verified(
         vector_files, capability, read(PREFLIGHT_REL, MAX_PREFLIGHT_BYTES)
     )
 
-    if vector_files:
+    if vector_files or split:
         # Validate against the independently bound parent, not the claimed
         # shard union. A re-sealed exchange of two IDs is not this algorithm.
         parent: dict[str, list[str]] = {}
         for nodeid in rosters["admitted"]:
             parent.setdefault(nodeid.partition("::")[0], []).append(nodeid)
-        expected = _vector_partition(parent, vector_files, len(assignments), vector_algorithm)
+        expected = _vector_partition(
+            parent, vector_files, len(assignments), vector_algorithm, split
+        )
         for actual, members in zip(assignments, expected, strict=True):
             if actual.nodeids != members or actual.estimated_cost != len(members):
                 raise ShardPlanError("assignment disagrees with deterministic vector partition")
@@ -1643,7 +1699,7 @@ def _load_shard_plan_verified(
         exclusions=tuple(exclusions),
         groups=groups,
         num_shards=len(assignments),
-        vector_files=vector_files,
+        divisible=bool(vector_files or split),
     )
 
     if testcases_root is not None:
@@ -1678,6 +1734,7 @@ def _load_shard_plan_verified(
         vector_files=vector_files,
         vector_algorithm=vector_algorithm,
         observed_flags=observed_flags,
+        split_files=_frozen_streams(split),
     )
 
 
