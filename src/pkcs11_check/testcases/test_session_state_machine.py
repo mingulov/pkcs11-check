@@ -106,7 +106,10 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
-from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._further_session import (
+    check_probe_refusal,
+    check_session_count_refusal,
+)
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import (
@@ -1742,6 +1745,7 @@ class TestSessionCloseEffects:
             context=label,
             observation=result.observation,
         )
+        check_probe_refusal(rs, result.stdout)
         reports = re.findall(r"^(C_\w+):0x([0-9a-f]+)$", result.stdout, re.MULTILINE)
         codes = {operation: int(value, 16) for operation, value in reports}
         completed = [op for op in ("C_GetAttributeValue", "C_Encrypt") if codes.get(op) == CKR_OK]

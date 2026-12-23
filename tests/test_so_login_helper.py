@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,6 +15,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_SESSION_HANDLE_PTR,
+    CKF_RW_SESSION,
     CKF_SO_PIN_COUNT_LOW,
     CKF_SO_PIN_FINAL_TRY,
     CKF_SO_PIN_LOCKED,
@@ -20,12 +23,14 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_PIN_INCORRECT,
+    CKR_SESSION_HANDLE_INVALID,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
     CKU_SO,
 )
 from pkcs11_check.testcases import _so_login
 from tests._skip_assert import assert_skips
+from tests.test_limited_sessions import FIXTURE_SESSION, LimitedToken
 
 
 class _FakeRaw:
@@ -236,3 +241,84 @@ class TestSoSession:
 
         assert_skips(_enter, match="CKF_SO_PIN_LOCKED")
         assert raw.login_calls == []
+
+
+class _LimitedSoToken(LimitedToken):
+    """One session at a time; records logins and logouts with the session used."""
+
+    def __init__(self, most: int = 1, **kwargs: Any) -> None:
+        super().__init__(most, **kwargs)
+        self.events: list[tuple[str, int]] = []
+
+    def C_Login(self, session: int, user_type: int, _pin: Any, _len: int) -> int:  # noqa: N802
+        assert session in self.sessions, "login in a closed session"
+        self.events.append(("so" if user_type == CKU_SO else "user", session))
+        return int(CKR_OK)
+
+    def C_Logout(self, session: int) -> int:  # noqa: N802
+        self.events.append(("logout", session))
+        return int(CKR_OK)
+
+    def C_GetSessionInfo(self, session: int, info: Any) -> int:  # noqa: N802
+        if session not in self.sessions:
+            return int(CKR_SESSION_HANDLE_INVALID)
+        info._obj.flags = CKF_RW_SESSION if self.sessions[session] else 0
+        return int(CKR_OK)
+
+
+def _rs(token: LimitedToken) -> Any:
+    return SimpleNamespace(raw=token, sh=FIXTURE_SESSION, slot_id=0)
+
+
+@contextmanager
+def _no_skip() -> Iterator[None]:
+    try:
+        yield
+    except pytest.skip.Exception as exc:
+        raise AssertionError(f"skipped: {exc}") from exc
+
+
+class TestSoSessionWithoutAFurtherSession:
+    @pytest.mark.parametrize(("most", "most_rw"), [(1, None), (9, 1)], ids=["max", "max-rw"])
+    def test_logs_the_officer_into_the_session_of_the_test(
+        self, most: int, most_rw: int | None
+    ) -> None:
+        token = _LimitedSoToken(most, most_rw=most_rw)
+        with _no_skip(), _so_login.so_session(_rs(token), _cfg(so_pin="so123")) as sh:
+            assert sh == FIXTURE_SESSION
+        # The user is logged out first, as on any token, and the officer at the end.
+        assert token.events == [
+            ("logout", FIXTURE_SESSION),
+            ("so", FIXTURE_SESSION),
+            ("logout", FIXTURE_SESSION),
+        ]
+        assert token.closed == []
+
+    def test_a_refused_officer_login_still_logs_out_and_keeps_the_session(self) -> None:
+        token = _LimitedSoToken()
+        token.C_Login = lambda *_args: int(CKR_FUNCTION_FAILED)  # type: ignore[method-assign]
+        with pytest.raises(CkrAssertionError):
+            with _no_skip(), _so_login.so_session(_rs(token), _cfg(so_pin="so123")):
+                pass
+        assert token.events[-1] == ("logout", FIXTURE_SESSION)
+        assert token.closed == []
+
+    @pytest.mark.parametrize("case", ["read-only", "closed"])
+    def test_skips_when_the_session_of_the_test_cannot_serve(self, case: str) -> None:
+        token = _LimitedSoToken(fixture_rw=False)
+        if case == "closed":
+            token.sessions = {99: True}  # another session holds the only place
+
+        def _enter() -> None:
+            with _so_login.so_session(_rs(token), _cfg(so_pin="so123")):
+                pass
+
+        assert_skips(_enter, match="no further session")
+        assert token.events == []
+
+    def test_a_token_with_room_is_left_as_before(self) -> None:
+        token = _LimitedSoToken(9)
+        with _so_login.so_session(_rs(token), _cfg(so_pin="so123")) as sh:
+            assert sh != FIXTURE_SESSION
+        assert token.opens == 2
+        assert FIXTURE_SESSION not in token.closed

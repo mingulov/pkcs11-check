@@ -45,7 +45,6 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
-    CKR_SESSION_COUNT,
     CKR_USER_ALREADY_LOGGED_IN,
     CKS_RO_USER_FUNCTIONS,
     CKS_RW_SO_FUNCTIONS,
@@ -54,6 +53,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import AES_ECB, BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import so_session
@@ -138,8 +138,10 @@ def test_private_object_is_closed_to(
 ) -> None:
     """Without the normal user logged in, a private object is neither seen nor used.
 
-    The owner first finds and uses the object (control). The other session then searches
-    for it and tries the found handles and the owner's old handle.
+    The owner first finds and uses the object (control). After the logout another session
+    searches for it and tries the found handles and the owner's old handle. Where the token
+    has no further session, the session of the test does this: the login state and the
+    object handles are the same in all sessions of the application.
     """
     pin = get_pin_bytes(p11_config)
     if pin is None:
@@ -195,11 +197,10 @@ def test_private_object_is_closed_to(
                 officer_logout = int(rs.raw.C_Logout(other))
         else:
             officer_logout = None
-            other = _second_session(rs)
-            try:
+            # The session of the test is a public session now, so it serves on a token
+            # that has no other.
+            with further_or_own_session(rs, opener=open_session) as other:
                 breaches = _attempts(rs, other, kind, label, search, owned, expected, cipher)
-            finally:
-                rs.raw.C_CloseSession(other)
         if breaches:
             fail_as(
                 "self_contradiction",
@@ -217,16 +218,6 @@ def test_private_object_is_closed_to(
         # After a logout the old private handle may be dead or reused, so search again.
         stale = {owned} if logged_out else set()
         _cleanup(rs, pin, search, label, set(handles) - stale, context)
-
-
-def _second_session(rs: Any) -> int:
-    """A session besides the owner's; a token may have no more than one."""
-    try:
-        return open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
-    except CkrAssertionError as exc:
-        if exc.rv == CKR_SESSION_COUNT:
-            pytest.skip("the token gives only one session")
-        raise
 
 
 def _logout(rs: Any, context: str) -> None:

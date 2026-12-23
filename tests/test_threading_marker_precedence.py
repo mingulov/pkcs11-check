@@ -18,10 +18,12 @@ import pytest
 from pydantic import SecretStr
 
 from pkcs11_check.classification import get_records
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKF_OS_LOCKING_OK,
     CKF_RW_SESSION,
+    CKF_SERIAL_SESSION,
     CKR_BUFFER_TOO_SMALL,
     CKR_CANT_LOCK,
     CKR_DEVICE_ERROR,
@@ -150,8 +152,12 @@ def test_no_single_result_is_not_a_pass(stdout: str) -> None:
 class _Module:
     """A small token; ``fault`` names what it does wrong when a second thread is there."""
 
-    def __init__(self, fault: str = "") -> None:
+    def __init__(self, fault: str = "", most: int = 99, most_rw: int = 99) -> None:
         self.fault = fault
+        self.most, self.most_rw = most, most_rw
+        self.writers: set[int] = set()
+        self.used: set[int] = set()
+        self.opens: list[int] = []
         self.flags = self.logins = self.finalized = 0
         self.open: set[int] = set()
         self.functions: list[str] = []
@@ -192,12 +198,20 @@ class _Module:
     def C_OpenSession(self, _slot: Any, flags: int, _app: Any, _notify: Any, out: Any) -> int:
         if self.fault == "read-only" and flags & CKF_RW_SESSION:
             return int(CKR_TOKEN_WRITE_PROTECTED)
+        with self._lock:
+            self.opens.append(flags)
+            writer = bool(flags & CKF_RW_SESSION)
+            if len(self.open) >= self.most or (writer and len(self.writers) >= self.most_rw):
+                return int(CKR_SESSION_COUNT)
         out._obj.value = max(self.open) if self._wrong("same session") else self._new()
         self.open.add(out._obj.value)
+        if writer:
+            self.writers.add(out._obj.value)
         return 0
 
     def C_CloseSession(self, session: Any) -> int:
         self.open.discard(int(session))
+        self.writers.discard(int(session))
         return 0
 
     def C_Login(self, _session: Any, _user: Any, _pin: Any, _size: Any) -> int:
@@ -211,6 +225,7 @@ class _Module:
 
     def C_DigestInit(self, session: Any, _mech: Any) -> int:
         with self._lock:
+            self.used.add(int(session))
             self._data[self._slot(session)] = b""
         return 0
 
@@ -396,3 +411,98 @@ def test_an_absent_mechanism_is_a_skip(
 ) -> None:
     with pytest.raises(pytest.skip.Exception, match=mechanism):
         _start(monkeypatch, workload, missing=mechanism)
+
+
+@pytest.mark.parametrize("workload", tests._WORKLOADS)
+def test_the_first_session_works_too_where_the_token_has_few(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, workload: str
+) -> None:
+    module = _Module(most=2)
+    result = _child(module, workload, monkeypatch, capsys)
+    assert (result["threads"], result["refused"]) == (2, [["C_OpenSession", CKR_SESSION_COUNT]])
+    assert result["session_refusal"] == [int(CKF_SERIAL_SESSION), 2]
+    assert _verdict(workload, **result) == "pass"
+    assert len(module.open) == 1  # the first one is not closed by the thread that used it
+    if workload == "digest":
+        assert len(module.used) == 2
+
+
+def test_read_only_sessions_serve_where_only_one_may_write(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    module = _Module(most_rw=1)
+    result = _child(module, "keygen", monkeypatch, capsys)
+    assert result["threads"] == 2
+    assert result["session_refusal"] == [int(CKF_SERIAL_SESSION | CKF_RW_SESSION), 3]
+
+
+def test_a_single_session_starts_no_thread(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    result = _child(_Module(most=1), "digest", monkeypatch, capsys)
+    assert result["threads"] == 0
+    assert result["session_refusal"] == [int(CKF_SERIAL_SESSION), 1]
+    assert _verdict("digest", **result) == "skip"
+
+
+def test_a_child_without_any_session_reports_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    result = _child(_Module(most=0), "digest", monkeypatch, capsys)
+    assert (result["alone"], result["rv"]) == ("refused", int(CKR_SESSION_COUNT))
+
+
+class _TokenInfo:
+    """What the parent reads: the limit that the token declares."""
+
+    def __init__(self, most: int) -> None:
+        self.most, self.reads = most, 0
+
+    def C_GetTokenInfo(self, _slot: int, info: Any) -> int:  # noqa: N802
+        self.reads += 1
+        token = info._obj
+        token.ulMaxSessionCount = token.ulMaxRwSessionCount = self.most
+        return 0
+
+
+def _parent(monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], most: int) -> _TokenInfo:
+    raw = _TokenInfo(most)
+    session = SimpleNamespace(has_mechanism=lambda _name: True, raw=raw, slot_id=0)
+    printed = _ended(0, "RESULT:" + json.dumps(result))
+    monkeypatch.setattr(tests, "run_probe", lambda *_args, **_kw: printed)
+    config = SimpleNamespace(module="m.so", slot=0, pin=None)
+    tests.TestConcurrentUnderOSLocking().test_concurrent_workload_os_locking(
+        session, config, "digest"
+    )
+    return raw
+
+
+_REFUSED = {
+    **_CLEAN,
+    "threads": 2,
+    "refused": [["C_OpenSession", int(CKR_SESSION_COUNT)]],
+    "session_refusal": [int(CKF_SERIAL_SESSION), 2],
+}
+
+
+@pytest.mark.parametrize(("most", "noted"), [(2, False), (9, True)])
+def test_the_parent_checks_a_refused_session(
+    monkeypatch: pytest.MonkeyPatch, most: int, noted: bool
+) -> None:
+    clear_notes()
+    assert _parent(monkeypatch, _REFUSED, most).reads == 1
+    texts = [note.description for note in get_notes()]
+    assert any("but the token declares" in text for text in texts) is noted
+    assert any("only 2 of 8 threads" in text for text in texts)
+    clear_notes()
+
+
+def test_the_parent_reads_nothing_without_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _parent(monkeypatch, _CLEAN, 2).reads == 0
+
+
+def test_no_session_for_the_child_is_a_checked_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_notes()
+    result = {"alone": "refused", "rv": int(CKR_SESSION_COUNT), "function": ""}
+    with pytest.raises(pytest.skip.Exception, match="no further session"):
+        _parent(monkeypatch, result, 9)
+    assert any("but the token declares" in note.description for note in get_notes())
+    clear_notes()

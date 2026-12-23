@@ -183,3 +183,49 @@ def logged_in_session(rs: Any, pin: bytes | None) -> Iterator[int]:
         yield sh
     finally:
         close_session_quietly(rs.raw, sh)
+
+
+# -- probe processes: the child prints a refusal, the parent judges it --------------------
+
+_REFUSED_LINE = "SESSION_REFUSED:"
+_NONE_LINE = "NO_FURTHER_SESSION"
+
+
+def open_in_probe(raw: Any, slot_id: int, *, held: int = 1) -> tuple[int, bool] | None:
+    """In a probe: a further session and whether it can write, or None.
+
+    A read-only one serves where no further read/write one fits. A refusal is printed for
+    ``check_probe_refusal``; any answer other than ``CKR_SESSION_COUNT`` is raised.
+    """
+    refused = 0
+    for flags in (READ_WRITE, READ_ONLY):
+        try:
+            sh = open_session(raw, slot_id, flags)
+        except CkrAssertionError as exc:
+            if exc.rv != int(CKR_SESSION_COUNT):
+                raise
+            refused = flags
+            continue
+        if refused:
+            print(f"{_REFUSED_LINE}{refused}:{held}", flush=True)
+        return sh, flags == READ_WRITE
+    print(f"{_REFUSED_LINE}{refused}:{held}", flush=True)
+    print(_NONE_LINE, flush=True)
+    return None
+
+
+def check_probe_refusal(rs: Any, stdout: str) -> None:
+    """Judge what ``open_in_probe`` printed; skip when the probe got no further session."""
+    lines = stdout.splitlines()
+    for line in lines:
+        if line.startswith(_REFUSED_LINE):
+            flags, held = (int(part) for part in line.removeprefix(_REFUSED_LINE).split(":"))
+            check_session_count_refusal(rs.raw, rs.slot_id, flags=flags, held=held)
+            if _NONE_LINE not in lines:
+                note(
+                    "the token gave no further read/write session; a read-only one served",
+                    ComplianceLevel.STANDARD,
+                    reference="PKCS#11 CK_TOKEN_INFO",
+                )
+    if _NONE_LINE in lines:
+        pytest.skip(NO_FURTHER_SESSION)
