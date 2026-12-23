@@ -239,6 +239,8 @@ def _most_similar(rs: Any, base: Mapping[Any, Any]) -> tuple[dict[Any, Any], int
     Without one of its key type, any object of its class will do.
     """
     kind, a_type, size = _kinds(rs, base)
+    if kind[0] is None and getattr(rs.raw, "_invoke", None) is not None:
+        return None  # a session that the call layer did not see: nothing says it is the same
     if kind in _ACCEPTED:
         return _ACCEPTED[kind]
     sizes = _ACCEPTED_SIZES.get(a_type) or next(

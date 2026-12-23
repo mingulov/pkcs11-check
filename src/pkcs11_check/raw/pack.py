@@ -170,6 +170,11 @@ class PackedMechanism:
         if sub_mechanisms:
             self.ck._rv_trace_sub = dict(sub_mechanisms)
         self.ck._numbers = _numbers(params, storage)
+        #: The parameter also has data, such as an IV, that is not among the numbers.
+        self.ck._has_data = any(
+            isinstance(part, ctypes.Array) and ctypes.sizeof(part) != ctypes.sizeof(CK_ULONG)
+            for part in (storage, *self._keepalive)
+        )
 
     def describe(self) -> tuple[object, ...]:
         """All that is known about the parameter: its numbers, and a digest of its data."""

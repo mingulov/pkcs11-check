@@ -269,14 +269,16 @@ def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     if state is None or None in whole_keys or _asks_for_a_length(name, args):
         whole = ()
     params: tuple[object, ...] = ()
+    has_data = False
     if mechanism is not None and len(args) > 1:
         used = getattr(args[1], "_obj", None)
         sub = getattr(used, "_rv_trace_sub", None) or {}
         numbers = getattr(used, "_numbers", None)
+        has_data = getattr(used, "_has_data", True)
         params = (getattr(used, "ulParameterLen", None), numbers, *sorted(sub.items()))
     # The list of a key is about the mechanisms it is used with, not about being wrapped.
     forbidden = known_state.forbids(handles[0], mechanism) if handles else False
-    return Asked(name, mechanism, keys, params, whole, forbidden)
+    return Asked(name, mechanism, keys, params, whole, forbidden, has_data)
 
 
 _MECHANISM_ARG_FUNCS = frozenset(
