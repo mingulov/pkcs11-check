@@ -154,8 +154,9 @@ def test_load_results_reads_statuses_the_writer_produces(tmp_path: Path) -> None
     )
 
     # One unit per real status, built and written by the framework's own writer.
+    # An escalated unit with the return code of a crash is reported as crashed.
     results = [
-        FileRunResult(f"{s}.py::t", s, 0 if s == "passed" else -1, 0.1)
+        FileRunResult(f"{s}.py::t", s, 0 if s in {"passed", "escalated"} else -1, 0.1)
         for s in UNIT_STATUS_PRIORITY
     ]
     state = FileRunState(units=[r.target for r in results], fingerprint="x", results=results)
