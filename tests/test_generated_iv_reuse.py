@@ -444,7 +444,6 @@ def _make_key(monkeypatch: pytest.MonkeyPatch, module: _KeyModule) -> tuple[int,
     def told(_raw: Any, _sh: int, _key: int, attribute: int) -> Any:
         return KEY if attribute == ck.CKA_VALUE and module.asked[-1] else None
 
-    monkeypatch.setattr(giv, "told_attribute", told)
     monkeypatch.setattr(_generated_key, "told_attribute", told)
     rs: Any = SimpleNamespace(
         raw=module, sh=1, refused_imports={}, has_mechanism=lambda _name: True

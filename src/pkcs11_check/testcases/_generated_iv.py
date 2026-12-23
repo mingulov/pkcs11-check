@@ -31,7 +31,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm_message_generated_nonce,
     mech_gcm_message_generated_iv,
 )
-from pkcs11_check.raw.recipes import _cancel_operation, gen_aes_key, to_ubyte_buf, told_attribute
+from pkcs11_check.raw.recipes import _cancel_operation, to_ubyte_buf
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -43,10 +43,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
     CKA_ENCRYPT,
-    CKA_EXTRACTABLE,
-    CKA_SENSITIVE,
     CKA_TOKEN,
-    CKA_VALUE,
     CKF_MESSAGE_ENCRYPT,
     CKF_SERIAL_SESSION,
     CKG,
@@ -61,8 +58,11 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_COUNT,
 )
 from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
-from pkcs11_check.testcases._generated_key import import_refused, secret_key_with_known_value
-from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases._generated_key import (
+    import_refused,
+    readable_key,
+    secret_key_with_known_value,
+)
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, import_secret_key_negotiated
 
 IV_LEN = 12
@@ -231,15 +231,9 @@ def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
         if not import_refused(exc):
             raise  # otherwise a readable generated key was refused too
     if ask_readable:
-        readable = {**attrs, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
-        try:
-            key = gen_aes_key(rs.raw, rs.sh, 256, attrs=readable)
-        except CkrAssertionError as exc:
-            if not is_clean_refusal(exc):
-                raise
-        else:
-            value = told_attribute(rs.raw, rs.sh, key, CKA_VALUE)
-            return key, value if isinstance(value, bytes) and len(value) == 32 else None
+        made = readable_key(rs, key_type=CKK_AES, size=32, attrs=attrs)
+        if made is not None:
+            return made
     return gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose=purpose), None
 
 
