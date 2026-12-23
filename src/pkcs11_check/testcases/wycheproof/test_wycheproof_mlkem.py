@@ -482,7 +482,12 @@ def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session:
             attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_VALUE])
         except CkrAssertionError as exc:
             reject_or_classify(
-                exc, (), label=label, kind="lifecycle", operation="C_GetAttributeValue"
+                exc,
+                (),
+                label=label,
+                kind="lifecycle",
+                operation="C_GetAttributeValue",
+                mechanism="CKM_ML_KEM",
             )
             return
         value = attr_or_record(

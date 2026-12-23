@@ -153,32 +153,34 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The unwrap padding test adds record sites with a fixed operation and mechanism.
 # The operations batch (AEAD without data, label search, trusted keys, KEM output
 # attributes, HSS counter) adds its own sites. The 22 unsafe states keep their identities.
+# The post-quantum import tests (seed, value, CCTV vectors) add their own sites. The 22
+# unsafe states keep their identities.
 _PINNED = CensusDigest(
-    total=2681,
-    candidate_total=2115,
-    file_total=306,
+    total=2708,
+    candidate_total=2142,
+    file_total=309,
     statuses=(
-        ("explicit_mechanism_grouping", 795),
+        ("explicit_mechanism_grouping", 799),
         ("explicit_mechanism_readback", 59),
         ("non_readback", 566),
         ("safe_mechanism_free_readback", 318),
-        ("unresolved", 943),
+        ("unresolved", 966),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2259),
-        ("explicit_mechanism_readback", 328),
-        ("non_readback", 1896),
-        ("safe_mechanism_free_readback", 3478),
-        ("unresolved", 2828),
-        ("unsafe_inherited_readback", 22),
+        ("explicit_mechanism_grouping", 2269),
+        ("explicit_mechanism_readback", 330),
+        ("non_readback", 1900),
+        ("safe_mechanism_free_readback", 3483),
+        ("unresolved", 2856),
+        ("unsafe_inherited_readback", 24),
     ),
-    mixed_unsafe_states=22,
-    digest="45b1fc3311c3f8bb77835d11bfee52a4c993a615c2a5964297fb153e444e9a55",
-    candidate_digest="26e4fbfa3470cb3ec54e108410078a16e05ef061b1d3c96114ff82a31b4bc262",
+    mixed_unsafe_states=24,
+    digest="1436359b47f17dff8fe0ad09e73bf433639267559853506d54845936f7704a76",
+    candidate_digest="3e76f0ee973af45d13a654b03f913e7261bf0b92abc3759ffeaecd468c301110",
     direct_emitter_census=(
-        ("assert_correct", 300),
-        ("classify", 590),
+        ("assert_correct", 301),
+        ("classify", 613),
         ("fail_as", 537),
         ("record_as", 506),
         ("xfail_as", 436),
