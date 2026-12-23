@@ -11,6 +11,10 @@ exit, never judges the no-op.
 Verdicts report finalize_rv, thread outcomes, termination, phases: WHAT
 happened, never WHY. Crash/hang outranks every other row.
 
+The child does the work of one thread first and measures it. A slow token then gets
+less work, and a token without room for the keys does the rest of it: neither is a
+wrong result, and the time limit is left for a real hang.
+
 Runs by default: the workers only make temporary session keys, in a child
 process, so even a crash leaves nothing on the token.
 """
@@ -31,6 +35,7 @@ from pkcs11_check.raw.rv import is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
@@ -85,6 +90,8 @@ class ChildRecords:
     finalize_rv_lines: list[str] = field(default_factory=list)
     thread_timeout: list[str] = field(default_factory=list)
     still_alive: list[str] = field(default_factory=list)
+    #: Threads run and key pairs asked for, when the token was too slow for all of them.
+    reduced_work: tuple[int, int] | None = None
     ok: bool = False
     skip_cant_lock: bool = False
     skip_no_rng: list[str] = field(default_factory=list)
@@ -97,6 +104,7 @@ _MARKER_PREFIXES = (
     "JOIN_FIRST:",
     "WORKER_DONE:",
     "STIMULUS_SKIPPED:",
+    "REDUCED_WORK:",
     "WORKER_FAILED:",
     "WORKER_CRASH:",
     "BARRIER_BROKEN:",
@@ -137,6 +145,12 @@ def parse_child_records(stdout: str) -> ChildRecords:
                 records.worker_done.append(-1)
         elif line.startswith("STIMULUS_SKIPPED:"):
             records.stimulus_skipped.append(line.removeprefix("STIMULUS_SKIPPED:").strip())
+        elif line.startswith("REDUCED_WORK:"):
+            threads, _, pairs = line.removeprefix("REDUCED_WORK:").partition(":")
+            try:
+                records.reduced_work = int(threads), int(pairs)
+            except ValueError:
+                records.reduced_work = -1, -1
         elif line.startswith("WORKER_FAILED:"):
             records.worker_failed.append(line.removeprefix("WORKER_FAILED:").strip())
         elif line.startswith("WORKER_CRASH:"):
@@ -275,6 +289,11 @@ def _protocol_errors(
         errors.append("STILL_ALIVE without THREAD_TIMEOUT")
     if any(idx < 0 for idx in records.worker_done):
         errors.append("malformed WORKER_DONE line")
+    if records.reduced_work is not None:
+        threads, pairs = records.reduced_work
+        if not (1 <= threads <= workers and 0 <= pairs <= threads):
+            errors.append(f"malformed REDUCED_WORK line: {records.reduced_work}")
+        workers = threads
     if records.ok and sorted(records.worker_done) != list(range(workers)):
         errors.append(f"OK with {len(records.worker_done)} WORKER_DONE lines, requested {workers}")
     if records.ok and not records.finalize_rv_lines:
@@ -399,6 +418,8 @@ def decide_finalize_outcome(
                 "markers": list(records.marker_lines),
             },
         )
+    if records.reduced_work is not None:
+        workers = records.reduced_work[0]
     assert finalize_rv is not None  # protocol step guarantees RV with OK
     joined = len(records.worker_done)
     evidence: dict[str, Any] = {
@@ -406,6 +427,7 @@ def decide_finalize_outcome(
         "workers_joined": f"{joined}/{workers}",
         "thread_timeout_observed": bool(records.thread_timeout),
         "stimulus_skipped": list(records.stimulus_skipped),
+        "reduced_work": records.reduced_work,
         "token_kind": records.token_kind,
         "join_first": join_first,
     }
@@ -480,6 +502,29 @@ def _lookup_finalize_rv_kind(rv: int) -> str:
     return "undefined"
 
 
+#: The round before the threads start says so when it fails.
+_FIRST_ROUND = "first:"
+_OUT_OF_ROOM = f":0x{int(CKR_DEVICE_MEMORY):08x}"
+
+
+def note_less_work(records: ChildRecords, *, workers: int, context: str) -> None:
+    """Note why the threads did less than planned, so that a pass says what it covers."""
+    if records.reduced_work is not None:
+        threads, pairs = records.reduced_work
+        note(
+            f"{context}: the token is slow, so {threads} of {workers} thread(s) ran and at most "
+            f"{pairs} of them made an RSA key pair",
+            ComplianceLevel.STANDARD,
+        )
+    refused = [line for line in records.stimulus_skipped if line.endswith(_OUT_OF_ROOM)]
+    if refused:
+        note(
+            f"{context}: the token had no room for {len(refused)} of the keys of the threads "
+            "(CKR_DEVICE_MEMORY)",
+            ComplianceLevel.STANDARD,
+        )
+
+
 #: A worker that the module refused a session, and one that stopped because of that.
 _NO_SESSION = f":open_session:0x{int(CKR_SESSION_COUNT):08x}"
 _STOPPED_BY_ANOTHER = ":BrokenBarrierError"
@@ -494,6 +539,10 @@ def sessions_the_workers_got(result: ProbeResult, *, workers: int) -> int | None
     records = parse_child_records(result.stdout)
     if result.returncode != 0 or records.worker_crash or records.cleanup_failed:
         return None
+    if any(line.startswith(_FIRST_ROUND) for line in records.worker_failed):
+        return None
+    if records.reduced_work is not None:
+        workers = records.reduced_work[0]
     refused = sum(line.endswith(_NO_SESSION) for line in records.worker_failed)
     others = [
         line
@@ -571,6 +620,7 @@ def _verdict_from_result(
         observation=result.observation,
         records=records,
     )
+    note_less_work(records, workers=workers, context=context)
     decision = decide_finalize_outcome(
         records, workers=workers, join_first=join_first, throwaway=throwaway, context=context
     )

@@ -25,14 +25,17 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_SESSION_HANDLE,
     CK_TOKEN_INFO,
     CK_ULONG,
     CKF_GENERATE,
+    CKF_RNG,
     CKM_AES_KEY_GEN,
     CKM_SHA256,
     CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
     CKR_OK,
@@ -606,6 +609,7 @@ def test_a_token_without_rng_still_runs_the_threads_with_other_work(
         probe, "_mech_supported", lambda _raw, _slot, mech, _flag: mech == int(CKM_SHA256)
     )
     monkeypatch.setattr(probe.threading, "Thread", thread)
+    monkeypatch.setattr(probe, "_timed_round", lambda *_a: (0.0, 0.0))
     with pytest.raises(StartedError):
         _run_rng_child(
             monkeypatch,
@@ -618,3 +622,85 @@ def test_a_token_without_rng_still_runs_the_threads_with_other_work(
     assert f"STIMULUS_SKIPPED:random:0x{int(code):08x}" in lines
     assert not any(line.startswith("SKIP_NO_RNG:") for line in lines)
     assert seen == [{"aes": False, "rsa": False, "digest": True, "random": False}]
+
+
+@pytest.mark.parametrize(
+    ("workers", "rsa", "other", "expected"),
+    [
+        (16, 0.1, 0.05, (16, 16)),
+        (16, 9.0, 0.05, (16, 1)),
+        (4, 2.0, 0.1, (4, 4)),
+        (16, 30.0, 0.05, (16, 0)),
+        (16, 0.0, 10.0, (5, 5)),
+        (16, 80.0, 100.0, (1, 0)),
+        (16, 0.0, 0.0, (16, 16)),
+    ],
+)
+def test_the_work_fits_the_time_of_a_slow_token(
+    workers: int, rsa: float, other: float, expected: tuple[int, int]
+) -> None:
+    threads, pairs = child_probe.plan_work(workers, rsa, other)
+    assert (threads, pairs) == expected
+    if threads > 1:
+        assert rsa + other + threads * other + pairs * rsa <= child_probe.WORK_SECONDS
+
+
+def _run_worker(
+    monkeypatch: pytest.MonkeyPatch, call: str, code: int, *, idx: int = 0
+) -> list[str]:
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise CkrAssertionError("refused", int(code))
+
+    monkeypatch.setattr(child_probe, call, refuse)
+    errors: list[str] = []
+    release = threading.Event()
+    release.set()
+    _worker(
+        idx,
+        _ScriptedRngRaw(token_flags=0, probe_random_rv=0, probe_close_rv=0),  # type: ignore[arg-type]
+        1,
+        None,
+        {"aes": call == "gen_aes_key", "rsa": call == "gen_rsa_keypair"}
+        | {"digest": False, "random": True},
+        threading.Barrier(1),
+        threading.Barrier(1),
+        release,
+        errors,
+        threading.Lock(),
+    )
+    return errors
+
+
+@pytest.mark.parametrize(
+    ("call", "name"), [("gen_aes_key", "aes"), ("gen_rsa_keypair", "rsa")], ids=["aes", "rsa"]
+)
+def test_no_room_for_a_key_is_no_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], call: str, name: str
+) -> None:
+    assert _run_worker(monkeypatch, call, int(CKR_DEVICE_MEMORY)) == []
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [f"STIMULUS_SKIPPED:{name}:0x00000031", "WORKER_DONE:0"]
+
+
+@pytest.mark.parametrize("call", ["gen_aes_key", "gen_rsa_keypair"])
+def test_another_error_for_a_key_stays_a_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], call: str
+) -> None:
+    assert _run_worker(monkeypatch, call, int(CKR_DEVICE_ERROR))
+    assert "WORKER_FAILED:0:" in capsys.readouterr().out
+
+
+def test_a_failure_of_the_first_round_ends_the_leg(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("_P11CHECK_PIN", raising=False)
+
+    def refuse(*_args: Any) -> bytes:
+        raise CkrAssertionError("refused", int(CKR_DEVICE_ERROR))
+
+    monkeypatch.setattr(child_probe, "generate_random", refuse)
+    raw = _ScriptedRngRaw(token_flags=int(CKF_RNG), probe_random_rv=0, probe_close_rv=0)
+    _run_case(SimpleNamespace(raw=raw, slot_id=0), {"workers": 4})  # type: ignore[arg-type]
+    lines = capsys.readouterr().out.splitlines()
+    assert "WORKER_FAILED:first:random:0x00000030" in lines
+    assert lines[-1].startswith("BARRIER_BROKEN:")
