@@ -905,7 +905,6 @@ class TestSOSessionCapabilities:
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
         new_pin = pin_bytes + b"X"
 
         entered = False
@@ -926,13 +925,14 @@ class TestSOSessionCapabilities:
         finally:
             if entered:
                 # Restore original PIN: login USER with new PIN, set back
-                restore_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
-                try:
-                    login_user(rs.raw, restore_sh, CKU_USER, new_pin)
-                    set_pin(rs.raw, restore_sh, new_pin, pin_bytes)
-                finally:
-                    _logout_safe(rs.raw, restore_sh)
-                    close_session_quietly(rs.raw, restore_sh)
+                with further_or_own_session(
+                    rs, opener=raw_open_session, closer=close_session_quietly
+                ) as restore_sh:
+                    try:
+                        login_user(rs.raw, restore_sh, CKU_USER, new_pin)
+                        set_pin(rs.raw, restore_sh, new_pin, pin_bytes)
+                    finally:
+                        _logout_safe(rs.raw, restore_sh)
 
     @pytest.mark.destructive
     def test_so_cannot_use_private_crypto_keys(self, p11_raw_session: Any, p11_config: Any) -> None:

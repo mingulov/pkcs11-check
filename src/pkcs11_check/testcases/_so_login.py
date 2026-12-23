@@ -32,6 +32,7 @@ from pkcs11_check.raw.bootstrap import close_session_quietly, login_user
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_SESSION_INFO,
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
     CKF_RW_SESSION,
@@ -51,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKU_SO,
     CKU_USER,
 )
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 
 # Per-subprocess cache: once the resolved SO PIN was rejected with
@@ -158,11 +160,29 @@ def skip_if_so_pin_rejected(rv: int, *, explicit: bool) -> None:
         pytest.skip("SO PIN differs from user PIN on this module")
 
 
+def _session_of_the_test(rs: Any, *, rw: bool) -> int:
+    """The session of the test, for an SO login where the token has no other; or skip."""
+    sh = getattr(rs, "sh", None)
+    info = CK_SESSION_INFO()
+    if (
+        rw
+        and sh is not None
+        and rs.raw.C_GetSessionInfo(sh, byref(info)) == CKR_OK
+        and info.flags & CKF_RW_SESSION
+    ):
+        return int(sh)
+    pytest.skip("no further session for the security officer login")
+
+
 @contextmanager
 def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
     """Open a session and authenticate as CKU_SO; logout + close on exit.
 
-    Skips (never fails) on: no PIN configured, no further session, lockout-gate refusal, SO PIN
+    Where the token has no further session, the read/write session of the test (``rs.sh``)
+    serves: it is logged out first and after the block, as the user is in any case, and it
+    is not closed.
+
+    Skips (never fails) on: no PIN configured, no session that can serve, lockout gate, SO PIN
     rejected (cached process-wide), another user already logged in. A token with no
     SO user (CKR_USER_TYPE_INVALID) xfails. Any other non-OK C_Login CK_RV is a
     real finding and propagates via expect_rv.
@@ -173,15 +193,19 @@ def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
     guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
     flags = CKF_SERIAL_SESSION | (CKF_RW_SESSION if rw else 0)
     # Clear any stale token-level login so C_Login(CKU_SO) starts from a known state.
+    own = False
     try:
         pre_sh = raw_open_session(rs.raw, rs.slot_id, flags)
     except CkrAssertionError as exc:
-        if exc.rv == CKR_SESSION_COUNT:
-            pytest.skip("no further session for the security officer login")
-        raise
-    rs.raw.C_Logout(pre_sh)
-    close_session_quietly(rs.raw, pre_sh)
-    sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        if exc.rv != CKR_SESSION_COUNT:
+            raise
+        check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
+        own, sh = True, _session_of_the_test(rs, rw=rw)
+        rs.raw.C_Logout(sh)
+    else:
+        rs.raw.C_Logout(pre_sh)
+        close_session_quietly(rs.raw, pre_sh)
+        sh = raw_open_session(rs.raw, rs.slot_id, flags)
     try:
         pin_buf = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
         rv = rs.raw.C_Login(sh, CKU_SO, pin_buf, len(pin_bytes))
@@ -201,4 +225,5 @@ def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
         yield sh
     finally:
         rs.raw.C_Logout(sh)
-        close_session_quietly(rs.raw, sh)
+        if not own:
+            close_session_quietly(rs.raw, sh)
