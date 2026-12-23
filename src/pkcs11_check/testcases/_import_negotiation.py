@@ -15,6 +15,7 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.shared_objects import find_object, looks_random, ordinary_value
 from pkcs11_check.raw.types_std import (
     CKA_CHECK_VALUE,
     CKA_CLASS,
@@ -160,12 +161,6 @@ class RefusedImportError(CkrAssertionError):
         self.wanted_ok = True
 
 
-def _ordinary_value(size: int) -> bytes:
-    """An unremarkable key of ``size`` bytes: no weak key, odd parity for DES."""
-    seven = ((37 * i + 41) & 0xFE for i in range(size))
-    return bytes(b | (1 - b.bit_count() % 2) for b in seven)
-
-
 def _refusal_key(rs: Any, base: Mapping[Any, Any], preserve: bool) -> tuple[Any, ...] | None:
     """What a remembered refusal applies to, or None if it must not be remembered.
 
@@ -195,7 +190,7 @@ def _accepts_ordinary_key(rs: Any, variants: Sequence[Mapping[Any, Any]], size: 
     from pkcs11_check.raw.recipes import create_object, destroy_quietly
 
     for index, variant in enumerate(variants):
-        attrs = {**variant, CKA_VALUE: _ordinary_value(size)}
+        attrs = {**variant, CKA_VALUE: ordinary_value(size)}
         try:
             handle = create_object(rs.raw, rs.sh, attrs)
         except CkrAssertionError as exc:
@@ -261,20 +256,20 @@ def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) ->
     from pkcs11_check.raw.recipes import (
         create_object,
         destroy_quietly,
-        looks_random,
         read_attributes,
     )
 
     found = _most_similar(rs, base)
-    if found is None:
+    again, earlier = found or (find_object(rs.raw, rs.sh, base), None)
+    if again is None:
         return False
-    again, earlier = dict(found[0]), found[1]
+    again = dict(again)
     for name in (CKA_LABEL, CKA_ID):  # some modules allow one only once
         if name in again:
             again[name] = _next_import_label()
     secret = again.get(CKA_CLASS) == CKO_SECRET_KEY and looks_random(again.get(CKA_VALUE, b""))
     if secret:  # the same value may be forbidden too, while the earlier key exists
-        again[CKA_VALUE] = _ordinary_value(len(again[CKA_VALUE]))
+        again[CKA_VALUE] = ordinary_value(len(again[CKA_VALUE]))
         again.pop(CKA_CHECK_VALUE, None)  # it belongs to the other value
     try:
         handle = create_object(rs.raw, rs.sh, again)
@@ -289,7 +284,7 @@ def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) ->
     else:
         destroy_quietly(rs.raw, rs.sh, handle)
         return True
-    if not secret:
+    if not secret and earlier is not None:
         try:
             read_attributes(rs.raw, rs.sh, earlier, [CKA_CLASS])
         except CkrAssertionError:
@@ -318,7 +313,6 @@ def _remember_refusal(
     rs: Any, key: tuple[Any, ...], variants: Sequence[Mapping[Any, Any]], rv: int
 ) -> None:
     """Remember a refusal that has nothing to do with the value, or with the size either."""
-    from pkcs11_check.raw.recipes import looks_random
 
     value, key_type = variants[0][CKA_VALUE], variants[0].get(CKA_KEY_TYPE)
     if not looks_random(value) and _accepts_ordinary_key(rs, variants, len(value)):
@@ -389,7 +383,7 @@ def create_object_negotiated(
     full list (same templates at indexes 0..N), and a cached dropped-winner
     index falls outside the preserved range, so the range guard re-learns.
     """
-    from pkcs11_check.raw.recipes import create_object, looks_random
+    from pkcs11_check.raw.recipes import create_object
     from pkcs11_check.testcases._negotiation import negotiate_request
 
     base = dict(attrs)

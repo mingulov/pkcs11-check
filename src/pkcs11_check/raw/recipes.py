@@ -37,11 +37,13 @@ from .rv import (
     CkrAssertionError,
     ckr_name,
     expect_rv,
+    is_known_key,
     is_standard_ckr,
     is_vendor_defined_ckr,
     key_facts,
 )
 from .same_object import read_or_none, with_known_handles
+from .shared_objects import looks_random, note_object
 from .struct_evidence import observe_written_members
 from .types_std import (
     CK_ATTRIBUTE,
@@ -633,14 +635,14 @@ _NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
 _KEY_KIND = (CKA_KEY_TYPE, CKA_EC_PARAMS, CKA_PARAMETER_SET)
 
 
-def looks_random(value: bytes) -> bool:
-    """Whether nothing about ``value`` itself, such as repeated bytes, invites a refusal."""
-    return len(set(value)) * 4 > len(value)
-
-
 def _is_ordinary(value: bytes) -> bool:
-    """Whether ``value`` is no weak key: it looks random and none of its parts repeats."""
+    """Whether ``value`` is no weak key: it looks random and none of its parts repeats.
+
+    The semi-weak DES keys have at most four different bytes in eight.
+    """
     parts = [value[i : i + 8] for i in range(0, len(value), 8)]
+    if any(len(part) == 8 and len({byte & 0xFE for byte in part}) <= 4 for part in parts):
+        return False
     return looks_random(value) and len(set(parts)) == len(parts)
 
 
@@ -898,6 +900,7 @@ def import_secret_key(
     asked = ("C_CreateObject", describe_request(sent))
     expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
     _note_key(handle.value, sent)
+    note_object(raw, session, sent)
 
     return handle.value
 
@@ -1167,6 +1170,7 @@ def create_object(
     asked = ("C_CreateObject", describe_request(attrs))
     expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
     _note_key(handle.value, attrs)
+    note_object(raw, session, attrs)
     return handle.value
 
 
@@ -3102,7 +3106,11 @@ def unwrap_key(
     )
     used = key_facts.get(int(unwrapping_key))
     asked = ("C_UnwrapKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    expect_rv(rv, CKR_OK, request=asked, details=(len(wrapped_key), *mech.describe()))
+    details: tuple[object, ...] = (len(wrapped_key), *mech.describe())
+    if CKA_VALUE_LEN not in (attrs or {}):
+        # The size of the wrapped key is not known: under RSA every blob is equally long.
+        details = (*details, hashlib.sha256(wrapped_key).hexdigest())
+    expect_rv(rv, CKR_OK, request=asked, details=details, comparable=is_known_key(used))
     _note_key(handle.value, attrs)
     return handle.value
 
@@ -3130,7 +3138,7 @@ def derive_key(
     )
     used = key_facts.get(int(base_key))
     asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    expect_rv(rv, CKR_OK, request=asked, details=mech.describe())
+    expect_rv(rv, CKR_OK, request=asked, details=mech.describe(), comparable=is_known_key(used))
     _note_key(handle.value, attrs)
     return handle.value
 
