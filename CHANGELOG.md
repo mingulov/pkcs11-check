@@ -67,6 +67,58 @@ verdicts you may be used to seeing change; see "Changed".
   lists, session and object handles, search counts including the empty
   result, output lengths of size queries and real calls, object size,
   operation state length and `C_GenerateRandom`.
+- `test --worker-config FILE --workers N` shares the test files among
+  several independent tokens of one module. A file stays whole and in
+  order on one token, and results, retries and crash limits are those of a
+  run on one token. See "Using several tokens at once" in
+  `docs/commands.md`.
+- Old test paths keep working after a whole test file moves to another
+  directory: in a disabled-tests list, as an argument of `test` and
+  `list-tests`, and in `compare-results` and `evidence-compare`, which
+  compare the file under its new name and also show the difference without
+  that mapping. `compare-results` needs the `report.jsonl` of both runs for
+  this. A saved shard plan or `--resume` state from before the move is
+  refused. See "When a test file moves to another directory" in
+  `docs/commands.md`.
+- `plan-shards` also splits the Wycheproof DSA and ECDSA files. All vectors
+  of one ECDSA curve, and each DSA vector file, stay together and in order.
+  Such a plan uses schema 3, which older versions refuse to read.
+  `--whole-files` turns all splitting off. See `docs/ci-sharding.md`.
+- `plan-shards` prints why it does not use a `--duration-history` file, and
+  `merge-shards --require-vectors` prints how many split cases the
+  requirement does not cover.
+- More conformance checks. A provider that passed before can get new
+  failures or expected failures from them:
+  - Digests: MD2, MD5, RIPEMD-128, RIPEMD-160 and GOST R 34.11-94 are
+    compared with reference values, not only checked for output.
+  - MACs: a part of a correct MAC, also a single byte or nothing, and a MAC
+    with one more byte must be rejected (AES-CMAC, Poly1305, HMAC with
+    SHA-1, SHA-2 and SHA-3).
+  - A cancelled encrypt, decrypt, sign or verify operation must leave
+    nothing behind, and a rejected DSA verification must end the operation.
+  - AES-GCM and ChaCha20-Poly1305 on an empty message without an Update
+    call.
+  - Threads that work at the same time, each with its own session, must get
+    the results of a single thread; and application mutex callbacks must be
+    used correctly under threads.
+  - Secret keys created without `CKA_VALUE_LEN`, as the standard asks, with
+    the true length and with a false one.
+  - `C_UnwrapKey` with `CKM_RSA_PKCS` must not tell how the padding of a
+    wrapped key is bad.
+  - ML-KEM keys from their seed, and CCTV ML-KEM vectors. ML-KEM, ML-DSA
+    and SLH-DSA keys with a bad `CKA_SEED` or a `CKA_VALUE` of the wrong
+    length.
+  - The attributes of keys from `C_EncapsulateKey` and `C_DecapsulateKey`.
+  - HSS private keys: every signature uses a new leaf, the number of
+    remaining keys goes down, and the key cannot be copied.
+  - Malformed `CKA_EC_POINT` on P-256 and P-521, a huge `CKA_VALUE_LEN` in
+    `C_DeriveKey`, and attribute templates nested up to 80 levels.
+  - Private data, secret keys and private keys must stay closed to public
+    and SO sessions. A normal user must not get a key with
+    `CKA_TRUSTED=CK_TRUE`.
+  - A label search must return exactly the objects with this label.
+  - `CKM_CONCATENATE_BASE_AND_KEY` must refuse a private key as the second
+    key.
 
 ### Changed
 
@@ -116,6 +168,16 @@ These can move verdicts in an existing report.
   from pass to skip on every provider tried: ECDSA, which has no vectors
   in this check, and, where the module offers them, ECDSA with a hash and
   EdDSA, which sign their inputs but have no reference comparison.
+- `testcases/test_sha3.py` is now `testcases/digest/test_sha3.py`. Its old
+  path keeps working, except in a direct `pytest` command.
+- A known-answer case that is blocked because the module left an earlier
+  operation active, and cannot cancel it, now fails with a finding that
+  names that operation. The case then runs again on a new session, and its
+  own result is recorded too.
+- A valid ML-KEM key or ciphertext that is refused is now an expected
+  failure. A bad ciphertext is expected to get a code that the standard
+  lists for `C_DecapsulateKey`.
+- The SO access-level test fails when the SO sees a private object.
 
 ### Fixed
 
@@ -206,6 +268,20 @@ These can move verdicts in an existing report.
 - Inventory smoke tests now state which local rule they applied, and the
   digest smoke test records which hashes it tried and which returned
   output.
+- With `--isolation auto`, a crash or timeout in a class or function given
+  as a target hid the tests after it. They now run, as for a whole file,
+  and tests left out by the crash limit are named. All targets of one file
+  share that limit.
+- With `--isolation auto` or `file`, a class or function target, such as
+  `test_digest.py::TestDigest`, and a test file outside the package could
+  run their disabled tests. They are now left out.
+- An invalid signature that a module accepts was reported only as a
+  low-severity expected failure when an operation the module had left
+  active blocked the first attempt at that case.
+- An invalid ChaCha20-Poly1305 vector that could not be judged now keeps
+  the module's own return code in its record.
+- On Windows, a run no longer ends or loses its `run` block because another
+  program has a result file open for a moment.
 
 ### Migration
 
