@@ -7,6 +7,7 @@ every vector.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -41,7 +42,9 @@ class _Module:
         self.sent.append(dict(attrs))
         rv = self.refuse(attrs)
         if rv is not None:
-            raise CkrAssertionError("refused", int(rv), "C_CreateObject")
+            refused = CkrAssertionError("refused", int(rv), "C_CreateObject")
+            refused.wanted_ok = True
+            raise refused
         return 100 + len(self.sent)
 
     def destroy(self, _raw: Any, _sh: int, handle: int) -> int:
@@ -52,7 +55,6 @@ class _Module:
 @pytest.fixture(autouse=True)
 def _fresh() -> Any:
     C.clear()
-    negotiation.reset_import_negotiation_cache()
     yield
     C.clear()
 
@@ -68,12 +70,27 @@ def module(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[..., int | Non
     return build
 
 
-def _shared(sh: int = 1) -> Any:
-    return SimpleNamespace(raw=object(), sh=sh, reopen=lambda: None)
+def _shared(refused: dict[Any, int] | None = None) -> Any:
+    """The shared session as one test sees it; ``refused`` is what its holder keeps."""
+    kept = {} if refused is None else refused
+    return SimpleNamespace(raw=object(), sh=1, reopen=lambda: None, refused_imports=kept)
 
 
 def _own() -> Any:
-    return SimpleNamespace(raw=object(), sh=1, reopen=None)
+    return SimpleNamespace(raw=object(), sh=1, reopen=None, refused_imports={})
+
+
+def _answers(*codes: int) -> Any:
+    """A module whose C_CreateObject returns ``codes`` in turn."""
+    left = list(codes)
+    return SimpleNamespace(C_CreateObject=lambda *_a: int(left.pop(0)))
+
+
+def _plain(rv: int) -> CkrAssertionError:
+    """The error of a refused C_CreateObject outside the negotiation."""
+    with pytest.raises(CkrAssertionError) as caught:
+        recipes.create_object(_answers(rv), 1, {ck.CKA_CLASS: ck.CKO_DATA})
+    return caught.value
 
 
 def _key(value: bytes = b"k" * 16, **more: Any) -> dict[Any, Any]:
@@ -100,9 +117,13 @@ def test_a_refusal_is_remembered_and_keeps_its_code(module: Any, code: int) -> N
     first = _refused(rs, _key(b"a" * 16))
     sent = len(fake.sent)
     later = [_refused(rs, _key(bytes([i]) * 16)) for i in range(50)]
-    assert len(fake.sent) == sent <= 8
+    assert sent <= 12
+    # Asked again, in the plain form, with imports 2, 4, 8, 16 and 32.
+    assert len(fake.sent) == sent + 5
     assert not getattr(first, "remembered")
-    assert all(exc.rv == code and getattr(exc, "remembered") for exc in later)
+    assert all(exc.rv == code for exc in later)
+    assert [getattr(exc, "remembered") for exc in later].count(False) == 5
+    later = [exc for exc in later if getattr(exc, "remembered")]
     assert all(exc.operation == "C_CreateObject" for exc in (first, *later))
     assert "not sent again" in str(later[0])
 
@@ -125,13 +146,14 @@ def test_a_module_that_refuses_only_one_value_gets_every_other_key(module: Any) 
     for _ in range(3):
         assert not getattr(_refused(rs, _key(weak)), "remembered")
         assert negotiation.create_object_negotiated(rs, _key(b"b" * 16)) > 0
-    assert len(fake.destroyed) == 3, "the ordinary key of the check must be destroyed"
+    # An ordinary key each time, and from the second time on the key accepted before.
+    assert len(fake.destroyed) == 5, "a key made only for a check must be destroyed"
 
 
 @pytest.mark.parametrize(
     "other",
     [
-        _key(b"k" * 32),
+        _key(bytes(range(48))),
         _key(CKA_KEY_TYPE=ck.CKK_GENERIC_SECRET),
         _key(CKA_ENCRYPT=False),
         _key(CKA_SENSITIVE=True),
@@ -147,14 +169,15 @@ def test_a_different_key_is_still_sent(module: Any, other: dict[Any, Any]) -> No
 
 
 def test_a_new_session_asks_again(module: Any) -> None:
-    fake, rs = module(lambda _attrs: ck.CKR_TEMPLATE_INCONSISTENT), _shared()
-    _refused(rs, _key())
+    fake, refused = module(lambda _attrs: ck.CKR_TEMPLATE_INCONSISTENT), {}
+    _refused(_shared(refused), _key())
     sent = len(fake.sent)
-    rs.sh = 2
-    _refused(rs, _key())
-    assert len(fake.sent) == 2 * sent
-    _refused(_shared(), _key())
-    assert len(fake.sent) == 3 * sent
+    for _ in range(2):
+        _refused(_shared(refused), _key())
+    assert len(fake.sent) == sent + 1, "the next tests of the same session"
+    refused.clear()
+    _refused(_shared(refused), _key())
+    assert len(fake.sent) == 2 * sent + 1
 
 
 def test_a_test_with_its_own_session_always_asks(module: Any) -> None:
@@ -166,6 +189,61 @@ def test_a_test_with_its_own_session_always_asks(module: Any) -> None:
     refusing[0] = False
     assert negotiation.create_object_negotiated(rs, _key()) > 0
     assert fake.sent
+
+
+def test_a_new_size_of_a_refused_type_costs_one_plain_request(module: Any) -> None:
+    fake, rs = module(lambda _attrs: ck.CKR_TEMPLATE_INCONSISTENT), _shared()
+    _refused(rs, _key(b"a" * 5))
+    sent = len(fake.sent)
+    for size in range(40, 60):
+        for start in (1, 2, 3):
+            _refused(rs, _key(bytes(range(start, start + size))))
+    assert len(fake.sent) == sent + 2 * 20  # the first and the second import of each size
+    assert all(ck.CKA_LABEL not in attrs for attrs in fake.sent[sent:])
+
+
+def test_a_refused_odd_value_says_nothing_about_its_size(module: Any) -> None:
+    fake = module(
+        lambda attrs: (
+            None
+            if len(attrs[ck.CKA_VALUE]) == 40 and attrs[ck.CKA_VALUE] != bytes(40)
+            else ck.CKR_ATTRIBUTE_VALUE_INVALID
+        )
+    )
+    rs = _shared()
+    _refused(rs, _key(b"a" * 5))
+    assert not getattr(_refused(rs, _key(bytes(40))), "remembered")
+    assert negotiation.create_object_negotiated(rs, _key(bytes(range(40)))) > 0
+    assert fake.sent
+
+
+def test_a_module_that_takes_some_sizes_gets_all_of_them(module: Any) -> None:
+    """Neither a refused short key nor a refused usual size may hide a size that works."""
+    for works, first in ((32, 5), (20, 5), (64, 32)):
+        negotiation.reset_import_negotiation_cache()
+        fake = module(
+            lambda attrs, works=works: (
+                None if len(attrs[ck.CKA_VALUE]) == works else ck.CKR_ATTRIBUTE_VALUE_INVALID
+            )
+        )
+        rs = _shared()
+        for size in (first, 7, 48):
+            _refused(rs, _key(b"a" * size))
+        assert negotiation.create_object_negotiated(rs, _key(b"b" * works)) > 0
+        assert fake.sent
+
+
+def test_a_module_that_needs_a_label_is_not_given_up_after_a_short_key(module: Any) -> None:
+    module(
+        lambda attrs: (
+            None
+            if len(attrs[ck.CKA_VALUE]) >= 14 and ck.CKA_LABEL in attrs
+            else ck.CKR_TEMPLATE_INCOMPLETE
+        )
+    )
+    rs = _shared()
+    _refused(rs, _key(b"a" * 5))
+    assert negotiation.create_object_negotiated(rs, _key(b"b" * 20)) > 0
 
 
 @pytest.mark.parametrize("cls", [ck.CKO_PRIVATE_KEY, ck.CKO_PUBLIC_KEY, ck.CKO_DATA])
@@ -213,7 +291,7 @@ def _report(exc: BaseException, *, when: str = "call") -> tuple[Any, Any]:
 @pytest.mark.parametrize("when", ["setup", "call"])
 @pytest.mark.parametrize("code", CLEAN_CODES)
 def test_an_unjudged_refusal_is_an_expected_failure(code: int, when: str) -> None:
-    report, call = _report(CkrAssertionError("refused", code, "C_CreateObject"), when=when)
+    report, call = _report(_plain(code), when=when)
     _judge_unjudged_refusal(_ITEM, report, call)
     assert report.outcome == "skipped" and "import refused" in report.wasxfail
     (record,) = C.get_records()
@@ -244,9 +322,7 @@ def test_a_finding_before_the_refusal_still_fails_the_test(request: pytest.Fixtu
     from pkcs11_check import _plugin_report_attach as attach
 
     C.record_as("wrong_result", kind="crypto", label="earlier finding", summary="earlier finding")
-    report, call = _report(
-        CkrAssertionError("refused", int(ck.CKR_TEMPLATE_INCONSISTENT), "C_CreateObject")
-    )
+    report, call = _report(_plain(int(ck.CKR_TEMPLATE_INCONSISTENT)))
     _judge_unjudged_refusal(_ITEM, report, call)
     item = SimpleNamespace(stash=pytest.Stash(), nodeid=request.node.nodeid, path=request.node.path)
     item.stash[attach._CLASSIFICATION_CURSOR] = 0
@@ -266,9 +342,7 @@ def test_every_refused_import_is_counted_and_announced(
     for _ in range(3):  # sent once, remembered twice: all three tests lost their key
         exc = _refused(rs, _key())
         _judge_unjudged_refusal(_ITEM, *_report(exc))
-    _judge_unjudged_refusal(
-        _ITEM, *_report(CkrAssertionError("raw", int(ck.CKR_ARGUMENTS_BAD), "C_CreateObject"))
-    )
+    _judge_unjudged_refusal(_ITEM, *_report(_plain(int(ck.CKR_ARGUMENTS_BAD))))
     events = [event.method for event in _provisioning.get_provisioning_events()]
     _provisioning.clear_provisioning_events()
     assert events == ["refused_import"] * 4
@@ -276,3 +350,144 @@ def test_every_refused_import_is_counted_and_announced(
     assert "refused 4 key or object imports" in " ".join(capsys.readouterr().err.split())
     announce_provisioning({"refused_import": 0})
     assert not capsys.readouterr().err
+
+
+def test_the_real_shared_session_keeps_the_refusals(
+    module: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every test gets a new session object, so only the holder can remember."""
+    from pkcs11_check import fixtures
+
+    raw = SimpleNamespace(
+        call_log={}, reset_call_log=lambda: None, reset_used_mechanisms=lambda: None
+    )
+    monkeypatch.setattr(fixtures, "_open_or_reinit", lambda *_a, **_k: (raw, 7, 0, True))
+    monkeypatch.setattr(fixtures, "_teardown_session", lambda *_a, **_k: None)
+    monkeypatch.setattr(fixtures, "_apply_rv_trace", lambda *_a: None)
+    holder = fixtures._ModuleSessionHolder(SimpleNamespace(raw=raw), object())  # type: ignore[arg-type]
+    monkeypatch.setattr(holder, "_is_healthy", lambda: True)
+    fake = module(lambda _attrs: ck.CKR_TEMPLATE_INCONSISTENT)
+    fixture = inspect.unwrap(fixtures.p11_module_session)
+    fixture = getattr(fixture, "_fixture_function", fixture)
+    request = SimpleNamespace(node=SimpleNamespace(get_closest_marker=lambda _name: None))
+
+    def one_test(value: bytes) -> None:
+        handout = fixture(holder, object(), request)
+        _refused(next(handout), _key(value))
+        handout.close()
+
+    one_test(b"a" * 16)
+    sent = len(fake.sent)
+    for i in range(20):
+        one_test(bytes([i]) * 16)
+    assert len(fake.sent) == sent + 4
+    holder._reopen()
+    one_test(b"a" * 16)
+    assert len(fake.sent) == 2 * sent + 4, "a new session is asked again"
+
+
+def _outcome(exc: BaseException) -> str:
+    report, call = _report(exc)
+    _judge_unjudged_refusal(_ITEM, report, call)
+    return str(report.outcome)
+
+
+def test_the_same_import_refused_after_it_was_accepted_stays_a_failure() -> None:
+    recipes.create_object(_answers(0), 1, _key(bytes(range(16)), CKA_LABEL=b"one"))
+    refusal = int(ck.CKR_TEMPLATE_INCONSISTENT)
+    for attrs, outcome in (
+        (_key(bytes(range(50, 66)), CKA_LABEL=b"two"), "failed"),
+        (_key(bytes(range(32)), CKA_LABEL=b"two"), "skipped"),  # another size
+        (_key(bytes(16), CKA_LABEL=b"two"), "skipped"),  # a weak value
+        (_key(bytes(range(16))), "skipped"),  # no label
+        (_key(bytes(range(16)), CKA_LABEL=b"one", CKA_ENCRYPT=False), "skipped"),
+    ):
+        with pytest.raises(CkrAssertionError) as caught:
+            recipes.create_object(_answers(refusal), 1, attrs)
+        assert _outcome(caught.value) == outcome, attrs
+
+
+@pytest.mark.parametrize("needs", [None, ck.CKA_LABEL], ids=["plain", "needs-label"])
+def test_a_module_that_stops_taking_imports_fails_every_later_test(module: Any, needs: Any) -> None:
+    """Leaked sessions or damaged state look like this: it worked, then it does not."""
+    working = [True]
+    module(
+        lambda attrs: (
+            None
+            if working[0] and (needs is None or needs in attrs)
+            else ck.CKR_TEMPLATE_INCONSISTENT
+        )
+    )
+    refused: dict[Any, Any] = {}
+    for start in range(5):  # five tests, five values and sizes
+        key = _key(bytes(range(20 + start)))
+        assert negotiation.create_object_negotiated(_shared(refused), key) > 0
+    working[0] = False
+    for start in range(5, 10):
+        C.clear()
+        with pytest.raises(pytest.fail.Exception, match="accepted earlier in the run"):
+            negotiation.create_object_negotiated(_shared(refused), _key(bytes(range(20 + start))))
+        (record,) = C.get_records()
+        assert (record.outcome, record.reason, record.kind) == (
+            "fail",
+            "self_contradiction",
+            "lifecycle",
+        )
+
+
+def test_a_refused_value_after_an_accepted_one_is_no_contradiction(module: Any) -> None:
+    """The verdict on one value must not depend on what other tests imported before."""
+    odd = bytes(range(16))
+    module(lambda attrs: ck.CKR_ATTRIBUTE_VALUE_INVALID if attrs[ck.CKA_VALUE] == odd else None)
+    alone = _outcome(_refused(_shared(), _key(odd)))
+    negotiation.reset_import_negotiation_cache()
+    rs = _shared()
+    negotiation.create_object_negotiated(rs, _key(bytes(range(40, 56))))
+    assert _outcome(_refused(rs, _key(odd))) == alone == "skipped"
+
+
+def test_a_known_form_is_used_for_a_size_that_works(module: Any) -> None:
+    """Only 16 bytes, and only with a label, whatever sizes and attributes came before."""
+    module(
+        lambda attrs: (
+            None
+            if len(attrs[ck.CKA_VALUE]) == 16 and ck.CKA_LABEL in attrs
+            else ck.CKR_ARGUMENTS_BAD
+        )
+    )
+    for sizes in ((32, 20, 5), (5, 24), ()):
+        negotiation.reset_import_negotiation_cache()
+        rs = _shared()
+        for more in ({}, {"CKA_SENSITIVE": True}):
+            for size in sizes:
+                _refused(rs, _key(bytes(range(size)), **more))
+            assert negotiation.create_object_negotiated(rs, _key(bytes(range(16)), **more)) > 0
+
+
+def test_a_refusal_that_ends_is_noticed_and_noted(module: Any) -> None:
+    from pkcs11_check.compliance import clear_notes, get_notes
+
+    left = [40]
+
+    def busy(_attrs: Any) -> int | None:
+        left[0] -= 1
+        return ck.CKR_TEMPLATE_INCONSISTENT if left[0] >= 0 else None
+
+    module(busy)
+    rs = _shared()
+    clear_notes()
+    results = []
+    for start in range(200):
+        try:
+            negotiation.create_object_negotiated(
+                rs, _key(bytes(range(start % 200, start % 200 + 16)))
+            )
+            results.append(True)
+        except CkrAssertionError:
+            results.append(False)
+        left[0] = min(left[0], 3)
+    notes = [note.description for note in get_notes()]
+    clear_notes()
+    first = results.index(True)
+    assert first < 40 and all(results[first:])
+    assert len([text for text in notes if "and then accepted it" in text]) == 1

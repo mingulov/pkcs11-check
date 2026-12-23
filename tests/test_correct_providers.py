@@ -134,3 +134,23 @@ def test_private_objects_are_searched_after_the_logout(token: Any) -> None:
 
 def test_a_private_object_visible_without_login_fails(token: Any) -> None:
     assert token(True) == ["login", "logout", "login", "failed"]
+
+
+def test_a_search_that_repeats_itself_is_stopped_and_reported() -> None:
+    from pkcs11_check import compliance
+
+    class Raw:
+        def C_FindObjectsInit(self, *_args: Any) -> int:  # noqa: N802
+            return int(CKR_OK)
+
+        C_FindObjectsFinal = C_FindObjectsInit
+
+        def C_FindObjects(self, _sh: int, out: Any, _n: int, found: Any) -> int:  # noqa: N802
+            out[0], found._obj.value = 7, 1
+            return int(CKR_OK)
+
+    compliance.clear_notes()
+    assert find_objects(Raw(), 1) == [7]  # type: ignore[arg-type]
+    (note,) = compliance.get_notes()
+    compliance.clear_notes()
+    assert "same handles again" in note.description

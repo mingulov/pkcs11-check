@@ -484,7 +484,7 @@ def probe_main(
 
         run_fn(ctx, params.extra)
     except CkrAssertionError as exc:
-        _emit_refused_call(raw, ctx.slot_id, exc)
+        _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
         raise
     finally:
         # Do teardown in ordinary control flow: exceptions raised by atexit handlers do not

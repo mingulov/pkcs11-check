@@ -33,7 +33,13 @@ from .pack import (
     template_ptr_count,
 )
 from .rng_evidence import observe_rng_flag
-from .rv import CkrAssertionError, ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
+from .rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from .same_object import read_or_none, with_known_handles
 from .struct_evidence import observe_written_members
 from .types_std import (
@@ -60,6 +66,7 @@ from .types_std import (
     CKA_EXTRACTABLE,
     CKA_GOSTR3410_PARAMS,
     CKA_GOSTR3411_PARAMS,
+    CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
@@ -605,6 +612,45 @@ def pack_attrs(
     ]
 
 
+#: Numbers of a key: two ordinary ones of one length are the same request.
+_KEY_NUMBERS = frozenset(
+    int(attr)
+    for attr in (
+        CKA_VALUE,
+        CKA_EC_POINT,
+        CKA_MODULUS,
+        CKA_PRIVATE_EXPONENT,
+        CKA_PRIME_1,
+        CKA_PRIME_2,
+        CKA_EXPONENT_1,
+        CKA_EXPONENT_2,
+        CKA_COEFFICIENT,
+    )
+)
+_NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
+
+
+def looks_random(value: bytes) -> bool:
+    """Whether nothing about ``value`` itself, such as repeated bytes, invites a refusal."""
+    return len(set(value)) * 4 > len(value)
+
+
+def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]:
+    """What a module decides on when it is asked for a key with ``templates``."""
+
+    def value(attr: Any, given: Any) -> object:
+        if int(attr) in _NAMES:
+            return "named"
+        if int(attr) in _KEY_NUMBERS and isinstance(given, bytes) and looks_random(given):
+            return len(given)
+        return repr(given)
+
+    return tuple(
+        tuple(sorted((int(attr), value(attr, given)) for attr, given in (each or {}).items()))
+        for each in templates
+    )
+
+
 def gen_aes_key(
     raw: RawPKCS11,
     sh: int,
@@ -628,7 +674,8 @@ def gen_aes_key(
     key = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
+    asked = describe_request({**_defaults, CKA_VALUE_LEN: bits // 8})
+    expect_rv(rv, CKR_OK, request=("C_GenerateKey", int(mechanism), asked))
     return key.value
 
 
@@ -661,7 +708,17 @@ def gen_keypair(
         byref(pub_handle),
         byref(priv_handle),
     )
-    expect_rv(rv, CKR_OK)
+    fixed = [
+        {
+            int(attr.attribute.type): ctypes.string_at(
+                attr.attribute.pValue, attr.attribute.ulValueLen
+            )
+            for attr in base
+        }
+        for base in (pub_base, priv_base)
+    ]
+    asked = describe_request(*fixed, public_attrs, private_attrs)
+    expect_rv(rv, CKR_OK, request=("C_GenerateKeyPair", int(mechanism), asked))
     return pub_handle.value, priv_handle.value
 
 
@@ -781,7 +838,10 @@ def import_secret_key(
     handle = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK, operation="C_CreateObject")
+    asked = describe_request(
+        {**(attrs or {}), CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
+    )
+    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=("C_CreateObject", asked))
 
     return handle.value
 
@@ -1048,7 +1108,8 @@ def create_object(
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK, operation="C_CreateObject")
+    asked = ("C_CreateObject", describe_request(attrs))
+    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
     return handle.value
 
 
@@ -2349,6 +2410,14 @@ def get_object_size(
     return size.value
 
 
+def _note_repeating_search() -> None:
+    from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+
+    text = "C_FindObjects returned the same handles again instead of ending the search"
+    if all(n.description != text for n in get_notes()):
+        note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_FindObjects")
+
+
 def find_objects(
     raw: RawPKCS11,
     session: int,
@@ -2364,7 +2433,7 @@ def find_objects(
     with that handle, also when the module returns it under a new one.
 
     A module may return fewer objects per call than asked for; only an empty answer ends
-    the search. A module that repeats itself for ever is stopped too.
+    the search. A module that repeats itself instead is stopped, with a note in the report.
     """
     if tmpl is not None:
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
@@ -2381,6 +2450,8 @@ def find_objects(
             expect_rv(rv, CKR_OK, operation="C_FindObjects")
             page = handles[: found.value]
             if set(page) <= set(result):
+                if page:
+                    _note_repeating_search()
                 break
             result += page
     except BaseException:

@@ -15,9 +15,10 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check._plugin_report_attach import _judge_unjudged_refusal
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, last_call
+from pkcs11_check.raw.rv import CkrAssertionError, accepted, expect_rv, last_call
 from pkcs11_check.testcases._unjudged_refusal import (
     _MAKES_KEY,
     _REFUSALS,
@@ -32,10 +33,12 @@ ECB = int(ck.CKM_AES_ECB)
 
 @pytest.fixture(autouse=True)
 def _fresh() -> Any:
-    C.clear()
+    for reset in (C.clear, accepted.clear):
+        reset()
     last_call.seen = None
     yield
-    C.clear()
+    for reset in (C.clear, accepted.clear):
+        reset()
     last_call.seen = None
 
 
@@ -110,6 +113,7 @@ def test_every_clean_refusal_keeps_its_code_and_function(function: str, code: in
         ck.CKR_DEVICE_MEMORY,
         ck.CKR_OPERATION_ACTIVE,
         ck.CKR_KEY_HANDLE_INVALID,
+        ck.CKR_KEY_FUNCTION_NOT_PERMITTED,
         ck.CKR_OBJECT_HANDLE_INVALID,
         ck.CKR_SESSION_HANDLE_INVALID,
         ck.CKR_USER_NOT_LOGGED_IN,
@@ -221,3 +225,108 @@ def test_a_broken_report_of_a_probe_process_is_ignored(line: str) -> None:
     assert refused_call_from(line) is None
     good = refused_call_line(_error(ck.CKR_MECHANISM_INVALID), False)
     assert refused_call_from(f"{good}\n{good}") is None
+
+
+def _call(raw: RawPKCS11, rv: int, mechanism: int = ECB) -> int:
+    raw._funcs["C_VerifyInit"] = lambda *_a: int(rv)
+    return int(raw.C_VerifyInit(1, ctypes.byref(ck.CK_MECHANISM(mechanism, None, 0)), 2))
+
+
+def _raw() -> RawPKCS11:
+    raw = RawPKCS11(funclist_ptr=ctypes.addressof(table := ctypes.create_string_buffer(8192)))
+    raw._table = table  # type: ignore[attr-defined]
+    return raw
+
+
+@pytest.mark.parametrize("code", sorted(_REFUSALS))
+def test_a_refusal_of_what_was_accepted_before_stays_a_failure(code: int) -> None:
+    """State left behind by the module looks exactly like this."""
+    raw = _raw()
+    expect_rv(_call(raw, ck.CKR_OK), ck.CKR_OK)
+    if code in (ck.CKR_KEY_SIZE_RANGE, ck.CKR_CURVE_NOT_SUPPORTED):
+        return  # may be about another key, see the next test
+    with pytest.raises(CkrAssertionError) as caught:
+        expect_rv(_call(raw, code), ck.CKR_OK)
+    assert _judge(caught.value, _session()).outcome == "failed" and not C.get_records()
+    # Another mechanism was never accepted, and the next test starts without a past.
+    with pytest.raises(CkrAssertionError) as caught:
+        expect_rv(_call(raw, code, int(ck.CKM_AES_CBC)), ck.CKR_OK)
+    assert _judge(caught.value, _session(int(ck.CKM_AES_CBC))).outcome == "skipped"
+
+
+def test_a_module_that_drops_a_mechanism_fails_in_every_later_test() -> None:
+    raw = _raw()
+    expect_rv(_call(raw, ck.CKR_OK), ck.CKR_OK)
+    for code, outcome in (
+        (ck.CKR_MECHANISM_INVALID, "failed"),
+        (ck.CKR_FUNCTION_NOT_SUPPORTED, "failed"),
+        (ck.CKR_KEY_SIZE_RANGE, "skipped"),  # the key of another test
+        (ck.CKR_MECHANISM_PARAM_INVALID, "skipped"),
+    ):
+        accepted.clear()  # the next test begins
+        with pytest.raises(CkrAssertionError) as caught:
+            expect_rv(_call(raw, code), ck.CKR_OK)
+        assert _judge(caught.value, _session()).outcome == outcome, code
+
+
+def test_a_key_size_is_refused_the_same_way_whatever_came_before() -> None:
+    """AES-128 only: AES-256 is refused, alone and after AES-128 was accepted."""
+    codes = {16: int(ck.CKR_OK), 32: int(ck.CKR_KEY_SIZE_RANGE)}
+    size = [0]
+    raw: Any = SimpleNamespace(C_GenerateKey=lambda *_a: codes[size[0]])
+
+    def generate(bits: int) -> CkrAssertionError | None:
+        size[0] = bits // 8
+        try:
+            recipes.gen_aes_key(raw, 1, bits)
+        except CkrAssertionError as exc:
+            exc.called, exc.mechanism = "C_GenerateKey", int(ck.CKM_AES_KEY_GEN)
+            return exc
+        return None
+
+    verdicts = []
+    for before in ((), (128,), (128, 128)):
+        for bits in before:
+            assert generate(bits) is None
+        refused = generate(256)
+        assert refused is not None
+        verdicts.append(_judge(refused, _session(int(ck.CKM_AES_KEY_GEN))).outcome)
+    assert verdicts == ["skipped"] * 3
+    codes[16] = int(ck.CKR_KEY_SIZE_RANGE)
+    broken = generate(128)
+    assert broken is not None
+    assert _judge(broken, _session(int(ck.CKM_AES_KEY_GEN))).outcome == "failed"
+
+
+def test_what_a_test_did_is_forgotten_before_the_fixtures_of_the_next() -> None:
+    from pkcs11_check import plugin
+
+    accepted.add(("C_SignInit", 1))
+    plugin.pytest_runtest_logstart("next", None)
+    plugin.pytest_runtest_logfinish("next", None)
+    assert not accepted
+
+
+def test_a_refusal_during_cleanup_does_not_replace_the_error_of_the_test() -> None:
+    with pytest.raises(CkrAssertionError) as caught:
+        try:
+            raise AssertionError("wrong ciphertext")
+        finally:
+            last_call.seen = ("C_EncryptInit", ECB, int(ck.CKR_MECHANISM_INVALID))
+            expect_rv(int(ck.CKR_MECHANISM_INVALID), ck.CKR_OK)
+    assert _judge(caught.value, _session()).outcome == "failed"
+
+
+def test_a_code_judged_after_another_call_stays_a_failure() -> None:
+    last_call.seen = ("C_EncryptInit", ECB, int(ck.CKR_ARGUMENTS_BAD))
+    with pytest.raises(CkrAssertionError) as caught:
+        expect_rv(int(ck.CKR_ARGUMENTS_BAD), ck.CKR_OK, operation="C_Encrypt")
+    assert _judge(caught.value, _session()).outcome == "failed"
+
+
+@pytest.mark.parametrize("line", ["GUARD_OVERWRITTEN:32", "MATCH:0", "CKR:0x00000000"])
+@pytest.mark.parametrize("first", [True, False])
+def test_what_a_probe_reported_besides_the_refusal_is_not_dropped(line: str, first: bool) -> None:
+    good = refused_call_line(_error(ck.CKR_MECHANISM_INVALID), False)
+    assert refused_call_from(f"{good}\nP11_RV_TRACE_JSON:[]\n\n") is not None
+    assert refused_call_from(f"{line}\n{good}" if first else f"{good}\n{line}") is None

@@ -262,6 +262,7 @@ from pkcs11_check.fixtures import (  # noqa: F401
     p11_session,
 )
 from pkcs11_check.markers import MARKER_DEFINITIONS
+from pkcs11_check.raw.rv import accepted
 from pkcs11_check.raw.types_std import (
     CKF_DERIVE,
     CKF_DIGEST,
@@ -1053,6 +1054,7 @@ def pytest_runtest_logstart(nodeid: str, location: Any) -> None:
     from pkcs11_check.core.process_observation import set_active_item
 
     set_active_item(nodeid)
+    accepted.clear()  # before the fixtures, which are part of the test
 
 
 def pytest_runtest_logfinish(nodeid: str, location: Any) -> None:
