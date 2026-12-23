@@ -32,7 +32,8 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # Secret key templates: +2; new keys of the unwrap padding test: +1 (all guarded).
 # ML-KEM seed import: +1, the value of a key made from its seed (guarded).
 # Medium provider gaps: +4, private objects, an imported EC point, derived keys (all guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 496
+# A read-only session without a generator: +1, the class of a found object (guarded).
+EXPECTED_ATTR_OR_RECORD_SITES = 497
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:

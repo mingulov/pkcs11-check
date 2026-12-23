@@ -146,7 +146,12 @@ class TestSessionTypes:
                 data = template_from_dict({CKA_CLASS: CKO_DATA})
                 for handle in find_objects(rs.raw, ro_sh, data)[:1]:
                     attrs = read_attributes(rs.raw, ro_sh, handle, [CKA_CLASS])
-                    attr_or_record(attrs, CKA_CLASS, label="CKA_CLASS in a read-only session")
+                    attr_or_record(
+                        attrs,
+                        CKA_CLASS,
+                        label="CKA_CLASS in a read-only session",
+                        inherit_mechanism=False,
+                    )
                 return
             skip_unless_generate_random_supported(rs, length=32)
             random_data = generate_random(rs.raw, ro_sh, 32)
