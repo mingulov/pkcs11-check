@@ -32,6 +32,9 @@ from pkcs11_check.core.recovery import build_recovery_config
 from pkcs11_check.report.__main__ import main as report_main
 from tests._child_crash import CRASH
 
+# Every test starts many Python processes, which takes minutes on a slow Windows machine.
+pytestmark = pytest.mark.timeout(300)
+
 _FILES = {
     "test_a_mixed.py": """
         import pytest

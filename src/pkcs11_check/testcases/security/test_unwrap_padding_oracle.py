@@ -178,10 +178,8 @@ def _unwrap(rs: Any, key: int, ciphertext: bytes, attrs: Mapping[Any, Any]) -> _
             refusal = refusal_for(attrs_read, name)
             if refusal is not None and refusal.leaked_len is None and not refusal.malformed:
                 continue  # The same, with the refusal of this one attribute.
-            # A refusal that gives the bytes all the same is recorded here.
-            found[name] = attr_or_record(
-                attrs_read, name, label=label, optional_if_absent=True, inherit_mechanism=False
-            )
+            # Recorded: a refusal that gives the bytes all the same, and CKR_OK without a value.
+            found[name] = attr_or_record(attrs_read, name, label=label, inherit_mechanism=False)
     finally:
         destroy_quietly(rs.raw, rs.sh, handle.value)
     value, length = found.get(CKA_VALUE), found.get(CKA_VALUE_LEN)
