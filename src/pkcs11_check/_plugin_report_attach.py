@@ -568,45 +568,46 @@ def _convert_missing_function_to_skip(report: Any, call: pytest.CallInfo[Any]) -
     report.longrepr = (str(getattr(report, "fspath", "")), (lineno or 0) + 1, f"Skipped: {message}")
 
 
-def _convert_refused_import(report: Any, call: pytest.CallInfo[Any]) -> None:
-    """A cleanly refused C_CreateObject that no test judged is an expected failure.
+def _token_offers(item: pytest.Item, mechanism: int) -> bool | None:
+    """Whether the token of ``item`` lists ``mechanism``; None if that is not known."""
+    funcargs = getattr(item, "funcargs", None) or {}
+    for name in _RV_TRACE_RAW_SOURCES:
+        lookup = getattr(funcargs.get(name), "advertised_mechanism_id", None)
+        if lookup is None:
+            continue
+        try:
+            return lookup(mechanism) is not None
+        except AssertionError:
+            return None
+    return None
 
-    The object was valid and the module refused it: a noted deviation, whatever
-    the test wanted to do with the object. Other errors of the call stay failures.
+
+def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:
+    """Give the common verdict to a clean refusal that no test judged.
+
+    The test asked for something valid and the module said no. If the token never
+    offered it, the test does not apply. If it did, that is an expected failure,
+    recorded with the function, the mechanism and the code of the module. Every
+    other error stays a failure: faults, undefined codes, wrong verdicts about
+    data, and handles or sessions that stop working.
     """
-    from pkcs11_check.classification import record_as
-    from pkcs11_check.raw.rv import CkrAssertionError
-    from pkcs11_check.testcases._import_negotiation import (
-        IMPORT_STORAGE_SHAPE_REJECTS,
-        RefusedImportError,
-    )
-    from pkcs11_check.testcases._provisioning import record_provisioning_event
-
     if getattr(report, "when", None) not in ("setup", "call"):
         return
     excinfo = getattr(call, "excinfo", None)
     if getattr(report, "outcome", None) != "failed" or excinfo is None:
         return
-    exc = excinfo.value
-    if not isinstance(exc, CkrAssertionError) or exc.operation != "C_CreateObject":
+    from pkcs11_check.testcases._unjudged_refusal import judge
+
+    verdict = judge(excinfo.value, lambda mechanism: _token_offers(item, mechanism))
+    if verdict is None:
         return
-    if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
-        return
-    if not isinstance(exc, RefusedImportError):  # that one is counted where it is raised
-        record_provisioning_event("import", "refused_import")
-    record = record_as(
-        "not_operational",
-        label="object import refused",
-        operation="C_CreateObject",
-        mechanism=None,
-        inherit_mechanism=False,
-        actual=exc.rv,
-        summary=f"object import refused; the test could not start its operation: {exc}",
-        detail={"remembered": bool(getattr(exc, "remembered", False))},
-    )
-    setattr(exc, "_pkcs11_check_classification", record)
+    outcome, text = verdict
     report.outcome = "skipped"
-    report.wasxfail = record.summary
+    if outcome == "xfail":
+        report.wasxfail = text
+        return
+    lineno = item_location[1] if (item_location := getattr(report, "location", None)) else 0
+    report.longrepr = (str(getattr(report, "fspath", "")), (lineno or 0) + 1, f"Skipped: {text}")
 
 
 def _remember_module_session_call_outcome(item: pytest.Item, report: Any) -> None:

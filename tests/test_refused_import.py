@@ -16,7 +16,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check._plugin_report_attach import (
     _attach_classification_to_report,
-    _convert_refused_import,
+    _judge_unjudged_refusal,
 )
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
@@ -25,6 +25,8 @@ from pkcs11_check.testcases import _import_negotiation as negotiation
 
 CLEAN_CODES = [int(code) for code in negotiation.IMPORT_STORAGE_SHAPE_REJECTS]
 FAULT_CODES = [int(ck.CKR_DEVICE_ERROR), int(ck.CKR_GENERAL_ERROR), int(ck.CKR_FUNCTION_FAILED)]
+
+_ITEM: Any = SimpleNamespace(funcargs={})
 
 
 class _Module:
@@ -212,7 +214,7 @@ def _report(exc: BaseException, *, when: str = "call") -> tuple[Any, Any]:
 @pytest.mark.parametrize("code", CLEAN_CODES)
 def test_an_unjudged_refusal_is_an_expected_failure(code: int, when: str) -> None:
     report, call = _report(CkrAssertionError("refused", code, "C_CreateObject"), when=when)
-    _convert_refused_import(report, call)
+    _judge_unjudged_refusal(_ITEM, report, call)
     assert report.outcome == "skipped" and "import refused" in report.wasxfail
     (record,) = C.get_records()
     assert (record.outcome, record.reason) == ("xfail", "not_operational")
@@ -232,7 +234,7 @@ def test_an_unjudged_refusal_is_an_expected_failure(code: int, when: str) -> Non
 )
 def test_every_other_error_stays_a_failure(exc: BaseException) -> None:
     report, call = _report(exc)
-    _convert_refused_import(report, call)
+    _judge_unjudged_refusal(_ITEM, report, call)
     assert report.outcome == "failed" and not hasattr(report, "wasxfail")
     assert not C.get_records()
 
@@ -245,7 +247,7 @@ def test_a_finding_before_the_refusal_still_fails_the_test(request: pytest.Fixtu
     report, call = _report(
         CkrAssertionError("refused", int(ck.CKR_TEMPLATE_INCONSISTENT), "C_CreateObject")
     )
-    _convert_refused_import(report, call)
+    _judge_unjudged_refusal(_ITEM, report, call)
     item = SimpleNamespace(stash=pytest.Stash(), nodeid=request.node.nodeid, path=request.node.path)
     item.stash[attach._CLASSIFICATION_CURSOR] = 0
     _attach_classification_to_report(item, report, call=call)  # type: ignore[arg-type]
@@ -263,9 +265,9 @@ def test_every_refused_import_is_counted_and_announced(
     rs = _shared()
     for _ in range(3):  # sent once, remembered twice: all three tests lost their key
         exc = _refused(rs, _key())
-        _convert_refused_import(*_report(exc))
-    _convert_refused_import(
-        *_report(CkrAssertionError("raw", int(ck.CKR_ARGUMENTS_BAD), "C_CreateObject"))
+        _judge_unjudged_refusal(_ITEM, *_report(exc))
+    _judge_unjudged_refusal(
+        _ITEM, *_report(CkrAssertionError("raw", int(ck.CKR_ARGUMENTS_BAD), "C_CreateObject"))
     )
     events = [event.method for event in _provisioning.get_provisioning_events()]
     _provisioning.clear_provisioning_events()

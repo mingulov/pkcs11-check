@@ -1,0 +1,223 @@
+"""The one verdict for a clean refusal that no test judged.
+
+Devices differ: no AES-ECB, no random generator, one use per RSA key. A correct
+module may refuse what a test needs, and that must neither count as a fault nor
+disappear from the report. Everything that is a fault must stay a failure.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check._plugin_report_attach import _judge_unjudged_refusal
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, last_call
+from pkcs11_check.testcases._unjudged_refusal import (
+    _MAKES_KEY,
+    _REFUSALS,
+    _STARTS_USE,
+    judge,
+    refused_call_from,
+    refused_call_line,
+)
+
+ECB = int(ck.CKM_AES_ECB)
+
+
+@pytest.fixture(autouse=True)
+def _fresh() -> Any:
+    C.clear()
+    last_call.seen = None
+    yield
+    C.clear()
+    last_call.seen = None
+
+
+def _error(
+    code: int,
+    function: str | None = "C_EncryptInit",
+    mechanism: int | None = ECB,
+    *,
+    ok: bool = True,
+) -> CkrAssertionError:
+    """The error that ``expect_rv`` raises after a module call returned ``code``."""
+    if function is not None:
+        last_call.seen = (function, mechanism, int(code))
+    with pytest.raises(CkrAssertionError) as caught:
+        expect_rv(int(code), *((ck.CKR_OK,) if ok else (ck.CKR_KEY_HANDLE_INVALID,)))
+    return caught.value
+
+
+def _session(*listed: int) -> Any:
+    return SimpleNamespace(advertised_mechanism_id=lambda m: m if m in listed else None)
+
+
+def _judge(exc: BaseException, session: Any = None, when: str = "call") -> Any:
+    report = SimpleNamespace(when=when, outcome="failed", longrepr="trace")
+    item: Any = SimpleNamespace(funcargs={"p11_raw_session": session} if session else {})
+    call: Any = SimpleNamespace(excinfo=SimpleNamespace(type=type(exc), value=exc))
+    _judge_unjudged_refusal(item, report, call)
+    return report
+
+
+@pytest.mark.parametrize("when", ["setup", "call"])
+def test_a_mechanism_the_token_never_offered_is_a_skip(when: str) -> None:
+    report = _judge(_error(ck.CKR_MECHANISM_INVALID), _session(), when)
+    assert report.outcome == "skipped" and not hasattr(report, "wasxfail")
+    assert "does not offer CKM_AES_ECB" in report.longrepr[2]
+    assert not C.get_records()
+
+
+@pytest.mark.parametrize("session", [_session(ECB), None], ids=["listed", "list-unknown"])
+def test_a_mechanism_the_token_offers_but_refuses_is_recorded(session: Any) -> None:
+    report = _judge(_error(ck.CKR_MECHANISM_INVALID), session)
+    assert report.outcome == "skipped" and "CKR_MECHANISM_INVALID" in report.wasxfail
+    (record,) = C.get_records()
+    assert (record.outcome, record.reason) == ("xfail", "not_operational")
+    assert (record.operation, record.mechanism) == ("C_EncryptInit", "CKM_AES_ECB")
+    assert record.actual_ckr == "CKR_MECHANISM_INVALID"
+
+
+def test_an_unlisted_mechanism_refused_with_another_code_is_recorded() -> None:
+    """Only the right code says "I do not have it"; any other one is a deviation."""
+    report = _judge(_error(ck.CKR_KEY_TYPE_INCONSISTENT), _session())
+    assert "CKR_KEY_TYPE_INCONSISTENT" in report.wasxfail and C.get_records()
+
+
+@pytest.mark.parametrize("function", sorted(_MAKES_KEY | _STARTS_USE))
+@pytest.mark.parametrize("code", sorted(_REFUSALS))
+def test_every_clean_refusal_keeps_its_code_and_function(function: str, code: int) -> None:
+    exc = _error(code, function)
+    report = _judge(exc, _session(ECB))
+    assert report.outcome == "skipped" and function in report.wasxfail
+    (record,) = C.get_records()
+    assert record.operation == function and record.actual_ckr is not None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        ck.CKR_DEVICE_ERROR,
+        ck.CKR_GENERAL_ERROR,
+        ck.CKR_FUNCTION_FAILED,
+        ck.CKR_HOST_MEMORY,
+        ck.CKR_DEVICE_MEMORY,
+        ck.CKR_OPERATION_ACTIVE,
+        ck.CKR_KEY_HANDLE_INVALID,
+        ck.CKR_OBJECT_HANDLE_INVALID,
+        ck.CKR_SESSION_HANDLE_INVALID,
+        ck.CKR_USER_NOT_LOGGED_IN,
+        ck.CKR_SIGNATURE_INVALID,
+        ck.CKR_ENCRYPTED_DATA_INVALID,
+        ck.CKR_CRYPTOKI_NOT_INITIALIZED,
+        ck.CKR_RANDOM_NO_RNG,
+        0x12345678,
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("function", ["C_EncryptInit", "C_GenerateKeyPair"])
+def test_a_fault_stays_a_failure(code: int, function: str) -> None:
+    report = _judge(_error(code, function), _session())
+    assert report.outcome == "failed" and not C.get_records()
+
+
+@pytest.mark.parametrize(
+    "function",
+    ["C_OpenSession", "C_Login", "C_FindObjectsInit", "C_GetAttributeValue", "C_DestroyObject"]
+    + ["C_SetAttributeValue", "C_GetTokenInfo", "C_Encrypt", "C_Verify", "C_SignFinal", None],
+)
+def test_what_every_module_must_serve_stays_a_failure(function: str | None) -> None:
+    """C_Encrypt after an accepted C_EncryptInit is a promise that was not kept."""
+    report = _judge(_error(ck.CKR_ARGUMENTS_BAD, function, None), _session())
+    assert report.outcome == "failed" and not C.get_records()
+
+
+def test_a_check_that_expects_a_refusal_is_never_excused() -> None:
+    """A wrong code on invalid input is the finding of that test."""
+    report = _judge(_error(ck.CKR_MECHANISM_INVALID, ok=False), _session())
+    assert report.outcome == "failed" and not C.get_records()
+
+
+@pytest.mark.parametrize("exc", [AssertionError("wrong ciphertext"), ValueError("bug of a test")])
+def test_other_exceptions_stay_failures(exc: BaseException) -> None:
+    assert _judge(exc, _session()).outcome == "failed"
+
+
+def test_an_optional_function_the_module_lacks_is_a_skip() -> None:
+    report = _judge(_error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_CopyObject", None))
+    assert "C_CopyObject is not supported" in report.longrepr[2]
+
+
+def test_a_listed_mechanism_without_its_function_is_recorded() -> None:
+    report = _judge(_error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_WrapKey"), _session(ECB))
+    assert hasattr(report, "wasxfail") and C.get_records()
+
+
+def test_a_mechanism_list_that_fails_does_not_excuse_the_module() -> None:
+    def broken(_mechanism: int) -> int:
+        raise CkrAssertionError("C_GetMechanismList", int(ck.CKR_DEVICE_ERROR))
+
+    session = SimpleNamespace(advertised_mechanism_id=broken)
+    assert hasattr(_judge(_error(ck.CKR_MECHANISM_INVALID), session), "wasxfail")
+
+
+def test_the_call_layer_names_function_and_mechanism() -> None:
+    """End to end: a real call through the dispatcher, then an unnamed ``expect_rv``."""
+    table = ctypes.create_string_buffer(8192)
+    raw = RawPKCS11(funclist_ptr=ctypes.addressof(table))
+    raw._funcs["C_EncryptInit"] = lambda *_a: int(ck.CKR_MECHANISM_INVALID)
+    mechanism = ck.CK_MECHANISM(ECB, None, 0)
+    rv = raw.C_EncryptInit(1, ctypes.byref(mechanism), 2)
+    with pytest.raises(CkrAssertionError) as caught:
+        expect_rv(rv, ck.CKR_OK)
+    assert (caught.value.called, caught.value.mechanism) == ("C_EncryptInit", ECB)
+    assert caught.value.operation is None, "handlers that read ``operation`` must see no change"
+    assert judge(caught.value, lambda _m: False) == (
+        "skip",
+        "C_EncryptInit: the token does not offer CKM_AES_ECB",
+    )
+
+
+def test_an_older_call_is_never_blamed() -> None:
+    last_call.seen = ("C_EncryptInit", ECB, int(ck.CKR_DEVICE_ERROR))
+    with pytest.raises(CkrAssertionError) as caught:
+        expect_rv(int(ck.CKR_MECHANISM_INVALID), ck.CKR_OK)
+    assert caught.value.called is None and judge(caught.value, lambda _m: False) is None
+
+
+def _probe_ends(exc: CkrAssertionError, offered: bool | None) -> BaseException:
+    """What the parent raises for a probe process that ended with ``exc``."""
+    from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+
+    stdout = refused_call_line(exc, offered) + "\n"
+    with pytest.raises(BaseException) as caught:  # noqa: PT011 - pytest outcomes are not Exceptions
+        assert_subprocess_completed(1, stdout, "Traceback", context="probe")
+    return caught.value
+
+
+def test_a_probe_process_hands_its_refusal_to_the_same_rule() -> None:
+    report = _judge(_probe_ends(_error(ck.CKR_MECHANISM_INVALID), False))
+    assert "does not offer CKM_AES_ECB" in report.longrepr[2]
+    report = _judge(_probe_ends(_error(ck.CKR_MECHANISM_INVALID), True))
+    assert "C_EncryptInit(CKM_AES_ECB) refused" in report.wasxfail
+    report = _judge(_probe_ends(_error(ck.CKR_TEMPLATE_INCONSISTENT, "C_CreateObject", None), None))
+    assert "refused" in report.wasxfail
+
+
+@pytest.mark.parametrize("code", [ck.CKR_DEVICE_ERROR, ck.CKR_KEY_HANDLE_INVALID])
+def test_a_fault_in_a_probe_process_stays_a_failure(code: int) -> None:
+    ended = _probe_ends(_error(code), False)
+    assert isinstance(ended, pytest.fail.Exception) and "exited" in str(ended)
+
+
+@pytest.mark.parametrize("line", ["REFUSED_CALL:", "REFUSED_CALL:[]", 'REFUSED_CALL:{"rv": 1}'])
+def test_a_broken_report_of_a_probe_process_is_ignored(line: str) -> None:
+    assert refused_call_from(line) is None
+    good = refused_call_line(_error(ck.CKR_MECHANISM_INVALID), False)
+    assert refused_call_from(f"{good}\n{good}") is None

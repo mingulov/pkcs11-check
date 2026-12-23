@@ -17,7 +17,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 from . import metadata_std
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .rv import ckr_name
+from .rv import ckr_name, last_call
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
 
@@ -884,6 +884,7 @@ class RawPKCS11:
             self._call_log_ok[name] += 1
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
+        last_call.seen = (name, counter_mech_id, result)
         ckr = _to_ckr(result)
         out_len = _read_out_len(name, args, result) if tracing else None
         if journal_i is not None and self._journal is not None:

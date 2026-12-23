@@ -59,13 +59,13 @@ from pkcs11_check._plugin_report_attach import (
     _convert_missing_function_to_skip as _convert_missing_function_to_skip,
 )
 from pkcs11_check._plugin_report_attach import (
-    _convert_refused_import as _convert_refused_import,
-)
-from pkcs11_check._plugin_report_attach import (
     _drain_rv_trace as _drain_rv_trace,
 )
 from pkcs11_check._plugin_report_attach import (
     _is_previous_item_setup_failure as _is_previous_item_setup_failure,
+)
+from pkcs11_check._plugin_report_attach import (
+    _judge_unjudged_refusal as _judge_unjudged_refusal,
 )
 from pkcs11_check._plugin_report_attach import (
     _last_rv_trace as _last_rv_trace,
@@ -1083,7 +1083,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     # downgrade their setup or call failures to checker capability gaps.
     if report.failed and _is_testcase_item(item):
         _convert_missing_function_to_skip(report, call)
-        _convert_refused_import(report, call)
+        _judge_unjudged_refusal(item, report, call)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
     _attach_check_evidence_to_report(item, report)

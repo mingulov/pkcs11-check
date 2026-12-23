@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import threading
+
 from . import metadata_std
 from .extensions import lookup_symbol_name
-from .types_std import CKR, CKR_VENDOR_DEFINED
+from .types_std import CKR, CKR_OK, CKR_VENDOR_DEFINED
 
 _RV_NAMES = dict(metadata_std.RV_NAMES)
 _VENDOR_DEFINED_RV_START = int(CKR_VENDOR_DEFINED)
@@ -22,11 +24,26 @@ class CkrAssertionError(AssertionError):
 
     rv: int
     operation: str | None
+    #: Function and mechanism of the module call that returned ``rv``, when the call layer
+    #: saw it. Unlike ``operation`` it is a fact of the call, not the choice of a caller.
+    called: str | None = None
+    mechanism: int | None = None
+    #: The caller asked for CKR_OK: a valid request, not a check that something is refused.
+    wanted_ok: bool = False
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
         super().__init__(message)
         self.rv = rv
         self.operation = operation
+
+
+class _LastCall(threading.local):
+    """The last module call of this thread: function, mechanism and return value."""
+
+    seen: tuple[str, int | None, int] | None = None
+
+
+last_call = _LastCall()
 
 
 def ckr_name(rv: int) -> str:
@@ -58,7 +75,12 @@ def expect_rv(
     if context:
         msg = f"{context}: {msg}"
     allowed_names = ", ".join(ckr_name(value) for value in allowed)
-    raise CkrAssertionError(f"{msg}; expected one of: {allowed_names}", rv, operation)
+    error = CkrAssertionError(f"{msg}; expected one of: {allowed_names}", rv, operation)
+    error.wanted_ok = CKR_OK in allowed
+    seen, last_call.seen = last_call.seen, None
+    if seen is not None and seen[2] == int(rv):
+        error.called, error.mechanism = seen[0], seen[1]
+    raise error
 
 
 __all__ = [
@@ -66,5 +88,6 @@ __all__ = [
     "ckr_name",
     "expect_rv",
     "is_standard_ckr",
+    "last_call",
     "is_vendor_defined_ckr",
 ]

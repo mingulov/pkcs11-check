@@ -43,6 +43,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     get_pin_bytes,
     is_known_error,
+    skip_unless_generate_random_supported,
     xfail_if_known_ckr,
 )
 
@@ -126,6 +127,7 @@ class TestSessionTypes:
     def test_ro_session_can_read(self, p11_raw_session: Any, p11_config: Any) -> None:
         """R/O session can still read objects and generate random."""
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs, length=32)
         pin_bytes = get_pin_bytes(p11_config)
         flags = CKF_SERIAL_SESSION  # RO
         ro_sh = raw_open_session(rs.raw, rs.slot_id, flags)

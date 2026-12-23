@@ -65,6 +65,7 @@ from pkcs11_check.raw.types_std import (
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKU_USER,
@@ -329,6 +330,22 @@ class _ProbeTeardown:
         _write_coverage(legacy)
 
 
+def _emit_refused_call(raw: RawPKCS11, slot_id: int | None, exc: CkrAssertionError) -> None:
+    """Tell the parent which call a refusal came from; the parent judges it (I4)."""
+    from pkcs11_check.raw.recipes import get_mechanism_list
+    from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal, refused_call_line
+
+    if not is_clean_refusal(exc):
+        return
+    offered: bool | None = None
+    if slot_id is not None and exc.mechanism is not None and exc.rv == CKR_MECHANISM_INVALID:
+        try:
+            offered = exc.mechanism in {int(m) for m in get_mechanism_list(raw, slot_id)}
+        except CkrAssertionError:
+            offered = None
+    print(refused_call_line(exc, offered), flush=True)
+
+
 def probe_main(
     run_fn: Callable[[ProbeContext, dict[str, Any]], None],
     *,
@@ -466,6 +483,9 @@ def probe_main(
                     return
 
         run_fn(ctx, params.extra)
+    except CkrAssertionError as exc:
+        _emit_refused_call(raw, ctx.slot_id, exc)
+        raise
     finally:
         # Do teardown in ordinary control flow: exceptions raised by atexit handlers do not
         # affect the child exit code, which would otherwise hide a Windows provider fault.
