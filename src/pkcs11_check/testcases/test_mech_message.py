@@ -92,7 +92,6 @@ from pkcs11_check.testcases.mechanism_helpers import (
     make_mech_param_or_skip,
 )
 from pkcs11_check.testcases.mechanism_registry import get_config
-from pkcs11_check.testcases.test_aead import _DATA_REFUSALS
 from pkcs11_check.testcases.test_blake2 import _blake2b_hmac_reference
 from pkcs11_check.testcases.test_message_crypto import _message_sign, _message_verify
 
@@ -1596,12 +1595,7 @@ class TestMessageEncrypt:
         )
 
         nonce, aad = os.urandom(12), b"additional-data"
-        sealed = AESGCM(_CHANGED_INPUT_KEY).encrypt(nonce, b"Hello message-based AEAD!", aad)
-        valid = {"ciphertext": sealed[:-16], "tag": sealed[-16:], "aad": aad}
-        changed = dict(valid)
-        changed[change] = bytes([valid[change][0] ^ 0x01]) + valid[change][1:]
-
-        key, _ = secret_key_with_known_value(
+        key, value = secret_key_with_known_value(
             rs,
             lambda: import_secret_key_negotiated(
                 rs, CKK_AES, _CHANGED_INPUT_KEY, attrs={CKA_DECRYPT: True, CKA_TOKEN: False}
@@ -1611,6 +1605,12 @@ class TestMessageEncrypt:
             attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
         )
         try:
+            # The key may be a generated one: seal with the value that it really has.
+            sealed = AESGCM(value).encrypt(nonce, b"Hello message-based AEAD!", aad)
+            valid = {"ciphertext": sealed[:-16], "tag": sealed[-16:], "aad": aad}
+            changed = dict(valid)
+            changed[change] = bytes([valid[change][0] ^ 0x01]) + valid[change][1:]
+
             rv = _decrypt_one_message(rs, key, nonce, **changed)
             if rv == CKR_OK:
                 classify(
@@ -1622,13 +1622,12 @@ class TestMessageEncrypt:
                     actual=rv,
                     summary=f"C_DecryptMessage accepted a message with a changed {change}",
                 )
-            if rv not in _DATA_REFUSALS:
-                # The code can be about the key or the call: the unchanged message must be taken.
-                judge_valid_request(
-                    _decrypt_one_message(rs, key, nonce, **valid),
-                    "CKM_AES_GCM decryption of the unchanged message",
-                    "C_DecryptMessage",
-                )
+            # A refusal shows nothing unless the unchanged message is taken.
+            judge_valid_request(
+                _decrypt_one_message(rs, key, nonce, **valid),
+                "CKM_AES_GCM decryption of the unchanged message",
+                "C_DecryptMessage",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

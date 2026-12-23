@@ -67,11 +67,16 @@ class _Module:
         return ck.CKR_OK
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, change: str, module: _Module) -> None:
+def _run(
+    monkeypatch: pytest.MonkeyPatch, change: str, module: _Module, value: bytes | None = None
+) -> None:
+    """``value``: the value of the key that the helper route hands out instead of the asked one."""
     monkeypatch.setattr(
         tmm, "get_mechanism_info", lambda *_a: {"flags": int(ck.CKF_MESSAGE_DECRYPT)}
     )
-    monkeypatch.setattr(tmm, "secret_key_with_known_value", lambda *_a, **k: (7, k["value"]))
+    monkeypatch.setattr(
+        tmm, "secret_key_with_known_value", lambda *_a, **k: (7, value or k["value"])
+    )
     monkeypatch.setattr(tmm, "destroy_quietly", lambda *_a: None)
     rs = SimpleNamespace(raw=module, sh=1, slot_id=0, has_mechanism=lambda _name: True)
     tmm.TestMessageEncrypt().test_message_decrypt_aes_gcm_rejects_changed_input(rs, change)
@@ -81,7 +86,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, change: str, module: _Module) -> None:
 def test_a_module_that_authenticates_passes(monkeypatch: pytest.MonkeyPatch, change: str) -> None:
     module = _Module(tmm._CHANGED_INPUT_KEY)
     _run(monkeypatch, change, module)
-    assert module.decrypted == 1
+    assert module.decrypted == 2  # the changed message, and the unchanged one as control
     assert not classification.get_records()
 
 
@@ -95,9 +100,27 @@ def test_an_accepted_changed_message_fails(monkeypatch: pytest.MonkeyPatch, chan
     assert (record.reason, record.operation) == ("accepted_invalid", "C_DecryptMessage")
 
 
-def test_a_module_that_refuses_everything_proves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _Module(tmm._CHANGED_INPUT_KEY, refusal=ck.CKR_FUNCTION_FAILED)
+@pytest.mark.parametrize("refusal", [ck.CKR_FUNCTION_FAILED, ck.CKR_ENCRYPTED_DATA_INVALID])
+def test_a_module_that_refuses_everything_proves_nothing(
+    monkeypatch: pytest.MonkeyPatch, refusal: int
+) -> None:
+    module = _Module(tmm._CHANGED_INPUT_KEY, refusal=refusal)
     module.refuses_everything = True
     with pytest.raises(pytest.xfail.Exception):
         _run(monkeypatch, "tag", module)
     assert module.decrypted == 2
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_generated_key_of_another_value_is_tested_with_its_own_value(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A token that refuses the import: the message is sealed with the value of its key."""
+    generated = bytes(range(100, 132))
+    _run(monkeypatch, change, _Module(generated), value=generated)
+    assert not classification.get_records()
+
+    module = _Module(generated)
+    module.accepts_anything = True
+    with pytest.raises(pytest.fail.Exception):
+        _run(monkeypatch, change, module, value=generated)
