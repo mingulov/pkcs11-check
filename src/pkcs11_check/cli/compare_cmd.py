@@ -120,6 +120,8 @@ def compare_results_command(
                     baseline_name=baseline.name,
                     current_name=current.name,
                     verbose=verbose,
+                    base_side=project_side_info(base_data),
+                    curr_side=project_side_info(curr_data),
                 ),
                 markup=False,
             )

@@ -448,6 +448,7 @@ from pkcs11_check.core._unit_tests import (
     WithoutResult,
     name_in_file,
     restore_crash_counts,
+    session_cut_off,
     tests_in_unit,
     tests_with_a_result,
 )
@@ -3299,7 +3300,7 @@ def _write_final_reports(
 def _print_tests_without_result(
     console: Console, without_result: WithoutResult, *, isolation_hint: bool
 ) -> None:
-    """Say in one line that the end of a test process left tests that did not run."""
+    """Say in one line that the end of a test process left tests without a final result."""
     if without_result.uncollected:
         left = f"tests in {without_result.uncollected} target(s) that could not be collected" + (
             f" and {len(without_result.tests)} other test(s)" if without_result.tests else ""
@@ -3309,7 +3310,7 @@ def _print_tests_without_result(
     else:
         return
     hint = "; use --isolation auto" if isolation_hint else ""
-    console.print(f"[red]INCOMPLETE[/red] {left} did not run: test process ended early{hint}")
+    console.print(f"[red]INCOMPLETE[/red] {left}: no final result, test process ended early{hint}")
 
 
 def _append_run_errors_to_junit(
@@ -3331,7 +3332,7 @@ def _append_run_errors_to_junit(
         if without_result.uncollected:
             names.append(f"tests in {without_result.uncollected} target(s) without a list of tests")
         append_junit_incomplete_case(
-            path, f"did not run, because the test process ended early: {', '.join(names)}"
+            path, f"no final result, because the test process ended early: {', '.join(names)}"
         )
 
 
@@ -3664,11 +3665,15 @@ def _run_isolated_pytest_units_impl(
         return known_tests[unit]
 
     def ended_early(result: FileRunResult) -> bool:
-        """Whether the test process may have left tests that did not run."""
+        """Whether the test process may have left tests without a final result."""
         if result.status in {"crashed", "timeout"}:
             return True
-        # Exit codes 2 to 4 are errors of pytest itself, which has reported them.
-        return not result.completion_verified and result.returncode not in {2, 3, 4}
+        if result.completion_verified:
+            return False
+        # Codes 2 to 4 are errors that pytest has reported, unless its session did not end.
+        return result.returncode not in {2, 3, 4} or session_cut_off(
+            state, state_file, result.target, result.returncode
+        )
 
     def tests_left(unit: str) -> list[str]:
         """Return the tests of a unit that have no result and are no units themselves."""

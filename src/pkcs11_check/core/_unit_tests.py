@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +27,7 @@ class WithoutResult:
 
     #: Units that never ran or were cut off.
     units: int = 0
-    #: Tests that did not run, because their process crashed, hung or ended early.
+    #: Tests without a final result, because their process crashed, hung or ended early.
     tests: tuple[str, ...] = ()
     #: Units with such tests that could not be collected.
     uncollected: int = 0
@@ -57,6 +57,27 @@ def tests_in_unit(unit: str, tests_by_file: Mapping[str, Iterable[str]]) -> list
     ]
 
 
+def _records_of(state: FileRunState, state_file: Path, unit: str) -> Iterable[Mapping[str, Any]]:
+    """Return the report records that the run has saved for a unit."""
+    return state.report_records_by_unit.get(unit, ()) or iter_report_log_records(
+        _report_record_cache_path(state_file, unit)
+    )
+
+
+def session_cut_off(state: FileRunState, state_file: Path, unit: str, returncode: int) -> bool:
+    """Whether the unit's last pytest session started, but did not end with this exit code.
+
+    The code is then not the one of pytest: something else ended the process.
+    """
+    started, exitstatus = False, None
+    for record in _records_of(state, state_file, unit):
+        if record.get("$report_type") == "SessionStart":
+            started, exitstatus = True, None
+        elif record.get("$report_type") == "SessionFinish":
+            exitstatus = record.get("exitstatus")
+    return started and exitstatus != returncode
+
+
 def tests_with_a_result(state: FileRunState, state_file: Path, unit: str) -> set[str]:
     """Return the tests of the unit's file that started or have a result of their own.
 
@@ -68,30 +89,25 @@ def tests_with_a_result(state: FileRunState, state_file: Path, unit: str) -> set
         if _unit_file_key(result.target) != file_key:
             continue
         found.add(name_in_file(result.target))
-        records: Iterable[Mapping[str, Any]] = state.report_records_by_unit.get(
-            result.target, ()
-        ) or iter_report_log_records(_report_record_cache_path(state_file, result.target))
         found.update(
             name_in_file(str(record.get("nodeid", "")))
-            for record in records
+            for record in _records_of(state, state_file, result.target)
             if record.get("$report_type") == "TestReport"
         )
     return found
 
 
-def unit_deaths(state: FileRunState, target: str) -> Counter[str]:
-    """Count the crashes and timeouts of a unit and its retries, also those before a resume."""
-    deaths: Counter[str] = Counter()
+def unit_deaths(state: FileRunState) -> Mapping[str, Counter[str]]:
+    """Count the crashes and timeouts of each unit and its retries, also those before a resume."""
+    deaths: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for process in state.process_observations:
         end = process.get("termination")
-        if process.get("target") != target or not isinstance(end, Mapping):
-            continue
-        if process.get("role") in {"unit", "retry"}:
+        if process.get("role") in {"unit", "retry"} and isinstance(end, Mapping):
             code = end.get("raw_code")
             if end.get("kind") == "timeout":
-                deaths["timeout"] += 1
+                deaths[str(process.get("target"))]["timeout"] += 1
             elif isinstance(code, int) and is_crash_returncode(code):
-                deaths["crashed"] += 1
+                deaths[str(process.get("target"))]["crashed"] += 1
     return deaths
 
 
@@ -99,12 +115,13 @@ def restore_crash_counts(
     state: FileRunState, details: dict[str, dict[str, Any]], executed: Collection[str] = ()
 ) -> None:
     """Count the crashes of units that ran before a resume; their logs do not name them."""
+    deaths_by_unit = unit_deaths(state)
     for result in state.results:
         if result.status not in {"crashed", "timeout"} or result.target in executed:
             continue
         counts = details.setdefault(result.target, {"counts": _empty_counts(), "tests": []})
         counts = counts.setdefault("counts", _empty_counts())
-        deaths = unit_deaths(state, result.target)
+        deaths = deaths_by_unit[result.target]
         # Hangs also have test reports, so they count once, as in the first run.
         for status, number in (
             ("crashed", deaths["crashed"]),

@@ -457,15 +457,21 @@ def _count_test_level_crashes_for_file(
 
     A class or function unit goes on after a crash or timeout, so it can have several.
     """
+    ended = [
+        result
+        for result in state.results
+        if result.status in {"crashed", "timeout", "escalated"}
+        and "::" in result.target
+        and result.target != except_unit
+        and _unit_file_key(result.target) == file_key
+    ]
+    deaths_by_unit = unit_deaths(state) if ended else {}
     total = 0
-    for result in state.results:
-        target = result.target
-        if "::" not in target or target == except_unit or _unit_file_key(target) != file_key:
-            continue
-        deaths = unit_deaths(state, target).total()
+    for result in ended:
+        deaths = deaths_by_unit[result.target].total()
         if result.status in {"crashed", "timeout"}:
             total += max(deaths, 1)
-        elif result.status == "escalated":
+        else:
             # The last crash could not be assigned to a test. That test runs alone now
             # and counts there.
             total += max(deaths - 1, 0)
