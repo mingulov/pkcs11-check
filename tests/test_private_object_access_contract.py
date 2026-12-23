@@ -23,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKA_PRIVATE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_WRITE_PROTECTED,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
@@ -31,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
+    CKR_SESSION_COUNT,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
@@ -75,13 +77,17 @@ class _Token:
     def C_OpenSession(  # noqa: N802
         self, _slot: int, _flags: int, _app: Any, _notify: Any, out: Any
     ) -> int:
+        if "one_session" in self.bugs:
+            return int(CKR_SESSION_COUNT)
         out._obj.value = next(self.sessions)
         return int(CKR_OK)
 
     def C_CloseSession(self, _sh: int) -> int:  # noqa: N802
         return int(CKR_OK)
 
-    def C_GetTokenInfo(self, _slot: int, _info: Any) -> int:  # noqa: N802
+    def C_GetTokenInfo(self, _slot: int, info: Any) -> int:  # noqa: N802
+        if "write_protected" in self.bugs:
+            info._obj.flags = CKF_WRITE_PROTECTED
         return int(CKR_OK)
 
     def C_CloseAllSessions(self, _slot: int) -> int:  # noqa: N802
@@ -370,6 +376,15 @@ def test_found_data_with_a_sealed_value_is_only_seen(viewer: str) -> None:
 @pytest.mark.parametrize("bug", ["private_not_kept", "owner_cannot_use", "user_finds_nothing"])
 def test_an_unproven_setup_xfails(bug: str) -> None:
     assert _run(_Token(bug), "public", "secret_key") == "xfail"
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize("viewer", _VIEWERS)
+@pytest.mark.parametrize("limit", ["one_session", "write_protected"])
+def test_a_restricted_token_is_skipped(viewer: str, kind: str, limit: str) -> None:
+    token = _Token(limit)
+    assert _run(token, viewer, kind) == "skip"
+    assert not token.objects
 
 
 def test_refused_private_data_xfails() -> None:

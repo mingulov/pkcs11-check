@@ -22,7 +22,7 @@ carry only handle lists, counts and RV names -- never key material.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from ctypes import byref
 from dataclasses import dataclass
 from typing import Any
@@ -30,6 +30,7 @@ from typing import Any
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.rv import is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -146,11 +147,14 @@ def observe_exact_search(
     template_attrs: Mapping[Any, Any],
     *,
     label: str,
+    known: Iterable[int] = (),
 ) -> ExactSearchObservation:
     """Run one template search to exhaustion and record any defect.
 
     Never raises for a provider outcome: failures come back on
     ``ExactSearchObservation.record`` so the sibling leg is still observed.
+    Pass the handles the verdict is about as ``known``: a module may return
+    an object under a new handle.
     """
     tmpl = template_from_dict({int(k): v for k, v in template_attrs.items()})
     rv_init = int(rs.raw.C_FindObjectsInit(rs.sh, tmpl.ptr, tmpl.count))
@@ -239,6 +243,7 @@ def observe_exact_search(
             label=label,
             detail={"session": int(rs.sh), "handles_seen": found},
         )
+    found = with_known_handles(rs.raw, int(rs.sh), found, known)
     if record is not None:
         # Incomplete search: full membership stays unevaluated, but the
         # delivered pages are preserved for proved-hit checks. Preserve
@@ -365,15 +370,16 @@ def separate_search_records(
     """
     derived_handle, derived_bytes = derived
     original_handle, original_bytes = original
+    both = (derived_handle, original_handle)
     base = {
         CKA_CLASS: CKO_PUBLIC_KEY,
         CKA_KEY_TYPE: CKK_EC,
     }
     exact_d = observe_exact_search(
-        rs, {**base, attr: derived_bytes}, label=f"{label}:{attr_name}:derived"
+        rs, {**base, attr: derived_bytes}, label=f"{label}:{attr_name}:derived", known=both
     )
     exact_o = observe_exact_search(
-        rs, {**base, attr: original_bytes}, label=f"{label}:{attr_name}:original"
+        rs, {**base, attr: original_bytes}, label=f"{label}:{attr_name}:original", known=both
     )
     records = [
         expected_among_record(exact_d, derived_handle, label=f"{label}:{attr_name}:derived"),
@@ -396,6 +402,7 @@ def separate_search_records(
                     rs,
                     {**base, attr: flip_last_byte(derived_bytes)},
                     label=f"{label}:{attr_name}:changed",
+                    known=both,
                 ),
                 "shared",
             )
@@ -426,6 +433,7 @@ def separate_search_records(
                         rs,
                         {**base, attr: flipped},
                         label=f"{label}:{attr_name}:changed:{role}",
+                        known=both,
                     ),
                     role,
                 )
@@ -458,8 +466,9 @@ def check_exact_and_changed_search(
     the changed-value control (identical except the tested value) must
     not. Both legs always run so neither can hide the other's defect.
     """
-    exact = observe_exact_search(rs, exact_template, label=f"{label}:exact")
-    changed = observe_exact_search(rs, changed_template, label=f"{label}:changed")
+    known = (expected_handle,)
+    exact = observe_exact_search(rs, exact_template, label=f"{label}:exact", known=known)
+    changed = observe_exact_search(rs, changed_template, label=f"{label}:changed", known=known)
     C.raise_strongest(
         [
             record

@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SERIAL_NUMBER,
     CKA_SUBJECT,
     CKA_VALUE,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases import test_data_objects as data
@@ -54,6 +55,7 @@ class _Cursor:
                 C_FindObjects=self.advance,
                 C_FindObjectsFinal=self.finish,
                 C_DestroyObject=self.destroy,
+                C_GetAttributeValue=lambda *_args: int(CKR_OBJECT_HANDLE_INVALID),
             ),
         )
 

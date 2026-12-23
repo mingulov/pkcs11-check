@@ -352,8 +352,9 @@ def test_every_thread_digests_long_messages_repeatedly(monkeypatch: pytest.Monke
     library = _Library()
     assert _run(monkeypatch, library) == "pass"
     per_session = {s: [m for m in library.messages if m[0] == s] for s in range(1, 6)}
-    assert [len(calls) for calls in per_session.values()] == [5] * 5
-    assert {length for _s, length, _head in library.messages} == {probe.MESSAGE_BYTES}
+    assert [len(calls) for calls in per_session.values()] == [6, 5, 5, 5, 5]  # one is a trial
+    lengths = [length for _s, length, _head in library.messages]
+    assert lengths[0] == probe.TRIAL_BYTES and set(lengths[1:]) == {probe.MESSAGE_BYTES}
     assert probe.MESSAGE_BYTES >= 64 * 1024
 
 
@@ -362,7 +363,26 @@ def test_the_time_budget_bounds_a_slow_library(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(probe, "THREADED_BUDGET", 0.0)
     library = _Library()
     assert _run(monkeypatch, library) == "pass"
-    assert len(library.messages) == 1 + probe.THREADS
+    assert len(library.messages) == 2 + probe.THREADS
+
+
+def test_a_slow_library_gets_shorter_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At 20 KB/s five digests of 256 KiB would take a minute, which looks like a hang."""
+    monkeypatch.setattr(probe, "CONTROL_BUDGET", 0.0)
+    monkeypatch.setattr(probe, "THREADED_BUDGET", 0.0)
+    monkeypatch.setattr(probe, "MESSAGE_SECONDS", 0.4)
+    library, one_at_a_time = _Library(), threading.Lock()
+    digest = library.C_Digest
+
+    def slow(session: int, data: Any, length: int, out: Any, size: Any) -> int:
+        with one_at_a_time:
+            time.sleep(length / 20_000)
+        return digest(session, data, length, out, size)
+
+    monkeypatch.setattr(library, "C_Digest", slow)
+    assert _run(monkeypatch, library) == "pass"
+    lengths = {length for _s, length, _head in library.messages}
+    assert max(lengths) <= 0.4 * 20_000 and min(lengths) == probe.TRIAL_BYTES
 
 
 @pytest.mark.parametrize("sessions", [2, 3])

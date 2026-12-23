@@ -19,6 +19,7 @@ from pkcs11_check.raw.bootstrap import (
 )
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
+    destroy_labeled,
     destroy_quietly,
     digest_single,
     find_objects,
@@ -185,7 +186,6 @@ class TestSessionObjectLifecycle:
             found = find_objects(rs.raw, s2, tmpl)
             assert len(found) >= 1, "Token object disappeared after session close"
             # Cleanup
-            for h in found:
-                destroy_quietly(rs.raw, s2, h)
+            destroy_labeled(rs.raw, s2, found, label)
         finally:
             close_session_quietly(rs.raw, s2)

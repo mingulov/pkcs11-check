@@ -19,6 +19,7 @@ from pkcs11_check.raw.bootstrap import open_session as _raw_open_session
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_labeled,
     destroy_quietly,
     find_object_witnesses,
     find_objects,
@@ -261,7 +262,8 @@ class TestDataObjectSearch:
                     continue
                 labels.append(found_label)
             if not label_omitted:
-                assert label in labels
+                listed = label in labels
+                assert listed, f"{label} is missing from the search"
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
 
@@ -488,6 +490,5 @@ class TestDataObjectToken:
             assert value == b"persistent-data"
         finally:
             # Cleanup: destroy all matching objects
-            for fh in _search_by_label(rs.raw, sh2, label):
-                rs.raw.C_DestroyObject(sh2, fh)
+            destroy_labeled(rs.raw, sh2, _search_by_label(rs.raw, sh2, label), label)
             close_session_quietly(rs.raw, sh2)

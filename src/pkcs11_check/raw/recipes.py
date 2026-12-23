@@ -34,6 +34,7 @@ from .pack import (
 )
 from .rng_evidence import observe_rng_flag
 from .rv import CkrAssertionError, ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
+from .same_object import read_or_none, with_known_handles
 from .struct_evidence import observe_written_members
 from .types_std import (
     CK_ATTRIBUTE,
@@ -1070,6 +1071,21 @@ def destroy_quietly(raw: RawPKCS11, session: int, handle: int) -> int | None:
         return None
     except (AttributeError, ctypes.ArgumentError):
         return None
+
+
+def destroy_labeled(
+    raw: RawPKCS11, session: int, found: Iterable[int], label: str | bytes
+) -> list[int]:
+    """Destroy the found objects that show ``label``, and return their handles.
+
+    A search that ignores its template returns the objects of the user too, so a search
+    result alone never proves that an object is ours to destroy.
+    """
+    want = label.encode() if isinstance(label, str) else label
+    ours = [h for h in dict.fromkeys(found) if read_or_none(raw, session, h, CKA_LABEL) == want]
+    for handle in ours:
+        destroy_quietly(raw, session, handle)
+    return ours
 
 
 def encrypt_single(
@@ -2339,11 +2355,13 @@ def find_objects(
     tmpl: Any = None,
     *,
     max_count: int = 256,
+    known: Iterable[int] = (),
 ) -> list[int]:
     """Find objects matching a template.
 
     tmpl can be a TemplateArg from pack.py, or None for all objects.
-    Returns a list of object handles.
+    Returns a list of object handles. An object whose handle is in ``known`` comes back
+    with that handle, also when the module returns it under a new one.
     """
     if tmpl is not None:
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
@@ -2369,7 +2387,7 @@ def find_objects(
     rv = raw.C_FindObjectsFinal(session)
     expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal")
 
-    return [handles[i] for i in range(found.value)]
+    return with_known_handles(raw, session, handles[: found.value], known)
 
 
 _FIND_EXHAUSTIVE_PAGE_SIZE = 256
@@ -2408,6 +2426,7 @@ def find_objects_exhaustive(
     *,
     page_size: int = _FIND_EXHAUSTIVE_PAGE_SIZE,
     max_pages: int = _FIND_EXHAUSTIVE_MAX_PAGES,
+    known: Iterable[int] = (),
 ) -> list[int]:
     """Find every matching object by paging to the terminating empty page.
 
@@ -2415,6 +2434,8 @@ def find_objects_exhaustive(
     ordinary callers. This inventory helper is for before/after deltas:
     a short page is never exhaustion, a reported count above capacity
     fails before indexing, and the search is finalized on error paths.
+    An inventory taken after an operation passes the handles from before it, and the one
+    the operation returned, as ``known`` (see ``find_objects``).
     """
     out: list[int] = []
 
@@ -2423,7 +2444,7 @@ def find_objects_exhaustive(
         return False
 
     _walk_object_search(raw, session, tmpl, page_size, max_pages, collect)
-    return out
+    return with_known_handles(raw, session, out, known)
 
 
 def find_object_witnesses(
@@ -2466,7 +2487,7 @@ def find_object_witnesses(
     _walk_object_search(raw, session, tmpl, page_size, max_pages, sufficient)
     if targets and not remaining:
         return list(targets)
-    return list(seen)
+    return with_known_handles(raw, session, seen, targets)
 
 
 def _walk_object_search(

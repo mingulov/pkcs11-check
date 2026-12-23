@@ -38,6 +38,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -766,7 +767,7 @@ class TestFindObjectsErrors:
                     ),
                 )
 
-            assert handle in found, (
+            assert handle in with_known_handles(rs.raw, rs.sh, found, (handle,)), (
                 "C_FindObjectsInit(NULL_PTR, 0) did not match a session object "
                 "created before the search"
             )

@@ -1249,9 +1249,16 @@ def test_cli_text_g3_sentinel_byte_identical(tmp_path: Path) -> None:
             "4 test(s) left out by the crash limit",
         ),
         (
-            {"shards": {"plan": {"missing_nodeids": ["b.py::t", "b.py::u"]}}},
+            {
+                "shards": {
+                    "plan": {
+                        "missing_nodeids": ["b.py::t", "b.py::u"],
+                        "excluded_nodeids": ["c.py::t"],
+                    }
+                }
+            },
             0,
-            "2 test(s) in missing shards",
+            "2 test(s) in missing shards, 1 test(s) in shards that were not merged",
         ),
         ({}, 0, "the number of missing tests is not known"),
     ],

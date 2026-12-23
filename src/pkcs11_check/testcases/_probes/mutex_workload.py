@@ -54,8 +54,11 @@ from pkcs11_check.testcases._probes.session import (
 
 THREADS = 4
 DIGESTS = 50
-# A message long enough for the calls of different threads to overlap.
+# A message long enough for the calls of different threads to overlap. A slow module gets
+# shorter ones: digests of about one second overlap as well and end long before the timeout.
 MESSAGE_BYTES = 256 * 1024
+TRIAL_BYTES = 4 * 1024
+MESSAGE_SECONDS = 1.0
 MESSAGES = 4
 # Seconds after which no further digest starts, to stay well inside the probe timeout.
 CONTROL_BUDGET = 5.0
@@ -186,12 +189,12 @@ class _InFlight:
             self.running -= 1
 
 
-def _messages(worker: int) -> list[tuple[Any, bytes]]:
+def _messages(worker: int, length: int) -> list[tuple[Any, bytes]]:
     """Distinct long inputs of one worker, with the digests they must give."""
     made = []
     for number in range(MESSAGES):
         head = f"worker {worker} message {number};".encode()
-        data = (head * (MESSAGE_BYTES // len(head) + 1))[:MESSAGE_BYTES]
+        data = (head * (length // len(head) + 1))[:length]
         buffer = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
         made.append((buffer, hashlib.sha256(data).digest()))
     return made
@@ -227,8 +230,14 @@ def _digest_in_session(
             report["wrong"] += 1
 
 
-def _workload(raw: Any, slot: int, threads: int, budget: float) -> dict[str, Any]:
-    """Digest in up to ``threads`` sessions at once; fewer if the token has no more."""
+def _workload(
+    raw: Any, slot: int, threads: int, budget: float, length: int | None = None
+) -> dict[str, Any]:
+    """Digest in up to ``threads`` sessions at once; fewer if the token has no more.
+
+    Without a ``length`` one short digest is timed first, and the messages get the length
+    that suits the module.
+    """
     sessions: list[int] = []
     errors: set[str] = set()
     for _ in range(threads):
@@ -241,14 +250,26 @@ def _workload(raw: Any, slot: int, threads: int, budget: float) -> dict[str, Any
     reports: list[dict[str, Any]] = [
         {"errors": [], "wrong": 0, "digests": 0, "done": False} for _ in sessions
     ]
-    inputs = [_messages(worker) for worker in range(len(sessions))]
-    start = threading.Barrier(max(len(sessions), 1), timeout=START_TIMEOUT)
     calls = _InFlight()
+    trial: dict[str, Any] = {"errors": [], "wrong": 0, "digests": 0}
+    if length is None:
+        length = MESSAGE_BYTES
+        if sessions:
+            started = time.monotonic()
+            _digest_in_session(raw, sessions[0], _messages(0, TRIAL_BYTES), started, calls, trial)
+            spent = max(time.monotonic() - started, 1e-6) / max(trial["digests"], 1)
+            suits = int(TRIAL_BYTES * MESSAGE_SECONDS / spent)
+            length = min(MESSAGE_BYTES, max(TRIAL_BYTES, suits))
+    inputs = [_messages(worker, length) for worker in range(len(sessions))]
+    start = threading.Barrier(max(len(sessions), 1), timeout=START_TIMEOUT)
 
     def run(worker: int) -> None:
         start.wait()
         deadline = time.monotonic() + budget
-        _digest_in_session(raw, sessions[worker], inputs[worker], deadline, calls, reports[worker])
+        if not trial["errors"]:
+            _digest_in_session(
+                raw, sessions[worker], inputs[worker], deadline, calls, reports[worker]
+            )
         reports[worker]["done"] = True
 
     pool = [threading.Thread(target=run, args=(worker,)) for worker in range(len(sessions))]
@@ -263,9 +284,12 @@ def _workload(raw: Any, slot: int, threads: int, budget: float) -> dict[str, Any
         if rv != CKR_OK:
             errors.add(f"C_CloseSession:{ckr_name(rv)}")
     return {
-        "errors": sorted(errors | {error for report in reports for error in report["errors"]}),
-        "wrong": sum(report["wrong"] for report in reports),
+        "errors": sorted(
+            errors | {error for report in (trial, *reports) for error in report["errors"]}
+        ),
+        "wrong": sum(report["wrong"] for report in (trial, *reports)),
         "digests": sum(report["digests"] for report in reports),
+        "message_bytes": length,
         "sessions": len(sessions),
         "overlapped": calls.overlapped,
     }
@@ -316,7 +340,8 @@ def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
                 print("NO_MECHANISM")
                 return
             report["control"] = _control(ctx)
-            report["threaded"] = _workload(raw, ctx.slot_id, THREADS, THREADED_BUDGET)
+            length = report["control"]["message_bytes"]
+            report["threaded"] = _workload(raw, ctx.slot_id, THREADS, THREADED_BUDGET, length)
             report["final"] = int(raw.C_Finalize(None))
             finalized = True
         finally:

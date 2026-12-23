@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sys
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from ctypes import byref
 from typing import Any, NoReturn
@@ -37,6 +37,7 @@ from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
     derive_key,
+    destroy_labeled,
     destroy_quietly,
     find_objects,
     find_objects_exhaustive,
@@ -49,6 +50,7 @@ from pkcs11_check.raw.recipes import (
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_SESSION_INFO,
@@ -177,8 +179,7 @@ def _label_template(label: str) -> Any:
 
 def _cleanup_label(rs: Any, sh: int, label: str) -> None:
     """Destroy all objects matching ``label`` on the given session."""
-    for h in find_objects(rs.raw, sh, _label_template(label)):
-        destroy_quietly(rs.raw, sh, h)
+    destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, _label_template(label)), label)
 
 
 def _read_private_claim(
@@ -790,7 +791,14 @@ def _qc10a_setup_failed(
     """
     rv = int(exc.rv)
     after = _qc10a_after_inventory_or_judge(
-        rs, sh, rv=rv, handle=0, label=purpose, operation=operation, leg="setup"
+        rs,
+        sh,
+        rv=rv,
+        handle=0,
+        label=purpose,
+        operation=operation,
+        leg="setup",
+        before=before,
     )
     _qc10a_judge_refusal_ownership(
         rs,
@@ -1011,6 +1019,7 @@ def _qc10a_setup_unwrap_pair(
             label=f"{label} KEK setup",
             operation="C_GenerateKey",
             leg="positive",
+            before=setup_before,
         )
         _qc10a_judge_setup_success(
             rs,
@@ -1052,6 +1061,7 @@ def _qc10a_setup_unwrap_pair(
             label=f"{label} target setup",
             operation="C_GenerateKey",
             leg="positive",
+            before=setup_before,
         )
         _qc10a_judge_setup_success(
             rs,
@@ -1087,6 +1097,7 @@ def _qc10a_setup_unwrap_pair(
             label=f"{label} wrap setup",
             operation="C_WrapKey",
             leg="positive",
+            before=setup_before,
         )
         _qc10a_judge_wrap_setup_success(
             before=setup_before,
@@ -1146,10 +1157,12 @@ class _Qc10aRestorationError(Exception):
         self.detail = detail
 
 
-def _qc10a_sweep_find(rs: Any, sh: int, tmpl: Any, *, label: str, what: str) -> list[int]:
+def _qc10a_sweep_find(
+    rs: Any, sh: int, tmpl: Any, *, label: str, what: str, known: Iterable[int] = ()
+) -> list[int]:
     """One sweep inventory: a failed find upgrades the pass, never passes silently."""
     try:
-        return find_objects_exhaustive(rs.raw, sh, tmpl)
+        return find_objects_exhaustive(rs.raw, sh, tmpl, known=known)
     except CkrAssertionError as exc:
         inv_rv = int(exc.rv)
         if not _qc10a_is_clean(inv_rv):
@@ -1216,8 +1229,7 @@ def _qc10a_sweep_restored_user(
             rs, sh, _label_template(attempt_label), label=label, what="armed-label"
         )
         if found:
-            for leaked in found:
-                destroy_quietly(rs.raw, sh, leaked)
+            destroy_labeled(rs.raw, sh, found, attempt_label)
             C.fail_as(
                 "self_contradiction",
                 kind="policy",
@@ -1236,7 +1248,7 @@ def _qc10a_sweep_restored_user(
                     "SO session (found by the post-restoration sweep)"
                 ),
             )
-    full = _qc10a_sweep_find(rs, sh, None, label=label, what="full-remainder")
+    full = _qc10a_sweep_find(rs, sh, None, label=label, what="full-remainder", known=before)
     remainder = sorted(set(full) - {int(handle) for handle in before})
     if remainder:
         C.xfail_as(
@@ -1489,6 +1501,7 @@ def _qc10a_after_inventory_or_judge(
     label: str,
     operation: str,
     leg: str,
+    before: list[int] | tuple[int, ...] = (),
 ) -> list[int]:
     """After-inventory preserving known failures (acceptance, undefined RV).
 
@@ -1500,7 +1513,7 @@ def _qc10a_after_inventory_or_judge(
     is an unproved-creation xfail, never a pass.
     """
     try:
-        return find_objects_exhaustive(rs.raw, sh)
+        return find_objects_exhaustive(rs.raw, sh, known=(*before, *returned(rv, handle)))
     except CkrAssertionError as exc:
         inv_rv = int(exc.rv)
         detail: dict[str, Any] = {
@@ -1716,7 +1729,7 @@ def _qc10a_prove_source_visible(
     so invisibility xfails the leg before any attempt runs.
     """
     try:
-        found = find_objects(rs.raw, so_sh, _label_template(source_label))
+        found = find_objects(rs.raw, so_sh, _label_template(source_label), known=(int(source),))
     except CkrAssertionError as exc:
         _qc10a_premise_refusal(
             int(exc.rv), operation="C_FindObjects", label=f"{label}: source visibility"
@@ -1777,7 +1790,14 @@ def _qc10a_run_positive_leg(
     else:
         _qc10a_note_primary(scope, f"{operation} refused with {ckr_name(rv)}", rv)
     after = _qc10a_after_inventory_or_judge(
-        rs, sh, rv=rv, handle=handle, label=label, operation=operation, leg="positive"
+        rs,
+        sh,
+        rv=rv,
+        handle=handle,
+        label=label,
+        operation=operation,
+        leg="positive",
+        before=before,
     )
     if rv != int(CKR_OK):
         _qc10a_judge_refusal_ownership(
@@ -1999,7 +2019,14 @@ def _qc10a_run_negative_leg(
     else:
         _qc10a_note_primary(scope, f"{operation} refused with {ckr_name(rv)}", rv)
     after = _qc10a_after_inventory_or_judge(
-        rs, sh, rv=rv, handle=handle, label=label, operation=operation, leg="negative"
+        rs,
+        sh,
+        rv=rv,
+        handle=handle,
+        label=label,
+        operation=operation,
+        leg="negative",
+        before=before,
     )
     if rv == int(CKR_OK):
         _qc10a_judge_negative_acceptance(
@@ -2361,6 +2388,7 @@ class TestSOPrivateCreation:
                 label=f"{label} source setup",
                 operation="C_CreateObject",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,
@@ -2507,6 +2535,7 @@ class TestSOPrivateCreation:
                 label=f"{label} base setup",
                 operation="C_GenerateKey",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,
@@ -2729,6 +2758,7 @@ class TestUserPrivateCreationControls:
                 label=f"{label} source setup",
                 operation="C_CreateObject",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,
@@ -2833,6 +2863,7 @@ class TestUserPrivateCreationControls:
                 label=f"{label} base setup",
                 operation="C_GenerateKey",
                 leg="positive",
+                before=setup_before,
             )
             _qc10a_judge_setup_success(
                 rs,

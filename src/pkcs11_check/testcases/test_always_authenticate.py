@@ -978,6 +978,7 @@ def _qc10b_setup_inventory_or_xfail(
     pending_op_rv: int | None = None,
     pending_operation: str = "C_GenerateKeyPair",
     pending_label: str | None = None,
+    known: tuple[int, ...] = (),
 ) -> list[int]:
     """Setup inventory: clean refusal xfails the premise, undefined fails.
 
@@ -989,7 +990,7 @@ def _qc10b_setup_inventory_or_xfail(
     protocol violation propagates as a loud plugin-gate failure, never masked.
     """
     try:
-        return find_objects_exhaustive(rs.raw, rs.sh)
+        return find_objects_exhaustive(rs.raw, rs.sh, known=known)
     except CkrAssertionError as exc:
         rv = int(exc.rv)
         if pending_op_rv is not None and not _qc10b_is_clean(pending_op_rv):
@@ -1091,6 +1092,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             pending_op_rv=int(exc.rv),
             pending_operation="C_GenerateKeyPair",
             pending_label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+            known=tuple(before),
         )
         proved, unproved = partition_proved_new(
             rs.raw,
@@ -1218,7 +1220,9 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 "handle for both halves; the handback is contradictory, left alone"
             ),
         )
-    after = _qc10b_setup_inventory_or_xfail(rs, phase="setup-after", label=setup_label)
+    after = _qc10b_setup_inventory_or_xfail(
+        rs, phase="setup-after", label=setup_label, known=(*before, int(pub), int(priv))
+    )
     proved, unproved = partition_proved_new(
         rs.raw,
         rs.sh,

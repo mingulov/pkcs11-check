@@ -1478,7 +1478,7 @@ def test_policy_leak_cleanup_leaves_marked_label_handle_alive(
     assert int(CKA_LABEL) in {int(at) for at in result.unproved_delivery}
     assert result[CKA_LABEL] != "attempt", "the marked label must differ"
     monkeypatch.setattr(recipes, "read_attributes", lambda *_args, **_kw: result)
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 7])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 7])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(XFailed, match="zero-delta unproved"):
@@ -1731,7 +1731,7 @@ def test_pair_completion_caller_leaves_vetoed_mate_alive(
     )
     by_handle = {9: anchor, 10: mate}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9, 10])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9, 10])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(Failed, match="leaked object"):
@@ -1800,7 +1800,7 @@ def test_pair_completion_caller_leaves_clean_cross_labeled_mate_alive(
     assert mate[CKA_LABEL] == "pub", "the cross label must read clean"
     by_handle = {9: anchor, 10: mate}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9, 10])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9, 10])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(Failed, match="leaked object"):
@@ -1859,7 +1859,7 @@ def test_pair_completion_cross_labeled_mate_vetoed_despite_union_match(
     assert mate[CKA_VALUE] == shared, "the shared value must read clean"
     by_handle = {9: anchor, 10: mate}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9, 10])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9, 10])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(Failed, match="leaked object"):
@@ -2023,7 +2023,7 @@ def test_swap_normalized_leak_proves_via_label(
     assert leaked[CKA_VALUE] == value, "the attempt value must read clean"
     by_handle = {9: leaked}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(Failed, match="leaked object"):
@@ -2086,7 +2086,7 @@ def test_cross_spec_identity_still_vetoed_despite_identities(
     assert mate[CKA_LABEL] == "pub", "the cross label must read clean"
     by_handle = {9: anchor, 10: mate}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9, 10])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9, 10])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(Failed, match="leaked object"):
@@ -2165,7 +2165,7 @@ def test_unwrap_real_identity_leak_proves_via_label(
     assert leaked[CKA_LABEL] == label, "the attempt label must read clean"
     by_handle = {9: leaked}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(Failed, match="leaked object"):
@@ -2228,7 +2228,7 @@ def test_create_generic_secret_leak_proves_via_label(
     assert leaked[CKA_VALUE] == value, "the attempt value must read clean"
     by_handle = {9: leaked}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(Failed, match="leaked object"):
@@ -2282,7 +2282,7 @@ def test_genkey_generic_secret_leak_proves_via_label(monkeypatch: pytest.MonkeyP
     assert leaked[CKA_LABEL] == label, "the attempt label must read clean"
     by_handle = {9: leaked}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(Failed, match="leaked object"):
@@ -2342,7 +2342,7 @@ def test_swap_unlabeled_coherent_value_stays_unproved(
     assert candidate[CKA_VALUE] == value, "the fixture value must read clean"
     by_handle = {9: candidate}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(XFailed, match="unproved"):
@@ -2397,7 +2397,7 @@ def test_swap_marked_matching_coherent_stays_unproved(
     assert candidate[CKA_VALUE] == value, "the fixture value must read clean"
     by_handle = {9: candidate}
     monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
-    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs, _known=(): [1, 9])
     raw = _DestroyRecorder()
     rs = SimpleNamespace(raw=raw, sh=1)
     with pytest.raises(XFailed, match="unproved"):

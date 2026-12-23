@@ -222,8 +222,9 @@ class TestSessionObjects:
             # missing label belonged to "multi-1"/"multi-2", so it must disable only this
             # dependent oracle, not surface as a hard AssertionError (contract rule 4).
             if not label_omitted:
-                assert "multi-1" in labels
-                assert "multi-2" in labels
+                # Not the labels found: they may be those of the user.
+                missing = [name for name in ("multi-1", "multi-2") if name not in labels]
+                assert missing == [], "objects missing from the search"
         finally:
             destroy_quietly(rs.raw, rs.sh, k1)
             if k2:
