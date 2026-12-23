@@ -17,11 +17,9 @@ _WITHOUT_VECTORS = {
     "CKM_BLAKE2B_256",
     "CKM_BLAKE2B_384",
     "CKM_BLAKE2B_512",
-    # No published value: the first two have no public specification or need a key,
-    # and the result of the last one depends on the parameter set of the module.
+    # The first has no public specification, and the result of the second depends on a key.
     "CKM_FASTHASH",
     "CKM_ML_DSA_EXTERNAL_MU_GEN",
-    "CKM_GOSTR3411",
 }
 
 

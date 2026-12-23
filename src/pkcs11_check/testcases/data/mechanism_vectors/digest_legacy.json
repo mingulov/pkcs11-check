@@ -1,5 +1,5 @@
 {
-  "mechanism": "CKM_MD2 / CKM_MD5 / CKM_RIPEMD128 / CKM_RIPEMD160",
+  "mechanism": "CKM_MD2 / CKM_MD5 / CKM_RIPEMD128 / CKM_RIPEMD160 / CKM_GOSTR3411",
   "family": "digest_legacy",
   "key_type": null,
   "source": "published test values, see each vector",
@@ -111,6 +111,33 @@
       "digest_hex": "9b752e45573d4b39f4dbd3323cab82bf63326bfb",
       "digest_len": 20,
       "source": "Dobbertin, Bosselaers, Preneel: RIPEMD-160, A Strengthened Version of RIPEMD"
+    },
+    {
+      "id": "GOSTR3411_empty",
+      "type": "positive",
+      "mechanism_name": "CKM_GOSTR3411",
+      "input_hex": "",
+      "digest_hex": "981e5f3ca30c841487830f84fb433e13ac1101569b9c13584ac483234cd656c0",
+      "digest_len": 32,
+      "source": "RFC 5831 with the parameter set id-GostR3411-94-CryptoProParamSet of RFC 4357"
+    },
+    {
+      "id": "GOSTR3411_abc",
+      "type": "positive",
+      "mechanism_name": "CKM_GOSTR3411",
+      "input_hex": "616263",
+      "digest_hex": "b285056dbf18d7392d7677369524dd14747459ed8143997e163b2986f92fd42c",
+      "digest_len": 32,
+      "source": "RFC 5831 with the parameter set id-GostR3411-94-CryptoProParamSet of RFC 4357"
+    },
+    {
+      "id": "GOSTR3411_80_digits",
+      "type": "positive",
+      "mechanism_name": "CKM_GOSTR3411",
+      "input_hex": "3132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930",
+      "digest_hex": "6bc7b38989b28cf93ae8842bf9d752905910a7528a61e5bce0782de43e610c90",
+      "digest_len": 32,
+      "source": "RFC 5831 with the parameter set id-GostR3411-94-CryptoProParamSet of RFC 4357"
     }
   ]
 }
