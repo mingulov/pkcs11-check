@@ -7,6 +7,7 @@ PKCS#11 operations. A recipe must be mentally expandable to its raw calls.
 from __future__ import annotations
 
 import ctypes
+import datetime
 import hashlib
 import os
 import sys
@@ -23,6 +24,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
+from .known_state import KeyRules, key_facts, key_for, key_rules
 from .metadata_std import MECHANISM_NAMES
 from .pack import (
     PackedMechanism,
@@ -33,8 +35,15 @@ from .pack import (
     template_ptr_count,
 )
 from .rng_evidence import observe_rng_flag
-from .rv import CkrAssertionError, ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
+from .rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from .same_object import read_or_none, with_known_handles
+from .shared_objects import looks_random, note_object
 from .struct_evidence import observe_written_members
 from .types_std import (
     CK_ATTRIBUTE,
@@ -48,6 +57,7 @@ from .types_std import (
     CK_UNAVAILABLE_INFORMATION_32,
     CK_VERSION,
     CKA,
+    CKA_ALLOWED_MECHANISMS,
     CKA_BASE,
     CKA_CLASS,
     CKA_COEFFICIENT,
@@ -60,6 +70,7 @@ from .types_std import (
     CKA_EXTRACTABLE,
     CKA_GOSTR3410_PARAMS,
     CKA_GOSTR3411_PARAMS,
+    CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
@@ -605,6 +616,126 @@ def pack_attrs(
     ]
 
 
+#: Numbers of a key: two ordinary ones of one length are the same request.
+_KEY_NUMBERS = frozenset(
+    int(attr)
+    for attr in (
+        CKA_VALUE,
+        CKA_EC_POINT,
+        CKA_MODULUS,
+        CKA_PRIVATE_EXPONENT,
+        CKA_PRIME_1,
+        CKA_PRIME_2,
+        CKA_EXPONENT_1,
+        CKA_EXPONENT_2,
+        CKA_COEFFICIENT,
+    )
+)
+_NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
+#: What tells one kind of key from another: its type, and its size or curve.
+_KEY_KIND = (CKA_KEY_TYPE, CKA_EC_PARAMS, CKA_PARAMETER_SET)
+
+
+def _is_ordinary(value: bytes) -> bool:
+    """Whether ``value`` is no weak key: it looks random and none of its parts repeats.
+
+    The semi-weak DES keys have at most four different bytes in eight.
+    """
+    parts = [value[i : i + 8] for i in range(0, len(value), 8)]
+    if any(len(part) == 8 and len({byte & 0xFE for byte in part}) <= 4 for part in parts):
+        return False
+    return looks_random(value) and len(set(parts)) == len(parts)
+
+
+def _describe_value(attr: int, given: Any, is_key: bool) -> object:
+    """``given`` in one form, however it was written: a name of a number is that number."""
+    if isinstance(given, ctypes.Structure | ctypes.Array | bytearray):
+        given = bytes(given)
+    elif isinstance(given, str):
+        given = given.encode()
+    elif isinstance(given, datetime.date):
+        given = given.strftime("%Y%m%d").encode()
+    if isinstance(given, bytes):
+        if attr in _NAMES:
+            return ("named", len(given) > 0, len(given) > 64)
+        if is_key and attr in _KEY_NUMBERS and looks_random(given):
+            return len(given)
+        # Never the bytes themselves: they may be a key.
+        return hashlib.sha256(given).hexdigest()
+    if isinstance(given, list | tuple):
+        return tuple(_describe_value(attr, each, is_key) for each in given)
+    if isinstance(given, int) and not isinstance(given, bool):
+        return int(given)
+    return repr(given)
+
+
+def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]:
+    """What a module decides on when it is asked for a key or object with ``templates``.
+
+    Two ordinary keys of one type, size and set of attributes are the same request.
+    """
+    return tuple(
+        tuple(
+            sorted(
+                (int(attr), _describe_value(int(attr), given, CKA_KEY_TYPE in (each or {})))
+                for attr, given in (each or {}).items()
+            )
+        )
+        for each in templates
+    )
+
+
+def _plain(value: Any) -> object:
+    """``value`` as a number or bytes, however it was written; None for anything else."""
+    if isinstance(value, bytes):
+        return value
+    return int(value) if isinstance(value, int) else None
+
+
+def _note_key(
+    origin: str,
+    handle: int,
+    *templates: Mapping[Any, Any] | None,
+    policy: Mapping[Any, Any] | None = None,
+) -> None:
+    """Remember the key that ``origin`` made: its type and size, and all its attributes.
+
+    ``policy`` says what it may be used for if ``templates`` do not: the size of a private
+    key is in the template of its public key, but its uses are not.
+    """
+    attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
+    size: object = None
+    for attr, bits in ((CKA_MODULUS_BITS, 1), (CKA_VALUE_LEN, 8)):
+        given = attrs.get(attr)
+        if isinstance(given, bytes):
+            given = int.from_bytes(given, sys.byteorder)
+        if isinstance(given, int):
+            size = given * bits
+    for attr in (CKA_MODULUS, CKA_VALUE):
+        given = attrs.get(attr)
+        if size is None and isinstance(given, bytes):
+            size = len(given) * 8
+    if CKA_EC_PARAMS in attrs:
+        size = None  # the curve says it, for both keys of a pair
+    exponent = attrs.get(CKA_PUBLIC_EXPONENT)
+    if isinstance(exponent, bytes):
+        exponent = int.from_bytes(exponent, "big")
+    value = attrs.get(CKA_VALUE)
+    ordinary = not isinstance(value, bytes) or _is_ordinary(value)
+    rules = templates if policy is None else (policy,)
+    given_as = {int(attr): value for each in rules for attr, value in (each or {}).items()}
+    kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
+    key_facts[int(handle)] = (*kind, size, exponent, ordinary)
+    allowed = given_as.get(int(CKA_ALLOWED_MECHANISMS))
+    # A list in a form that is not read here allows nothing for sure.
+    listed = allowed if isinstance(allowed, list | tuple) else ()
+    key_rules[int(handle)] = KeyRules(
+        uses=frozenset(attr for attr, value in given_as.items() if value == 1),
+        mechanisms=None if allowed is None else frozenset(int(each) for each in listed),
+        whole=(origin, describe_request(*templates, policy)),
+    )
+
+
 def gen_aes_key(
     raw: RawPKCS11,
     sh: int,
@@ -628,7 +759,9 @@ def gen_aes_key(
     key = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
+    attrs = {**_defaults, CKA_VALUE_LEN: bits // 8}
+    expect_rv(rv, CKR_OK, request=("C_GenerateKey", int(mechanism), describe_request(attrs)))
+    _note_key("C_GenerateKey", key.value, attrs)
     return key.value
 
 
@@ -661,7 +794,33 @@ def gen_keypair(
         byref(pub_handle),
         byref(priv_handle),
     )
-    expect_rv(rv, CKR_OK)
+    fixed = [
+        {
+            int(attr.attribute.type): ctypes.string_at(
+                attr.attribute.pValue, attr.attribute.ulValueLen
+            )
+            for attr in base
+        }
+        for base in (pub_base, priv_base)
+    ]
+    asked = describe_request(*fixed, public_attrs, private_attrs)
+    expect_rv(rv, CKR_OK, request=("C_GenerateKeyPair", int(mechanism), asked))
+    _note_key(
+        "C_GenerateKeyPair",
+        pub_handle.value,
+        {CKA_KEY_TYPE: int(mechanism)},
+        fixed[0],
+        public_attrs,
+    )
+    kind = {CKA_KEY_TYPE: int(mechanism)}
+    _note_key(
+        "C_GenerateKeyPair",
+        priv_handle.value,
+        kind,
+        fixed[0],
+        public_attrs,
+        policy=private_attrs or {},
+    )
     return pub_handle.value, priv_handle.value
 
 
@@ -781,7 +940,11 @@ def import_secret_key(
     handle = CK_OBJECT_HANDLE(0)
 
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK)
+    sent = {**(attrs or {}), CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
+    asked = ("C_CreateObject", describe_request(sent))
+    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    _note_key("C_CreateObject", handle.value, sent)
+    note_object(session, sent)
 
     return handle.value
 
@@ -1048,7 +1211,10 @@ def create_object(
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK)
+    asked = ("C_CreateObject", describe_request(attrs))
+    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    _note_key("C_CreateObject", handle.value, attrs)
+    note_object(session, attrs)
     return handle.value
 
 
@@ -2349,6 +2515,14 @@ def get_object_size(
     return size.value
 
 
+def _note_repeating_search() -> None:
+    from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+
+    text = "C_FindObjects returned the same handles again instead of ending the search"
+    if all(n.description != text for n in get_notes()):
+        note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_FindObjects")
+
+
 def find_objects(
     raw: RawPKCS11,
     session: int,
@@ -2362,6 +2536,9 @@ def find_objects(
     tmpl can be a TemplateArg from pack.py, or None for all objects.
     Returns a list of object handles. An object whose handle is in ``known`` comes back
     with that handle, also when the module returns it under a new one.
+
+    A module may return fewer objects per call than asked for; only an empty answer ends
+    the search. A module that repeats itself instead is stopped, with a note in the report.
     """
     if tmpl is not None:
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
@@ -2370,10 +2547,18 @@ def find_objects(
     expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
 
     handles = (CK_OBJECT_HANDLE * max_count)()
-    found = CK_ULONG(0)
+    result: list[int] = []
     try:
-        rv = raw.C_FindObjects(session, handles, max_count, byref(found))
-        expect_rv(rv, CKR_OK, operation="C_FindObjects")
+        while len(result) < max_count:
+            found = CK_ULONG(0)
+            rv = raw.C_FindObjects(session, handles, max_count - len(result), byref(found))
+            expect_rv(rv, CKR_OK, operation="C_FindObjects")
+            page = handles[: found.value]
+            if set(page) <= set(result):
+                if page:
+                    _note_repeating_search()
+                break
+            result += page
     except BaseException:
         # C_FindObjects raised after C_FindObjectsInit succeeded: release the
         # active search operation (its terminator is C_FindObjectsFinal) so a
@@ -2387,7 +2572,7 @@ def find_objects(
     rv = raw.C_FindObjectsFinal(session)
     expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal")
 
-    return with_known_handles(raw, session, handles[: found.value], known)
+    return with_known_handles(raw, session, result, known)
 
 
 _FIND_EXHAUSTIVE_PAGE_SIZE = 256
@@ -2963,7 +3148,14 @@ def unwrap_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    expect_rv(rv, CKR_OK)
+    used = key_for("C_UnwrapKey", int(unwrapping_key))
+    asked = ("C_UnwrapKey", int(mech.ck.mechanism), used, describe_request(attrs))
+    details: tuple[object, ...] = (len(wrapped_key), *mech.describe())
+    if CKA_VALUE_LEN not in (attrs or {}):
+        # The size of the wrapped key is not known: under RSA every blob is equally long.
+        details = (*details, hashlib.sha256(wrapped_key).hexdigest())
+    expect_rv(rv, CKR_OK, request=asked, details=details)
+    _note_key("C_UnwrapKey", handle.value, attrs)
     return handle.value
 
 
@@ -2988,7 +3180,10 @@ def derive_key(
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    expect_rv(rv, CKR_OK)
+    used = key_for("C_DeriveKey", int(base_key))
+    asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
+    expect_rv(rv, CKR_OK, request=asked, details=mech.describe())
+    _note_key("C_DeriveKey", handle.value, attrs)
     return handle.value
 
 

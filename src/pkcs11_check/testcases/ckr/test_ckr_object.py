@@ -1083,7 +1083,9 @@ class TestConcatenateSecondKeyClass:
             return handle
 
         def derive(base: int, other: int) -> int:
-            attrs = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_GENERIC_SECRET, **readable}
+            # PKCS#11 v3.2 section 6.43.3: without a type and a length the result is a generic
+            # secret with both values; a generic secret type without a length is an error.
+            attrs = {CKA_CLASS: CKO_SECRET_KEY, **readable}
             param = mech_ulong(mechanism, other)
             handle = derive_key(rs.raw, rs.sh, base, mechanism, attrs, mech_param=param)
             handles.append(handle)

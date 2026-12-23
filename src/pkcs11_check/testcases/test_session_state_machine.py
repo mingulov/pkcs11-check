@@ -2079,6 +2079,7 @@ class TestLoginTypeSpecificity:
     def test_generate_random_without_login(self, p11_raw_session: Any, p11_config: Any) -> None:
         """C_GenerateRandom works in public state (no login required)."""
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs, length=16)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
