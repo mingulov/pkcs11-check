@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases.wycheproof import test_wycheproof_mlkem as subject
@@ -74,9 +75,13 @@ class _Module:
             return int(CKR_DEVICE_ERROR)
         if self.behaviour == "refuses other seeds alone" and seed_only and seed != _SEED:
             return int(CKR_DEVICE_ERROR)
+        if self.behaviour == "incomplete for other seeds" and seed != _SEED:
+            return int(CKR_TEMPLATE_INCOMPLETE)
         if len(seed) != 64 and self.behaviour != "accepts any length":
             if self.behaviour == "refuses length oddly":
                 return int(CKR_FUNCTION_FAILED)
+            if self.behaviour == "refuses length as inconsistent":
+                return int(CKR_TEMPLATE_INCONSISTENT)
             return int(CKR_ATTRIBUTE_VALUE_INVALID)
         value = {"wrong dk": b"\x12" * 2400, "keeps no value": b""}.get(self.behaviour, _DK)
         given = attrs.get(int(CKA_VALUE), value)
@@ -187,7 +192,7 @@ def test_a_correct_module_passes_the_key_derivation_vector() -> None:
             _vector(),
             "needs both, alters the value",
             pytest.fail.Exception,
-            "wrong_result",
+            "self_contradiction",
         ),
         # CKR_ATTRIBUTE_VALUE_INVALID says the value is bad, not that both are required.
         (
@@ -248,6 +253,28 @@ def test_a_token_that_needs_both_attributes_hides_the_derivation() -> None:
 def test_an_unsupported_parameter_set_is_skipped(test: Any) -> None:
     message = _skip_of(test, _vector(), "no such set")
     assert "ML-KEM-768" in message and "CKR_PARAMETER_SET_NOT_SUPPORTED" in message
+
+
+@pytest.fixture
+def _bad_vectors_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bad seed and another set come before the first valid seed of the parameter set."""
+    other_set = {**_vector(seed=b"\x05" * 64), "_parameter_set": 512}
+    vectors = [("bad", _BAD_SEEDS[1]), ("other-set", other_set), ("valid", _vector())]
+    monkeypatch.setattr(subject, "_SEED_VECTORS", vectors)
+
+
+@pytest.mark.usefixtures("_bad_vectors_first")
+@pytest.mark.parametrize("test", [_DECAPS, _KEYGEN])
+def test_one_refused_seed_is_not_a_policy(test: Any) -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _run(test, _OTHER_SEED, "incomplete for other seeds")
+    assert classification.get_records()[-1].reason == "nonspec_reject"
+
+
+@pytest.mark.usefixtures("_bad_vectors_first")
+def test_a_refused_bad_seed_passes() -> None:
+    _run(_DECAPS, _BAD_SEEDS[1], "refuses length as inconsistent")
+    assert classification.get_records() == []
 
 
 def test_every_packaged_family_is_loaded() -> None:

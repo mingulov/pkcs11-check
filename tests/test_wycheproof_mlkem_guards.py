@@ -16,6 +16,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
@@ -241,4 +242,40 @@ def test_mlkem_token_that_needs_the_seed_too_is_skipped(
         assert "CKR_TEMPLATE_INCOMPLETE" in str(skipped)
     else:
         raise AssertionError("not skipped")
+    assert classification.get_records() == []
+
+
+def _control_vectors() -> list[tuple[str, dict[str, Any]]]:
+    """A bad dk and another set come before the first valid dk of the parameter set."""
+    return [
+        ("bad", {**_valid_vector(result="invalid"), "dk": "ff"}),
+        ("other-set", {**_valid_vector(), "dk": "ff", "_parameter_set": 768}),
+        ("valid", _valid_vector()),
+    ]
+
+
+def _refuse_dk_ff(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    def create(*_a: Any, value: bytes, **_k: Any) -> int:
+        if value == b"\xff":
+            raise CkrAssertionError("refused", int(rv))
+        return 1
+
+    monkeypatch.setattr(mlkem, "import_pqc_private_key", create)
+    monkeypatch.setattr(mlkem, "destroy_quietly", lambda *_a, **_k: None)
+    monkeypatch.setattr(mlkem, "_ONE_ATTRIBUTE_CONTROL", {})
+    monkeypatch.setattr(mlkem, "_ALL_MLKEM_VECTORS", _control_vectors())
+    classification.clear()
+
+
+def test_mlkem_one_refused_dk_is_not_a_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    _refuse_dk_ff(monkeypatch, CKR_TEMPLATE_INCOMPLETE)
+    with pytest.raises(pytest.xfail.Exception, match="raw ML-KEM private-key import"):
+        mlkem.test_mlkem_decaps("vector", {**_valid_vector(), "dk": "ff"}, _MlKemSession())
+    assert classification.get_records()[-1].reason == "nonspec_reject"
+
+
+def test_mlkem_refused_bad_dk_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _refuse_dk_ff(monkeypatch, CKR_TEMPLATE_INCONSISTENT)
+    vec = {**_valid_vector(result="invalid", flags=["InvalidDecapsulationKey"]), "dk": "ff"}
+    mlkem.test_mlkem_decaps("vector", vec, _MlKemSession())
     assert classification.get_records() == []

@@ -54,7 +54,11 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_KEM_512,
     CKP_ML_KEM_768,
     CKP_ML_KEM_1024,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
 )
 from pkcs11_check.testcases.conftest import reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
@@ -110,7 +114,15 @@ _MODULUS_OVERFLOW_VECTORS, _SAMPLE_VALID_EK = _load_modulus_overflow_vectors()
 # Cache the raw-ek-import capability probe per parameter set (per test process;
 # isolation runs each file in its own subprocess, so a module global is fine).
 _RAW_EK_IMPORT_OK: dict[int, bool] = {}
-_RAW_EK_REFUSAL: dict[int, int] = {}
+_RAW_EK_REFUSAL: dict[int, tuple[str, CkrAssertionError]] = {}
+
+# Refusals of a valid key that say raw public-key encapsulation is not there.
+_RAW_EK_NOT_SUPPORTED_RVS = (
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
+)
 
 
 def _raw_ek_import_supported(rs: Any, ps_bits: int) -> bool:
@@ -151,7 +163,8 @@ def _raw_ek_import_supported(rs: Any, ps_bits: int) -> bool:
             )[0]
             ok = True
         except CkrAssertionError as exc:
-            _RAW_EK_REFUSAL[ps_bits] = int(exc.rv)
+            operation = "C_CreateObject" if pub is None else "C_EncapsulateKey"
+            _RAW_EK_REFUSAL[ps_bits] = (operation, exc)
         finally:
             if secret is not None:
                 destroy_quietly(rs.raw, rs.sh, secret)
@@ -161,16 +174,28 @@ def _raw_ek_import_supported(rs: Any, ps_bits: int) -> bool:
     return ok
 
 
-def _raw_ek_skip_reason(ps_bits: int) -> str:
-    """Say why :func:`_raw_ek_import_supported` returned False."""
+def _require_raw_ek(rs: Any, ps_bits: int) -> None:
+    """Return when a valid raw ek imports and encapsulates; else skip or record why not."""
+    if _raw_ek_import_supported(rs, ps_bits):
+        return
     if ps_bits not in _SAMPLE_VALID_EK:
-        return (
+        pytest.skip(
             f"ML-KEM-{ps_bits}: test data missing: no valid encapsulation key from "
             f"Wycheproof mlkem_{ps_bits}_encaps_test.json"
         )
-    return (
-        f"ML-KEM-{ps_bits}: module does not support raw encapsulation-key import + "
-        f"encapsulate ({ckr_name(_RAW_EK_REFUSAL[ps_bits])})"
+    operation, exc = _RAW_EK_REFUSAL[ps_bits]
+    if exc.rv in _RAW_EK_NOT_SUPPORTED_RVS:
+        pytest.skip(
+            f"ML-KEM-{ps_bits}: module does not support raw encapsulation-key import + "
+            f"encapsulate ({ckr_name(exc.rv)})"
+        )
+    reject_or_classify(
+        exc,
+        (),
+        label=f"ML-KEM-{ps_bits}: valid raw encapsulation key refused",
+        kind="lifecycle",
+        operation=operation,
+        mechanism="CKM_ML_KEM",
     )
 
 
@@ -189,8 +214,7 @@ def test_mlkem_encaps_modulus_overflow(
 
     ps_bits = vec["_parameter_set"]
     set_params({"mlkem": str(ps_bits)})
-    if not _raw_ek_import_supported(rs, ps_bits):
-        pytest.skip(_raw_ek_skip_reason(ps_bits))
+    _require_raw_ek(rs, ps_bits)
 
     _reject_modulus_overflow_ek(
         rs, ps_bits, bytes.fromhex(vec["ek"]), f"ML-KEM-{ps_bits} ModulusOverflow ek [{vec_id}]"

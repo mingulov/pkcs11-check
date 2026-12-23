@@ -28,6 +28,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_TOKEN_WRITE_PROTECTED,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
 )
 
 # Bad attribute template (create_object, generate_key with wrong attrs)
@@ -117,3 +119,11 @@ DATA_ERRORS = (
 # where the spec says CKR_DATA_LEN_RANGE. If you see GeneralError for
 # data operations, it is a module quirk - document it, don't add
 # CKR_GENERAL_ERROR to DATA_ERRORS (that would hide real bugs).
+
+# A bad ciphertext in C_DecapsulateKey: the codes of its return list (PKCS#11 v3.2 5.18.9)
+# that fit. CKR_ENCRYPTED_DATA_* are not in that list.
+DECAPSULATE_BAD_CIPHERTEXT_RVS = (
+    CKR_ARGUMENTS_BAD,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
+)

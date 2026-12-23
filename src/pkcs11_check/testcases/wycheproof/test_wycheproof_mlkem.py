@@ -50,10 +50,9 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-    CKR_WRAPPED_KEY_INVALID,
-    CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases._pqc_import_policy import (
     ONE_ATTRIBUTE_POLICY_RVS,
     skip_if_import_refused,
@@ -73,10 +72,7 @@ pytestmark = [
 # specified"); strict-but-conformant modules reject its absence.
 _ML_KEM_SHARED_SECRET_BYTES = 32
 
-# A module that rejects importing a raw decapsulation key (dk only, no CKA_SEED) is exhibiting
-# a spec-permitted operational deviation, not a conformance failure: PKCS#11 v3.2 (ML-KEM
-# private key) says "tokens may reject creation requests that only specify one of CKA_SEED /
-# CKA_VALUE". The semi_expanded vectors carry only dk, so such a rejection is xfail.
+# Codes that refuse the import of an invalid decapsulation key.
 _IMPORT_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -85,17 +81,8 @@ _IMPORT_REJECT_RVS = (
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
-    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-)
-
-# Codes of the C_DecapsulateKey return list (PKCS#11 v3.2 5.18.9) for a bad ciphertext.
-# CKR_ENCRYPTED_DATA_* are not in that list.
-_INVALID_CIPHERTEXT_REJECT_RVS = (
-    CKR_ARGUMENTS_BAD,
-    CKR_WRAPPED_KEY_INVALID,
-    CKR_WRAPPED_KEY_LEN_RANGE,
 )
 
 _INVALID_KEY_FLAGS = frozenset(
@@ -322,7 +309,7 @@ def _check_decapsulation(
         else:
             reject_or_classify(
                 exc,
-                _INVALID_CIPHERTEXT_REJECT_RVS,
+                DECAPSULATE_BAD_CIPHERTEXT_RVS,
                 label=f"ML_KEM:decaps:{vec_id} invalid vector reject",
                 kind="crypto",
             )
@@ -363,17 +350,12 @@ def test_mlkem_decaps(vec_id: str, vec: dict[str, Any], p11_module_session: Any)
                 kind="crypto",
             )
             return
-        # Valid vector: the module rejected importing the raw decapsulation key (dk only;
-        # these vectors carry no CKA_SEED). PKCS#11 v3.2 (ML-KEM private key) permits a token
-        # to require both CKA_SEED and CKA_VALUE, so a clean rejection is an operational
-        # deviation (xfail), not a conformance failure. Unexpected codes still fail.
+        # The control dk imports, or its refusal is not one a token may make (a token that
+        # requires CKA_SEED too was skipped above): this dk is refused.
         reject_or_classify(
             exc,
             (),
-            label=(
-                "module rejects raw ML-KEM private-key import with dk only (no CKA_SEED); "
-                "PKCS#11 v3.2 permits requiring CKA_SEED"
-            ),
+            label=("module rejects raw ML-KEM private-key import with dk only (no CKA_SEED)"),
             kind="lifecycle",
         )
         raise
@@ -494,7 +476,8 @@ def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session:
         return
 
     try:
-        label = f"{vec_id}: CKA_VALUE of the key imported from a seed"
+        source = "a seed" if refusal is None else "its seed and value"
+        label = f"{vec_id}: CKA_VALUE of the key imported from {source}"
         try:
             attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_VALUE])
         except CkrAssertionError as exc:
@@ -522,6 +505,17 @@ def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session:
                 operation="C_CreateObject",
                 mechanism="CKM_ML_KEM",
                 summary=f"{label}: reads back empty",
+            )
+        if refusal is not None and bytes(value) != dk:
+            classify(
+                "self_contradiction",
+                kind="metadata",
+                label=label,
+                operation="C_CreateObject",
+                mechanism="CKM_ML_KEM",
+                summary=f"{label}: reads back altered",
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
             )
         assert_correct(
             actual=bytes(value),

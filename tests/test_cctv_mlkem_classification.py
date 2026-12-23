@@ -63,6 +63,8 @@ class _Module:
         if len(value) in (800, 1184, 1568):  # A public key.
             if self.behaviour == "no such set":
                 return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
+            if self.behaviour == "broken import":
+                return int(CKR_DEVICE_ERROR)
             if not self._reduced(value):
                 if self.behaviour == "rejects oddly":
                     return int(CKR_DEVICE_ERROR)
@@ -97,6 +99,8 @@ class _Module:
             self.objects[key][int(CKA_VALUE)]
         ):
             return int(CKR_ATTRIBUTE_VALUE_INVALID)
+        if self.behaviour == "broken encapsulation":
+            return int(CKR_DEVICE_ERROR)
         size._obj.value = 4
         if ciphertext is None:
             return int(CKR_BUFFER_TOO_SMALL)
@@ -253,6 +257,18 @@ def test_missing_encapsulation_data_is_not_blamed_on_the_module(
 def test_a_refused_raw_encapsulation_key_names_the_code() -> None:
     message = _skip_of(subject.test_cctv_mlkem_modulus, "no such set")
     assert "ML-KEM-768" in message and "CKR_PARAMETER_SET_NOT_SUPPORTED" in message
+
+
+@pytest.mark.parametrize(
+    ("behaviour", "operation"),
+    [("broken import", "C_CreateObject"), ("broken encapsulation", "C_EncapsulateKey")],
+)
+def test_a_failing_valid_encapsulation_key_is_recorded(behaviour: str, operation: str) -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _run(subject.test_cctv_mlkem_modulus, behaviour)
+    record = classification.get_records()[-1]
+    assert record.reason == "nonspec_reject"
+    assert record.operation == operation
 
 
 def test_the_packaged_vectors() -> None:

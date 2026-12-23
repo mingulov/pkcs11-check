@@ -35,9 +35,8 @@ from pkcs11_check.testcases.wycheproof.test_wycheproof_mlkem import (
     _skip_if_one_attribute_refused,
 )
 from pkcs11_check.testcases.wycheproof.test_wycheproof_mlkem_encaps_modulus import (
-    _raw_ek_import_supported,
-    _raw_ek_skip_reason,
     _reject_modulus_overflow_ek,
+    _require_raw_ek,
 )
 
 pytestmark = [
@@ -137,6 +136,5 @@ def test_cctv_mlkem_modulus(vec_id: str, vec: dict[str, Any], p11_module_session
         pytest.skip("ML_KEM not supported")
     bits = vec["_parameter_set"]
     set_params({"mlkem": str(bits)})
-    if not _raw_ek_import_supported(rs, bits):
-        pytest.skip(_raw_ek_skip_reason(bits))
+    _require_raw_ek(rs, bits)
     _reject_modulus_overflow_ek(rs, bits, vec["ek"], f"ML-KEM-{bits} modulus check [{vec_id}]")
