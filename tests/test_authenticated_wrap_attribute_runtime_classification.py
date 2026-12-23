@@ -665,9 +665,9 @@ def test_authenticated_wrap_accepts_any_first_generated_iv(
     [
         ([_ZERO, _ZERO], None, "pIv used twice"),
         ([_ZERO, _ONE], [PATTERN, PATTERN], "was not written to pIv"),
-        ([_ZERO, _ONE], [_ONE, _ZERO], "is not the one the key was wrapped with"),
+        ([_ZERO, _ONE], [_ONE, _ZERO], "does not open with the reported tag and IV"),
         ([_ZERO, _ONE], [_ZERO, PATTERN], "was not written to pIv"),
-        ([_ZERO, _ONE], [_ZERO, _ZERO], "is not the one the key was wrapped with"),
+        ([_ZERO, _ONE], [_ZERO, _ZERO], "does not open with the reported tag and IV"),
     ],
     ids=["reused", "never-written", "reports-another", "writes-only-first", "repeats-first"],
 )

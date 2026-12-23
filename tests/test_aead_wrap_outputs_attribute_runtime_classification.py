@@ -527,7 +527,7 @@ class _RefusesBoth(_WrapToken):
         (_WrapToken, None, ""),
         (_GenerateRestarts, pytest.fail.Exception, "used twice (CKG_GENERATE)"),
         (_WritesOnlyFirst, pytest.fail.Exception, "(CKG_GENERATE)"),
-        (_SecondIsWrong, pytest.fail.Exception, "is not the one the key was wrapped with"),
+        (_SecondIsWrong, pytest.fail.Exception, "does not open with the reported tag and IV"),
         (_RefusesGenerate, pytest.xfail.Exception, "C_WrapKey with CKG_GENERATE"),
         (_RefusesBoth, pytest.skip.Exception, ""),
     ],
