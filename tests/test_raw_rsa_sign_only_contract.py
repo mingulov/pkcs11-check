@@ -21,6 +21,8 @@ from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_MODULUS,
     CKA_PUBLIC_EXPONENT,
+    CKA_SIGN,
+    CKA_UNWRAP,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_FUNCTION_FAILED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -46,11 +48,17 @@ class _Token:
         self.raw, self.sh = self, 1
         self.destroyed: list[int] = []
         self.signed = False
+        self.private_template: dict[int, bytes] = {}
 
     def has_mechanism(self, name: str) -> bool:
         return name != self.absent
 
     def C_GenerateKeyPair(self, *args: Any) -> int:  # noqa: N802
+        template, count = args[-4], args[-3]
+        self.private_template = {
+            int(template[i].type): ctypes.string_at(template[i].pValue, template[i].ulValueLen)
+            for i in range(count)
+        }
         args[-2]._obj.value, args[-1]._obj.value = _PUBLIC, _PRIVATE
         return int(CKR_OK)
 
@@ -134,14 +142,21 @@ def test_a_module_that_signs_passes_with_a_note() -> None:
     token = _Token()
     assert _run(token) == "pass"
     assert token.signed
+    # The key really is sign-only.
+    wanted = {CKA_DECRYPT: b"\x00", CKA_SIGN: b"\x01", CKA_UNWRAP: b"\x00"}
+    assert {name: token.private_template.get(int(name)) for name in wanted} == wanted
     assert "decrypts through C_Sign" in compliance.get_notes()[-1].description
 
 
 @pytest.mark.parametrize("bug", ["sign_init_refused", "sign_refused"])
 @pytest.mark.parametrize("refusal", [CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_MECHANISM_INVALID])
-def test_a_module_that_refuses_raw_signing_passes_without_a_note(bug: str, refusal: int) -> None:
+def test_a_module_that_refuses_raw_signing_passes(bug: str, refusal: int) -> None:
     assert _run(_Token(bug, refusal=refusal)) == "pass"
-    assert not compliance.get_notes()
+    notes = [entry.description for entry in compliance.get_notes()]
+    if bug == "sign_refused":
+        assert len(notes) == 1 and "C_Sign then refused with CKR_FUNCTION_FAILED" in notes[0]
+    else:
+        assert not notes
 
 
 @pytest.mark.parametrize("bug", ["wrong_signature", "short_signature"])

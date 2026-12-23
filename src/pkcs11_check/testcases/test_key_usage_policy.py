@@ -30,7 +30,12 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_CLASS,
@@ -216,12 +221,22 @@ def _record_policy_negative_rv(
 
 
 def _raw_rsa_sign(rs: Any, key: int, mech: Any, data: bytes, size: int) -> bytes | None:
-    """C_Sign the block; None when the module refuses at either step."""
+    """C_Sign the block; None when the module refuses at either step.
+
+    A key accepted by C_SignInit and then refused by C_Sign is noted.
+    """
     if rs.raw.C_SignInit(rs.sh, mech.byref(), key) != CKR_OK:
         return None
     block = to_ubyte_buf(data)
     out, length = (ctypes.c_ubyte * size)(), CK_ULONG(size)
-    if rs.raw.C_Sign(rs.sh, block, len(data), out, byref(length)) != CKR_OK:
+    rv = rs.raw.C_Sign(rs.sh, block, len(data), out, byref(length))
+    if rv != CKR_OK:
+        compliance.note(
+            "C_SignInit(CKM_RSA_X_509) accepted the sign-only key and C_Sign then refused "
+            f"with {ckr_name(rv)}",
+            compliance.ComplianceLevel.STANDARD,
+            test_id="TestRSAKeyUsagePolicy.test_sign_only_rsa_raw_sign_does_not_decrypt",
+        )
         return None
     return bytes(out)[: length.value]
 
@@ -593,6 +608,7 @@ class TestRSAKeyUsagePolicy:
                     label="RSA public key value",
                     reason="not_operational",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 for attr in (CKA_MODULUS, CKA_PUBLIC_EXPONENT)
             )
