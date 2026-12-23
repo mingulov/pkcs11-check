@@ -417,6 +417,12 @@ def load_run_state(path: Path) -> FileRunState | None:
         if isinstance(raw_recovery_events, list)
         else []
     )
+    raw_dead_tests = raw.get("dead_tests")
+    dead_tests = {
+        unit: [dict(entry) for entry in entries if isinstance(entry, Mapping)]
+        for unit, entries in (raw_dead_tests.items() if isinstance(raw_dead_tests, dict) else ())
+        if isinstance(entries, list)
+    }
     raw_counters_dir = raw.get("counters_dir")
     raw_module_snapshot = raw.get("module_snapshot")
     raw_run_started = raw.get("run_started_at")
@@ -448,6 +454,7 @@ def load_run_state(path: Path) -> FileRunState | None:
             and raw.get("process_observations_complete") is True
             and observations_well_formed
         ),
+        dead_tests=dead_tests,
         attempt_history=attempt_history,
         recovery_events=recovery_events,
         counters_dir=raw_counters_dir if isinstance(raw_counters_dir, str) else None,
@@ -496,6 +503,8 @@ def save_run_state(path: Path, state: FileRunState) -> None:
         "attempt_history": state.attempt_history,
         "recovery_events": state.recovery_events,
     }
+    if state.dead_tests:
+        payload["dead_tests"] = state.dead_tests
     if state.counters_dir is not None:
         payload["counters_dir"] = state.counters_dir
     if state.module_snapshot is not None:
