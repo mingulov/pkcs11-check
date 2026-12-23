@@ -2362,6 +2362,9 @@ def find_objects(
     tmpl can be a TemplateArg from pack.py, or None for all objects.
     Returns a list of object handles. An object whose handle is in ``known`` comes back
     with that handle, also when the module returns it under a new one.
+
+    A module may return fewer objects per call than asked for; only an empty answer ends
+    the search. A module that repeats itself for ever is stopped too.
     """
     if tmpl is not None:
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
@@ -2370,10 +2373,16 @@ def find_objects(
     expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
 
     handles = (CK_OBJECT_HANDLE * max_count)()
-    found = CK_ULONG(0)
+    result: list[int] = []
     try:
-        rv = raw.C_FindObjects(session, handles, max_count, byref(found))
-        expect_rv(rv, CKR_OK, operation="C_FindObjects")
+        while len(result) < max_count:
+            found = CK_ULONG(0)
+            rv = raw.C_FindObjects(session, handles, max_count - len(result), byref(found))
+            expect_rv(rv, CKR_OK, operation="C_FindObjects")
+            page = handles[: found.value]
+            if set(page) <= set(result):
+                break
+            result += page
     except BaseException:
         # C_FindObjects raised after C_FindObjectsInit succeeded: release the
         # active search operation (its terminator is C_FindObjectsFinal) so a
@@ -2387,7 +2396,7 @@ def find_objects(
     rv = raw.C_FindObjectsFinal(session)
     expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal")
 
-    return with_known_handles(raw, session, handles[: found.value], known)
+    return with_known_handles(raw, session, result, known)
 
 
 _FIND_EXHAUSTIVE_PAGE_SIZE = 256
