@@ -74,4 +74,4 @@ def test_exactly_one_test_is_left_out_and_the_job_says_so() -> None:
         assert found, nodes[0]
         scope = getattr(found[0], "body", [])
     assert "Not run in this job for now" in step["run"]
-    assert 'grep -v \'^#\' "$P11TEST_DISABLED_TESTS_FILE"' in step["run"]
+    assert "grep -v '^#' \"$P11TEST_DISABLED_TESTS_FILE\"" in step["run"]
