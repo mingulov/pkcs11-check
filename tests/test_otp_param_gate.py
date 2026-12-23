@@ -1,20 +1,19 @@
-"""fw#40: OTP registry entries must not contradict their param recipe.
+"""fw#40: what is sent for the OTP mechanisms must agree with what the registry claims.
 
-CKM_SECURID / CKM_HOTP / CKM_ACTI claim param_required=True with the
-default "none" recipe: the missing/malformed-param negatives demand NULL
-rejection while every positive path sends NULL. The "none" recipe is pinned
-by test_hotp_registry_key_type (positive-path OTP operation stays deferred),
-so the flag must match the recipe (POLY1305 precedent, P11C-009): NULL is the
-probed form and refusal xfails; there is no provider-general static recipe
-for CK_OTP_PARAMS (content is per-token runtime data).
+CKM_SECURID, CKM_HOTP and CKM_ACTI take a CK_OTP_PARAMS, which may hold no entries. That
+empty structure is what the valid requests send. PKCS#11 does not say that a missing
+parameter must be refused, so the test that omits it skips these mechanisms.
 """
 
 from __future__ import annotations
+
+import ctypes
 
 import pytest
 
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.types_std import (
+    CK_OTP_PARAMS,
     CKM_ACTI,
     CKM_HOTP,
     CKM_SECURID,
@@ -31,7 +30,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
 from pkcs11_check.testcases.mechanism_registry import get_config
 from pkcs11_check.testcases.test_mech_negative import (
     _MALFORMED_REQUIRED_PARAM_RVS,
-    _skip_if_not_required_param_registry_case,
+    _skip_if_null_param_is_not_refusable,
 )
 from tests._skip_assert import assert_skips
 
@@ -56,31 +55,36 @@ def _otp_entry(mech_id: int, mech_name: str) -> MechEntry:
 
 
 @pytest.mark.parametrize(("mech_id", "mech_name"), _OTP_OP_MECHS)
-def test_otp_param_flag_matches_none_recipe(mech_id: int, mech_name: str) -> None:
-    """param_required must be False: the "none" recipe builds NULL params."""
+def test_otp_flag_agrees_with_the_recipe(mech_id: int, mech_name: str) -> None:
     config = get_config(mech_id)
     assert config is not None
-    assert config.param_recipe.style == "none", mech_name
-    assert config.param_required is False, mech_name
+    assert config.param_recipe.style == "otp", mech_name
+    assert config.param_required is True, mech_name
 
 
 @pytest.mark.parametrize(("mech_id", "mech_name"), _OTP_OP_MECHS)
-def test_otp_null_param_roundtrip_path(mech_id: int, mech_name: str) -> None:
-    """Roundtrip builders must resolve OTP mechs to NULL params (the probed form)."""
+def test_valid_requests_send_an_empty_otp_structure(mech_id: int, mech_name: str) -> None:
     entry = _otp_entry(mech_id, mech_name)
     assert entry.config is not None
-    assert build_test_params(entry.mech_id, entry.config.param_recipe) is None
-    assert make_mech_param(entry) is None
-    assert make_mech_param_or_skip(entry) is None
+    for packed in (
+        build_test_params(entry.mech_id, entry.config.param_recipe),
+        make_mech_param(entry),
+        make_mech_param_or_skip(entry),
+    ):
+        assert packed.ck.ulParameterLen == ctypes.sizeof(CK_OTP_PARAMS)
+        sent = CK_OTP_PARAMS.from_buffer_copy(
+            ctypes.string_at(packed.ck.pParameter, packed.ck.ulParameterLen)
+        )
+        assert not sent.pParams
+        assert sent.ulCount == 0
 
 
 @pytest.mark.parametrize(("mech_id", "mech_name"), _OTP_OP_MECHS)
-def test_otp_skips_required_param_negatives(mech_id: int, mech_name: str) -> None:
-    """Missing-required-param nodes must skip OTP mechs: NULL is the valid probe."""
+def test_a_missing_otp_parameter_is_not_judged(mech_id: int, mech_name: str) -> None:
     assert_skips(
-        _skip_if_not_required_param_registry_case,
+        _skip_if_null_param_is_not_refusable,
         _otp_entry(mech_id, mech_name),
-        match="params are not required",
+        match="refusal of a NULL OTP parameter is not specified",
     )
 
 
