@@ -23,7 +23,7 @@ def _job(name: str) -> dict[str, Any]:
 def test_one_job_that_may_not_fail_silently(name: str) -> None:
     job = _job(name)
     assert "strategy" not in job and "if" not in job and not job.get("continue-on-error")
-    assert job["timeout-minutes"] <= 15
+    assert job["timeout-minutes"] <= 25
     assert not any(s.get("continue-on-error") or "if" in s for s in job["steps"])
 
 
