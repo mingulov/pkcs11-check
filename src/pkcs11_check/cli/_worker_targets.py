@@ -35,7 +35,16 @@ _SO_PIN = "P11TEST_SO_PIN"
 _HINT = "--worker-config"
 #: Results of the login check after which no test may run. Any other result must at
 #: least be the same for every target.
-LOGIN_REFUSALS = frozenset({"pin_incorrect", "crashed", "timeout", "target_unconfirmed"})
+LOGIN_REFUSALS = frozenset(
+    {
+        "pin_incorrect",
+        "pin_locked",
+        "token_not_recognized",
+        "crashed",
+        "timeout",
+        "target_unconfirmed",
+    }
+)
 
 #: (target, its manifest file, its position in the list) -> manifest
 Preflight = Callable[[WorkerTarget, Path, int], CapabilityManifest]

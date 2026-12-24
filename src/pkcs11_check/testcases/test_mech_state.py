@@ -86,7 +86,6 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
-    skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
@@ -310,7 +309,6 @@ class TestSignState:
     def test_sign_single_part_output_call_terminates(self, p11_raw_session: RawSession) -> None:
         """Successful two-call C_Sign must terminate before a new C_SignInit."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         if not rs.has_mechanism("SHA256_HMAC"):
             pytest.skip("CKM_SHA256_HMAC not supported")
 
@@ -855,7 +853,6 @@ class TestAeadWithoutData:
     @staticmethod
     def _import_key(rs: RawSession, name: str, flag: int, usage: int) -> int:
         skip_unless_mechanism_flag(rs, _AEADS[name].mechanism, flag)
-        skip_unless_create_object_supported(rs)
         return import_secret_key_negotiated(
             rs,
             _AEADS[name].key_type,

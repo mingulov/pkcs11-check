@@ -2,16 +2,50 @@
 
 from __future__ import annotations
 
+import re
+import tomllib
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, Self
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
     TomlConfigSettingsSource,
 )
+
+TOML_FILENAME = "pkcs11_check.toml"
+
+
+class ConfigurationError(ValueError):
+    """A mistake in the settings, in one line that never repeats a value: it may be a PIN."""
+
+
+class _TomlFile(TomlConfigSettingsSource):
+    """``pkcs11_check.toml``. The errors of the TOML reader quote parts of the file."""
+
+    def _read_file(self, file_path: Any) -> dict[str, Any]:
+        try:
+            data = file_path.read_bytes()
+        except OSError as exc:
+            reason = exc.strerror or type(exc).__name__
+            raise ConfigurationError(f"{TOML_FILENAME} cannot be read: {reason}") from None
+        if data.startswith(b"\xef\xbb\xbf"):
+            raise ConfigurationError(
+                f"{TOML_FILENAME} starts with a byte order mark; save it as UTF-8 without one"
+            )
+        try:
+            return tomllib.loads(data.decode("utf-8"))
+        except UnicodeDecodeError:
+            raise ConfigurationError(f"{TOML_FILENAME} is not a UTF-8 text file") from None
+        except tomllib.TOMLDecodeError as exc:
+            where = re.search(r"at (line \d+, column \d+|end of document)\)?$", str(exc))
+            at = f" at {where[1]}" if where else ""
+            raise ConfigurationError(
+                f"{TOML_FILENAME} is not valid TOML{at}; each line is `key = value`, "
+                "with a text value in quotes"
+            ) from None
 
 
 class SelectionConfig(BaseSettings):
@@ -24,7 +58,7 @@ class SelectionConfig(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="P11TEST_",
-        toml_file="pkcs11_check.toml",
+        toml_file=TOML_FILENAME,
         extra="ignore",
     )
 
@@ -43,7 +77,7 @@ class SelectionConfig(BaseSettings):
         return (
             init_settings,
             env_settings,
-            TomlConfigSettingsSource(settings_cls),
+            _TomlFile(settings_cls),
         )
 
 
@@ -55,7 +89,7 @@ class P11TestConfig(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="P11TEST_",
-        toml_file="pkcs11_check.toml",
+        toml_file=TOML_FILENAME,
         # Secrets (PINs, KEK) must never echo in tracebacks: pydantic renders
         # raw input_value in error strings even for SecretStr fields.
         hide_input_in_errors=True,
@@ -84,7 +118,15 @@ class P11TestConfig(BaseSettings):
     # Per-test CK_RV trace (off by default). rv_trace_compact = ring-buffer
     # window size N (last-N entries); None = full capture. See docs/rv-trace-design.md.
     rv_trace: bool = False
-    rv_trace_compact: int | None = None
+    rv_trace_compact: int | None = Field(default=None, ge=1)
+
+    # How `test` isolates and repeats; see docs/file-isolation.md.
+    isolation: Literal["auto", "file", "test", "none"] = "auto"
+    resume: bool = False
+    stop_on_failure: bool = False
+    state_file: Path = Path(".pkcs11-check-isolation-state.json")
+    policy_file: Path = Path(".pkcs11-check-isolation-policy.json")
+    max_crashes_per_file: int = Field(default=10, ge=0)
 
     # Key-provisioning injection (see docs/.../key-provisioning-injection-design.md).
     # off: create->skip. unwrap: create->unwrap->skip. force-unwrap: unwrap->skip (no create).
@@ -93,12 +135,13 @@ class P11TestConfig(BaseSettings):
     key_inject: Literal["off", "unwrap", "force-unwrap"] = "off"
     wrap_key_source: Literal["bootstrap", "configured"] = "bootstrap"
     wrap_key_label: str | None = None
-    wrap_key_handle: int | None = None
+    wrap_key_handle: int | None = Field(default=None, ge=1)  # 0 is CK_INVALID_HANDLE
     wrap_key_value: SecretStr | None = None  # hex; only for a symmetric configured KEK
     # override auto-selected unwrap mechanism (e.g. "CKM_RSA_AES_KEY_WRAP")
     wrap_mech: str | None = None
-    wrap_rsa_bits: int = 2048
-    wrap_oaep_hash: str = "auto"  # OAEP hash for wrapping: "auto" (probe), "sha1", or "sha256"
+    # An OAEP block of less than 1024 bits has no room for a 256-bit key.
+    wrap_rsa_bits: int = Field(default=2048, ge=1024, le=16384)
+    wrap_oaep_hash: Literal["auto", "sha1", "sha256"] = "auto"  # auto: probe
 
     # External-tool provisioning tier (Phase 6).
     # allow_external_provision: strict opt-in acknowledgement flag.
@@ -106,6 +149,14 @@ class P11TestConfig(BaseSettings):
     #   {key_type} {key_class}.
     allow_external_provision: bool = False
     external_provision_cmd: str | None = None
+
+    @model_validator(mode="after")
+    def _configured_key_is_named(self) -> Self:
+        """Nothing could find the wrapping key otherwise, and every import would skip."""
+        named = self.wrap_key_label is not None or self.wrap_key_handle is not None
+        if self.key_inject != "off" and self.wrap_key_source == "configured" and not named:
+            raise ValueError("wrap_key_source = configured needs wrap_key_label or wrap_key_handle")
+        return self
 
     @field_validator("module")
     @classmethod
@@ -160,5 +211,5 @@ class P11TestConfig(BaseSettings):
         return (
             init_settings,
             env_settings,
-            TomlConfigSettingsSource(settings_cls),
+            _TomlFile(settings_cls),
         )

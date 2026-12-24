@@ -165,6 +165,7 @@ class TestSessionTypes:
 class TestLoginStates:
     """Test behavior in different login states."""
 
+    @pytest.mark.login_state
     def test_public_session_no_private_keys(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Without login, private objects should not be visible.
 

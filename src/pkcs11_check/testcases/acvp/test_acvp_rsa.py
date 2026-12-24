@@ -96,9 +96,11 @@ _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-_RSA_SIGGEN_KEYGEN_CAPABILITY_CKRS = (
+_RSA_SIGGEN_KEYGEN_REJECT_CKRS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_SIZE_RANGE,
+    CKR_MECHANISM_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -157,13 +159,11 @@ def _skip_rsa_public_import_reject(exc: AssertionError, *, mech_name: str) -> No
     raise exc
 
 
-def _skip_or_xfail_rsa_siggen_keygen_reject(exc: AssertionError, key_bits: int) -> None:
-    """Classify RSA SigGen setup key-generation rejection."""
-    if is_known_error(exc, _RSA_SIGGEN_KEYGEN_CAPABILITY_CKRS):
-        pytest.skip(f"RSA {key_bits}-bit key generation failed: {exc}")
+def _xfail_rsa_siggen_keygen_reject(exc: AssertionError) -> None:
+    """Judge a refused key generation; the token advertises the mechanism and the size."""
     xfail_if_known_ckr(
         exc,
-        (CKR_MECHANISM_INVALID, CKR_FUNCTION_NOT_SUPPORTED),
+        _RSA_SIGGEN_KEYGEN_REJECT_CKRS,
         "CKM_RSA_PKCS_KEY_PAIR_GEN advertised but keygen failed",
     )
 
@@ -210,7 +210,7 @@ class TestRsaPkcs15:
                     private_attrs={CKA_SIGN: True},
                 )
             except AssertionError as exc:
-                _skip_or_xfail_rsa_siggen_keygen_reject(exc, key_bits)
+                _xfail_rsa_siggen_keygen_reject(exc)
 
             try:
                 sig = sign_single(rs.raw, rs.sh, priv_key, mech_int, vec["message"])
@@ -273,7 +273,7 @@ class TestRsaPss:
                     private_attrs={CKA_SIGN: True},
                 )
             except AssertionError as exc:
-                _skip_or_xfail_rsa_siggen_keygen_reject(exc, key_bits)
+                _xfail_rsa_siggen_keygen_reject(exc)
 
             mech_param = mech_pss(mech_int, hash_mech=hash_mech, mgf=mgf, salt_len=salt_len)
             try:

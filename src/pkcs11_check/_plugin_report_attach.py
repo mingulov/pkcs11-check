@@ -656,23 +656,41 @@ def _skip_refused_write(report: Any, call: pytest.CallInfo[Any]) -> None:
 
     It gets the common reason, whatever it made of the refusal itself.
     """
-    from pkcs11_check import classification
     from pkcs11_check.raw import write_protection
 
     if getattr(report, "when", None) not in ("setup", "call") or not write_protection.is_known():
         return
     exc = getattr(getattr(call, "excinfo", None), "value", None)
     if report.outcome != "passed" and (text := write_protection.excuse(exc)) is not None:
-        own = getattr(exc, "_pkcs11_check_classification", None)
-        classification.drop_records([] if own is None else [own])
-        report.outcome = "skipped"
-        report.__dict__.pop("wasxfail", None)
-        lineno = item_location[1] if (item_location := getattr(report, "location", None)) else 0
-        report.longrepr = (
-            str(getattr(report, "fspath", "")),
-            (lineno or 0) + 1,
-            f"Skipped: {text}",
-        )
+        _skip_instead(report, exc, text)
+
+
+def _skip_without_a_pin(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:
+    """Skip a test that ended for want of a login, if no user PIN is configured.
+
+    A test about the login state itself keeps its verdict.
+    """
+    from pkcs11_check.raw import without_login
+
+    if not without_login.is_watching():
+        return
+    if getattr(report, "when", None) == "teardown":
+        without_login.end_of_test()
+    elif report.outcome != "passed" and item.get_closest_marker("login_state") is None:
+        exc = getattr(getattr(call, "excinfo", None), "value", None)
+        if (text := without_login.excuse(exc)) is not None:
+            _skip_instead(report, exc, text)
+
+
+def _skip_instead(report: Any, exc: BaseException | None, text: str) -> None:
+    from pkcs11_check import classification
+
+    own = getattr(exc, "_pkcs11_check_classification", None)
+    classification.drop_records([] if own is None else [own])
+    report.outcome = "skipped"
+    report.__dict__.pop("wasxfail", None)
+    lineno = item_location[1] if (item_location := getattr(report, "location", None)) else 0
+    report.longrepr = (str(getattr(report, "fspath", "")), (lineno or 0) + 1, f"Skipped: {text}")
 
 
 def _record_accepted_writes(report: Any) -> None:

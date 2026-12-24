@@ -11,7 +11,7 @@ import tempfile
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
@@ -27,7 +27,7 @@ from rich.table import Table
 
 from pkcs11_check import provenance as provenance_mod
 from pkcs11_check.cli import _supervise
-from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
+from pkcs11_check.cli._choices import InterfaceChoice, absolute_path, slow_selection_conflict
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
@@ -49,10 +49,13 @@ from pkcs11_check.cli._worker_targets import (
     WorkerSet,
     open_worker_set,
 )
-from pkcs11_check.config import P11TestConfig
+from pkcs11_check.config import ConfigurationError, P11TestConfig
 from pkcs11_check.config_layers import (
+    TEST_LAYER_TRUTH,
     find_ignored_settings,
+    find_unknown_variables,
     is_dead_config_key,
+    load_config,
     read_toml_settings,
     resolve_config_rows,
 )
@@ -121,7 +124,12 @@ from pkcs11_check.core.counters_schema import (
     LOST_REPORT_TYPE,
     mint_filename_nonce,
 )
-from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.core.crash_codes import (
+    crash_detail_name,
+    death_text,
+    is_crash_returncode,
+    is_external_kill,
+)
 from pkcs11_check.core.disabled_baseline import (
     build_disabled_baseline_block,
     disabled_content_digest,
@@ -129,7 +137,11 @@ from pkcs11_check.core.disabled_baseline import (
     format_disabled_baseline_zero_match_warning,
     resolve_disabled_nodeids,
 )
-from pkcs11_check.core.doctor_probe import LoginProbe, run_login_probe_subprocess
+from pkcs11_check.core.doctor_probe import (
+    TOKEN_NOT_INITIALIZED,
+    LoginProbe,
+    run_login_probe_subprocess,
+)
 from pkcs11_check.core.file_runner import (
     _OUTPUT_SIDECAR_NAMES,
     _TIMEOUT_RETURN_CODE,
@@ -149,7 +161,7 @@ from pkcs11_check.core.file_runner import (
     _resume_exit_code,
     _run_artifact_guard_paths,
     announce_provisioning,
-    announce_write_protection,
+    announce_run_limits,
     append_junit_incomplete_case,
     discover_auto_isolation_units,
     discover_pytest_units,
@@ -177,6 +189,7 @@ from pkcs11_check.core.preflight import (
     PREFLIGHT_UNIT,
     CapabilityManifest,
     PreflightCounters,
+    asking_for_token_flags,
     preflight_evidence_path_for_state,
     run_preflight_subprocess,
 )
@@ -200,13 +213,11 @@ from pkcs11_check.core.test_selection import (
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
+from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED, CKF_TOKEN_INITIALIZED
+from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console(stderr=True)
-
-# H-12: mirrors P11TestConfig.key_inject's Literal. Provisioning treats any
-# other value as unwrap, so the CLI rejects typos before anything runs.
-_KEY_INJECT_MODES = frozenset({"off", "unwrap", "force-unwrap"})
 
 
 def _preflight_timeout_seconds(test_timeout: int) -> int:
@@ -242,7 +253,107 @@ def _print_none_baseline_actual(fingerprint: str, disabled_nodeids: set[str]) ->
     )
 
 
-def _print_show_config(cli_values: dict[str, Any]) -> None:
+#: Settings of a run as a whole: only the option counts, or its value from another layer.
+_RUN_SETTINGS = frozenset(
+    {
+        "isolation",
+        "resume",
+        "stop_on_failure",
+        "state_file",
+        "policy_file",
+        "max_crashes_per_file",
+    }
+)
+
+
+def _is_on_the_command_line(ctx: typer.Context | None, name: str) -> bool:
+    source = None if ctx is None else ctx.get_parameter_source(name)
+    return source is not None and source.name == "COMMANDLINE"
+
+
+def _given_settings(ctx: typer.Context | None, **options: Any) -> dict[str, Any]:
+    """The options that win over the environment and the TOML file.
+
+    The test processes get an option only if it differs from its default, so for most
+    of them an option with its default value counts as not given.
+    """
+    default = {truth.key: truth.cli_default for truth in TEST_LAYER_TRUTH}
+    return {
+        name: value
+        for name, value in options.items()
+        if name in ("slot", "interface")
+        or (_is_on_the_command_line(ctx, name) if name in _RUN_SETTINGS else value != default[name])
+    }
+
+
+def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None) -> str | None:
+    """Check both recovery options before the run; return the command that applies."""
+    if mode == "off" and command and _is_on_the_command_line(ctx, "recover_mode"):
+        if _is_on_the_command_line(ctx, "recover_cmd"):
+            raise ConfigurationError("--recover-cmd cannot be used with --recover-mode off")
+        return None  # switched off for this run; the command is from the environment
+    try:
+        build_recovery_config(mode=mode, recover_cmd=command)
+    except ValueError as exc:
+        raise ConfigurationError(str(exc)) from None
+    return command
+
+
+def _announce_missing_pin(token_flags: int | None) -> bool:
+    """Say once, before the run, that the token needs a login and there is no PIN for one.
+
+    ``token_flags`` are asked for only without a PIN. Returns whether they say that the
+    token is not initialized, which a module may also forget to deny.
+    """
+    if token_flags is None:
+        return False
+    if not token_flags & CKF_TOKEN_INITIALIZED:
+        return True
+    if token_flags & CKF_LOGIN_REQUIRED:
+        console.print(
+            f"[yellow]Note:[/yellow] {NO_PIN_REASON}. Tests that need a login are skipped; "
+            "set P11TEST_PIN or give --pin to run them.",
+            soft_wrap=True,
+        )
+    return False
+
+
+def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
+    """Why no test could log in, so that none of them has to try the PIN again."""
+    if probe.status == "pin_incorrect":
+        said = f" ({probe.detail})" if probe.detail else ""
+        return f"PIN incorrect for slot {slot}{said} — run `pkcs11-check doctor`"
+    if probe.status == "pin_locked":
+        return f"PIN locked for slot {slot} (too many wrong tries) — unlock the token first"
+    if probe.status == "token_not_recognized":
+        return f"token in slot {slot}: {TOKEN_NOT_INITIALIZED}"
+    return None
+
+
+def _merged(option: str | None, setting: SecretStr | None) -> str | None:
+    """A PIN of a run: ``option`` may have been replaced since the settings were read."""
+    if option is not None or setting is None:
+        return option
+    return setting.get_secret_value()
+
+
+def _warn_unused_settings(worker_set: WorkerSet | None) -> None:
+    """Say which settings have no effect, so that nobody relies on them (H-10)."""
+    targets = () if worker_set is None else (*worker_set.targets, *worker_set.unused)
+    of_workers = {
+        name
+        for target in targets
+        for name in (*target.env, target.pin_env, target.so_pin_env)
+        if name is not None
+    }
+    for text in (
+        *find_ignored_settings(env=os.environ, toml=read_toml_settings()),
+        *find_unknown_variables(os.environ, of_workers),
+    ):
+        console.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
+
+
+def _print_show_config(cli_values: dict[str, Any], explicit: Collection[str]) -> None:
     """Print effective value + source per config key (H-10, ``--show-config``).
 
     Goes to stdout (the deliverable), unlike the stderr diagnostics console.
@@ -252,6 +363,7 @@ def _print_show_config(cli_values: dict[str, Any]) -> None:
         cli_values=cli_values,
         env=os.environ,
         toml=read_toml_settings(),
+        explicit=explicit,
     )
     table = Table(show_header=True)
     table.add_column("Setting", style="cyan")
@@ -2458,6 +2570,9 @@ class _EarlierReports:
         self.pairs = []
 
 
+#: How a process ends that died. A kill from outside has the status of a crash.
+_DIED_KINDS = frozenset({"signal", "external-kill", "exception", "abrupt_exit"})
+
 #: Reports beside ``results.json`` that a run without isolation writes, without their suffix.
 _RESULT_SIBLINGS = ("coverage", "provisioning", "quality")
 
@@ -2592,7 +2707,8 @@ def _finish_cut_off_run(
     if returncode is None:
         what = "was stopped by a signal"
     elif crashed:
-        what = f"crashed with {crash_detail_name(returncode)}"
+        killed = is_external_kill(returncode)
+        what = death_text(returncode) if killed else f"crashed with {crash_detail_name(returncode)}"
     elif raised:
         what = "stopped because of an error in the test run itself"
     else:
@@ -2894,7 +3010,7 @@ def _assemble_json_artifacts_from_jsonl(
     )
     if junit_path is not None:
         write_junit_from_results_payload(junit_path, results_payload)
-    announce_write_protection(results_payload.get("units", ()))
+    announce_run_limits(results_payload.get("units", ()))
     return results_payload
 
 
@@ -3447,15 +3563,16 @@ def _run_planned_shard(
                 # stale file so a probe exiting 0 without writing cannot
                 # dispatch on stale capability evidence (tier-2 B4).
                 manifest_path.unlink(missing_ok=True)
-                manifest = run_preflight_subprocess(
-                    module_resolved,
-                    interface=plan.requested_interface,
-                    slot=plan.slot_selector_value,
-                    timeout=120,
-                    output_path=manifest_path,
-                    counters=census_counters,
-                    **identify,
-                )
+                with asking_for_token_flags(not pin and not public_profile):
+                    manifest = run_preflight_subprocess(
+                        module_resolved,
+                        interface=plan.requested_interface,
+                        slot=plan.slot_selector_value,
+                        timeout=120,
+                        output_path=manifest_path,
+                        counters=census_counters,
+                        **identify,
+                    )
                 # Entries without a reliable answer are part of the identity compared below.
                 preflight_ok = manifest.status == "ok" and not manifest.error
             except Exception:  # noqa: BLE001 - any probe fault is a refusal
@@ -3470,6 +3587,23 @@ def _run_planned_shard(
                 != plan.observed_flags
             ):
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
+            uninitialized = _announce_missing_pin(manifest.token_flags)
+            if (pin or uninitialized) and not several_workers:
+                # One try before the run, as without a plan: a wrong PIN would otherwise be
+                # tried in every test. A module that breaks here is judged by the tests.
+                login_probe = run_login_probe_subprocess(
+                    module_resolved,
+                    interface=plan.requested_interface,
+                    slot=plan.slot_selector_value,
+                    pin=(pin or "").encode("utf-8", "surrogateescape"),
+                    timeout=60,
+                    counters=_dataclass_replace(census_counters, attempt=1),
+                    expected_slot_id=manifest.selected_slot_id,
+                )
+                refusal = _login_refusal(login_probe, plan.slot_selector_value)
+                if refusal is not None:
+                    console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
+                    return _pre_dispatch_terminal(login_probe.status, 2, "harness_or_config")
             if worker_set is not None and worker_set.parallel:
 
                 def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
@@ -4308,13 +4442,13 @@ def _run_planned_shard(
                             if _rt == "SessionFinish":
                                 _has_finish = True
                         # Outer process disposition (tier-2 R10 C1):
-                        # a signal/exception/abrupt-exit observation
+                        # a signal/kill/exception/abrupt-exit observation
                         # is a death even when the segment finished
                         # cleanly (destructor SIGSEGV after
                         # SessionFinish, counters already committed).
                         if obs_kind == "timeout":
                             return "timeout"
-                        if obs_kind in {"signal", "exception", "abrupt_exit"}:
+                        if obs_kind in _DIED_KINDS:
                             return "crashed"
                         for _r in seg:
                             if _r.get("$report_type") == "CallCountersLost":
@@ -4417,7 +4551,7 @@ def _run_planned_shard(
                                     "timeout"
                                     if _obs_kind == "timeout"
                                     else "crashed"
-                                    if _obs_kind in {"signal", "exception", "abrupt_exit"}
+                                    if _obs_kind in _DIED_KINDS
                                     else None
                                 )
                             else:
@@ -4499,11 +4633,11 @@ def _run_planned_shard(
                         # empty produced an observation but no cache
                         # segment. Retain signal/timeout deaths as
                         # unknown-node unrepresented diagnostics;
-                        # external-kill/exit leftovers stay with the
-                        # unit-status fallback diagnostic.
+                        # exit leftovers stay with the unit-status
+                        # fallback diagnostic.
                         if _unit_seg_idx < len(_obs_kinds):
                             for _left_kind in _obs_kinds[_unit_seg_idx:]:
-                                if _left_kind in {"signal", "exception", "abrupt_exit"}:
+                                if _left_kind in _DIED_KINDS:
                                     _unrepresented["crashed"] = _unrepresented.get("crashed", 0) + 1
                                 elif _left_kind == "timeout":
                                     _unrepresented["timeout"] = _unrepresented.get("timeout", 0) + 1
@@ -5107,7 +5241,9 @@ def _run_planned_shard(
 
 def test_command(
     ctx: typer.Context,
-    module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
+    module: Path = typer.Option(
+        ..., "--module", "-m", callback=absolute_path, help="Path to PKCS#11 module"
+    ),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
     ),
@@ -5118,7 +5254,7 @@ def test_command(
         help="Concurrent sessions (U13: dead knob, ignored; kept so old scripts still parse)",
         hidden=True,
     ),
-    timeout: int = typer.Option(180, "--timeout", "-t", help="Per-test timeout (seconds)"),
+    timeout: int = typer.Option(180, "--timeout", "-t", min=1, help="Per-test timeout (seconds)"),
     category: str | None = typer.Option(None, "--category", "-c", help="Test categories"),
     match: str | None = typer.Option(None, "--match", help="Test name pattern"),
     marker: str | None = typer.Option(None, "--marker", help="Pytest marker expression (-m)"),
@@ -5366,6 +5502,46 @@ def test_command(
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
+    options = _given_settings(
+        ctx,
+        slot=slot,
+        interface=interface,
+        pin=pin,
+        so_pin=so_pin,
+        destructive=destructive,
+        rv_trace=rv_trace,
+        rv_trace_compact=rv_trace_compact,
+        key_inject=key_inject,
+        wrap_key_source=wrap_key_source,
+        wrap_key_label=wrap_key_label,
+        wrap_key_handle=wrap_key_handle,
+        wrap_key_value=wrap_key_value,
+        wrap_mech=wrap_mech,
+        wrap_rsa_bits=wrap_rsa_bits,
+        wrap_oaep_hash=wrap_oaep_hash,
+        allow_external_provision=allow_external_provision,
+        external_provision_cmd=external_provision_cmd,
+        isolation=isolation,
+        resume=resume,
+        stop_on_failure=stop_on_failure,
+        state_file=state_file,
+        policy_file=policy_file,
+        max_crashes_per_file=max_crashes_per_file,
+    )
+    try:
+        settings = load_config(module, **options)
+        recover_cmd = _recovery_command(ctx, recover_mode, recover_cmd)
+    except ConfigurationError as exc:
+        console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
+        # As for every other early end: a finding of the resumed run stays a finding.
+        raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
+    isolation, resume, stop_on_failure = (
+        settings.isolation,
+        settings.resume,
+        settings.stop_on_failure,
+    )
+    state_file, policy_file = settings.state_file, settings.policy_file
+    max_crashes_per_file = settings.max_crashes_per_file
     if isolation == "none" and _supervise.can_supervise() and not show_config:
         raise typer.Exit(
             _supervise.supervise(
@@ -5414,32 +5590,16 @@ def test_command(
         # log_level belongs to the global callback, so read back its effective
         # value from the root logger the callback already configured.
         # S12: same dead-setting warnings as a real run (parity, not silence).
-        for ignored in find_ignored_settings(env=os.environ, toml=read_toml_settings()):
-            console.print(f"[yellow]Warning:[/yellow] {ignored}")
+        _warn_unused_settings(worker_set)
         _warn_ignored_sessions(sessions, isolation)
         _print_show_config(
             {
                 "module": str(module),
-                "slot": slot,
-                "interface": interface,
-                "pin": pin,
-                "so_pin": so_pin,
-                "destructive": destructive,
                 "log_level": logging.getLevelName(logging.getLogger().getEffectiveLevel()),
                 "output": output,
-                "rv_trace": rv_trace,
-                "rv_trace_compact": rv_trace_compact,
-                "key_inject": key_inject,
-                "wrap_key_source": wrap_key_source,
-                "wrap_key_label": wrap_key_label,
-                "wrap_key_handle": wrap_key_handle,
-                "wrap_key_value": wrap_key_value,
-                "wrap_mech": wrap_mech,
-                "wrap_rsa_bits": wrap_rsa_bits,
-                "wrap_oaep_hash": wrap_oaep_hash,
-                "allow_external_provision": allow_external_provision,
-                "external_provision_cmd": external_provision_cmd,
-            }
+                **options,
+            },
+            explicit=options.keys() - {"slot", "interface"},
         )
         if worker_set is not None:
             console.print(worker_set.summary())
@@ -5517,11 +5677,10 @@ def test_command(
                     "Disposable profiling only admits isolated, no-login, dedicated native cases."
                 )
             verify_profile_targets(targets or [])
-            cfg = P11TestConfig(module=module, pin=None, so_pin=None)
             if (
-                cfg.allow_external_provision
-                or cfg.external_provision_cmd
-                or cfg.wrap_key_value is not None
+                settings.allow_external_provision
+                or settings.external_provision_cmd
+                or settings.wrap_key_value is not None
             ):
                 raise AdmissionError(
                     "Disposable profile refuses ambient provisioning or wrapping keys."
@@ -5607,40 +5766,12 @@ def test_command(
             _shard_refuse("--max-crashes-per-file must hold its planned-mode default (10)")
         if junit_file is not None:
             _shard_refuse("--junit-file is rejected in planned shard mode")
-        _cfg_overrides: dict[str, object] = {}
-        if destructive:
-            _cfg_overrides["destructive"] = True
-        if key_inject != "off":
-            _cfg_overrides["key_inject"] = key_inject
-        if wrap_key_source != "bootstrap":
-            _cfg_overrides["wrap_key_source"] = wrap_key_source
-        if wrap_key_label is not None:
-            _cfg_overrides["wrap_key_label"] = wrap_key_label
-        if wrap_key_handle is not None:
-            _cfg_overrides["wrap_key_handle"] = wrap_key_handle
-        if wrap_key_value is not None:
-            _cfg_overrides["wrap_key_value"] = wrap_key_value
-        if wrap_mech is not None:
-            _cfg_overrides["wrap_mech"] = wrap_mech
-        if wrap_rsa_bits != 2048:
-            _cfg_overrides["wrap_rsa_bits"] = wrap_rsa_bits
-        if wrap_oaep_hash != "auto":
-            _cfg_overrides["wrap_oaep_hash"] = wrap_oaep_hash
-        if allow_external_provision:
-            _cfg_overrides["allow_external_provision"] = True
-        if external_provision_cmd is not None:
-            _cfg_overrides["external_provision_cmd"] = external_provision_cmd
-        if rv_trace:
-            _cfg_overrides["rv_trace"] = True
-        if rv_trace_compact is not None:
-            _cfg_overrides["rv_trace_compact"] = rv_trace_compact
         try:
-            _effective_cfg = P11TestConfig(module=module, **_cfg_overrides)  # type: ignore[arg-type]
             # Mirror the planner: digest of the resolved disabled set,
             # present only when the set is non-empty.
             _disabled_digest: str | None = None
             _disabled_set, _baseline_fp = resolve_disabled_nodeids(
-                disabled_tests_file=_effective_cfg.disabled_tests_file,
+                disabled_tests_file=settings.disabled_tests_file,
                 ignore=ignore_disabled_tests,
             )
             if _disabled_set:
@@ -5652,7 +5783,7 @@ def test_command(
             "interface": str(interface),
             "slot": int(slot),
             "isolation": isolation,
-            "destructive": bool(_effective_cfg.destructive),
+            "destructive": bool(settings.destructive),
             "ckr_strict": ckr_strict,
             "match": match,
             "marker": marker,
@@ -5660,21 +5791,21 @@ def test_command(
             "skip_slow": skip_slow,
             "only_slow": only_slow,
             "disabled_baseline_sha256": _disabled_digest,
-            "max_sessions": int(_effective_cfg.max_sessions),
-            "skip_unsupported": bool(_effective_cfg.skip_unsupported),
-            "timeout_operation": int(_effective_cfg.timeout_operation),
-            "key_inject": _effective_cfg.key_inject,
-            "wrap_key_source": _effective_cfg.wrap_key_source,
-            "wrap_key_label": _effective_cfg.wrap_key_label,
-            "wrap_key_handle": _effective_cfg.wrap_key_handle,
-            "wrap_key_value_present": _effective_cfg.wrap_key_value is not None,
-            "wrap_mech": _effective_cfg.wrap_mech,
-            "wrap_rsa_bits": _effective_cfg.wrap_rsa_bits,
-            "wrap_oaep_hash": _effective_cfg.wrap_oaep_hash,
-            "allow_external_provision": bool(_effective_cfg.allow_external_provision),
-            "external_provision_cmd": _effective_cfg.external_provision_cmd,
-            "rv_trace": bool(_effective_cfg.rv_trace),
-            "rv_trace_compact": _effective_cfg.rv_trace_compact,
+            "max_sessions": int(settings.max_sessions),
+            "skip_unsupported": bool(settings.skip_unsupported),
+            "timeout_operation": int(settings.timeout_operation),
+            "key_inject": settings.key_inject,
+            "wrap_key_source": settings.wrap_key_source,
+            "wrap_key_label": settings.wrap_key_label,
+            "wrap_key_handle": settings.wrap_key_handle,
+            "wrap_key_value_present": settings.wrap_key_value is not None,
+            "wrap_mech": settings.wrap_mech,
+            "wrap_rsa_bits": settings.wrap_rsa_bits,
+            "wrap_oaep_hash": settings.wrap_oaep_hash,
+            "allow_external_provision": bool(settings.allow_external_provision),
+            "external_provision_cmd": settings.external_provision_cmd,
+            "rv_trace": bool(settings.rv_trace),
+            "rv_trace_compact": settings.rv_trace_compact,
         }
         try:
             shard_binding = admit_shard_binding(
@@ -5745,11 +5876,15 @@ def test_command(
             _shard_refuse("--worker-config is not available for profile runs")
         if worker_set is not None:
             try:
-                pin, so_pin = worker_set.enter_environment(pin, so_pin)
+                pin, so_pin = worker_set.enter_environment(
+                    _merged(pin, settings.pin), _merged(so_pin, settings.so_pin)
+                )
             except WorkerConfigError as _worker_exc:
                 worker_set.close()
                 _shard_refuse(escape(str(_worker_exc)))
             console.print(worker_set.summary())
+        elif not public_profile:
+            pin, so_pin = _merged(pin, settings.pin), _merged(so_pin, settings.so_pin)
         with (
             public_profile_credentials() if public_profile else nullcontext(),
             closing(worker_set) if worker_set is not None else nullcontext(),
@@ -5773,12 +5908,6 @@ def test_command(
         console.print(
             "[red]Error:[/red] --isolation none cannot be combined with "
             "--resume (resume is isolated-only)"
-        )
-        raise typer.Exit(code=2)
-    if key_inject not in _KEY_INJECT_MODES:
-        console.print(
-            "[red]Error:[/red] invalid --key-inject "
-            f"{key_inject!r}: expected off, unwrap, or force-unwrap"
         )
         raise typer.Exit(code=2)
     if junit_file is not None and output != "json":
@@ -5867,13 +5996,14 @@ def test_command(
 
     # H-10: a provided-but-dead setting (documented layer that never applies)
     # warns instead of silently mis-scoping the run.
-    for ignored in find_ignored_settings(env=os.environ, toml=read_toml_settings()):
-        console.print(f"[yellow]Warning:[/yellow] {ignored}")
+    _warn_unused_settings(worker_set)
 
     if worker_set is not None:
         # Before the values below are saved, so that they are restored to these.
         try:
-            pin, so_pin = worker_set.enter_environment(pin, so_pin)
+            pin, so_pin = worker_set.enter_environment(
+                _merged(pin, settings.pin), _merged(so_pin, settings.so_pin)
+            )
         except WorkerConfigError as exc:
             console.print(f"[red]Error:[/red] {escape(str(exc))}")
             raise typer.Exit(code=2) from None
@@ -6450,21 +6580,23 @@ def test_command(
             else:
                 preflight_evidence_pre_size = pre_stat.st_size
                 preflight_evidence_pre_identity = (pre_stat.st_ino, pre_stat.st_dev)
+        effective_pin = _merged(pin, settings.pin)
         preflight_options: dict[str, Any] = {}
         if target_uri is not None:
             preflight_options["target_uri"] = target_uri
         if worker_set is not None and worker_set.parallel:
             preflight_options["identify"] = True
         try:
-            manifest = run_preflight_subprocess(
-                module,
-                interface=interface,
-                slot=slot,
-                timeout=_preflight_timeout_seconds(timeout),
-                output_path=manifest_path,
-                counters=census_counters,
-                **preflight_options,
-            )
+            with asking_for_token_flags(not effective_pin):
+                manifest = run_preflight_subprocess(
+                    module,
+                    interface=interface,
+                    slot=slot,
+                    timeout=_preflight_timeout_seconds(timeout),
+                    output_path=manifest_path,
+                    counters=census_counters,
+                    **preflight_options,
+                )
             if worker_set is not None and worker_set.parallel and manifest.status == "ok":
 
                 def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
@@ -6668,9 +6800,11 @@ def test_command(
 
         # U1: fail fast on a wrong PIN (one login probe, one message) instead
         # of per-test login tracebacks. Only when a PIN was actually supplied
-        # (CLI flag or env); other probe outcomes proceed to the run.
-        effective_pin = pin if pin is not None else os.environ.get("P11TEST_PIN")
-        if effective_pin:
+        # (command line, environment or TOML file); other probe outcomes proceed to the run.
+        # Without a PIN the token info tells whether one is missing. A token that does not
+        # call itself initialized is asked for a session, which decides.
+        uninitialized = _announce_missing_pin(manifest.token_flags)
+        if effective_pin or (uninitialized and not profile_user):
             # Attempt 1 of the preflight unit: the same counters dir/run as
             # the manifest preflight (attempt 0), same evidence file, so the
             # probe's 8 calls join the session instead of vanishing.
@@ -6690,7 +6824,7 @@ def test_command(
                     module,
                     interface=interface,
                     slot=slot,
-                    pin=effective_pin.encode("utf-8", "surrogateescape"),
+                    pin=(effective_pin or "").encode("utf-8", "surrogateescape"),
                     timeout=max(10, min(timeout, 60)),
                     counters=probe_counters,
                     fresh_public_session=profile_user,
@@ -6732,10 +6866,9 @@ def test_command(
                     f"[yellow]Note:[/yellow] {escape(login_probe.detail)}. The tests run in "
                     "read-only sessions; those that need more are skipped."
                 )
-            if login_probe.status == "pin_incorrect" and not profile_user:
-                console.print(
-                    f"[red]✗[/red] PIN incorrect for slot {login_slot} — run `pkcs11-check doctor`"
-                )
+            refusal = _login_refusal(login_probe, login_slot)
+            if refusal is not None and not profile_user:
+                console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
             if login_probe.status in {"crashed", "timeout", "target_unconfirmed"}:
                 # A provider that dies or hangs on a single login cannot
@@ -6951,24 +7084,6 @@ def test_command(
         # threaded barrier plan instead of re-running the barrier).
         target_args = targets or [_TESTCASES_DIR]
         try:
-            runtime_config = P11TestConfig(
-                module=module,
-                interface=interface,
-                slot=slot,
-                destructive=destructive,
-                pin=SecretStr(pin) if pin is not None else None,
-                # Validated against _KEY_INJECT_MODES at command entry (H-12).
-                key_inject=cast(Literal["off", "unwrap", "force-unwrap"], key_inject),
-                wrap_key_source=cast(Literal["bootstrap", "configured"], wrap_key_source),
-                wrap_key_label=wrap_key_label,
-                wrap_key_handle=wrap_key_handle,
-                wrap_key_value=SecretStr(wrap_key_value) if wrap_key_value is not None else None,
-                wrap_mech=wrap_mech,
-                wrap_rsa_bits=wrap_rsa_bits,
-                wrap_oaep_hash=wrap_oaep_hash,
-                allow_external_provision=allow_external_provision,
-                external_provision_cmd=external_provision_cmd,
-            )
             # Shared with list-tests so the two commands cannot disagree about which
             # node-ids are in play (GH #6). The auto-discovered path is recorded
             # (not just announced) so the zero-match warning can name the file.
@@ -6979,15 +7094,14 @@ def test_command(
                 console.print(f"[dim]Using auto-discovered disabled baseline: {path}[/dim]")
 
             disabled_nodeids, baseline_fingerprint = resolve_disabled_nodeids(
-                disabled_tests_file=runtime_config.disabled_tests_file,
+                disabled_tests_file=settings.disabled_tests_file,
                 ignore=ignore_disabled_tests,
                 on_auto_discover=_announce_auto_discovered_baseline,
             )
-            baseline_source_path = runtime_config.disabled_tests_file or (
+            baseline_source_path = settings.disabled_tests_file or (
                 auto_discovered_baseline[0] if auto_discovered_baseline else None
             )
-            officer = runtime_config.so_pin
-            if not (officer and officer.get_secret_value()) and profile_disposable_receipt is None:
+            if not _merged(so_pin, settings.so_pin) and profile_disposable_receipt is None:
                 console.print(
                     "[dim]No SO PIN (P11TEST_SO_PIN or --so-pin): tests that log in as the "
                     "security officer are skipped.[/dim]"
@@ -7038,7 +7152,7 @@ def test_command(
                         collection_skips = auto_skips
                     runner_granularity: Literal["mixed"] | Literal["file", "test"] = "mixed"
                 else:
-                    isolated_mode = cast(Literal["file", "test"], isolation)
+                    isolated_mode = isolation
                     explicit_collected: list[CollectedPytestItem] | None = (
                         [] if isolated_mode == "test" and disabled_nodeids else None
                     )

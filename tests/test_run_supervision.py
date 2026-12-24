@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.report.__main__ import _unit_deaths
+
 # Both processes of the command get the answer of a working module from the capability check.
 SITE = """
 from pkcs11_check.core import preflight
@@ -95,6 +97,23 @@ def test_module_exit_0_replaces_an_earlier_good_result(tmp_path: Path) -> None:
 
 
 @posix
+@pytest.mark.parametrize("number", [9, 15])
+def test_a_kill_from_outside_is_no_crash_of_the_module(tmp_path: Path, number: int) -> None:
+    body = CRASH.replace("signal.SIGSEGV", str(number))
+    code, payload = _json(tmp_path, body, "--junit-file", "out/results.xml")
+    summary = payload["summary"]
+    assert code == 1
+    assert (summary["passed"], summary["crashed"], summary["incomplete"]) == (1, 1, True)
+    (unit,) = payload["units"]
+    (dead,) = [test for test in unit["tests"] if test["outcome"] == "crashed"]
+    assert (unit["returncode"], dead["returncode"]) == (number, -number)
+    assert f"was killed from outside with signal {number}" in dead["longrepr"]
+    assert [record["reason"] for record in _unit_deaths(unit, "crashed")] == ["probe_incomplete"]
+    junit = (tmp_path / "out" / "results.xml").read_text(encoding="utf-8")
+    assert f"was killed from outside with signal {number}" in junit
+
+
+@posix
 def test_crash_replaces_an_earlier_good_result(tmp_path: Path) -> None:
     assert _json(tmp_path, CLEAN)[0] == 0
     code, payload = _json(tmp_path, CRASH)
@@ -168,11 +187,11 @@ def test_another_exit_code_after_the_tests_is_in_the_junit_output(tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    ("limit", "mark"), [("0", ""), ("1", "@pytest.mark.timeout(100, method='thread')\n")]
+    "mark", ["@pytest.mark.timeout(0)\n", "@pytest.mark.timeout(100, method='thread')\n"]
 )
-def test_exit_1_is_no_timeout_before_the_limit(tmp_path: Path, limit: str, mark: str) -> None:
+def test_exit_1_is_no_timeout_before_the_limit(tmp_path: Path, mark: str) -> None:
     body = f"import pytest\n{mark}def test_second():\n    time.sleep(1.5)\n    os._exit(1)\n"
-    summary = _json(tmp_path, body, "--timeout", limit)[1]["summary"]
+    summary = _json(tmp_path, body, "--timeout", "1")[1]["summary"]
     assert (summary["failed"], summary["timeout"]) == (1, 0)
 
 

@@ -38,7 +38,7 @@ from pkcs11_check.core.call_counters import (
     counted_bucket,
     flush_counters,
 )
-from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.core.crash_codes import death_text, is_crash_returncode
 from pkcs11_check.core.loader import load_module
 from pkcs11_check.core.preflight import (
     COUNTER_PERSISTENCE_REASON,
@@ -389,7 +389,7 @@ def run_metadata_child(
         _retain("crashed", None, returncode=returncode, timed_out=False)
         return MetadataResult(
             status="crashed",
-            error=f"metadata child crashed ({crash_detail_name(returncode)})",
+            error=f"metadata child {death_text(returncode)}",
             observation=dict(build_process_observation(str(module), METADATA_PHASE, 0, returncode)),
         )
     _retain("error", None, returncode=returncode, timed_out=False)

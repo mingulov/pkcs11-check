@@ -8,6 +8,7 @@ the value as a Choice at parse time: a typo is a usage error (exit 2 with
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 # Must stay in sync with SUPPORTED_INTERFACES in core/loader.py; guarded by
@@ -18,6 +19,15 @@ LogLevelChoice = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 # fetch-data --status output: human report vs machine-readable JSON.
 StatusOutputChoice = Literal["rich", "json"]
+
+
+def absolute_path(path: Path | None) -> Path | None:
+    """Callback of every ``--module`` option: all later steps load the file that was named.
+
+    The system loader looks for a bare file name in its own folders, so a relative path
+    could load another module, which would then get the PIN. Links stay as they are.
+    """
+    return None if path is None else path.absolute()
 
 
 def slow_selection_conflict(*, skip_slow: bool, only_slow: bool) -> str | None:

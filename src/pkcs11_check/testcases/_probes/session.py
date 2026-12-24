@@ -50,7 +50,7 @@ from pkcs11_check.core.cleanup_evidence import (
     record_cleanup_outcome,
 )
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
-from pkcs11_check.raw import write_protection
+from pkcs11_check.raw import without_login, write_protection
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
@@ -435,6 +435,7 @@ def probe_main(
     # a module termination).
     note_own_probe_spawn()
     write_protection.tell_parent()
+    without_login.configured(pin=without_login.NO_PIN_ENV not in os.environ, telling=True)
     params = ProbeParams.load(sys.argv[1])
     requested_interface = getattr(params, "interface", None)
     interface = requested_interface or "auto"
@@ -546,7 +547,7 @@ def probe_main(
         note_probe_phase("call")
         run_fn(ctx, params.extra)
     except CkrAssertionError as exc:
-        if not write_protection.tell_the_end(exc):
+        if not write_protection.tell_the_end(exc) and not without_login.tell_the_end(exc):
             _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
         raise
     finally:

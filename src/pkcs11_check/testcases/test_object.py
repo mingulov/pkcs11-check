@@ -16,6 +16,7 @@ from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_object,
     destroy_quietly,
     find_object_witnesses,
     find_objects,
@@ -181,7 +182,7 @@ class TestSessionObjects:
             attrs={CKA_LABEL: "destroy-me"},
             purpose="object destroy setup",
         )
-        rs.raw.C_DestroyObject(rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
         tmpl = template(attr_bytes(CKA_LABEL, b"destroy-me"))
         found = find_objects(rs.raw, rs.sh, tmpl)
         assert len(found) == 0

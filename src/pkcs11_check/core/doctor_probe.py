@@ -22,8 +22,8 @@ from typing import TYPE_CHECKING
 
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.crash_codes import (
-    crash_detail_name,
     ctypes_access_violation_code,
+    death_text,
     is_crash_returncode,
 )
 from pkcs11_check.core.preflight import (
@@ -38,6 +38,12 @@ from pkcs11_check.raw.write_protection import FLAG_MISSING, REASON
 
 if TYPE_CHECKING:
     from pkcs11_check.raw.api import RawPKCS11
+
+
+TOKEN_NOT_INITIALIZED = (
+    "not recognized / not initialized — initialize it "
+    "(softhsm2-util --init-token / certutil -N / pkcs11-tool --init-token)"
+)
 
 
 @dataclass(frozen=True)
@@ -159,6 +165,8 @@ def probe_login(
         CKF_WRITE_PROTECTED,
         CKR_OK,
         CKR_PIN_INCORRECT,
+        CKR_PIN_INVALID,
+        CKR_PIN_LEN_RANGE,
         CKR_PIN_LOCKED,
         CKR_TOKEN_NOT_RECOGNIZED,
         CKR_TOKEN_WRITE_PROTECTED,
@@ -239,6 +247,9 @@ def probe_login(
             return protected
         if rv == int(CKR_PIN_INCORRECT):
             return LoginProbe("pin_incorrect")
+        if rv in (int(CKR_PIN_INVALID), int(CKR_PIN_LEN_RANGE)):
+            # Meant for functions that set a PIN, but it is a wrong PIN all the same.
+            return LoginProbe("pin_incorrect", f"C_Login returned {ckr_name(rv)}")
         if rv == int(CKR_PIN_LOCKED):
             return LoginProbe("pin_locked")
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
@@ -409,7 +420,7 @@ def run_login_probe_subprocess(
         return LoginProbe("timeout", detail, returncode)
     assert returncode is not None
     if is_crash_returncode(returncode):
-        detail = f"login probe crashed ({crash_detail_name(returncode)})"
+        detail = f"login probe {death_text(returncode)}"
         _retain("crashed", detail)
         return LoginProbe("crashed", detail, returncode)
     for line in reversed(out.strip().splitlines()):

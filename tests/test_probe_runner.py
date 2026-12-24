@@ -264,7 +264,7 @@ def test_run_probe_records_sigkill_process_observation(
 
     result = run_probe("_echo", {"module_path": "/x.so"})
 
-    _assert_probe_observation(result, returncode=-9, kind="signal")
+    _assert_probe_observation(result, returncode=-9, kind="external-kill")
     _drained = drain_process_observations()
     assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
     _drained[0].pop("active_item", None)

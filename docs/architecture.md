@@ -235,7 +235,10 @@ Helpers for a means:
 | Any cipher | `block_cipher_or_skip(rs)`, and `probe_block_cipher(ctx)` in a probe process (`testcases/_block_cipher.py`) |
 | Random input | `input_random_bytes(raw, session, length, context=rs)` (`raw/recipes.py`) |
 | An imported secret key | `import_secret_key_negotiated` (`testcases/_import_negotiation.py`) |
+| Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
 | A generated key | the `_or_xfail` helpers above |
+| A search for a cleanup or a side check | `find_objects_if_offered` (`raw/recipes.py`) |
+| A destroyed object, for a check of what follows | `destroy_object` (`raw/recipes.py`); `destroy_quietly` is for cleanups |
 
 A test of the cipher, the generator, the template or the refusal itself names it
 directly and does not use these.
@@ -248,11 +251,15 @@ test ends as a skip (feature not offered) or an expected failure, not as a pass.
 
 If a test still ends at a clean refusal that it did not judge, one rule does
 (`testcases/_unjudged_refusal.py`): a skip if the module answers
-`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, otherwise an
+`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, or
+`CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
 that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
+
+If tests were skipped because a function is missing, the end of the run, the report and the
+JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 
 A vendor-defined code is a refusal whose meaning the framework does not know. Every path
 treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same
@@ -293,6 +300,11 @@ that calls `C_OpenSession` directly, but not because of the flags, takes them fr
 Do not check for the write protection in a test. `raw/write_protection.py` watches the calls on
 such a token: a test that ends at a properly refused write is skipped, and an accepted write is a
 finding. Tokens that open read/write sessions get no additional call.
+
+The same holds for a token that needs a login while no user PIN is configured, see
+`raw/without_login.py`: do not check for a PIN only because the module may answer
+`CKR_USER_NOT_LOGGED_IN`. A test about what works before, at or after a login has the marker
+`login_state` and is never skipped for that reason. With a PIN there is no additional call.
 
 ## At-source test-outcome classification
 

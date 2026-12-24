@@ -19,6 +19,7 @@ from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, import_secret
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
+    expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
@@ -44,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
@@ -487,10 +489,7 @@ class TestWrapKeyErrors:
             # must retain the original CK_RV while the finally block releases both
             # still-owned objects.
             rv = rs.raw.C_DestroyObject(rs.sh, wrap_key)
-            if rv != CKR_OK:
-                raise AssertionError(
-                    f"Could not destroy wrap key for stale-handle test (CKR=0x{rv:08x})"
-                )
+            expect_rv(rv, CKR_OK, operation="C_DestroyObject")
             wrap_key_destroyed = True
 
             mech = mech_simple(CKM_AES_KEY_WRAP)
@@ -563,10 +562,7 @@ class TestWrapKeyErrors:
             target = target_handle
             if handle_kind == "destroyed":
                 rv = rs.raw.C_DestroyObject(rs.sh, target_handle)
-                if rv != CKR_OK:
-                    raise AssertionError(
-                        f"Could not destroy target for stale-handle test (CKR=0x{rv:08x})"
-                    )
+                expect_rv(rv, CKR_OK, operation="C_DestroyObject")
                 target_destroyed = True
                 invalid = target_handle
             else:
@@ -698,6 +694,7 @@ class TestWrapKeyErrors:
             if exc.rv in (
                 CKR_ATTRIBUTE_TYPE_INVALID,
                 CKR_ATTRIBUTE_VALUE_INVALID,
+                CKR_FUNCTION_NOT_SUPPORTED,
                 CKR_KEY_TYPE_INCONSISTENT,
                 CKR_TEMPLATE_INCOMPLETE,
                 CKR_TEMPLATE_INCONSISTENT,
@@ -1046,10 +1043,7 @@ class TestUnwrapKeyErrors:
             assert wrapped_len.value > 0, "CKM_AES_KEY_WRAP returned an empty wrapped blob"
             if handle_kind == "destroyed":
                 rv = rs.raw.C_DestroyObject(rs.sh, wrapping_key)
-                if rv != CKR_OK:
-                    raise AssertionError(
-                        f"Could not destroy unwrapping key for stale test (CKR=0x{rv:08x})"
-                    )
+                expect_rv(rv, CKR_OK, operation="C_DestroyObject")
                 wrapping_destroyed = True
                 invalid = wrapping_key
             else:

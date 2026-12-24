@@ -334,7 +334,13 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
-from pkcs11_check.core._unit_tests import is_inside, name_in_file, unit_deaths
+from pkcs11_check.core._unit_tests import (
+    DeathCount,
+    how_it_died,
+    is_inside,
+    name_in_file,
+    unit_deaths,
+)
 from pkcs11_check.core.collection import collect_pytest_item_metadata
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import _disabled_set_matches_file
@@ -454,7 +460,7 @@ def _refresh_state_plan(
 
 def _count_test_level_crashes_for_file(
     state: FileRunState, file_key: str, *, except_unit: str | None = None
-) -> int:
+) -> DeathCount:
     """Count the crashes of a file's ``path::node`` units, also those before a resume.
 
     A class or function unit goes on after a crash or timeout, so it can have several.
@@ -468,16 +474,18 @@ def _count_test_level_crashes_for_file(
         and _unit_file_key(result.target) == file_key
     ]
     deaths_by_unit = unit_deaths(state) if ended else {}
-    total = 0
+    count = DeathCount()
     for result in ended:
-        deaths = deaths_by_unit[result.target].total()
-        if result.status in {"crashed", "timeout"}:
-            total += max(deaths, 1)
-        else:
+        deaths = deaths_by_unit.get(result.target, [])
+        if result.status == "escalated":
             # The last crash could not be assigned to a test. That test runs alone now
             # and counts there.
-            total += max(deaths - 1, 0)
-    return total
+            deaths = deaths[:-1]
+        for death in deaths or (
+            [] if result.status == "escalated" else [(result.status, result.returncode)]
+        ):
+            count.add(killed=how_it_died(*death) == "killed")
+    return count
 
 
 def _limit_remaining_units_for_file(
@@ -505,7 +513,7 @@ def _limit_remaining_units_for_file(
 
     file_key = _unit_file_key(unit)
     crash_count = _count_test_level_crashes_for_file(state, file_key)
-    if crash_count < max_crashes_per_file:
+    if not crash_count.reached(max_crashes_per_file):
         return []
 
     limited_units: list[str] = []
@@ -549,7 +557,7 @@ def _limit_remaining_units_for_file(
     console.print(
         "[yellow]Adaptive isolation:[/yellow] "
         f"reached the per-file crash limit for {escape(Path(unit.split('::', 1)[0]).name)} "
-        f"({crash_count}/{max_crashes_per_file}); "
+        f"({crash_count.progress(max_crashes_per_file)}); "
         f"skipping {len(limited_units)} remaining test units from that file."
     )
     return limited_units

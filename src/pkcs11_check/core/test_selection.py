@@ -16,6 +16,7 @@ from functools import cache, cached_property
 from pathlib import Path
 from typing import Any, Literal
 
+from pkcs11_check.core._json_input import read_json_object
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.collection import CollectedPytestItem
@@ -31,10 +32,18 @@ from pkcs11_check.core.report_log import (
 
 
 def duration_by_unit_from_results(results_path: Path) -> dict[str, float]:
-    """Extract per-unit (file) wall durations from a prior ``results.json``."""
-    payload = json.loads(results_path.read_text(encoding="utf-8"))
+    """Extract per-unit (file) wall durations from a prior ``results.json``.
+
+    ValueError says why the file is none.
+    """
+    units = read_json_object(results_path).get("units")
+    if not isinstance(units, list) or not all(
+        isinstance(unit, dict) and isinstance(unit.get("duration_s") or 0, int | float)
+        for unit in units
+    ):
+        raise ValueError(f"{results_path} is not a results.json of pkcs11-check test")
     out: dict[str, float] = {}
-    for unit in payload.get("units", []) or []:
+    for unit in units:
         target = unit.get("target")
         if isinstance(target, str):
             # Use the file part (strip any ::nodeid) so per-test units fold in.

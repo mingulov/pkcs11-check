@@ -308,6 +308,11 @@ from pkcs11_check.core.crash_codes import (
     crash_detail_name as _crash_detail_name,
 )
 from pkcs11_check.core.crash_codes import (
+    external_kill_cause,
+    external_kill_text,
+    is_external_kill,
+)
+from pkcs11_check.core.crash_codes import (
     is_windows_crash_code as _is_windows_crash_code,
 )
 from pkcs11_check.core.report_log import (
@@ -354,6 +359,9 @@ def _observation_termination_kind(observation: Mapping[str, object] | None) -> s
     if not isinstance(termination, Mapping):
         return None
     kind = termination.get("kind")
+    code = termination.get("raw_code")
+    if kind == "signal" and isinstance(code, int) and is_external_kill(code):
+        return "external-kill"  # recorded before a kill had a kind of its own
     return kind if isinstance(kind, str) and kind in _TERMINATION_KINDS else None
 
 
@@ -378,6 +386,8 @@ def _classification_termination_kind(
         return obs_kind
     if returncode is None:
         return "unknown"
+    if is_external_kill(returncode):
+        return "external-kill"
     if returncode < 0:
         return "signal"
     if _is_windows_crash_code(returncode):
@@ -428,9 +438,10 @@ def _termination_summary(
         suffix = f" (exit code {code})" if isinstance(code, int) else ""
         return f"{target}: process terminated itself from inside the call{suffix} without returning"
     if kind == "external-kill":
+        code = _obs_int("raw_code") if termination is not None else returncode
         return (
-            f"{target}: process killed externally (possible OOM kill or operator "
-            "action) -- completion and progress unknown"
+            f"{target}: process was {external_kill_text(code)} -- completion and progress "
+            f"unknown ({external_kill_cause(code)})"
         )
     if kind == "exit":
         raw = _obs_int("raw_code")

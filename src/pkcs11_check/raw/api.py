@@ -8,6 +8,7 @@ import os
 import sys
 from collections import Counter, defaultdict, deque
 from ctypes import byref, c_void_p, cast
+from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core._jsonl_append import JsonlAppender
@@ -15,7 +16,7 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std
+from . import known_state, metadata_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
 from .rv import Asked, ckr_name, last_call, note_accepted
 from .types_std import *  # noqa: F401,F403,F405
@@ -760,6 +761,9 @@ class RawPKCS11:
         if interface not in _SUPPORTED_INTERFACES:
             msg = f"Unknown interface {interface!r}; must be one of {_SUPPORTED_INTERFACES}"
             raise ValueError(msg)
+        # The system loader searches its own folders for a bare file name and may find
+        # another module there, which would then get the PIN.
+        lib_path = str(Path(lib_path).absolute())
         self.library_path = lib_path
         directory = _windows_dll_directory(lib_path)
         if directory is not None and sys.platform == "win32":
@@ -1046,6 +1050,8 @@ class RawPKCS11:
                 entry["out_len"] = out_len
             self._rv_trace.append(entry)
             self._rv_trace_total += 1
+        if without_login.is_watching():
+            without_login.seen(self, name, args, result)
         return ckr
 
     # C_* methods (C_Initialize, C_GenerateKey, C_OpenSession, ...) are attached

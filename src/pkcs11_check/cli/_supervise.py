@@ -11,6 +11,7 @@ Only the ``pkcs11-check`` program does this. A caller of the Python functions st
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import io
 import json
@@ -41,8 +42,9 @@ class _Role:
 def run_main(app: Callable[[], Any]) -> None:
     """Call the command line program, and in the run process note its exit code."""
     raw = os.environ.pop(RUN_ENV, "")  # not for the processes that the run starts
-    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.errors == "strict":
-        # A path can contain bytes that are not UTF-8. ``stderr`` is like this by default.
+    if isinstance(sys.stdout, io.TextIOWrapper) and _can_refuse(sys.stdout):
+        # A path can contain bytes that are not UTF-8, and the C locale can have no character
+        # for our marks. ``stderr`` is like this by default.
         sys.stdout.reconfigure(errors="backslashreplace")
     if not raw:
         _Role.program = True
@@ -62,6 +64,13 @@ def run_main(app: Callable[[], Any]) -> None:
     finally:
         with contextlib.suppress(OSError):
             (folder / _RUNNING).rename(folder / f"{_EXIT}{code}")
+
+
+def _can_refuse(stream: io.TextIOWrapper) -> bool:
+    """Whether some text ends in an error on this stream instead of an escape."""
+    if stream.errors == "surrogateescape":  # only gives back the bytes of a path
+        return codecs.lookup(stream.encoding).name != "utf-8"
+    return stream.errors == "strict"
 
 
 def _call(app: Callable[[], Any]) -> None:

@@ -229,6 +229,9 @@ uv run pkcs11-check test \
 
 `0` disables the cap and keeps running every collected nodeid from an escalated file.
 
+Test processes that something else killed (SIGKILL or SIGTERM, for example because memory ran out)
+do not count as crashes. They have a limit of the same size of their own.
+
 Class, function and test targets of one file share its limit, also after `--resume`. The report
 names every test that the limit leaves out as `crash_limited`. A test that already has a result
 as a target of its own keeps that result.
@@ -350,8 +353,10 @@ Use `none` when:
 
 ## Environment Variables For Isolation Mode
 
-The isolation mode and related options can be driven via environment variables, which is
-useful when an external wrapper or conftest sets them before invoking `pkcs11-check test`:
+The isolation mode and related options are ordinary settings: an option wins over the
+environment variable, which wins over the key in `pkcs11_check.toml` (see
+[configuration.md](configuration.md)). Variables are useful when an external wrapper sets
+them before it starts `pkcs11-check test`:
 
 ```bash
 P11TEST_ISOLATION=auto \

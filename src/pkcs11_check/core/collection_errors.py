@@ -16,6 +16,7 @@ up front, so the next report arrives diagnosable.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -196,6 +197,12 @@ def _is_readable(path: Path) -> bool:
     return True
 
 
+#: How pytest prints the exit that the plugin requests for a module without an answer.
+_PREFLIGHT_FAILURE = re.compile(
+    r"^E\s+(?:_pytest\.outcomes\.)?Exit: (PKCS#11 preflight .+)$", re.MULTILINE
+)
+
+
 def _stream_excerpt(label: str, text: str) -> list[str]:
     stripped = text.strip()
     if not stripped:
@@ -221,7 +228,10 @@ def collection_failure_message(
     Reports BOTH streams (pytest writes collection errors to stdout, so an
     ``stderr or stdout`` choice loses them), the exit code, every target with whether it
     exists / is readable / holds test files, the pytest arguments, and the interpreter.
+    When the module could not be asked for its mechanisms, that alone is the reason.
     """
+    if reason := _PREFLIGHT_FAILURE.search(stdout):
+        return f"the tests cannot be collected with this module. {reason[1].strip()}"
     target_lines = [_describe_target(target) for target in targets] or ["  (none given)"]
     lines = [
         f"pytest collection failed with exit code {returncode}.",
