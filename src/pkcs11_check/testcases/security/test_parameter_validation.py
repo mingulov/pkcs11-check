@@ -91,6 +91,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -104,6 +105,7 @@ from pkcs11_check.testcases._local_verify import rsa_pss_local
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -336,7 +338,8 @@ class TestGcmFullTagEnforcedOnVerify:
                     CKM_AES_GCM,
                     tampered,
                     mech_param=mech_dec,
-                    output_size_hint=len(pt),
+                    output_size_hint=len(ct) + 16,
+                    retry_on_buffer_too_small=True,
                 )
             except AssertionError as exc:
                 rv_on_reject = getattr(exc, "rv", None)
@@ -351,6 +354,8 @@ class TestGcmFullTagEnforcedOnVerify:
                         "AES-GCM verified only a tag prefix — "
                         "accepted ciphertext with corrupted trailing tag bytes"
                     ),
+                    operation="C_Decrypt",
+                    mechanism="CKM_AES_GCM",
                 )
             else:
                 # Rejection is the correct outcome — classify via rv.
@@ -360,6 +365,22 @@ class TestGcmFullTagEnforcedOnVerify:
                     label="AES-GCM decryption rejection of corrupted trailing tag bytes",
                     kind="crypto",
                 )
+                # A module that refuses every message refuses the changed one too.
+                rv, function = int(CKR_OK), "C_Decrypt"
+                try:
+                    decrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
+                        CKM_AES_GCM,
+                        ct,
+                        mech_param=mech_gcm(CKM_AES_GCM, iv, tag_bits=128),
+                        output_size_hint=len(ct) + 16,
+                        retry_on_buffer_too_small=True,
+                    )
+                except CkrAssertionError as exc:
+                    rv, function = exc.rv, exc.operation or function
+                judge_valid_request(rv, "CKM_AES_GCM decryption of the unchanged message", function)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

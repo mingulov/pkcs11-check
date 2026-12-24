@@ -63,10 +63,13 @@ from pkcs11_check.raw.types_std import (
     CKM_X2RATCHET_INITIALIZE,
     CKM_X2RATCHET_RESPOND,
     CKO_SECRET_KEY,
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -97,6 +100,17 @@ _RATCHET_ERROR_RVS = {
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 }
+
+# The encryption tests below have no ratchet state and use a GENERIC_SECRET in its place.
+# This answer is the correct refusal of such a key. CKR_KEY_FUNCTION_NOT_PERMITTED is not:
+# the key has the right, and the standard ranks CKR_KEY_TYPE_INCONSISTENT higher.
+_STAND_IN_KEY_REFUSALS = (CKR_KEY_TYPE_INCONSISTENT,)
+
+
+def _refused_at_start(exc: AssertionError, init: str) -> bool:
+    """Was the stand-in key refused where the module first took it, by ``init``?"""
+    return is_known_error(exc, _STAND_IN_KEY_REFUSALS) and getattr(exc, "operation", None) == init
+
 
 _MONTGOMERY_CURVE_REJECT_RVS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -1087,6 +1101,8 @@ class TestX2RatchetEncrypt:
                 )
             assert len(ciphertext) > 0
         except AssertionError as exc:
+            if _refused_at_start(exc, "C_EncryptInit"):
+                return
             if is_known_error(exc, _RATCHET_ERROR_RVS):
                 classify(
                     "not_operational",
@@ -1132,6 +1148,8 @@ class TestX2RatchetEncrypt:
                     ),
                 )
         except AssertionError as exc:
+            if _refused_at_start(exc, "C_EncryptInit"):
+                return
             if is_known_error(exc, _RATCHET_ERROR_RVS):
                 classify(
                     "not_operational",
@@ -1156,41 +1174,41 @@ class TestX2RatchetEncrypt:
             pytest.skip("CKM_X2RATCHET_DECRYPT not supported")
 
     def test_x2ratchet_decrypt_basic(self, p11_raw_session: Any) -> None:
-        """Attempt C_Decrypt with CKM_X2RATCHET_DECRYPT on a stub ciphertext.
+        """A stub ciphertext with a GENERIC_SECRET key must not be decrypted.
 
-        Without a real ratchet-state key object we cannot produce valid
-        ciphertext.  We confirm the call reaches C_Decrypt and xfail on the
-        expected error rather than skipping the operation entirely.
+        Without a ratchet-state key no valid ciphertext can be made: this is the
+        negative case only.
         """
         rs = p11_raw_session
         if not rs.has_mechanism("X2RATCHET_DECRYPT"):
             pytest.skip("CKM_X2RATCHET_DECRYPT not supported")
 
-        # Synthetic ciphertext - will be rejected by any correct implementation.
         stub_ciphertext = bytes(range(64))
         key = _create_generic_secret_key(rs, bytes(range(32)), decrypt=True)
+        refused: AssertionError | None = None
         try:
-            plaintext = decrypt_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_X2RATCHET_DECRYPT,
-                stub_ciphertext,
+            try:
+                decrypt_single(rs.raw, rs.sh, key, CKM_X2RATCHET_DECRYPT, stub_ciphertext)
+            except AssertionError as exc:
+                refused = exc
+            expected = (
+                *_STAND_IN_KEY_REFUSALS,
+                CKR_ENCRYPTED_DATA_INVALID,
+                CKR_ENCRYPTED_DATA_LEN_RANGE,
+                CKR_AEAD_DECRYPT_FAILED,
             )
-            # If the module actually decrypts the stub ciphertext without error,
-            # accept it - some permissive stubs may succeed.
-            assert plaintext is not None
-        except AssertionError as exc:
-            if is_known_error(exc, _RATCHET_ERROR_RVS):
-                classify(
-                    "not_operational",
-                    kind="crypto",
-                    label="CKM_X2RATCHET_DECRYPT:C_Decrypt",
-                    operation="C_Decrypt",
-                    mechanism="CKM_X2RATCHET_DECRYPT",
-                    summary=f"CKM_X2RATCHET_DECRYPT not yet operational: {exc}",
-                )
-            raise
+            if refused is not None and not is_known_error(
+                refused, (*expected, *_RATCHET_ERROR_RVS)
+            ):
+                raise refused
+            reject_or_classify(
+                refused,
+                expected,
+                label="CKM_X2RATCHET_DECRYPT:stub ciphertext with a generic secret key",
+                kind="crypto",
+                operation="C_Decrypt",
+                mechanism="CKM_X2RATCHET_DECRYPT",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1234,6 +1252,9 @@ class TestX2RatchetEncrypt:
                 mechanism="CKM_X2RATCHET_DECRYPT",
             )
         except AssertionError as exc:
+            # A key taken for encryption must be taken for decryption too.
+            if _refused_at_start(exc, "C_EncryptInit"):
+                return
             if is_known_error(exc, _RATCHET_ERROR_RVS):
                 classify(
                     "not_operational",

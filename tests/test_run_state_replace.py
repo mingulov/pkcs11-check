@@ -116,3 +116,33 @@ def test_results_in_use_for_a_moment_keep_their_run_block(
     )
     assert block is not None and not warnings and not refusals
     assert json.loads(results.read_text(encoding="utf-8"))["run"] == block
+
+
+def test_a_result_that_does_not_fit_leaves_the_old_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results = tmp_path / "results.json"
+    results.write_text("old", encoding="utf-8")
+    real = Path.write_text
+
+    def full(self: Path, data: str, *args: Any, **kwargs: Any) -> int:
+        real(self, data[: len(data) // 2], *args, **kwargs)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(OSError, match="No space"):
+        _file_replace.write_whole_text(results, "a new text")
+    assert results.read_text(encoding="utf-8") == "old"
+    assert list(tmp_path.iterdir()) == [results]
+
+
+def test_a_new_result_keeps_links_and_permissions(tmp_path: Path) -> None:
+    results, second = tmp_path / "results.json", tmp_path / "second.json"
+    results.write_text("old", encoding="utf-8")
+    results.chmod(0o600)
+    mode = results.stat().st_mode
+    _file_replace.write_whole_text(results, "new")
+    assert (results.read_text(encoding="utf-8"), results.stat().st_mode) == ("new", mode)
+    os.link(results, second)
+    _file_replace.write_whole_text(results, "both")
+    assert second.read_text(encoding="utf-8") == "both"

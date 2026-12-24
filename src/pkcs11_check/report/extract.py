@@ -491,7 +491,7 @@ def extract_groups(
     the additive metadata above is new.
     """
     path = Path(report_jsonl_path)
-    groups: OrderedDict[GroupKey, dict[str, Any]] = OrderedDict()
+    groups: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
 
     def ingest(
         rec: dict[str, Any],
@@ -500,9 +500,10 @@ def extract_groups(
         phase: str | None = None,
         target: str | None = None,
         attempt: int | None = None,
+        name: str | None = None,
     ) -> None:
         test_file = _test_file_for(rec, nodeid)
-        key = _group_key(rec, test_file)
+        key = (*_group_key(rec, test_file), name)
         group = groups.get(key)
         if group is None:
             group = _new_group(rec, test_file)
@@ -659,8 +660,9 @@ def extract_groups(
             continue
         ingest(recovery_crash, _hint)
 
+    # Not grouped by file: a report line shows one name, and each crash needs its own.
     for crash in crashes:
-        ingest(crash, _crash_nodeid(crash))
+        ingest(crash, _crash_nodeid(crash), name=str(crash.get("label")))
 
     return [_finalize(group) for group in groups.values()]
 

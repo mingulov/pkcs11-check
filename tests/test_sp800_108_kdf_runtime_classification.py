@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from collections.abc import Generator
 from pathlib import Path
 from types import SimpleNamespace
@@ -248,9 +250,9 @@ def test_sp800_counter_additional_missing_value_completes_without_exception(
 
     assert destroyed == [11, 12, 10]
     records = C.get_records()
-    assert len(records) == 1
-    assert records[0].reason == "not_operational"
-    assert records[0].operation == "C_GetAttributeValue"
+    assert [(record.reason, record.operation) for record in records] == [
+        ("not_operational", "C_GetAttributeValue")
+    ] * 2  # the additional key, then the primary one
 
 
 def test_sp800_counter_additional_value_access_is_analyzer_clean() -> None:
@@ -260,3 +262,56 @@ def test_sp800_counter_additional_value_access_is_analyzer_clean() -> None:
     from tests._attribute_access_guard import analyze_file
 
     assert analyze_file(source) == []
+
+
+def _segment(counter: int, dkm_bits: int) -> bytes:
+    """One 16-byte key of the counter-mode KDF, computed apart from the testcase module."""
+    data = (
+        counter.to_bytes(4, "big")
+        + b"SP800-108 test label\x00SP800-108 test context"
+        + dkm_bits.to_bytes(4, "big")
+    )
+    return hmac.new(bytes(range(32)), data, hashlib.sha256).digest()[:16]
+
+
+def _run_additional_key(monkeypatch: pytest.MonkeyPatch, values: dict[int, bytes]) -> None:
+    refs: list[Any] = []
+    original = test_sp800_108_kdf._additional_derived_keys
+
+    def _additional_keys(count: int, key_bits: int) -> tuple[Any, list[Any], list[Any]]:
+        derived_array, handles, keepalive = original(count, key_bits)
+        refs.extend(handles)
+        return derived_array, handles, keepalive
+
+    def _derive(*_args: Any) -> int:
+        refs[0].value = 12
+        return 11
+
+    monkeypatch.setattr(test_sp800_108_kdf, "_create_base_key", lambda *_args: 10)
+    monkeypatch.setattr(test_sp800_108_kdf, "_additional_derived_keys", _additional_keys)
+    monkeypatch.setattr(test_sp800_108_kdf, "_sp800_derive", _derive)
+    monkeypatch.setattr(
+        test_sp800_108_kdf,
+        "read_attributes",
+        lambda _raw, _sh, handle, _attrs: {CKA_VALUE: values[handle]},
+    )
+    monkeypatch.setattr(test_sp800_108_kdf, "destroy_quietly", lambda *_args: None)
+    test_sp800_108_kdf.TestSP800108CounterKDF().test_additional_derived_key_handles(_session())
+
+
+def test_sp800_additional_keys_of_disjoint_segments_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each key starts at a new PRF segment; the DKM length is the sum of both keys.
+    _run_additional_key(monkeypatch, {11: _segment(1, 256), 12: _segment(2, 256)})
+    assert C.get_records() == []
+
+
+@pytest.mark.parametrize("wrong_handle", [11, 12])
+def test_sp800_additional_key_derivation_with_a_wrong_value_fails(
+    monkeypatch: pytest.MonkeyPatch, wrong_handle: int
+) -> None:
+    values = {11: _segment(1, 256), 12: _segment(2, 256)}
+    values[wrong_handle] = bytes(16)
+    with pytest.raises(pytest.fail.Exception):
+        _run_additional_key(monkeypatch, values)
+    (record,) = C.get_records()
+    assert (record.reason, record.operation) == ("wrong_result", "C_DeriveKey")

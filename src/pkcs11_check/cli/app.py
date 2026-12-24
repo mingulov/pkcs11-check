@@ -198,4 +198,6 @@ def version() -> None:
 
 
 def main() -> None:
-    app()
+    from pkcs11_check.cli import _supervise
+
+    _supervise.run_main(app)

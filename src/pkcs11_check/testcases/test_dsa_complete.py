@@ -124,6 +124,7 @@ from pkcs11_check.testcases._ec_export import parse_raw_dss_or_classify
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._signature_policy import (
+    require_rejected,
     signature_rejected_or_xfail,
     xfail_if_op_not_operational,
 )
@@ -801,7 +802,11 @@ class TestDSARaw:
 
             sig = sign_single(rs.raw, rs.sh, priv, CKM_DSA, digest)
             result = verify_single(rs.raw, rs.sh, pub, CKM_DSA, wrong_digest, sig)
-            assert result is False
+            require_rejected(
+                result,
+                what="a signature over another digest",
+                mechanism="CKM_DSA",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -831,7 +836,11 @@ class TestDSARaw:
                 truncated_sig,
                 "CKM_DSA wrong-length signature",
             )
-            assert result is False
+            require_rejected(
+                result,
+                what="a truncated signature",
+                mechanism="CKM_DSA",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -861,7 +870,11 @@ class TestDSARaw:
                 overlong_sig,
                 "CKM_DSA overlong signature",
             )
-            assert result is False
+            require_rejected(
+                result,
+                what="an overlong signature",
+                mechanism="CKM_DSA",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1214,7 +1227,11 @@ class TestDSAPrehash:
                 sig,
                 f"CKM_{mech_name_str}",
             )
-            assert result is False
+            require_rejected(
+                result,
+                what="a signature over changed data",
+                mechanism=f"CKM_{mech_name_str}",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1253,7 +1270,11 @@ class TestDSAPrehash:
                 tampered_sig,
                 f"CKM_{mech_name_str}",
             )
-            assert result is False
+            require_rejected(
+                result,
+                what="a changed signature",
+                mechanism=f"CKM_{mech_name_str}",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

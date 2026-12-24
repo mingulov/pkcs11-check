@@ -23,6 +23,7 @@ from pathlib import Path
 
 from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core._secrets import redact_secret_args
+from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.report_log import SessionCompletionTracker
 
 _MAX_STREAM = 4000
@@ -127,6 +128,13 @@ def ensure_failed_collection_report(
                                         # the command-line spelling, but any TestReport proves
                                         # that this invocation reached test execution.
                                         existing_test = True
+                                    elif report_type == CUT_OFF_TYPE:
+                                        # Something ended the process. That is no
+                                        # collection error if a test was running or
+                                        # the module had control.
+                                        existing_test = existing_test or bool(
+                                            parsed.get("nodeid") or parsed.get("module_loaded")
+                                        )
                                 else:
                                     completion.invalidate()
                         if not inserted:

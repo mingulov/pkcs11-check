@@ -68,6 +68,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases._x931 import verify_x931_signature, x931_sign_input
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -326,7 +327,11 @@ class TestRSAX931:
             tampered_sig = bytes(tampered)
 
             result = verify_single(rs.raw, rs.sh, pub, CKM_RSA_X9_31, sign_input, tampered_sig)
-            assert result is False
+            require_rejected(
+                result,
+                what="a changed signature",
+                mechanism="CKM_RSA_X9_31",
+            )
             n, e = _read_rsa_pubkey_numbers_or_xfail(rs, pub)
             reason = verify_x931_signature(tampered_sig, e, n, message, "sha256")
             assert reason is not None, "oracle accepted a tampered X9.31 signature"
@@ -354,7 +359,11 @@ class TestRSAX931:
                 raise
 
             result = verify_single(rs.raw, rs.sh, pub, CKM_RSA_X9_31, other_input, sig)
-            assert result is False
+            require_rejected(
+                result,
+                what="a signature over other data",
+                mechanism="CKM_RSA_X9_31",
+            )
             n, e = _read_rsa_pubkey_numbers_or_xfail(rs, pub)
             reason = verify_x931_signature(sig, e, n, other_message, "sha256")
             assert reason is not None, "oracle accepted an X9.31 signature for other input"

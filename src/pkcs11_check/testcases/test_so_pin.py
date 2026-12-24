@@ -57,8 +57,10 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INVALID,
     CKR_PIN_LEN_RANGE,
     CKR_PIN_LOCKED,
+    CKR_SESSION_COUNT,
     CKR_SESSION_READ_ONLY,
     CKR_TOKEN_WRITE_PROTECTED,
+    CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_PIN_NOT_INITIALIZED,
@@ -297,6 +299,8 @@ _QC11C_STEP_OPERATIONS = {
     "create_canary": "C_CreateObject",
 }
 _QC11C_CANONICAL_OLD_REJECTED = (int(CKR_PIN_INCORRECT),)
+#: C_Login answers that deny the user PIN which C_InitPIN has just set.
+_QC11C_PIN_DENIED = (int(CKR_USER_PIN_NOT_INITIALIZED), int(CKR_PIN_INCORRECT))
 
 
 def _qc11c_step_map(trace: token_admin.AdminTrace) -> dict[str, int]:
@@ -424,7 +428,23 @@ def _assess_provision_journey(
         reached = False
         refused_name = name
         operation = _QC11C_STEP_OPERATIONS[name]
-        if not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
+        if name == "user_login" and rv in _QC11C_PIN_DENIED:
+            records.append(
+                record_as(
+                    "self_contradiction",
+                    kind="lifecycle",
+                    label=f"{label}: {name}",
+                    operation=operation,
+                    mechanism=None,
+                    inherit_mechanism=False,
+                    expected=int(CKR_OK),
+                    actual=rv,
+                    summary=f"{label}: C_InitPIN returned CKR_OK, but C_Login with that PIN "
+                    f"answers {ckr_name(rv)}",
+                    detail=detail,
+                )
+            )
+        elif not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
             records.append(
                 record_as(
                     "self_contradiction",
@@ -848,6 +868,40 @@ def _judge_concurrent_pin_trace(trace: token_admin.AdminTrace, *, fails_only: bo
         for name, rv in thread_rvs.items()
         if name.endswith(":setpin") and name.count(":") == 2
     }
+    # Every thread logs in before any thread changes the PIN.
+    refused = {
+        i: thread_rvs[f"thread:{i}:login"]
+        for i in sorted(login_idx)
+        if thread_rvs[f"thread:{i}:login"] not in (int(CKR_OK), int(CKR_USER_ALREADY_LOGGED_IN))
+    }
+    # A refused login of a correct PIN is a broken promise, whatever the code says.
+    for index, rv in refused.items():
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"{label}: thread:{index}:login",
+            operation="C_Login",
+            mechanism=None,
+            inherit_mechanism=False,
+            expected=int(CKR_OK),
+            actual=rv,
+            summary=f"{label}: C_InitPIN returned CKR_OK, but C_Login with that PIN "
+            f"answers {ckr_name(rv)}",
+        )
+    # A token may give fewer sessions than the race asks for: it runs with those.
+    limited = {
+        name.split(":")[1]
+        for name, rv in thread_rvs.items()
+        if name.endswith(":open") and name.count(":") == 2 and rv == int(CKR_SESSION_COUNT)
+    }
+
+    def skip_without_a_race() -> None:
+        if limited and len(login_idx) < 2 and not fails_only:
+            pytest.skip(
+                f"{label}: the token opened {len(login_idx)} of the "
+                f"{len(login_idx) + len(limited)} sessions; a race needs two"
+            )
+
     final = {
         name.rpartition(":")[2]: rv
         for name, rv in (
@@ -859,12 +913,13 @@ def _judge_concurrent_pin_trace(trace: token_admin.AdminTrace, *, fails_only: bo
         # traces promise it (the prescan grades observed evidence on
         # possibly truncated traces and never asserts it).
         assert thread_rvs, f"{label}: probe contract broken (no thread steps)"
-        assert login_idx, f"{label}: probe contract broken (no thread logins)"
+        assert login_idx or limited, f"{label}: probe contract broken (no thread logins)"
         assert set(setpin) == login_idx, (
             f"{label}: probe contract broken (setpin/login mismatch "
             f"{sorted(setpin)} vs {sorted(login_idx)})"
         )
-        expected_final = {"P0"} | {f"P{int(i) + 1}" for i in login_idx}
+        # The child tries every candidate PIN, whether or not its thread took part.
+        expected_final = {"P0"} | {f"P{int(i) + 1}" for i in login_idx | limited}
         assert set(final) == expected_final, (
             f"{label}: probe contract broken (final coverage {sorted(final)} "
             f"vs {sorted(expected_final)})"
@@ -887,6 +942,7 @@ def _judge_concurrent_pin_trace(trace: token_admin.AdminTrace, *, fails_only: bo
         # returns silently (the gate, then the judge, decides the skip).
         if fails_only:
             return
+        skip_without_a_race()
         pytest.skip(f"{label}: no SetPIN succeeded; races untestable")
     if len(successful) > 1:
         fail_as(
@@ -997,6 +1053,7 @@ def _judge_concurrent_pin_trace(trace: token_admin.AdminTrace, *, fails_only: bo
             ),
             detail=detail,
         )
+    skip_without_a_race()
 
 
 def _run_qc11c_concurrent_node(

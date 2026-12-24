@@ -79,6 +79,7 @@ from pkcs11_check.testcases._ec_export import (
     read_raw_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 
 pytestmark = pytest.mark.keymgmt
@@ -976,7 +977,11 @@ class TestXEdDSA:
                     bad_sig,
                     mech_param=xeddsa_v,
                 )
-                assert result is False, "XEdDSA verify accepted a corrupted signature"
+                require_rejected(
+                    result,
+                    what="a changed signature",
+                    mechanism="CKM_XEDDSA",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, priv)
             destroy_quietly(rs.raw, rs.sh, pub)

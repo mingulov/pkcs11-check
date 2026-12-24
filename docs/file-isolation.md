@@ -50,8 +50,9 @@ Mode summary:
   its other tests do not run, and the run is incomplete (see
   [below](#tests-without-a-final-result)). Use `auto` to run them.
 - `--isolation test`: one subprocess per collected pytest test nodeid
-- `--isolation none`: fastest path, but it falls back to in-process `pytest.main(...)` and is not
-  crash-safe
+- `--isolation none`: fastest path, all tests run in one process. It is not crash-safe: a crash or
+  an exit of the module ends the run. The command waits for that process, so the crash is still
+  reported, the run is incomplete, and the exit code is not `0`.
 
 An explicit `path::node` target remains that exact node unit in `auto`, even if collection finds
 the module-level `subprocess` marker. After a crash or timeout in a class or function target with
