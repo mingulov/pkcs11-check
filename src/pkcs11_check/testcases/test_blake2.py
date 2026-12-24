@@ -84,6 +84,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -653,13 +654,17 @@ class TestBlake2bKeyed:
 
             tampered = bytes([mac[0] ^ 0x01]) + mac[1:]
             try:
-                assert not verify_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    case.hmac_mech,
-                    _BLAKE2B_TEST_DATA,
-                    tampered,
+                require_rejected(
+                    verify_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
+                        case.hmac_mech,
+                        _BLAKE2B_TEST_DATA,
+                        tampered,
+                    ),
+                    what="a changed MAC",
+                    mechanism=f"CKM_{case.hmac_name}",
                 )
             except AssertionError as e:
                 _xfail_blake2b_reject(
@@ -711,8 +716,10 @@ class TestBlake2bKeyed:
                         f"{case.hmac_name} wrong-length BLAKE2B HMAC verify "
                         "rejected with unexpected CKR",
                     )
-                assert not accepted, (
-                    f"accepted wrong-length {case.hmac_name} BLAKE2B HMAC ({len(bad_mac)} bytes)"
+                require_rejected(
+                    accepted,
+                    what="a MAC of the wrong length",
+                    mechanism=f"CKM_{case.hmac_name}",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -850,14 +857,18 @@ class TestBlake2bKeyed:
 
             tampered = bytes([mac[0] ^ 0x01]) + mac[1:]
             try:
-                assert not verify_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    case.hmac_general_mech,
-                    _BLAKE2B_TEST_DATA,
-                    tampered,
-                    mech_param=mech_param,
+                require_rejected(
+                    verify_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
+                        case.hmac_general_mech,
+                        _BLAKE2B_TEST_DATA,
+                        tampered,
+                        mech_param=mech_param,
+                    ),
+                    what="a changed MAC",
+                    mechanism=f"CKM_{case.hmac_general_name}",
                 )
             except AssertionError as e:
                 _xfail_blake2b_reject(
@@ -930,11 +941,11 @@ class TestBlake2bKeyed:
                         f"{case.hmac_general_name} {variant} wrong-length verify "
                         "rejected with unexpected CKR",
                     )
-                if accepted:
-                    raise AssertionError(
-                        f"accepted wrong-length {case.hmac_general_name} {variant} MAC; "
-                        f"expected {len(mac)} bytes, got {len(wrong_mac)} bytes"
-                    )
+                require_rejected(
+                    accepted,
+                    what=f"a {variant} MAC of {len(wrong_mac)} bytes where {len(mac)} are expected",
+                    mechanism=f"CKM_{case.hmac_general_name}",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

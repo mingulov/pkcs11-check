@@ -160,6 +160,23 @@ def _sp800_108_counter_hmac_sha256_reference(
     return output[:wanted]
 
 
+def _sp800_108_counter_hmac_sha256_keys(count: int, key_len: int) -> list[bytes]:
+    """The values of ``count`` keys derived by one counter-mode call, the primary one first.
+
+    PKCS#11 v3.2: no key uses part of a PRF segment used for another key, and with
+    CK_SP800_108_DKM_LENGTH_SUM_OF_KEYS the DKM length is the sum of all key lengths.
+    """
+    if key_len > hashlib.sha256().digest_size:
+        raise ValueError("each key must fit into one PRF segment")
+    fixed_input = _LABEL + b"\x00" + _CONTEXT + (count * key_len * 8).to_bytes(4, "big")
+    return [
+        hmac.new(_BASE_KEY_BYTES, i.to_bytes(4, "big") + fixed_input, hashlib.sha256).digest()[
+            :key_len
+        ]
+        for i in range(1, count + 1)
+    ]
+
+
 def _sp800_108_feedback_hmac_sha256_reference(
     base_key: bytes,
     label: bytes,
@@ -726,7 +743,8 @@ class TestSP800108CounterKDF:
                     mechanism="CKM_SP800_108_COUNTER_KDF",
                     summary="C_DeriveKey did not return an additional derived key handle",
                 )
-            for handle in additional_handles:
+            expected = _sp800_108_counter_hmac_sha256_keys(1 + len(handle_refs), 16)
+            for handle, expected_value in zip(additional_handles, expected[1:], strict=False):
                 value = _read_attr_or_record(
                     rs.raw,
                     rs.sh,
@@ -747,6 +765,28 @@ class TestSP800108CounterKDF:
                     ),
                     mechanism="CKM_SP800_108_COUNTER_KDF",
                     expected_len=16,
+                )
+                assert_correct(
+                    actual=value,
+                    expected=expected_value,
+                    label="CKM_SP800_108_COUNTER_KDF:additional derived key value",
+                    operation="C_DeriveKey",
+                    mechanism="CKM_SP800_108_COUNTER_KDF",
+                )
+            value = _read_attr_or_record(
+                rs.raw,
+                rs.sh,
+                primary,
+                CKA_VALUE,
+                label="CKM_SP800_108_COUNTER_KDF:primary derived CKA_VALUE readback",
+            )
+            if value is not MISSING_ATTRIBUTE:
+                assert_correct(
+                    actual=value,
+                    expected=expected[0],
+                    label="CKM_SP800_108_COUNTER_KDF:primary value with additional keys",
+                    operation="C_DeriveKey",
+                    mechanism="CKM_SP800_108_COUNTER_KDF",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, primary)

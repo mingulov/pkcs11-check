@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -863,7 +864,11 @@ class TestAESMAC:
         try:
             sig = sign_single(rs.raw, rs.sh, key, CKM_AES_MAC, b"original")
             ok = verify_single(rs.raw, rs.sh, key, CKM_AES_MAC, b"tampered", sig)
-            assert ok is False
+            require_rejected(
+                ok,
+                what="a MAC over changed data",
+                mechanism="CKM_AES_MAC",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

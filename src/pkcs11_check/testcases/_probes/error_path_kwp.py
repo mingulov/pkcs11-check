@@ -36,7 +36,12 @@ from typing import Any
 
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.pack import template
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, pack_attrs
+from pkcs11_check.raw.recipes import (
+    _cancel_operation,
+    destroy_quietly,
+    gen_aes_key,
+    pack_attrs,
+)
 from pkcs11_check.raw.recipes import wrap_key as wrap_key_recipe
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
@@ -52,14 +57,17 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_UNWRAP,
     CKA_WRAP,
+    CKF_DECRYPT,
     CKK_AES,
     CKO_SECRET_KEY,
+    CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OK,
+    CKR_OPERATION_ACTIVE,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._probes._emit import emit_provider_finding
@@ -77,6 +85,10 @@ _WRAP_SETUP_REJECT_RVS = (
     CKR_MECHANISM_INVALID,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+
+
+# The parent judges the answer to the changed data first, and only then this line.
+CONTROL_REFUSED_PREFIX = "CONTROL_REFUSED:"
 
 
 def _apply_corruption(wrapped_blob: bytes, corruption_type: str) -> bytes:
@@ -148,10 +160,8 @@ def _do_unwrap(raw: Any, sh: int, wrap_key: int, blob: bytes, ckm: int) -> int:
     return int(rv)
 
 
-def _do_decrypt(
-    raw: Any, sh: int, wrap_key: int, corrupted: bytes, ckm: int, ckm_name: str
-) -> None:
-    """Attempt C_DecryptInit + C_Decrypt on the corrupted blob (mirrors _DECRYPT_CODE)."""
+def _do_decrypt(raw: Any, sh: int, wrap_key: int, corrupted: bytes, ckm: int, ckm_name: str) -> int:
+    """Attempt C_DecryptInit + C_Decrypt on the corrupted blob, return the last rv."""
     mech = CK_MECHANISM()
     mech.mechanism = ckm
     mech.pParameter = None
@@ -169,6 +179,14 @@ def _do_decrypt(
             out_buf[minimal_len + i] = byte
         out_len = CK_ULONG(minimal_len)
         rv = raw.C_Decrypt(sh, data_buf, len(corrupted), out_buf, ctypes.byref(out_len))
+        first_rv = rv
+        if rv == CKR_BUFFER_TOO_SMALL:
+            # The decryption is still active: finish it with room, and judge that answer.
+            room = len(corrupted) + 64
+            out_len = CK_ULONG(room)
+            rv = raw.C_Decrypt(
+                sh, data_buf, len(corrupted), (ctypes.c_ubyte * room)(), ctypes.byref(out_len)
+            )
         print(f"decrypt_rv={rv}")
         guard = bytes(out_buf[minimal_len : minimal_len + len(guard_sentinel)])
         if guard != guard_sentinel:
@@ -178,7 +196,7 @@ def _do_decrypt(
                 operation="C_Decrypt",
                 mechanism=ckm_name,
                 detail=(
-                    f"C_Decrypt returned {rv} on corrupted data but overwrote the "
+                    f"C_Decrypt returned {first_rv} on corrupted data but overwrote the "
                     f"output guard: expected {guard_sentinel.hex()}, got {guard.hex()}"
                 ),
             )
@@ -186,6 +204,34 @@ def _do_decrypt(
                 "C_Decrypt wrote past the minimal output buffer on a corrupted "
                 f"{ckm_name} error path: guard={guard.hex()}"
             )
+    return int(rv)
+
+
+def _decrypt_unchanged(raw: Any, sh: int, wrap_key: int, blob: bytes, ckm: int) -> str:
+    """Decrypt the unchanged wrapped key. Returns what went wrong, or "" if nothing did."""
+    mech = CK_MECHANISM()
+    mech.mechanism = ckm
+    mech.pParameter = None
+    mech.ulParameterLen = 0
+    rv = raw.C_DecryptInit(sh, ctypes.byref(mech), wrap_key)
+    if rv == CKR_OPERATION_ACTIVE:
+        _cancel_operation(raw, sh, int(CKF_DECRYPT))
+        rv = raw.C_DecryptInit(sh, ctypes.byref(mech), wrap_key)
+        if rv == CKR_OPERATION_ACTIVE:
+            return (
+                "C_DecryptInit cannot start the control: the decryption of the changed data "
+                f"is still active ({ckr_name(rv)})"
+            )
+    if rv != CKR_OK:
+        return f"C_DecryptInit refuses the unchanged wrapped key too: {ckr_name(rv)}"
+    data_buf = (ctypes.c_ubyte * len(blob))(*blob)
+    room = len(blob) + 64
+    out_len = CK_ULONG(room)
+    out_buf = (ctypes.c_ubyte * room)()
+    rv = raw.C_Decrypt(sh, data_buf, len(blob), out_buf, ctypes.byref(out_len))
+    if rv != CKR_OK:
+        return f"C_Decrypt refuses the unchanged wrapped key too: {ckr_name(rv)}"
+    return ""
 
 
 def _run_body(
@@ -197,7 +243,6 @@ def _run_body(
     target_bits: int = 128,
 ) -> None:
     """Shared keygen + wrap + corrupt + unwrap/decrypt body for both probes."""
-    from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
     from pkcs11_check.testcases.security.conftest import child_setup_reject_known
 
     raw = ctx.raw
@@ -254,12 +299,17 @@ def _run_body(
                 control = _do_unwrap(raw, sh, wrap_key, wrapped_blob, ckm)
                 if control != CKR_OK:
                     print(
-                        f"{SETUP_XFAIL_PREFIX}C_UnwrapKey refuses the unchanged wrapped key too: "
+                        f"{CONTROL_REFUSED_PREFIX}C_UnwrapKey refuses the unchanged wrapped key "
+                        f"too: "
                         f"{ckr_name(control)}",
                         flush=True,
                     )
         else:
-            _do_decrypt(raw, sh, wrap_key, corrupted, ckm, ckm_name)
+            rv = _do_decrypt(raw, sh, wrap_key, corrupted, ckm, ckm_name)
+            if rv != CKR_OK:
+                problem = _decrypt_unchanged(raw, sh, wrap_key, wrapped_blob, ckm)
+                if problem:
+                    print(f"{CONTROL_REFUSED_PREFIX}{problem}", flush=True)
     finally:
         destroy_quietly(raw, sh, wrap_key)
 

@@ -72,6 +72,8 @@ from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_ec_keypair_or_xfail,
     is_known_error,
+    is_refusal_without_a_reason,
+    negative_rv_record,
     require_operational_aes_keygen,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
@@ -228,6 +230,17 @@ def _record_discrimination(
                 summary=f"{label}: accepted the tampered/forged input (security break)",
             )
         )
+    elif is_refusal_without_a_reason(invalid_outcome.rv):
+        record = negative_rv_record(
+            invalid_outcome.rv,
+            (),
+            label=label,
+            kind="crypto",
+            operation=operation,
+            mechanism=mechanism,
+        )
+        assert record is not None
+        hard_results.append(record)
 
 
 def _xfail_if_wrap_runtime_reject(exc: AssertionError, msg: str) -> NoReturn:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import NoReturn
 
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
@@ -152,3 +152,18 @@ def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
         f"{label}: signature verification rejected with non-clean CKR",
     )
     raise exc
+
+
+def require_rejected(
+    accepted: object, *, what: str, mechanism: str, operation: str = "C_Verify"
+) -> None:
+    """Fail if the module accepted ``what``, which it must refuse (a forgery or a change)."""
+    if accepted:
+        classify(
+            "accepted_invalid",
+            kind="crypto",
+            label=f"{mechanism}:{what}",
+            operation=operation,
+            mechanism=mechanism,
+            summary=f"{operation} ({mechanism}) accepted {what}",
+        )
