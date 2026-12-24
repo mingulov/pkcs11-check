@@ -24,16 +24,17 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.types_std import CKR_OPERATION_NOT_INITIALIZED
+from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_OPERATION_NOT_INITIALIZED
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import skip_missing_function
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 
 
-def _classify_multipart_ckr(out: str, *, label: str) -> None:
+def _classify_multipart_ckr(out: str, *, label: str, worked: bool = False) -> None:
     """Parent-side 3-way classifier over a child script's ``CKR:0x...`` line.
 
     A C_*Update/Final without the matching C_*Init must reject with
@@ -43,6 +44,8 @@ def _classify_multipart_ckr(out: str, *, label: str) -> None:
 
     - ``CKR_OK`` (the multipart op ran without init) -> ``fail``,
     - ``CKR_OPERATION_NOT_INITIALIZED`` (spec) -> ``pass``,
+    - ``CKR_FUNCTION_NOT_SUPPORTED`` from a module that does not have the function -> ``skip``.
+      ``worked`` says that the probe used the function with success right before.
     - any other clean reject code -> ``xfail``.
     """
     rv: int | None = None
@@ -51,6 +54,8 @@ def _classify_multipart_ckr(out: str, *, label: str) -> None:
             rv = int(line.removeprefix("CKR:"), 16)
             break
     assert rv is not None, f"{label}: no CKR line in child output: {out!r}"
+    if rv == CKR_FUNCTION_NOT_SUPPORTED and not worked:
+        skip_missing_function(label.split()[0])
     classify_negative_rv(rv, (CKR_OPERATION_NOT_INITIALIZED,), label=label)
 
 
@@ -159,7 +164,7 @@ class TestUpdateAfterFinal:
         assert_ckr_subprocess_ok(
             rc, out, err, context="C_DigestUpdate after C_DigestFinal", allow_no_sha256_skip=True
         )
-        _classify_multipart_ckr(out, label="C_DigestUpdate after C_DigestFinal")
+        _classify_multipart_ckr(out, label="C_DigestUpdate after C_DigestFinal", worked=True)
 
     def test_encrypt_update_after_final(self, p11_config: Any) -> None:
         """C_EncryptUpdate after C_EncryptFinal must return CKR_OPERATION_NOT_INITIALIZED.
@@ -171,4 +176,4 @@ class TestUpdateAfterFinal:
         """
         rc, out, err = _run_probe(p11_config, "encrypt_update_after_final")
         assert_ckr_subprocess_ok(rc, out, err, context="C_EncryptUpdate after C_EncryptFinal")
-        _classify_multipart_ckr(out, label="C_EncryptUpdate after C_EncryptFinal")
+        _classify_multipart_ckr(out, label="C_EncryptUpdate after C_EncryptFinal", worked=True)

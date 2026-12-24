@@ -22,10 +22,13 @@ from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
 )
+from pkcs11_check.testcases import _well_formed
 from pkcs11_check.testcases.ckr import test_ckr_raw_multipart as trm
+from tests._skip_assert import assert_skips, assert_xfails
 
 
 def _cfg() -> Any:
@@ -58,3 +61,28 @@ def test_multipart_other_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch(monkeypatch, int(CKR_FUNCTION_FAILED))
     with pytest.raises(pytest.xfail.Exception):
         trm.TestMultipartNotInitialized().test_encrypt_update_no_init(_cfg())
+
+
+@pytest.mark.parametrize("worked", [False, True])
+def test_a_module_without_the_function_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, worked: bool
+) -> None:
+    """If it worked earlier, the code is only the wrong one for this mistake."""
+    accepted = {("C_EncryptUpdate", None)} if worked else set()
+    monkeypatch.setattr(_well_formed, "ever_accepted", accepted)
+    _patch(monkeypatch, int(CKR_FUNCTION_NOT_SUPPORTED))
+    test = trm.TestMultipartNotInitialized().test_encrypt_update_no_init
+    if worked:
+        assert_xfails(test, _cfg())
+    else:
+        assert_skips(test, _cfg(), match="C_EncryptUpdate is not supported by the module")
+
+
+@pytest.mark.parametrize("name", ["digest", "encrypt"])
+def test_a_function_that_the_probe_just_used_is_not_missing(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(_well_formed, "ever_accepted", set())
+    _patch(monkeypatch, int(CKR_FUNCTION_NOT_SUPPORTED))
+    test = getattr(trm.TestUpdateAfterFinal(), f"test_{name}_update_after_final")
+    assert_xfails(test, _cfg())
