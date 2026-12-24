@@ -7,6 +7,8 @@ defined, and an error of the module, stay failures.
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,13 +19,18 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _signature_policy as signatures
+from pkcs11_check.testcases import test_always_authenticate as always_auth
 from pkcs11_check.testcases import test_eddsa as eddsa_tests
+from pkcs11_check.testcases import test_mech_probe as mech_probe
 from pkcs11_check.testcases import test_session_state_machine as state_machine
+from pkcs11_check.testcases.acvp.aes import test_gcm as acvp_gcm
 from pkcs11_check.testcases.ckr import test_ckr_dual as ckr_dual
 from pkcs11_check.testcases.ckr import test_ckr_session as ckr_session
+from pkcs11_check.testcases.ckr import test_ckr_state as ckr_state
 from pkcs11_check.testcases.ckr import test_ckr_universal as ckr_universal
 from pkcs11_check.testcases.security import test_api_security as api_security
 from pkcs11_check.testcases.security import test_handle_reuse as handle_reuse
+from pkcs11_check.testcases.security import test_tookan as tookan
 from pkcs11_check.testcases.security.conftest import child_setup_reject_known
 
 VENDOR = 0x80000010
@@ -109,7 +116,7 @@ def test_an_error_of_the_module_is_no_refusal() -> None:
 
 
 def _session(rv: int) -> Any:
-    calls = ("C_OpenSession", "C_GetSessionInfo")
+    calls = ("C_OpenSession", "C_GetSessionInfo", "C_GetOperationState")
     return SimpleNamespace(sh=1, raw=SimpleNamespace(**dict.fromkeys(calls, lambda *_a: rv)))
 
 
@@ -118,6 +125,7 @@ def _session(rv: int) -> Any:
     [
         lambda rs: ckr_session.TestOpenSessionErrors().test_invalid_slot_id(rs),
         lambda rs: ckr_universal.TestUniversalRealTriggers().test_session_handle_invalid(rs),
+        lambda rs: ckr_state.TestGetOperationStateErrors().test_no_active_operation(rs),
         lambda rs: state_machine._judge_closed_handle(
             "C_GetSessionInfo", rs.raw.C_GetSessionInfo()
         ),
@@ -182,3 +190,179 @@ def test_a_step_before_a_probe(capsys: pytest.CaptureFixture[str]) -> None:
     for rv in STAYS_A_FAILURE:
         assert not child_setup_reject_known(_error(rv, "C_EncryptInit"), known, "init rejected")
     assert capsys.readouterr().out == ""
+
+
+def _sign_without_login(monkeypatch: pytest.MonkeyPatch, inits: list[int], signs: list[int]) -> Any:
+    """A key that asks for a login before each signature; the module answers with these codes."""
+    monkeypatch.setattr(always_auth, "_pin_bytes", lambda _config: b"1234")
+    monkeypatch.setattr(always_auth, "_try_gen_always_auth_keypair", lambda _rs: (1, 2))
+    monkeypatch.setattr(always_auth, "_context_specific_login", lambda *_args: 0)
+    monkeypatch.setattr(always_auth, "destroy_quietly", lambda *_args: None)
+    left_inits, left_signs = list(inits), list(signs)
+    raw = SimpleNamespace(
+        C_SignInit=lambda *_args: left_inits.pop(0), C_Sign=lambda *_args: left_signs.pop(0)
+    )
+    return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
+
+
+@pytest.mark.parametrize(
+    ("rv", "wanted"),
+    [
+        (VENDOR, "xfail"),
+        (int(ck.CKR_USER_NOT_LOGGED_IN), "pass"),
+        (int(ck.CKR_OK), "fail"),
+        (int(ck.CKR_FUNCTION_FAILED), "fail"),
+        (int(ck.CKR_DEVICE_ERROR), "fail"),
+        (0x1234, "fail"),
+    ],
+)
+def test_a_signature_without_the_login_that_the_key_asks_for(
+    monkeypatch: pytest.MonkeyPatch, rv: int, wanted: str
+) -> None:
+    tests = always_auth.TestAlwaysAuthenticateEnforcement()
+    first = _sign_without_login(monkeypatch, [0], [rv])
+    assert (
+        _outcome(lambda: tests.test_sign_without_context_specific_login_rejected(first, None))
+        == wanted
+    )
+    second = _sign_without_login(monkeypatch, [0, 0], [0, rv])
+    assert _outcome(lambda: tests.test_second_sign_requires_fresh_reauth(second, None)) == wanted
+
+
+def test_the_refused_start_of_a_second_signature_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    rs = _sign_without_login(monkeypatch, [0, VENDOR], [0])
+    tests = always_auth.TestAlwaysAuthenticateEnforcement()
+    assert _outcome(lambda: tests.test_second_sign_requires_fresh_reauth(rs, None)) == "xfail"
+    assert [record.operation for record in C.get_records()] == ["C_SignInit"]
+
+
+@pytest.mark.parametrize(("rv", "wanted"), [(VENDOR, "xfail"), (0x1234, "fail")])
+def test_the_start_of_an_unknown_mechanism(rv: int, wanted: str) -> None:
+    entry = SimpleNamespace(
+        config=None, flags=int(ck.CKF_SIGN), mech_id=0x80000001, mech_name="unknown"
+    )
+    rs = SimpleNamespace(sh=1, raw=SimpleNamespace(C_SignInit=lambda *_args: rv))
+    test = mech_probe.TestMechProbeNoRegistry().test_init_does_not_crash
+    assert _outcome(lambda: test(rs, entry)) == wanted
+
+
+def _raises(rv: int, function: str) -> Any:
+    def call(*_args: Any, **_kwargs: Any) -> Any:
+        raise _error(rv, function)
+
+    return call
+
+
+@pytest.mark.parametrize(("rv", "wanted"), [(VENDOR, "xfail"), (0x1234, "fail")])
+def test_the_decrypt_of_a_wrapped_key_that_must_not_leave(
+    monkeypatch: pytest.MonkeyPatch, rv: int, wanted: str
+) -> None:
+    monkeypatch.setattr(tookan, "gen_aes_key", lambda *_a, **_k: 1)
+    monkeypatch.setattr(tookan, "read_attributes", lambda *_a: {ck.CKA_EXTRACTABLE: False})
+    monkeypatch.setattr(tookan, "encrypt_single", lambda *_a, **_k: b"c" * 32)
+    monkeypatch.setattr(tookan, "wrap_key", lambda *_a, **_k: b"w" * 32)
+    monkeypatch.setattr(tookan, "decrypt_single", _raises(rv, "C_Decrypt"))
+    monkeypatch.setattr(tookan, "destroy_quietly", lambda *_a: None)
+    session = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    oracle = tookan.TestWrapExtraction().test_cbc_wrap_then_decrypt_extraction_oracle
+
+    assert _outcome(lambda: oracle(session)) == wanted
+
+
+@pytest.mark.parametrize("valid", [False, True])
+@pytest.mark.parametrize(("rv", "wanted"), [(VENDOR, "xfail"), (0x1234, "fail")])
+def test_the_decrypt_of_a_gcm_siv_vector(
+    monkeypatch: pytest.MonkeyPatch, rv: int, wanted: str, valid: bool
+) -> None:
+    monkeypatch.setattr(acvp_gcm, "_import_aes_key", lambda *_a, **_k: 1)
+    monkeypatch.setattr(acvp_gcm, "decrypt_single", _raises(rv, "C_Decrypt"))
+    monkeypatch.setattr(acvp_gcm, "destroy_quietly", lambda *_a: None)
+    session = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    vec = {"key": b"k" * 16, "iv": b"n" * 12, "aad": b"", "ct": b"c" * 16, "tag": b"t" * 16}
+    vec |= {"pt_expected": b"p" * 16, "test_passed": valid}  # type: ignore[dict-item]
+
+    call = acvp_gcm.test_acvp_aes_gcm_siv_decrypt
+    assert _outcome(lambda: call(session, "tc1", vec)) == wanted
+
+
+@pytest.mark.parametrize(
+    ("rv", "wanted"),
+    [(VENDOR, "xfail"), (0x1234, "fail"), (int(ck.CKR_FUNCTION_FAILED), "fail"), (0, "pass")],
+)
+def test_a_call_that_must_be_refused(rv: int, wanted: str) -> None:
+    def call() -> None:
+        with signatures.vendor_code_xfails("a changed MAC", mechanism="CKM_AES_MAC"):
+            if rv:
+                raise _error(rv, "C_VerifyFinal")
+
+    assert _outcome(call) == wanted
+    if wanted == "xfail":
+        [record] = C.get_records()
+        assert (record.operation, record.mechanism) == ("C_VerifyFinal", "CKM_AES_MAC")
+
+
+_JUDGES = {"signature_rejected_or_xfail", "reject_or_classify", "classify_rv_validity_or_none"}
+#: Helpers of a test file that judge the code themselves.
+_JUDGED_INSIDE = {"_verify_eddsa", "_dsa_invalid_verify_rejected_or_xfail"}
+
+
+def _names(node: ast.AST) -> set[str]:
+    calls = (n.func for n in ast.walk(node) if isinstance(n, ast.Call))
+    return {func.id for func in calls if isinstance(func, ast.Name)}
+
+
+def _unjudged_signature_checks(source: str) -> list[int]:
+    """The lines of the verify calls behind `require_rejected` that leave a vendor code alone."""
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+    def judged(node: ast.AST) -> bool:
+        while node in parent:
+            node, inner = parent[node], node
+            if isinstance(node, ast.With) and "vendor_code_xfails" in _names(node.items[0]):
+                return True
+            if isinstance(node, ast.Try) and inner in node.body:
+                if any(_names(handler) & _JUDGES for handler in node.handlers):
+                    return True
+        return False
+
+    found = []
+    for function in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+        for check in [n for n in ast.walk(function) if isinstance(n, ast.Call)]:
+            if getattr(check.func, "id", "") != "require_rejected" or not check.args:
+                continue
+            value: ast.AST = check.args[0]
+            if isinstance(value, ast.Name):
+                before = [
+                    n
+                    for n in ast.walk(function)
+                    if isinstance(n, ast.Assign)
+                    and n.lineno < check.lineno
+                    and ast.unparse(n.targets[0]) == ast.unparse(value)
+                ]
+                value = max(before, key=lambda n: n.lineno).value if before else value
+            name = getattr(getattr(value, "func", None), "id", "")
+            if "verify" in name and name not in _JUDGED_INSIDE and not judged(value):
+                found.append(value.lineno)  # type: ignore[attr-defined]
+    return found
+
+
+def test_every_check_of_a_wrong_signature_judges_a_vendor_code() -> None:
+    root = Path(signatures.__file__).parent
+    found = {
+        str(path.relative_to(root)): lines
+        for path in sorted(root.rglob("*.py"))
+        if "require_rejected(" in (source := path.read_text(encoding="utf-8"))
+        and (lines := _unjudged_signature_checks(source))
+    }
+    assert not found, "wrap the call in `with vendor_code_xfails(...)`"
+
+
+def test_the_search_sees_a_check_without_a_judge() -> None:
+    bare = "def test():\n    ok = verify_single(1)\n    require_rejected(ok, what='')\n"
+    direct = "def test():\n    require_rejected(verify_single(1), what='')\n"
+    judged = (
+        "def test():\n    with vendor_code_xfails(''):\n        ok = verify_single(1)\n"
+        "    require_rejected(ok, what='')\n"
+    )
+    assert [_unjudged_signature_checks(text) for text in (bare, direct, judged)] == [[2], [2], []]

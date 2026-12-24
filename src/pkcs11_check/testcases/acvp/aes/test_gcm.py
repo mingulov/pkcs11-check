@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._operability import Operability, OperabilityResult, probe_operability
 from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_acvp_vectors
 from pkcs11_check.testcases.acvp.aes.base import (
@@ -336,6 +337,13 @@ def test_acvp_aes_gcm_siv_decrypt(
                         vector_id=vec.get("_vector_id"),
                     )
                 return
+            classify_rv_validity_or_none(
+                exc.rv,
+                label="AES_GCM_SIV:decrypt",
+                operation=exc.operation or "C_Decrypt",
+                kind="crypto",
+                mechanism="CKM_AES_GCM_SIV",
+            )
             xfail_if_known_ckr(
                 exc,
                 CIPHER_OP_RUNTIME_REJECT_RVS,

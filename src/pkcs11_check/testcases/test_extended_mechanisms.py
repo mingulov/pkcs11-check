@@ -73,7 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_NOT_LOGGED_IN,
 )
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -536,44 +536,46 @@ class TestKMAC:
                 ), f"CKM_{name} rejected its own KMAC signature"
 
                 tampered = signature[:-1] + bytes([signature[-1] ^ 0x01])
-                require_rejected(
-                    verify_single(
-                        rs.raw,
-                        rs.sh,
-                        key,
-                        mechanism,
-                        data,
-                        tampered,
-                        mech_param=mech_kmac(
+                with vendor_code_xfails("a changed KMAC", mechanism=f"CKM_{name}"):
+                    require_rejected(
+                        verify_single(
+                            rs.raw,
+                            rs.sh,
+                            key,
                             mechanism,
-                            key_handle=key,
-                            mac_len=mac_len,
-                            customization=customization,
+                            data,
+                            tampered,
+                            mech_param=mech_kmac(
+                                mechanism,
+                                key_handle=key,
+                                mac_len=mac_len,
+                                customization=customization,
+                            ),
                         ),
-                    ),
-                    what="a changed KMAC",
-                    mechanism=f"CKM_{name}",
-                )
+                        what="a changed KMAC",
+                        mechanism=f"CKM_{name}",
+                    )
 
                 tampered_data = data + b"!"
-                require_rejected(
-                    verify_single(
-                        rs.raw,
-                        rs.sh,
-                        key,
-                        mechanism,
-                        tampered_data,
-                        signature,
-                        mech_param=mech_kmac(
+                with vendor_code_xfails("a KMAC over changed data", mechanism=f"CKM_{name}"):
+                    require_rejected(
+                        verify_single(
+                            rs.raw,
+                            rs.sh,
+                            key,
                             mechanism,
-                            key_handle=key,
-                            mac_len=mac_len,
-                            customization=customization,
+                            tampered_data,
+                            signature,
+                            mech_param=mech_kmac(
+                                mechanism,
+                                key_handle=key,
+                                mac_len=mac_len,
+                                customization=customization,
+                            ),
                         ),
-                    ),
-                    what="a KMAC over changed data",
-                    mechanism=f"CKM_{name}",
-                )
+                        what="a KMAC over changed data",
+                        mechanism=f"CKM_{name}",
+                    )
             except CkrAssertionError as exc:
                 xfail_if_known_ckr(
                     exc,
@@ -669,14 +671,17 @@ def _external_mu_sign_verify_roundtrip(rs: Any) -> None:
 
         tampered_mu = _EXTERNAL_MU_SAMPLE[:-1] + bytes([_EXTERNAL_MU_SAMPLE[-1] ^ 0x01])
         try:
-            tampered_verified = verify_single(
-                rs.raw,
-                rs.sh,
-                pub_key,
-                int(CKM_ML_DSA_EXTERNAL_MU),
-                tampered_mu,
-                signature,
-            )
+            with vendor_code_xfails(
+                "a signature under a changed mu", mechanism="CKM_ML_DSA_EXTERNAL_MU"
+            ):
+                tampered_verified = verify_single(
+                    rs.raw,
+                    rs.sh,
+                    pub_key,
+                    int(CKM_ML_DSA_EXTERNAL_MU),
+                    tampered_mu,
+                    signature,
+                )
         except AssertionError as exc:
             xfail_if_known_ckr(
                 exc,

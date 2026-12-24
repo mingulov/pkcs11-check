@@ -260,7 +260,10 @@ other route, such as a generated key after a refused import, or ends as an expec
 that names the code. It is never a skip, and the appendix of the report counts these codes
 for each function. Where the standard asks for one certain code, a vendor-defined one is an
 expected failure as well: it neither excuses a wrong result nor proves one. Call
-`classify_rv_validity_or_none` (`testcases/_copy_mutability.py`) before such an assertion.
+`classify_rv_validity_or_none` (`testcases/_copy_mutability.py`) before such an assertion, and
+wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_signature_policy.py`).
+This does not hold for `CKR_BUFFER_TOO_SMALL` and `CKR_NO_EVENT`: they are no refusals but
+answers of a protocol, and a client needs exactly that code to go on.
 
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused

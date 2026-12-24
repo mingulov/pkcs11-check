@@ -84,7 +84,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -654,18 +654,19 @@ class TestBlake2bKeyed:
 
             tampered = bytes([mac[0] ^ 0x01]) + mac[1:]
             try:
-                require_rejected(
-                    verify_single(
-                        rs.raw,
-                        rs.sh,
-                        key,
-                        case.hmac_mech,
-                        _BLAKE2B_TEST_DATA,
-                        tampered,
-                    ),
-                    what="a changed MAC",
-                    mechanism=f"CKM_{case.hmac_name}",
-                )
+                with vendor_code_xfails("a changed MAC", mechanism=f"CKM_{case.hmac_name}"):
+                    require_rejected(
+                        verify_single(
+                            rs.raw,
+                            rs.sh,
+                            key,
+                            case.hmac_mech,
+                            _BLAKE2B_TEST_DATA,
+                            tampered,
+                        ),
+                        what="a changed MAC",
+                        mechanism=f"CKM_{case.hmac_name}",
+                    )
             except AssertionError as e:
                 _xfail_blake2b_reject(
                     e,
@@ -702,14 +703,17 @@ class TestBlake2bKeyed:
 
             for bad_mac in (mac + b"\x00", mac[:-1]):
                 try:
-                    accepted = verify_single(
-                        rs.raw,
-                        rs.sh,
-                        key,
-                        case.hmac_mech,
-                        _BLAKE2B_TEST_DATA,
-                        bad_mac,
-                    )
+                    with vendor_code_xfails(
+                        "a MAC of the wrong length", mechanism=f"CKM_{case.hmac_name}"
+                    ):
+                        accepted = verify_single(
+                            rs.raw,
+                            rs.sh,
+                            key,
+                            case.hmac_mech,
+                            _BLAKE2B_TEST_DATA,
+                            bad_mac,
+                        )
                 except AssertionError as e:
                     _xfail_blake2b_reject(
                         e,
@@ -857,19 +861,20 @@ class TestBlake2bKeyed:
 
             tampered = bytes([mac[0] ^ 0x01]) + mac[1:]
             try:
-                require_rejected(
-                    verify_single(
-                        rs.raw,
-                        rs.sh,
-                        key,
-                        case.hmac_general_mech,
-                        _BLAKE2B_TEST_DATA,
-                        tampered,
-                        mech_param=mech_param,
-                    ),
-                    what="a changed MAC",
-                    mechanism=f"CKM_{case.hmac_general_name}",
-                )
+                with vendor_code_xfails("a changed MAC", mechanism=f"CKM_{case.hmac_general_name}"):
+                    require_rejected(
+                        verify_single(
+                            rs.raw,
+                            rs.sh,
+                            key,
+                            case.hmac_general_mech,
+                            _BLAKE2B_TEST_DATA,
+                            tampered,
+                            mech_param=mech_param,
+                        ),
+                        what="a changed MAC",
+                        mechanism=f"CKM_{case.hmac_general_name}",
+                    )
             except AssertionError as e:
                 _xfail_blake2b_reject(
                     e,
@@ -926,15 +931,19 @@ class TestBlake2bKeyed:
             )
             for variant, wrong_mac in wrong_macs:
                 try:
-                    accepted = verify_single(
-                        rs.raw,
-                        rs.sh,
-                        key,
-                        case.hmac_general_mech,
-                        _BLAKE2B_TEST_DATA,
-                        wrong_mac,
-                        mech_param=mech_param,
-                    )
+                    with vendor_code_xfails(
+                        f"a {variant} MAC of {len(wrong_mac)} bytes where {len(mac)} are expected",
+                        mechanism=f"CKM_{case.hmac_general_name}",
+                    ):
+                        accepted = verify_single(
+                            rs.raw,
+                            rs.sh,
+                            key,
+                            case.hmac_general_mech,
+                            _BLAKE2B_TEST_DATA,
+                            wrong_mac,
+                            mech_param=mech_param,
+                        )
                 except AssertionError as e:
                     _xfail_blake2b_reject(
                         e,

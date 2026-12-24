@@ -746,6 +746,13 @@ class TestWrapExtraction:
                             "of wrapped blob was refused (non-extractable key protected)",
                         )
                         return
+                    classify_rv_validity_or_none(
+                        rv,
+                        label="Tookan/Clulow CBC oracle: decrypt of the wrapped key",
+                        operation="C_Decrypt",
+                        kind="policy",
+                        mechanism="CKM_AES_CBC",
+                    )
                     raise  # Unexpected CKR -- surface it, never swallow into a pass.
 
                 # Step 6: verify recovery.  Only a VERIFIED match is a hard fail.

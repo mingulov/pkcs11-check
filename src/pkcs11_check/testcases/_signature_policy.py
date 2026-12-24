@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import NoReturn
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
@@ -157,6 +159,26 @@ def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
         f"{label}: signature verification rejected with non-clean CKR",
     )
     raise exc
+
+
+@contextmanager
+def vendor_code_xfails(what: str, *, mechanism: str) -> Iterator[None]:
+    """Judge a vendor-defined code that a call with ``what`` gets, a forgery or a change.
+
+    The module refused, but nobody except its vendor knows why: an expected failure. Every
+    other code goes on to the caller, see `classify_rv_validity_or_none`.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        classify_rv_validity_or_none(
+            exc.rv,
+            label=f"{mechanism}:{what}",
+            operation=exc.operation or "C_Verify",
+            kind="crypto",
+            mechanism=mechanism,
+        )
+        raise
 
 
 def require_rejected(
