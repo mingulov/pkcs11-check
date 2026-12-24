@@ -28,7 +28,9 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKK_EC,
     CKM_AES_KEY_WRAP,
+    CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
+    CKR_GENERAL_ERROR,
 )
 from pkcs11_check.testcases import test_key_lifecycle as lifecycle_case
 from pkcs11_check.testcases import test_key_sizes as key_sizes_case
@@ -362,6 +364,31 @@ def test_tampered_blob_missing_value_and_forgery_acceptance_still_fails_hard(
     assert records[2].reason == "accepted_invalid"
     assert records[2].kind == "crypto"
     assert destroyed == [124, 125, 121, 122, 123]
+
+
+@pytest.mark.parametrize("code", [0x1234, int(CKR_GENERAL_ERROR), int(CKR_DEVICE_ERROR)])
+def test_tampered_blob_missing_value_still_judges_the_code(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """A code that says nothing about the blob is no rejection, readable key value or not."""
+    rs = _session(mechanisms={"RSA_AES_KEY_WRAP"})
+    monkeypatch.setattr(rsa_extended_case, "_rsa_keypair", lambda *_a, **_k: (131, 132))
+    monkeypatch.setattr(rsa_extended_case, "_make_extractable_aes", lambda *_a, **_k: 133)
+    monkeypatch.setattr(rsa_extended_case, "read_attributes", lambda *_a, **_k: {})
+    monkeypatch.setattr(rsa_extended_case, "wrap_key", lambda *_a, **_k: b"\x00" * 10)
+
+    def _unwrap(*_args: Any, **kwargs: Any) -> int:
+        if kwargs.get("purpose") == "RSA-AES-KEY-WRAP unwrap (valid leg)":
+            return 134
+        raise CkrAssertionError("unwrap failed", code)
+
+    monkeypatch.setattr(rsa_extended_case, "unwrap_key_for_mechanism_roundtrip", _unwrap)
+    monkeypatch.setattr(rsa_extended_case, "destroy_quietly", lambda *_a: None)
+
+    with pytest.raises(pytest.fail.Exception):
+        rsa_extended_case.TestRSAAESKeyWrap().test_tampered_blob_rejected(rs, p11_config=None)
+
+    assert C.get_records()[-1].label == "RSA-AES-KEY-WRAP unwrap of bit-flipped ciphertext"
 
 
 # ---------------------------------------------------------------------------
