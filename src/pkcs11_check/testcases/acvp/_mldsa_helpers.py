@@ -6,6 +6,8 @@ NIST ACVP ML-DSA test vectors (FIPS 204).
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -99,6 +101,34 @@ def get_mldsa_mechanism(pre_hash: str = "pure") -> CKM:
         The CKM_ML_DSA or CKM_HASH_ML_DSA_* mechanism constant
     """
     return resolve_mldsa_mechanism(pre_hash).value
+
+
+# The hash functions of FIPS 204 algorithm 4: the last byte of the object identifier
+# 2.16.840.1.101.3.4.2.N, and the digest as ACVP spells the name.
+_PREHASHES: dict[str, tuple[int, Callable[[bytes], bytes]]] = {
+    "SHA2-224": (4, lambda data: hashlib.sha224(data).digest()),
+    "SHA2-256": (1, lambda data: hashlib.sha256(data).digest()),
+    "SHA2-384": (2, lambda data: hashlib.sha384(data).digest()),
+    "SHA2-512": (3, lambda data: hashlib.sha512(data).digest()),
+    "SHA3-224": (7, lambda data: hashlib.sha3_224(data).digest()),
+    "SHA3-256": (8, lambda data: hashlib.sha3_256(data).digest()),
+    "SHA3-384": (9, lambda data: hashlib.sha3_384(data).digest()),
+    "SHA3-512": (10, lambda data: hashlib.sha3_512(data).digest()),
+    "SHAKE-128": (11, lambda data: hashlib.shake_128(data).digest(32)),
+    "SHAKE-256": (12, lambda data: hashlib.shake_256(data).digest(64)),
+}
+
+
+def mldsa_prehash_mu(public_key: bytes, message: bytes, hash_alg: str, context: bytes) -> bytes:
+    """The message representative mu that a Hash-ML-DSA signature is made over.
+
+    ``cryptography`` has no Hash-ML-DSA, but it can verify a signature over mu.
+    """
+    last, digest = _PREHASHES[hash_alg]
+    identifier = bytes.fromhex("06096086480165030402") + bytes([last])
+    framed = b"\1" + bytes([len(context)]) + context + identifier + digest(message)
+    key_digest = hashlib.shake_256(public_key).digest(64)
+    return hashlib.shake_256(key_digest + framed).digest(64)
 
 
 def _load_internal_vectors(algorithm: str) -> list[tuple[str, dict[str, Any]]]:

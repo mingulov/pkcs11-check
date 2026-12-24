@@ -36,6 +36,7 @@ def test_mldsa_siggen_roundtrip_verify_reuses_non_empty_context(
         seen["verify_param"] = mech_param
         return True
 
+    monkeypatch.setattr(test_acvp_mldsa, "require_ml_dsa_signature", lambda *_a, **_kw: True)
     monkeypatch.setattr(test_acvp_mldsa, "sign_single", _sign)
     monkeypatch.setattr(test_acvp_mldsa, "verify_single", _verify)
 

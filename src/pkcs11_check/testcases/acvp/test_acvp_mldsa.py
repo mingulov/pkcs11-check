@@ -50,6 +50,12 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._local_verify import (
+    fail_own_ml_dsa_verify,
+    ml_dsa_public_key_length,
+    read_ml_dsa_public_key,
+    require_ml_dsa_signature,
+)
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp._mldsa_helpers import (
@@ -58,6 +64,7 @@ from pkcs11_check.testcases.acvp._mldsa_helpers import (
     load_mldsa_keygen_vectors,
     load_mldsa_siggen_vectors,
     load_mldsa_sigver_vectors,
+    mldsa_prehash_mu,
     resolve_mldsa_mechanism,
 )
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
@@ -176,11 +183,39 @@ class TestMlDsaKeyGen:
                 sig = sign_single(rs.raw, rs.sh, priv_key, mech, test_msg)
             except AssertionError as exc:
                 _xfail_if_mldsa_runtime_reject(exc, f"{vec_id}: keygen roundtrip sign")
+            public_key = read_ml_dsa_public_key(rs, pub_key)
+            host_verified = require_ml_dsa_signature(
+                vec["parameter_set"],
+                public_key,
+                test_msg,
+                sig,
+                label=f"{vec_id}:keygen roundtrip",
+                mechanism="CKM_ML_DSA",
+                key_from="CKA_VALUE",
+            )
             try:
                 verified = verify_single(rs.raw, rs.sh, pub_key, mech, test_msg, sig)
             except AssertionError as exc:
                 _xfail_if_mldsa_runtime_reject(exc, f"{vec_id}: keygen roundtrip verify")
-            assert verified, f"{vec_id}: Roundtrip sign/verify failed"
+            if not verified:
+                fail_own_ml_dsa_verify(
+                    label=f"{vec_id}:keygen roundtrip",
+                    mechanism="CKM_ML_DSA",
+                    host_verified=host_verified,
+                )
+            key_length = ml_dsa_public_key_length(vec["parameter_set"])
+            if public_key is not None and len(public_key) != key_length:
+                xfail_as(
+                    "not_operational",
+                    kind="metadata",
+                    label=f"{vec_id}:CKA_VALUE",
+                    operation="C_GetAttributeValue",
+                    inherit_mechanism=False,
+                    summary=(
+                        f"{vec_id}: CKA_VALUE of the generated public key has "
+                        f"{len(public_key)} bytes, and not {key_length}"
+                    ),
+                )
         except AssertionError as exc:
             _handle_unsupported(exc, param_set_name)
         finally:
@@ -239,6 +274,25 @@ class TestMlDsaSigGen:
             # Note: ML-DSA is probabilistic, so we can't compare signatures
             # Instead, verify the signature we just generated (if pk available)
             pk_bytes = vec.get("pk", b"")
+            judged: dict[str, Any] = {
+                "label": f"{vec_id}:ML-DSA:sign-verify",
+                "mechanism": f"CKM_{mech_name}",
+                "source": vec.get("_source"),
+                "vector_id": vec.get("_vector_id"),
+            }
+            signed = vec["msg"]
+            is_mu = vec["pre_hash"] == "preHash" and bool(pk_bytes)
+            if is_mu:
+                signed = mldsa_prehash_mu(pk_bytes, signed, vec["hash_alg"], context)
+            host_verified = require_ml_dsa_signature(
+                vec["parameter_set"],
+                pk_bytes or None,
+                signed,
+                sig,
+                context=context,
+                is_mu=is_mu,
+                **judged,
+            )
             if not pk_bytes:
                 return
 
@@ -267,14 +321,7 @@ class TestMlDsaSigGen:
                         exc, f"{vec_id}: generated signature verification"
                     )
                 if not verified:
-                    fail_as(
-                        "wrong_result",
-                        kind="crypto",
-                        label=f"{vec_id}:ML-DSA:sign-verify",
-                        summary=f"{vec_id}: Generated signature failed verification",
-                        source=vec.get("_source"),
-                        vector_id=vec.get("_vector_id"),
-                    )
+                    fail_own_ml_dsa_verify(host_verified=host_verified, **judged)
             finally:
                 destroy_quietly(rs.raw, rs.sh, pub_key)
 

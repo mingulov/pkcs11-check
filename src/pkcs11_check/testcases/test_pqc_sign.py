@@ -47,6 +47,11 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_256F,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._local_verify import (
+    fail_own_ml_dsa_verify,
+    read_ml_dsa_public_key,
+    require_ml_dsa_signature,
+)
 from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -260,9 +265,19 @@ class TestMLDSASignVerify:
             except CkrAssertionError as exc:
                 xfail_if_known_ckr(exc, _PQC_SIGN_REJECT_RVS, "CKM_ML_DSA sign not operational")
                 raise
-            assert isinstance(sig, bytes) and len(sig) > 0
-            result = verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, _PLAINTEXT, sig)
-            assert result is True
+            host_verified = require_ml_dsa_signature(
+                CKP_ML_DSA_65,
+                read_ml_dsa_public_key(rs, pub),
+                _PLAINTEXT,
+                sig,
+                label="ML_DSA:sign",
+                mechanism="CKM_ML_DSA",
+                key_from="CKA_VALUE",
+            )
+            if not verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, _PLAINTEXT, sig):
+                fail_own_ml_dsa_verify(
+                    label="ML_DSA:sign", mechanism="CKM_ML_DSA", host_verified=host_verified
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

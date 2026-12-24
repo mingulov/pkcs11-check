@@ -21,9 +21,9 @@ from cryptography.hazmat.primitives.asymmetric import ec, mldsa, padding, rsa, u
 from pkcs11_check import compliance
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.pack import PackedMechanism
-from pkcs11_check.raw.recipes import verify_single
-from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKM, CKP_ML_DSA_44, CKP_ML_DSA_65, CKP_ML_DSA_87
+from pkcs11_check.raw.recipes import read_attributes, verify_single
+from pkcs11_check.raw.rv import CkrAssertionError, is_refusal
+from pkcs11_check.raw.types_std import CKA_VALUE, CKM, CKP_ML_DSA_44, CKP_ML_DSA_65, CKP_ML_DSA_87
 from pkcs11_check.testcases._capability_claims import _enclosing_test_qualname
 from pkcs11_check.testcases._ec_export import MalformedSignature as MalformedSignature  # re-export
 from pkcs11_check.testcases._ec_export import split_raw_ecdsa
@@ -234,7 +234,12 @@ _ML_DSA_PUBLIC_KEYS: dict[int, type[_MLDSAPublicKey]] = {
     int(CKP_ML_DSA_87): mldsa.MLDSA87PublicKey,
 }
 
-#: Length of a signature in bytes, FIPS 204 table 2.
+#: Lengths in bytes, FIPS 204 table 2.
+_ML_DSA_PUBLIC_KEY_LENGTHS: dict[int, int] = {
+    int(CKP_ML_DSA_44): 1312,
+    int(CKP_ML_DSA_65): 1952,
+    int(CKP_ML_DSA_87): 2592,
+}
 _ML_DSA_SIGNATURE_LENGTHS: dict[int, int] = {
     int(CKP_ML_DSA_44): 2420,
     int(CKP_ML_DSA_65): 3309,
@@ -243,11 +248,18 @@ _ML_DSA_SIGNATURE_LENGTHS: dict[int, int] = {
 
 
 def ml_dsa_local(
-    parameter_set: int, public_key: bytes, data: bytes, sig: bytes, *, is_mu: bool = False
+    parameter_set: int,
+    public_key: bytes,
+    data: bytes,
+    sig: bytes,
+    *,
+    context: bytes = b"",
+    is_mu: bool = False,
 ) -> bool | None:
-    """Verify an ML-DSA signature with an empty context (FIPS 204).
+    """Verify an ML-DSA signature (FIPS 204).
 
-    ``is_mu`` says that *data* is the message representative mu and not the message.
+    ``is_mu`` says that *data* is the message representative mu and not the message. The
+    context is then already part of it.
     Returns None if the OpenSSL of this Python has no ML-DSA.
     """
     try:
@@ -255,7 +267,7 @@ def ml_dsa_local(
         if is_mu:
             key.verify_mu(sig, data)
         else:
-            key.verify(sig, data)
+            key.verify(sig, data, context or None)
     except InvalidSignature:
         return False
     except UnsupportedAlgorithm:
@@ -263,22 +275,43 @@ def ml_dsa_local(
     return True
 
 
+def ml_dsa_public_key_length(parameter_set: int) -> int:
+    """Length of a public key in bytes, FIPS 204 table 2."""
+    return _ML_DSA_PUBLIC_KEY_LENGTHS[int(parameter_set)]
+
+
+def read_ml_dsa_public_key(rs: Any, handle: int) -> bytes | None:
+    """CKA_VALUE of a public key in the token, or None if the module does not give it."""
+    try:
+        attrs = read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE])
+    except CkrAssertionError as exc:
+        if not is_refusal(exc.rv):
+            raise
+        return None
+    if CKA_VALUE in attrs.unproved_delivery:
+        return None
+    return attrs.get(CKA_VALUE) or None
+
+
 def require_ml_dsa_signature(
     parameter_set: int,
-    public_key: bytes,
+    public_key: bytes | None,
     data: bytes,
     sig: bytes,
     *,
+    context: bytes = b"",
     is_mu: bool = False,
     label: str,
     mechanism: str,
+    key_from: str = "the vector",
     source: str | None = None,
     vector_id: str | None = None,
 ) -> bool:
     """Fail unless *sig* is a signature over *data* that *public_key* verifies.
 
-    Returns False if this host has no ML-DSA. Then only the length was judged, and a note
-    in the report of the test says so.
+    Returns False if that cannot be computed here: this host has no ML-DSA, or the token does
+    not give the public key. Then only the length was judged, and a note in the report of the
+    test says so. ``key_from`` tells where the key is from.
     """
 
     def wrong(summary: str) -> NoReturn:
@@ -295,20 +328,57 @@ def require_ml_dsa_signature(
             vector_id=vector_id,
         )
 
-    length = _ML_DSA_SIGNATURE_LENGTHS[int(parameter_set)]
-    if len(sig) != length:
-        wrong(f"the signature has {len(sig)} bytes, and not the {length} of FIPS 204")
-    verified = ml_dsa_local(parameter_set, public_key, data, sig, is_mu=is_mu)
-    if verified is False:
-        wrong("the signature does not verify with the public key")
-    if verified is None:
+    def only_the_length(why: str) -> bool:
         compliance.note(
-            f"{label}: this host has no ML-DSA to verify the signature: only the length was judged",
+            f"{label}: {why}: only the length of the signature was judged",
             compliance.ComplianceLevel.STANDARD,
             reference="FIPS 204, table 2",
             test_id=_enclosing_test_qualname(),
         )
-    return verified is True
+        return False
+
+    length = _ML_DSA_SIGNATURE_LENGTHS[int(parameter_set)]
+    if len(sig) != length:
+        wrong(f"C_Sign gave a signature of {len(sig)} bytes, and not the {length} of FIPS 204")
+    if public_key is None:
+        return only_the_length(f"no public key can be read from {key_from}")
+    key_length = ml_dsa_public_key_length(parameter_set)
+    if len(public_key) != key_length:
+        return only_the_length(
+            f"the public key from {key_from} has {len(public_key)} bytes, and not {key_length}"
+        )
+    verified = ml_dsa_local(parameter_set, public_key, data, sig, context=context, is_mu=is_mu)
+    if verified is None:
+        return only_the_length("this host has no ML-DSA")
+    if not verified:
+        under = " under the given context" if context else ""
+        wrong(f"the output of C_Sign does not verify{under} with the public key from {key_from}")
+    return True
+
+
+def fail_own_ml_dsa_verify(
+    *,
+    label: str,
+    mechanism: str,
+    host_verified: bool,
+    source: str | None = None,
+    vector_id: str | None = None,
+) -> NoReturn:
+    """C_Verify refused the signature that C_Sign of the same module made."""
+    if host_verified:
+        told = "the signature is right, so C_Verify is wrong"
+    else:
+        told = "one of the two is wrong, and nothing here can tell which"
+    fail_as(
+        "self_contradiction",
+        kind="crypto",
+        label=label,
+        operation="C_Verify",
+        mechanism=mechanism,
+        summary=f"{label}: C_Verify refuses the signature that C_Sign made: {told}",
+        source=source,
+        vector_id=vector_id,
+    )
 
 
 def verify_roundtrip(

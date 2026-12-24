@@ -118,6 +118,7 @@ def test_siggen_sha256_gate_evidence_and_invocation_agree(
         evidence["expect_success"] = expect_success
 
     monkeypatch.setattr(mldsa, "set_mechanism", _record_mechanism)
+    monkeypatch.setattr(mldsa, "require_ml_dsa_signature", lambda *_a, **_k: True)
     monkeypatch.setattr(
         mldsa, "sign_single", lambda *a, **_k: (invoked.append(int(a[3])), b"sig")[1]
     )
