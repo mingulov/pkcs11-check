@@ -49,7 +49,7 @@ jobs:
       # Every broad lane runs the whole suite on two processes. A file stays on
       # one process in its own order, and a lost process fails the job instead
       # of being replaced.
-      - run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50 --ci-part=${{ matrix.part }}/2
+      - run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
       # Sentinel-value simulation: rerun the pinned contract files with
       # CK_UNAVAILABLE_INFORMATION collapsed to its 32-bit spelling, as on a
       # 4-byte CK_ULONG host. Value-level logic only -- not LLP64 ABI proof.
@@ -136,7 +136,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite under a non-UTF-8 locale
-        run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50 --ci-part=${{ matrix.part }}/2
+        run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
 
   strict-markers:
     runs-on: ubuntu-latest
@@ -270,7 +270,7 @@ jobs:
         # Runs the framework's own meta-tests natively on Windows so portability
         # regressions surface here rather than only in a user's real run (issue #3).
         shell: pwsh
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50 --ci-part=${{ matrix.part }}/2
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
       - name: Install SoftHSM2 for Windows + provision a token
         if: matrix.part == 1
         shell: pwsh
@@ -326,7 +326,7 @@ jobs:
       - name: Meta-test suite (macOS)
         env:
           PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
       - name: Install SoftHSM2 + provision a token
         run: |
           brew install softhsm
@@ -426,11 +426,11 @@ jobs:
           uv run pkcs11-check fetch-data x509-limbo
       - name: Check that the token starts
         run: |
-          bash .github/tessera/with-token.sh "$HOME/tessera-build" \
+          bash .github/tessera/with-tokens.sh "$HOME/tessera-build" 1 \
             uv run pkcs11-check doctor --pin 1234 \
             --module "$HOME/tessera-build/tsra_pkcs11.so"
       - name: Run all tests except the Wycheproof and ACVP files
-        # The token state is in RAM (with-token.sh). The run fails while a known
+        # Four tokens in RAM, each with its own simulator. The run fails while a known
         # finding exists, so the gate judges the review of the known findings.
         env:
           P11TEST_DISABLED_TESTS_FILE: .github/tessera/left-out-tests.txt
@@ -439,7 +439,7 @@ jobs:
           grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
           results="$RUNNER_TEMP/tessera/results.json"
           status=0
-          bash .github/tessera/with-token.sh "$HOME/tessera-build" \
+          bash .github/tessera/with-tokens.sh "$HOME/tessera-build" 4 \
             uv run pkcs11-check test \
             --module "$HOME/tessera-build/tsra_pkcs11.so" \
             --pin 1234 \
@@ -530,7 +530,7 @@ jobs:
         shell: pwsh
         run: |
           $files = uv run python -m tests._platform_files platform
-          uv run pytest $files -q --tb=short --timeout=120 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=100 --junitxml=meta.xml
+          uv run pytest $files -q --tb=short --timeout=120 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 --junitxml=meta.xml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run python scripts/check_run_floor.py meta.xml 5000
 

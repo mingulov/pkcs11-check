@@ -15,6 +15,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
+from pkcs11_check.fixtures import discovery_epoch_for
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import get_mechanism_info
 
@@ -28,10 +29,10 @@ class Capability(Enum):
     IN_RANGE = "in_range"  # advertised, flagged, and in range
 
 
-# Module-level cache of C_GetMechanismInfo reads. Keyed (id(raw), slot_id,
-# mechanism) -- broader than fixtures' (slot_id, mech) info cache on purpose,
-# so two RawPKCS11 objects in one process never alias each other's info.
-_INFO_CACHE: dict[tuple[int, int, int], dict[str, int]] = {}
+# Module-level cache of C_GetMechanismInfo reads. Keyed (discovery epoch, mechanism) --
+# broader than fixtures' (slot_id, mech) info cache on purpose, so two RawPKCS11 objects
+# in one process, or one before and after a reinitialization, never share their info.
+_INFO_CACHE: dict[tuple[int, int], dict[str, int]] = {}
 
 
 def reset_capability_cache() -> None:
@@ -40,7 +41,7 @@ def reset_capability_cache() -> None:
 
 
 def _cached_info(rs: Any, mechanism: int) -> dict[str, int]:
-    key = (id(rs.raw), int(rs.slot_id), int(mechanism))
+    key = (discovery_epoch_for(rs.raw, int(rs.slot_id)), int(mechanism))
     if key not in _INFO_CACHE:
         _INFO_CACHE[key] = get_mechanism_info(rs.raw, rs.slot_id, mechanism)
     return _INFO_CACHE[key]

@@ -23,11 +23,6 @@ _NUMBER = re.compile(
 )
 _MEASURES = {"len", "sum", "max", "min", "bool", "round"}
 _SAME = {"int", "tuple", "list", "sorted"}
-#: Waits for another change of the same file. Remove the entry with it.
-_OPEN = {
-    "testcases/security/test_cve_regression.py actual=len(ct)",
-    "testcases/security/test_cve_regression.py expected=256",
-}
 
 
 def _name(node: ast.expr) -> str:
@@ -156,9 +151,5 @@ def test_no_record_takes_a_number_for_a_return_code() -> None:
         source = path.read_text(encoding="utf-8")
         if any(name in source for name in _RECORDS):
             where = path.relative_to(_SOURCE).as_posix()
-            found += [
-                f"{where}:{line} {text}"
-                for line, text in _numbers(ast.parse(source))
-                if f"{where} {text}" not in _OPEN
-            ]
+            found += [f"{where}:{line} {text}" for line, text in _numbers(ast.parse(source))]
     assert sorted(set(found)) == []
