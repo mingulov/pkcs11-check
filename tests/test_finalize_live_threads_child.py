@@ -148,6 +148,7 @@ def test_worker_flags_destroy_without_provider_rv(capsys: pytest.CaptureFixture[
         threading.Event(),
         errors,
         errors_lock,
+        child_probe.Pace(),
     )
     assert errors == ["worker0:destroy:destroy_no_provider_rv"]
     assert "WORKER_FAILED:0:destroy:destroy_no_provider_rv" in capsys.readouterr().out
@@ -346,6 +347,7 @@ def test_worker_access_violation_reports_crash_not_failure(
         threading.Event(),
         errors,
         threading.Lock(),
+        child_probe.Pace(),
     )
     assert errors == ["worker0:random:0xc0000005:crash"]
     out = capsys.readouterr().out
@@ -369,6 +371,7 @@ def test_worker_ordinary_exception_stays_worker_failed(
         threading.Event(),
         errors,
         threading.Lock(),
+        child_probe.Pace(),
     )
     assert errors == ["worker0:random:RuntimeError:internal"]
     out = capsys.readouterr().out
@@ -609,7 +612,6 @@ def test_a_token_without_rng_still_runs_the_threads_with_other_work(
         probe, "_mech_supported", lambda _raw, _slot, mech, _flag: mech == int(CKM_SHA256)
     )
     monkeypatch.setattr(probe.threading, "Thread", thread)
-    monkeypatch.setattr(probe, "_timed_round", lambda *_a: (0.0, 0.0))
     with pytest.raises(StartedError):
         _run_rng_child(
             monkeypatch,
@@ -624,29 +626,51 @@ def test_a_token_without_rng_still_runs_the_threads_with_other_work(
     assert seen == [{"aes": False, "rsa": False, "digest": True, "random": False}]
 
 
+class _Clock:
+    """A token that serves one call at a time, on a clock that only the token moves."""
+
+    def __init__(self, seconds: float) -> None:
+        self.now, self.seconds, self.pairs = 0.0, seconds, 0
+
+    def make_pair(self) -> None:
+        self.now += self.seconds
+        self.pairs += 1
+
+
 @pytest.mark.parametrize(
-    ("workers", "rsa", "other", "expected"),
-    [
-        (16, 0.1, 0.05, (16, 16)),
-        (16, 9.0, 0.05, (16, 1)),
-        (4, 2.0, 0.1, (4, 4)),
-        (16, 30.0, 0.05, (16, 0)),
-        (16, 0.0, 10.0, (5, 5)),
-        (16, 80.0, 100.0, (1, 0)),
-        (16, 0.0, 0.0, (16, 16)),
-    ],
+    ("seconds", "pairs"), [(0.0, 16), (0.1, 16), (2.0, 11), (9.0, 3), (31.0, 2), (80.0, 2)]
 )
-def test_the_work_fits_the_time_of_a_slow_token(
-    workers: int, rsa: float, other: float, expected: tuple[int, int]
+def test_the_key_pairs_fit_the_time_of_a_slow_token(
+    monkeypatch: pytest.MonkeyPatch, seconds: float, pairs: int
 ) -> None:
-    threads, pairs = child_probe.plan_work(workers, rsa, other)
-    assert (threads, pairs) == expected
-    if threads > 1:
-        assert rsa + other + threads * other + pairs * rsa <= child_probe.WORK_SECONDS
+    clock = _Clock(seconds)
+    monkeypatch.setattr(child_probe.time, "monotonic", lambda: clock.now)
+    pace = child_probe.Pace()
+    assert [pace.start_pair(), pace.start_pair()] == [True, True]  # both before one ends
+    for _ in range(2):
+        clock.make_pair()
+        pace.end_pair()
+    for _ in range(14):
+        if pace.start_pair():
+            clock.make_pair()
+            pace.end_pair()
+    assert clock.pairs == pairs
+
+
+def test_a_failed_first_pair_does_not_hold_the_others() -> None:
+    pace = child_probe.Pace()
+    assert pace.start_pair() and pace.start_pair()
+    got: list[bool] = []
+    waiting = threading.Thread(target=lambda: got.append(pace.start_pair()), daemon=True)
+    waiting.start()
+    pace.end_pair()
+    pace.end_pair()
+    waiting.join(timeout=10)
+    assert got == [True]
 
 
 def _run_worker(
-    monkeypatch: pytest.MonkeyPatch, call: str, code: int, *, idx: int = 0
+    monkeypatch: pytest.MonkeyPatch, call: str, code: int, pace: child_probe.Pace | None = None
 ) -> list[str]:
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         raise CkrAssertionError("refused", int(code))
@@ -656,7 +680,7 @@ def _run_worker(
     release = threading.Event()
     release.set()
     _worker(
-        idx,
+        0,
         _ScriptedRngRaw(token_flags=0, probe_random_rv=0, probe_close_rv=0),  # type: ignore[arg-type]
         1,
         None,
@@ -667,13 +691,17 @@ def _run_worker(
         release,
         errors,
         threading.Lock(),
+        pace or child_probe.Pace(),
     )
     return errors
 
 
-@pytest.mark.parametrize(
+_KEY_CALLS = pytest.mark.parametrize(
     ("call", "name"), [("gen_aes_key", "aes"), ("gen_rsa_keypair", "rsa")], ids=["aes", "rsa"]
 )
+
+
+@_KEY_CALLS
 def test_no_room_for_a_key_is_no_failure(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], call: str, name: str
 ) -> None:
@@ -682,25 +710,42 @@ def test_no_room_for_a_key_is_no_failure(
     assert lines == [f"STIMULUS_SKIPPED:{name}:0x00000031", "WORKER_DONE:0"]
 
 
-@pytest.mark.parametrize("call", ["gen_aes_key", "gen_rsa_keypair"])
-def test_another_error_for_a_key_stays_a_failure(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], call: str
+@_KEY_CALLS
+def test_a_step_after_the_deadline_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], call: str, name: str
 ) -> None:
-    assert _run_worker(monkeypatch, call, int(CKR_DEVICE_ERROR))
+    monkeypatch.setattr(child_probe, "WORK_SECONDS", -1)
+    assert _run_worker(monkeypatch, call, int(CKR_DEVICE_ERROR), child_probe.Pace()) == []
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [f"STIMULUS_SKIPPED:{name}:no-time", "WORKER_DONE:0"]
+
+
+@_KEY_CALLS
+def test_another_error_for_a_key_stays_a_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], call: str, name: str
+) -> None:
+    assert _run_worker(monkeypatch, call, int(CKR_DEVICE_ERROR)), name
     assert "WORKER_FAILED:0:" in capsys.readouterr().out
 
 
-def test_a_failure_of_the_first_round_ends_the_leg(
+def test_a_race_in_the_first_calls_is_seen(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delenv("_P11CHECK_PIN", raising=False)
+    """No call for a key comes before the threads: a module that starts up late fails."""
+    monkeypatch.setenv("_P11CHECK_PIN", "1234")
+    monkeypatch.setattr(child_probe, "login_user", lambda *_a: None)
+    monkeypatch.setattr(child_probe, "logout", lambda *_a: None)
+    monkeypatch.setattr(child_probe, "_mech_supported", lambda *a: a[2] == int(CKM_AES_KEY_GEN))
+    at_once = threading.Barrier(4)
 
-    def refuse(*_args: Any) -> bytes:
-        raise CkrAssertionError("refused", int(CKR_DEVICE_ERROR))
+    def first_key(*_args: Any, **_kwargs: Any) -> int:
+        at_once.wait(timeout=10)  # breaks if a thread or a round comes alone
+        raise CkrAssertionError("the start of the module is not thread-safe", 5)
 
-    monkeypatch.setattr(child_probe, "generate_random", refuse)
+    monkeypatch.setattr(child_probe, "gen_aes_key", first_key)
     raw = _ScriptedRngRaw(token_flags=int(CKF_RNG), probe_random_rv=0, probe_close_rv=0)
     _run_case(SimpleNamespace(raw=raw, slot_id=0), {"workers": 4})  # type: ignore[arg-type]
     lines = capsys.readouterr().out.splitlines()
-    assert "WORKER_FAILED:first:random:0x00000030" in lines
-    assert lines[-1].startswith("BARRIER_BROKEN:")
+    failed = [line for line in lines if line.startswith("WORKER_FAILED:")]
+    assert failed and all(line.endswith(":aes_keygen:0x00000005") for line in failed)
+    assert any(line.startswith("BARRIER_BROKEN:") for line in lines)

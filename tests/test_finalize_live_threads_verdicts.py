@@ -534,35 +534,15 @@ def test_finalize_harness_destroy_failure_is_harness_error() -> None:
         classification.clear()
 
 
-_FEWER = """TOKEN_KIND:configured
-WORKERS:4
-JOIN_FIRST:0
-STIMULUS_SKIPPED:aes:0x00000031
-REDUCED_WORK:2:1
-WORKER_DONE:0
-WORKER_DONE:1
-FINALIZE_ENTER
-FINALIZE_RV=0x00000000
-OK
-"""
-
-
 def test_a_slow_or_full_token_passes_and_the_notes_say_what_ran() -> None:
-    decision = _decide(_FEWER)
-    assert decision.outcome == "pass", decision.summary
-    assert "2/2 threads" in decision.summary
+    less = "STIMULUS_SKIPPED:aes:0x00000031\nSTIMULUS_SKIPPED:rsa:no-time\n"
+    stdout = _CLEAN_PREFIX.replace("WORKER_DONE:0\n", less * 2 + "WORKER_DONE:0\n", 1)
     compliance.clear_notes()
-    note_less_work(_records(_FEWER), workers=4, context=CTX)
+    note_less_work(_records(stdout), context=CTX)
     texts = [item.description for item in compliance.get_notes()]
     assert len(texts) == 2
-    assert "2 of 4 thread(s) ran and at most 1" in texts[0]
-    assert "no room for 1 of the keys" in texts[1]
+    assert "left out 2 of their steps" in texts[0]
+    assert "no room for 2 of the keys" in texts[1]
     compliance.clear_notes()
-    note_less_work(_records(_CLEAN_PREFIX), workers=4, context=CTX)
+    note_less_work(_records(_CLEAN_PREFIX), context=CTX)
     assert compliance.get_notes() == []
-
-
-@pytest.mark.parametrize("work", ["0:0", "5:1", "2:3", "x"])
-def test_an_impossible_amount_of_work_is_our_error(work: str) -> None:
-    decision = _decide(_FEWER.replace("REDUCED_WORK:2:1", f"REDUCED_WORK:{work}"))
-    assert decision.reason == "harness_error"

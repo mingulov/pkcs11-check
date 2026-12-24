@@ -5,8 +5,7 @@ init/finalize -- the observed ``C_Finalize`` is the measurement, so the
 init-args matrix helper's per-case teardown shape is NOT reused).
 
 Sequence per leg: init ``CKF_OS_LOCKING_OK`` -> resolve slot -> probe
-stimulus support (main thread) -> one timed round on the main thread, which
-decides how much work fits the time -> N workers (session -> login -> GenerateRandom
+stimulus support (main thread) -> N workers (session -> login -> GenerateRandom
 + AES/RSA keygen + digest -> destroy-then-close with RV verification) ->
 crypto barrier (logout is token-wide: none before ALL crypto is done) ->
 logout + close per worker -> idle barrier (alive, idle, zero calls in
@@ -111,13 +110,13 @@ _RSA_CAPABILITY_RVS = frozenset(
     }
 )
 
-#: Time for the timed round and all the work of the threads. The rest of the outer
-#: budget belongs to the start of the child, C_Finalize and the join.
+#: Time for the work of all threads. The rest of the outer budget belongs to the start of
+#: the child, C_Finalize and the join.
 WORK_SECONDS = 60
+#: So many key pairs start at once, before anything is known about the speed of the token.
+FIRST_PAIRS = 2
 #: The time to find an RSA key varies from pair to pair, so count on slower ones.
 RSA_TIME_MARGIN = 3
-#: The round on the main thread, before there are any workers.
-_TIMED_ROUND = -1
 
 _DIGEST_MESSAGE = b"i116-finalize-live-threads-stimulus"
 
@@ -149,6 +148,54 @@ def _mech_supported(raw: RawPKCS11, slot_id: int, mechanism: int, flag: int) -> 
     return rv == int(CKR_OK) and bool(int(info.flags) & flag)
 
 
+def _in_time(enough: bool, name: str) -> bool:
+    """Report a step that is left out because the token is slow."""
+    if not enough:
+        _say(f"STIMULUS_SKIPPED:{name}:no-time")
+    return enough
+
+
+class Pace:
+    """Fits the work of the threads to a slow token without a call of its own.
+
+    All threads start cold and together, because the first calls are where a race shows.
+    The first key pairs are timed, and the others start if the time is enough for them.
+    A token may serve one call at a time, so their times are added up.
+    """
+
+    def __init__(self) -> None:
+        self._deadline = time.monotonic() + WORK_SECONDS
+        self._changed = threading.Condition()
+        self._first_start = 0.0
+        self._started = self._finished = 0
+        self._more = 0.0
+
+    def time_left(self) -> float:
+        return self._deadline - time.monotonic()
+
+    def start_pair(self) -> bool:
+        """Whether the calling thread may make a key pair; call `end_pair` after it."""
+        with self._changed:
+            if self._started >= FIRST_PAIRS:
+                self._changed.wait_for(lambda: self._finished >= FIRST_PAIRS)
+                self._more -= 1
+                return self._more >= 0
+            if self.time_left() <= 0:
+                return False
+            if not self._started:
+                self._first_start = time.monotonic()
+            self._started += 1
+            return True
+
+    def end_pair(self) -> None:
+        with self._changed:
+            self._finished += 1
+            if self._finished == FIRST_PAIRS:
+                each = (time.monotonic() - self._first_start) / FIRST_PAIRS * RSA_TIME_MARGIN
+                self._more = max(0.0, self.time_left()) // max(each, 0.001)
+                self._changed.notify_all()
+
+
 def _worker(
     idx: int,
     raw: RawPKCS11,
@@ -160,10 +207,8 @@ def _worker(
     release: threading.Event,
     errors: list[str],
     errors_lock: threading.Lock,
-    seconds: dict[str, float] | None = None,
+    pace: Pace,
 ) -> None:
-    """One round of work, then wait idle. ``seconds`` receives the time of the key pair."""
-    who = "first" if idx == _TIMED_ROUND else str(idx)
     op = "open_session"
     try:
         sh = open_session(raw, slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
@@ -174,7 +219,7 @@ def _worker(
             op = "random"
             generate_random(raw, sh, 64)
         handles: list[int] = []
-        if stimulus["aes"]:
+        if stimulus["aes"] and _in_time(pace.time_left() > 0, "aes"):
             op = "aes_keygen"
             try:
                 handles.append(gen_aes_key(raw, sh, 256, attrs={CKA_TOKEN: False}))
@@ -182,9 +227,8 @@ def _worker(
                 if exc.rv != CKR_DEVICE_MEMORY:
                     raise
                 _say(f"STIMULUS_SKIPPED:aes:0x{exc.rv:08x}")
-        if stimulus["rsa"]:
+        if stimulus["rsa"] and _in_time(pace.start_pair(), "rsa"):
             op = "rsa_keygen"
-            started = time.monotonic()
             try:
                 pub, priv = gen_rsa_keypair(
                     raw,
@@ -200,9 +244,9 @@ def _worker(
                     raise
             else:
                 handles.extend((pub, priv))
-            if seconds is not None:
-                seconds["rsa"] = time.monotonic() - started
-        if stimulus["digest"]:
+            finally:
+                pace.end_pair()
+        if stimulus["digest"] and _in_time(pace.time_left() > 0, "digest"):
             # The parent only enables this stimulus when SHA-256 is
             # advertised (_mech_supported), so a refusal here is a
             # provider finding (WORKER_FAILED), never a skipped
@@ -219,14 +263,14 @@ def _worker(
                 # for the main thread (only it can exit nonzero), which
                 # exits loud -- never a provider wrong_result (F-H2).
                 with errors_lock:
-                    errors.append(f"worker{who}:destroy:{_DESTROY_NO_RV_TAG}")
-                _say(f"WORKER_FAILED:{who}:destroy:{_DESTROY_NO_RV_TAG}")
+                    errors.append(f"worker{idx}:destroy:{_DESTROY_NO_RV_TAG}")
+                _say(f"WORKER_FAILED:{idx}:destroy:{_DESTROY_NO_RV_TAG}")
                 crypto_barrier.abort()
                 idle_barrier.abort()
                 return
             if drv != int(CKR_OK):
                 with errors_lock:
-                    errors.append(f"worker{who}:destroy:0x{drv:08x}")
+                    errors.append(f"worker{idx}:destroy:0x{drv:08x}")
                 _say(f"CLEANUP_FAILED:destroy:0x{drv:08x}")
                 crypto_barrier.abort()
                 idle_barrier.abort()
@@ -239,12 +283,11 @@ def _worker(
         crv = int(raw.C_CloseSession(sh))
         if crv != int(CKR_OK):
             with errors_lock:
-                errors.append(f"worker{who}:close:0x{crv:08x}")
+                errors.append(f"worker{idx}:close:0x{crv:08x}")
             _say(f"CLEANUP_FAILED:close:0x{crv:08x}")
             idle_barrier.abort()
             return
-        if idx != _TIMED_ROUND:
-            _say(f"WORKER_DONE:{idx}")
+        _say(f"WORKER_DONE:{idx}")
         idle_barrier.wait()
         release.wait()
     except CkrAssertionError as exc:
@@ -255,8 +298,8 @@ def _worker(
         pin_rejected = op == "login" and exc.rv == int(CKR_PIN_INCORRECT) and pin is not None
         tag = _LOGIN_PIN_INCORRECT_TAG if pin_rejected else f"0x{exc.rv:08x}"
         with errors_lock:
-            errors.append(f"worker{who}:{op}:{tag}")
-        _say(f"WORKER_FAILED:{who}:{op}:{tag}")
+            errors.append(f"worker{idx}:{op}:{tag}")
+        _say(f"WORKER_FAILED:{idx}:{op}:{tag}")
         crypto_barrier.abort()
         idle_barrier.abort()
     except Exception as exc:
@@ -268,13 +311,13 @@ def _worker(
         av_code = ctypes_access_violation_code(exc)
         if av_code is not None:
             with errors_lock:
-                errors.append(f"worker{who}:{op}:0x{av_code:08x}:crash")
-            _say(f"WORKER_CRASH:{who}:{op}:0x{av_code:08x}")
+                errors.append(f"worker{idx}:{op}:0x{av_code:08x}:crash")
+            _say(f"WORKER_CRASH:{idx}:{op}:0x{av_code:08x}")
         else:
             # Worker state must reach the parent as data, never as a bare crash.
             with errors_lock:
-                errors.append(f"worker{who}:{op}:{type(exc).__name__}:internal")
-            _say(f"WORKER_FAILED:{who}:{op}:{type(exc).__name__}")
+                errors.append(f"worker{idx}:{op}:{type(exc).__name__}:internal")
+            _say(f"WORKER_FAILED:{idx}:{op}:{type(exc).__name__}")
         crypto_barrier.abort()
         idle_barrier.abort()
 
@@ -320,76 +363,6 @@ def _exit_still_alive(ctx: ProbeContext, stuck: list[str]) -> NoReturn:
         sys.stdout.flush()
         sys.stderr.flush()
     os._exit(3)
-
-
-def _timed_round(
-    raw: RawPKCS11,
-    slot_id: int,
-    pin: bytes | None,
-    stimulus: dict[str, bool],
-    errors: list[str],
-) -> tuple[float, float]:
-    """Do the work of one thread alone; return the seconds for the key pair and the rest."""
-    release = threading.Event()
-    release.set()
-    seconds = {"rsa": 0.0}
-    started = time.monotonic()
-    _worker(
-        _TIMED_ROUND,
-        raw,
-        slot_id,
-        pin,
-        stimulus,
-        threading.Barrier(1),
-        threading.Barrier(1),
-        release,
-        errors,
-        threading.Lock(),
-        seconds,
-    )
-    return seconds["rsa"], time.monotonic() - started - seconds["rsa"]
-
-
-def plan_work(workers: int, rsa_seconds: float, other_seconds: float) -> tuple[int, int]:
-    """How many threads to run, and how many of them make a key pair, in the time left.
-
-    A token may serve one call at a time, so the work of all threads is added up.
-    """
-    left = WORK_SECONDS - rsa_seconds - other_seconds
-    threads = workers
-    if other_seconds * workers > left:
-        threads = max(1, int(left / other_seconds))
-    left -= threads * other_seconds
-    pairs = threads
-    if rsa_seconds * RSA_TIME_MARGIN * threads > left:
-        pairs = max(0, int(left / (rsa_seconds * RSA_TIME_MARGIN)))
-    return threads, pairs
-
-
-def _report_broken_leg(errors: list[str]) -> None:
-    """Say why the workers stopped; our own defect ends the child with an error."""
-    harness_side = _harness_side_error(errors)
-    if harness_side is not None:
-        # Our defect, positively identified: marker + nonzero exit; the
-        # parent raises one harness_error fail (mirrors probe_main's
-        # LOGIN handling). Never a provider finding.
-        with _SAY_LOCK:
-            if _LOGIN_PIN_INCORRECT_TAG in harness_side:
-                # B5a: the configured PIN was rejected -- operator
-                # config, never not_operational.
-                emit_harness_error(
-                    CkrAssertionError(
-                        "C_Login rejected with CKR_PIN_INCORRECT", int(CKR_PIN_INCORRECT)
-                    ),
-                    phase="C_Login with configured PIN",
-                )
-            else:
-                emit_harness_error(
-                    RuntimeError("C_DestroyObject produced no provider RV"),
-                    phase="worker cleanup destroy",
-                )
-        raise SystemExit(1)
-    _say(f"BARRIER_BROKEN:{errors[0] if errors else 'unknown'}")
 
 
 def _join_pass(threads: list[threading.Thread], bound: float) -> None:
@@ -536,20 +509,12 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             )
             return
 
-    errors: list[str] = []
-    rsa_seconds, other_seconds = _timed_round(raw, slot_id, pin, stimulus, errors)
-    if errors:
-        _report_broken_leg(errors)
-        return
-    requested = workers
-    workers, key_pairs = plan_work(requested, rsa_seconds, other_seconds)
-    if (workers, key_pairs) != (requested, requested):
-        _say(f"REDUCED_WORK:{workers}:{key_pairs}")
-
     crypto_barrier = threading.Barrier(workers)
     idle_barrier = threading.Barrier(workers + 1)
     release = threading.Event()
+    errors: list[str] = []
     errors_lock = threading.Lock()
+    pace = Pace()
     threads = [
         threading.Thread(
             target=_worker,
@@ -558,12 +523,13 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 raw,
                 slot_id,
                 pin,
-                {**stimulus, "rsa": stimulus["rsa"] and i < key_pairs},
+                stimulus,
                 crypto_barrier,
                 idle_barrier,
                 release,
                 errors,
                 errors_lock,
+                pace,
             ),
             daemon=False,
             name=f"flive-w{i}",
@@ -577,7 +543,29 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     except threading.BrokenBarrierError:
         with errors_lock:
             snapshot = list(errors)
-        _report_broken_leg(snapshot)
+        harness_side = _harness_side_error(snapshot)
+        if harness_side is not None:
+            # Our defect, positively identified: marker + nonzero exit; the
+            # parent raises one harness_error fail (mirrors probe_main's
+            # LOGIN handling). Never a provider finding.
+            with _SAY_LOCK:
+                if _LOGIN_PIN_INCORRECT_TAG in harness_side:
+                    # B5a: the configured PIN was rejected -- operator
+                    # config, never not_operational.
+                    emit_harness_error(
+                        CkrAssertionError(
+                            "C_Login rejected with CKR_PIN_INCORRECT", int(CKR_PIN_INCORRECT)
+                        ),
+                        phase="C_Login with configured PIN",
+                    )
+                else:
+                    emit_harness_error(
+                        RuntimeError("C_DestroyObject produced no provider RV"),
+                        phase="worker cleanup destroy",
+                    )
+            raise SystemExit(1)
+        first = snapshot[0] if snapshot else "unknown"
+        _say(f"BARRIER_BROKEN:{first}")
         return
 
     if join_first:

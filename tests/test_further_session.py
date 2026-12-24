@@ -303,9 +303,8 @@ def _child(workers: int, fit: int, *, extra: str = "", rc: int = 0) -> ProbeResu
         (_child(4, 1, extra="WORKER_CRASH:0:digest:0xc0000005"), None),
         (_child(4, 1, extra="CLEANUP_FAILED:close:0x00000005"), None),
         (_child(4, 1, rc=-11), None),
-        (_child(4, 4, extra="WORKER_FAILED:first:open_session:0x000000b1"), None),
     ],
-    ids=["one", "three", "all", "none", "other-failure", "crash", "cleanup", "died", "first"],
+    ids=["one", "three", "all", "none", "other-failure", "crash", "cleanup", "died"],
 )
 def test_only_refused_sessions_shrink_a_finalize_leg(
     result: ProbeResult, expected: int | None
