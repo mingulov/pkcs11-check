@@ -287,6 +287,7 @@ def kw_unwrap_operability(rs: Any) -> OperabilityResult:
                         CKA_TOKEN: False,
                         CKA_SENSITIVE: False,
                     },
+                    preserve_policy_attrs=True,
                 )
             except CkrAssertionError as exc:
                 return OperabilityResult(

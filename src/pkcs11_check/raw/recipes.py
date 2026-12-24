@@ -775,6 +775,30 @@ def observe_keys(observer: KeyObserver) -> Iterator[None]:
         _KEY_OBSERVER = outer
 
 
+def gen_secret_key(
+    raw: RawPKCS11,
+    sh: int,
+    mechanism: int | PackedMechanism,
+    attrs: Mapping[Any, Any],
+    *,
+    context: str | None = None,
+) -> int:
+    """Call C_GenerateKey with exactly ``attrs``, for a key or domain parameters.
+
+    The request is described to `expect_rv`: the refusal of one kind of key does not
+    contradict that the module made another kind, whichever test came first.
+    """
+    tmpl = template(*pack_attrs(attrs))
+    mech = mechanism if isinstance(mechanism, PackedMechanism) else mech_simple(mechanism)
+    details = mech.describe()
+    key = CK_OBJECT_HANDLE(0)
+    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
+    asked = ("C_GenerateKey", int(mech.ck.mechanism), describe_request(attrs))
+    expect_rv(rv, CKR_OK, context=context, request=asked, details=details)
+    _note_key("C_GenerateKey", key.value, attrs)
+    return key.value
+
+
 def gen_aes_key(
     raw: RawPKCS11,
     sh: int,
@@ -791,19 +815,11 @@ def gen_aes_key(
         _defaults[CKA_KEY_TYPE] = CKK_AES
     if attrs:
         _defaults.update(attrs)
-    packed = [attr_ulong(CKA_VALUE_LEN, bits // 8)]
-    packed.extend(pack_attrs(_defaults, skip={CKA_VALUE_LEN}))
-    tmpl = template(*packed)
-    mech = mech_simple(mechanism)
-    key = CK_OBJECT_HANDLE(0)
-
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    attrs = {**_defaults, CKA_VALUE_LEN: bits // 8}
-    expect_rv(rv, CKR_OK, request=("C_GenerateKey", int(mechanism), describe_request(attrs)))
-    _note_key("C_GenerateKey", key.value, attrs)
+    _defaults.pop(CKA_VALUE_LEN, None)
+    key = gen_secret_key(raw, sh, mechanism, {CKA_VALUE_LEN: bits // 8, **_defaults})
     if _KEY_OBSERVER is not None:
-        _KEY_OBSERVER.made(raw, sh, key.value, int(mechanism), int(CKA_VALUE_LEN), bits // 8)
-    return key.value
+        _KEY_OBSERVER.made(raw, sh, key, int(mechanism), int(CKA_VALUE_LEN), bits // 8)
+    return key
 
 
 def gen_keypair(
@@ -4187,6 +4203,7 @@ __all__ = [
     "gen_ec_keypair",
     "gen_keypair",
     "gen_rsa_keypair",
+    "gen_secret_key",
     "generate_random",
     "get_mechanism_list",
     "get_object_size",

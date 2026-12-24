@@ -19,7 +19,7 @@ from pkcs11_check.raw.bootstrap import (
     login_user,
 )
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import attr_bool, attr_bytes, mech_simple, template
+from pkcs11_check.raw.pack import attr_bytes, template
 from pkcs11_check.raw.recipes import (
     create_object,
     decrypt_single,
@@ -29,6 +29,7 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     gen_aes_key,
     gen_ec_keypair,
+    gen_secret_key,
     read_attributes,
     sign_single,
     unwrap_key,
@@ -36,9 +37,8 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.recipes import (
     wrap_key as wrap_key_recipe,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CK_ULONG,
     CKA_CLASS,
     CKA_DERIVE,
@@ -1211,21 +1211,9 @@ class TestWrapUnsupportedMechanismRegression:
             attrs={CKA_WRAP: True, CKA_UNWRAP: True},
         )
         # 3DES keygen uses CKM_DES3_KEY_GEN with no CKA_VALUE_LEN
-        des3_tmpl = template(
-            attr_bool(CKA_EXTRACTABLE, True),
-            attr_bool(CKA_SENSITIVE, False),
+        des3_key = gen_secret_key(
+            rs.raw, rs.sh, CKM_DES3_KEY_GEN, {CKA_EXTRACTABLE: True, CKA_SENSITIVE: False}
         )
-        des3_mech = mech_simple(CKM_DES3_KEY_GEN)
-        des3_h = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(
-            rs.sh,
-            des3_mech.byref(),
-            des3_tmpl.ptr,
-            des3_tmpl.count,
-            byref(des3_h),
-        )
-        expect_rv(rv, CKR_OK)
-        des3_key = des3_h.value
 
         try:
             try:

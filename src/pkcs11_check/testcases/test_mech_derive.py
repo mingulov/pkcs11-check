@@ -26,7 +26,6 @@ import ctypes
 import os
 import uuid
 from collections.abc import Sized
-from ctypes import byref
 from typing import Any, Literal, NamedTuple, NoReturn
 
 import pytest
@@ -41,10 +40,8 @@ from pkcs11_check.raw.pack import (
     LengthArg,
     PackedMechanism,
     PointerArg,
-    attr_ulong,
     mech_bytes,
     mech_simple,
-    template,
 )
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_hkdf, mech_string_data
 from pkcs11_check.raw.recipes import (
@@ -52,10 +49,10 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_aes_key,
     gen_ec_keypair,
-    pack_attrs,
+    gen_secret_key,
     read_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ARIA_CBC_ENCRYPT_DATA_PARAMS,
     CK_BYTE,
@@ -437,20 +434,14 @@ def _gen_hkdf_base_key(rs: RawSession) -> int:
 
         pytest.skip("CKM_HKDF_KEY_GEN not in types_std -- cannot generate HKDF base key")
     attrs: dict[int, Any] = {
+        CKA_VALUE_LEN: 32,
         CKA_KEY_TYPE: CKK_HKDF,
         CKA_DERIVE: True,
         CKA_TOKEN: False,
         CKA_EXTRACTABLE: True,
         CKA_SENSITIVE: False,
     }
-    packed = [attr_ulong(CKA_VALUE_LEN, 32)]
-    packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-    tmpl = template(*packed)
-    mech = mech_simple(CKM_HKDF_KEY_GEN)
-    handle = CK_OBJECT_HANDLE(0)
-    rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK, context="HKDF base key gen")
-    return handle.value
+    return gen_secret_key(rs.raw, rs.sh, CKM_HKDF_KEY_GEN, attrs, context="HKDF base key gen")
 
 
 # Template for derived AES-128 key.
@@ -982,8 +973,6 @@ def _gen_des_base_key(rs: RawSession, des3: bool) -> int:
 
     DES and DES3 keys have fixed lengths (no CKA_VALUE_LEN).
     """
-    from ctypes import byref
-
     key_type = CKK_DES3 if des3 else CKK_DES
     keygen_ckm = CKM_DES3_KEY_GEN if des3 else CKM_DES_KEY_GEN
     attrs: dict[int, Any] = {
@@ -993,17 +982,13 @@ def _gen_des_base_key(rs: RawSession, des3: bool) -> int:
         CKA_EXTRACTABLE: True,
         CKA_SENSITIVE: False,
     }
-    packed = pack_attrs(attrs)
-    tmpl = template(*packed)
-    mech = mech_simple(keygen_ckm)
-    handle = CK_OBJECT_HANDLE(0)
-    rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
+    context = f"DES{'3' if des3 else ''} base key gen"
     try:
-        expect_rv(rv, CKR_OK, context=f"DES{'3' if des3 else ''} base key gen")
+        handle = gen_secret_key(rs.raw, rs.sh, keygen_ckm, attrs, context=context)
     except CkrAssertionError as exc:
         _classify_base_keygen_refusal(exc, keygen_ckm)
-    _require_nonzero_base_handle(handle.value, keygen_ckm)
-    return handle.value
+    _require_nonzero_base_handle(handle, keygen_ckm)
+    return handle
 
 
 def _derive_des_ecb(rs: RawSession, entry: MechEntry, des3: bool) -> None:
@@ -1040,29 +1025,24 @@ def _gen_cipher_encrypt_data_base_key(
     case: _CipherEncryptDataDeriveCase,
 ) -> int:
     """Generate a regional cipher base key with CKA_DERIVE=True."""
+    size: dict[int, Any] = (
+        {} if case.key_size_bits is None else {CKA_VALUE_LEN: case.key_size_bits // 8}
+    )
     attrs: dict[int, Any] = {
+        **size,
         CKA_KEY_TYPE: case.key_type,
         CKA_DERIVE: True,
         CKA_TOKEN: False,
         CKA_EXTRACTABLE: True,
         CKA_SENSITIVE: False,
     }
-    packed = []
-    if case.key_size_bits is not None:
-        packed.append(attr_ulong(CKA_VALUE_LEN, case.key_size_bits // 8))
-        packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-    else:
-        packed.extend(pack_attrs(attrs))
-    tmpl = template(*packed)
-    mech = mech_simple(case.keygen_mech)
-    handle = CK_OBJECT_HANDLE(0)
-    rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
+    context = f"{case.keygen_name} base key gen"
     try:
-        expect_rv(rv, CKR_OK, context=f"{case.keygen_name} base key gen")
+        handle = gen_secret_key(rs.raw, rs.sh, case.keygen_mech, attrs, context=context)
     except CkrAssertionError as exc:
         _classify_base_keygen_refusal(exc, case.keygen_mech)
-    _require_nonzero_base_handle(handle.value, case.keygen_mech)
-    return handle.value
+    _require_nonzero_base_handle(handle, case.keygen_mech)
+    return handle
 
 
 def _mech_block_cbc_encrypt_data(

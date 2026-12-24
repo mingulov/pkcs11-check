@@ -21,6 +21,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     encrypt_single,
+    gen_secret_key,
     import_secret_key,
     input_random_bytes,
     sign_single,
@@ -111,18 +112,7 @@ _GOST28147_RFC8891_MAGMA_CIPHERTEXT = bytes.fromhex("4ee901e5c2d8ca3d")
 
 def _gost_key(raw: Any, sh: int, attrs: Mapping[Any, Any]) -> int:
     """Generate a 256-bit GOST 28147-89 key via C_GenerateKey."""
-    from pkcs11_check.raw.pack import attr_ulong
-    from pkcs11_check.raw.pack import template as mk_template
-    from pkcs11_check.raw.recipes import pack_attrs
-
-    packed = [attr_ulong(CKA_VALUE_LEN, 32)]
-    packed.extend(pack_attrs(attrs))
-    tmpl = mk_template(*packed)
-    mech = mech_simple(CKM_GOST28147_KEY_GEN)
-    key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
-    return key.value
+    return gen_secret_key(raw, sh, CKM_GOST28147_KEY_GEN, {CKA_VALUE_LEN: 32, **attrs})
 
 
 def _import_gost28147_key(raw: Any, sh: int, value: bytes, attrs: Mapping[Any, Any]) -> int:

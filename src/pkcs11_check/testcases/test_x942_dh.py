@@ -38,6 +38,7 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     encrypt_single,
+    gen_secret_key,
     get_mechanism_info,
     read_attributes,
 )
@@ -313,22 +314,8 @@ def _generate_x942_params(
     subprime_bits: int = _X942_PARAM_SUBPRIME_BITS,
 ) -> int:
     """Generate an X9.42 DH domain-parameter object."""
-    tmpl = template(
-        attr_ulong(CKA_PRIME_BITS, prime_bits),
-        attr_ulong(CKA_SUBPRIME_BITS, subprime_bits),
-        attr_bool(CKA_TOKEN, False),
-    )
-    dp_handle = CK_OBJECT_HANDLE(0)
-    mech = mech_simple(CKM_X9_42_DH_PARAMETER_GEN)
-    rv = raw.C_GenerateKey(
-        sh,
-        mech.byref(),
-        tmpl.ptr,
-        tmpl.count,
-        byref(dp_handle),
-    )
-    expect_rv(rv, CKR_OK)
-    return dp_handle.value
+    attrs = {CKA_PRIME_BITS: prime_bits, CKA_SUBPRIME_BITS: subprime_bits, CKA_TOKEN: False}
+    return gen_secret_key(raw, sh, CKM_X9_42_DH_PARAMETER_GEN, attrs)
 
 
 def _read_x942_params(

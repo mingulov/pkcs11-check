@@ -32,13 +32,13 @@ from pkcs11_check.raw.pack import (
     _mech_struct,
     attr_bool,
     attr_bytes,
-    attr_ulong,
     mech_simple,
     template,
 )
 from pkcs11_check.raw.recipes import (
     copy_object,
     destroy_quietly,
+    gen_secret_key,
     read_attributes,
     sign_multipart,
     sign_single,
@@ -391,29 +391,15 @@ def _generate_dsa_params(raw: Any, sh: int) -> int:
 
     Returns domain parameter object handle.
     """
-    tmpl = template(
-        attr_ulong(CKA_PRIME_BITS, 2048),
-        attr_bool(CKA_TOKEN, False),
-    )
-    dp_handle = CK_OBJECT_HANDLE(0)
-    mech = mech_simple(CKM_DSA_PARAMETER_GEN)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(dp_handle))
-    expect_rv(rv, CKR_OK)
-    return dp_handle.value
+    attrs = {CKA_PRIME_BITS: 2048, CKA_TOKEN: False}
+    return gen_secret_key(raw, sh, CKM_DSA_PARAMETER_GEN, attrs)
 
 
 def _generate_dsa_pq_params(raw: Any, sh: int, mechanism: int) -> tuple[int, PackedMechanism]:
     """Generate DSA p/q domain parameters using a FIPS 186-4 variant mechanism."""
-    tmpl = template(
-        attr_ulong(CKA_PRIME_BITS, 2048),
-        attr_ulong(CKA_SUBPRIME_BITS, 256),
-        attr_bool(CKA_TOKEN, False),
-    )
-    dp_handle = CK_OBJECT_HANDLE(0)
+    attrs = {CKA_PRIME_BITS: 2048, CKA_SUBPRIME_BITS: 256, CKA_TOKEN: False}
     mech = _dsa_parameter_gen_param_mech(mechanism)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(dp_handle))
-    expect_rv(rv, CKR_OK)
-    return dp_handle.value, mech
+    return gen_secret_key(raw, sh, mech, attrs), mech
 
 
 def _assert_generated_dsa_pq_attrs(raw: Any, sh: int, dp_handle: int) -> tuple[bytes, bytes] | None:
@@ -520,21 +506,14 @@ def _generate_dsa_base_from_pq(
     index: int,
 ) -> int:
     """Generate DSA base g from p/q plus the seed returned by a p/q variant."""
-    tmpl = template(
-        attr_bytes(CKA_PRIME, prime),
-        attr_bytes(CKA_SUBPRIME, subprime),
-        attr_bool(CKA_TOKEN, False),
-    )
-    base_handle = CK_OBJECT_HANDLE(0)
     mech = _dsa_parameter_gen_param_mech(
         CKM_DSA_FIPS_G_GEN,
         seed_len=len(seed),
         seed=seed,
         index=index,
     )
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(base_handle))
-    expect_rv(rv, CKR_OK)
-    return base_handle.value
+    attrs = {CKA_PRIME: prime, CKA_SUBPRIME: subprime, CKA_TOKEN: False}
+    return gen_secret_key(raw, sh, mech, attrs)
 
 
 def _skip_or_xfail_dsa_param_gen_reject(exc: AssertionError) -> NoReturn:

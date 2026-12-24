@@ -25,17 +25,17 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.pack import mech_simple, template
+from pkcs11_check.raw.pack import template
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_aes_key,
     gen_rsa_keypair,
+    gen_secret_key,
     get_mechanism_info,
     import_rsa_public_key,
-    pack_attrs,
     sign_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_DECRYPT,
@@ -193,12 +193,7 @@ def _generate_fixed_des_key(raw: Any, sh: int, mechanism: int) -> int:
         CKA_DECRYPT: True,
         CKA_TOKEN: False,
     }
-    tmpl = template(*pack_attrs(attrs))
-    mech = mech_simple(mechanism)
-    key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
-    return key.value
+    return gen_secret_key(raw, sh, mechanism, attrs)
 
 
 class TestWeakRsaKeySize:
@@ -527,7 +522,7 @@ class TestLowPbkdf2IterationAcceptance:
         module declined (also fine -- no finding either way).  Either outcome
         is note-only: low iteration counts are spec-permitted, not forbidden.
         """
-        from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_pbkdf2, template
+        from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_pbkdf2
         from pkcs11_check.raw.types_std import (
             CKA_CLASS,
             CKA_EXTRACTABLE,

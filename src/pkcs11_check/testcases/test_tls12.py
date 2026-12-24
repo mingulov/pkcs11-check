@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 from collections.abc import Callable, Mapping
-from ctypes import byref
 from typing import Any
 
 import pytest
@@ -28,8 +27,6 @@ from _pytest.outcomes import Failed
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import (
-    attr_bool,
-    attr_ulong,
     mech_bytes,
     mech_ssl3_key_mat,
     mech_ssl3_master_key_derive,
@@ -46,6 +43,7 @@ from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
+    gen_secret_key,
     pack_attrs,
     read_attributes,
     sign_single,
@@ -512,28 +510,19 @@ class TestTLS10PreMasterKeyGen:
         # TLS version encoded as CK_VERSION: TLS 1.0 = (3, 1)
         ver = CK_VERSION(3, 1)
         mech = mech_bytes(CKM_TLS_PRE_MASTER_KEY_GEN, bytes(ver))
-        tmpl = template(
-            attr_ulong(CKA_KEY_TYPE, CKK_GENERIC_SECRET),
-            attr_ulong(CKA_VALUE_LEN, 48),
-            attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
-            attr_bool(CKA_SENSITIVE, False),
-            attr_bool(CKA_EXTRACTABLE, True),
-            attr_bool(CKA_DERIVE, True),
-            attr_bool(CKA_TOKEN, False),
-        )
+        attrs = {
+            CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+            CKA_VALUE_LEN: 48,
+            CKA_CLASS: CKO_SECRET_KEY,
+            CKA_SENSITIVE: False,
+            CKA_EXTRACTABLE: True,
+            CKA_DERIVE: True,
+            CKA_TOKEN: False,
+        }
         key = CK_OBJECT_HANDLE(0)
         hard_results: list[C.Classification] = []
         try:
-            from pkcs11_check.raw.rv import expect_rv
-
-            rv = rs.raw.C_GenerateKey(
-                rs.sh,
-                mech.byref(),
-                tmpl.ptr,
-                tmpl.count,
-                byref(key),
-            )
-            expect_rv(rv, CKR_OK)
+            key.value = gen_secret_key(rs.raw, rs.sh, mech, attrs)
             try:
                 value = MISSING_ATTRIBUTE
                 if _guard_producer_handle(

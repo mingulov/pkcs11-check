@@ -2936,6 +2936,7 @@ class TestByteKdfShortChild:
                     CKA_EXTRACTABLE: True,
                     CKA_DERIVE: True,
                 },
+                preserve_policy_attrs=True,
             )
         except CkrAssertionError as exc:
             _xfail_setup_refusal(
