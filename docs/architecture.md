@@ -254,6 +254,12 @@ excuses a device error, an undefined code, a wrong result, or a refusal of somet
 that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
+A vendor-defined code is a refusal whose meaning the framework does not know. Every path
+treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same
+other route, such as a generated key after a refused import, or ends as an expected failure
+that names the code. It is never a skip, and the appendix of the report counts these codes
+for each function.
+
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused
 imports is printed at the end of the run and stored in `provisioning.json`.
