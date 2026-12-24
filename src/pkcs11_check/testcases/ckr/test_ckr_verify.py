@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.ciphers import algorithms
 from cryptography.hazmat.primitives.cmac import CMAC
 from cryptography.hazmat.primitives.poly1305 import Poly1305
 
-from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.classification import classify, fail_as, raise_for_record, xfail_as
 from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple
@@ -104,6 +104,7 @@ from pkcs11_check.testcases._signature_policy import (
     SIGNATURE_REJECT_RVS,
     xfail_if_op_not_operational,
 )
+from pkcs11_check.testcases._typed_key import typed_key_fault
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_VERIFY, assert_ckr
 from pkcs11_check.testcases.conftest import (
@@ -329,6 +330,9 @@ def _import_mac_key(rs: Any, mac: _Mac) -> tuple[int, bytes]:
         except CkrAssertionError as exc:
             if not is_standard_ckr(exc.rv) and not is_vendor_defined_ckr(exc.rv):
                 raise
+            fault = typed_key_fault(exc, key_type)
+            if fault is not None:
+                raise_for_record(fault)
             refusal = exc
     assert refusal is not None
     for key_type in mac.key_types:

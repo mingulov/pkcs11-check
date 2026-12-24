@@ -13,7 +13,14 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import classify, set_mechanism, set_params, xfail_as
+from pkcs11_check.classification import (
+    Classification,
+    classify,
+    raise_strongest,
+    set_mechanism,
+    set_params,
+    xfail_as,
+)
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_bytes, mech_gcm
 from pkcs11_check.raw.recipes import (
@@ -59,6 +66,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_secret_key
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._typed_key import typed_key_fault
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_ec_public_key_negotiated,
@@ -378,6 +386,7 @@ class TestHMACSHA256Wycheproof:
         # modules can use the unwrap path (per p11_config).
         key = None
         last_import_exc = None
+        faults: list[Classification] = []
         for key_type in (CKK_SHA256_HMAC, CKK_GENERIC_SECRET):
             try:
                 key = provision_secret_key(
@@ -396,6 +405,9 @@ class TestHMACSHA256Wycheproof:
                 break
             except CkrAssertionError as exc:
                 last_import_exc = exc
+                fault = typed_key_fault(exc, key_type)
+                if fault is not None:
+                    faults.append(fault)
                 continue
         if key is None:
             if last_import_exc is not None:
@@ -464,6 +476,7 @@ class TestHMACSHA256Wycheproof:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+        raise_strongest(faults)
 
 
 # --- ECDSA P-256 SHA-256 ---
