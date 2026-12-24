@@ -671,7 +671,7 @@ def _describe_value(attr: int, given: Any, is_key: bool) -> object:
         given = given.strftime("%Y%m%d").encode()
     if isinstance(given, bytes):
         if attr in _NAMES:
-            return ("named", len(given) > 0, len(given) > 64)
+            return ("named", len(given))  # a module may limit the length
         if is_key and attr in _KEY_NUMBERS and looks_random(given):
             return len(given)
         # Never the bytes themselves: they may be a key.

@@ -729,7 +729,7 @@ class TestFindObjectsErrors:
             rs.sh,
             {
                 CKA_CLASS: CKO_DATA,
-                CKA_LABEL: "ckr-find-null-template-zero-count",
+                CKA_LABEL: "ckr-find-null-template",
                 CKA_VALUE: b"test",
                 CKA_TOKEN: False,
             },
