@@ -45,7 +45,7 @@ def test_the_last_try_is_not_spent_on_a_wrong_pin(flags: int, spent: bool) -> No
             _guard(flags, login=ck.CKR_PIN_LOCKED)
 
 
-def _guard(*flags: int, login: int = ck.CKR_OK) -> None:
+def _guard(*flags: int, login: int = ck.CKR_OK, info: int = ck.CKR_OK) -> None:
     """Run the guard on a token that reports ``flags`` in turn; the last ones stay."""
     from types import SimpleNamespace
 
@@ -55,9 +55,9 @@ def _guard(*flags: int, login: int = ck.CKR_OK) -> None:
 
     left = list(flags)
 
-    def token_info(_slot: int, info: Any) -> int:
-        info._obj.flags = left.pop(0) if len(left) > 1 else left[0]
-        return int(ck.CKR_OK)
+    def token_info(_slot: int, token: Any) -> int:
+        token._obj.flags = left.pop(0) if len(left) > 1 else left[0]
+        return int(info)
 
     raw = SimpleNamespace(
         C_GetTokenInfo=token_info,
@@ -78,6 +78,26 @@ def test_a_pin_that_is_called_locked_but_works_is_a_finding() -> None:
 def test_a_fault_in_the_check_of_a_locked_pin_is_not_skipped() -> None:
     with pytest.raises(AssertionError, match="CKR_DEVICE_ERROR"):
         _guard(int(ck.CKF_USER_PIN_LOCKED), login=ck.CKR_DEVICE_ERROR)
+
+
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [
+        (0x1234, pytest.fail.Exception),
+        (ck.CKR_DEVICE_ERROR, pytest.xfail.Exception),
+        (ck.CKR_GENERAL_ERROR, pytest.xfail.Exception),
+        (ck.CKR_HOST_MEMORY, pytest.xfail.Exception),
+    ],
+)
+def test_the_refused_token_info_before_a_wrong_pin_is_judged(code: int, outcome: Any) -> None:
+    """No try is spent on a token whose counter cannot be read because of a fault."""
+    with pytest.raises(outcome, match="C_GetTokenInfo") as caught:
+        _guard(0, info=code)
+    assert type(caught.value) is outcome
+
+
+def test_a_token_without_that_information_is_not_blamed() -> None:
+    _guard(int(ck.CKF_USER_PIN_FINAL_TRY), info=ck.CKR_FUNCTION_NOT_SUPPORTED)
 
 
 def test_without_a_pin_there_is_still_a_wrong_one() -> None:

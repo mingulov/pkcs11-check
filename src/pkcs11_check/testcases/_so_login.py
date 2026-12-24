@@ -30,7 +30,7 @@ import pytest
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_SESSION_INFO,
     CK_TOKEN_INFO,
@@ -43,6 +43,11 @@ from pkcs11_check.raw.types_std import (
     CKF_USER_PIN_COUNT_LOW,
     CKF_USER_PIN_FINAL_TRY,
     CKF_USER_PIN_LOCKED,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
+    CKR_GENERAL_ERROR,
+    CKR_HOST_MEMORY,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
@@ -59,6 +64,15 @@ from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 # Per-subprocess cache: once the resolved SO PIN was rejected with
 # CKR_PIN_INCORRECT, no further SO login is attempted in this process.
 _SO_PIN_REJECTED = False
+
+#: Errors of the device or the library: they are no answer to the question.
+_FAULTS = (
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
+    CKR_GENERAL_ERROR,
+    CKR_HOST_MEMORY,
+)
 
 NO_SO_PIN = (
     "No SO PIN configured (P11TEST_SO_PIN or --so-pin); the user PIN is not tried as SO PIN, "
@@ -79,6 +93,22 @@ def resolve_so_pin(p11_config: Any) -> tuple[bytes | None, bool]:
     return (value.encode("utf-8"), True) if value else (None, False)
 
 
+def _judge_token_info(rv: int) -> None:
+    """Fail if C_GetTokenInfo, whose flags show the tries left for a PIN, returned no CK_RV."""
+    if is_undefined_ckr(rv):
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label="C_GetTokenInfo before a login",
+            operation="C_GetTokenInfo",
+            mechanism=None,
+            inherit_mechanism=False,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"C_GetTokenInfo returned the undefined code {ckr_name(rv)}",
+        )
+
+
 def guard_so_lockout(
     raw: Any, slot_id: int, *, explicit: bool, require_pristine: bool = False
 ) -> None:
@@ -90,6 +120,7 @@ def guard_so_lockout(
         )
     token_info = CK_TOKEN_INFO()
     info_rv = raw.C_GetTokenInfo(slot_id, byref(token_info))
+    _judge_token_info(info_rv)
     if info_rv != CKR_OK:
         return  # the gate is a safety net, not a new failure surface
     flags = int(token_info.flags)
@@ -112,11 +143,27 @@ def guard_user_lockout(rs: Any, p11_config: Any, *, require_pristine: bool = Fal
 
     A locked PIN is proven with the right one, which costs no try: if that logs in, the
     token claims something that is not true, and this must not hide what a wrong PIN does.
+
+    If the flags cannot be read because of a fault, that is recorded and no try is spent.
     """
 
     def flags() -> int:
         info = CK_TOKEN_INFO()
-        if rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)) != CKR_OK:
+        rv = rs.raw.C_GetTokenInfo(rs.slot_id, byref(info))
+        _judge_token_info(rv)
+        if rv in _FAULTS:
+            xfail_as(
+                "not_operational",
+                label="C_GetTokenInfo before a wrong PIN",
+                operation="C_GetTokenInfo",
+                mechanism=None,
+                inherit_mechanism=False,
+                expected=CKR_OK,
+                actual=rv,
+                summary=f"C_GetTokenInfo returned {ckr_name(rv)}: the tries left are not known, "
+                "so none is spent on a wrong PIN",
+            )
+        if rv != CKR_OK:
             return 0  # the gate is a safety net, not a new failure surface
         return int(info.flags)
 
