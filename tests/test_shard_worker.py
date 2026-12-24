@@ -23,6 +23,7 @@ import pytest
 
 from pkcs11_check.core import shard_plan as sp
 from pkcs11_check.core.preflight import capability_identity_v1, run_preflight_subprocess
+from tests._native_cc import native_compiler
 
 REPO = Path(__file__).resolve().parent.parent
 HEX_B = "b" * 64
@@ -31,7 +32,7 @@ HEX_C = "c" * 64
 
 @pytest.fixture(scope="module")
 def qe3_so(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    compiler = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
+    compiler = native_compiler()
     if compiler is None:
         pytest.skip("no C compiler -- QE3 fixture unavailable")
     out = tmp_path_factory.mktemp("qe3-worker") / "contract_fixture.so"
