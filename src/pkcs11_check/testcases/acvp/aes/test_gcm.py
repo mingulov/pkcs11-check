@@ -244,10 +244,12 @@ def test_acvp_aes_gcm_siv_encrypt(
                 "AES_GCM_SIV advertised but encrypt is not operational",
             )
             raise
+        # The data has the tag at the end of ``ct`` (RFC 8452), and no field of its own for it.
+        expected = vec["ct_expected"] + vec["tag_expected"]
         ct_got, tag_got = result[:-16], result[-16:]
         assert_correct(
             actual=ct_got,
-            expected=vec["ct_expected"],
+            expected=expected[:-16],
             label=f"AES-GCM-SIV:C_Encrypt KAT {vec_id} (ciphertext)",
             operation="C_Encrypt",
             mechanism="CKM_AES_GCM_SIV",
@@ -256,7 +258,7 @@ def test_acvp_aes_gcm_siv_encrypt(
         )
         assert_correct(
             actual=tag_got,
-            expected=vec["tag_expected"],
+            expected=expected[-16:],
             label=f"AES-GCM-SIV:C_Encrypt KAT {vec_id} (tag)",
             operation="C_Encrypt",
             mechanism="CKM_AES_GCM_SIV",
