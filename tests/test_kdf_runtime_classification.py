@@ -145,7 +145,7 @@ def _run_hkdf(
     )
     monkeypatch.setattr(test_kdf, "destroy_quietly", lambda _r, _s, handle: alive.remove(handle))
     session = _session()
-    session.has_mechanism = lambda name: hmac or name != "SHA256_HMAC"
+    session.has_mechanism = lambda name: hmac or not name.endswith("_HMAC")
     try:
         test_kdf.TestHKDF().test_hkdf_derive_basic(session)
     finally:
@@ -175,7 +175,7 @@ def test_hkdf_missing_derived_value_records_and_cleans_up(
 ) -> None:
     destroyed: list[int] = []
     session = _session()
-    session.has_mechanism = lambda name: name != "SHA256_HMAC"
+    session.has_mechanism = lambda name: not name.endswith("_HMAC")
     monkeypatch.setattr(test_kdf, "_import_generic_secret", lambda *_a, **_k: 11)
     monkeypatch.setattr(test_kdf, "derive_key", lambda *_a, **_k: 12)
     monkeypatch.setattr(test_kdf, "read_attributes", lambda *_a, **_k: {})
@@ -760,7 +760,7 @@ def test_sha3_missing_derived_value_records_and_cleans_up(
     )
 
     session = _session()
-    session.has_mechanism = lambda name: name != "SHA256_HMAC"
+    session.has_mechanism = lambda name: not name.endswith("_HMAC")
     test_kdf.TestSHA3ShakeKeyDerive().test_derive_produces_key(
         session, "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
     )
@@ -779,7 +779,7 @@ def test_sha3_missing_derived_value_drops_stale_active_mechanism(
     monkeypatch.setattr(test_kdf, "destroy_quietly", lambda *_a: None)
 
     session = _session()
-    session.has_mechanism = lambda name: name != "SHA256_HMAC"
+    session.has_mechanism = lambda name: not name.endswith("_HMAC")
     test_kdf.TestSHA3ShakeKeyDerive().test_derive_produces_key(
         session, "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
     )

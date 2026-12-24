@@ -47,11 +47,15 @@ def test_a_derived_key_that_is_not_the_hash_fails(monkeypatch: pytest.MonkeyPatc
             run(_session(), name, mechanism)
 
 
-@pytest.mark.parametrize("name", ["SHA3_256_KEY_DERIVE", "SHAKE_256_KEY_DERIVE"])
+@pytest.mark.parametrize(
+    "name", ["SHA3_224_KEY_DERIVE", "SHA3_256_KEY_DERIVE", "SHAKE_256_KEY_DERIVE"]
+)
 def test_a_wrong_key_that_cannot_be_read_fails_by_its_mac(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
+    hash_name = "sha224" if name.startswith("SHA3_224") else "sha256"  # not longer than the key
     right = {
+        "SHA3_224_KEY_DERIVE": hashlib.sha3_224(_BASE).digest(),
         "SHA3_256_KEY_DERIVE": hashlib.sha3_256(_BASE).digest(),
         "SHAKE_256_KEY_DERIVE": hashlib.shake_256(_BASE).digest(32),
     }[name]
@@ -72,7 +76,7 @@ def test_a_wrong_key_that_cannot_be_read_fails_by_its_mac(
         derived.clear()
         destroyed.clear()
         monkeypatch.setattr(
-            test_kdf, "sign_single", lambda *a, k=key: hmac.digest(k, a[4], "sha256")
+            test_kdf, "sign_single", lambda *a, k=key: hmac.digest(k, a[4], hash_name)
         )
         if fails:
             with pytest.raises(pytest.fail.Exception, match="does not match known answer"):

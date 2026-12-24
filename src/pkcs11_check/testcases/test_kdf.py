@@ -50,6 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA3_256_KEY_DERIVE,
     CKM_SHA3_384_KEY_DERIVE,
     CKM_SHA3_512_KEY_DERIVE,
+    CKM_SHA224_HMAC,
     CKM_SHA256,
     CKM_SHA256_HMAC,
     CKM_SHA512_HMAC,
@@ -264,17 +265,28 @@ def _hkdf_sha256(ikm: bytes, *, salt: bytes, info: bytes) -> bytes:
     return hmac_mod.digest(prk, info + b"\x01", "sha256")
 
 
+#: HMAC mechanisms, each for keys at least as long as its hash: a token may want that much.
+_HMACS = (("SHA256_HMAC", CKM_SHA256_HMAC, "sha256"), ("SHA224_HMAC", CKM_SHA224_HMAC, "sha224"))
+
+
 def _signs_like(rs: Any, derive: Callable[[], int], expected: bytes, *, mechanism: str) -> None:
     """Compare a derived key that cannot be read by the MAC that it gives.
 
     ``derive`` makes the same key again, for signing.
     """
-    if not rs.has_mechanism("SHA256_HMAC"):
+    size = len(expected)
+    fitting = [
+        each
+        for each in _HMACS
+        if hashlib.new(each[2]).digest_size <= size and rs.has_mechanism(each[0])
+    ]
+    if not fitting:
         return  # no way to use the key; the unreadable value is already on record
+    _, hmac_mechanism, hash_name = fitting[0]
     data, signer = b"text to authenticate", 0
     try:
         signer = derive()
-        mac = sign_single(rs.raw, rs.sh, signer, CKM_SHA256_HMAC, data)
+        mac = sign_single(rs.raw, rs.sh, signer, hmac_mechanism, data)
     except CkrAssertionError as exc:
         if is_clean_refusal(exc):
             return
@@ -284,7 +296,7 @@ def _signs_like(rs: Any, derive: Callable[[], int], expected: bytes, *, mechanis
             destroy_quietly(rs.raw, rs.sh, signer)
     assert_correct(
         actual=mac,
-        expected=hmac_mod.digest(expected, data, "sha256"),
+        expected=hmac_mod.digest(expected, data, hash_name),
         label=f"{mechanism}:HMAC with the derived key",
         operation="C_DeriveKey",
         mechanism=mechanism,
