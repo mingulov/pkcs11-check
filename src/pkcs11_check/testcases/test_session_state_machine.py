@@ -1277,6 +1277,7 @@ class TestLogoutEffects:
                     kind="lifecycle",
                     label="public token object after C_Logout",
                     operation="C_FindObjects",
+                    inherit_mechanism=False,
                     expected="the object with CKA_PRIVATE=FALSE",
                     actual="no object",
                     summary="a token object with CKA_PRIVATE=FALSE is not found after C_Logout",

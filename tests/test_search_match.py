@@ -145,7 +145,8 @@ _SEARCHED = [
 def test_an_ignored_attribute_is_a_wrong_result(test: str, attribute: int, room: int) -> None:
     with pytest.raises(pytest.fail.Exception, match="returned an object with another"):
         _run(test, ignored=attribute, room=room)
-    assert [record.reason for record in C.get_records()] == ["wrong_result"]
+    # A search has no mechanism, not even that of the key generation before it.
+    assert [(each.reason, each.mechanism) for each in C.get_records()] == [("wrong_result", None)]
 
 
 @pytest.mark.parametrize("attribute", [CKA_CLASS, CKA_KEY_TYPE])
@@ -165,7 +166,7 @@ def test_an_object_that_is_not_found_by_its_own_value_is_a_wrong_result(
 ) -> None:
     with pytest.raises(pytest.fail.Exception, match="did not return the object that has this"):
         _run(test, unfound=attribute)
-    assert [record.reason for record in C.get_records()] == ["wrong_result"]
+    assert [(each.reason, each.mechanism) for each in C.get_records()] == [("wrong_result", None)]
 
 
 def test_a_value_that_the_module_does_not_tell_is_not_a_wrong_result() -> None:

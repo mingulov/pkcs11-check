@@ -67,13 +67,13 @@ def check_search(
     facts: dict[str, Any] = {
         "kind": "metadata",
         "label": f"C_FindObjects by {name}",
-        "inherit_mechanism": False,
         "detail": {"finds": list(finds), "leaves_out": list(leaves_out), "found": found},
     }
     if wrong := [handle for handle in leaves_out if handle in found]:
         fail_as(
             "wrong_result",
             operation="C_FindObjects",
+            inherit_mechanism=False,
             expected=f"only objects with the searched {name}",
             actual=f"{len(wrong)} object(s) with another {name}",
             summary=f"the search by {name} returned an object with another {name}",
@@ -87,6 +87,7 @@ def check_search(
             xfail_as(
                 "not_operational",
                 operation="C_FindObjects",
+                inherit_mechanism=False,
                 summary=f"the search by {name} did not return the object made with this value, "
                 f"and the module does not tell its {name}",
                 **facts,
@@ -95,6 +96,7 @@ def check_search(
         fail_as(
             "wrong_result",
             operation="C_FindObjects" if kept else "C_GetAttributeValue",
+            inherit_mechanism=False,
             expected=f"the object with the searched {name}",
             actual="not found" if kept else f"the object has another {name} than it was made with",
             summary=f"the search by {name} did not return the object "
