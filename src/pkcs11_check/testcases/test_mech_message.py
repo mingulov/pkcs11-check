@@ -622,7 +622,7 @@ def _note_no_fallback(rv: int, call: str) -> None:
         "functions only after CKR_FUNCTION_NOT_SUPPORTED or CKR_MECHANISM_INVALID, so its "
         "connections fail. The standard allows the refusal.",
         ComplianceLevel.EXTENDED,
-        reference="PKCS#11 v3.2 section 6.13.2; NSS PK11_CreateContextBySymKey",
+        reference="PKCS#11 v3.2 section 6.13.2",
         test_id=call,
     )
 
