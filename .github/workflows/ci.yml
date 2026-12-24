@@ -210,42 +210,8 @@ jobs:
         run: |
           MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
           dpkg -l libnss3 | tail -n 1
-          cat > /tmp/nss-smoke-disabled.txt <<'EOF'
-          # NSS softoken known findings in the smoke subset (full-matrix
-          # coverage tracks them there, not in this per-push gate):
-          # NULL-mechanism worker crash + undersized-buffer count semantics.
-          src/pkcs11_check/testcases/ckr/test_ckr_raw_args_bad.py::TestArgsBadNullPointers::test_digest_init_null_mechanism
-          src/pkcs11_check/testcases/ckr/test_ckr_raw_buffer.py::TestBufferTooSmall::test_digest_buffer_too_small
-          src/pkcs11_check/testcases/ckr/test_ckr_raw_buffer.py::TestBufferTooSmall::test_encrypt_buffer_too_small
-          src/pkcs11_check/testcases/test_buffers.py::TestOutputBufferEdgeCases::test_sign_final_buffer_too_small_then_correct
-          # ARM64-only SIGSEGVs (bare C_SignInit probes of param-requiring
-          # mechanisms): deterministic on aarch64. RC2_MAC plus the 6
-          # block-cipher *_MAC_GENERAL variants; suspected single root
-          # cause (NULL param-struct deref). x86 + upstream TBD.
-          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[RC2_MAC]
-          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[AES_MAC_GENERAL]
-          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[CAMELLIA_MAC_GENERAL]
-          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[CDMF_MAC_GENERAL]
-          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES3_MAC_GENERAL]
-          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES_MAC_GENERAL]
-          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[SEED_MAC_GENERAL]
-          # ARM64-only per-test timeouts (DSA keygen-bound roundtrips):
-          # keygen-bound on the shared runner (SHA224 then SHA1 timed
-          # out in consecutive runs; test_dsa_generate_and_sign tripped
-          # the 60s per-test timeout on 2026-12-16 while passing standalone
-          # in 24.9s; environmental slowness, not a provider hang);
-          # full matrix covers the function.
-          src/pkcs11_check/testcases/test_sign.py::TestDSASignature::test_dsa_generate_and_sign
-          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA1]
-          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA224]
-          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA256]
-          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA384]
-          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA512]
-          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-224]
-          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-256]
-          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-384]
-          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-512]
-          EOF
+          # The list is shared with the windows-arm64 job.
+          cp .github/nss-smoke/arm64-deselected.txt /tmp/nss-smoke-disabled.txt
           # Ubuntu 26.04 ARM's libnss3 3.120 (2:3.120-1ubuntu2.2):
           # these positive EdDSA C_Sign calls return CKR_ARGUMENTS_BAD instead of CKR_OK.
           # Recheck on package upgrades; these exclusions belong only to this smoke lane.
@@ -489,3 +455,115 @@ jobs:
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total 7200 --min-passed 2850 \
             --unclassified .github/tessera/unclassified-failures.txt
+
+  windows-arm64:
+    # Native Windows on ARM64, never x64 under emulation: the job reads the CPU type
+    # from the headers of Python and of the module. The provider is NSS softoken from
+    # the MSYS2 packages. NOT run here: the meta tests that do not depend on the
+    # platform (the other jobs run the whole suite; tests/_platform_files.py says which
+    # files run), and every functional test outside the encrypt/sign/digest subset.
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: cpython-3.13-windows-aarch64-none
+      PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --frozen --extra dev
+      # The gcc on the image builds x64 DLLs, which an ARM64 Python cannot load; the
+      # meta tests that compile a native module need an ARM64 compiler first on PATH.
+      - name: ARM64 C compiler (llvm-mingw)
+        shell: pwsh
+        run: |
+          $name = 'llvm-mingw-20261215-ucrt-aarch64'
+          $llvmSha = '229e7ee3a76c1a8a1814691508bbd1671976262f7b63b9c260aeac3bad047bc6'
+          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 15 -OutFile llvm.zip `
+            -Uri "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$name.zip"
+          if ((Get-FileHash llvm.zip -Algorithm SHA256).Hash -ne $llvmSha) { throw 'llvm-mingw sha256 mismatch' }
+          tar -xf llvm.zip -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'llvm-mingw extract failed' }
+          "$env:RUNNER_TEMP\$name\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      # repo.msys2.org keeps older versions of a package, so the pinned files stay.
+      - name: NSS softoken for ARM64 (MSYS2 packages)
+        shell: pwsh
+        run: |
+          $pins = [ordered]@{
+            'nss-3.135-1'      = 'dbbdb0c6e5f3504c4cc8c65517cbc2914405a442d06a40e196026b8037653339'
+            'nspr-4.41-1'      = '3c5f07000e96c415f6faa5ad38ca848639e57e0fb9141563bfd96b9ac1c2a4d2'
+            'sqlite3-3.54.1-1' = 'c5375d164899a2b5d07236c8bb7ca172e194354c6e0f7d98c03a2416830178b7'
+          }
+          New-Item -ItemType Directory -Force nss | Out-Null
+          foreach ($pin in $pins.GetEnumerator()) {
+            $file = "mingw-w64-clang-aarch64-$($pin.Key)-any.pkg.tar.zst"
+            Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 15 -OutFile $file `
+              -Uri "https://repo.msys2.org/mingw/clangarm64/$file"
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $pin.Value) { throw "sha256 mismatch: $file" }
+            tar -xf $file -C nss clangarm64/bin
+            if ($LASTEXITCODE -ne 0) { throw "extract failed: $file" }
+          }
+          "P11_MODULE=$PWD\nss\clangarm64\bin\softokn3.dll" |
+            Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Python and module are ARM64
+        shell: pwsh
+        run: uv run python scripts/check_native_arch.py windows-arm64 $env:P11_MODULE
+      - name: info + doctor (ARM64 NSS)
+        shell: pwsh
+        run: |
+          uv run pkcs11-check info --module "$env:P11_MODULE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run pkcs11-check doctor --module "$env:P11_MODULE"
+      - name: functional smoke (NSS, known findings deselected)
+        shell: pwsh
+        env:
+          # The selection, limits and deselected tests of smoke-nss-arm64.
+          P11TEST_DISABLED_TESTS_FILE: .github/nss-smoke/arm64-deselected.txt
+        run: |
+          uv run pkcs11-check test --module "$env:P11_MODULE" --slot 1 `
+            --timeout 60 --isolation auto --marker "not security" `
+            --match "test_encrypt or test_sign or test_digest" `
+            --output json --output-file smoke\results.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run python scripts/check_smoke_results.py smoke\results.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run python scripts/check_run_floor.py smoke\results.json 150
+      - name: Meta tests that can differ on Windows or ARM64
+        shell: pwsh
+        run: |
+          $files = uv run python -m tests._platform_files platform
+          uv run pytest $files -q --tb=short --timeout=120 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=100 --junitxml=meta.xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run python scripts/check_run_floor.py meta.xml 5000
+
+  linux-32bit:
+    # A 32-bit process: 4-byte pointers and CK_ULONG. A linux/386 container runs on
+    # the CPU of the x86-64 host, without emulation (GitHub's ARM machines cannot run
+    # 32-bit ARM code). scripts/ci_linux32.sh does the work inside it: the layout,
+    # struct and ffi meta tests (tests/_platform_files.py), then the SoftHSM2 smoke
+    # run of smoke-softhsm2. NOT run here: the other meta tests and every functional
+    # test outside the encrypt/sign/digest subset.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # python:3.13-slim-trixie, the multi-platform index.
+      IMAGE: python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      # cryptography and psutil have no i686 wheel: keep the ones built here.
+      - uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/uv-cache
+          key: uv-linux-386-${{ env.IMAGE }}-${{ hashFiles('uv.lock') }}
+      # Without seccomp: a 32-bit program reaches its sockets through socketcall(2),
+      # which the default profile of some Docker releases (29.4.2) refuses, so that
+      # names stop resolving. The container runs only this repository's own tests.
+      - name: Meta tests and SoftHSM2 run in a 32-bit container
+        run: |
+          mkdir -p "$RUNNER_TEMP/uv-cache"
+          docker run --rm --platform linux/386 --security-opt seccomp=unconfined \
+            -e PYTHONUNBUFFERED=1 -v "$PWD:/src" -v "$RUNNER_TEMP/uv-cache:/uv-cache" "$IMAGE" \
+            bash /src/scripts/ci_linux32.sh
