@@ -590,7 +590,7 @@ class TestWTLSPreMasterKeyGen:
                         label="CKM_WTLS_PRE_MASTER_KEY_GEN:C_GenerateKey handle",
                         operation="C_GenerateKey",
                         mechanism="CKM_WTLS_PRE_MASTER_KEY_GEN",
-                        actual=key.value,
+                        actual=CKR_OK,
                         summary=(
                             "CKM_WTLS_PRE_MASTER_KEY_GEN returned CKR_OK without a key handle"
                         ),
