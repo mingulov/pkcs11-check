@@ -559,7 +559,11 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
   previously-passing coverage, failure-count increase, crash/timeout-count
-  increase, unknown statuses), else `no-regressions`.
+  increase, unknown statuses, new failing tests), else `no-regressions`.
+- `new_failing_tests`: present only when not empty. Tests that fail or crash now
+  and did not in the baseline, in a file that both runs have, also when the file's
+  status and counts did not change. A file whose baseline has a failure without a
+  test name is left out.
 - `new_failures`: targets that passed in the baseline and fail now (`failed` |
   `crashed` | `timeout`). EXCLUDES skip->fail and newly-appearing failures --
   both still fire the verdict. Consumers MUST branch on `verdict` (+ exit
