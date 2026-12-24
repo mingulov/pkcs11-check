@@ -39,7 +39,7 @@ FAULTS = [int(CKR_DEVICE_ERROR), int(CKR_GENERAL_ERROR)]
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(raw_rv, "ever_accepted", type(raw_rv.ever_accepted)())
-    monkeypatch.setattr(raw_rv, "_run_memory", None)
+    monkeypatch.setattr(raw_rv, "_request_log", None)
     monkeypatch.setitem(known_state.sessions, SESSION, (0, True))
     raw_rv.last_call.seen = None
     reset_key_pair_cache()
