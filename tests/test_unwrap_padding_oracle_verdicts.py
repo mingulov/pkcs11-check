@@ -38,7 +38,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.security import test_padding_oracle as samplers
 from pkcs11_check.testcases.security import test_unwrap_padding_oracle as subject
-from pkcs11_check.testcases.security._leak_statistics import chance, tells_apart
+from pkcs11_check.testcases.security._leak_statistics import PROVEN, chance, tells_apart
 
 NO_SKIP_OR_XFAIL = True
 
@@ -441,7 +441,7 @@ def _odds_of_a_false_alarm(size: int, limit: float, rates: tuple[float, ...]) ->
 
 
 @pytest.mark.parametrize(
-    ("size", "limit"), [(40, subject._SUSPICIOUS), (subject._SECOND_LOOK, subject._PROVEN)]
+    ("size", "limit"), [(40, subject._SUSPICIOUS), (subject._SECOND_LOOK, PROVEN)]
 )
 def test_groups_that_are_alike_are_rarely_told_apart(size: int, limit: float) -> None:
     # Each group can be the one with more, so there are two chances to be below the limit.

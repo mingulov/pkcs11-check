@@ -23,8 +23,6 @@ from pkcs11_check import classification, compliance
 from pkcs11_check.compliance import ComplianceLevel
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CKA_MODULUS,
-    CKA_PUBLIC_EXPONENT,
     CKR_DATA_INVALID,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
@@ -39,15 +37,20 @@ _E = 65537
 _BOUNDARY = 1 << (8 * (_K - 1))
 
 
-def _rsa_attrs(*_args: Any, **_kwargs: Any) -> dict[int, bytes]:
-    return {
-        CKA_MODULUS: _N.to_bytes(_K, "big"),
-        CKA_PUBLIC_EXPONENT: _E.to_bytes(3, "big"),
-    }
+def _stub_open_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the exponent 1 a ciphertext is its own block."""
+    monkeypatch.setattr(
+        test_padding_oracle, "_read_rsa_public_numbers_or_xfail", lambda *_a, **_k: (_N, 1, _K)
+    )
+
+
+def _code_by_category(block: bytes) -> int:
+    """One code for the blocks that start with 00, and another one for the rest."""
+    return int(CKR_ENCRYPTED_DATA_INVALID if block[0] == 0 else CKR_DATA_INVALID)
 
 
 def _alternating_decrypt(first: int, second: int) -> Any:
-    """A decrypt_single stub alternating two CKRs per call (cat-1/cat-2 legs)."""
+    """A decrypt_single stub alternating two CKRs per call."""
     calls = 0
 
     def _decrypt(*_args: Any, **_kwargs: Any) -> bytes:
@@ -204,23 +207,22 @@ def test_structured_bleichenbacher_distinction_still_fails_oracle(
 
     QF4: the structured v1.5 path collects phase-specific attempts through the
     narrow ``_v15_decrypt_attempt`` seam (not ``decrypt_single``) and appends a
-    witness, its repeat, and an independent valid control. The stub serves the
-    alternating per-category rejects for every invalid ciphertext and the
-    exact expected plaintext for the valid control, so the persistent
-    category-correlated distinction stays the single terminal record.
+    witness, its repeat, and an independent valid control. The stub rejects
+    every invalid ciphertext by its category and gives the exact expected
+    plaintext for the valid control, so the persistent category-correlated
+    distinction stays the single terminal record.
     """
     from pkcs11_check.testcases._rsa_rejection import V15Attempt
 
     _stub_rsa_keygen(monkeypatch)
-    monkeypatch.setattr(test_padding_oracle, "read_attributes", _rsa_attrs)
-    _control_encoded, control_expected = test_padding_oracle._build_v15_valid_control(_K)
-    control_ct = pow(int.from_bytes(_control_encoded, "big"), _E, _N).to_bytes(_K, "big")
+    _stub_open_blocks(monkeypatch)
+    control_encoded, control_expected = test_padding_oracle._build_v15_valid_control(_K)
     calls = 0
 
     def _attempt(_raw: Any, _sh: int, _key: int, ciphertext: bytes) -> V15Attempt:
         nonlocal calls
         calls += 1
-        if ciphertext == control_ct:
+        if ciphertext == control_encoded:
             return V15Attempt(
                 rv=int(CKR_OK),
                 phase="output",
@@ -232,7 +234,7 @@ def test_structured_bleichenbacher_distinction_still_fails_oracle(
                 capacity=len(control_expected),
                 output=control_expected,
             )
-        rv = CKR_ENCRYPTED_DATA_INVALID if calls % 2 == 1 else CKR_DATA_INVALID
+        rv = _code_by_category(ciphertext)
         return V15Attempt(
             rv=int(rv),
             phase="output",
@@ -257,7 +259,7 @@ def test_structured_bleichenbacher_distinction_still_fails_oracle(
     assert "2^20" not in str(excinfo.value)
     assert "queries" not in str(excinfo.value)
     assert [r.reason for r in classification.get_records()] == ["oracle"]
-    assert calls == 103
+    assert calls == 503  # 103, and 200 new blocks of each category
 
 
 def test_structured_manger_distinction_still_fails_oracle(
@@ -265,12 +267,15 @@ def test_structured_manger_distinction_still_fails_oracle(
 ) -> None:
     """Distinct Manger-category CKRs still FAIL oracle, minus the recovery claim."""
     _stub_rsa_keygen(monkeypatch)
-    monkeypatch.setattr(test_padding_oracle, "read_attributes", _rsa_attrs)
-    monkeypatch.setattr(
-        test_padding_oracle,
-        "decrypt_single",
-        _alternating_decrypt(CKR_ENCRYPTED_DATA_INVALID, CKR_DATA_INVALID),
-    )
+    _stub_open_blocks(monkeypatch)
+
+    def _decrypt(
+        _raw: Any, _sh: int, _key: int, _mech: int, ciphertext: bytes, **_kw: Any
+    ) -> bytes:
+        rv = _code_by_category(ciphertext)
+        raise CkrAssertionError(f"Unexpected CK_RV {rv}", rv)
+
+    monkeypatch.setattr(test_padding_oracle, "decrypt_single", _decrypt)
     classification.clear()
 
     with pytest.raises(Failed) as excinfo:

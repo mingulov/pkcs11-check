@@ -44,6 +44,8 @@ _K = 256
 _N = 2**2048 - 159
 _E = 65537
 _BOUNDARY = 1 << (8 * (_K - 1))
+#: Blocks of each category in both looks. The first look has 50 of them.
+_BLOCKS = 250
 
 # Independent spec shapes (see module docstring). Production builders must
 # produce byte-identical blocks; test_builder correspondence pins that.
@@ -229,8 +231,12 @@ def _run_structured(
             CKA_PUBLIC_EXPONENT: e.to_bytes(3, "big"),
         },
     )
-    cat1 = iter(_spec_cat1(i) for i in range(50))
-    cat2 = iter(_spec_cat2(i) for i in range(50))
+    # The two categories in turns: a fixed order, so that a test can name one sample.
+    monkeypatch.setattr(
+        tpo, "in_random_order", lambda counts: [*counts] * next(iter(counts.values()))
+    )
+    cat1 = iter(_spec_cat1(i) for i in range(_BLOCKS))
+    cat2 = iter(_spec_cat2(i) for i in range(_BLOCKS))
     monkeypatch.setattr(tpo, "_sample_bleichenbacher_cat1", lambda _n, _k: next(cat1))
     monkeypatch.setattr(tpo, "_sample_bleichenbacher_cat2", lambda _n, _k: next(cat2))
     classification.clear()
@@ -289,7 +295,7 @@ def test_healthy_rejection_passes_with_exact_103_call_bound(
 ) -> None:
     """Uniform rejection plus a correct valid control passes with zero records.
 
-    Pins the unchanged 100-attempt alternating prefix (sampler order and the
+    Pins the 100-attempt prefix (sampler order and the
     public ``c = m^e mod n`` transform), the appended witness, its exact
     repeat, and the valid control: exactly 103 semantic decrypts. Every
     rejection also aborts its operation (state-cleanup parity).
@@ -525,8 +531,8 @@ def test_valid_control_clean_refusal_is_not_operational(
 def test_persistent_category_correlation_still_fails_oracle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A repeated category-correlated status distinction stays a crypto oracle."""
-    cat1_cts = set(_prefix_ciphertexts()[0::2])
+    """A category-correlated status distinction stays a crypto oracle."""
+    cat1_cts = {_ct(_spec_cat1(i)) for i in range(_BLOCKS)}
     raw = _V15FakeRaw(
         lambda ct, _qi: (
             _output(_CONTROL_MESSAGE)
@@ -544,6 +550,11 @@ def test_persistent_category_correlation_still_fails_oracle(
     detail = _records()[0].detail
     assert detail is not None
     assert detail["oracle"]["status"] == "persistent"
+    assert detail["oracle"]["second_look"] == {
+        "cat1": {"CKR_ENCRYPTED_DATA_INVALID": 200},
+        "cat2": {"CKR_DATA_INVALID": 200},
+    }
+    assert detail["semantic_decrypts"] == raw.init_count == 503
 
 
 def test_transient_status_diversity_is_unresolved_not_oracle(
@@ -551,9 +562,8 @@ def test_transient_status_diversity_is_unresolved_not_oracle(
 ) -> None:
     """A startup-transient status blip is not a proved category oracle.
 
-    Only the first cat-1 sample rejects distinctly; the distinction vanishes
-    outside the bounded startup window, so it stays visible unresolved
-    evidence instead of failing as a Bleichenbacher oracle.
+    Only the first cat-1 sample rejects distinctly. That is no reason for a
+    second look, so it stays visible unresolved evidence.
     """
     transient_ct = _prefix_ciphertexts()[0]
     raw = _V15FakeRaw(
@@ -561,7 +571,7 @@ def test_transient_status_diversity_is_unresolved_not_oracle(
             _output(_CONTROL_MESSAGE)
             if ct == _CONTROL_CT
             else (
-                _reject("output", CKR_DEVICE_ERROR)
+                _reject("output", CKR_DATA_INVALID)
                 if ct == transient_ct
                 else _reject("output", CKR_ENCRYPTED_DATA_INVALID)
             )
@@ -587,7 +597,7 @@ def test_unrepeated_mid_run_flake_is_unresolved_not_oracle(
             _output(_CONTROL_MESSAGE)
             if ct == _CONTROL_CT
             else (
-                _reject("output", CKR_DEVICE_ERROR)
+                _reject("output", CKR_DATA_INVALID)
                 if ct == flake_ct
                 else _reject("output", CKR_ENCRYPTED_DATA_INVALID)
             )
@@ -992,75 +1002,58 @@ def _obs_for(
     )
 
 
-def test_assess_oracle_requires_repeated_category_correlation() -> None:
-    """Sets differing only transiently (or once) are not a proved oracle."""
-    from pkcs11_check.testcases._rsa_rejection import assess_v15_samples
+def _look(cat1_rvs: list[int], cat2_rvs: list[int], *, start: int = 0) -> list[Any]:
+    """Samples with these statuses, the two categories in turns."""
+    return [
+        _obs_for(
+            f"{category}-{i:02d}",
+            category,
+            bytes([i, offset]) * 128,
+            _attempt_for(rv),
+            seq=start + 2 * i + offset,
+        )
+        for offset, (category, rvs) in enumerate((("cat1", cat1_rvs), ("cat2", cat2_rvs)))
+        for i, rv in enumerate(rvs)
+    ]
+
+
+def test_assess_oracle_requires_the_distinction_in_the_second_look() -> None:
+    """What the first look shows is a reason to ask again, and no proof."""
+    from pkcs11_check.testcases._rsa_rejection import assess_v15_samples, needs_second_look
 
     edi = int(CKR_ENCRYPTED_DATA_INVALID)
-    odd = int(CKR_DEVICE_ERROR)
+    odd = int(CKR_DATA_INVALID)
+    alike = _look([edi] * 200, [edi] * 200, start=1000)
+    apart = _look([edi] * 200, [odd] * 200, start=1000)
 
-    def run(cat1_rvs: list[int], cat2_rvs: list[int]) -> Any:
-        # Unique seqs in supplied order (production shape: cat1 2i, cat2 2i+1),
-        # so the seq ranking matches the listed order in every case below.
-        obs = [
-            _obs_for(f"cat1-{i:02d}", "cat1", bytes([i]) * 256, _attempt_for(rv), seq=2 * i)
-            for i, rv in enumerate(cat1_rvs)
-        ]
-        obs += [
-            _obs_for(
-                f"cat2-{i:02d}",
-                "cat2",
-                bytes([100 + i]) * 256,
-                _attempt_for(rv),
-                seq=2 * i + 1,
-            )
-            for i, rv in enumerate(cat2_rvs)
-        ]
-        return assess_v15_samples(obs, None, modulus_len=256)
+    def run(cat1_rvs: list[int], cat2_rvs: list[int], again: list[Any]) -> tuple[bool, str]:
+        first = _look(cat1_rvs, cat2_rvs)
+        assessment = assess_v15_samples(first, None, modulus_len=256, second_look=again)
+        return needs_second_look(first), assessment.oracle.status
 
     # Uniform rejection: no signal at all.
-    assert run([edi] * 50, [edi] * 50).oracle.status == "none"
-    # Persistent alternating distinction: proved oracle.
-    assert run([edi] * 50, [int(CKR_DATA_INVALID)] * 50).oracle.status == "persistent"
-    # Startup blip confined to the first sample: transient.
-    assert run([odd] + [edi] * 49, [edi] * 50).oracle.status == "transient"
-    # Single mid-run flake: unrepeated, transient.
-    assert run([edi] * 30 + [odd] + [edi] * 19, [edi] * 50).oracle.status == "transient"
-    # Repeated mid-run correlation (twice, same category): persistent.
-    mid = [edi] * 50
-    mid[10] = mid[20] = odd
-    assert run(mid, [edi] * 50).oracle.status == "persistent"
+    assert run([edi] * 50, [edi] * 50, []) == (False, "none")
+    # One other status, at the start or later.
+    assert run([odd] + [edi] * 49, [edi] * 50, []) == (False, "transient")
+    assert run([edi] * 30 + [odd] + [edi] * 19, [edi] * 50, []) == (False, "transient")
+    # Every sample of one category, or two of them: new blocks decide.
+    for cat2_rvs in ([odd] * 50, [edi] * 48 + [odd] * 2):
+        assert run([edi] * 50, cat2_rvs, []) == (True, "transient")
+        assert run([edi] * 50, cat2_rvs, alike) == (True, "transient")
+        assert run([edi] * 50, cat2_rvs, apart) == (True, "persistent")
 
 
-def test_assess_oracle_correlated_post_window_beats_full_set_equality() -> None:
-    """G1: post-window-exclusive evidence stays persistent when full sets coincide."""
-    from pkcs11_check.testcases._rsa_rejection import assess_v15_samples
+def test_assess_oracle_sees_a_distinction_when_both_categories_have_both_statuses() -> None:
+    """G1: the statuses of the categories are the same set, but not equally often."""
+    from pkcs11_check.testcases._rsa_rejection import assess_v15_samples, needs_second_look
 
     vuln = int(CKR_ENCRYPTED_DATA_INVALID)
     odd = int(CKR_DEVICE_ERROR)
-
-    def run(cat1_rvs: list[int], cat2_rvs: list[int]) -> Any:
-        obs = [
-            _obs_for(f"cat1-{i:02d}", "cat1", bytes([i]) * 256, _attempt_for(rv), seq=2 * i)
-            for i, rv in enumerate(cat1_rvs)
-        ]
-        obs += [
-            _obs_for(
-                f"cat2-{i:02d}",
-                "cat2",
-                bytes([100 + i]) * 256,
-                _attempt_for(rv),
-                seq=2 * i + 1,
-            )
-            for i, rv in enumerate(cat2_rvs)
-        ]
-        return assess_v15_samples(obs, None, modulus_len=256)
-
-    # Swapped startup transients (window W=2), then exclusive: full sets are
-    # both {vuln, odd}, but post-window evidence is category-exclusive.
-    cat1 = [odd, odd] + [vuln] * 48
-    cat2 = [vuln, vuln] + [odd] * 48
-    assert run(cat1, cat2).oracle.status == "persistent"
+    first = _look([odd] * 2 + [vuln] * 48, [vuln] * 2 + [odd] * 48)
+    again = _look([odd] * 2 + [vuln] * 198, [vuln] * 2 + [odd] * 198, start=1000)
+    assert needs_second_look(first)
+    assessment = assess_v15_samples(first, None, modulus_len=256, second_look=again)
+    assert assessment.oracle.status == "persistent"
 
 
 def test_structured_node_flags_swapped_startup_persistent_oracle(
@@ -1071,8 +1064,8 @@ def test_structured_node_flags_swapped_startup_persistent_oracle(
 
     vuln = int(CKR_ENCRYPTED_DATA_INVALID)
     odd = int(CKR_DEVICE_ERROR)
-    cat1_cts = {_ct(_spec_cat1(i)) for i in range(50)}
-    cat2_cts = {_ct(_spec_cat2(i)) for i in range(50)}
+    cat1_cts = {_ct(_spec_cat1(i)) for i in range(_BLOCKS)}
+    cat2_cts = {_ct(_spec_cat2(i)) for i in range(_BLOCKS)}
     seen1: set[bytes] = set()
     seen2: set[bytes] = set()
 
@@ -1098,7 +1091,7 @@ def test_structured_node_flags_swapped_startup_persistent_oracle(
     raw = _V15FakeRaw(_behavior)
     with pytest.raises(Failed):
         _run_structured(monkeypatch, raw)
-    assert raw.init_count == 103
+    assert raw.init_count == 503
     notes = compliance.get_notes()
     assert any(
         note.level == ComplianceLevel.CRITICAL and "category-distinguishable" in note.description
@@ -1259,12 +1252,10 @@ def test_serialized_semantic_decrypt_count_covers_repeat_and_control(
 def test_assessment_verdict_is_stable_under_permutation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Startup-window membership follows collection sequence, not input order.
+    """The verdict does not depend on the order of the samples.
 
-    Two odd rejects sit at the collection start (cat1-00, cat1-01): a startup
-    transient in true order. Reversing the production-collected observations
-    must not promote it to a persistent oracle, while serialization keeps the
-    supplied order.
+    Two odd rejects at the collection start (cat1-00, cat1-01) lead to a second
+    look, which does not show them again. Serialization keeps the supplied order.
     """
     from pkcs11_check.testcases._rsa_rejection import assess_v15_samples
 
@@ -1275,7 +1266,7 @@ def test_assessment_verdict_is_stable_under_permutation(
             _output(_CONTROL_MESSAGE)
             if ct == _CONTROL_CT
             else (
-                _reject("output", CKR_DEVICE_ERROR)
+                _reject("output", CKR_DATA_INVALID)
                 if ct in odd_cts
                 else _reject("output", CKR_ENCRYPTED_DATA_INVALID)
             )
@@ -1284,19 +1275,22 @@ def test_assessment_verdict_is_stable_under_permutation(
     real_assess = tpo.assess_v15_samples
     captured: dict[str, Any] = {}
 
-    def _spy(observations: Any, valid_control: Any, *, modulus_len: int) -> Any:
+    def _spy(observations: Any, valid_control: Any, **options: Any) -> Any:
         captured["obs"] = list(observations)
         captured["valid"] = valid_control
-        return real_assess(observations, valid_control, modulus_len=modulus_len)
+        captured["again"] = options["second_look"]
+        return real_assess(observations, valid_control, **options)
 
     monkeypatch.setattr(tpo, "assess_v15_samples", _spy)
     with pytest.raises(pytest.xfail.Exception, match="unresolved|transient"):
         _run_structured(monkeypatch, raw)
-    assert len(captured["obs"]) == 101
+    assert (len(captured["obs"]), len(captured["again"])) == (101, 400)
 
-    original = assess_v15_samples(captured["obs"], captured["valid"], modulus_len=256)
-    permuted = assess_v15_samples(
-        list(reversed(captured["obs"])), captured["valid"], modulus_len=256
+    original, permuted = (
+        assess_v15_samples(
+            samples, captured["valid"], modulus_len=256, second_look=captured["again"]
+        )
+        for samples in (captured["obs"], captured["obs"][::-1])
     )
     assert original.oracle.status == "transient"
     assert permuted.oracle.status == original.oracle.status
@@ -1417,10 +1411,7 @@ def test_completed_hard_finding_run_preserves_assessment_corpus(
 def test_duplicate_collection_sequences_fail_closed() -> None:
     """Tied seqs cannot silently rank by supplied order.
 
-    Round-1 ties fell back to supplied order, so the permutation
-    counterexample stayed valid for permitted inputs. Ambiguous collections
-    now fail closed identically in both orders instead of returning an
-    order-dependent verdict.
+    The evidence of such a collection does not say what came first.
     """
     from pkcs11_check.testcases._rsa_rejection import assess_v15_samples
 
