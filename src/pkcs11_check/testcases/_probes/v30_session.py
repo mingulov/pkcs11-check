@@ -192,12 +192,7 @@ def _final(raw: RawPKCS11, sh: int) -> tuple[int, bytes]:
 
 
 def _open(raw: RawPKCS11, slot: int) -> int:
-    session_handle = c_ulong(0)
-    rv = raw.C_OpenSession(
-        slot, CKF_SERIAL_SESSION | CKF_RW_SESSION, None, CK_NOTIFY(), byref(session_handle)
-    )
-    assert rv == CKR_OK, f"C_OpenSession: 0x{rv:08x}"
-    return session_handle.value
+    return open_session(raw, slot, CKF_SERIAL_SESSION | CKF_RW_SESSION)
 
 
 def _digest_is_right(raw: RawPKCS11, sh: int, parts: tuple[bytes, ...]) -> bool:
@@ -226,12 +221,8 @@ def _cancel_after_digest_init(ctx: RawCtypesContext, extra: dict[str, Any]) -> N
     assert len(slot_ids) > slot_index, (
         f"slot index {slot_index} unavailable; found {len(slot_ids)} slots"
     )
-<<<<<<< HEAD
     slot = slot_ids[slot_index]
     sh = _open(raw, slot)
-=======
-    sh = open_session(raw, slot_ids[slot_index], CKF_SERIAL_SESSION | CKF_RW_SESSION)
->>>>>>> fix/search-and-strength
 
     _pin = os.environ.get("_P11CHECK_PIN")
     if _pin:
