@@ -279,6 +279,14 @@ def _may_be_about_the_parameter(rv: int) -> bool:
     return int(rv) == int(CKR_MECHANISM_PARAM_INVALID) or is_vendor_defined_ckr(rv)
 
 
+def same_was_accepted(kind: Kind) -> bool:
+    """Whether the module accepted exactly ``kind``. False is noted, as in `was_accepted`."""
+    if kind in ever_accepted:
+        return True
+    note_request(ASSUMED_NEW, kind)
+    return False
+
+
 def was_accepted(asked: Asked, rv: int) -> bool:
     """Whether the module accepted a request of the kind that it refused with ``rv``.
 
@@ -409,6 +417,7 @@ __all__ = [
     "is_standard_ckr",
     "last_call",
     "note_accepted",
+    "same_was_accepted",
     "is_undefined_ckr",
     "is_vendor_defined_ckr",
     "refusal_name",
