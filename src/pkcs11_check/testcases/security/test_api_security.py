@@ -404,15 +404,23 @@ class TestWrapDecryptOracle:
                         mech_param=wrap.mech_param(),
                     )
                     # Claim-check: did the target actually hold its protection?
-                    tgt = read_attributes(rs.raw, rs.sh, target_h, [CKA_EXTRACTABLE])
-                    tgt_extractable_raw = attr_or_record(
-                        tgt,
-                        CKA_EXTRACTABLE,
-                        label="wrap-decrypt oracle target CKA_EXTRACTABLE readback",
-                        reason="not_operational",
-                        kind="policy",
-                        inherit_mechanism=False,
-                    )
+                    try:
+                        tgt = read_attributes(rs.raw, rs.sh, target_h, [CKA_EXTRACTABLE])
+                    except CkrAssertionError:
+                        # The key is out already. A refusal of this read is not a refusal
+                        # of the attack, so it must not reach the handler below.
+                        if not raw_key:
+                            raise
+                        tgt_extractable_raw: Any = MISSING_ATTRIBUTE
+                    else:
+                        tgt_extractable_raw = attr_or_record(
+                            tgt,
+                            CKA_EXTRACTABLE,
+                            label="wrap-decrypt oracle target CKA_EXTRACTABLE readback",
+                            reason="not_operational",
+                            kind="policy",
+                            inherit_mechanism=False,
+                        )
                     claimed: bool
                     if tgt_extractable_raw is MISSING_ATTRIBUTE:
                         # The readback is unavailable, but the CLAIM is not: the
