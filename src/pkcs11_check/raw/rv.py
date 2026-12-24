@@ -293,6 +293,11 @@ def is_vendor_defined_ckr(rv: int) -> bool:
     return int(rv) >= _VENDOR_DEFINED_RV_START
 
 
+def is_undefined_ckr(rv: int) -> bool:
+    """Return True for a value that neither the standard nor the vendor range defines."""
+    return not is_standard_ckr(rv) and not is_vendor_defined_ckr(rv)
+
+
 def expect_rv(
     rv: int,
     *allowed: CKR,
@@ -363,6 +368,7 @@ __all__ = [
     "is_standard_ckr",
     "last_call",
     "note_accepted",
+    "is_undefined_ckr",
     "is_vendor_defined_ckr",
     "was_accepted",
 ]

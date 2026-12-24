@@ -279,6 +279,10 @@ KAT output equality is checked with `assert_correct(*, actual, expected, label, 
 (`testcases/conftest.py`): equal values pass; a mismatch emits a `wrong_result`/`crypto` record and
 fails. The existing `classify_*` / `assert_ckr` helpers now route through this same machinery.
 
+An undefined return code is never an expected failure. A record with an xfail reason whose
+`actual` is one becomes `self_contradiction` / `metadata`, a failure, whichever helper emits
+it. Without `actual` the code of the refusal being handled counts.
+
 ### Discriminating params (`set_params`)
 
 Vector-replay and mechanism tests attach the *discriminating cryptographic parameter* of each case so the report can roll findings up by it (the per-curve / per-key-size / per-hash axis that Step 1 of the report deliberately could not show). Call `C.set_params({...})` once per test - it is inherited by every `classify()` in that test and cleared at teardown - or pass `params={...}` to a single `classify()`. Use these **canonical keys** (do not invent synonyms; a new key silently starts a separate, un-mergeable bucket):

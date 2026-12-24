@@ -28,7 +28,7 @@ from typing import Any, Literal, NoReturn, cast
 
 import pytest
 
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr
 
 Outcome = Literal["pass", "xfail", "fail"]
 Severity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
@@ -480,6 +480,19 @@ def _contradicts(refused: BaseException | None, actual: object, operation: str |
     return operation is None or operation in calls
 
 
+def _undefined_code(refused: BaseException | None, actual: object) -> tuple[int, str | None] | None:
+    """The undefined return code that a record is about and the function that returned it.
+
+    A record without a code is about the refusal being handled, if there is one.
+    """
+    if actual is None and isinstance(refused, CkrAssertionError):
+        if is_undefined_ckr(refused.rv):
+            return refused.rv, refused.called or refused.operation
+    elif isinstance(actual, int) and not isinstance(actual, bool) and is_undefined_ckr(actual):
+        return actual, None
+    return None
+
+
 def record_as(
     reason: str,
     *,
@@ -497,7 +510,11 @@ def record_as(
     summary: str | None = None,
     detail: dict[str, Any] | None = None,
 ) -> Classification:
-    """Record a classification without raising its pytest outcome."""
+    """Record a classification without raising its pytest outcome.
+
+    An undefined return code is never an expected failure: a record with such a reason about
+    one becomes a failure, whichever helper emits it.
+    """
     if params is None and _active_params is not None:
         params = dict(_active_params)
     if source is None:
@@ -514,6 +531,15 @@ def record_as(
         reason, kind = "self_contradiction", "lifecycle"
         summary = f"{summary or label}; the module accepted the same request earlier in this run"
     outcome, severity = derive_verdict(reason, kind)
+    undefined = _undefined_code(refused, actual) if outcome == "xfail" else None
+    if undefined is not None:
+        actual, function = undefined
+        reason, kind = "self_contradiction", "metadata"
+        outcome, severity = derive_verdict(reason, kind)
+        summary = (
+            f"{summary or label}; {function or operation or 'the module'} returned the "
+            f"undefined CK_RV {ckr_name(actual)}"
+        )
     expected_names = _ckr_names(expected)
     actual_name = _ckr_name(actual)
     if summary is None:

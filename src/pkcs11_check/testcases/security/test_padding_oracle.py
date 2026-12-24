@@ -1142,7 +1142,7 @@ class TestRSAPaddingOracle:
                             label="RSA PKCS#1 v1.5 valid-control decryption",
                             operation="C_Decrypt",
                             mechanism="CKM_RSA_PKCS",
-                            actual=ckr_name(int(v_attempt.rv)),
+                            actual=int(v_attempt.rv),
                             summary=(
                                 "independently constructed valid RSA PKCS#1 v1.5 "
                                 "ciphertext rejected "
