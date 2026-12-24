@@ -24,6 +24,7 @@ from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.recipes import read_attributes, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError, is_refusal
 from pkcs11_check.raw.types_std import CKA_VALUE, CKM, CKP_ML_DSA_44, CKP_ML_DSA_65, CKP_ML_DSA_87
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._capability_claims import _enclosing_test_qualname
 from pkcs11_check.testcases._ec_export import MalformedSignature as MalformedSignature  # re-export
 from pkcs11_check.testcases._ec_export import split_raw_ecdsa
@@ -280,17 +281,31 @@ def ml_dsa_public_key_length(parameter_set: int) -> int:
     return _ML_DSA_PUBLIC_KEY_LENGTHS[int(parameter_set)]
 
 
-def read_value_if_given(rs: Any, handle: int) -> bytes | None:
-    """CKA_VALUE of an object in the token, or None if the module does not give it."""
+def read_value_if_given(rs: Any, handle: int, *, label: str) -> bytes | None:
+    """CKA_VALUE of an object in the token, or None if the module does not give it.
+
+    For a caller that can also judge without the value, so a refusal is no deviation here. A
+    module that reports success and gives no value, or refuses and gives one, is recorded.
+    """
     try:
         attrs = read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE])
     except CkrAssertionError as exc:
         if not is_refusal(exc.rv):
             raise
         return None
-    if CKA_VALUE in attrs.unproved_delivery:
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label=f"{label}: CKA_VALUE",
+        reason="not_operational",
+        inherit_mechanism=False,
+        sensitive_is_conformant=True,
+        optional_if_absent=True,
+        strict_delivery=True,
+    )
+    if value is MISSING_ATTRIBUTE:
         return None
-    return attrs.get(CKA_VALUE)
+    return bytes(value)
 
 
 def require_ml_dsa_signature(

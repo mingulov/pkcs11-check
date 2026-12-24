@@ -299,7 +299,7 @@ def test_without_a_host_check_the_own_verify_still_counts(
 
 
 @_GENERATED
-@pytest.mark.parametrize("fault", ["key read is refused", "key not given", "key not delivered"])
+@pytest.mark.parametrize("fault", ["key read is refused", "key not given"])
 def test_a_key_that_cannot_be_read_costs_only_the_host_check(
     name: str, fault: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -311,6 +311,15 @@ def test_a_key_that_cannot_be_read_costs_only_the_host_check(
         run(_Token(parameter_set, fault, "verify refuses"), monkeypatch)
     with pytest.raises(pytest.fail.Exception, match="1 bytes"):
         run(_Token(parameter_set, fault, "one byte"), monkeypatch)
+
+
+@_GENERATED
+def test_success_without_a_key_is_recorded(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    run, parameter_set, _own = _TESTS[name]
+    assert_runs(run, _Token(parameter_set, "key not delivered"), monkeypatch)
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind, record.outcome) == ("not_operational", "metadata", "xfail")
+    assert len(compliance.get_notes()) == 1
 
 
 @_GENERATED

@@ -138,8 +138,8 @@ def _xfail_if_mlkem_runtime_reject(exc: AssertionError, label: str) -> None:
 def _require_same_secret(rs: Any, sent_handle: int, received_handle: int, vec_id: str) -> None:
     """Both sides must have the same 32 bytes. A secret that cannot be read is not compared."""
     label = f"{vec_id}: ML-KEM encapsulate/decapsulate shared-secret agreement"
-    sent = read_value_if_given(rs, sent_handle)
-    received = read_value_if_given(rs, received_handle)
+    sent = read_value_if_given(rs, sent_handle, label=f"{vec_id}: encapsulated secret")
+    received = read_value_if_given(rs, received_handle, label=f"{vec_id}: decapsulated secret")
     if sent is None or received is None:
         note(
             f"{label}: a secret cannot be read, so the two are not compared",

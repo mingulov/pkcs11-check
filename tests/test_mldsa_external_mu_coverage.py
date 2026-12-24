@@ -65,7 +65,7 @@ def test_external_mu_roundtrip_helper_uses_64_byte_mu(
     monkeypatch.setattr(tem, "sign_single", _sign_single)
     monkeypatch.setattr(tem, "verify_single", _verify_single)
     monkeypatch.setattr(tem, "destroy_quietly", lambda *_args: None)
-    monkeypatch.setattr(tem, "read_value_if_given", lambda *_args: None)
+    monkeypatch.setattr(tem, "read_value_if_given", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(tem, "require_ml_dsa_signature", lambda *_args, **_kwargs: True)
 
     tem._external_mu_sign_verify_roundtrip(session)

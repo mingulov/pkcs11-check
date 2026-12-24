@@ -183,7 +183,7 @@ def test_cctv_mldsa_sign_verify(p11_module_session: Any, vec_id: str, vec: dict[
         sig = sign_single(rs.raw, rs.sh, priv_key, CKM_ML_DSA, msg)
         host_verified = require_ml_dsa_signature(
             param_set,
-            read_value_if_given(rs, pub_key),
+            read_value_if_given(rs, pub_key, label=vec_id),
             msg,
             sig,
             label=vec_id,

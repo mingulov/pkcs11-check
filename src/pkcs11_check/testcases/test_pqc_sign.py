@@ -267,7 +267,7 @@ class TestMLDSASignVerify:
                 raise
             host_verified = require_ml_dsa_signature(
                 CKP_ML_DSA_65,
-                read_value_if_given(rs, pub),
+                read_value_if_given(rs, pub, label="ML-DSA public key"),
                 _PLAINTEXT,
                 sig,
                 label="ML_DSA:sign",

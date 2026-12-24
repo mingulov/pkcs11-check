@@ -663,7 +663,7 @@ def _external_mu_sign_verify_roundtrip(rs: Any) -> None:
 
         host_verified = require_ml_dsa_signature(
             CKP_ML_DSA_65,
-            read_value_if_given(rs, pub_key),
+            read_value_if_given(rs, pub_key, label="ML-DSA public key"),
             _EXTERNAL_MU_SAMPLE,
             signature,
             is_mu=True,

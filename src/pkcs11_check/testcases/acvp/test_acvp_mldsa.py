@@ -201,7 +201,7 @@ class TestMlDsaKeyGen:
                 sig = sign_single(rs.raw, rs.sh, priv_key, mech, test_msg)
             except AssertionError as exc:
                 _xfail_if_mldsa_runtime_reject(exc, f"{vec_id}: keygen roundtrip sign")
-            public_key = read_value_if_given(rs, pub_key)
+            public_key = read_value_if_given(rs, pub_key, label=vec_id)
             host_verified = require_ml_dsa_signature(
                 vec["parameter_set"],
                 public_key,
