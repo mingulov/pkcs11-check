@@ -7,6 +7,7 @@ without depending on either CLI implementation. Only raw markers are expanded.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -58,6 +59,17 @@ def _opt_arg(option: str, value: object) -> list[str]:
 def effective_keyword(*, match: str | None, category: str | None) -> str | None:
     """An explicit match takes precedence over a category, not their union."""
     return match or category
+
+
+def may_use_so_pin(targets: Iterable[str]) -> bool:
+    """Whether a test file among ``targets`` names the SO PIN; no targets means every file."""
+    named = re.compile("so_pin|so_session", re.IGNORECASE)
+    for target in list(targets) or [_TESTCASES_DIR]:
+        path = Path(target.partition("::")[0])
+        for file in [path] if path.is_file() else path.rglob("test_*.py"):
+            if named.search(file.read_text(encoding="utf-8", errors="replace")):
+                return True
+    return False
 
 
 def pytest_filter_args(*, marker: str | None, match: str | None, category: str | None) -> list[str]:

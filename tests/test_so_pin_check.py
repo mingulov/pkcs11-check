@@ -1,0 +1,226 @@
+"""A wrong SO PIN is tried once in a run, before the first test, as the user PIN is.
+
+A locked SO PIN is often final, and every test file runs in a process of its own.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.cli import test_cmd
+from pkcs11_check.cli._selection import may_use_so_pin
+from pkcs11_check.cli.app import app
+from pkcs11_check.core import doctor_probe
+from pkcs11_check.core.doctor_probe import LoginProbe, probe_login
+from pkcs11_check.core.preflight import CapabilityManifest
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.api import RawPKCS11
+from tests._plain_cli_runner import PlainCliRunner
+from tests.test_write_protection import PROTECTED, SLOT, LoginToken
+
+OK = int(ck.CKR_OK)
+USER, SO = int(ck.CKU_USER), int(ck.CKU_SO)
+SO_PIN = "87654321"
+SUITE = Path(test_cmd.__file__).parent.parent / "testcases"
+
+
+class _Token(LoginToken):
+    def __init__(self, flags: int = 0, user: int = OK, so: int = OK, session: int = OK) -> None:
+        super().__init__(writer=session)
+        self.flags, self.answers = flags, {USER: user, SO: so}
+        self.said: list[Any] = []
+
+    def C_GetTokenInfo(self, _slot: int, info: Any) -> int:  # noqa: N802
+        info._obj.flags = self.flags
+        return OK
+
+    def C_Login(self, _sh: int, user: int, pin: Any, _size: int) -> int:  # noqa: N802
+        self.said.append((int(user), bytes(pin)))
+        return self.answers[int(user)]
+
+    def C_Logout(self, _sh: int) -> int:  # noqa: N802
+        self.said.append("logout")
+        return OK
+
+
+def _probe(monkeypatch: pytest.MonkeyPatch, token: _Token, pin: bytes = b"1234") -> LoginProbe:
+    monkeypatch.setattr(RawPKCS11, "from_lib", classmethod(lambda *_a, **_k: token.raw))
+    monkeypatch.setattr("pkcs11_check.raw.bootstrap.slot_positions", lambda *_a, **_k: [SLOT])
+    return probe_login(Path("m.so"), "auto", 0, pin, so_pin=SO_PIN.encode())
+
+
+_USER_LOGIN = [(USER, b"1234"), "logout"]
+_SO_LOGIN = (SO, SO_PIN.encode())
+
+
+def test_a_right_so_pin_costs_one_login_after_the_user_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _Token()
+    assert _probe(monkeypatch, token) == LoginProbe("ok")
+    assert token.said == [*_USER_LOGIN, _SO_LOGIN, "logout"]
+
+
+def test_a_token_without_a_user_pin(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = _Token(so=int(ck.CKR_PIN_INCORRECT))
+    assert _probe(monkeypatch, token, b"").status == "so_pin_incorrect"
+    assert token.said == [_SO_LOGIN]
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        (ck.CKR_PIN_INCORRECT, "so_pin_incorrect"),
+        (ck.CKR_PIN_LEN_RANGE, "so_pin_incorrect"),
+        (ck.CKR_PIN_LOCKED, "so_pin_locked"),
+        (ck.CKR_PIN_EXPIRED, "so_pin_unusable"),
+        # Not about the PIN: the tests judge it.
+        (ck.CKR_USER_TYPE_INVALID, "ok"),
+        (ck.CKR_SESSION_READ_ONLY_EXISTS, "ok"),
+        (ck.CKR_USER_ANOTHER_ALREADY_LOGGED_IN, "ok"),
+        (ck.CKR_DEVICE_ERROR, "ok"),
+    ],
+    ids=str,
+)
+def test_what_the_one_so_login_finds(
+    monkeypatch: pytest.MonkeyPatch, answer: int, status: str
+) -> None:
+    token = _Token(so=int(answer))
+    assert _probe(monkeypatch, token).status == status
+    assert token.said == [*_USER_LOGIN, _SO_LOGIN]
+
+
+@pytest.mark.parametrize(
+    ("options", "status"),
+    [
+        ({"flags": int(ck.CKF_PROTECTED_AUTHENTICATION_PATH)}, "ok"),
+        ({"flags": int(ck.CKF_SO_PIN_FINAL_TRY)}, "ok"),
+        ({"flags": int(ck.CKF_SO_PIN_LOCKED)}, "so_pin_locked"),
+        ({"session": PROTECTED, "flags": int(ck.CKF_WRITE_PROTECTED)}, "ok"),
+        ({"user": int(ck.CKR_PIN_INCORRECT)}, "pin_incorrect"),
+    ],
+    ids=["PIN reader", "one try left", "locked", "write-protected", "wrong user PIN"],
+)
+def test_where_no_so_pin_is_sent(
+    monkeypatch: pytest.MonkeyPatch, options: dict[str, int], status: str
+) -> None:
+    token = _Token(**options)
+    assert _probe(monkeypatch, token).status == status
+    assert _SO_LOGIN not in token.said
+
+
+def test_the_so_pin_goes_to_the_probe_in_the_environment_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    given: list[tuple[list[str], str]] = []
+
+    def stop(command: list[str], *, env: dict[str, str], **_options: Any) -> Any:
+        given.append((command, env["P11TEST_SO_PIN"]))
+        raise OSError("not started")
+
+    monkeypatch.setattr(subprocess, "Popen", stop)
+    monkeypatch.setenv("P11TEST_SO_PIN", "of the run")
+    for options in ({"so_pin": SO_PIN.encode()}, {}):
+        with pytest.raises(OSError, match="not started"):
+            doctor_probe.run_login_probe_subprocess(
+                Path("m.so"), interface="auto", slot=0, pin=b"1234", timeout=5, **options
+            )
+    assert [pin for _, pin in given] == [SO_PIN, ""]  # `doctor` does not try it
+    assert not any(SO_PIN in part for command, _ in given for part in command)
+
+
+# -- the command --------------------------------------------------------------------------
+
+
+class _Run:
+    def __init__(self, answer: LoginProbe) -> None:
+        self.answer, self.logins, self.runs = answer, [], 0  # type: ignore[var-annotated]
+
+    def login(self, _module: Path, **options: Any) -> LoginProbe:
+        self.logins.append((options["pin"], options.get("so_pin")))
+        return self.answer
+
+    def units(self, *_args: Any, **_options: Any) -> int:
+        self.runs += 1
+        return 0
+
+
+def _test(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: str, *arguments: str, detail: str = ""
+) -> tuple[_Run, Any]:
+    run = _Run(LoginProbe(answer, detail))
+    monkeypatch.chdir(tmp_path)
+    Path("m.so").write_bytes(b"")
+    manifest = CapabilityManifest("ok", "m.so", "auto", "3.0", 0, 1, [])
+
+    def preflight(_module: Path, *, output_path: Path, **_options: Any) -> CapabilityManifest:
+        output_path.write_text(json.dumps(asdict(manifest)), encoding="utf-8")
+        return manifest
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", preflight)
+    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", run.login)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", run.units)
+    monkeypatch.setattr(test_cmd, "discover_pytest_units", lambda *_a, **_k: ["a unit"])
+    options = ["--module", "m.so", "--isolation", "file", "--ignore-disabled-tests"]
+    return run, PlainCliRunner().invoke(app, ["test", *options, *arguments])
+
+
+@pytest.mark.parametrize("source", ["option", "variable", "file"])
+@pytest.mark.parametrize(
+    ("answer", "says"),
+    [("so_pin_incorrect", "SO PIN incorrect for slot 0"), ("so_pin_locked", "SO PIN locked")],
+)
+def test_a_wrong_so_pin_ends_the_run_with_one_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str, answer: str, says: str
+) -> None:
+    arguments = ["--so-pin", SO_PIN] if source == "option" else []
+    if source == "variable":
+        monkeypatch.setenv("P11TEST_SO_PIN", SO_PIN)
+    if source == "file":
+        (tmp_path / "pkcs11_check.toml").write_text(f'so_pin = "{SO_PIN}"\n', encoding="utf-8")
+    run, result = _test(monkeypatch, tmp_path, answer, *arguments)
+    assert result.exit_code == 2 and run.runs == 0
+    assert run.logins == [(b"", SO_PIN.encode())]
+    assert result.output.count(says) == 1 and SO_PIN not in result.output
+
+
+@pytest.mark.parametrize(
+    ("target", "tried"),
+    [("test_digest.py", False), ("test_so_pin.py", True), ("test_so_pin.py::TestSOLogin", True)],
+)
+def test_the_so_pin_is_checked_only_if_a_selected_test_can_use_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: str, tried: bool
+) -> None:
+    arguments = ["--so-pin", SO_PIN, "--pin", "1234", str(SUITE / target)]
+    run, result = _test(monkeypatch, tmp_path, "ok", *arguments)
+    assert result.exit_code == 0, result.output
+    assert run.logins == [(b"1234", SO_PIN.encode() if tried else None)] and run.runs == 1
+
+
+def test_a_folder_counts_with_all_its_test_files() -> None:
+    assert may_use_so_pin([]) and may_use_so_pin([str(SUITE)])
+    assert may_use_so_pin([str(SUITE / "x509")]) and not may_use_so_pin([str(SUITE / "interop")])
+
+
+@pytest.mark.parametrize("detail", ["never set on this token", "expired"])
+def test_a_user_pin_that_cannot_be_used_ends_the_run_with_one_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, detail: str
+) -> None:
+    run, result = _test(
+        monkeypatch, tmp_path, "pin_unusable", "--pin", "98765", detail=f"{detail} (CKR_X)"
+    )
+    assert result.exit_code == 2 and run.runs == 0
+    assert result.output.count(f"PIN for slot 0: {detail} (CKR_X)") == 1
+    assert "98765" not in result.output
+
+
+@pytest.mark.parametrize("name", ["CKR_USER_PIN_NOT_INITIALIZED", "CKR_PIN_EXPIRED"])
+def test_the_name_of_the_code_is_said(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    probe = _probe(monkeypatch, _Token(user=int(getattr(ck, name))))
+    assert probe.status == "pin_unusable" and f"({name})" in probe.detail

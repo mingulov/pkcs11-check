@@ -3,8 +3,9 @@
 Runs in a short-lived subprocess (so a buggy module that segfaults on login is
 diagnosed, not fatal). Maps C_OpenSession / C_Login return values to the three
 newcomer cliffs: wrong PIN, locked PIN, and an unrecognized/uninitialized token.
-The PIN is read from the P11TEST_PIN env var, never an argv (no `ps` leak), and
-is never written to output.
+Before a run of `test` it can check the SO PIN as well. The PINs are read from the
+P11TEST_PIN and P11TEST_SO_PIN env vars, never an argv (no `ps` leak), and are never
+written to output.
 """
 
 from __future__ import annotations
@@ -50,8 +51,9 @@ TOKEN_NOT_INITIALIZED = (
 class LoginProbe:
     """Result of the token/login probe."""
 
-    #: ok | pin_incorrect | pin_locked | token_not_recognized | target_unconfirmed |
-    #: error | crashed | timeout
+    #: ok | pin_incorrect | pin_locked | pin_unusable | token_not_recognized |
+    #: target_unconfirmed | error | crashed | timeout; the first three with ``so_`` in
+    #: front if they are about the SO PIN
     status: str
     detail: str = ""
     returncode: int | None = None
@@ -136,18 +138,76 @@ def _probe_profile_login(
     return result
 
 
+def _pin_refusal(rv: int) -> LoginProbe | None:
+    """What an answer of C_Login says about the PIN, or None if it says nothing."""
+    from pkcs11_check.raw.types_std import (
+        CKR_PIN_EXPIRED,
+        CKR_PIN_INCORRECT,
+        CKR_PIN_INVALID,
+        CKR_PIN_LEN_RANGE,
+        CKR_PIN_LOCKED,
+        CKR_USER_PIN_NOT_INITIALIZED,
+    )
+
+    if rv == int(CKR_PIN_INCORRECT):
+        return LoginProbe("pin_incorrect")
+    if rv in (int(CKR_PIN_INVALID), int(CKR_PIN_LEN_RANGE)):
+        # Meant for functions that set a PIN, but it is a wrong PIN all the same.
+        return LoginProbe("pin_incorrect", f"C_Login returned {ckr_name(rv)}")
+    if rv == int(CKR_PIN_LOCKED):
+        return LoginProbe("pin_locked")
+    if rv == int(CKR_USER_PIN_NOT_INITIALIZED):
+        return LoginProbe("pin_unusable", f"never set on this token ({ckr_name(rv)})")
+    if rv == int(CKR_PIN_EXPIRED):
+        return LoginProbe("pin_unusable", f"expired, it must be changed first ({ckr_name(rv)})")
+    return None
+
+
+def _check_so_pin(raw: RawPKCS11, session: int, slot_id: int, so_pin: bytes) -> LoginProbe | None:
+    """Log in once as security officer; what is wrong with the SO PIN, or None.
+
+    ``session`` is a read/write one, the only one of this process, and nobody is logged in:
+    a token may refuse the login otherwise. Nothing is sent where a PIN reader would ask
+    somebody, or where the token has one try left, as the tests do not log in then either.
+    Any answer that is not about the PIN is left to the tests.
+    """
+    from pkcs11_check.raw.types_std import (
+        CK_TOKEN_INFO,
+        CKF_PROTECTED_AUTHENTICATION_PATH,
+        CKF_SO_PIN_FINAL_TRY,
+        CKF_SO_PIN_LOCKED,
+        CKR_OK,
+        CKU_SO,
+    )
+
+    info = CK_TOKEN_INFO()
+    if raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) == int(CKR_OK):
+        if info.flags & (CKF_PROTECTED_AUTHENTICATION_PATH | CKF_SO_PIN_FINAL_TRY):
+            return None
+        if info.flags & CKF_SO_PIN_LOCKED:
+            return LoginProbe("so_pin_locked", "CKF_SO_PIN_LOCKED")
+    rv = raw.C_Login(session, int(CKU_SO), (ctypes.c_ubyte * len(so_pin))(*so_pin), len(so_pin))
+    if rv == int(CKR_OK):
+        raw.C_Logout(session)
+        return None
+    refusal = _pin_refusal(rv)
+    return refusal and LoginProbe(f"so_{refusal.status}", refusal.detail)
+
+
 def probe_login(
     module: Path,
     interface: str,
     slot: int,
     pin: bytes,
     *,
+    so_pin: bytes = b"",
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
 ) -> LoginProbe:
     """Open the session that the tests use and attempt a single C_Login, mapping the result.
 
-    Without a PIN only the session is tried.
+    Without a PIN only the session is tried. With ``so_pin`` a single login as security
+    officer follows, unless the user PIN was refused.
     """
     from pkcs11_check.raw.api import RawPKCS11
     from pkcs11_check.raw.bootstrap import (
@@ -164,10 +224,6 @@ def probe_login(
         CKF_SERIAL_SESSION,
         CKF_WRITE_PROTECTED,
         CKR_OK,
-        CKR_PIN_INCORRECT,
-        CKR_PIN_INVALID,
-        CKR_PIN_LEN_RANGE,
-        CKR_PIN_LOCKED,
         CKR_TOKEN_NOT_RECOGNIZED,
         CKR_TOKEN_WRITE_PROTECTED,
         CKU_USER,
@@ -235,26 +291,24 @@ def probe_login(
         if pin:
             pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
             rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
+        refusal = _pin_refusal(rv)
         try:
             if pin and rv == int(CKR_OK):
                 raw.C_Logout(sess.value)
+            if so_pin and refusal is None and not protected.write_protected:
+                refusal = _check_so_pin(raw, sess.value, slot_id, so_pin)
             raw.C_CloseSession(sess.value)
         except (AttributeError, OSError, ctypes.ArgumentError) as exc:
             if ctypes_access_violation_code(exc) is not None:
                 raise
             pass  # cleanup of the probe session is best-effort
+        if refusal is not None:
+            return refusal
         if rv == int(CKR_OK):
             return protected
-        if rv == int(CKR_PIN_INCORRECT):
-            return LoginProbe("pin_incorrect")
-        if rv in (int(CKR_PIN_INVALID), int(CKR_PIN_LEN_RANGE)):
-            # Meant for functions that set a PIN, but it is a wrong PIN all the same.
-            return LoginProbe("pin_incorrect", f"C_Login returned {ckr_name(rv)}")
-        if rv == int(CKR_PIN_LOCKED):
-            return LoginProbe("pin_locked")
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
             return LoginProbe("token_not_recognized")
-        return LoginProbe("error", f"C_Login returned 0x{rv:08x}")
+        return LoginProbe("error", f"C_Login returned {ckr_name(rv)} (0x{rv:08x})")
     finally:
         try:
             raw.C_Finalize(None)
@@ -317,6 +371,7 @@ def run_login_probe_subprocess(
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
     target_binding: str | None = None,
+    so_pin: bytes = b"",
 ) -> LoginProbe:
     """Run the login probe in a fresh subprocess (crash survival).
 
@@ -331,6 +386,7 @@ def run_login_probe_subprocess(
     """
     env = preflight_child_env(counters)
     env["P11TEST_PIN"] = pin.decode("utf-8", "surrogateescape")
+    env["P11TEST_SO_PIN"] = so_pin.decode("utf-8", "surrogateescape")  # empty: not tried
     if target_binding is not None:
         env[TARGET_BINDING_ENV] = target_binding
     cmd = [
@@ -378,7 +434,7 @@ def run_login_probe_subprocess(
     # status) and only its diagnostic detail is scrubbed after parsing.
     # Both decode lossily so provider bytes never lose the verdict (F18).
     out = raw_out.decode("utf-8", errors="replace")
-    err = _scrub_pin(raw_err, pin).decode("utf-8", errors="replace")
+    err = _scrub_pin(_scrub_pin(raw_err, pin), so_pin).decode("utf-8", errors="replace")
 
     def _retain(status: str, reason: str | None) -> None:
         # Mirror of run_preflight_subprocess._retain (kept local so the
@@ -432,7 +488,7 @@ def run_login_probe_subprocess(
             _retain("ok", None)
             return LoginProbe(
                 str(payload["status"]),
-                _scrub_pin_text(str(payload.get("detail", "")), pin),
+                _scrub_pin_text(_scrub_pin_text(str(payload.get("detail", "")), pin), so_pin),
                 returncode,
                 write_protected=payload.get("write_protected") is True,
             )
@@ -458,7 +514,10 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     """Subprocess entry point: probe and print the result as one JSON line."""
     args = _parse_args()
-    pin = os.environ.get("P11TEST_PIN", "").encode("utf-8", "surrogateescape")
+    pin, so_pin = (
+        os.environ.get(name, "").encode("utf-8", "surrogateescape")
+        for name in ("P11TEST_PIN", "P11TEST_SO_PIN")
+    )
     try:
         result = probe_login(
             Path(args.module),
@@ -467,6 +526,7 @@ def main() -> None:
             pin=pin,
             fresh_public_session=args.fresh_public_session,
             expected_slot_id=args.expected_slot_id,
+            so_pin=so_pin,
         )
     except TargetNotConfirmedError as exc:
         result = LoginProbe("target_unconfirmed", str(exc))

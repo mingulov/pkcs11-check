@@ -35,6 +35,7 @@ from pkcs11_check.cli._selection import (
     _opt_arg,
     effective_keyword,
     follow_moved_targets,
+    may_use_so_pin,
     print_unresolved_moves,
     pytest_filter_args,
 )
@@ -318,13 +319,36 @@ def _announce_missing_pin(token_flags: int | None) -> bool:
     return False
 
 
+def _so_pin_check(so_pin: str | None, targets: Iterable[str]) -> dict[str, Any]:
+    """The option for the login probe that tries the SO PIN once, if a test may use it.
+
+    Otherwise each test file would try a wrong one, and a locked SO PIN is often final.
+    """
+    if so_pin and may_use_so_pin(targets):
+        return {"so_pin": so_pin.encode("utf-8", "surrogateescape")}
+    return {}
+
+
+def _so_pin_check_of_worker(first: Mapping[str, Any]) -> dict[str, Any]:
+    """The same option as for the ``first`` worker, with the SO PIN of the current one."""
+    own = os.environ.get("P11TEST_SO_PIN", "").encode("utf-8", "surrogateescape")
+    return {name: own for name in first}
+
+
 def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
     """Why no test could log in, so that none of them has to try the PIN again."""
-    if probe.status == "pin_incorrect":
-        said = f" ({probe.detail})" if probe.detail else ""
-        return f"PIN incorrect for slot {slot}{said} — run `pkcs11-check doctor`"
-    if probe.status == "pin_locked":
-        return f"PIN locked for slot {slot} (too many wrong tries) — unlock the token first"
+    of_so = probe.status.startswith("so_")
+    what, status = "SO PIN" if of_so else "PIN", probe.status.removeprefix("so_")
+    said = f" ({probe.detail})" if probe.detail else ""
+    if status == "pin_incorrect":
+        next_step = "check --so-pin or P11TEST_SO_PIN" if of_so else "run `pkcs11-check doctor`"
+        return f"{what} incorrect for slot {slot}{said} — {next_step}"
+    if status == "pin_locked":
+        next_step = "the tests that need it cannot run" if of_so else "unlock the token first"
+        why = said or " (too many wrong tries)"
+        return f"{what} locked for slot {slot}{why} — {next_step}"
+    if status == "pin_unusable":
+        return f"{what} for slot {slot}: {probe.detail}"
     if probe.status == "token_not_recognized":
         return f"token in slot {slot}: {TOKEN_NOT_INITIALIZED}"
     return None
@@ -3588,7 +3612,9 @@ def _run_planned_shard(
             ):
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
             uninitialized = _announce_missing_pin(manifest.token_flags)
-            if (pin or uninitialized) and not several_workers:
+            suite = get_testcases_root()
+            so_check = _so_pin_check(so_pin, (str(suite / name) for name in assignment.files))
+            if (pin or uninitialized or so_check) and not several_workers:
                 # One try before the run, as without a plan: a wrong PIN would otherwise be
                 # tried in every test. A module that breaks here is judged by the tests.
                 login_probe = run_login_probe_subprocess(
@@ -3599,6 +3625,7 @@ def _run_planned_shard(
                     timeout=60,
                     counters=_dataclass_replace(census_counters, attempt=1),
                     expected_slot_id=manifest.selected_slot_id,
+                    **so_check,
                 )
                 refusal = _login_refusal(login_probe, plan.slot_selector_value)
                 if refusal is not None:
@@ -3639,10 +3666,11 @@ def _run_planned_shard(
                             census_counters, attempt=len(worker_set.targets) + position
                         ),
                         expected_slot_id=ready.manifest.selected_slot_id,
+                        **_so_pin_check_of_worker(so_check),
                     )
 
                 try:
-                    refused = worker_set.check_logins(login)
+                    refused = worker_set.check_logins(login, so_pin=bool(so_check))
                 except WorkerConfigError as exc:
                     console.print(f"[red]Error:[/red] {escape(str(exc))}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
@@ -6804,7 +6832,8 @@ def test_command(
         # Without a PIN the token info tells whether one is missing. A token that does not
         # call itself initialized is asked for a session, which decides.
         uninitialized = _announce_missing_pin(manifest.token_flags)
-        if effective_pin or (uninitialized and not profile_user):
+        so_check = _so_pin_check(_merged(so_pin, settings.so_pin), targets)
+        if effective_pin or so_check or (uninitialized and not profile_user):
             # Attempt 1 of the preflight unit: the same counters dir/run as
             # the manifest preflight (attempt 0), same evidence file, so the
             # probe's 8 calls join the session instead of vanishing.
@@ -6818,6 +6847,7 @@ def test_command(
             selected: dict[str, Any] = dict(bound)
             if manifest.selected_slot_id is not None:
                 selected["expected_slot_id"] = manifest.selected_slot_id
+            selected.update(so_check)
             login_slot = slot
             try:
                 login_probe = run_login_probe_subprocess(
@@ -6846,9 +6876,10 @@ def test_command(
                             counters=_dataclass_replace(probe_counters, attempt=2 * position + 1),
                             expected_slot_id=ready.manifest.selected_slot_id,
                             target_binding=ready.binding,
+                            **_so_pin_check_of_worker(so_check),
                         )
 
-                    refused = worker_set.check_logins(login, login_probe)
+                    refused = worker_set.check_logins(login, login_probe, so_pin=bool(so_check))
                     if refused is not None and worker_set.failed is not None:
                         login_probe = refused
                         login_slot = worker_set.slot_of(worker_set.failed)

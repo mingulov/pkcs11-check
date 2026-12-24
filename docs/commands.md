@@ -138,8 +138,19 @@ P11TEST_SO_PIN=... uv run pkcs11-check test --module /path/to/module.so --pin 12
 
 ### Wrong PINs that a run sends
 
-These are the most that one `pkcs11-check test` run of one token sends. They assume that the
-configured PINs are right.
+**A configured PIN that is wrong** is tried once in a run. Before the first test, one login
+checks the user PIN, and a second one the SO PIN. If a PIN is wrong, locked, expired or was
+never set, the run ends there with one message and exit code 2. With several workers or shards,
+this is once for each token and each shard.
+
+The SO PIN is checked only if one is configured and a selected test file can use it. The run
+does not look at `--match` or `--marker` for this. It is not sent to a token that is
+write-protected, has a PIN reader (`CKF_PROTECTED_AUTHENTICATION_PATH`) or says that one try is
+left (`CKF_SO_PIN_FINAL_TRY`), nor after a refused user PIN. If a token gives another answer
+than "wrong PIN", such as `CKR_USER_TYPE_INVALID`, the run goes on and the tests judge it.
+
+The numbers below are the most that one `pkcs11-check test` run of one token sends on purpose.
+They assume that the configured PINs are right.
 
 **Default run.** A default run sends one wrong user PIN (`test_wrong_pin`, only with a
 configured PIN) and no wrong SO PIN. That test does not run when the token shows
