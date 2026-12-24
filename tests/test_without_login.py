@@ -30,7 +30,16 @@ from pkcs11_check.testcases._probes import runner
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from tests._plain_cli_runner import PlainCliRunner
-from tests.test_write_protection import READ_WRITE, SLOT, _data, _item, _run, _skipped
+from tests.test_write_protection import (
+    READ_WRITE,
+    SLOT,
+    LoginToken,
+    _data,
+    _item,
+    _probe,
+    _run,
+    _skipped,
+)
 from tests.test_write_protection import Token as _Token
 
 OK = int(ck.CKR_OK)
@@ -405,3 +414,25 @@ def test_a_token_that_only_forgets_the_flag_is_tested(
 
 def test_an_empty_pin_is_no_pin() -> None:
     assert P11TestConfig(module=Path("m.so"), pin="").pin is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        (ck.CKR_PIN_INCORRECT, "pin_incorrect"),
+        (ck.CKR_PIN_INVALID, "pin_incorrect"),
+        (ck.CKR_PIN_LEN_RANGE, "pin_incorrect"),
+        (ck.CKR_PIN_LOCKED, "pin_locked"),
+        (ck.CKR_FUNCTION_FAILED, "error"),
+    ],
+    ids=str,
+)
+def test_what_the_one_login_finds(monkeypatch: pytest.MonkeyPatch, code: int, status: str) -> None:
+    """A token may have its own word for a PIN that cannot be right."""
+
+    class Refusing(LoginToken):
+        def C_Login(self, *_args: Any) -> int:  # noqa: N802
+            return int(code)
+
+    token = Refusing(writer=OK, write=OK)
+    assert _probe(monkeypatch, token).status == status

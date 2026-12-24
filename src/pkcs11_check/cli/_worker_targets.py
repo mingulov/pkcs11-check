@@ -36,7 +36,14 @@ _HINT = "--worker-config"
 #: Results of the login check after which no test may run. Any other result must at
 #: least be the same for every target.
 LOGIN_REFUSALS = frozenset(
-    {"pin_incorrect", "token_not_recognized", "crashed", "timeout", "target_unconfirmed"}
+    {
+        "pin_incorrect",
+        "pin_locked",
+        "token_not_recognized",
+        "crashed",
+        "timeout",
+        "target_unconfirmed",
+    }
 )
 
 #: (target, its manifest file, its position in the list) -> manifest

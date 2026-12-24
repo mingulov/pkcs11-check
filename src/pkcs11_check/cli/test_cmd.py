@@ -317,6 +317,18 @@ def _announce_missing_pin(token_flags: int | None) -> bool:
     return False
 
 
+def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
+    """Why no test could log in, so that none of them has to try the PIN again."""
+    if probe.status == "pin_incorrect":
+        said = f" ({probe.detail})" if probe.detail else ""
+        return f"PIN incorrect for slot {slot}{said} — run `pkcs11-check doctor`"
+    if probe.status == "pin_locked":
+        return f"PIN locked for slot {slot} (too many wrong tries) — unlock the token first"
+    if probe.status == "token_not_recognized":
+        return f"token in slot {slot}: {TOKEN_NOT_INITIALIZED}"
+    return None
+
+
 def _merged(option: str | None, setting: SecretStr | None) -> str | None:
     """A PIN of a run: ``option`` may have been replaced since the settings were read."""
     if option is not None or setting is None:
@@ -3588,15 +3600,9 @@ def _run_planned_shard(
                     counters=_dataclass_replace(census_counters, attempt=1),
                     expected_slot_id=manifest.selected_slot_id,
                 )
-                if login_probe.status in ("pin_incorrect", "token_not_recognized"):
-                    wrong_pin = login_probe.status == "pin_incorrect"
-                    console.print(
-                        f"[red]✗[/red] PIN incorrect for slot {plan.slot_selector_value}"
-                        if wrong_pin
-                        else f"[red]✗[/red] token in slot {plan.slot_selector_value}: "
-                        f"{TOKEN_NOT_INITIALIZED}",
-                        soft_wrap=True,
-                    )
+                refusal = _login_refusal(login_probe, plan.slot_selector_value)
+                if refusal is not None:
+                    console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                     return _pre_dispatch_terminal(login_probe.status, 2, "harness_or_config")
             if worker_set is not None and worker_set.parallel:
 
@@ -6861,16 +6867,9 @@ def test_command(
                     f"[yellow]Note:[/yellow] {escape(login_probe.detail)}. The tests run in "
                     "read-only sessions; those that need more are skipped."
                 )
-            if login_probe.status == "pin_incorrect" and not profile_user:
-                console.print(
-                    f"[red]✗[/red] PIN incorrect for slot {login_slot} — run `pkcs11-check doctor`"
-                )
-                raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
-            if login_probe.status == "token_not_recognized":
-                console.print(
-                    f"[red]✗[/red] token in slot {login_slot}: {TOKEN_NOT_INITIALIZED}",
-                    soft_wrap=True,
-                )
+            refusal = _login_refusal(login_probe, login_slot)
+            if refusal is not None and not profile_user:
+                console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
             if login_probe.status in {"crashed", "timeout", "target_unconfirmed"}:
                 # A provider that dies or hangs on a single login cannot

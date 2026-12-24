@@ -165,6 +165,8 @@ def probe_login(
         CKF_WRITE_PROTECTED,
         CKR_OK,
         CKR_PIN_INCORRECT,
+        CKR_PIN_INVALID,
+        CKR_PIN_LEN_RANGE,
         CKR_PIN_LOCKED,
         CKR_TOKEN_NOT_RECOGNIZED,
         CKR_TOKEN_WRITE_PROTECTED,
@@ -245,6 +247,9 @@ def probe_login(
             return protected
         if rv == int(CKR_PIN_INCORRECT):
             return LoginProbe("pin_incorrect")
+        if rv in (int(CKR_PIN_INVALID), int(CKR_PIN_LEN_RANGE)):
+            # Meant for functions that set a PIN, but it is a wrong PIN all the same.
+            return LoginProbe("pin_incorrect", f"C_Login returned {ckr_name(rv)}")
         if rv == int(CKR_PIN_LOCKED):
             return LoginProbe("pin_locked")
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):

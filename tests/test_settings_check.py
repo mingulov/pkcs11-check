@@ -170,6 +170,13 @@ def test_a_wrong_pin_is_tried_once(
     assert "incorrect for slot 0" in result.output and _SECRET not in result.output
 
 
+def test_a_locked_pin_is_not_tried_in_every_test(provider: _Provider) -> None:
+    provider.answer = LoginProbe("pin_locked")
+    result = _call("test", "--pin", _SECRET)
+    assert result.exit_code == 2 and "PIN locked for slot 0" in result.output
+    assert len(provider.pins) == 1 and not provider.runs
+
+
 @pytest.mark.parametrize("command", ["test", "doctor"])
 def test_an_empty_pin_switches_off_the_one_in_the_file(
     provider: _Provider, monkeypatch: pytest.MonkeyPatch, command: str

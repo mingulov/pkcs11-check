@@ -262,7 +262,8 @@ def doctor_command(
         _line(_OK, what, "C_Login succeeded" if pin_value else "C_OpenSession succeeded")
     elif probe.status == "pin_incorrect":
         ok = False
-        _line(_BAD, "PIN", f"incorrect for slot {slot}")
+        said = f" ({probe.detail})" if probe.detail else ""
+        _line(_BAD, "PIN", f"incorrect for slot {slot}{said}")
     elif probe.status == "pin_locked":
         ok = False
         _line(_BAD, "PIN", "locked (too many wrong attempts) — re-initialize or unlock the token")
@@ -275,7 +276,7 @@ def doctor_command(
     else:
         ok = False
         _line(_BAD, what, probe.detail or "login probe error")
-    pin_missing = bool((manifest.token_flags or 0) & CKF_LOGIN_REQUIRED)
+    pin_missing = ok and bool((manifest.token_flags or 0) & CKF_LOGIN_REQUIRED)
     if pin_missing:
         _line(_WARN, "PIN", NO_PIN_REASON)
     elif not pin_value:
