@@ -8,7 +8,7 @@ collection-safe capability manifest before test setup.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 from pkcs11_check import classification as _classification
 from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.recipes import observe_keys
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -102,6 +103,7 @@ from pkcs11_check.testcases._import_negotiation import (
 from pkcs11_check.testcases._import_negotiation import (
     reset_import_negotiation_cache as reset_import_negotiation_cache,
 )
+from pkcs11_check.testcases._key_strength import KeyStrength
 from pkcs11_check.testcases._operability import not_operational_reason
 
 
@@ -127,6 +129,16 @@ def _vector_reproducer_context(request: pytest.FixtureRequest) -> None:
     classification context is reset per test by the plugin teardown (clear()).
     """
     set_vector_context_from_node(request.node)
+
+
+_KEY_STRENGTH = KeyStrength()
+
+
+@pytest.fixture(autouse=True)
+def _keys_as_strong_as_asked_for() -> Iterator[None]:
+    """Compare each generated key and its signatures with the requested strength."""
+    with observe_keys(_KEY_STRENGTH):
+        yield
 
 
 # F-036: CKR_OPERATION_NOT_VALIDATED (the v3.2 sanctioned validation-policy
