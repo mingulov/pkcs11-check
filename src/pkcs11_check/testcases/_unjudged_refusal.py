@@ -16,11 +16,12 @@ from typing import Literal
 from pkcs11_check.classification import record_as
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import (
-    REFUSAL_RVS,
     Asked,
     CkrAssertionError,
     ckr_name,
+    is_refusal,
     note_accepted,
+    refusal_name,
     was_accepted,
 )
 from pkcs11_check.raw.types_std import (
@@ -86,7 +87,7 @@ def _says_no(exc: BaseException) -> bool:
     function = exc.called or exc.operation
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
         return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
-    return int(exc.rv) in REFUSAL_RVS and function in _MAKES_KEY | _STARTS_USE
+    return is_refusal(exc.rv) and function in _MAKES_KEY | _STARTS_USE
 
 
 def _refuses_the_use(function: str | None, mechanism: int | None, origin: str | None) -> bool:
@@ -152,7 +153,7 @@ def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict |
         function,
         label=f"{what} refused",
         mechanism=name,
-        text=f"{what} refused a valid request with {ckr_name(code)}; the test stopped there",
+        text=f"{what} refused a valid request with {refusal_name(code)}; the test stopped there",
     )
 
 

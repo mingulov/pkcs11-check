@@ -49,7 +49,7 @@ from pkcs11_check.raw.recipes import (
     sign_recover_single,
     verify_recover_single,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr, refusal_name
 from pkcs11_check.raw.types_std import (
     CKM_RSA_X_509,
     CKR_DATA_LEN_RANGE,
@@ -136,17 +136,23 @@ def _ckr_records(stdout: str, context: str) -> tuple[list[Classification], bool,
         if operation in _FUNCTION_LEVEL_INIT_PHASES and rv == int(CKR_FUNCTION_NOT_SUPPORTED):
             function_not_supported.append(operation)
             continue
-        outcome, severity = derive_verdict("not_operational", "crypto")
+        if is_undefined_ckr(rv):
+            reason, kind = "self_contradiction", "metadata"
+            what = f"returned the undefined CK_RV {ckr_name(rv)}"
+        else:
+            reason, kind = "not_operational", "crypto"
+            what = f"is not operational ({refusal_name(rv)})"
+        outcome, severity = derive_verdict(reason, kind)
         records.append(
             Classification(
-                reason="not_operational",
+                reason=reason,
                 outcome=outcome,
                 severity=severity,
-                kind="crypto",
+                kind=kind,
                 label=context,
                 operation=operation,
                 actual_ckr=ckr_name(rv),
-                summary=f"{context}: {operation} is not operational ({ckr_name(rv)})",
+                summary=f"{context}: {operation} {what}",
                 detail={"protocol_marker": "CKR", "operation": operation},
             )
         )
