@@ -10,6 +10,7 @@ from typing import Any
 
 from pkcs11_check.core._report_records import _report_record_cache_path
 from pkcs11_check.core._run_units import (
+    _TIMEOUT_RETURN_CODE,
     FileRunState,
     _empty_counts,
     _unit_file_key,
@@ -23,7 +24,13 @@ from pkcs11_check.core._unit_details import (
     supplemental_counts,
 )
 from pkcs11_check.core.child_progress import is_started_test
-from pkcs11_check.core.crash_codes import is_crash_returncode
+from pkcs11_check.core.crash_codes import (
+    death_text,
+    external_kill_cause,
+    external_kill_text,
+    is_crash_returncode,
+    is_external_kill,
+)
 from pkcs11_check.core.report_log import iter_report_log_records
 
 #: Stands for the tests of a unit that could not be collected at the crash limit.
@@ -44,6 +51,46 @@ class WithoutResult:
     @property
     def total(self) -> int:
         return self.units + len(self.tests) + self.uncollected
+
+
+@dataclass
+class DeathCount:
+    """The processes of a file that died, for the limit on crashes per file.
+
+    A process that something else killed says nothing about the module, so it does not use up
+    the allowance for crashes and hangs. Such kills have the same allowance of their own, so
+    that a machine without memory does not go through a whole file one kill at a time.
+    """
+
+    own: int = 0
+    killed: int = 0
+
+    def add(self, *, killed: bool) -> None:
+        if killed:
+            self.killed += 1
+        else:
+            self.own += 1
+
+    def reached(self, limit: int) -> bool:
+        return max(self.own, self.killed) >= limit > 0
+
+    def text(self, limit: int) -> str:
+        """What reached the limit."""
+        if self.own >= limit:
+            return f"{self.own} confirmed crashes"
+        return f"{self.killed} processes killed from outside"
+
+    def progress(self, limit: int) -> str:
+        return f"{self.own}/{limit}" if self.own >= limit else f"{self.text(limit)}, limit {limit}"
+
+
+#: The status and the exit code of a process that died.
+Death = tuple[str, int]
+
+
+def how_it_died(status: str, returncode: int) -> str:
+    """``killed`` for a process that something else ended, else its status."""
+    return "killed" if status == "crashed" and is_external_kill(returncode) else status
 
 
 def name_in_file(nodeid: str) -> str:
@@ -108,37 +155,56 @@ def tests_with_a_result(state: FileRunState, state_file: Path, unit: str) -> set
 
 def _deaths(
     state: FileRunState,
-) -> tuple[Mapping[str, Counter[str]], Mapping[str, Counter[str]]]:
-    """Count the crashes and timeouts of each unit, and those from before its last start.
+) -> tuple[Mapping[str, list[Death]], Mapping[str, list[Death]]]:
+    """List how the processes of each unit died, and those from before its last start.
 
     A unit starts a second time when the runner was killed before it saved a result. After a
     daemon recovery the processes before the new start are no longer in the state.
     """
-    deaths: defaultdict[str, Counter[str]] = defaultdict(Counter)
-    earlier: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    deaths: defaultdict[str, list[Death]] = defaultdict(list)
+    earlier: defaultdict[str, list[Death]] = defaultdict(list)
     for process in state.process_observations:
         target = str(process.get("target"))
         if process.get("role") == "unit" and target in deaths:
-            earlier[target].update(deaths.pop(target))
+            earlier[target] += deaths.pop(target)
         end = process.get("termination")
         if process.get("role") in {"unit", "retry"} and isinstance(end, Mapping):
             code = end.get("raw_code")
             if end.get("kind") == "timeout":
-                deaths[target]["timeout"] += 1
+                deaths[target].append(("timeout", _TIMEOUT_RETURN_CODE))
             elif isinstance(code, int) and is_crash_returncode(code):
-                deaths[target]["crashed"] += 1
+                deaths[target].append(("crashed", code))
     return deaths, earlier
 
 
-def unit_deaths(state: FileRunState) -> Mapping[str, Counter[str]]:
-    """Count the crashes and timeouts of each unit and its retries, also those before a resume.
+def unit_deaths(state: FileRunState) -> Mapping[str, list[Death]]:
+    """List how each unit and its retries died, in order, also before a resume.
 
     Only the last start of a unit and its retries belong to its result.
     """
     return _deaths(state)[0]
 
 
+def crash_returncode(*codes: int | None) -> int:
+    """The first exit code of a crash; without one, the first code: a kill hides no crash."""
+    known = [code for code in codes if code is not None]
+    return next((code for code in known if not is_external_kill(code)), known[0])
+
+
+def kill_note(returncode: int) -> str:
+    """What a line on the terminal adds for a process that something else ended."""
+    return f": the process {death_text(returncode)}" if is_external_kill(returncode) else ""
+
+
 _DEATH = {"crashed": ("crashed", "crash"), "timeout": ("timed out", "timeout")}
+
+
+def death_words(status: str, returncode: int) -> tuple[str, str, str]:
+    """How to tell a crash, a hang or a kill: a verb, a noun and what may be the cause."""
+    if how_it_died(status, returncode) == "killed":
+        verb = f"was {external_kill_text(returncode)}"
+        return verb, "kill", f" ({external_kill_cause(returncode)})"
+    return *_DEATH[status], ""
 
 
 def culprit_entries(
@@ -149,16 +215,18 @@ def culprit_entries(
     alone: str,
     detail: Mapping[str, Any] | None = None,
     verified: bool,
+    died_with: int,
     returncode: int,
     stdout: str,
     stderr: str,
 ) -> list[dict[str, Any]]:
     """Return the report entries of a test that was active when its file crashed or hung.
 
-    ``died`` and ``output`` are of the file's process, the rest is of the process that then ran
-    the test alone; ``detail`` is its report. What the file did is always a finding, whatever the
-    test does alone. A crash
-    alone after a hang in the file is a second one.
+    ``died``, ``died_with`` (its exit code) and ``output`` are of the file's process, the rest is
+    of the process that then ran the test alone; ``detail`` is its report. What the file did is
+    always a finding, whatever the test does alone. A crash alone after a hang in the file is a
+    second one. If one of the two processes crashed and something else killed the other one, the
+    crash is the finding.
     """
     outcomes = (detail or {}).get(_LOGICAL_TEST_OUTCOMES)
     if alone == "failed" and outcomes and set(outcomes.values()) == {"passed"}:
@@ -172,27 +240,41 @@ def culprit_entries(
     }
     captured = {k: v for k, v in (("stdout", stdout), ("stderr", stderr)) if v.strip()}
     own = stderr.strip() or stdout.strip() or f"confirmation exited with code {returncode}"
-    if alone == died:
-        verb, noun = _DEATH[died]
-        again = f"The test {verb} again when it ran alone.\n"
+    verb, noun, cause = death_words(died, died_with)
+    killed, killed_alone = (
+        how_it_died(status, code) == "killed"
+        for status, code in ((died, died_with), (alone, returncode))
+    )
+    if killed_alone:
+        verb_alone, _, cause_alone = death_words(alone, returncode)
+        own = f"The test {verb_alone} when it ran alone{cause_alone}.\n{own}"
+    if alone == died and killed == killed_alone:
+        again = "" if killed else f"The test {verb} again when it ran alone.\n"
         original = f"\nOriginal {noun} detail of the file-level run: {output}"
         return [{**entry, "longrepr": f"{again}{own}{original}", **captured}]
     if not verified:
         how, result = "incomplete", f"its confirmation ended early with exit code {returncode}"
+    elif killed_alone:
+        how, result = "killed", f"its confirmation {verb_alone}"
     elif alone == "timeout":
         how, result = alone, "its confirmation timed out"
     else:
         how, result = alone, f"the test {alone} in isolation"
-    verb, noun = _DEATH[died]
     in_file = {
         **entry,
         "isolation_outcome": f"{how}-in-isolation",
         "longrepr": (
-            f"File-level pytest run {verb} while this test was active; {result}. "
+            f"File-level pytest run {verb} while this test was active{cause}; {result}. "
             f"Original {noun} detail: {output}"
         ),
     }
-    if alone == "crashed":
+    if killed or killed_alone:
+        in_file["returncode"] = died_with
+    if alone == died == "crashed":
+        if killed:
+            return [{**entry, "longrepr": f"{own}\n{in_file['longrepr']}", **captured}]
+        return [{**in_file, **captured}]
+    if alone == "crashed" or (killed and alone == "timeout"):
         return [{**entry, "outcome": alone, "longrepr": own, **captured}, in_file]
     return [{**in_file, **captured}]
 
@@ -226,15 +308,15 @@ def remember_dead_tests(
     """
     if unconfirmed is not None:
         nodeid, died, returncode, output = unconfirmed
-        verb, noun = _DEATH[died]
+        verb, noun, cause = death_words(died, returncode)
         entry = {
             "nodeid": nodeid,
             "outcome": died,
             "evidence_type": "provider",
             "returncode": returncode,
             "longrepr": (
-                f"File-level pytest run {verb} while this test was active; the run was cut off "
-                f"before the test had run alone. Original {noun} detail: {output}"
+                f"File-level pytest run {verb} while this test was active{cause}; the run was cut "
+                f"off before the test had run alone. Original {noun} detail: {output}"
             ),
         }
         detail = _merge_special_entries_into_detail(detail, [entry])
@@ -279,8 +361,9 @@ def restore_deaths(
         ):
             detail = details.setdefault(target, {"counts": _empty_counts(), "tests": []})
             counts = detail.setdefault("counts", _empty_counts())
-            deaths = deaths_by_unit[target] if target in deaths_by_unit else Counter()
-            entry = {"nodeid": target, "outcome": result.status}
+            # A kill has the status of a crash.
+            deaths = Counter(status for status, _ in deaths_by_unit.get(target, ()))
+            entry: dict[str, Any] = {"nodeid": target, "outcome": result.status}
             # Hangs also have test reports, so they count once, as in the first run.
             for status, number in (
                 ("crashed", deaths["crashed"]),
@@ -291,17 +374,23 @@ def restore_deaths(
                     added = "::" in target and not _is_found_inside(entry, detail)
                     number = max(number, 1) - added
                 counts[status] = max(counts.get(status, 0), number)
-        for status, number in earlier.get(target, Counter()).items():
+        # A kill comes last: it shares the count of a crash.
+        for status, code in sorted(
+            earlier.get(target, ()), key=lambda death: how_it_died(*death) == "killed"
+        ):
             counts = details.get(target, {}).get("counts", {})
-            if not number or result.status in {status, "escalated"} or counts.get(status, 0):
+            if result.status in {status, "escalated"} or counts.get(status, 0):
                 continue  # it happened again
+            verb, _, cause = death_words(status, code)
             entry = {
                 "nodeid": target,
                 "outcome": status,
                 "evidence_type": "provider",
                 "longrepr": (
-                    f"The test process {_DEATH[status][0]}, and the runner was killed before it "
+                    f"The test process {verb}{cause}, and the runner was killed before it "
                     "saved the result. It did not happen again when the resumed run repeated it."
                 ),
             }
+            if cause:
+                entry["returncode"] = code
             details[target] = _merge_special_entries_into_detail(details.get(target), [entry])

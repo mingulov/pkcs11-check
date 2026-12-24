@@ -753,7 +753,7 @@ def _check_direct_handle_probe(
         timed_out=SUBPROCESS_TIMEOUT_MARKER in stderr,
         stderr=stderr,
     )
-    interrupted = str(termination["kind"]) in {"signal", "exception", "timeout"}
+    interrupted = str(termination["kind"]) in {"signal", "external-kill", "exception", "timeout"}
     normal_completion = rc == 0 and not interrupted
     errors: list[str] = []
     marker_order: list[str] = []

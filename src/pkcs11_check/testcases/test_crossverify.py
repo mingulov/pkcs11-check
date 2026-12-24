@@ -64,6 +64,7 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     is_known_error,
     xfail_if_known_ckr,
+    xfail_if_offered_size_refused,
 )
 
 pytestmark = pytest.mark.crossverify
@@ -412,6 +413,7 @@ class TestHMACCrossVerify:
                 if is_known_error(
                     exc,
                     {
+                        CKR_FUNCTION_NOT_SUPPORTED,
                         CKR_MECHANISM_INVALID,
                         CKR_KEY_SIZE_RANGE,
                         CKR_TEMPLATE_INCONSISTENT,
@@ -438,6 +440,7 @@ class TestHMACCrossVerify:
                     p11_key, key_bytes = made
                     break
         if p11_key == 0:
+            xfail_if_offered_size_refused(rs, refusal, "SHA256_HMAC", len(key_bytes))
             pytest.skip("Cannot create HMAC key")
 
         try:
@@ -471,6 +474,7 @@ class TestHMACCrossVerify:
                     CKR_TEMPLATE_INCONSISTENT,
                 },
             ):
+                xfail_if_offered_size_refused(rs, exc, "SHA_1_HMAC", len(key_bytes))
                 pytest.skip("SHA-1 HMAC key type not supported")
             xfail_if_known_ckr(
                 exc,

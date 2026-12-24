@@ -78,6 +78,7 @@ from pkcs11_check.core.counters_schema import (
     mint_filename_nonce,
     parse_registry_filename,
 )
+from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.report_log import (
     REPORT_TYPE_KEY,
     parse_report_log_line,
@@ -440,12 +441,6 @@ def reject_reserved_run_id(run_id: str | None) -> None:
 
 
 ProducerVerdict = Literal["alive", "dead", "unknown"]
-
-#: Signals that mean "killed from outside" rather than "crashed itself".
-#: Literal POSIX numbers (SIGKILL=9, SIGTERM=15): negative return codes are
-#: POSIX signal-death encoding (Windows never yields them), and a pure
-#: mapping must not vary by platform.
-_KILL_SIGNALS = frozenset({9, 15})
 
 _WAIT_TIMEOUT = 0x00000102
 
@@ -828,7 +823,7 @@ def end_state_for_attempt(*, status: str, returncode: int | None, timed_out: boo
     if timed_out or status == "timeout":
         return "timeout"
     if returncode is not None and returncode < 0 and status != "timeout":
-        if -returncode in _KILL_SIGNALS:
+        if is_external_kill(returncode):
             return "killed"
         return "crashed"
     if status == "crashed":

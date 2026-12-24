@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DEVICE_MEMORY,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
     CKR_OK,
@@ -488,6 +489,9 @@ _LESS_WORK = {
     ":no-time": "the token is slow, so the threads left out {} of their steps",
     f":0x{int(CKR_DEVICE_MEMORY):08x}": (
         "the token had no room for {} of the keys of the threads (CKR_DEVICE_MEMORY)"
+    ),
+    f":0x{int(CKR_FUNCTION_NOT_SUPPORTED):08x}": (
+        "the threads left out {} steps, for which the module answered CKR_FUNCTION_NOT_SUPPORTED"
     ),
 }
 

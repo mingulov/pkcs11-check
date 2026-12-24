@@ -122,7 +122,7 @@ class _Commands(LazyGroup):
             "crash-calls",
             "pkcs11_check.cli.crash_calls_cmd",
             "crash_calls_command",
-            "Show, per crashed unit, the last C_* call before the crash + its journal file.",
+            "Show the C_* calls that did not return: the module crashed, hung or was killed there.",
         ),
         LazyCommand(
             "differential",

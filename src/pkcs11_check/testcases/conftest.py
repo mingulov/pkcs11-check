@@ -565,6 +565,29 @@ def require_keygen_key_size(rs: Any, keygen_mech: str | int, bits: int, *, label
     pytest.skip(f"{label}: key size {bits} outside advertised range for {keygen_mech}")
 
 
+def xfail_if_offered_size_refused(
+    rs: Any, refusal: BaseException | None, mechanism: str, size: int
+) -> None:
+    """Expected failure if ``refusal`` is CKR_KEY_SIZE_RANGE for a key size that is offered.
+
+    ``size`` is in bytes. C_GetMechanismInfo gives the sizes of some mechanisms in bits, so
+    either unit counts. The refusal of any other size only says what the token does not do.
+    """
+    if getattr(refusal, "rv", None) != CKR_KEY_SIZE_RANGE:
+        return
+    if any(keygen_key_size_supported(rs, mechanism, value) for value in (size, size * 8)):
+        label = f"import of a {size}-byte key for CKM_{mechanism}"
+        _classification.xfail_as(
+            "not_operational",
+            label=label,
+            operation="C_CreateObject",
+            mechanism=f"CKM_{mechanism}",
+            expected=CKR_OK,
+            actual=CKR_KEY_SIZE_RANGE,
+            summary=f"{label} was refused with CKR_KEY_SIZE_RANGE, but the token offers that size",
+        )
+
+
 def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = None) -> None:
     """Skip or xfail when AES_KEY_GEN cannot provide setup keys for a test.
 

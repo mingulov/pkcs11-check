@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -17,13 +18,13 @@ from tests.test_shard_planner import _planner_env as _planner_env
 # Each marker fires once: test_a dies in its call, then the retry segment
 # for test_b dies again in fixture setup, and test_c is unaffected.
 _BODY = (
-    "import os, signal, pathlib, pytest\n"
+    "import os, pathlib, pytest\n"
     "M = pathlib.Path(os.environ['CRASH_DIR'])\n"
     "def once(tag):\n"
     "    p = M / tag\n"
     "    if not p.exists():\n"
     "        p.write_text('x')\n"
-    "        os.kill(os.getpid(), signal.SIGSEGV)\n"
+    "        os.kill(os.getpid(), int(os.environ['CRASH_SIGNAL']))\n"
     "@pytest.fixture\n"
     "def gate_b():\n"
     "    once('b-setup')\n"
@@ -38,8 +39,9 @@ _BODY = (
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGSEGV delivery through os.kill")
 @pytest.mark.timeout(240)
+@pytest.mark.parametrize("number", [signal.SIGSEGV, 9])  # 9: killed from outside, counts the same
 def test_second_crash_in_retry_setup_is_counted_and_never_merges_clean(
-    _planner_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    _planner_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, number: int
 ) -> None:
     root = _planner_env["root"]
     tree = _planner_env["tree"]
@@ -49,6 +51,7 @@ def test_second_crash_in_retry_setup_is_counted_and_never_merges_clean(
     crash = root / "crash"
     crash.mkdir()
     monkeypatch.setenv("CRASH_DIR", str(crash))
+    monkeypatch.setenv("CRASH_SIGNAL", str(int(number)))
     monkeypatch.setattr(preflight, "run_preflight_subprocess", shard_cmd.run_preflight_subprocess)
     monkeypatch.setattr(test_cmd, "get_testcases_root", lambda: tree)
     planned = runner.invoke(

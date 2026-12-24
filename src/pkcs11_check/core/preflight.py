@@ -63,6 +63,7 @@ from pkcs11_check.core.counters_schema import (
 from pkcs11_check.core.crash_codes import (
     crash_detail_name,
     ctypes_access_violation_code,
+    death_text,
     is_crash_returncode,
 )
 from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
@@ -1229,7 +1230,7 @@ def run_preflight_subprocess(
             slot_index=slot,
             slot_count=None,
             mechanisms=[],
-            error=f"preflight crashed ({crash_detail_name(returncode)})",
+            error=f"preflight {death_text(returncode)}",
             process_observation=build_process_observation(str(module), "preflight", 0, returncode),
         )
         _retain("crashed", None, returncode=returncode, timed_out=False)

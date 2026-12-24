@@ -22,6 +22,7 @@ from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from pkcs11_check import __version__ as _package_version
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
@@ -108,7 +109,9 @@ def _default_testcases_dir() -> Path:
     try:
         return get_testcases_root()
     except (ImportError, AttributeError, TypeError) as exc:
-        console.print(f"[red]Error:[/red] cannot locate the installed testcases: {exc}")
+        console.print(
+            f"[red]Error:[/red] cannot locate the installed testcases: {escape(str(exc))}"
+        )
         raise typer.Exit(code=2) from exc
 
 
@@ -182,7 +185,7 @@ def shard_units_command(
     root = testcases_dir if testcases_dir is not None else _default_testcases_dir()
     units = sorted(str(p) for p in root.rglob("test_*.py"))
     if not units:
-        console.print(f"[red]Error:[/red] no test_*.py files under {root}")
+        console.print(f"[red]Error:[/red] no test_*.py files under {escape(str(root))}")
         raise typer.Exit(code=2)
 
     if output_format not in ("lines", "json"):
@@ -230,9 +233,13 @@ def shard_units_command(
         durations = None
         if prior_results is not None:
             if not prior_results.exists():
-                console.print(f"[red]Error:[/red] --prior-results not found: {prior_results}")
+                typer.echo(f"Error: --prior-results not found: {prior_results}", err=True)
                 raise typer.Exit(code=2)
-            durations = duration_by_unit_from_results(prior_results)
+            try:
+                durations = duration_by_unit_from_results(prior_results)
+            except ValueError as exc:
+                typer.echo(f"Error: --prior-results: {exc}", err=True)
+                raise typer.Exit(code=2) from exc
         groups = plan_shards(units, shards, duration_by_unit=durations)
 
     if output_format == "json":
@@ -275,7 +282,7 @@ def _merge_planned_command(
     try:
         expected_plan = load_shard_plan(plan_path)
     except (ShardPlanError, OSError, ValueError) as exc:
-        console.print(f"[red]Error:[/red] plan does not strict-load: {exc}")
+        console.print(f"[red]Error:[/red] plan does not strict-load: {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
     resolved_plan = plan_path.resolve()
     plan_dir = resolved_plan if resolved_plan.is_dir() else resolved_plan.parent
@@ -304,7 +311,7 @@ def _merge_planned_command(
         IndexError,
         RecursionError,
     ) as exc:
-        console.print(f"[red]Error:[/red] planned merge refused: {exc}")
+        console.print(f"[red]Error:[/red] planned merge refused: {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
     summary = merged.get("summary", {})
     if not isinstance(summary, dict):
@@ -501,7 +508,7 @@ def merge_shards_command(
     try:
         merged = merge_shard_dirs(shard_dirs, output, expected_count=expected_count)
     except ValueError as exc:
-        console.print(f"[red]Error:[/red] merge refused: {exc}")
+        console.print(f"[red]Error:[/red] merge refused: {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
     summary = merged.get("summary", {})
     skipped = len(shard_dirs) - len(existing)
@@ -528,8 +535,17 @@ def merge_shards_command(
 
 
 def _planner_fail(message: str) -> NoReturn:
-    _err.print(f"[red]plan-shards:[/red] {message}")
+    _err.print(f"[red]plan-shards:[/red] {escape(message)}")
     raise typer.Exit(code=2)
+
+
+def _check_plan_folder(out: Path) -> None:
+    """Refuse a plan folder that exists or that cannot be created."""
+    if out.exists():
+        _planner_fail(f"plan output already exists: {out}")
+    parent = next(folder for folder in out.absolute().parents if folder.exists())
+    if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+        _planner_fail(f"cannot create the plan output {out}: {parent} is not a writable folder")
 
 
 def _strict_json_object(raw: bytes, label: str) -> dict[str, Any]:
@@ -970,6 +986,16 @@ def _plan_shards_inner(
                 _planner_fail("--profile-target takes exact profile files, not case IDs.")
             files.add(file)
         targets = sorted(map(str, files))
+
+    # The collection can take minutes, so what is known before comes first.
+    _check_plan_folder(out)
+    if whole_files:
+        files_found = len(targets) if profile_targets else len(list(root.rglob("test_*.py")))
+        if shards > files_found:
+            _planner_fail(
+                f"shard count {shards} exceeds the {files_found} test file(s) under {root}; "
+                "planned mode does not create empty shards"
+            )
 
     runtime_sha = _validate_runtime_sha256(runtime_equivalence_sha256)
     history, estimated_costs, history_identity_sha = _read_duration_history(duration_history)

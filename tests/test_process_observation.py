@@ -20,7 +20,7 @@ def test_sigkill_is_not_called_oom() -> None:
         target="probe", role="probe", attempt=0, returncode=-9, platform="linux"
     )
     assert observation["termination"] == {
-        "kind": "signal",
+        "kind": "external-kill",
         "raw_code": -9,
         "signal_name": "SIGKILL",
         "windows_status": None,
@@ -77,7 +77,16 @@ def test_windows_stderr_parser_does_not_promote_generic_exit(
         ),
         (
             -15,
-            {"kind": "signal", "raw_code": -15, "signal_name": "SIGTERM", "windows_status": None},
+            {
+                "kind": "external-kill",
+                "raw_code": -15,
+                "signal_name": "SIGTERM",
+                "windows_status": None,
+            },
+        ),
+        (
+            -11,
+            {"kind": "signal", "raw_code": -11, "signal_name": "SIGSEGV", "windows_status": None},
         ),
         (
             None,
@@ -108,7 +117,7 @@ def test_external_kill_owns_termination_kind_but_keeps_raw_code() -> None:
     assert termination_from_returncode(-9, platform="linux", external_kill=True) == {
         "kind": "external-kill",
         "raw_code": -9,
-        "signal_name": None,
+        "signal_name": "SIGKILL",
         "windows_status": None,
     }
 

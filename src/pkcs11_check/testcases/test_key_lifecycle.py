@@ -19,6 +19,7 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes, mech_simple, template
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_object,
     destroy_quietly,
     find_objects,
     gen_aes_key,
@@ -29,7 +30,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.recipes import (
     wrap_key as wrap_key_recipe,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
@@ -339,7 +340,7 @@ class TestECKeyLifecycle:
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_EC_KEY_PAIR_GEN",
             )
-        assert rv == CKR_OK, f"C_GenerateKeyPair failed: {ckr_name(rv)}"
+        expect_rv(rv, CKR_OK, operation="C_GenerateKeyPair")
         pub = pub_h.value
         priv = priv_h.value
 
@@ -409,7 +410,7 @@ class TestKeyDestroyVerification:
         rs = p11_raw_session
         require_operational_aes_keygen(rs)
         key = gen_aes_key(rs.raw, rs.sh, 256, attrs={CKA_LABEL: b"destroy-verify"})
-        destroy_quietly(rs.raw, rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
 
         # Search by label
         by_label = find_objects(rs.raw, rs.sh, template(attr_bytes(CKA_LABEL, b"destroy-verify")))

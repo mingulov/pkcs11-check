@@ -22,8 +22,8 @@ from typing import TYPE_CHECKING
 
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.crash_codes import (
-    crash_detail_name,
     ctypes_access_violation_code,
+    death_text,
     is_crash_returncode,
 )
 from pkcs11_check.core.preflight import (
@@ -409,7 +409,7 @@ def run_login_probe_subprocess(
         return LoginProbe("timeout", detail, returncode)
     assert returncode is not None
     if is_crash_returncode(returncode):
-        detail = f"login probe crashed ({crash_detail_name(returncode)})"
+        detail = f"login probe {death_text(returncode)}"
         _retain("crashed", detail)
         return LoginProbe("crashed", detail, returncode)
     for line in reversed(out.strip().splitlines()):
