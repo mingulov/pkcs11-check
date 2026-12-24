@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check import provenance as provenance_mod
-from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
+from pkcs11_check.core._file_replace import UNENCODABLE, replace_when_free, write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
@@ -2564,7 +2564,9 @@ def merge_planned_shard_dirs(
                     staging, plan, project_vector_costs, plan_block, merged.get("summary")
                 )
             (staging / "results.json").write_text(
-                json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+                errors=UNENCODABLE,
             )
             if cases is not None:
                 cases.write(
