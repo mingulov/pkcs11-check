@@ -565,10 +565,15 @@ class TestROTokenObjectMutation:
                     )
                     assert False, "C_CopyObject succeeded on token object in RO session"
                 except AssertionError as e:
-                    if "C_CopyObject succeeded" in str(e):
+                    if not isinstance(e, CkrAssertionError):
                         raise
-                    if not is_known_error(e, _RO_MUTATION_REJECT_RVS):
-                        raise
+                    classify_negative_rv(
+                        e.rv,
+                        _RO_MUTATION_REJECT_RVS,
+                        label="copy of a token object to the token in a read-only session",
+                        operation="C_CopyObject",
+                        kind="policy",
+                    )
             finally:
                 close_session_quietly(rs.raw, ro_sh)
         finally:

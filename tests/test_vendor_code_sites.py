@@ -339,6 +339,20 @@ def test_a_refused_change_of_an_attribute(
     assert named(code)
 
 
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [*VENDOR_OR_UNDEFINED, (GENERAL, "xfail"), (int(ck.CKR_SESSION_READ_ONLY), "pass")],
+)
+def test_a_refused_copy_in_a_read_only_session_was_no_valid_request(
+    monkeypatch: pytest.MonkeyPatch, code: int, wanted: str
+) -> None:
+    _change_in_a_read_only_session(monkeypatch, None)
+    monkeypatch.setattr("pkcs11_check.raw.recipes.copy_object", refusing(code, "C_CopyObject"))
+    test = ro_session.TestROTokenObjectMutation().test_copy_token_object_in_ro_as_token_fails
+    assert outcome(lambda: test(SimpleNamespace(raw=object(), sh=1, slot_id=0))) == wanted
+    assert named(code) or wanted == "pass"
+
+
 @pytest.mark.parametrize(("code", "wanted"), [(VENDOR, "xfail"), (UNDEFINED, "pass")])
 def test_a_refused_key_for_a_read_only_test(code: int, wanted: str) -> None:
     """The caller raises for every code that this helper leaves alone."""
