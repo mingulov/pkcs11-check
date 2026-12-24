@@ -530,7 +530,7 @@ jobs:
         shell: pwsh
         run: |
           $files = uv run python -m tests._platform_files platform
-          uv run pytest $files -q --tb=short --timeout=120 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=100 --junitxml=meta.xml
+          uv run pytest $files -q --tb=short --timeout=120 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 --junitxml=meta.xml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run python scripts/check_run_floor.py meta.xml 5000
 
