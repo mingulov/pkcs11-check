@@ -473,6 +473,7 @@ from pkcs11_check.core.characterization.profile_auth import (
 from pkcs11_check.core.child_progress import (
     CUT_OFF_TYPE,
     PROGRESS_ENV,
+    after_tests,
     progress_file_for,
     running_test,
     settle,
@@ -1272,6 +1273,9 @@ def _setup_counters_durability(
         resolved: str | None = stored_dir
     else:
         resolved = env_dir or None
+    if resolved is not None:
+        # Children get this path, and a module may change their working directory.
+        resolved = os.path.abspath(resolved)
     _ACTIVE_COUNTERS_DIR = Path(resolved) if resolved else None
     if resolved is None:
         return pending_units
@@ -1822,6 +1826,47 @@ def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> li
     ]
 
 
+#: Least time a test process gets after its last test: a module may need a while to close,
+#: however short the limit of a single test is.
+_AFTER_TESTS_MIN_SECONDS = 60
+
+
+def _wait_for_child(
+    proc: subprocess.Popen[bytes],
+    timeout: float,
+    cmd: list[str],
+    env: Mapping[str, str] | None,
+) -> None:
+    """``proc.wait`` with a shorter limit once the test process says that no test is left.
+
+    Raises ``subprocess.TimeoutExpired`` as ``wait`` does. The limit after the tests is
+    twice the per-test ``--timeout`` and at least :data:`_AFTER_TESTS_MIN_SECONDS`; without
+    that option or a progress file there is the one limit only.
+    """
+    progress = (env or {}).get(PROGRESS_ENV)
+    try:
+        per_test = float(_extract_option_value(cmd, "--timeout") or 0)
+    except ValueError:
+        per_test = 0
+    if not progress or per_test <= 0:
+        proc.wait(timeout=timeout)
+        return
+    deadline = time.monotonic() + timeout
+    limited = False
+    while True:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            proc.wait(timeout=min(1.0, remaining))
+            return
+        except subprocess.TimeoutExpired:
+            if remaining <= 1.0:
+                raise
+        if not limited and after_tests(Path(progress)):
+            limited = True
+            grace = max(2 * per_test, _AFTER_TESTS_MIN_SECONDS)
+            deadline = min(deadline, time.monotonic() + grace)
+
+
 def _run_subprocess_tee(
     cmd: list[str],
     *,
@@ -1863,22 +1908,27 @@ def _run_subprocess_tee(
 
     def _pump(stream: IO[bytes], buf: _BoundedCapture, is_stdout: bool) -> None:
         display_filter = _QuietDisplayFilter() if quiet_unit_display else None
+        display_gone = False
         try:
             while True:
                 chunk = stream.read1(8192) if hasattr(stream, "read1") else stream.read(8192)
                 if not chunk:
                     break
                 buf.write(chunk)
+                if display_gone:
+                    continue
                 target: Any = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
-                with console_lock:
-                    if display_filter is None:
-                        target.write(chunk)
-                    else:
-                        shown = display_filter.feed(chunk)
+                shown = chunk if display_filter is None else display_filter.feed(chunk)
+                try:
+                    with console_lock:
                         if shown:
                             target.write(shown)
-                    if lane is None:
-                        target.flush()
+                        if lane is None:
+                            target.flush()
+                except (OSError, ValueError):
+                    # Our own output is closed or full. The test process must not notice:
+                    # it would end when nobody reads its pipe any more.
+                    display_gone = True
         except (OSError, ValueError):
             # stream closed underneath us (e.g. proc.kill on the timeout path).
             pass
@@ -1915,7 +1965,7 @@ def _run_subprocess_tee(
     deadline = time.monotonic() + wait_timeout
     timed_out = False
     try:
-        proc.wait(timeout=wait_timeout)
+        _wait_for_child(proc, wait_timeout, cmd, env)
     except subprocess.TimeoutExpired:
         # The child is still running at the deadline -- a genuine timeout. Kill
         # the whole tree (F-022) and reap it (never leave a zombie behind, R5),

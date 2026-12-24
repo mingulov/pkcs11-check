@@ -55,6 +55,7 @@ from ctypes import byref
 from typing import Any
 
 from pkcs11_check.core.call_counters import note_lost_probe
+from pkcs11_check.core.child_output import child_output
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     TargetNotConfirmedError,
@@ -517,24 +518,22 @@ def _session_object_isolation(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     try:
         with os.fdopen(params_fd, "w", encoding="utf-8") as fh:
             json.dump(child_params, fh)
-        proc = subprocess.Popen(
-            _isolation_child_argv(params_path),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=child_env,
-        )
-        try:
-            out, err = proc.communicate(timeout=_ISOLATION_CHILD_TIMEOUT_S)
-            timed_out = False
-        except subprocess.TimeoutExpired as exc:
-            proc.kill()
-            rest_out, rest_err = proc.communicate()
-            out = _stream_text(exc.stdout) + (rest_out or "")
-            err = _stream_text(exc.stderr) + (rest_err or "")
-            timed_out = True
+        with child_output() as files:
+            proc = subprocess.Popen(
+                _isolation_child_argv(params_path),
+                stdout=files.stdout,
+                stderr=files.stderr,
+                env=child_env,
+            )
+            try:
+                out, err = files.decoded(proc.communicate(timeout=_ISOLATION_CHILD_TIMEOUT_S))
+                timed_out = False
+            except subprocess.TimeoutExpired as exc:
+                proc.kill()
+                rest_out, rest_err = files.decoded(proc.communicate())
+                out = _stream_text(exc.stdout) + rest_out
+                err = _stream_text(exc.stderr) + rest_err
+                timed_out = True
         # Fold the grandchild's C_* traffic into this probe child's globals; a
         # grandchild whose counters never arrived (crash/timeout/corrupt) counts
         # one lost probe (fw#73). The legacy accumulators this also updates are

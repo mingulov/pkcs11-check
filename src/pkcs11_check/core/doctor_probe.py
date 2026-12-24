@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.crash_codes import (
     crash_detail_name,
     ctypes_access_violation_code,
@@ -336,32 +337,31 @@ def run_login_probe_subprocess(
         cmd.extend(["--expected-slot-id", str(expected_slot_id)])
     if fresh_public_session:
         cmd.append("--fresh-public-session")
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-    )
-    raw_pid = getattr(process, "pid", None)
-    child_pid = raw_pid if isinstance(raw_pid, int) else None
-    try:
-        raw_out, raw_err = process.communicate(timeout=timeout)
-        returncode: int | None = process.returncode
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        # Reap without draining: wait() cannot hang on grandchildren-held
-        # pipes the way a second communicate() could (R18-5 hang class).
-        process.kill()
-        returncode = process.wait()
-        raw_out, raw_err = b"", b""
-        timed_out = True
-    except KeyboardInterrupt:
-        # run() parity: Ctrl-C kills the direct child instead of orphaning
-        # it; the interrupt propagates (no verdict on an aborted probe).
-        process.kill()
-        process.wait()
-        raise
-    # Binary pipes: stderr is scrubbed as raw bytes first (decoding
+    # Output goes to files, so a process that the module leaves behind cannot
+    # hold back the verdict of a probe that has ended.
+    with child_output() as files:
+        process = subprocess.Popen(cmd, stdout=files.stdout, stderr=files.stderr, env=env)
+        raw_pid = getattr(process, "pid", None)
+        child_pid = raw_pid if isinstance(raw_pid, int) else None
+        try:
+            raw_out, raw_err = (
+                value.encode() if isinstance(value, str) else value
+                for value in files.read(process.communicate(timeout=timeout))
+            )
+            returncode: int | None = process.returncode
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            process.kill()
+            returncode = process.wait()
+            raw_out, raw_err = b"", b""
+            timed_out = True
+        except KeyboardInterrupt:
+            # run() parity: Ctrl-C kills the direct child instead of orphaning
+            # it; the interrupt propagates (no verdict on an aborted probe).
+            process.kill()
+            process.wait()
+            raise
+    # Bytes: stderr is scrubbed as raw bytes first (decoding
     # would mangle exotic PINs past exact-match); stdout parses intact
     # (scrubbing it would rewrite JSON structure, including the verdict
     # status) and only its diagnostic detail is scrubbed after parsing.

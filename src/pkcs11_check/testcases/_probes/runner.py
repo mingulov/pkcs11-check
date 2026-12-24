@@ -70,6 +70,7 @@ from pkcs11_check.core.call_counters import (
     note_probe_spawned,
     registration_info,
 )
+from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
     CleanupEvidenceState,
@@ -94,21 +95,6 @@ from pkcs11_check.testcases._subprocess_preamble import (
     ingest_subprocess_coverage,
 )
 from pkcs11_check.testcases._unjudged_refusal import note_uses_in_probe
-
-
-def _as_text(stream: str | bytes | None) -> str:
-    """Decode a possibly-bytes subprocess stream to text.
-
-    ``TimeoutExpired.stdout`` / ``.stderr`` can be ``bytes`` even when
-    ``subprocess.run`` is called with ``text=True``; the exception is raised
-    mid-``communicate()`` before decoding completes.  This mirrors the same
-    helper in ``_subprocess_preamble.py``.
-    """
-    if stream is None:
-        return ""
-    if isinstance(stream, bytes):
-        return stream.decode(errors="replace")
-    return stream
 
 
 @dataclass(frozen=True)
@@ -1050,20 +1036,22 @@ def run_probe(
             json.dump(payload, fh)
 
         cmd = [sys.executable, "-u", "-m", f"pkcs11_check.testcases._probes.{probe}", params_path]
-        # Popen + communicate, mirroring subprocess.run exactly
-        # (same kwargs, same TimeoutExpired kill/reap/partial semantics
-        # including the Windows re-collect): run() drops the child pid,
-        # but the spawn record below needs it.
-        with subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            # F18: provider bytes on the pipe must not cost the markers.
-            errors="replace",
-            env=env,
-        ) as proc:
+        # Popen, not subprocess.run: the spawn record below needs the child pid.
+        # Output goes to files, so a process that the module leaves behind cannot
+        # turn a finished probe into a timeout.
+        with (
+            child_output() as files,
+            subprocess.Popen(
+                cmd,
+                stdout=files.stdout,
+                stderr=files.stderr,
+                text=True,
+                encoding="utf-8",
+                # F18: provider bytes must not cost the markers.
+                errors="replace",
+                env=env,
+            ) as proc,
+        ):
             if probe_sidecar is not None:
                 # Durable spawn record before the child can flush
                 # (#88R22-4): a supervisor killed before its child
@@ -1080,29 +1068,19 @@ def run_probe(
                         birth=birth_token_for_pid(proc.pid),
                     )
                 except (ValueError, CounterPersistenceError):
-                    # Reap without draining (#88R23-6): communicate()
-                    # waits for pipe EOF, which a grandchild holding an
-                    # inherited pipe delays past the probe timeout. The
-                    # output is discarded (we raise), so wait() suffices
-                    # on every platform (unlike the timeout path, which
-                    # mirrors run()'s partial-output capture).
+                    # The output is discarded (we raise).
                     proc.kill()
                     proc.wait()
                     raise
             try:
-                out, err = proc.communicate(timeout=timeout)
+                out, err = files.decoded(proc.communicate(timeout=timeout))
                 rc = proc.returncode
             except subprocess.TimeoutExpired as exc:
-                # TimeoutExpired.stdout/.stderr can be bytes even with text=True
-                # (raised mid-communicate() before decoding) -- use _as_text (I8).
                 proc.kill()
-                if sys.platform == "win32":
-                    exc.stdout, exc.stderr = proc.communicate()
-                else:
-                    proc.wait()
+                proc.wait()
                 timed_out = True
-                out = _as_text(exc.stdout)
-                err = _as_text(exc.stderr) + f"\n{SUBPROCESS_TIMEOUT_MARKER}:{timeout}s\n"  # I8
+                out, err = files.decoded((exc.stdout, exc.stderr))
+                err += f"\n{SUBPROCESS_TIMEOUT_MARKER}:{timeout}s\n"  # I8
                 rc = SUBPROCESS_TIMEOUT_RC
 
         # A non-negative exit code alone cannot tell "the module called exit() from inside

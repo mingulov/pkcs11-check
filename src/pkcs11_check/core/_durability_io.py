@@ -135,7 +135,7 @@ def counters_dir_for_state(state_file: Path | str) -> Path:
     allocate :func:`counters_run_dir_for_state` instead, so a fresh run
     can never absorb a dead series' evidence through a reused directory.
     """
-    state_path = Path(state_file)
+    state_path = Path(state_file).absolute()
     return state_path.with_name(f"{state_path.name}.counters")
 
 
@@ -148,7 +148,9 @@ def counters_run_dir_for_state(state_file: Path | str, nonce: str) -> Path:
     entry. Resume reuses the state's recorded dir; fresh runs allocate a
     new one and retire the previous series' dir with its state.
     """
-    state_path = Path(state_file)
+    # Absolute: the children get this path, and a module may change their
+    # working directory.
+    state_path = Path(state_file).absolute()
     return state_path.with_name(f"{state_path.name}.counters.{nonce}")
 
 
