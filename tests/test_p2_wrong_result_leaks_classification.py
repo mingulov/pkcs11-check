@@ -35,7 +35,7 @@ class _RawSession:
 
 
 def _patch_gcm(monkeypatch: pytest.MonkeyPatch, *, decrypt_result: Any) -> None:
-    monkeypatch.setattr(tcv, "_import_aes_key_raw", lambda *_a, **_k: 5)
+    monkeypatch.setattr(tcv, "secret_key_for_mechanism", lambda *a, **_k: (5, a[3]))
     monkeypatch.setattr(tcv, "destroy_quietly", lambda *_a, **_k: None)
 
     def _decrypt(*_a: Any, **_k: Any) -> bytes:

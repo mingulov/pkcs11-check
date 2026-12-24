@@ -20,12 +20,10 @@ from pkcs11_check.raw.recipes import (
     digest_single,
     encrypt_single,
     gen_aes_key,
-    import_secret_key,
     sign_single,
     verify_single,
 )
 from pkcs11_check.raw.types_std import (
-    CKA_ALLOWED_MECHANISMS,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -35,8 +33,6 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE,
     CKK_AES,
-    CKK_GENERIC_SECRET,
-    CKK_SHA256_HMAC,
     CKM_AES_CBC,
     CKM_AES_ECB,
     CKM_SHA256,
@@ -59,7 +55,11 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._generated_key import readable_instead, secret_key_with_known_value
+from pkcs11_check.testcases._generated_key import (
+    HMAC_SHA256_FORMS,
+    readable_instead,
+    secret_key_for_mechanism,
+)
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -143,19 +143,8 @@ def _import_aes_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
     """Import AES key bytes; return the handle and the value of the key."""
     _require_mechanism(rs, "AES_ECB")
     try:
-        attrs = {
-            CKA_ENCRYPT: True,
-            CKA_DECRYPT: True,
-            CKA_TOKEN: False,
-            CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
-        }
-        return secret_key_with_known_value(
-            rs,
-            lambda: import_secret_key(rs.raw, rs.sh, CKK_AES, key_bytes, attrs=attrs),
-            key_type=CKK_AES,
-            value=key_bytes,
-            attrs=attrs,
-        )
+        attrs = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False}
+        return secret_key_for_mechanism(rs, CKM_AES_ECB, CKK_AES, key_bytes, attrs)
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,
@@ -168,7 +157,7 @@ def _import_aes_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
 def _import_hmac_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
     _require_mechanism(rs, "SHA256_HMAC")
     last_reject: AssertionError | None = None
-    for key_type in (CKK_SHA256_HMAC, CKK_GENERIC_SECRET):
+    for listed, key_type in HMAC_SHA256_FORMS:
         try:
             handle = create_object(
                 rs.raw,
@@ -180,7 +169,7 @@ def _import_hmac_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
                     CKA_SIGN: True,
                     CKA_TOKEN: False,
                     CKA_SENSITIVE: False,
-                    CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
+                    **listed,
                 },
             )
             return handle, key_bytes
@@ -192,11 +181,10 @@ def _import_hmac_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
         attrs = {
             CKA_SIGN: True,
             CKA_TOKEN: False,
-            CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
         }
-        for key_type in (CKK_SHA256_HMAC, CKK_GENERIC_SECRET):
+        for listed, key_type in HMAC_SHA256_FORMS:
             made = readable_instead(
-                rs, last_reject, key_type=key_type, size=len(key_bytes), attrs=attrs
+                rs, last_reject, key_type=key_type, size=len(key_bytes), attrs={**attrs, **listed}
             )
             if made is not None:
                 return made

@@ -11,9 +11,14 @@ import pytest
 
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.recipes import told_attribute
 from pkcs11_check.raw.rv import CkrAssertionError, ever_accepted, expect_rv
 from pkcs11_check.testcases import _generated_key as gk
-from pkcs11_check.testcases._import_negotiation import RefusedImportError
+from pkcs11_check.testcases._import_negotiation import (
+    RefusedImportError,
+    reset_import_negotiation_cache,
+)
+from tests._scripted_objects import Attributes, ObjectStore, session, ulong
 
 
 @pytest.fixture(autouse=True)
@@ -257,3 +262,52 @@ def test_copy_identity_legs_never_take_a_generated_source(
 
     with pytest.raises(pytest.xfail.Exception, match="copy-mutability source setup"):
         getattr(test_keymgmt.TestCopyForbiddenMutation(), leg)(SimpleNamespace(raw=None, sh=1))
+
+
+class _Lists(ObjectStore):
+    """Refuses a list of allowed mechanisms, or a key without one, or every import."""
+
+    def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+        listed = int(ck.CKA_ALLOWED_MECHANISMS) in attributes
+        if operation == "C_CreateObject" and self.fault == "no-import":
+            return int(ck.CKR_TEMPLATE_INCONSISTENT)
+        if listed == (self.fault in ("no-list", "no-import")) and self.fault:
+            return int(ck.CKR_ATTRIBUTE_TYPE_INVALID)
+        if operation == "C_GenerateKey":
+            attributes[int(ck.CKA_VALUE)] = b"g" * 32
+        return super().add(attributes, out, operation)
+
+
+@pytest.mark.parametrize(
+    ("fault", "value", "notes", "listed"),
+    [
+        ("", b"i" * 32, 0, True),
+        ("needs-list", b"i" * 32, 0, True),
+        ("no-list", b"i" * 32, 1, False),
+        ("no-import", b"g" * 32, 1, False),
+    ],
+)
+def test_a_module_that_refuses_the_list_of_mechanisms_gets_a_key_without_it(
+    monkeypatch: pytest.MonkeyPatch, fault: str, value: bytes, notes: int, listed: bool
+) -> None:
+    monkeypatch.setattr(gk, "told_attribute", told_attribute)
+    reset_import_negotiation_cache()
+    module = _Lists(fault)
+    uses = {ck.CKA_ENCRYPT: True, ck.CKA_TOKEN: False}
+    key, got = gk.secret_key_for_mechanism(
+        session(module), ck.CKM_AES_ECB, ck.CKK_AES, b"i" * 32, uses
+    )
+    assert got == value and len(compliance.get_notes()) == notes
+    made = module.objects[key].get(int(ck.CKA_ALLOWED_MECHANISMS))
+    assert made == (ulong(ck.CKM_AES_ECB) if listed else None)
+    reset_import_negotiation_cache()
+
+
+def test_a_module_that_takes_no_key_at_all_keeps_the_verdict_of_the_import() -> None:
+    reset_import_negotiation_cache()
+    module = _Lists()
+    module.add = lambda *_args: int(ck.CKR_TEMPLATE_INCONSISTENT)  # type: ignore[method-assign]
+    with pytest.raises(RefusedImportError):
+        gk.secret_key_for_mechanism(session(module), ck.CKM_AES_ECB, ck.CKK_AES, b"i" * 32, {})
+    assert compliance.get_notes() == []
+    reset_import_negotiation_cache()
