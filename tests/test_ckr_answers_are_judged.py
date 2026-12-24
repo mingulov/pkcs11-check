@@ -18,8 +18,10 @@ from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKM_SHA256,
     CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -40,6 +42,7 @@ from pkcs11_check.testcases._probes import (
 )
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.ckr import (
+    test_ckr_codes,
     test_ckr_destructive,
     test_ckr_dual,
     test_ckr_general,
@@ -580,3 +583,34 @@ def test_ciphertext_of_a_mode_that_cannot_decrypt(monkeypatch: pytest.MonkeyPatc
     rs = SimpleNamespace(raw=None, sh=1, has_mechanism_flag=lambda *_args: False)
 
     test_ckr_dual.TestOperationStateWrapper().test_encrypt_twice_succeeds(rs)
+
+
+@pytest.mark.parametrize(
+    ("rv", "length", "verdict"),
+    [
+        (int(CKR_ATTRIBUTE_TYPE_INVALID), 0, "pass"),
+        (int(CKR_OK), CK_ULONG(CK_UNAVAILABLE_INFORMATION).value, "pass"),
+        (int(CKR_OK), 0xFFFFFFFF >> 1, "error"),
+        (int(CKR_OK), 0, "error"),
+    ],
+)
+def test_length_of_an_unknown_attribute(
+    monkeypatch: pytest.MonkeyPatch, rv: int, length: int, verdict: str
+) -> None:
+    """The length says "not available" with every bit of a CK_ULONG, however long that is."""
+
+    def read(_session: int, _key: int, attributes: Any, _count: int) -> int:
+        attributes[0].ulValueLen = length
+        return rv
+
+    monkeypatch.setattr(test_ckr_codes, "gen_aes_key_or_xfail", lambda *_args: 3)
+    monkeypatch.setattr(test_ckr_codes, "destroy_quietly", lambda *_args: None)
+    rs = SimpleNamespace(raw=SimpleNamespace(C_GetAttributeValue=read), sh=1)
+
+    try:
+        answer = _verdict(
+            lambda: test_ckr_codes.TestCKRAttributeErrors().test_ckr_attribute_type_invalid(rs)
+        )
+    except AssertionError:
+        answer = "error"
+    assert answer == verdict
