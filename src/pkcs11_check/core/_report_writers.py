@@ -6,6 +6,7 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from xml.etree import ElementTree as ET  # nosec B405
 if TYPE_CHECKING:
     from pkcs11_check.core.test_selection import CaseSelection
 
+from pkcs11_check.core._file_replace import write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
 )
@@ -381,7 +383,7 @@ def write_isolated_json_report(
         unfinished_tests=unfinished_tests,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_whole_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     return payload
 
 
@@ -1520,7 +1522,7 @@ def write_isolated_junit_report(
 
     tree = ET.ElementTree(suite)
     ET.indent(tree, space="  ")
-    tree.write(path, encoding="utf-8", xml_declaration=True)
+    _write_whole_xml(path, tree)
 
 
 # Outcomes rendering as a JUnit <error>: hard infrastructure-level
@@ -1530,6 +1532,13 @@ _JUNIT_ERROR_OUTCOMES = frozenset({"error", "crashed", "timeout", "crash_limited
 # Outcomes rendering as a JUnit <skipped>: genuine skips plus expected
 # failures (pytest junitxml tradition: xfail -> skipped).
 _JUNIT_SKIPPED_OUTCOMES = frozenset({"skipped", "xfailed"})
+
+
+def _write_whole_xml(path: Path, tree: ET.ElementTree[Any]) -> None:
+    """``tree.write``, but a report that does not fit on the disk leaves the old file."""
+    buffer = io.BytesIO()
+    tree.write(buffer, encoding="utf-8", xml_declaration=True)
+    write_whole_text(path, buffer.getvalue().decode("utf-8"))
 
 
 def append_junit_incomplete_case(path: Path, message: str) -> bool:
@@ -1554,7 +1563,7 @@ def append_junit_incomplete_case(path: Path, message: str) -> bool:
     ET.SubElement(case, "error", {"type": "incomplete", "message": message})
     for name, total in totals.items():
         suite.set(name, str(total))
-    tree.write(path, encoding="utf-8", xml_declaration=True)
+    _write_whole_xml(path, tree)
     return True
 
 
@@ -1773,7 +1782,7 @@ def write_junit_from_results_payload(
     path.parent.mkdir(parents=True, exist_ok=True)
     tree = ET.ElementTree(suite)
     ET.indent(tree, space="  ")
-    tree.write(path, encoding="utf-8", xml_declaration=True)
+    _write_whole_xml(path, tree)
 
 
 def write_isolated_report(
