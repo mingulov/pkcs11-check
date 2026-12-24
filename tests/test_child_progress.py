@@ -138,10 +138,21 @@ def pytest_sessionfinish(session):
     if "{phase}" == "finalize": os._exit(int(Path(session.items[0].path).stem[-1]))
 """
 
+# As on Windows when the tests and the working folder are on two drives.
+NO_FILE_IN_IDS = """
+def pytest_itemcollected(item): item._nodeid = "::" + item.name
+"""
 
-def _run_phase(tmp_path: Path, phase: str) -> tuple[int, dict[int, dict[str, Any]]]:
-    """Run a file for each of the exit codes 1 to 5; return the results by exit code."""
-    (tmp_path / "conftest.py").write_text(FINALIZE.replace("{phase}", phase), encoding="utf-8")
+
+def _run_phase(
+    tmp_path: Path, phase: str, conftest: str = ""
+) -> tuple[int, dict[int, dict[str, Any]]]:
+    """Run a file for each of the exit codes 1 to 5; return the results by exit code.
+
+    The code comes from the file name in the target of a unit, so each result is of its file.
+    """
+    conftest += FINALIZE.replace("{phase}", phase)
+    (tmp_path / "conftest.py").write_text(conftest, encoding="utf-8")
     targets = [tmp_path / f"test_code{code}.py" for code in range(1, 6)]
     for target in targets:
         target.write_text(PHASES.replace("{phase}", phase), encoding="utf-8")
@@ -162,16 +173,21 @@ def _run_phase(tmp_path: Path, phase: str) -> tuple[int, dict[int, dict[str, Any
     return code, {int(Path(unit["target"]).stem[-1]): unit for unit in units}
 
 
+@pytest.mark.parametrize("conftest", ["", NO_FILE_IN_IDS], ids=["", "no-file-in-ids"])
 @pytest.mark.parametrize("phase", ["setup", "call", "teardown", "finalize"])
-def test_every_exit_code_of_the_module_is_a_crash(tmp_path: Path, phase: str) -> None:
-    code, units = _run_phase(tmp_path, phase)
+def test_every_exit_code_of_the_module_is_a_crash(
+    tmp_path: Path, phase: str, conftest: str
+) -> None:
+    code, units = _run_phase(tmp_path, phase, conftest)
     assert code == 1
     assert _records(tmp_path, "HarnessError") == []
     assert _classified(tmp_path) == ["crash"] * 5
     for number, unit in units.items():
         (test,) = unit["tests"]
-        running = "" if phase == "finalize" else "::test_second"
-        assert test["nodeid"].endswith(f"test_code{number}.py{running}")
+        file, _, running = test["nodeid"].partition("::")
+        assert running == ("" if phase == "finalize" else "test_second")
+        # The id is the one that pytest gives; without a file, the unit still names it.
+        assert Path(file).name == f"test_code{number}.py" or (running and not file)
         assert (test["outcome"], unit["incomplete"]) == ("failed", True)
 
 
@@ -298,11 +314,40 @@ def test_a_process_that_ends_normally_leaves_nothing(progress: Path) -> None:
     assert list(progress.parent.iterdir()) == []
 
 
+def _process_ends() -> None:
+    """Close the file as the system does then: Windows does not delete an open one."""
+    assert child_progress._progress.fd is not None
+    os.close(child_progress._progress.fd)
+    child_progress._progress.fd = None
+
+
+def test_a_file_that_cannot_be_deleted_is_not_read_again(
+    progress: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def in_use(*_args: Any, **_kwargs: Any) -> None:
+        raise PermissionError(13, "in use")
+
+    child_progress.note_test("a.py::one")
+    _process_ends()
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", in_use)
+        child_progress.settle(progress)
+        assert child_progress.running_test(_read(progress)) == "a.py::one"
+    progress.write_text("", encoding="utf-8")
+    child_progress.settle(progress)
+    assert _read(progress) == []
+
+
+def _read(log: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
 def test_the_running_test_is_the_culprit_after_a_cut_line(progress: Path) -> None:
     finished = {"$report_type": "TestReport", "nodeid": "a.py::one", "when": "teardown"}
     progress.write_text(json.dumps(finished) + '\n{"$report_ty', encoding="utf-8")
     child_progress.note_test("a.py::a_long_name")
     child_progress.note_test("a.py::two")
+    _process_ends()
     child_progress.settle(progress)
     assert _analyze_report_jsonl(progress)[1:3] == ("a.py::two", ["a.py::one"])
     assert not child_progress.progress_file_for(progress).exists()
@@ -312,6 +357,7 @@ def test_no_test_is_blamed_between_tests(progress: Path) -> None:
     child_progress.note_test("a.py::one")
     child_progress.note_test(None)
     child_progress.note_module_load()
+    _process_ends()
     child_progress.settle(progress)
     assert json.loads(progress.read_text(encoding="utf-8")) == {
         "$report_type": child_progress.CUT_OFF_TYPE,

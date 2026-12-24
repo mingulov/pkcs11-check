@@ -108,8 +108,11 @@ def settle(report_path: Path) -> None:
         state = json.loads(path.read_bytes().split(b"\n", 1)[0])
     except (OSError, ValueError):
         state = None
-    with contextlib.suppress(OSError):
+    try:
         path.unlink(missing_ok=True)
+    except OSError:  # Windows does not delete a file that another program has open
+        with contextlib.suppress(OSError):
+            os.truncate(path, 0)  # nobody reads this state a second time
     if not isinstance(state, dict):
         return
     record: dict[str, Any] = {
