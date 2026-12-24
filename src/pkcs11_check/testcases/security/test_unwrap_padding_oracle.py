@@ -54,7 +54,12 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import attr_or_record, refusal_for
-from pkcs11_check.testcases.conftest import gen_rsa_keypair_or_xfail, skip_unless_mechanism_flag
+from pkcs11_check.testcases.conftest import (
+    classify_refusal,
+    gen_rsa_keypair_or_xfail,
+    is_refusal_without_a_reason,
+    skip_unless_mechanism_flag,
+)
 from pkcs11_check.testcases.security._leak_statistics import tells_apart
 from pkcs11_check.testcases.security.test_padding_oracle import (
     _read_rsa_public_numbers_or_xfail,
@@ -188,9 +193,16 @@ def _unwrap(rs: Any, key: int, ciphertext: bytes, attrs: Mapping[Any, Any]) -> _
     return _Attempt(rv, None, length if isinstance(length, int) else None)
 
 
+def _control_to_judge(first: _Attempt, last: _Attempt) -> _Attempt:
+    """Another template is an answer to a refusal of the first one, not to an error."""
+    return first if last.rv != CKR_OK or is_refusal_without_a_reason(first.rv) else last
+
+
 def _judge_control(attempt: _Attempt, expected: bytes, *, when: str) -> None:
     """A correct block must unwrap to its key."""
     label = f"CKM_RSA_PKCS: unwrap of a correct block {when}"
+    if not (is_standard_ckr(attempt.rv) or is_vendor_defined_ckr(attempt.rv)):
+        classify_refusal(attempt.rv, label=label, **_COMMON)
     if attempt.rv != CKR_OK:
         xfail_as(
             "not_operational",
@@ -387,6 +399,6 @@ def test_unwrap_does_not_tell_how_the_padding_is_bad(p11_raw_session: Any) -> No
     finally:
         destroy_quietly(rs.raw, rs.sh, public)
         destroy_quietly(rs.raw, rs.sh, private)
-    _judge_control(first if control.rv != CKR_OK else control, value, when="before the bad ones")
+    _judge_control(_control_to_judge(first, control), value, when="before the bad ones")
     _judge_codes_and_keys(samples, repeats)
     _judge_control(after, value, when="after the bad ones")

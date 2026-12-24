@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 import pytest
 
@@ -123,6 +123,18 @@ _KEY_SIZES_UNUSED = frozenset(
 )
 
 
+def _bad_limits(name: str, low: int, high: int, why: str) -> NoReturn:
+    fail_as(
+        "self_contradiction",
+        kind="metadata",
+        label=f"{name}:key-sizes",
+        operation="C_GetMechanismInfo",
+        mechanism=name,
+        actual=f"{low}..{high}",
+        summary=f"{name}: key sizes from {low} to {high}: {why}",
+    )
+
+
 class TestMechanismInfo:
     def test_mechanism_info_has_key_sizes(self, p11_raw_session: Any) -> None:
         """Mechanism info reports min/max key sizes."""
@@ -168,24 +180,27 @@ class TestMechanismInfo:
             get_mechanism_info(rs.raw, rs.slot_id, mech)
 
     def test_aes_key_sizes(self, p11_raw_session: Any) -> None:
-        """AES mechanism reports correct key size range."""
+        """The limits of AES-CBC, in bytes, allow an AES key. One size is enough."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         if CKM_AES_CBC not in mechanisms:
             pytest.skip("AES_CBC not supported")
         info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_CBC, require_written=True)
-        assert info["min_key_size"] <= 16  # 128 bits = 16 bytes
-        assert info["max_key_size"] >= 32  # 256 bits = 32 bytes
+        low, high = info["min_key_size"], info["max_key_size"]
+        if not any(low <= size <= high for size in (16, 24, 32)):
+            _bad_limits("CKM_AES_CBC", low, high, "no AES key of 16, 24 or 32 bytes fits")
 
     def test_rsa_key_sizes(self, p11_raw_session: Any) -> None:
-        """RSA mechanism reports reasonable key size range."""
+        """The limits of RSA, in bits, make sense. A token may support large keys only."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         if CKM_RSA_PKCS not in mechanisms:
             pytest.skip("RSA_PKCS not supported")
         info = get_mechanism_info(rs.raw, rs.slot_id, CKM_RSA_PKCS, require_written=True)
-        assert info["min_key_size"] <= 2048
-        assert info["max_key_size"] >= 2048
+        low, high = info["min_key_size"], info["max_key_size"]
+        # No RSA key has less than 512 bits: such limits are a number of bytes.
+        if low > high or high < 1024 or (high < 2048 and low < 512):
+            _bad_limits("CKM_RSA_PKCS", low, high, "these are no limits in bits of an RSA key")
 
 
 class TestMechanismCategories:
@@ -208,7 +223,7 @@ class TestMechanismCategories:
         _require_witness("asymmetric", mechanisms)
 
     def test_mechanism_count_reasonable(self, p11_raw_session: Any) -> None:
-        """Module reports a reasonable number of mechanisms (>10)."""
+        """The token lists a mechanism. How many is its own choice."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        assert len(mechanisms) > 10
+        assert len(mechanisms) > 0

@@ -6,7 +6,14 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import classify, set_mechanism, set_params, xfail_as
+from pkcs11_check.classification import (
+    Classification,
+    classify,
+    raise_strongest,
+    set_mechanism,
+    set_params,
+    xfail_as,
+)
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     import_secret_key,
@@ -64,6 +71,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._typed_key import typed_key_fault
 from pkcs11_check.testcases.conftest import (
     is_known_error,
     reject_or_classify,
@@ -303,6 +311,7 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
     saw_permanent_rejection = False
     last_exc_msg = ""
     last_exc: CkrAssertionError | None = None
+    faults: list[Classification] = []
     for kt in (vec["_key_type"], vec["_fallback_type"]):
         try:
             key = import_secret_key(
@@ -325,6 +334,9 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
                 raise
             last_exc = exc
             last_exc_msg = str(exc)
+            fault = typed_key_fault(exc, kt)
+            if fault is not None:
+                faults.append(fault)
             if is_known_error(exc, _HMAC_KEY_IMPORT_UNSUPPORTED_CKRS):
                 saw_permanent_rejection = True
             continue
@@ -366,6 +378,7 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
             label=f"HMAC:{vec_id}",
             kind="crypto",
         )
+        raise_strongest(faults)
         return
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
@@ -387,3 +400,4 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
             source=vec.get("_source"),
             vector_id=vec.get("_vector_id"),
         )
+    raise_strongest(faults)

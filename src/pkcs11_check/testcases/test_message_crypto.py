@@ -112,9 +112,15 @@ def _one_message(functions: list[str]) -> list[str]:
 
 
 def _require_message_functions(rs: Any, *functions: str) -> None:
-    """Call this after the check of the flags that promise ``functions``."""
+    """Call this after the check of the flags that promise ``functions``.
+
+    A function table too old to have the function proves nothing about the token.
+    """
+    tabled = getattr(rs.raw, "selected_function_list_names", None)
     for name in functions:
         if not hasattr(rs.raw, name):
+            if callable(tabled) and name not in tabled():
+                pytest.skip(f"the function table of the module is too old for {name}")
             xfail_as(
                 "not_operational",
                 kind="metadata",

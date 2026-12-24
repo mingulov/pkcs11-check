@@ -24,7 +24,7 @@ from typing import Any, Literal, NoReturn
 import pytest
 from _pytest.outcomes import Skipped, XFailed
 
-from pkcs11_check.classification import classify, fail_as, record_as, xfail_as
+from pkcs11_check.classification import classify, fail_as, raise_strongest, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import mech_simple
@@ -32,8 +32,10 @@ from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKF_DECAPSULATE,
     CKF_DECRYPT,
     CKF_DIGEST,
+    CKF_ENCAPSULATE,
     CKF_ENCRYPT,
     CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
@@ -47,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases.conftest import classify_refusal
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
     generate_key_for_encrypt,
@@ -99,6 +102,19 @@ _MECH_FLAG_NAMES: dict[int, str] = {
     0x10000000: "CKF_ENCAPSULATE",
     0x20000000: "CKF_DECAPSULATE",
     0x80000000: "CKF_EXTENSION",
+}
+
+
+#: Functions that newer tables or many modules leave out, by the flag that promises them.
+_FLAG_FUNCTIONS: dict[int, tuple[str, ...]] = {
+    int(CKF_SIGN_RECOVER): ("C_SignRecoverInit", "C_SignRecover"),
+    int(CKF_VERIFY_RECOVER): ("C_VerifyRecoverInit", "C_VerifyRecover"),
+    int(CKF_ENCAPSULATE): ("C_EncapsulateKey",),
+    int(CKF_DECAPSULATE): ("C_DecapsulateKey",),
+    int(CKF_MESSAGE_ENCRYPT): ("C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"),
+    int(CKF_MESSAGE_DECRYPT): ("C_MessageDecryptInit", "C_DecryptMessage", "C_MessageDecryptFinal"),
+    int(CKF_MESSAGE_SIGN): ("C_MessageSignInit", "C_SignMessage", "C_MessageSignFinal"),
+    int(CKF_MESSAGE_VERIFY): ("C_MessageVerifyInit", "C_VerifyMessage", "C_MessageVerifyFinal"),
 }
 
 
@@ -345,6 +361,8 @@ def _assert_not_lie(
 ) -> None:
     """Check a flag probe: lie-RVs need valid-key strengthening for a FAIL."""
     if rv is None:
+        if any(init_name in functions for functions in _FLAG_FUNCTIONS.values()):
+            pytest.skip(f"{init_name} is missing: see test_functions_of_the_flags_exist")
         xfail_as(
             "not_operational",
             kind="metadata",
@@ -355,6 +373,13 @@ def _assert_not_lie(
             f"{init_name}",
         )
     if rv not in _LIE_RVCS:
+        classify_refusal(
+            rv,
+            label=f"{entry.mech_name}: {init_name} without a key",
+            allow_ok=True,
+            operation=init_name,
+            mechanism=entry.mech_name,
+        )
         return
     # F-009: the minimal probe (handle 0, NULL params) cannot carry a FAIL
     # alone -- its rejection does not establish behavior with a valid key
@@ -596,3 +621,27 @@ class TestMechFlagBehavioralConformance:
         finally:
             if rv == CKR_OK:
                 _abort_op(p11_module_session, final_name)
+
+    def test_functions_of_the_flags_exist(self, p11_module_session: RawSession) -> None:
+        """A flag promises functions, so the function table must have them."""
+        rs = p11_module_session
+        # An older table has no place for them, which says nothing about the token.
+        absent = rs.raw.missing_function_list_names()
+        records = []
+        for flag, functions in _FLAG_FUNCTIONS.items():
+            missing = [name for name in functions if name in absent]
+            if not missing:
+                continue
+            offered = [name for name in sorted(rs.mechanisms) if rs.has_mechanism_flag(name, flag)]
+            if offered:
+                records.append(
+                    record_as(
+                        "not_operational",
+                        label=f"{_MECH_FLAG_NAMES[flag]} without {', '.join(missing)}",
+                        operation=missing[0],
+                        inherit_mechanism=False,
+                        detail={"mechanisms": offered, "missing": missing},
+                    )
+                )
+        if records:
+            raise_strongest(records)

@@ -990,3 +990,11 @@ def test_multipart_verify_gate_does_not_require_message_sign_flag() -> None:
         "multipart verify",
     )
     assert calls == [int(CKF_MESSAGE_VERIFY), int(CKF_MULTI_MESSAGE)]
+
+
+@pytest.mark.parametrize("tabled", [True, False])
+def test_only_a_table_with_a_place_for_the_function_breaks_a_promise(tabled: bool) -> None:
+    names = {"C_EncryptMessage"} if tabled else set()
+    rs = SimpleNamespace(raw=SimpleNamespace(selected_function_list_names=lambda: names))
+    with pytest.raises(pytest.xfail.Exception if tabled else pytest.skip.Exception):
+        test_message_crypto._require_message_functions(rs, "C_EncryptMessage")

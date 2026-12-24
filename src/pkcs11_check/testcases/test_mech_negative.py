@@ -98,6 +98,7 @@ from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_negative_rv,
     classify_policy_enforcement,
+    classify_refusal,
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -392,16 +393,13 @@ class TestWrongKeyType:
             mech = mech_simple(CKM_AES_ECB)
             # Use the RSA private key handle with an AES mechanism
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), priv)
-            if rv == CKR_OK:
-                classify(
-                    "accepted_invalid",
-                    label="C_EncryptInit(CKM_AES_ECB, RSA_priv)",
-                    operation="C_EncryptInit",
-                    mechanism="CKM_AES_ECB",
-                    expected=(CKR_KEY_TYPE_INCONSISTENT,),
-                    actual=rv,
-                    summary="C_EncryptInit(CKM_AES_ECB, RSA_priv): accepted invalid (CKR_OK)",
-                )
+            classify_refusal(
+                rv,
+                (CKR_KEY_TYPE_INCONSISTENT,),
+                label="C_EncryptInit(CKM_AES_ECB, RSA_priv)",
+                operation="C_EncryptInit",
+                mechanism="CKM_AES_ECB",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -418,16 +416,13 @@ class TestWrongKeyType:
         try:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv == CKR_OK:
-                classify(
-                    "accepted_invalid",
-                    label="C_EncryptInit(CKM_RSA_PKCS, AES_key)",
-                    operation="C_EncryptInit",
-                    mechanism="CKM_RSA_PKCS",
-                    expected=(CKR_KEY_TYPE_INCONSISTENT,),
-                    actual=rv,
-                    summary="C_EncryptInit(CKM_RSA_PKCS, AES_key): accepted invalid (CKR_OK)",
-                )
+            classify_refusal(
+                rv,
+                (CKR_KEY_TYPE_INCONSISTENT,),
+                label="C_EncryptInit(CKM_RSA_PKCS, AES_key)",
+                operation="C_EncryptInit",
+                mechanism="CKM_RSA_PKCS",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -443,16 +438,13 @@ class TestWrongKeyType:
         try:
             mech = mech_simple(CKM_ECDSA)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
-            if rv == CKR_OK:
-                classify(
-                    "accepted_invalid",
-                    label="C_SignInit(CKM_ECDSA, RSA_priv)",
-                    operation="C_SignInit",
-                    mechanism="CKM_ECDSA",
-                    expected=(CKR_KEY_TYPE_INCONSISTENT,),
-                    actual=rv,
-                    summary="C_SignInit(CKM_ECDSA, RSA_priv): accepted invalid (CKR_OK)",
-                )
+            classify_refusal(
+                rv,
+                (CKR_KEY_TYPE_INCONSISTENT,),
+                label="C_SignInit(CKM_ECDSA, RSA_priv)",
+                operation="C_SignInit",
+                mechanism="CKM_ECDSA",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -469,16 +461,13 @@ class TestWrongKeyType:
         try:
             mech = mech_simple(CKM_SHA256_HMAC)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
-            if rv == CKR_OK:
-                classify(
-                    "accepted_invalid",
-                    label="C_SignInit(CKM_SHA256_HMAC, RSA_priv)",
-                    operation="C_SignInit",
-                    mechanism="CKM_SHA256_HMAC",
-                    expected=(CKR_KEY_TYPE_INCONSISTENT,),
-                    actual=rv,
-                    summary="C_SignInit(CKM_SHA256_HMAC, RSA_priv): accepted invalid (CKR_OK)",
-                )
+            classify_refusal(
+                rv,
+                (CKR_KEY_TYPE_INCONSISTENT,),
+                label="C_SignInit(CKM_SHA256_HMAC, RSA_priv)",
+                operation="C_SignInit",
+                mechanism="CKM_SHA256_HMAC",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -495,16 +484,13 @@ class TestWrongKeyType:
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), priv)
-            if rv == CKR_OK:
-                classify(
-                    "accepted_invalid",
-                    label="C_EncryptInit(CKM_AES_ECB, EC_priv)",
-                    operation="C_EncryptInit",
-                    mechanism="CKM_AES_ECB",
-                    expected=(CKR_KEY_TYPE_INCONSISTENT,),
-                    actual=rv,
-                    summary="C_EncryptInit(CKM_AES_ECB, EC_priv): accepted invalid (CKR_OK)",
-                )
+            classify_refusal(
+                rv,
+                (CKR_KEY_TYPE_INCONSISTENT,),
+                label="C_EncryptInit(CKM_AES_ECB, EC_priv)",
+                operation="C_EncryptInit",
+                mechanism="CKM_AES_ECB",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1808,15 +1794,12 @@ class TestMissingPermission:
         try:
             mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv == CKR_OK:
-                classify(
-                    "accepted_invalid",
-                    label="C_EncryptInit with CKA_ENCRYPT=False",
-                    operation="C_EncryptInit",
-                    expected=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
-                    actual=rv,
-                    summary="C_EncryptInit with CKA_ENCRYPT=False: accepted invalid (CKR_OK)",
-                )
+            classify_refusal(
+                rv,
+                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                label="C_EncryptInit with CKA_ENCRYPT=False",
+                operation="C_EncryptInit",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1834,15 +1817,12 @@ class TestMissingPermission:
         try:
             mech = cipher.packed()
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
-            if rv == CKR_OK:
-                classify(
-                    "accepted_invalid",
-                    label="C_DecryptInit with CKA_DECRYPT=False",
-                    operation="C_DecryptInit",
-                    expected=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
-                    actual=rv,
-                    summary="C_DecryptInit with CKA_DECRYPT=False: accepted invalid (CKR_OK)",
-                )
+            classify_refusal(
+                rv,
+                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                label="C_DecryptInit with CKA_DECRYPT=False",
+                operation="C_DecryptInit",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1872,7 +1852,13 @@ class TestMissingPermission:
         try:
             sign_mech = mech_simple(CKM_SHA256_HMAC)
             rv2 = rs.raw.C_SignInit(rs.sh, sign_mech.byref(), key)
-            assert rv2 != CKR_OK, "C_SignInit with CKA_SIGN=False should fail but returned CKR_OK"
+            classify_refusal(
+                rv2,
+                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                label="C_SignInit with CKA_SIGN=False",
+                operation="C_SignInit",
+                mechanism="CKM_SHA256_HMAC",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1901,8 +1887,12 @@ class TestMissingPermission:
         try:
             verify_mech = mech_simple(CKM_SHA256_HMAC)
             rv2 = rs.raw.C_VerifyInit(rs.sh, verify_mech.byref(), key)
-            assert rv2 != CKR_OK, (
-                "C_VerifyInit with CKA_VERIFY=False should fail but returned CKR_OK"
+            classify_refusal(
+                rv2,
+                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                label="C_VerifyInit with CKA_VERIFY=False",
+                operation="C_VerifyInit",
+                mechanism="CKM_SHA256_HMAC",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -1935,15 +1925,12 @@ class TestMissingPermission:
         try:
             wrap_mech = mech_simple(CKM_AES_KEY_WRAP)
             rv = wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key, target_key)
-            if rv == CKR_OK:
-                classify(
-                    "accepted_invalid",
-                    label="C_WrapKey with CKA_WRAP=False",
-                    operation="C_WrapKey",
-                    expected=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
-                    actual=rv,
-                    summary="C_WrapKey with CKA_WRAP=False: accepted invalid (CKR_OK)",
-                )
+            classify_refusal(
+                rv,
+                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                label="C_WrapKey with CKA_WRAP=False",
+                operation="C_WrapKey",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
             destroy_quietly(rs.raw, rs.sh, target_key)
@@ -1997,8 +1984,12 @@ class TestMissingPermission:
                 d_tmpl.count,
                 byref(derived_key),
             )
-            assert rv2 != CKR_OK, (
-                "C_DeriveKey with CKA_DERIVE=False should fail but returned CKR_OK"
+            classify_refusal(
+                rv2,
+                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                label="C_DeriveKey with CKA_DERIVE=False",
+                operation="C_DeriveKey",
+                mechanism="CKM_SHA256_KEY_DERIVATION",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, base_key)

@@ -17,13 +17,17 @@ _FEWEST = 2
 
 
 @contextmanager
-def many_objects(rs: Any, wanted: int, make: Callable[[int], int]) -> Iterator[list[int]]:
+def many_objects[Made: (int, tuple[int, int])](
+    rs: Any, wanted: int, make: Callable[[int], Made], what: str = "objects"
+) -> Iterator[list[Made]]:
     """Give the handles of up to ``wanted`` objects from ``make(index)`` and destroy them.
+
+    ``make`` returns one handle, or the two of a key pair.
 
     PKCS#11 sets no minimum for the number of objects, so a token may run out of memory
     first. The test then uses the objects it got, and a note says how many.
     """
-    handles: list[int] = []
+    handles: list[Made] = []
     try:
         for index in range(wanted):
             try:
@@ -31,7 +35,7 @@ def many_objects(rs: Any, wanted: int, make: Callable[[int], int]) -> Iterator[l
             except CkrAssertionError as exc:
                 if exc.rv not in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY):
                     raise
-                held = f"the token has room for {len(handles)} of {wanted} objects"
+                held = f"the token has room for {len(handles)} of {wanted} {what}"
                 if len(handles) < _FEWEST:
                     xfail_as(
                         "not_operational",
@@ -45,5 +49,6 @@ def many_objects(rs: Any, wanted: int, make: Callable[[int], int]) -> Iterator[l
                 break
         yield handles
     finally:
-        for handle in handles:
-            destroy_quietly(rs.raw, rs.sh, handle)
+        for made in handles:
+            for handle in made if isinstance(made, tuple) else (made,):
+                destroy_quietly(rs.raw, rs.sh, handle)

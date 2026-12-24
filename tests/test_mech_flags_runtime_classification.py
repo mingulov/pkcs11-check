@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
+from pkcs11_check import classification
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.types_std import (
     CKF_ENCRYPT,
@@ -186,3 +187,18 @@ def test_message_flags(monkeypatch: pytest.MonkeyPatch, case: tuple[int, str, An
     with pytest.raises(Failed, match="valid key") as stub_failure:
         _run_message(monkeypatch, case, stub, stub)
     assert not isinstance(stub_failure.value, XFailed)
+
+
+@pytest.mark.parametrize("flag", [case[0] for case in tmf._MESSAGE_INITS])
+def test_missing_message_functions_are_reported_once(flag: int) -> None:
+    functions = tmf._FLAG_FUNCTIONS[int(flag)]
+    session: Any = SimpleNamespace(
+        raw=SimpleNamespace(missing_function_list_names=lambda: {functions[1]}),
+        mechanisms=frozenset({"AES_GCM", "AES_CCM"}),
+        has_mechanism_flag=lambda _name, asked: int(asked) == int(flag),
+    )
+    classification.clear()
+    with pytest.raises(pytest.xfail.Exception):
+        tmf.TestMechFlagBehavioralConformance().test_functions_of_the_flags_exist(session)
+    (record,) = classification.get_records()
+    assert (record.reason, record.operation) == ("not_operational", functions[1])

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from pkcs11_check.classification import raise_for_record
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import (
     create_object,
@@ -24,6 +25,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_ALLOWED_MECHANISMS,
     CKA_CLASS,
@@ -61,6 +63,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._generated_key import readable_instead, secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._typed_key import typed_key_fault
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -187,6 +190,10 @@ def _import_hmac_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
         except AssertionError as exc:
             if not is_known_error(exc, _IMPORT_KEY_REJECT_RVS):
                 raise
+            if isinstance(exc, CkrAssertionError):
+                fault = typed_key_fault(exc, key_type)
+                if fault is not None:
+                    raise_for_record(fault)
             last_reject = exc
     if last_reject is not None:
         attrs = {
