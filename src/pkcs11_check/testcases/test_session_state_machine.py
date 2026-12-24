@@ -138,10 +138,12 @@ from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     classify_lifecycle_effect,
     classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     get_pin_bytes,
     negative_rv_record,
     reject_or_classify,
+    skip_refused,
     skip_unless_generate_random_supported,
     skip_unless_mechanism,
     skip_unless_mechanism_flag,
@@ -967,10 +969,13 @@ def _judge_cross_token_trace(trace: Any) -> None:
     ):
         assert required in by_name, f"{label}: probe contract broken (no {required} step)"
     if by_name["target_logout"] != int(CKR_OK):
-        pytest.skip(
+        skip_refused(
+            by_name["target_logout"],
             f"{label}: target logout failed "
             f"({ckr_name(by_name['target_logout'])}); cross-token leg untestable "
-            "(see same-slot QC9b logout tests)"
+            "(see same-slot QC9b logout tests)",
+            label=label,
+            operation="C_Logout",
         )
     # R4F11: validity grades first -- an undefined find RV fails the
     # metadata contract before any candidate is collected, so no
@@ -1887,6 +1892,13 @@ class TestLogoutWithoutLogin:
                     "C_Logout without prior C_Login did not raise CKR_USER_NOT_LOGGED_IN",
                     ComplianceLevel.NOT_RECOMMENDED,
                     reference="PKCS#11 spec: C_Logout when not logged in",
+                )
+            else:
+                classify_refusal(
+                    rv,
+                    (CKR_USER_NOT_LOGGED_IN,),
+                    label="C_Logout without prior C_Login",
+                    operation="C_Logout",
                 )
         finally:
             close_session_quietly(rs.raw, test_sh)

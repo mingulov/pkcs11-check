@@ -544,9 +544,7 @@ def refresh_results_call_counters(results_path: Path, jsonl_path: Path) -> bool:
     if not isinstance(results, dict):
         raise ValueError(f"results file {results_path} is not a JSON object")
     results["call_counters"] = payload
-    results_path.write_text(
-        json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    write_whole_text(results_path, json.dumps(results, indent=2, ensure_ascii=False) + "\n")
     return True
 
 
@@ -1594,9 +1592,7 @@ def _write_early_failure_results(
             run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
         )
         payload["summary"]["incomplete"] = True
-        results_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        write_whole_text(results_path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     except Exception:  # noqa: BLE001  # 039: ANY-fault transaction, rollback+reraise
         # MX3 parity: a helper/second-write fault restores the arm
         # snapshot, then the ORIGINAL fault re-raises (early keeps raw
@@ -2403,9 +2399,7 @@ class _EarlierReports:
                     earlier.pairs.append((name, aside))
             if not results.exists():  # else it is a device or a folder
                 earlier.placeholder = results
-                results.write_text(
-                    json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-                )
+                write_whole_text(results, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
         except OSError:
             earlier.put_back()
             raise
@@ -2503,7 +2497,7 @@ def _add_late_end(
         if has_log:
             with log.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"$report_type": "HarnessError", **error}) + "\n")
-    results.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_whole_text(results, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     if has_log:
         write_quality_json_report(
             results.parent / "quality.json",
@@ -2787,14 +2781,12 @@ def _assemble_json_artifacts_from_jsonl(
     # refusal pins cover them). X2 -- staged-commit cells are
     # inapplicable on both revisions (staged-commit not admitted).
     if coverage_data:
-        coverage_path.write_text(json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8")
+        write_whole_text(coverage_path, json.dumps(coverage_data, indent=2) + "\n")
     else:
         coverage_path.unlink(missing_ok=True)
     provisioning_data = extract_provisioning_from_jsonl(jsonl_p)
     if provisioning_data is not None:
-        provisioning_path.write_text(
-            json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
-        )
+        write_whole_text(provisioning_path, json.dumps(provisioning_data, indent=2) + "\n")
         announce_provisioning(provisioning_data["totals"])
     else:
         provisioning_path.unlink(missing_ok=True)
@@ -4830,7 +4822,8 @@ def _run_planned_shard(
                     ):
                         invalid_evidence = True
             unaccounted = tuple(sorted(assigned_set - set(accounted)))
-            outcomes_path.write_text(
+            write_whole_text(
+                outcomes_path,
                 "".join(
                     json.dumps(
                         {"nodeid": nodeid, "outcome": accounted[nodeid]},
@@ -4840,14 +4833,13 @@ def _run_planned_shard(
                     + "\n"
                     for nodeid in sorted(accounted)
                 ),
-                encoding="utf-8",
             )
-            diagnostics_path.write_text(
+            write_whole_text(
+                diagnostics_path,
                 "".join(
                     json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
                     for row in diag_rows
                 ),
-                encoding="utf-8",
             )
             # --- cleanup evidence aggregation (FW2 state labels) ---
             # Latest observation per target decides: a bad label fails; a

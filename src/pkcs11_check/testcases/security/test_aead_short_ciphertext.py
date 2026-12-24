@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKF_DECRYPT,
     CKM_AES_CCM,
     CKM_AES_GCM,
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_DATA_LEN_RANGE,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
@@ -46,6 +47,7 @@ pytestmark = [pytest.mark.security]
 # Spec-correct rejection codes for a ciphertext shorter than the tag.
 # CKR_OK is intentionally absent: accepting a too-short ciphertext is always wrong.
 _SHORT_CT_REJECT_RVS = (
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_DATA_LEN_RANGE,

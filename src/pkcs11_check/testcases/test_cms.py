@@ -53,11 +53,13 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases.conftest import (
+    classify_refusal,
     is_known_error,
     reject_or_classify,
     xfail_if_known_ckr,
@@ -303,8 +305,18 @@ class TestCMSSig:
 
         key = gen_aes_key(rs.raw, rs.sh, 128)
         try:
-            with pytest.raises(AssertionError):
+            rv = int(CKR_OK)
+            try:
                 encrypt_single(rs.raw, rs.sh, key, CKM_CMS_SIG, b"data")
+            except CkrAssertionError as exc:
+                rv = exc.rv
+            classify_refusal(
+                rv,
+                (CKR_MECHANISM_INVALID,),
+                label="encryption with CKM_CMS_SIG",
+                operation="C_EncryptInit",
+                mechanism="CKM_CMS_SIG",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

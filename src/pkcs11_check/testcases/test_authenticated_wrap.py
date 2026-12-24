@@ -70,7 +70,9 @@ from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
+    classify_refusal,
     gen_ec_keypair_or_xfail,
+    has_function,
     is_known_error,
     is_refusal_without_a_reason,
     negative_rv_record,
@@ -436,9 +438,6 @@ class TestAuthenticatedWrap:
                     CKM_AES_GCM,
                     mech_param=wrap_mech,
                 )
-            except (NotImplementedError, AttributeError, TypeError):
-                pytest.skip("wrap_key_authenticated not available or GCM params unsupported")
-                return
             except AssertionError as exc:
                 _skip_if_authenticated_wrap_not_implemented(exc, "C_WrapKeyAuthenticated")
                 _xfail_if_wrap_runtime_reject(exc, "AES-GCM authenticated wrap rejected")
@@ -763,9 +762,6 @@ class TestAuthenticatedWrap:
                     CKM_AES_GCM,
                     mech_param=wrap_mech,
                 )
-            except (NotImplementedError, AttributeError, TypeError):
-                pytest.skip("wrap_key_authenticated not available")
-                return
             except AssertionError as exc:
                 _skip_if_authenticated_wrap_not_implemented(exc, "C_WrapKeyAuthenticated")
                 _xfail_if_wrap_runtime_reject(exc, "AES-GCM authenticated wrap rejected")
@@ -892,7 +888,7 @@ class TestAuthenticatedWrap:
                 attrs={CKA_EXTRACTABLE: True},
             )
             # v2.40 raw API should not have C_WrapKeyAuthenticated
-            has_fn = hasattr(rs.raw, "C_WrapKeyAuthenticated")
+            has_fn = has_function(rs, "C_WrapKeyAuthenticated")
             if has_fn:
                 iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
                 wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
@@ -905,8 +901,14 @@ class TestAuthenticatedWrap:
                         CKM_AES_GCM,
                         mech_param=wrap_mech,
                     )
-                except (AssertionError, AttributeError, NotImplementedError):
-                    pass  # audit-ok: capability gap; GCM authenticated wrap absent on v2.40 modules
+                except CkrAssertionError as exc:
+                    # A module with a v2.40 table does not have to offer this.
+                    classify_refusal(
+                        exc.rv,
+                        label="C_WrapKeyAuthenticated of a v2.40 module",
+                        operation="C_WrapKeyAuthenticated",
+                        mechanism="CKM_AES_GCM",
+                    )
             # If no C_WrapKeyAuthenticated method, test passes
         finally:
             if key:
@@ -999,10 +1001,6 @@ class TestAuthenticatedWrapAAD:
                     aad=aad_x,
                     mech_param=wrap_mech,
                 )
-            except (NotImplementedError, AttributeError, TypeError) as exc:
-                # API not available on this module — skip cleanly.
-                pytest.skip(f"AES-GCM authenticated wrap API not available: {exc}")
-                return
             except AssertionError as exc:
                 # CKR_FUNCTION_NOT_SUPPORTED is capability absence (C_WrapKeyAuthenticated
                 # itself unimplemented) -- mechanism advertisement is orthogonal to function
@@ -1377,9 +1375,6 @@ class TestWrapIntegrity:
                     CKM_AES_GCM,
                     mech_param=wrap_mech,
                 )
-            except (NotImplementedError, AttributeError, TypeError) as e:
-                pytest.skip(f"AES-GCM authenticated wrap unavailable: {e}")
-                return
             except AssertionError as exc:
                 _skip_if_authenticated_wrap_not_implemented(exc, "C_WrapKeyAuthenticated")
                 _xfail_if_wrap_runtime_reject(exc, "AES-GCM authenticated wrap rejected")

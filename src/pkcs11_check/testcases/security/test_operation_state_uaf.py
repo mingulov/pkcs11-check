@@ -58,10 +58,10 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.core.process_observation import termination_from_returncode
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
     CKR_OBJECT_HANDLE_INVALID,
@@ -87,7 +87,6 @@ _COMPLETION_REJECT_RVS = (
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_KEY_HANDLE_INVALID,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
 )
 
 # For the RSA decrypt probe the ciphertext is intentionally invalid (256 zero
@@ -108,6 +107,10 @@ _AES_DECRYPT_REJECT_RVS = _COMPLETION_REJECT_RVS + (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
+
+
+# Only GCM of these modes authenticates.
+_AES_GCM_DECRYPT_REJECT_RVS = _AES_DECRYPT_REJECT_RVS + (CKR_AEAD_DECRYPT_FAILED,)
 
 
 def _parse_rv(output: str, prefix: str) -> int | None:
@@ -325,11 +328,14 @@ class TestAesDecryptDestroyUAF:
             err,
             context=f"C_Decrypt({ckm}) after C_DestroyObject (operation-state UAF)",
         )
+        reject_rvs = (
+            _AES_GCM_DECRYPT_REJECT_RVS if mech_name == "AES_GCM" else _AES_DECRYPT_REJECT_RVS
+        )
         dec_rv = _parse_rv(out, "DECRYPT_RV:")
         if dec_rv is not None:
             classify_negative_rv(
                 dec_rv,
-                _AES_DECRYPT_REJECT_RVS,
+                reject_rvs,
                 label=f"C_Decrypt({label}) after destroy of active AES key",
                 allow_ok=True,
             )
@@ -337,7 +343,7 @@ class TestAesDecryptDestroyUAF:
         if dec_rv2 is not None:
             classify_negative_rv(
                 dec_rv2,
-                _AES_DECRYPT_REJECT_RVS,
+                reject_rvs,
                 label=f"C_Decrypt({label}, 2nd pass) after destroy of active AES key",
                 allow_ok=True,
             )

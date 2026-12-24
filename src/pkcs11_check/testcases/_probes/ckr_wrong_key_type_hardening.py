@@ -33,7 +33,7 @@ from collections.abc import Callable
 from typing import Any
 
 from pkcs11_check.raw.recipes import destroy_quietly, gen_rsa_keypair
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
     CK_ULONG,
@@ -84,6 +84,8 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
                     flush=True,
                 )
             else:
+                if is_undefined_ckr(sign_rv):  # no refusal at all: end the probe with an error
+                    expect_rv(sign_rv, CKR_OK, operation="C_Sign")
                 print(
                     "DEVIATION_XFAIL:C_SignInit(CKM_ECDSA, RSA private key) accepted "
                     f"(CKR_OK) but C_Sign safely refused with {ckr_name(sign_rv)} -- "
@@ -122,6 +124,8 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
                     flush=True,
                 )
             else:
+                if is_undefined_ckr(verify_rv):  # no refusal at all: end the probe with an error
+                    expect_rv(verify_rv, CKR_OK, operation="C_Verify")
                 print(
                     "DEVIATION_XFAIL:C_VerifyInit(CKM_ECDSA, RSA public key) accepted "
                     f"(CKR_OK) but C_Verify safely refused with {ckr_name(verify_rv)} -- "

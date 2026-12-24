@@ -14116,6 +14116,11 @@ def test_collection_failure_denied_summary_write_restores_prior_shard(
     assert "could not be restored" not in result.output
 
 
+def _is_temporary_of(path: Path, target: Path) -> bool:
+    """True for the file that write_whole_text fills and then renames onto ``target``."""
+    return path.parent == target.parent and path.name.startswith(f"{target.name}.tmp-")
+
+
 def test_collection_failure_partial_summary_write_restores_prior_shard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -14131,7 +14136,11 @@ def test_collection_failure_partial_summary_write_restores_prior_shard(
 
     def _torn_open(self: Path, *args: object, **kwargs: object) -> Any:
         mode = args[0] if args else kwargs.get("mode", "")
-        if self == results_path and ("w" in str(mode) or "+" in str(mode)) and not fired:
+        if (
+            _is_temporary_of(self, results_path)
+            and ("w" in str(mode) or "+" in str(mode))
+            and not fired
+        ):
             stream_at_fault.append((shard / "report.jsonl").read_bytes())
             handle = real_open(self, *args, **kwargs)
             try:
@@ -14380,10 +14389,10 @@ def test_early_failure_second_write_fault_restores_prior_summary(
     real_write_text = Path.write_text
 
     def _counting_write_text(self: Path, *args: object, **kwargs: object) -> int:
-        if self == results_path:
+        if _is_temporary_of(self, results_path):
             writes["count"] += 1
             if writes["count"] == 2:
-                helper_at_fault.append(self.read_bytes())
+                helper_at_fault.append(results_path.read_bytes())
                 raise OSError("039 E3: second write fault")
         return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
 
@@ -14416,7 +14425,7 @@ def test_early_failure_second_write_torn_restores_prior_summary(
 
     def _torn_second(self: Path, *args: object, **kwargs: object) -> Any:
         mode = args[0] if args else kwargs.get("mode", "")
-        if self == results_path and ("w" in str(mode) or "+" in str(mode)):
+        if _is_temporary_of(self, results_path) and ("w" in str(mode) or "+" in str(mode)):
             writes["count"] += 1
             if writes["count"] == 2:
                 handle = real_open(self, *args, **kwargs)
@@ -14532,7 +14541,7 @@ def test_manifest_crash_second_write_fault_restores_prior_stream_and_summary(
     real_write_text = Path.write_text
 
     def _counting_write_text(self: Path, *args: object, **kwargs: object) -> int:
-        if self == results_path:
+        if _is_temporary_of(self, results_path):
             writes["count"] += 1
             if writes["count"] == 2:
                 stream_at_fault.append((shard / "report.jsonl").read_bytes())

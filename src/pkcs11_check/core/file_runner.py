@@ -103,6 +103,7 @@ from pkcs11_check.core._escalation import (
 from pkcs11_check.core._escalation import (
     _refresh_state_plan as _refresh_state_plan,
 )
+from pkcs11_check.core._file_replace import write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
 )
@@ -2934,14 +2935,12 @@ def _exit_code_for_no_pending_units(
                     )
                     if coverage_data:
                         coverage_path = report_config.jsonl_path.parent / "coverage.json"
-                        coverage_path.write_text(
-                            json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8"
-                        )
+                        write_whole_text(coverage_path, json.dumps(coverage_data, indent=2) + "\n")
                     provisioning_data = extract_provisioning_from_jsonl(report_config.jsonl_path)
                     if provisioning_data is not None:
                         provisioning_path = report_config.jsonl_path.parent / "provisioning.json"
-                        provisioning_path.write_text(
-                            json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
+                        write_whole_text(
+                            provisioning_path, json.dumps(provisioning_data, indent=2) + "\n"
                         )
                         announce_provisioning(provisioning_data["totals"])
             if report_config.output_format == "json":
@@ -3223,14 +3222,12 @@ def _write_final_reports(
                     )
                 if coverage_data:
                     coverage_path = report_config.jsonl_path.parent / "coverage.json"
-                    coverage_path.write_text(
-                        json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8"
-                    )
+                    write_whole_text(coverage_path, json.dumps(coverage_data, indent=2) + "\n")
                 provisioning_data = extract_provisioning_from_jsonl(report_config.jsonl_path)
                 if provisioning_data is not None:
                     provisioning_path = report_config.jsonl_path.parent / "provisioning.json"
-                    provisioning_path.write_text(
-                        json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
+                    write_whole_text(
+                        provisioning_path, json.dumps(provisioning_data, indent=2) + "\n"
                     )
                     announce_provisioning(provisioning_data["totals"])
             else:

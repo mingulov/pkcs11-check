@@ -252,7 +252,7 @@ def _create_hkdf_data_base_or_xfail(
             inherit_mechanism=False,
             spec_ref=_HKDF_CREATE_REF,
             expected="non-zero object handle",
-            actual=handle,
+            actual=f"object handle {handle}",
             summary="CKM_HKDF_DATA base-key provisioning returned a zero handle",
             detail=_hkdf_data_detail(
                 producer_operation="C_CreateObject",
@@ -326,7 +326,7 @@ def _derive_hkdf_data_or_xfail(
             inherit_mechanism=False,
             spec_ref=_HKDF_DERIVE_REF,
             expected="non-zero object handle",
-            actual=handle,
+            actual=f"object handle {handle}",
             summary="CKM_HKDF_DATA C_DeriveKey returned a zero handle",
             detail=_hkdf_data_detail(
                 producer_operation="C_DeriveKey",

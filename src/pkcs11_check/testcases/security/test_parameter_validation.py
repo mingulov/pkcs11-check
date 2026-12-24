@@ -81,6 +81,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS_PSS,
     CKM_SHA_1,
     CKO_SECRET_KEY,
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DATA_LEN_RANGE,
@@ -108,6 +109,7 @@ from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     is_known_error,
     reject_or_classify,
@@ -285,7 +287,9 @@ class TestGcmTagSize:
 # ---------------------------------------------------------------------------
 
 # CKRs that a conformant module returns when GCM tag verification fails.
+# v3.2 names CKR_AEAD_DECRYPT_FAILED for this in the message functions.
 _GCM_TAG_VERIFY_REJECT_RVS = (
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
@@ -951,7 +955,16 @@ class TestRsaExponent:
 
         # e=3: valid-but-weak low exponent -- posture choice, not a break.
         if reject_exc is not None:
-            return  # Module rejected the low exponent -- acceptable
+            # A refusal of the low exponent is acceptable, an error of the module is none.
+            if not isinstance(reject_exc, CkrAssertionError):
+                raise reject_exc
+            classify_refusal(
+                reject_exc.rv,
+                label=f"RSA keygen with the low exponent e={exponent}",
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+            )
+            return
         try:
             note(
                 f"Module accepts RSA keygen with public exponent e={exponent}",

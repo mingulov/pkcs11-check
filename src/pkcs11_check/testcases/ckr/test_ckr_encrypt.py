@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_ENCRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
     CIPHER_INIT_RUNTIME_REJECT_RVS,
@@ -195,8 +196,7 @@ class TestEncryptDataErrors:
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_EncryptInit", CKM_AES_ECB)
             data = (ctypes.c_ubyte * size)(*([0xAA] * size))
             out_len = CK_ULONG(size + 16)
             out_buf = (ctypes.c_ubyte * (size + 16))()
@@ -270,8 +270,7 @@ class TestEncryptDataErrors:
         try:
             mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_EncryptInit", cipher.mechanism)
             out_len = CK_ULONG(16)
             out_buf = (ctypes.c_ubyte * 16)()
             rv = rs.raw.C_Encrypt(rs.sh, None, 0, out_buf, byref(out_len))
@@ -349,8 +348,7 @@ class TestEncryptDataErrors:
         try:
             mech = mech_bytes(CKM_AES_CBC_PAD, b"\x00" * 16)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_EncryptInit", CKM_AES_CBC_PAD)
             data = (ctypes.c_ubyte * 15)(*([0xAA] * 15))
             out_len = CK_ULONG(32)
             out_buf = (ctypes.c_ubyte * 32)()
@@ -402,8 +400,7 @@ class TestEncryptDataErrors:
         t = tmpl_fn()  # empty template, module uses defaults
         des_key = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), t.ptr, t.count, byref(des_key))
-        if rv != CKR_OK:
-            pytest.skip(f"DES3 keygen failed: {ckr_name(rv)}")
+        judge_valid_start(rs, rv, "C_GenerateKey", CKM_DES3_KEY_GEN)
         try:
             mech_aes = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech_aes.byref(), des_key.value)

@@ -31,6 +31,7 @@ from pkcs11_check.testcases._well_formed import require_mechanism, skip_if_not_o
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
 )
@@ -72,7 +73,15 @@ class TestErrorPriority:
                 ComplianceLevel.NOT_RECOMMENDED,
                 reference="PKCS#11 v3.2",
             )
-        # Other errors acceptable
+        else:
+            # Other refusals are acceptable, an error of the module is none.
+            classify_refusal(
+                rv,
+                (CKR_KEY_HANDLE_INVALID, CKR_OBJECT_HANDLE_INVALID),
+                label="C_EncryptInit with a destroyed key and a digest mechanism",
+                operation="C_EncryptInit",
+                mechanism="CKM_SHA256",
+            )
 
     def test_wrong_key_type_with_nonaligned_data(self, p11_raw_session: Any) -> None:
         """RSA key + AES + non-aligned data -> KEY_TYPE_INCONSISTENT has priority.

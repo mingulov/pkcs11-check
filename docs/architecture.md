@@ -254,6 +254,12 @@ excuses a device error, an undefined code, a wrong result, or a refusal of somet
 that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
+A vendor-defined code is a refusal whose meaning the framework does not know. Every path
+treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same
+other route, such as a generated key after a refused import, or ends as an expected failure
+that names the code. It is never a skip, and the appendix of the report counts these codes
+for each function.
+
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused
 imports is printed at the end of the run and stored in `provisioning.json`.
@@ -289,6 +295,14 @@ reason; a pass reason returns normally). Thin typed wrappers `fail_as(reason, **
 KAT output equality is checked with `assert_correct(*, actual, expected, label, …)`
 (`testcases/conftest.py`): equal values pass; a mismatch emits a `wrong_result`/`crypto` record and
 fails. The existing `classify_*` / `assert_ckr` helpers now route through this same machinery.
+
+An undefined return code is never an expected failure. A record with an xfail reason whose
+`actual` is one becomes `self_contradiction` / `metadata`, a failure, whichever helper emits
+it. Without `actual` the code of the refusal being handled counts.
+
+A number in `actual` or `expected` is therefore always a return code. Give a length, a size, a
+handle, a state or flags as text: `actual=f"{len(signature)} bytes"`. As a number, a length of
+1 would appear in the report as `CKR_CANCEL`. `tests/test_record_values.py` checks the source.
 
 ### Discriminating params (`set_params`)
 
