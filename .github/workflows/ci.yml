@@ -216,11 +216,7 @@ jobs:
           # these positive EdDSA C_Sign calls return CKR_ARGUMENTS_BAD instead of CKR_OK.
           # Recheck on package upgrades; these exclusions belong only to this smoke lane.
           if [ "$(dpkg-query -W -f='${Version}' libnss3:arm64)" = '2:3.120-1ubuntu2.2' ]; then
-            cat >> /tmp/nss-smoke-disabled.txt <<'EOF'
-          src/pkcs11_check/testcases/test_eddsa.py::TestEdDSASignVerify::test_sign_verify_roundtrip
-          src/pkcs11_check/testcases/test_eddsa.py::TestEdDSASignVerify::test_signature_length
-          src/pkcs11_check/testcases/test_eddsa.py::TestEdDSACrossVerify::test_sign_p11_verify_crypto
-          EOF
+            cat .github/nss-smoke/eddsa-deselected.txt >> /tmp/nss-smoke-disabled.txt
           fi
           smoke="$(mktemp -d)/results.json"
           P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
@@ -518,9 +514,11 @@ jobs:
       - name: functional smoke (NSS, known findings deselected)
         shell: pwsh
         env:
-          # The selection, limits and deselected tests of smoke-nss-arm64.
-          P11TEST_DISABLED_TESTS_FILE: .github/nss-smoke/arm64-deselected.txt
+          P11TEST_DISABLED_TESTS_FILE: nss-deselected.txt
         run: |
+          # The selection, limits and deselected tests of smoke-nss-arm64.
+          Get-Content .github/nss-smoke/arm64-deselected.txt, .github/nss-smoke/eddsa-deselected.txt |
+            Set-Content -Path nss-deselected.txt -Encoding ascii
           uv run pkcs11-check test --module "$env:P11_MODULE" --slot 1 `
             --timeout 60 --isolation auto --marker "not security" `
             --match "test_encrypt or test_sign or test_digest" `

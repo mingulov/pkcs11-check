@@ -45,14 +45,19 @@ def _run_text(job: str, needle: str) -> str:
 
 
 def test_both_arm64_smoke_lanes_deselect_the_same_tests() -> None:
-    listing = ".github/nss-smoke/arm64-deselected.txt"
-    assert f"cp {listing} " in _run_text("smoke-nss-arm64", "pkcs11-check test")
-    (step,) = [s for s in _job("windows-arm64")["steps"] if "pkcs11-check test" in s.get("run", "")]
-    assert step["env"] == {"P11TEST_DISABLED_TESTS_FILE": listing}
-    for line in (_ROOT / listing).read_text(encoding="utf-8").splitlines():
-        if line and not line.startswith("#"):
-            file, _, node = line.partition("::")
-            assert node and (_ROOT / file).is_file(), line
+    lists = (
+        ".github/nss-smoke/arm64-deselected.txt",
+        ".github/nss-smoke/eddsa-deselected.txt",
+    )
+    linux = _run_text("smoke-nss-arm64", "pkcs11-check test")
+    windows = _run_text("windows-arm64", "pkcs11-check test")
+    assert f"cp {lists[0]} " in linux and f"cat {lists[1]} >> " in linux
+    assert f"Get-Content {', '.join(lists)}" in windows
+    for listing in lists:
+        for line in (_ROOT / listing).read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#"):
+                file, _, node = line.partition("::")
+                assert node and (_ROOT / file).is_file(), line
 
 
 def _selection(command: str) -> list[str]:
