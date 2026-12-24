@@ -58,6 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal, open_in_place
+from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -1348,8 +1349,7 @@ class TestSessionEdgeRegressions:
         try:
             # Try wrapping with SHA-256 (not a wrapping mechanism)
             mech = mech_simple(CKM_SHA256)
-            out_len = CK_ULONG(0)
-            rv = rs.raw.C_WrapKey(rs.sh, mech.byref(), key, target, None, byref(out_len))
+            rv = wrap_key_rv(rs.raw, rs.sh, mech, key, target)
             if rv == CKR_OK:
                 fail_as(
                     "accepted_invalid",
