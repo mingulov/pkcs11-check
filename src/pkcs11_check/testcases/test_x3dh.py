@@ -16,10 +16,16 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import xfail_as
+from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, attr_bytes
-from pkcs11_check.raw.recipes import derive_key, destroy_quietly, gen_keypair
+from pkcs11_check.raw.recipes import (
+    derive_key,
+    destroy_quietly,
+    gen_keypair,
+    read_attributes,
+)
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_VOID_PTR,
     CK_X3DH_INITIATE_PARAMS,
@@ -31,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKA_SENSITIVE,
     CKA_TOKEN,
+    CKA_VALUE,
     CKA_VALUE_LEN,
     CKD_SHA256_KDF,
     CKK_GENERIC_SECRET,
@@ -51,10 +58,13 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
+    CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import is_known_error, reject_or_classify, xfail_if_known_ckr
 
 pytestmark = pytest.mark.full
@@ -104,6 +114,12 @@ _X3DH_DERIVE_REJECT_RVS = (
 _X3DH_INVALID_KDF_REJECT_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _X3DH_INVALID_KDF = 0xDEADBEEF
 _X3DH_MISSING_PREKEY_SIGNATURE_REJECT_RVS = (CKR_MECHANISM_PARAM_INVALID,)
+
+
+def _skip_if_made_up_input_refused(exc: AssertionError | None, refusal: int, what: str) -> None:
+    """A module may check an input that these tests only make up: then nothing was checked."""
+    if isinstance(exc, CkrAssertionError) and exc.rv == refusal:
+        pytest.skip(f"not checked: the module refused the made-up {what} ({ckr_name(refusal)})")
 
 
 def _bytes_pointer(data: bytes | None, keepalive: list[Any]) -> Any:
@@ -223,6 +239,34 @@ def _derive_attrs() -> dict[int, Any]:
     }
 
 
+def _read_secret(rs: Any, handle: int, *, mechanism: str) -> Any:
+    return attr_or_record(
+        read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE]),
+        CKA_VALUE,
+        label=f"{mechanism} derived CKA_VALUE",
+        reason="not_operational",
+        kind="metadata",
+        inherit_mechanism=False,
+    )
+
+
+def _require_different_secrets(rs: Any, first: int, second: int, *, mechanism: str) -> None:
+    """Two exchanges with different ephemeral keys must give different secrets."""
+    one = _read_secret(rs, first, mechanism=mechanism)
+    other = _read_secret(rs, second, mechanism=mechanism)
+    if one is MISSING_ATTRIBUTE or other is MISSING_ATTRIBUTE:
+        return
+    if one == other:
+        classify(
+            "wrong_result",
+            kind="crypto",
+            label=f"{mechanism}:secret depends on the ephemeral key",
+            operation="C_DeriveKey",
+            mechanism=f"CKM_{mechanism}",
+            summary=f"CKM_{mechanism} derived the same secret with two different ephemeral keys",
+        )
+
+
 def _destroy_all(rs: Any, *handles: int) -> None:
     for handle in handles:
         if handle:
@@ -303,6 +347,7 @@ class TestX3DH:
                 )
                 assert derived != 0
             except AssertionError as exc:
+                _skip_if_made_up_input_refused(exc, CKR_SIGNATURE_INVALID, "prekey signature")
                 xfail_if_known_ckr(
                     exc,
                     _X3DH_DERIVE_REJECT_RVS,
@@ -321,6 +366,49 @@ class TestX3DH:
                 peer_prekey_pub,
                 peer_prekey_priv,
             )
+
+    def test_x3dh_initialize_depends_on_ephemeral_key(self, p11_raw_session: Any) -> None:
+        """Another initiator ephemeral key gives another shared secret."""
+        rs = p11_raw_session
+        if not rs.has_mechanism("X3DH_INITIALIZE"):
+            pytest.skip("CKM_X3DH_INITIALIZE not supported")
+
+        pairs: list[tuple[int, int]] = []
+        derived: list[int] = []
+        try:
+            for _ in range(5):
+                pairs.append(_create_ec_keypair(rs))
+            own_identity, first, second, peer_identity, peer_prekey = pairs
+            try:
+                for ephemeral in (first, second):
+                    derived.append(
+                        derive_key(
+                            rs.raw,
+                            rs.sh,
+                            own_identity[1],
+                            CKM_X3DH_INITIALIZE,
+                            attrs=_derive_attrs(),
+                            mech_param=_mech_x3dh_initialize(
+                                peer_identity=peer_identity[0],
+                                peer_prekey=peer_prekey[0],
+                                prekey_signature=b"pkcs11-check-x3dh-prekey-signature",
+                                onetime_key=None,
+                                own_identity=own_identity[1],
+                                own_ephemeral=ephemeral[1],
+                            ),
+                        )
+                    )
+            except AssertionError as exc:
+                _skip_if_made_up_input_refused(exc, CKR_SIGNATURE_INVALID, "prekey signature")
+                xfail_if_known_ckr(
+                    exc,
+                    _X3DH_DERIVE_REJECT_RVS,
+                    "CKM_X3DH_INITIALIZE advertised but derive is not operational",
+                )
+                raise
+            _require_different_secrets(rs, derived[0], derived[1], mechanism="X3DH_INITIALIZE")
+        finally:
+            _destroy_all(rs, *derived, *(handle for pair in pairs for handle in pair))
 
     def test_x3dh_initialize_rejects_invalid_kdf(self, p11_raw_session: Any) -> None:
         """CKM_X3DH_INITIALIZE rejects KDF selectors outside the OASIS table."""
@@ -354,6 +442,7 @@ class TestX3DH:
                 )
             except AssertionError as caught:
                 exc = caught
+            _skip_if_made_up_input_refused(exc, CKR_SIGNATURE_INVALID, "prekey signature")
             reject_or_classify(
                 exc,
                 _X3DH_INVALID_KDF_REJECT_RVS,
@@ -454,6 +543,7 @@ class TestX3DH:
                 )
                 assert derived != 0
             except AssertionError as exc:
+                _skip_if_made_up_input_refused(exc, CKR_PUBLIC_KEY_INVALID, "ephemeral key")
                 xfail_if_known_ckr(
                     exc,
                     _X3DH_DERIVE_REJECT_RVS,
@@ -468,6 +558,49 @@ class TestX3DH:
                 initiator_identity_pub,
                 initiator_identity_priv,
             )
+
+    def test_x3dh_respond_depends_on_ephemeral_key(self, p11_raw_session: Any) -> None:
+        """Another initiator ephemeral key gives the responder another shared secret."""
+        rs = p11_raw_session
+        if not rs.has_mechanism("X3DH_RESPOND"):
+            pytest.skip("CKM_X3DH_RESPOND not supported")
+
+        pairs: list[tuple[int, int]] = []
+        derived: list[int] = []
+        try:
+            for _ in range(2):
+                pairs.append(_create_ec_keypair(rs))
+            responder, initiator = pairs
+            try:
+                # Long enough for either curve: the parameter has no length field.
+                for ephemeral in (bytes(range(1, 57)), bytes(range(101, 157))):
+                    derived.append(
+                        derive_key(
+                            rs.raw,
+                            rs.sh,
+                            responder[1],
+                            CKM_X3DH_RESPOND,
+                            attrs=_derive_attrs(),
+                            mech_param=_mech_x3dh_respond(
+                                identity_id=b"pkcs11-check-responder-identity",
+                                prekey_id=b"pkcs11-check-responder-prekey",
+                                onetime_id=None,
+                                initiator_identity=initiator[0],
+                                initiator_ephemeral=ephemeral,
+                            ),
+                        )
+                    )
+            except AssertionError as exc:
+                _skip_if_made_up_input_refused(exc, CKR_PUBLIC_KEY_INVALID, "ephemeral key")
+                xfail_if_known_ckr(
+                    exc,
+                    _X3DH_DERIVE_REJECT_RVS,
+                    "CKM_X3DH_RESPOND advertised but derive is not operational",
+                )
+                raise
+            _require_different_secrets(rs, derived[0], derived[1], mechanism="X3DH_RESPOND")
+        finally:
+            _destroy_all(rs, *derived, *(handle for pair in pairs for handle in pair))
 
     def test_x3dh_respond_rejects_invalid_kdf(self, p11_raw_session: Any) -> None:
         """CKM_X3DH_RESPOND rejects KDF selectors outside the OASIS table."""
@@ -498,6 +631,7 @@ class TestX3DH:
                 )
             except AssertionError as caught:
                 exc = caught
+            _skip_if_made_up_input_refused(exc, CKR_PUBLIC_KEY_INVALID, "ephemeral key")
             reject_or_classify(
                 exc,
                 _X3DH_INVALID_KDF_REJECT_RVS,

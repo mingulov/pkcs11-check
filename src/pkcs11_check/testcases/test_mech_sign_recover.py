@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_X_509,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import gen_rsa_keypair_or_xfail
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.sign_recover]
@@ -115,11 +116,12 @@ class TestSignRecover:
             # For raw RSA the operation may or may not return CKR_SIGNATURE_INVALID.
             # What must hold: if it claims ok, the recovered bytes are not the
             # original data (because the tampered sig decrypts to something else).
-            if ok:
-                assert recovered != data, (
-                    f"Tampered signature recovered original data -- "
-                    f"module accepted forged signature as valid: recovered={recovered!r}"
-                )
+            require_rejected(
+                ok and recovered == data,
+                what="a changed signature and recovered the original data from it",
+                mechanism="CKM_RSA_X_509",
+                operation="C_VerifyRecover",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

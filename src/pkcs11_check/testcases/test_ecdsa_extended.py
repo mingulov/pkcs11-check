@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER, parse_raw_dss_or_classify
 from pkcs11_check.testcases._signature_policy import (
+    require_rejected,
     signature_rejected_or_xfail,
     xfail_if_op_not_operational,
 )
@@ -112,7 +113,11 @@ class TestECDSAPrehash:
                 if signature_rejected_or_xfail(exc, f"CKM_{mech_name}") is False:
                     return
                 raise
-            assert result is False, f"CKM_{mech_name}: verify with tampered data should fail"
+            require_rejected(
+                result,
+                what="a signature over changed data",
+                mechanism=f"CKM_{mech_name}",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

@@ -99,6 +99,6 @@ def test_a_refusal_counts_only_when_the_unchanged_blob_is_accepted(
     )
     out = capsys.readouterr().out
     assert f"unwrap_rv={answers[0]}" in out
-    assert ("SETUP_XFAIL" in out) is refused_control
+    assert ("CONTROL_REFUSED" in out) is refused_control
     assert module.blobs[0] != good and module.blobs[1:] in ([], [good])
     assert module.sizes[2:] == [1, 1, 1]

@@ -1345,6 +1345,44 @@ class TestXMSSMTSignVerify:
 _EXHAUSTION_OK_RVS = (CKR_KEY_EXHAUSTED,)
 
 
+class TestXMSSState:
+    """Each XMSS and XMSS^MT one-time key signs once (RFC 8391, NIST SP 800-208)."""
+
+    @pytest.mark.parametrize("name", ["XMSS", "XMSS^MT"])
+    def test_xmss_signatures_use_up_the_key(self, p11_raw_session: Any, name: str) -> None:
+        """Two signatures of one key start with different one-time key indexes."""
+        rs = p11_raw_session
+        mechanism = _SIGN_MECHANISMS[name]
+        _skip_if_no(rs, mechanism.removeprefix("CKM_"))
+        _skip_if_no(rs, _KEYGEN_MECHANISMS[name].removeprefix("CKM_"))
+        # RFC 8391: a signature starts with the index, 4 bytes (XMSS) or ceil(h / 8) bytes.
+        generate, mech, width = (
+            (_generate_xmss_keypair, CKM_XMSS, 4)
+            if name == "XMSS"
+            else (_generate_xmssmt_keypair, CKM_XMSSMT, 3)
+        )
+        pub, priv = _try_keygen(generate, rs, name)
+        try:
+            indexes = [
+                _require_signature(_try_sign(rs, priv, mech, name), name=name, mechanism=mechanism)[
+                    :width
+                ].hex()
+                for _ in range(2)
+            ]
+        finally:
+            _destroy_pair(rs, pub, priv)
+        if indexes[0] == indexes[1]:
+            classification.fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=f"{name}:one-time key used again",
+                operation="C_Sign",
+                mechanism=mechanism,
+                summary=f"two {name} signatures of one key used the index {indexes[0]}",
+                detail={"indexes": indexes},
+            )
+
+
 @pytest.mark.stress
 class TestHSSKeyExhaustion:
     """Sign past the leaf budget — verify exact CKR_KEY_EXHAUSTED behavior.

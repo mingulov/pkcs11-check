@@ -73,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -535,36 +536,44 @@ class TestKMAC:
                 ), f"CKM_{name} rejected its own KMAC signature"
 
                 tampered = signature[:-1] + bytes([signature[-1] ^ 0x01])
-                assert not verify_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    mechanism,
-                    data,
-                    tampered,
-                    mech_param=mech_kmac(
+                require_rejected(
+                    verify_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
                         mechanism,
-                        key_handle=key,
-                        mac_len=mac_len,
-                        customization=customization,
+                        data,
+                        tampered,
+                        mech_param=mech_kmac(
+                            mechanism,
+                            key_handle=key,
+                            mac_len=mac_len,
+                            customization=customization,
+                        ),
                     ),
-                ), f"CKM_{name} verified a tampered KMAC signature"
+                    what="a changed KMAC",
+                    mechanism=f"CKM_{name}",
+                )
 
                 tampered_data = data + b"!"
-                assert not verify_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    mechanism,
-                    tampered_data,
-                    signature,
-                    mech_param=mech_kmac(
+                require_rejected(
+                    verify_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
                         mechanism,
-                        key_handle=key,
-                        mac_len=mac_len,
-                        customization=customization,
+                        tampered_data,
+                        signature,
+                        mech_param=mech_kmac(
+                            mechanism,
+                            key_handle=key,
+                            mac_len=mac_len,
+                            customization=customization,
+                        ),
                     ),
-                ), f"CKM_{name} verified a KMAC signature over tampered data"
+                    what="a KMAC over changed data",
+                    mechanism=f"CKM_{name}",
+                )
             except CkrAssertionError as exc:
                 xfail_if_known_ckr(
                     exc,
@@ -675,7 +684,11 @@ def _external_mu_sign_verify_roundtrip(rs: Any) -> None:
                 "tampered CKM_ML_DSA_EXTERNAL_MU rejected with non-spec CKR",
             )
         else:
-            assert not tampered_verified, "CKM_ML_DSA_EXTERNAL_MU verified a tampered mu"
+            require_rejected(
+                tampered_verified,
+                what="a signature under a changed mu",
+                mechanism="CKM_ML_DSA_EXTERNAL_MU",
+            )
     finally:
         if pub_key:
             destroy_quietly(rs.raw, rs.sh, pub_key)
