@@ -15,6 +15,7 @@ from typing import Any, ClassVar
 import pytest
 
 from pkcs11_check.config import P11TestConfig
+from pkcs11_check.config_layers import load_config
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.loader import (
     SUPPORTED_INTERFACES,
@@ -137,7 +138,7 @@ def resolve_cli_settings(module_path: Path | str, getoption: Callable[..., Any])
     ext_cmd = getoption("p11_external_provision_cmd", default=None)
     if ext_cmd is not None:
         kwargs["external_provision_cmd"] = ext_cmd
-    cfg = P11TestConfig(**kwargs)
+    cfg = load_config(**kwargs)
     # The interface validates once, here, for both paths (#88R33-5):
     # collection and runtime must agree before either loads the
     # module. Empty normalizes to auto (explicitly unset); anything

@@ -353,8 +353,10 @@ Use `none` when:
 
 ## Environment Variables For Isolation Mode
 
-The isolation mode and related options can be driven via environment variables, which is
-useful when an external wrapper or conftest sets them before invoking `pkcs11-check test`:
+The isolation mode and related options are ordinary settings: an option wins over the
+environment variable, which wins over the key in `pkcs11_check.toml` (see
+[configuration.md](configuration.md)). Variables are useful when an external wrapper sets
+them before it starts `pkcs11-check test`:
 
 ```bash
 P11TEST_ISOLATION=auto \

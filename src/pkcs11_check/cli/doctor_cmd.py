@@ -21,6 +21,8 @@ from rich.markup import escape
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
+from pkcs11_check.config import ConfigurationError
+from pkcs11_check.config_layers import find_unknown_variables, load_config
 from pkcs11_check.core.doctor_probe import run_login_probe_subprocess
 from pkcs11_check.core.preflight import run_preflight_subprocess
 from pkcs11_check.core.target_binding import encode_binding
@@ -109,12 +111,20 @@ def doctor_command(
     pin: str | None = typer.Option(
         None, "--pin", help="PIN to verify login (prefer P11TEST_PIN env). Single attempt."
     ),
-    timeout: int = typer.Option(30, "--timeout", "-t", help="Per-probe timeout (seconds)"),
+    timeout: int = typer.Option(30, "--timeout", "-t", min=1, help="Per-probe timeout (seconds)"),
     uri: Annotated[str | None, typer.Option("--uri", help=URI_HELP)] = None,
     ctx: typer.Context = None,  # type: ignore[assignment]  # injected by typer
 ) -> None:
     """Diagnose a PKCS#11 module setup and print the next step for any problem."""
     target_uri = canonical_uri(ctx, uri) if uri is not None else None
+    try:
+        # The same settings that `test` would use, a PIN in pkcs11_check.toml included.
+        settings = load_config(module, slot=slot, **({} if pin is None else {"pin": pin}))
+    except ConfigurationError as exc:
+        console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    for text in find_unknown_variables(os.environ):
+        console.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
     console.print(f"[bold]pkcs11-check doctor[/bold] — {module}\n")
     ok = True
 
@@ -234,7 +244,7 @@ def doctor_command(
             _line(_SKIP, label, f"state unknown ({corpus_dir})")
 
     # 4. Session and PIN (a single, lockout-aware login attempt; none without a PIN).
-    pin_value = pin if pin is not None else os.environ.get("P11TEST_PIN")
+    pin_value = settings.pin.get_secret_value() if settings.pin is not None else None
     what = "token + PIN" if pin_value else "session"
     probe = run_login_probe_subprocess(
         module,

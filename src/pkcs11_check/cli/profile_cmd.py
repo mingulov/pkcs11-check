@@ -13,11 +13,10 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
-from pydantic import SecretStr
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
-from pkcs11_check.config import P11TestConfig
+from pkcs11_check.config_layers import load_config
 from pkcs11_check.core.characterization.discovery import profile_discovery_scope
 from pkcs11_check.core.characterization.disposable_admission import create_disposable_receipt
 from pkcs11_check.core.characterization.profile_auth import profile_user_credentials
@@ -367,9 +366,9 @@ def profile_command(
         # The configured provider is supplied by the operator. Profiling never
         # provisions objects externally or uses SO/KEK settings.
         cfg = (
-            P11TestConfig(module=module, pin=SecretStr(pin), so_pin=None)
+            load_config(module, pin=pin, so_pin=None)
             if pin is not None
-            else P11TestConfig(module=module, so_pin=None)
+            else load_config(module, so_pin=None)
         )
         user_pin = cfg.pin.get_secret_value() if cfg.pin is not None else None
         if (
@@ -378,6 +377,11 @@ def profile_command(
             or cfg.external_provision_cmd
         ):
             raise ValueError("Profiling refuses ambient wrapping keys or external provisioning.")
+        if cfg.resume or cfg.stop_on_failure:
+            raise ValueError(
+                "Profiling always runs all of its cases; remove resume and stop_on_failure "
+                "from the environment (P11TEST_...) or pkcs11_check.toml."
+            )
         if os.environ.get("P11TEST_RECOVER_CMD"):
             raise ValueError("Profiling cannot run an external recovery command.")
         if run_dir is None:
@@ -434,6 +438,8 @@ def profile_command(
                         isolation,
                         "--timeout",
                         str(timeout),
+                        "--max-crashes-per-file",
+                        "10",
                         "--recover-mode",
                         "off",
                         "--output",

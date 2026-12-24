@@ -23,6 +23,8 @@ from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw import api
 from pkcs11_check.raw.api import RawPKCS11
 
+_SHARD_COMMANDS = {"shard-units", "plan-shards"}
+
 
 def _module_options() -> dict[str, Any]:
     """The function that turns the text of ``--module`` into its value, for each command."""
@@ -41,8 +43,10 @@ def test_every_command_makes_the_module_path_absolute(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    options = _module_options()
-    assert {"test", "doctor", "info", "profile", "list-tests", "plan-shards"} <= set(options)
+    # The shard commands only compare and store the path. What they load goes through the
+    # loader, which makes the path absolute itself, see below.
+    options = {k: v for k, v in _module_options().items() if k not in _SHARD_COMMANDS}
+    assert {"test", "doctor", "info", "profile", "list-tests"} <= set(options)
     values = {name: read("m.so") for name, read in options.items()}
     assert values == dict.fromkeys(options, Path.cwd() / "m.so")
 

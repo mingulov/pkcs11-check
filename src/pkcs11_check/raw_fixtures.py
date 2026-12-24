@@ -7,7 +7,7 @@ from ctypes import byref
 
 import pytest
 
-from pkcs11_check.config import P11TestConfig
+from pkcs11_check.config import ConfigurationError, P11TestConfig
 from pkcs11_check.fixtures import (
     _teardown_session,
     discovery_epoch_for,
@@ -32,14 +32,10 @@ from pkcs11_check.raw.types_std import (
 
 def _merged_config(request: pytest.FixtureRequest) -> P11TestConfig:
     """Merged CLI > env > TOML settings shared with the runtime path (S3)."""
-    from tomllib import TOMLDecodeError
-
-    from pydantic import ValidationError
-
     module_path = request.config.getoption("p11_module")
     try:
         return resolve_cli_settings(module_path, request.config.getoption)
-    except (ValidationError, TOMLDecodeError) as exc:
+    except ConfigurationError as exc:
         raise pytest.UsageError(f"invalid pkcs11-check configuration: {exc}") from exc
 
 

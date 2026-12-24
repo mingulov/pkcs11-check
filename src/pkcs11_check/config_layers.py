@@ -17,13 +17,19 @@ explicit values.
 
 from __future__ import annotations
 
+import difflib
+import os
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-TOML_FILENAME = "pkcs11_check.toml"
+from pydantic import ValidationError
+
+from pkcs11_check.config import TOML_FILENAME, ConfigurationError, P11TestConfig
+
+_PREFIX = "P11TEST_"
 
 
 @dataclass(frozen=True)
@@ -40,7 +46,7 @@ class ConfigKeyTruth:
 
     @property
     def env_var(self) -> str:
-        return "P11TEST_" + self.key.upper()
+        return _PREFIX + self.key.upper()
 
 
 TEST_LAYER_TRUTH: tuple[ConfigKeyTruth, ...] = (
@@ -72,6 +78,19 @@ TEST_LAYER_TRUTH: tuple[ConfigKeyTruth, ...] = (
         "",
         default_display="auto-discover",
     ),
+    ConfigKeyTruth("isolation", "--isolation", ("cli", "env", "toml"), "auto"),
+    ConfigKeyTruth("resume", "--resume", ("cli", "env", "toml"), False),
+    ConfigKeyTruth("stop_on_failure", "--stop-on-failure", ("cli", "env", "toml"), False),
+    ConfigKeyTruth(
+        "state_file", "--state-file", ("cli", "env", "toml"), ".pkcs11-check-isolation-state.json"
+    ),
+    ConfigKeyTruth(
+        "policy_file",
+        "--policy-file",
+        ("cli", "env", "toml"),
+        ".pkcs11-check-isolation-policy.json",
+    ),
+    ConfigKeyTruth("max_crashes_per_file", "--max-crashes-per-file", ("cli", "env", "toml"), 10),
     ConfigKeyTruth("rv_trace", "--rv-trace", ("cli", "env", "toml"), False),
     ConfigKeyTruth("rv_trace_compact", "--rv-trace-compact", ("cli", "env", "toml"), None),
     ConfigKeyTruth("key_inject", "--key-inject", ("cli", "env", "toml"), "off"),
@@ -89,6 +108,65 @@ TEST_LAYER_TRUTH: tuple[ConfigKeyTruth, ...] = (
         "external_provision_cmd", "--external-provision-cmd", ("cli", "env", "toml"), None
     ),
 )
+
+
+#: Variables with the prefix that are no settings of `P11TestConfig`.
+OTHER_VARIABLES = frozenset(
+    {
+        "P11TEST_RECOVER_CMD",  # --recover-cmd reads it
+        "P11TEST_ENABLE_EXTERNAL_TOOL_INTEROP",  # test_interop_openssl.py
+        "P11TEST_FAULT_PROXY_SO",  # the fault-injection tests
+    }
+)
+
+#: What `find_ignored_settings` also warns about, so that nobody waits for an effect.
+_KNOWN_VARIABLES = frozenset(truth.env_var for truth in TEST_LAYER_TRUTH) | OTHER_VARIABLES
+
+
+def load_config(module: Path | str, **given: Any) -> P11TestConfig:
+    """Merge the settings: ``given`` on the command line, the environment, the TOML file.
+
+    Every mistake is a `ConfigurationError` that names the setting and where it was set.
+    """
+    try:
+        return P11TestConfig(module=Path(module), **given)
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        text = "; ".join(_explain(error["loc"], error["msg"], given) for error in errors)
+    raise ConfigurationError(text)
+
+
+def _explain(location: tuple[int | str, ...], message: str, given: Mapping[str, Any]) -> str:
+    message = message.removeprefix("Value error, ")
+    if not location:
+        return message  # about several settings, which it names
+    key = str(location[0])
+    truth = next((each for each in TEST_LAYER_TRUTH if each.key == key), None)
+    if truth is None:
+        guess = _closest(key, (each.key for each in TEST_LAYER_TRUTH))
+        return f"{TOML_FILENAME}: there is no setting `{key}`{guess}"
+    message = message[:1].lower() + message[1:]
+    if key in given:
+        return f"{truth.cli_flag or key}: {message}"
+    if any(name.upper() == truth.env_var for name in os.environ):
+        return f"{truth.env_var}: {message}"
+    hint = "; put it in quotes" if message.endswith("a valid string") else ""
+    return f"{TOML_FILENAME}: {key}: {message}{hint}"
+
+
+def _closest(name: str, known: Iterable[str]) -> str:
+    close = difflib.get_close_matches(name, sorted(known), n=1, cutoff=0.8)
+    return f" (did you mean {close[0]}?)" if close else ""
+
+
+def find_unknown_variables(env: Mapping[str, str], also_known: Iterable[str] = ()) -> list[str]:
+    """Warning bodies for ``P11TEST_`` variables that nothing reads. Only their names."""
+    known = _KNOWN_VARIABLES | {name.upper() for name in also_known}
+    return [
+        f"{name} is set, but there is no such setting; it is ignored{_closest(upper, known)}."
+        for name in sorted(env)
+        if (upper := name.upper()).startswith(_PREFIX) and upper not in known
+    ]
 
 
 #: Effective-value marker for dead config keys (U13: hidden from --show-config
@@ -113,14 +191,13 @@ class ConfigRow:
 def read_toml_settings(path: Path | None = None) -> dict[str, Any]:
     """Best-effort read of top-level TOML settings (``{}`` when absent/broken).
 
-    A broken file is not reported here: ``P11TestConfig`` construction surfaces
-    the real error on the run path; warnings/show-config just skip TOML input.
+    A broken file is not reported here: `load_config` came first and did that.
     """
     target = path if path is not None else Path(TOML_FILENAME)
     try:
         with open(target, "rb") as fh:
             data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, ValueError):
         return {}
     return dict(data) if isinstance(data, dict) else {}
 
@@ -136,6 +213,7 @@ def find_ignored_settings(
     Only env/TOML layers can be "provided but dead": the CLI layer always wins
     where it is live, and dead keys have no live layer at all.
     """
+    env = _by_setting_name(env)
     warnings: list[str] = []
     for truth in TEST_LAYER_TRUTH:
         if "env" not in truth.live and truth.env_var in env:
@@ -158,11 +236,22 @@ def _display(value: Any) -> str:
     return str(value)
 
 
+def _secret(truth: ConfigKeyTruth, value: Any) -> str:
+    """An empty PIN counts as none. An empty SO PIN is one: it is used as it is."""
+    return "set" if value or truth.key != "pin" else "unset"
+
+
+def _by_setting_name(env: Mapping[str, str]) -> dict[str, str]:
+    """The variables under the names of the table: their case does not matter to `load_config`."""
+    return {name.upper(): value for name, value in env.items()}
+
+
 def _resolve_row(
     truth: ConfigKeyTruth,
     cli_values: Mapping[str, Any],
     env: Mapping[str, str],
     toml: Mapping[str, Any],
+    explicit: Collection[str],
 ) -> ConfigRow:
     if not truth.live:
         if truth.env_var in env:
@@ -187,15 +276,16 @@ def _resolve_row(
         "cli" in truth.live
         and truth.cli_flag is not None
         and truth.key in cli_values
-        and cli_value != truth.cli_default
+        and (cli_value != truth.cli_default or truth.key in explicit)
     ):
-        effective = "set" if truth.secret else _display(cli_value)
+        effective = _secret(truth, cli_value) if truth.secret else _display(cli_value)
         return ConfigRow(truth.key, effective, f"cli{ignored_note}")
     if "env" in truth.live and truth.env_var in env:
-        effective = "set" if truth.secret else env[truth.env_var]
+        effective = _secret(truth, env[truth.env_var]) if truth.secret else env[truth.env_var]
         return ConfigRow(truth.key, effective, "env")
     if "toml" in truth.live and truth.key in toml:
-        effective = "set" if truth.secret else _display(toml[truth.key])
+        value = toml[truth.key]
+        effective = _secret(truth, value) if truth.secret else _display(value)
         return ConfigRow(truth.key, effective, "toml")
     if truth.secret:
         return ConfigRow(truth.key, "unset", "default")
@@ -211,11 +301,14 @@ def resolve_config_rows(
     cli_values: Mapping[str, Any],
     env: Mapping[str, str],
     toml: Mapping[str, Any],
+    explicit: Collection[str] = (),
 ) -> list[ConfigRow]:
     """Resolve effective value + source per key, in table order.
 
     ``cli_values`` maps setting names to the ``test`` command's parsed values
     (only keys with a CLI flag; ``log_level`` is the global flag's effective
-    value, read back from the root logger by the caller).
+    value, read back from the root logger by the caller). ``explicit`` are the
+    options that were given: such a one wins even with its default value.
     """
-    return [_resolve_row(truth, cli_values, env, toml) for truth in TEST_LAYER_TRUTH]
+    env = _by_setting_name(env)
+    return [_resolve_row(truth, cli_values, env, toml, explicit) for truth in TEST_LAYER_TRUTH]
