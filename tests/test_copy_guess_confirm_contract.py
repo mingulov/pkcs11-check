@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_DEVICE_ERROR,
+    CKR_OK,
 )
 
 LABEL = "guess-confirm"
@@ -820,7 +821,13 @@ def test_node_runs_legs_before_third_probe(monkeypatch: pytest.MonkeyPatch) -> N
         seen_judge.update(kwargs)
         return real_judge(**kwargs)
 
+    def _again(_rs: Any, _handle: int, _attr: int, guesses: Any, *_a: Any, **_kw: Any) -> Any:
+        accepted = km._GuessLeg(None, _use(True), False, None, frozenset())
+        refused = accepted._replace(exc=_refused(CKR_ATTRIBUTE_READ_ONLY), use=None)
+        return [accepted if guess == cm.PROBE_ORIGINAL_VALUE else refused for guess in guesses]
+
     monkeypatch.setattr(km, "_run_guess_legs", _legs)
+    monkeypatch.setattr(km, "_guess_legs", _again)
     monkeypatch.setattr(km, "_probe_third_value", _probe)
     monkeypatch.setattr(km, "judge_guess_confirm", _judge)
     yes = lambda *_args: True  # noqa: E731
@@ -1813,3 +1820,115 @@ def test_control_alias_fails_without_destroy(
     (reason, kw), *_ = captures["fail"]
     assert reason == "self_contradiction"
     assert 100 not in destroyed, destroyed
+
+
+def _judge_module(monkeypatch: pytest.MonkeyPatch, answer: Any) -> tuple[str, int]:
+    """Verdict and number of attempts for a module whose refusals ``answer(correct, nth)`` gives.
+
+    ``answer`` returns a code, or a :class:`_GuessLeg` for an attempt that shows more than that.
+    """
+    import random
+
+    import pkcs11_check.testcases.test_keymgmt as km
+    from pkcs11_check.testcases.security import _leak_statistics
+
+    monkeypatch.setattr(_leak_statistics, "_shuffle", random.Random(5).shuffle)
+    asked: list[bool] = []
+
+    def _legs(_rs: Any, _handle: int, _attr: int, guesses: Any, *_a: Any, **_kw: Any) -> Any:
+        legs = []
+        for guess in guesses:
+            leg = answer(guess == b"correct", len(asked))
+            asked.append(guess == b"correct")
+            if not isinstance(leg, km._GuessLeg):
+                exc, use = (None, _use(True)) if leg == CKR_OK else (_refused(leg), None)
+                leg = km._GuessLeg(exc, use, False, None, frozenset())
+            legs.append(leg)
+        return legs
+
+    monkeypatch.setattr(km, "_guess_legs", _legs)
+    attempt = (object(), 100, CKA_VALUE, (b"correct", b"wrong"), b"base", lambda *_a: _use(True))
+    pair = km._run_guess_legs(*attempt, label=LABEL)
+    out, repeated = km._ask_again(*attempt, pair, label=LABEL)
+    correct_exc, wrong_exc, correct_use, wrong_use, created, inventory_rvs, deltas = out
+    try:
+        cm.judge_guess_confirm(
+            correct_exc=correct_exc,
+            wrong_exc=wrong_exc,
+            correct_use=correct_use,
+            wrong_use=wrong_use,
+            created_on_refusal=created,
+            inventory_rvs=inventory_rvs,
+            created_deltas=deltas,
+            repeated=repeated,
+            expected_rvs=EXPECTED,
+            label=LABEL,
+            operation=OPERATION,
+            spec_ref=SPEC_REF,
+        )
+    except pytest.fail.Exception as exc:
+        kind = "xfail" if isinstance(exc, pytest.xfail.Exception) else "fail"
+        return f"{kind}: {exc}", len(asked)
+    return "pass", len(asked)
+
+
+_ALL_ASKED = 2 + 2 * 30
+
+
+def test_guesses_answered_alike_are_not_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _judge_module(monkeypatch, lambda _c, _n: CKR_ATTRIBUTE_READ_ONLY) == ("pass", 2)
+
+
+@pytest.mark.parametrize("told", [CKR_OK, CKR_ATTRIBUTE_SENSITIVE])
+def test_a_guess_that_always_shows_is_an_oracle(monkeypatch: pytest.MonkeyPatch, told: int) -> None:
+    verdict, asked = _judge_module(
+        monkeypatch, lambda correct, _n: told if correct else CKR_ATTRIBUTE_READ_ONLY
+    )
+    assert verdict.startswith("fail") and "copy oracle" in verdict
+    assert asked == _ALL_ASKED
+
+
+def test_another_refusal_now_and_then_is_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two servers behind the module answer in turns, each with its own code."""
+    from pkcs11_check import compliance
+
+    compliance.clear_notes()
+    codes = (CKR_ATTRIBUTE_READ_ONLY, CKR_ATTRIBUTE_SENSITIVE)
+    assert _judge_module(monkeypatch, lambda _c, n: codes[n % 2]) == ("pass", _ALL_ASKED)
+    texts = [entry.description for entry in compliance.get_notes()]
+    compliance.clear_notes()
+    assert any("does not depend on the guess" in text for text in texts), texts
+
+
+def test_a_guess_accepted_now_and_then_is_a_deviation(monkeypatch: pytest.MonkeyPatch) -> None:
+    verdict, _asked = _judge_module(
+        monkeypatch, lambda _c, n: CKR_ATTRIBUTE_READ_ONLY if n % 2 else CKR_OK
+    )
+    assert verdict.startswith("xfail") and "now and then" in verdict
+
+
+@pytest.mark.parametrize("code", [CKR_DEVICE_ERROR, 0x7FFFFFF0])
+def test_an_error_of_the_module_now_and_then_fails(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    verdict, _asked = _judge_module(
+        monkeypatch, lambda _c, n: CKR_ATTRIBUTE_READ_ONLY if n % 2 else code
+    )
+    assert verdict.startswith("fail") and "copy oracle" not in verdict
+
+
+@pytest.mark.parametrize("found", ["created", "changed"])
+def test_what_a_later_attempt_proves_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, found: str
+) -> None:
+    import pkcs11_check.testcases.test_keymgmt as km
+
+    refusal = _refused(CKR_ATTRIBUTE_READ_ONLY)
+    proof = {
+        "created": km._GuessLeg(refusal, None, True, None, frozenset({7})),
+        "changed": km._GuessLeg(None, _use(False), False, None, frozenset()),
+    }[found]
+    codes = (CKR_ATTRIBUTE_READ_ONLY, CKR_ATTRIBUTE_SENSITIVE)
+    verdict, _asked = _judge_module(monkeypatch, lambda _c, n: proof if n == 40 else codes[n % 2])
+    assert verdict.startswith("fail")
+    assert ("created an object" if found == "created" else "mutated") in verdict

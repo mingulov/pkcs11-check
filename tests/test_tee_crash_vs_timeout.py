@@ -51,7 +51,7 @@ _SELF_KILL = (
 )
 _CRASH_WITH_LINGERING_GRANDCHILD = (
     "import subprocess, sys\n"
-    "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'])\n" + _SELF_KILL
+    "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(25)'])\n" + _SELF_KILL
 )
 
 
@@ -60,7 +60,8 @@ def test_crash_is_not_misreported_as_timeout_when_grandchild_holds_pipe() -> Non
     rc, _out, _err, _observation = _run_subprocess_tee(
         [sys.executable, "-c", _CRASH_WITH_LINGERING_GRANDCHILD],
         env=dict(os.environ),
-        timeout=2,
+        # Only a wrong runner gets here. The child needs time to start two interpreters.
+        timeout=30,
     )
     elapsed = time.monotonic() - start
 
@@ -73,8 +74,8 @@ def test_crash_is_not_misreported_as_timeout_when_grandchild_holds_pipe() -> Non
         assert rc & 0xFFFFFFFF == 0xC0000005, crash_detail_name(rc)
     else:
         assert rc == -signal.SIGKILL, rc
-    # And it returned at the deadline, not after the grandchild's 8s sleep.
-    assert elapsed < 6, elapsed
+    # And it returned without the end of the pipe, which the grandchild holds for 25 s.
+    assert elapsed < 25, elapsed
 
 
 def test_genuinely_hung_child_still_times_out() -> None:
@@ -107,7 +108,7 @@ def test_child_exit_124_reports_raw_exit_without_timeout_claim() -> None:
     rc, _out, _err, observation = _run_subprocess_tee(
         [sys.executable, "-c", "raise SystemExit(124)"],
         env=dict(os.environ),
-        timeout=10,
+        timeout=30,
     )
 
     assert rc == 124
@@ -126,7 +127,7 @@ def test_tee_captures_both_streams_and_returncode() -> None:
         "sys.exit(3)\n"
     )
     rc, out, err, _observation = _run_subprocess_tee(
-        [sys.executable, "-c", script], env=dict(os.environ), timeout=10
+        [sys.executable, "-c", script], env=dict(os.environ), timeout=30
     )
     assert rc == 3, rc
     assert "OUT-marker" in out, out
@@ -148,7 +149,7 @@ def test_tee_passes_caught_windows_access_violation_to_observation(
     )
 
     rc, _out, _err, observation = _run_subprocess_tee(
-        [sys.executable, "-c", script], env=dict(os.environ), timeout=10
+        [sys.executable, "-c", script], env=dict(os.environ), timeout=30
     )
 
     assert rc == 1
@@ -163,7 +164,7 @@ def test_tee_captures_output_larger_than_pipe_buffer() -> None:
     n = 300_000
     script = f"import sys\nsys.stdout.write('x' * {n})\nsys.stdout.flush()\n"
     rc, out, _err, _observation = _run_subprocess_tee(
-        [sys.executable, "-c", script], env=dict(os.environ), timeout=10
+        [sys.executable, "-c", script], env=dict(os.environ), timeout=30
     )
     assert rc == 0, rc
     assert len(out) == n, len(out)

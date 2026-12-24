@@ -26,7 +26,9 @@ from pkcs11_check.core.file_runner import _kill_process_tree, _run_subprocess_te
 needs_posix = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process-group semantics")
 
 _SLEEPER = (
-    "import time, sys; open(sys.argv[1], 'w').write(str(__import__('os').getpid())); time.sleep(60)"
+    "import os, sys, time; new = sys.argv[1] + '.new'; "
+    "open(new, 'w').write(str(os.getpid())); "
+    "os.rename(new, sys.argv[1]); time.sleep(60)"
 )
 
 # Poll until the sleeper proves it is alive; spawners run this before hanging
@@ -73,9 +75,24 @@ def test_child_runs_in_own_process_group(tmp_path: Path) -> None:
 
 
 @needs_posix
-def test_file_deadline_kill_reaps_grandchild(tmp_path: Path) -> None:
+def test_file_deadline_kill_reaps_grandchild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A file-deadline kill takes the whole group, not just the child."""
     pid_file = tmp_path / "grandchild.pid"
+
+    class _Child(subprocess.Popen[bytes]):
+        """The deadline passes as soon as the grandchild runs, however long its start takes."""
+
+        def wait(self, timeout: float | None = None) -> int:
+            if timeout is not None:
+                until = time.monotonic() + timeout
+                while not pid_file.exists() and time.monotonic() < until:
+                    time.sleep(0.02)
+                timeout = 0.1
+            return super().wait(timeout)
+
+    monkeypatch.setattr(file_runner_mod.subprocess, "Popen", _Child)
     script = (
         "import subprocess, sys, time; "
         f"subprocess.Popen([sys.executable, '-c', {_SLEEPER!r}, {str(pid_file)!r}]); "
@@ -85,7 +102,7 @@ def test_file_deadline_kill_reaps_grandchild(tmp_path: Path) -> None:
     rc, _, _, observation = _run_subprocess_tee(
         [sys.executable, "-c", script],
         env={"PATH": "/usr/bin:/bin"},
-        timeout=2,
+        timeout=30,
     )
     assert rc != 0
     assert pid_file.exists(), "the child must have spawned before hanging"

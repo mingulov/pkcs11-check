@@ -73,9 +73,9 @@ def test_guard_timeout_acquires_once_released(tmp_path: Path) -> None:
     thread.start()
     assert entered.wait(timeout=10)
     timer = threading.Timer(0.4, release.set)
+    start = time.monotonic()  # before the timer, or a pause in between shortens the wait
     timer.start()
     try:
-        start = time.monotonic()
         with run_artifact_guard(target, timeout=10):
             waited = time.monotonic() - start
         assert waited >= 0.3

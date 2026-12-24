@@ -60,7 +60,7 @@ from pkcs11_check.testcases.conftest import (
     is_refusal_without_a_reason,
     skip_unless_mechanism_flag,
 )
-from pkcs11_check.testcases.security._leak_statistics import tells_apart
+from pkcs11_check.testcases.security._leak_statistics import PROVEN, in_random_order, tells_apart
 from pkcs11_check.testcases.security.test_padding_oracle import (
     _read_rsa_public_numbers_or_xfail,
     _sample_bleichenbacher_cat1,
@@ -77,8 +77,6 @@ pytestmark = [
 _NOT_BY_CHANCE = 8
 #: A difference this unlikely is looked at again, with new blocks.
 _SUSPICIOUS = 0.01
-#: And this unlikely in the second look, it is a leak.
-_PROVEN = 0.0001
 _SECOND_LOOK = 80
 
 _VALUE_SIZE = 32
@@ -237,19 +235,6 @@ def _seen(attempt: _Attempt, usual_length: int, repeated: frozenset[bytes]) -> f
     return frozenset(seen)
 
 
-def _in_turns(counts: Mapping[str, int], one: Callable[[str], _Sample]) -> list[_Sample]:
-    """One block of each kind per turn, so a module that changes changes for all.
-
-    The order in a turn is random: a module can also give its answers in turns.
-    """
-    samples = []
-    for turn in range(max(counts.values())):
-        kinds = [category for category, count in counts.items() if turn < count]
-        secrets.SystemRandom().shuffle(kinds)
-        samples += [one(category) for category in kinds]
-    return samples
-
-
 def _look_alike_or_fail(samples: list[_Sample], one: Callable[[str], _Sample]) -> list[_Sample]:
     """Fail when a kind of bad block has answers of its own, also with new blocks.
 
@@ -270,10 +255,11 @@ def _look_alike_or_fail(samples: list[_Sample], one: Callable[[str], _Sample]) -
         first = tells_apart(answers(samples, category), answers(samples, _NO_PREFIX), _SUSPICIOUS)
         if not first:
             continue
-        again = _in_turns({category: _SECOND_LOOK, _NO_PREFIX: _SECOND_LOOK}, one)
+        order = in_random_order({category: _SECOND_LOOK, _NO_PREFIX: _SECOND_LOOK})
+        again = [one(kind) for kind in order]
         _fail_when_exposed(again)
         new += again
-        proven = tells_apart(answers(again, category), answers(again, _NO_PREFIX), _PROVEN)
+        proven = tells_apart(answers(again, category), answers(again, _NO_PREFIX), PROVEN)
         for answer, (mine, theirs) in sorted(proven.items()):
             what = f"CKM_RSA_PKCS: unwrap of a block with bad padding ({category})"
             fail_as(
@@ -390,7 +376,8 @@ def test_unwrap_does_not_tell_how_the_padding_is_bad(p11_raw_session: Any) -> No
             block = _BAD_BLOCKS[category][1](n, k)
             return _Sample(category, block, attempt(block, attrs))
 
-        samples = _in_turns({kind: count for kind, (count, _) in _BAD_BLOCKS.items()}, sample)
+        order = in_random_order({kind: count for kind, (count, _) in _BAD_BLOCKS.items()})
+        samples = [sample(kind) for kind in order]
         repeats = [(s.attempt, attempt(s.block, attrs)) for s in samples[:4]]
         after = attempt(correct, attrs)
         _fail_when_exposed(samples)
