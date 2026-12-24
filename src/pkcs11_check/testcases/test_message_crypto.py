@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, xfail_as
+from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
@@ -44,7 +45,6 @@ from pkcs11_check.testcases._signature_policy import (
 )
 from pkcs11_check.testcases.conftest import (
     assert_correct,
-    classify_negative_rv,
     gen_aes_key_or_xfail,
     xfail_if_known_ckr,
 )
@@ -284,9 +284,18 @@ def _message_verify_rejection(rv: int, *, operation: str) -> bool:
             actual=rv,
             summary=(f"{operation} rejected wrong signature with non-clean CKR: {ckr_name(rv)}"),
         )
-    classify_negative_rv(
-        rv, SIGNATURE_REJECT_RVS, label=f"{operation}:wrong-signature", operation=operation
-    )
+    if rv == CKR_OK:
+        return True
+    if rv not in SIGNATURE_REJECT_RVS:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle" if is_standard_ckr(rv) else "metadata",
+            label=f"{operation}:wrong-signature",
+            operation=operation,
+            expected=CKR_SIGNATURE_INVALID,
+            actual=rv,
+            summary=f"{operation} answered a wrong signature with {ckr_name(rv)}",
+        )
     return False
 
 

@@ -67,9 +67,20 @@ def test_another_refusal_of_a_valid_signature_stays_xfail(multipart: bool) -> No
 
 
 @shapes
-def test_another_defined_refusal_of_a_wrong_signature_is_no_acceptance(multipart: bool) -> None:
-    with pytest.raises(pytest.xfail.Exception):
-        _verify(ck.CKR_OPERATION_NOT_INITIALIZED, multipart, expect_valid=False)
+@pytest.mark.parametrize(
+    "rv",
+    [
+        ck.CKR_DEVICE_REMOVED,
+        ck.CKR_HOST_MEMORY,
+        ck.CKR_OPERATION_NOT_INITIALIZED,
+        0x1234,
+    ],
+)
+def test_a_fault_is_no_refusal_of_a_wrong_signature(multipart: bool, rv: int) -> None:
+    with pytest.raises(pytest.fail.Exception, match="answered a wrong signature with"):
+        _verify(rv, multipart, expect_valid=False)
+    (record,) = classification.get_records()
+    assert record.reason == "self_contradiction"
 
 
 def _run_test(monkeypatch: pytest.MonkeyPatch, name: str, rv: int, verified: bool) -> None:
