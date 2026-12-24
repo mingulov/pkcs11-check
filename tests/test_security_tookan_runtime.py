@@ -28,7 +28,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._copy_mutability import aes_cbc_encrypt
 from pkcs11_check.testcases.security import test_tookan
-from tests._skip_assert import assert_skips
+from tests._skip_assert import assert_skips, assert_xfails
 
 
 def _session(*mechanisms: str) -> SimpleNamespace:
@@ -52,10 +52,12 @@ def _run_sensitive_copy(monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> 
     test_tookan.TestSensitivePreservation().test_sensitive_preserved_on_copy(_session())
 
 
-def test_sensitive_copy_allows_exact_function_absence(monkeypatch: pytest.MonkeyPatch) -> None:
-    _run_sensitive_copy(
+def test_sensitive_copy_records_exact_function_absence(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert_xfails(
+        _run_sensitive_copy,
         monkeypatch,
         CkrAssertionError("copy unavailable", int(CKR_FUNCTION_NOT_SUPPORTED)),
+        match="C_CopyObject not supported",
     )
 
 

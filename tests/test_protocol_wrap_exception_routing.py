@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKR_GENERAL_ERROR
 from pkcs11_check.testcases import test_protocol_edge_cases, test_rsa_key_wrapping
+from tests._skip_assert import assert_runs, assert_xfails
 
 
 def _session() -> SimpleNamespace:
     return SimpleNamespace(raw=object(), sh=1)
+
+
+def _assert_only_a_general_error_is_recorded(run: Any, session: Any, rv: int) -> None:
+    if rv == CKR_GENERAL_ERROR:
+        assert_xfails(run, session, match=ckr_name(rv))
+    else:
+        assert_runs(run, session)
 
 
 def test_v240_attribute_probe_destroys_generated_keypair(
@@ -141,7 +150,7 @@ def test_sensitive_extractable_wrap_reports_undefined_ckr(
     ],
 )
 @pytest.mark.parametrize("rv", [int(CKR_GENERAL_ERROR), 0x80000001])
-def test_resource_exhaustion_accepts_typed_clean_refusal(
+def test_resource_exhaustion_records_only_an_error_without_a_reason(
     monkeypatch: pytest.MonkeyPatch,
     method: str,
     operation: str,
@@ -155,11 +164,12 @@ def test_resource_exhaustion_accepts_typed_clean_refusal(
     )
     monkeypatch.setattr(module, "destroy_quietly", lambda *_a, **_k: None)
 
-    getattr(module.TestResourceExhaustion(), method)(_session())
+    run = getattr(module.TestResourceExhaustion(), method)
+    _assert_only_a_general_error_is_recorded(run, _session(), rv)
 
 
 @pytest.mark.parametrize("rv", [int(CKR_GENERAL_ERROR), 0x80000001])
-def test_sensitive_extractable_wrap_accepts_typed_clean_refusal(
+def test_sensitive_extractable_wrap_records_only_an_error_without_a_reason(
     monkeypatch: pytest.MonkeyPatch,
     rv: int,
 ) -> None:
@@ -174,4 +184,5 @@ def test_sensitive_extractable_wrap_accepts_typed_clean_refusal(
     )
     rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
 
-    module.TestSensitiveExtractableWrap().test_sensitive_extractable_key_may_be_wrapped(rs)
+    run = module.TestSensitiveExtractableWrap().test_sensitive_extractable_key_may_be_wrapped
+    _assert_only_a_general_error_is_recorded(run, rs, rv)

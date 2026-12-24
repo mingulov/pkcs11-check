@@ -37,6 +37,7 @@ from pkcs11_check.testcases.ckr import (
     test_ckr_v32_raw,
 )
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
+from tests._skip_assert import assert_xfails
 
 RawCheck = Callable[[int, str, str, str], None]
 
@@ -1078,8 +1079,11 @@ def test_double_encrypt_init_dispatches_state_probe(
 
     monkeypatch.setattr(test_ckr_raw_state, "run_probe", fake_run_probe)
 
-    test_ckr_raw_state.TestOperationActive().test_double_encrypt_init(
-        SimpleNamespace(module="/tmp/provider.so", pin=None)
+    # The fake child reports CKR_OK for the second start, which is a recorded deviation.
+    assert_xfails(
+        test_ckr_raw_state.TestOperationActive().test_double_encrypt_init,
+        SimpleNamespace(module="/tmp/provider.so", pin=None),
+        match="silent restart",
     )
 
     assert len(calls) == 1
