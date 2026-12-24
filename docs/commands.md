@@ -487,7 +487,8 @@ this alone keeps exit 0, but the last line then says how many results are missin
 
 `results.json` has no names for tests that passed. They come from the `report.jsonl` in the
 same directory, so keep both files together. Without a log that fits, the output has a `NOTE`,
-missing tests are given as a number, and a test that another one replaced is not noticed.
+missing tests and tests that no longer pass are given as a number. A test that another one
+replaced is then not noticed, or counts as no longer passing if the new one does not pass.
 
 For release sign-off, require complete inputs in addition
 to a clean comparison. In JSON, check that `verdict` is `no-regressions`, that
