@@ -419,3 +419,23 @@ def test_ecdsa_signature_that_was_made_before(monkeypatch: pytest.MonkeyPatch, r
         monkeypatch.setattr(test_ckr_verify, "sign_single", sign)
         assert _judged(test) == "fail"
         _is_the_contradiction()
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_largest_counter_that_was_accepted_before(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    token = _Token()
+    answer = rv
+    token.raw.C_EncryptInit = lambda *_args: answer
+    token.raw.C_Encrypt = lambda *_args: pytest.skip("started")
+    monkeypatch.setattr(test_ckr_encrypt, "gen_aes_key_or_xfail", lambda *_a, **_k: 5)
+    monkeypatch.setattr(test_ckr_encrypt, "destroy_quietly", lambda *_args: None)
+
+    def test() -> None:
+        test_ckr_encrypt.TestEncryptDataErrors().test_ctr_counter_overflow(token, False)
+
+    assert _judged(test) == "xfail", "the first answer"
+    answer = int(CKR_OK)
+    assert _judged(test) == "skip"
+    answer = rv
+    assert _judged(test) == "fail"
+    _is_the_contradiction()
