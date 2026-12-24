@@ -25,6 +25,7 @@ from pkcs11_check.raw.pack import (
     template,
 )
 from pkcs11_check.raw.recipes import (
+    destroy_object,
     destroy_quietly,
     digest_single,
     encrypt_single,
@@ -324,7 +325,7 @@ class TestCKRObjectCompliance:
         """Using destroyed handle -> CKR_OBJECT_HANDLE_INVALID (spec)."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(rs, 256)
-        rs.raw.C_DestroyObject(rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
         tmpl = (CK_ATTRIBUTE * 1)()
         tmpl[0].type = CKA_LABEL
         tmpl[0].pValue = None

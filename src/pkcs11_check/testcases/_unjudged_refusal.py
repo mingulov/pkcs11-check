@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from pkcs11_check.classification import record_as
+from pkcs11_check.core.missing_functions import ABOUT_OBJECTS
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import (
     Asked,
@@ -37,7 +38,8 @@ from pkcs11_check.testcases._import_negotiation import (
 from pkcs11_check.testcases._probes._emit import _RV_TRACE_MARKER
 
 #: Calls that make a key or start an operation with it. Sessions, logins, searches
-#: and attribute reads are not here: every module must serve them.
+#: and attribute reads are not here: every module must serve them. Only a module that has no
+#: search at all (CKR_FUNCTION_NOT_SUPPORTED) is excused, see ``ABOUT_OBJECTS``.
 _MAKES_KEY = frozenset(
     {"C_GenerateKey", "C_GenerateKeyPair", "C_DeriveKey", "C_UnwrapKey", "C_WrapKey"}
     | {"C_CopyObject", "C_EncapsulateKey", "C_DecapsulateKey"}
@@ -88,7 +90,7 @@ def _says_no(exc: BaseException) -> bool:
     if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok or exc.accepted_before:
         return False
     function = exc.called or exc.operation
-    if function == "C_CreateObject" and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+    if function in ABOUT_OBJECTS and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
         return True
     if exc.operation == "C_CreateObject":
         return refuses_import(exc.rv)

@@ -661,11 +661,12 @@ def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInf
     excinfo = getattr(call, "excinfo", None)
     if getattr(report, "outcome", None) != "failed" or excinfo is None:
         return
+    from pkcs11_check.classification import get_records
     from pkcs11_check.testcases._unjudged_refusal import judge
 
     verdict = judge(excinfo.value, lambda mechanism: _token_offers(item, mechanism))
-    if verdict is None:
-        return
+    if verdict is None or any(record.outcome == "fail" for record in get_records()):
+        return  # a finding that the test recorded before is not hidden by the refusal
     outcome, text = verdict
     report.outcome = "skipped"
     if outcome == "xfail":

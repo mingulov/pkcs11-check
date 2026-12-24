@@ -37,7 +37,7 @@ from pkcs11_check.raw.recipes import (
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -1847,7 +1847,7 @@ class TestMissingPermission:
         mech = mech_simple(CKM_GENERIC_SECRET_KEY_GEN)
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-        assert rv == CKR_OK, f"Key gen failed: {rv}"
+        expect_rv(rv, CKR_OK, operation="C_GenerateKey")
         key = handle.value
         try:
             sign_mech = mech_simple(CKM_SHA256_HMAC)
@@ -1882,7 +1882,7 @@ class TestMissingPermission:
         mech = mech_simple(CKM_GENERIC_SECRET_KEY_GEN)
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-        assert rv == CKR_OK, f"Key gen failed: {rv}"
+        expect_rv(rv, CKR_OK, operation="C_GenerateKey")
         key = handle.value
         try:
             verify_mech = mech_simple(CKM_SHA256_HMAC)
@@ -1960,7 +1960,7 @@ class TestMissingPermission:
         mech = mech_simple(CKM_GENERIC_SECRET_KEY_GEN)
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-        assert rv == CKR_OK, f"Key gen failed: {rv}"
+        expect_rv(rv, CKR_OK, operation="C_GenerateKey")
         base_key = handle.value
 
         derived_key = CK_OBJECT_HANDLE(0)

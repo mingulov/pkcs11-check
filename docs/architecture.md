@@ -237,6 +237,8 @@ Helpers for a means:
 | An imported secret key | `import_secret_key_negotiated` (`testcases/_import_negotiation.py`) |
 | Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
 | A generated key | the `_or_xfail` helpers above |
+| A search for a cleanup or a side check | `find_objects_if_offered` (`raw/recipes.py`) |
+| A destroyed object, for a check of what follows | `destroy_object` (`raw/recipes.py`); `destroy_quietly` is for cleanups |
 
 A test of the cipher, the generator, the template or the refusal itself names it
 directly and does not use these.

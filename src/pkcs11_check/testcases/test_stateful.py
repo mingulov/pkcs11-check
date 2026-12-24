@@ -13,6 +13,7 @@ import pytest
 
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
+    destroy_object,
     destroy_quietly,
     digest_single,
     find_objects,
@@ -74,7 +75,7 @@ def test_pkcs11_stateful(p11_raw_session: Any) -> None:
         assert ct1 != ct2  # Different keys, different ciphertext
 
         # Destroy one, other still works
-        destroy_quietly(rs.raw, rs.sh, key1)
+        destroy_object(rs.raw, rs.sh, key1)
         key1 = 0
         pt2 = cipher.decrypt(rs, key2, ct2)
         assert pt2 == b"0123456789abcdef"
@@ -193,7 +194,7 @@ def test_object_count_consistency(p11_raw_session: Any) -> None:
             assert len(found) >= 1, f"Key {label_prefix}{i} not found"
 
         # Destroy one
-        destroy_quietly(rs.raw, rs.sh, created[1])
+        destroy_object(rs.raw, rs.sh, created[1])
         created[1] = 0
 
         # The destroyed one should not be findable

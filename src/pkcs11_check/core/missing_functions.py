@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 #: The functions that tests need to get an object to work with, or to handle one.
-_ABOUT_OBJECTS = (
+ABOUT_OBJECTS = (
     "C_CopyObject",
     "C_CreateObject",
     "C_DestroyObject",
@@ -21,7 +21,7 @@ _ABOUT_OBJECTS = (
     "C_GenerateKeyPair",
     "C_SetAttributeValue",
 )
-_NAMES = "|".join(_ABOUT_OBJECTS)
+_NAMES = "|".join(ABOUT_OBJECTS)
 _SAID = re.compile(
     rf"(?:does not (?:implement|support)|\bno) ({_NAMES})\b"
     rf"|\b({_NAMES}) (?:is )?(?:not supported|capability unavailable)"
@@ -41,4 +41,4 @@ def describe_missing_functions(units: Iterable[Mapping[str, Any]]) -> str | None
     return f"The module does not support these functions; skipped tests that need them: {counts}."
 
 
-__all__ = ["describe_missing_functions"]
+__all__ = ["ABOUT_OBJECTS", "describe_missing_functions"]

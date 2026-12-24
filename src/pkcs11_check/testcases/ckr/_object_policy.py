@@ -72,6 +72,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encapsulate_key,
     encrypt_single,
+    function_is_missing,
     gen_aes_key,
     gen_ec_keypair,
     gen_keypair,
@@ -1223,7 +1224,7 @@ def _destroy_all(rs: Any, handles: Iterable[int | None]) -> list[BaseException]:
             harness_failure.add_note(f"C_DestroyObject cleanup failed for owned handle {handle}")
             errors.append(harness_failure)
             continue
-        if drv != int(CKR_OK):
+        if drv != int(CKR_OK) and not function_is_missing(drv, "C_DestroyObject"):
             failure = CkrAssertionError(
                 f"C_DestroyObject cleanup refused for owned handle {handle} ({ckr_name(drv)})",
                 drv,

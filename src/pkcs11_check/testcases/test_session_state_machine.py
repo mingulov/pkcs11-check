@@ -286,7 +286,7 @@ class TestLoginStateTransitions:
                     ),
                 )
             # Without login, private objects should be invisible
-            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY})
+            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY, CKA_PRIVATE: True})
             found = find_objects(rs.raw, test_sh, tmpl)
             if found:
                 fail_as(
