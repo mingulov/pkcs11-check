@@ -286,8 +286,8 @@ Which tests run:
   of the same process.
   <!-- TODO: confirm when fix/vendor-code-refusals is final. -->
 - HKDF vectors run in one process and are much faster.
-- Runs with many expected failures are faster.
-  <!-- TODO: add the measured times of perf/xfail-traceback. -->
+- Runs with many expected failures are faster. Two files with about 1000 of
+  them needed 13 and 25 seconds of CPU instead of 90 and 177.
 - With `--slot` above 0, child processes used the first token and could spend
   its PIN attempts.
 - Tests could delete or change objects of the user if the module's search
