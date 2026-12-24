@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,7 +11,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.compliance import clear_notes, get_notes
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKM_SHA256,
@@ -25,18 +26,25 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes import (
     ckr_destructive,
+    ckr_fault_inject,
     ckr_general,
+    ckr_raw_args_bad,
+    ckr_raw_buffer,
     ckr_raw_state,
     ckr_universal,
+    session,
 )
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.ckr import (
     test_ckr_destructive,
     test_ckr_general,
     test_ckr_null_params,
+    test_ckr_raw_buffer,
     test_ckr_raw_state,
     test_ckr_universal,
+    test_ckr_v30_raw,
 )
+from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
 
 UNDEFINED = 0x1234
 VENDOR = 0x80000001
@@ -311,3 +319,179 @@ def test_refused_preparation_of_a_destructive_test(
     test = test_ckr_destructive.TestInitPINErrors().test_init_pin_short_pin
     assert _verdict(lambda: test(CONFIG)) == verdict
     assert classification.get_records()[-1].operation == refused
+
+
+def _start_session(monkeypatch: pytest.MonkeyPatch, refused: str, rv: int) -> None:
+    """Run the start of a probe child against a module that refuses one call with ``rv``."""
+
+    def answer(function: str) -> int:
+        return rv if function == refused else int(CKR_OK)
+
+    raw = SimpleNamespace(C_Initialize=lambda _args: answer("C_Initialize"))
+
+    def slots(_raw: object) -> list[int]:
+        expect_rv(answer("C_GetSlotList"), CKR_OK, operation="C_GetSlotList")
+        return [7]
+
+    def open_session(*_args: object) -> int:
+        expect_rv(answer("C_OpenSession"), CKR_OK, operation="C_OpenSession")
+        return 9
+
+    params = SimpleNamespace(module_path="module.so", slot_id=0, extra={}, interface=None)
+    monkeypatch.setattr(session.sys, "argv", ["probe", "params"])
+    monkeypatch.setattr(session.ProbeParams, "load", lambda _path: params)
+    monkeypatch.setattr(session.RawPKCS11, "from_lib", lambda _path, **_kwargs: raw)
+    monkeypatch.setattr(session, "_ProbeTeardown", _Teardown)
+    monkeypatch.setattr(session.atexit, "register", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(session, "note_own_probe_spawn", lambda: None)
+    monkeypatch.setattr(session, "rv_trace_enabled", lambda: False)
+    monkeypatch.setattr(session, "get_slot_ids", slots)
+    monkeypatch.setattr(session, "resolve_slot_id", lambda _slots, _index: 7)
+    monkeypatch.setattr(session, "open_session", open_session)
+    monkeypatch.setattr(
+        session,
+        "login_user",
+        lambda *_args: expect_rv(answer("C_Login"), CKR_OK, operation="C_Login"),
+    )
+    monkeypatch.setenv("_P11CHECK_PIN", "0000")
+    session.probe_main(lambda _ctx, _extra: pytest.fail("the probe must not run"))
+
+
+class _Teardown:
+    def __init__(self, _raw: object) -> None:
+        self.initialized = False
+        self.sh: int | None = None
+
+    def __call__(self) -> None:
+        return None
+
+
+def _raw_v30(rc: int, out: str, err: str) -> None:
+    test_ckr_v30_raw._check_protocol(rc, out, err, "C_SessionCancel", ("no_operation",), (CKR_OK,))
+
+
+@pytest.mark.parametrize("refused", ["C_Initialize", "C_GetSlotList", "C_OpenSession", "C_Login"])
+@pytest.mark.parametrize(
+    "parent",
+    [
+        pytest.param(partial(assert_ckr_subprocess_ok, context="probe"), id="common"),
+        pytest.param(
+            partial(test_ckr_raw_buffer._check_buffer_probe, context="probe"), id="buffer"
+        ),
+        pytest.param(_raw_v30, id="phases"),
+    ],
+)
+def test_undefined_code_at_the_start_of_a_probe_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    parent: Callable[[int, str, str], None],
+    refused: str,
+) -> None:
+    with pytest.raises(CkrAssertionError) as error:
+        _start_session(monkeypatch, refused, UNDEFINED)
+    out = capsys.readouterr().out
+
+    # Every parent, also one that knows no marker, sees a child that ended with an error.
+    assert (
+        _verdict(lambda: parent(1, out, f"Traceback\nCkrAssertionError: {error.value}")) == "fail"
+    )
+    record = classification.get_records()[-1]
+    assert (record.reason, record.kind, record.operation) == (
+        "self_contradiction",
+        "metadata",
+        refused,
+    )
+
+
+@pytest.mark.parametrize("refused", ["C_Initialize", "C_GetSlotList", "C_OpenSession", "C_Login"])
+@pytest.mark.parametrize("rv", [int(CKR_GENERAL_ERROR), VENDOR])
+def test_defined_code_at_the_start_of_a_probe_stays_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], refused: str, rv: int
+) -> None:
+    _start_session(monkeypatch, refused, rv)
+    out = capsys.readouterr().out
+
+    assert _verdict(lambda: assert_ckr_subprocess_ok(0, out, "", context="probe")) == "xfail"
+
+
+@pytest.mark.parametrize(
+    ("module", "probe", "raw"),
+    [
+        (ckr_raw_args_bad, "encrypt_init", {"C_GenerateKey": None}),
+        (ckr_fault_inject, "inject_device_removed_on_encrypt", {"C_GenerateKey": None}),
+        (ckr_fault_inject, "inject_device_error_on_sign", {"C_GenerateKeyPair": None}),
+        (ckr_fault_inject, "proxy_encrypt_decrypt", {"C_GenerateKey": None}),
+    ],
+)
+@pytest.mark.parametrize(("rv", "verdict"), [(int(CKR_GENERAL_ERROR), "xfail"), (0x1234, "fail")])
+def test_refused_key_generation_in_a_probe_is_reported_with_its_code(
+    capsys: pytest.CaptureFixture[str],
+    module: Any,
+    probe: str,
+    raw: dict[str, None],
+    rv: int,
+    verdict: str,
+) -> None:
+    (function,) = raw
+    ctx = SimpleNamespace(raw=SimpleNamespace(**{function: lambda *_args: rv}), sh=1, slot_id=0)
+    module._run(ctx, {"probe": probe})
+    out = capsys.readouterr().out
+
+    assert _verdict(lambda: assert_ckr_subprocess_ok(0, out, "", context="probe")) == verdict
+    assert classification.get_records()[-1].operation == function
+
+
+def _operation_state(*_args: object) -> int:
+    return int(CKR_FUNCTION_NOT_SUPPORTED)
+
+
+@pytest.mark.parametrize(
+    ("test", "raw"),
+    [
+        (
+            test_ckr_raw_buffer.TestListBufferTooSmallGuards.test_get_interface_list_buffer_too_small_preserves_guard,
+            {"available_function_names": lambda: frozenset()},
+        ),
+        (
+            test_ckr_raw_buffer.TestListBufferTooSmallGuards.test_get_interface_list_buffer_too_small_preserves_guard,
+            {
+                "available_function_names": lambda: frozenset({"C_GetInterfaceList"}),
+                "C_GetInterfaceList": _operation_state,
+            },
+        ),
+        (
+            test_ckr_raw_buffer.TestByteOutputBufferTooSmallGuards.test_get_operation_state_buffer_too_small_preserves_guard,
+            {
+                "C_DigestInit": lambda *_args: 0,
+                "C_DigestUpdate": lambda *_args: 0,
+                "C_GetOperationState": _operation_state,
+            },
+        ),
+    ],
+)
+def test_absent_optional_function_is_a_skip(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    test: Callable[..., None],
+    raw: dict[str, Any],
+) -> None:
+    def run(_config: object, probe: str) -> tuple[int, str, str]:
+        ctx = SimpleNamespace(raw=SimpleNamespace(**raw), sh=1, slot_id=0)
+        ckr_raw_buffer._run(ctx, {"probe": probe})  # type: ignore[arg-type]
+        return 0, capsys.readouterr().out, ""
+
+    monkeypatch.setattr(test_ckr_raw_buffer, "_run_probe", run)
+
+    assert _verdict(lambda: test(None, CONFIG)) == "skip"
+
+
+@pytest.mark.parametrize(
+    "beside", ["BREAK:guard overwritten", "CKR:0x00000150", "OK", "SETUP_REFUSED:C_DigestInit:0x5"]
+)
+def test_absent_function_does_not_hide_another_answer(beside: str) -> None:
+    out = f"SKIP:not_implemented:C_GetOperationState\n{beside}\n"
+
+    assert (
+        _verdict(lambda: test_ckr_raw_buffer._check_buffer_probe(0, out, "", context="probe"))
+        != "skip"
+    )

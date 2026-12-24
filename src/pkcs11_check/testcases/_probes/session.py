@@ -58,7 +58,7 @@ from pkcs11_check.raw.bootstrap import (
     open_session,
     resolve_slot_id,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM_INFO,
     CK_MECHANISM_TYPE,
@@ -367,6 +367,18 @@ def _emit_refused_call(raw: RawPKCS11, slot_id: int | None, exc: CkrAssertionErr
     print(refused_call_line(exc, offered), flush=True)
 
 
+def _report_refused_start(function: str, exc: CkrAssertionError) -> None:
+    """Tell the parent that the module refused a call that every probe needs.
+
+    A number that is no CK_RV is not a refusal: the child names the call and ends with the error,
+    so that every parent fails, also one that knows only the text of a refusal.
+    """
+    if is_undefined_ckr(exc.rv):
+        print(f"SETUP_REFUSED:{function}:0x{exc.rv:08x}", flush=True)
+        raise exc
+    print(f"SETUP_XFAIL:{function} rejected with {ckr_name(exc.rv)}")
+
+
 def probe_main(
     run_fn: Callable[[ProbeContext, dict[str, Any]], None],
     *,
@@ -379,7 +391,8 @@ def probe_main(
     I3 — PIN travels only via _P11CHECK_PIN env var; never serialised into params/argv.
          C_Login is skipped when the env var is absent.
     I4 — child never calls classify()/fail_as()/xfail_as(); a clean setup failure
-         prints SETUP_XFAIL:<reason> to stdout and exits 0. A wrong
+         prints SETUP_XFAIL:<reason> to stdout and exits 0; an undefined code
+         prints SETUP_REFUSED:<function>:<code> and exits 1. A wrong
          configured PIN (B5a: operator config, never not_operational)
          prints HARNESS_ERROR: and exits 1, so the parent raises one
          harness_error fail instead of xfail.
@@ -444,7 +457,7 @@ def probe_main(
             rv = raw.C_Initialize(None)
             expect_rv(rv, CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED)
         except CkrAssertionError as exc:
-            print(f"SETUP_XFAIL:C_Initialize rejected with {ckr_name(exc.rv)}")
+            _report_refused_start("C_Initialize", exc)
             return
         teardown.initialized = True
 
@@ -459,7 +472,7 @@ def probe_main(
         try:
             slots = get_slot_ids(raw)
         except CkrAssertionError as exc:
-            print(f"SETUP_XFAIL:C_GetSlotList rejected with {ckr_name(exc.rv)}")
+            _report_refused_start("C_GetSlotList", exc)
             return
         if not slots:
             print("SETUP_XFAIL:no slot with a present token")
@@ -475,7 +488,7 @@ def probe_main(
             # xfail: a yanked token or renumbering module explains it as
             # well as a harness bug, and the RV alone cannot establish
             # the cause -- explicit self-blame would be unsound.
-            print(f"SETUP_XFAIL:C_OpenSession rejected with {ckr_name(exc.rv)}")
+            _report_refused_start("C_OpenSession", exc)
             return
         teardown.sh = sh
         ctx.sh = sh
@@ -501,7 +514,7 @@ def probe_main(
                         # misleading probe_incomplete follow-on.
                         emit_harness_error(exc, phase="C_Login with configured PIN")
                         raise SystemExit(1) from None
-                    print(f"SETUP_XFAIL:C_Login rejected with {ckr_name(exc.rv)}")
+                    _report_refused_start("C_Login", exc)
                     return
 
         run_fn(ctx, params.extra)

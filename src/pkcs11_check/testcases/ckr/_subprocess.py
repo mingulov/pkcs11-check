@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 import pytest
 
@@ -107,6 +108,16 @@ def setup_refused_record(context: str, setup_op: str, setup_rv: int) -> Classifi
     )
 
 
+def names_undefined_code(records: Sequence[Classification]) -> bool:
+    """True if the child ended because a call before the target answered no CK_RV at all."""
+    return any(
+        item.outcome == "fail"
+        and item.detail is not None
+        and item.detail.get("protocol_marker") == "SETUP_REFUSED"
+        for item in records
+    )
+
+
 def assert_ckr_subprocess_ok(
     rc: int,
     stdout: str,
@@ -175,7 +186,13 @@ def assert_ckr_subprocess_ok(
         record(classification)
 
     complete = any(line == "OK" or line.startswith("OK:") for line in lines)
-    termination, explicit_harness = assert_subprocess_completed(rc, stdout, stderr, context=context)
+    termination, explicit_harness = assert_subprocess_completed(
+        rc,
+        stdout,
+        stderr,
+        context=context,
+        already_attributed=names_undefined_code(semantic),
+    )
     malformed: Classification | None = None
     if malformed_marker is not None:
         malformed = Classification(
