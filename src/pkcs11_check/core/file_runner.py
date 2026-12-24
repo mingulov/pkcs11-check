@@ -1860,22 +1860,27 @@ def _run_subprocess_tee(
 
     def _pump(stream: IO[bytes], buf: _BoundedCapture, is_stdout: bool) -> None:
         display_filter = _QuietDisplayFilter() if quiet_unit_display else None
+        display_gone = False
         try:
             while True:
                 chunk = stream.read1(8192) if hasattr(stream, "read1") else stream.read(8192)
                 if not chunk:
                     break
                 buf.write(chunk)
+                if display_gone:
+                    continue
                 target: Any = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
-                with console_lock:
-                    if display_filter is None:
-                        target.write(chunk)
-                    else:
-                        shown = display_filter.feed(chunk)
+                shown = chunk if display_filter is None else display_filter.feed(chunk)
+                try:
+                    with console_lock:
                         if shown:
                             target.write(shown)
-                    if lane is None:
-                        target.flush()
+                        if lane is None:
+                            target.flush()
+                except (OSError, ValueError):
+                    # Our own output is closed or full. The test process must not notice:
+                    # it would end when nobody reads its pipe any more.
+                    display_gone = True
         except (OSError, ValueError):
             # stream closed underneath us (e.g. proc.kill on the timeout path).
             pass

@@ -9,10 +9,15 @@ never on a command line.
 
 from __future__ import annotations
 
+import ast
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+import pkcs11_check
 from pkcs11_check.core._secrets import SECRET_ARGV_FLAGS, redact_secret_args
 from pkcs11_check.core.collection_errors import collection_failure_message
 
@@ -235,3 +240,113 @@ def test_policy_fingerprint_stable_across_secret_rotation() -> None:
         [*base, "--p11-so-pin", "z", "--p11-wrap-key-value", "w"], env={}
     )
     assert third == fourth
+
+
+# The failing test has the PIN as text, bytes and hex in local variables and in arguments.
+_PIN = "kQ73915z"
+_FAILING = """
+def log_in(pin, data, digits):
+    raise RuntimeError("refused")
+def test_login(p11_config):
+    value = p11_config.pin.get_secret_value()
+    log_in(value, value.encode(), value.encode().hex())
+"""
+# The capability check and the login check of the command find a working token.
+_SITE = """
+from pkcs11_check.core import doctor_probe, preflight
+def ready(*args, **kwargs):
+    manifest = preflight.CapabilityManifest(
+        status="ok", module_path="dummy.so", requested_interface="auto",
+        interface_version="3.2", slot_index=0, slot_count=1, mechanisms=[], selected_slot_id=0,
+    )
+    preflight.save_manifest(kwargs["output_path"], manifest)
+    return manifest
+preflight.run_preflight_subprocess = ready
+doctor_probe.run_login_probe_subprocess = (
+    lambda *args, **kwargs: doctor_probe.LoginProbe(status="ok", detail="")
+)
+"""
+
+
+def _outputs_of_a_failing_login(
+    folder: Path, command: list[str], outputs: list[str], addopts: str = "", ini: str = ""
+) -> dict[str, str]:
+    """Run ``command`` and return its console output and the named files."""
+    (folder / "site").mkdir()
+    (folder / "site" / "sitecustomize.py").write_text(_SITE, encoding="utf-8")
+    (folder / "test_a.py").write_text(_FAILING, encoding="utf-8")
+    (folder / "dummy.so").write_text("", encoding="utf-8")
+    if ini:
+        (folder / "pytest.ini").write_text(f"[pytest]\naddopts = {ini}\n", encoding="utf-8")
+    env = {
+        **os.environ,
+        "P11TEST_PIN": _PIN,
+        "PYTEST_ADDOPTS": addopts,
+        "PYTHONPATH": os.pathsep.join([str(folder / "site"), os.environ.get("PYTHONPATH", "")]),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    done = subprocess.run(
+        [sys.executable, "-m", *command, "test_a.py"],
+        cwd=folder,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=240,
+        check=False,
+    )
+    found = {"console": done.stdout + done.stderr}
+    assert done.returncode == 1, found
+    return found | {name: (folder / name).read_text(encoding="utf-8") for name in outputs}
+
+
+def _assert_without_pin(found: dict[str, str]) -> None:
+    for name, text in found.items():
+        assert "refused" in text, (name, text)  # the failure itself is reported
+        assert _PIN not in text, name
+        assert _PIN.encode().hex() not in text.lower(), name
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--showlocals"],
+        ["--tb=long"],
+        ["--showlocals", "--tb=long"],
+        ["--full-trace"],
+        ["--full-trace", "--showlocals"],
+        ["-vv", "--full-trace", "--showlocals", "--tb=long"],
+    ],
+)
+def test_no_pytest_option_shows_the_pin(tmp_path: Path, options: list[str]) -> None:
+    """Local variables and arguments of a failing test go to the terminal and to the reports."""
+    command = ["pytest", "-p", "no:cacheprovider", "--p11-module", "dummy.so"]
+    command += ["--report-log", "log.jsonl", "--junit-xml", "junit.xml", *options]
+    _assert_without_pin(_outputs_of_a_failing_login(tmp_path, command, ["log.jsonl", "junit.xml"]))
+
+
+@pytest.mark.parametrize("source", ["addopts", "ini"])
+@pytest.mark.parametrize("isolation", ["auto", "none"])
+def test_no_pytest_option_shows_the_pin_in_the_reports(
+    tmp_path: Path, isolation: str, source: str
+) -> None:
+    command = ["pkcs11_check", "test", "--module", "dummy.so", "--isolation", isolation]
+    command += ["-o", "json", "--output-file", "results.json", "--junit-file", "junit.xml"]
+    options = {source: "-vv --full-trace --showlocals --tb=long"}
+    outputs = ["results.json", "report.jsonl", "junit.xml"]
+    _assert_without_pin(_outputs_of_a_failing_login(tmp_path, command, outputs, **options))
+
+
+def test_no_command_prints_local_variables_with_an_error() -> None:
+    """typer shows them by default up to 0.22, and they contain the PIN."""
+    package = Path(pkcs11_check.__file__).parent
+    calls = []
+    for path in package.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "Typer(" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) in ("typer.Typer", "Typer"):
+                given = {word.arg: ast.unparse(word.value) for word in node.keywords}
+                calls.append((path.name, given.get("pretty_exceptions_show_locals")))
+    assert len(calls) >= 2
+    assert {shown for _, shown in calls} == {"False"}, calls
