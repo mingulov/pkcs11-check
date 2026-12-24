@@ -29,6 +29,7 @@ import tempfile
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, final
 
@@ -87,6 +88,7 @@ from pkcs11_check.core.subprocess_trace import record_subprocess_rv_trace
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
 from pkcs11_check.testcases._probes._emit import (
+    PROBE_LIMIT_MARKER,
     PROBE_PHASE_ENV,
     PROBE_PHASE_MARKER,
     PROBE_PHASES,
@@ -906,14 +908,22 @@ def set_selected_slot(slot: int | None) -> None:
 #: something does not end.
 PROBE_TIMEOUT_SECONDS = 60
 
-#: The time limit of the running test, if it has one; see set_test_timeout.
+#: The limit for the other probes of a test file once one of them did not return from a call,
+#: so that a module that hangs in every probe does not cost the common limit each time.
+HUNG_PROBE_TIMEOUT_SECONDS = 15
+
+#: The time limit and the file of the running test; see set_test_timeout.
 _test_timeout: float | None = None
+_test_file: str | None = None
+#: The test files of this process in which a probe did not return from a call.
+_hung_files: set[str] = set()
 
 
-def set_test_timeout(seconds: float | None) -> None:
-    """Tell the probes the time limit of the test that launches them."""
-    global _test_timeout
+def set_test_timeout(seconds: float | None, test_file: str | None = None) -> None:
+    """Tell the probes the time limit and the file of the test that launches them."""
+    global _test_timeout, _test_file
     _test_timeout = seconds
+    _test_file = test_file
 
 
 def default_probe_timeout() -> int:
@@ -942,6 +952,43 @@ def run_probe(
     coverage: Literal["session", "raw"] = "session",
     interface: str | None = None,
 ) -> ProbeResult:
+    """Launch a probe (see ``_launch_probe``) with the limit that applies to it.
+
+    ``timeout`` is in seconds; give one only for a probe that needs longer than the common
+    limit, ``default_probe_timeout()``. After a probe of a test file did not return from a
+    call, the others of that file that ask for no limit get ``HUNG_PROBE_TIMEOUT_SECONDS``.
+    """
+    launch = partial(_launch_probe, probe, params, pin=pin, coverage=coverage, interface=interface)
+    if timeout is not None:
+        return launch(timeout=timeout)
+    full = default_probe_timeout()
+    short = HUNG_PROBE_TIMEOUT_SECONDS
+    if _test_file not in _hung_files or short >= full:
+        return launch(timeout=full)
+    why = (
+        f"the limit was {short} s instead of {full} s, because an earlier probe of this test "
+        f"file did not return from a call"
+    )
+    result = launch(timeout=short, limit_note=why)
+    if result.returncode != SUBPROCESS_TIMEOUT_RC or (
+        f"{PROBE_PHASE_MARKER}call\n{PROBE_LIMIT_MARKER}" in result.stderr
+    ):
+        return result
+    # Stopped outside the call, for example still in its setup: the short limit proves
+    # nothing there, so it gets the full one.
+    return launch(timeout=full)
+
+
+def _launch_probe(
+    probe: str,
+    params: Mapping[str, Any],
+    *,
+    pin: str | None = None,
+    timeout: int,
+    limit_note: str = "",
+    coverage: Literal["session", "raw"] = "session",
+    interface: str | None = None,
+) -> ProbeResult:
     """Launch a _probes module in a subprocess and return its result.
 
     Args:
@@ -950,9 +997,9 @@ def run_probe(
             any PIN-bearing key (``ProbeParams.dump`` raises ``PinInParamsError`` if one
             is found — Invariant I3).
         pin: User PIN.  Forwarded to the child via ``_P11CHECK_PIN`` env only (I3).
-        timeout: Subprocess timeout in seconds, ``default_probe_timeout()`` if not given; give one
-            only for a probe that needs longer.  Exceeded -> rc 124 + timeout marker (I8), and
+        timeout: Subprocess timeout in seconds.  Exceeded -> rc 124 + timeout marker (I8), and
             a line with the phase that the child had reached.
+        limit_note: Why the limit is shorter than the common one, for the verdict's text.
         coverage: ``"session"`` routes ingested coverage to the preamble accumulators
             (``ingest_subprocess_coverage``); ``"raw"`` routes to the raw accumulators
             (``ingest_raw_subprocess_coverage``) — Invariant I6.
@@ -965,8 +1012,6 @@ def run_probe(
     Raises:
         PinInParamsError: if ``params`` contains a PIN-bearing key.
     """
-    if timeout is None:
-        timeout = default_probe_timeout()
     serialized_params = dict(params)
     if _selected_slot:
         serialized_params.setdefault("slot_id", _selected_slot)
@@ -1124,7 +1169,10 @@ def run_probe(
                 timed_out = True
                 out, err = files.decoded((exc.stdout, exc.stderr))
                 # Always written, so that only this last line counts and not one from a module.
-                err += f"\n{PROBE_PHASE_MARKER}{_read_phase(phase_path)}\n"
+                phase = _read_phase(phase_path)
+                if phase == "call" and _test_file is not None:
+                    _hung_files.add(_test_file)
+                err += f"\n{PROBE_PHASE_MARKER}{phase}\n{PROBE_LIMIT_MARKER}{limit_note}\n"
                 err += f"{SUBPROCESS_TIMEOUT_MARKER}:{timeout}s\n"  # I8
                 rc = SUBPROCESS_TIMEOUT_RC
 

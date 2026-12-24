@@ -62,6 +62,8 @@ def _coverage_path() -> str | None:
 PROBE_PHASE_ENV = "_P11CHECK_PROBE_PHASE"
 PROBE_PHASE_MARKER = "_P11CHECK_PROBE_PHASE:"
 PROBE_PHASES = ("setup", "call", "closing")
+# The runner says here why a probe had less than the common limit (empty if it had it).
+PROBE_LIMIT_MARKER = "_P11CHECK_PROBE_LIMIT:"
 _phase_path: str | None = None
 
 

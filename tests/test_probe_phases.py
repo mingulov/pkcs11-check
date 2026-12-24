@@ -146,3 +146,45 @@ def test_the_probe_limit_ends_before_the_test_limit(
     monkeypatch.setattr(runner, "_test_timeout", test_limit)
 
     assert runner.default_probe_timeout() == probe_limit
+
+
+def _in_file(monkeypatch: pytest.MonkeyPatch, *, full: int = 40, short: int = 12) -> None:
+    """Run the probes as those of one test file, with limits that a test can wait for."""
+    monkeypatch.setattr(runner, "PROBE_TIMEOUT_SECONDS", full)
+    monkeypatch.setattr(runner, "HUNG_PROBE_TIMEOUT_SECONDS", short)
+    monkeypatch.setattr(runner, "_hung_files", set())
+    monkeypatch.setattr(runner, "_test_file", "test_a.py")
+
+
+def test_after_a_hang_the_other_probes_of_the_file_get_a_short_limit(
+    stand_in: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_file(monkeypatch)
+    monkeypatch.setenv("STAND_IN_CALL", "600")
+
+    first = _probe()
+    second = _probe()
+    monkeypatch.setattr(runner, "_test_file", "test_b.py")
+    other_file = runner.default_probe_timeout()
+
+    assert "_P11CHECK_SUBPROCESS_TIMEOUT:40s" in first.stderr
+    assert "_P11CHECK_SUBPROCESS_TIMEOUT:12s" in second.stderr, second.stderr
+    assert "limit was" not in _verdict(first)[1]
+    classification.clear()
+    reason, summary = _verdict(second)
+    assert reason == "crash"
+    assert "module hung" in summary
+    assert "limit was 12 s instead of 40 s, because an earlier probe of this test file" in summary
+    assert other_file == 40
+
+
+def test_a_setup_that_the_short_limit_stops_is_run_again_with_the_full_one(
+    stand_in: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_file(monkeypatch, full=60, short=8)
+    runner._hung_files.add("test_a.py")
+    monkeypatch.setenv("STAND_IN_LOGIN", "10")
+
+    result = _probe()
+
+    assert (result.returncode, "rv=0" in result.stdout) == (0, True), result.stderr

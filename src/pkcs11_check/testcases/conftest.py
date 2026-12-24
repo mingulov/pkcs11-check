@@ -121,7 +121,7 @@ def _test_time_limit(item: pytest.Item) -> float | None:
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
     """Let the probes of this test end before the test does."""
-    set_test_timeout(_test_time_limit(item))
+    set_test_timeout(_test_time_limit(item), str(item.path))
 
 
 def set_vector_context_from_node(node: Any) -> None:
