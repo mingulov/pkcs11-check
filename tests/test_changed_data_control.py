@@ -1,0 +1,106 @@
+"""A refusal of changed data proves something only if the unchanged data is taken."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases._probes import error_path_kwp
+from pkcs11_check.testcases.security import test_parameter_validation
+
+
+@pytest.fixture(autouse=True)
+def _clean() -> None:
+    classification.clear()
+
+
+def _full_tag(monkeypatch: pytest.MonkeyPatch, answers: list[int]) -> int:
+    asked: list[int] = []
+
+    def decrypt(*_args: Any, **_kwargs: Any) -> bytes:
+        rv = answers[len(asked)]
+        asked.append(rv)
+        if rv != ck.CKR_OK:
+            raise CkrAssertionError("refused", rv, "C_Decrypt")
+        return b""
+
+    monkeypatch.setattr(test_parameter_validation, "decrypt_single", decrypt)
+    monkeypatch.setattr(test_parameter_validation, "encrypt_single", lambda *_a, **_k: bytes(48))
+    monkeypatch.setattr(test_parameter_validation, "gen_aes_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(test_parameter_validation, "destroy_quietly", lambda *_a: None)
+    rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    test_parameter_validation.TestGcmFullTagEnforcedOnVerify().test_gcm_full_tag_enforced_on_verify(
+        rs
+    )
+    return len(asked)
+
+
+def test_full_tag_refusal_is_followed_by_the_unchanged_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _full_tag(monkeypatch, [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_OK]) == 2
+
+
+def test_full_tag_module_that_refuses_everything_does_not_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _full_tag(monkeypatch, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    (record,) = classification.get_records()
+    assert record.reason == "not_operational"
+
+
+def test_full_tag_acceptance_still_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(pytest.fail.Exception, match="tag prefix"):
+        _full_tag(monkeypatch, [ck.CKR_OK])
+    (record,) = classification.get_records()
+    assert (record.operation, record.mechanism) == ("C_Decrypt", "CKM_AES_GCM")
+
+
+def _kwp_decrypt(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], answers: list[int]
+) -> tuple[int, str]:
+    """Run the decrypt probe on a module whose C_Decrypt answers so."""
+    asked: list[int] = []
+
+    def c_decrypt(*_args: Any) -> int:
+        asked.append(answers[len(asked)])
+        return asked[-1]
+
+    raw = SimpleNamespace(C_DecryptInit=lambda *_a: ck.CKR_OK, C_Decrypt=c_decrypt)
+    monkeypatch.setattr(error_path_kwp, "gen_aes_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(error_path_kwp, "wrap_key_recipe", lambda *_a, **_k: bytes(24))
+    monkeypatch.setattr(error_path_kwp, "destroy_quietly", lambda *_a: None)
+    error_path_kwp._run_corrupted_unwrap(
+        SimpleNamespace(raw=raw, sh=1),  # type: ignore[arg-type]
+        {"ckm_name": "CKM_AES_KEY_WRAP_KWP", "api": "decrypt", "corruption": "aiv"},
+    )
+    return len(asked), capsys.readouterr().out
+
+
+def test_kwp_decrypt_refusal_is_followed_by_the_unchanged_blob(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls, out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_OK])
+    assert calls == 2
+    assert out.count("decrypt_rv=") == 1
+    assert "SETUP_XFAIL" not in out
+
+
+def test_kwp_decrypt_module_that_refuses_everything_does_not_pass(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _calls, out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    assert "SETUP_XFAIL:C_Decrypt refuses the unchanged wrapped key too" in out
+
+
+def test_kwp_decrypt_acceptance_asks_nothing_more(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls, _out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_OK])
+    assert calls == 1

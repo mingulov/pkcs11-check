@@ -25,14 +25,13 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKK_AES,
     CKM_AES_GCM,
-    CKR_AEAD_DECRYPT_FAILED,
-    CKR_ENCRYPTED_DATA_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
 )
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
@@ -41,8 +40,6 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.crossverify
-
-_DATA_REFUSALS = (CKR_AEAD_DECRYPT_FAILED, CKR_ENCRYPTED_DATA_INVALID)
 
 
 def _import_aes(rs: Any, key_bytes: bytes) -> int:
@@ -70,15 +67,11 @@ def _import_aes_or_generate(rs: Any, key_bytes: bytes) -> int:
     )
 
 
-def _require_valid_gcm(
-    rs: Any, refused: AssertionError, key: int, valid: bytes, nonce: bytes, aad: bytes
-) -> None:
+def _require_valid_gcm(rs: Any, key: int, valid: bytes, nonce: bytes, aad: bytes) -> None:
     """After a changed message was refused: the key must decrypt the unchanged one.
 
-    A code about the data needs no control. Any other one can be about the key.
+    Whatever the code, a module that refuses every message refused the changed one too.
     """
-    if getattr(refused, "rv", None) in _DATA_REFUSALS:
-        return
     rv, function = int(CKR_OK), "C_Decrypt"
     try:
         decrypt_single(
@@ -258,7 +251,7 @@ class TestAESGCMCrossVerify:
         tampered[-1] ^= 0xFF
 
         try:
-            with pytest.raises(AssertionError) as refused:
+            try:
                 decrypt_single(
                     rs.raw,
                     rs.sh,
@@ -267,7 +260,15 @@ class TestAESGCMCrossVerify:
                     bytes(tampered),
                     mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
                 )
-            _require_valid_gcm(rs, refused.value, p11_key, crypto_ct, nonce, aad)
+            except AssertionError:
+                _require_valid_gcm(rs, p11_key, crypto_ct, nonce, aad)
+            else:
+                require_rejected(
+                    True,
+                    what="a changed tag",
+                    mechanism="CKM_AES_GCM",
+                    operation="C_Decrypt",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 
@@ -289,7 +290,7 @@ class TestAESGCMCrossVerify:
         crypto_ct = aesgcm.encrypt(nonce, plaintext, b"correct aad")
 
         try:
-            with pytest.raises(AssertionError) as refused:
+            try:
                 decrypt_single(
                     rs.raw,
                     rs.sh,
@@ -298,7 +299,15 @@ class TestAESGCMCrossVerify:
                     crypto_ct,
                     mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=b"wrong aad", tag_bits=128),
                 )
-            _require_valid_gcm(rs, refused.value, p11_key, crypto_ct, nonce, b"correct aad")
+            except AssertionError:
+                _require_valid_gcm(rs, p11_key, crypto_ct, nonce, b"correct aad")
+            else:
+                require_rejected(
+                    True,
+                    what="a changed AAD",
+                    mechanism="CKM_AES_GCM",
+                    operation="C_Decrypt",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 

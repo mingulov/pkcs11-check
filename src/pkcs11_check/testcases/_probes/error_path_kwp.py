@@ -148,10 +148,8 @@ def _do_unwrap(raw: Any, sh: int, wrap_key: int, blob: bytes, ckm: int) -> int:
     return int(rv)
 
 
-def _do_decrypt(
-    raw: Any, sh: int, wrap_key: int, corrupted: bytes, ckm: int, ckm_name: str
-) -> None:
-    """Attempt C_DecryptInit + C_Decrypt on the corrupted blob (mirrors _DECRYPT_CODE)."""
+def _do_decrypt(raw: Any, sh: int, wrap_key: int, corrupted: bytes, ckm: int, ckm_name: str) -> int:
+    """Attempt C_DecryptInit + C_Decrypt on the corrupted blob, return the last rv."""
     mech = CK_MECHANISM()
     mech.mechanism = ckm
     mech.pParameter = None
@@ -186,6 +184,22 @@ def _do_decrypt(
                 "C_Decrypt wrote past the minimal output buffer on a corrupted "
                 f"{ckm_name} error path: guard={guard.hex()}"
             )
+    return int(rv)
+
+
+def _decrypt_unchanged(raw: Any, sh: int, wrap_key: int, blob: bytes, ckm: int) -> int:
+    """C_DecryptInit + C_Decrypt of the unchanged wrapped key, with room for all of it."""
+    mech = CK_MECHANISM()
+    mech.mechanism = ckm
+    mech.pParameter = None
+    mech.ulParameterLen = 0
+    rv = raw.C_DecryptInit(sh, ctypes.byref(mech), wrap_key)
+    if rv != CKR_OK:
+        return int(rv)
+    data_buf = (ctypes.c_ubyte * len(blob))(*blob)
+    out_buf = (ctypes.c_ubyte * len(blob))()
+    out_len = CK_ULONG(len(blob))
+    return int(raw.C_Decrypt(sh, data_buf, len(blob), out_buf, ctypes.byref(out_len)))
 
 
 def _run_body(
@@ -259,7 +273,15 @@ def _run_body(
                         flush=True,
                     )
         else:
-            _do_decrypt(raw, sh, wrap_key, corrupted, ckm, ckm_name)
+            rv = _do_decrypt(raw, sh, wrap_key, corrupted, ckm, ckm_name)
+            if rv != CKR_OK:
+                control = _decrypt_unchanged(raw, sh, wrap_key, wrapped_blob, ckm)
+                if control != CKR_OK:
+                    print(
+                        f"{SETUP_XFAIL_PREFIX}C_Decrypt refuses the unchanged wrapped key too: "
+                        f"{ckr_name(control)}",
+                        flush=True,
+                    )
     finally:
         destroy_quietly(raw, sh, wrap_key)
 

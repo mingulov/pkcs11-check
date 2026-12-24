@@ -44,8 +44,21 @@ both = pytest.mark.parametrize(
 
 
 @both
-def test_a_code_about_the_data_needs_no_control(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    assert _run(monkeypatch, name, [ck.CKR_AEAD_DECRYPT_FAILED]) == 1
+@pytest.mark.parametrize("refusal", [ck.CKR_AEAD_DECRYPT_FAILED, ck.CKR_ENCRYPTED_DATA_INVALID])
+def test_a_code_about_the_data_needs_the_control_too(
+    monkeypatch: pytest.MonkeyPatch, name: str, refusal: int
+) -> None:
+    assert _run(monkeypatch, name, [refusal, ck.CKR_OK]) == 2
+
+
+@both
+def test_a_module_that_refuses_everything_does_not_pass(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _run(monkeypatch, name, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    (record,) = classification.get_records()
+    assert record.reason == "not_operational"
 
 
 @both
@@ -69,5 +82,5 @@ def test_a_key_that_may_not_decrypt_proves_nothing(
 def test_an_accepted_changed_message_still_fails(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    with pytest.raises(pytest.fail.Exception, match="DID NOT RAISE"):
+    with pytest.raises(pytest.fail.Exception, match=r"C_Decrypt \(CKM_AES_GCM\) accepted"):
         _run(monkeypatch, name, [ck.CKR_OK])
