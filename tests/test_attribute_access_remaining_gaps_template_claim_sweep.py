@@ -88,7 +88,7 @@ def test_wrap_template_missing_readback_still_fails_on_successful_wrap(
     records = C.get_records()
     assert records[0].reason == "honest_deviation"
     assert records[-1].reason == "self_contradiction"
-    assert raw.wrap_calls == 2
+    assert raw.wrap_calls == 3  # the accepted length query is followed by the wrap
 
 
 class _UnwrapTemplateRaw:

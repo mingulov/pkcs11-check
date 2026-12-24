@@ -5670,10 +5670,15 @@ def _run_unwrap_malformed_cell(rs: Any, family: str, malformation: str) -> None:
         try:
             blob = wrap_key(rs.raw, rs.sh, kek, src_priv, CKM_AES_KEY_WRAP)
         except CkrAssertionError as exc:
+            chance = ""
+            if family == "rsa" and exc.rv == CKR_KEY_SIZE_RANGE:
+                # The mechanism zero pads (v3.2 section 6.16.3); a module that does
+                # not can wrap only some generated keys, so this cell varies by run.
+                chance = " (an RSA key's encoded length differs between generated keys)"
             void_qc4_setup_exc(
                 exc,
                 (),
-                label=f"{label} blob premise",
+                label=f"{label} blob premise{chance}",
                 operation="C_WrapKey",
                 mechanism="CKM_AES_KEY_WRAP",
             )

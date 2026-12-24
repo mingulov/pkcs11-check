@@ -14,12 +14,13 @@ module-scoped fixture skips visibly instead of passing silently.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests._native_cc import native_compiler
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="QE3 host lane only; LLP64 lane is IN5d"
@@ -59,7 +60,7 @@ print("FINAL-OK", flush=True)
 
 @pytest.fixture(scope="module")
 def contract_fixture_so(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    compiler = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
+    compiler = native_compiler()
     if compiler is None:
         pytest.skip("no C compiler (gcc/cc/clang) -- QE3 native controls cannot execute")
     out = tmp_path_factory.mktemp("qe3-fixture") / "contract_fixture.so"
