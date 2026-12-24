@@ -494,8 +494,7 @@ def test_a_module_that_changes_over_time_is_no_oracle(monkeypatch: pytest.Monkey
 
     samples = _answers(subject._NO_PREFIX, 40) + _answers(subject._PREFIX, 40, 40)
     assert len(subject._look_alike_or_fail(samples, one)) == 160
-    turns = [frozenset(asked[i : i + 2]) for i in range(0, 160, 2)]
-    assert set(turns) == {frozenset({subject._PREFIX, subject._NO_PREFIX})}
+    assert sorted(asked) == [subject._PREFIX] * 80 + [subject._NO_PREFIX] * 80
 
 
 def test_a_module_that_answers_in_turns_is_no_oracle(monkeypatch: pytest.MonkeyPatch) -> None:

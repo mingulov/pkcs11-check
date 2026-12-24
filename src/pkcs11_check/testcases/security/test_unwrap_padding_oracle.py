@@ -226,16 +226,15 @@ def _seen(attempt: _Attempt, usual_length: int, repeated: frozenset[bytes]) -> f
 
 
 def _in_turns(counts: Mapping[str, int], one: Callable[[str], _Sample]) -> list[_Sample]:
-    """One block of each kind per turn, so a module that changes changes for all.
+    """The blocks of all kinds in a random order.
 
-    The order in a turn is random: a module can also give its answers in turns.
+    Then the exact test holds for whatever pattern the module has in its answers: one that
+    changes after some calls, or two servers that answer in turns. A block of each kind per
+    turn would give the two servers' codes to one kind each, so often that it is no chance.
     """
-    samples = []
-    for turn in range(max(counts.values())):
-        kinds = [category for category, count in counts.items() if turn < count]
-        secrets.SystemRandom().shuffle(kinds)
-        samples += [one(category) for category in kinds]
-    return samples
+    kinds = [category for category, count in counts.items() for _ in range(count)]
+    secrets.SystemRandom().shuffle(kinds)
+    return [one(category) for category in kinds]
 
 
 def _look_alike_or_fail(samples: list[_Sample], one: Callable[[str], _Sample]) -> list[_Sample]:
