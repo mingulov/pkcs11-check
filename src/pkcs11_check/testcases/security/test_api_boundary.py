@@ -22,10 +22,16 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.recipes import gen_aes_key, gen_rsa_keypair
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_DECRYPT,
+    CKA_ENCRYPT,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKM_AES_KEY_GEN,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -36,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
     CKR_OPERATION_CANCEL_FAILED,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_PIN_INCORRECT,
@@ -50,6 +57,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import require_mechanism
 from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
     gen_aes_key_or_xfail,
@@ -60,6 +68,7 @@ from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
     judge_bad_argument,
     judge_null_pin,
+    printed_number,
 )
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
@@ -242,7 +251,8 @@ class TestMechanismParamNullWithLength:
     """Probe *Init with a mechanism whose pParameter is NULL but ulParameterLen > 0.
 
     This NULL-pointer + non-zero-length mismatch can cause crashes in modules
-    that dereference pParameter without checking ulParameterLen first.
+    that dereference pParameter without checking ulParameterLen first. The key is a good
+    one: with a bad key as well, a module may find that first and never see the parameter.
     """
 
     _INIT_FUNCTIONS = [
@@ -255,9 +265,15 @@ class TestMechanismParamNullWithLength:
     @pytest.mark.parametrize("func_name", _INIT_FUNCTIONS)
     def test_mechanism_param_null_with_length(
         self,
+        p11_raw_session: Any,
         p11_config: Any,
         func_name: str,
     ) -> None:
+        wanted, kind = ("AES_KEY_GEN", "AES_CBC"), "aes"
+        if func_name in ("C_SignInit", "C_VerifyInit"):
+            wanted, kind = ("RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS_PSS"), "rsa"
+        # Without these mechanisms only a crash and an accepted request can be seen.
+        key = kind if all(map(p11_raw_session.has_mechanism, wanted)) else "none"
         result = run_probe(
             "api_boundary",
             {
@@ -265,6 +281,7 @@ class TestMechanismParamNullWithLength:
                 "slot_id": p11_config.slot,
                 "which": "mechanism_param_null",
                 "func_name": func_name,
+                "key": key,
             },
             pin=pin_from_config(p11_config),
             timeout=10,
@@ -272,7 +289,13 @@ class TestMechanismParamNullWithLength:
         )
         context = f"{func_name}(pParameter=NULL, ulParameterLen=16)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        judge_bad_argument(result.stdout, func_name, _MECHANISM_RVS, context=context)
+        started = printed_number(result.stdout, "init_rv") == CKR_OK
+        judge_bad_argument(
+            result.stdout,
+            func_name.removesuffix("Init") if started else func_name,
+            _MECHANISM_RVS if key == "none" else (CKR_MECHANISM_PARAM_INVALID,),
+            context=context,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -472,6 +495,40 @@ class TestLoginNullPin:
         )
 
 
+def _require_rsa_generation(rs: Any, rv: int) -> None:
+    """After an RSA key pair of a bad size was refused with ``rv``: a normal size must work."""
+
+    def send() -> int:
+        try:
+            pub, priv = gen_rsa_keypair(
+                rs.raw,
+                rs.sh,
+                2048,
+                public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
+                private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
+            )
+        except CkrAssertionError as exc:
+            return exc.rv
+        destroy_returned_handles(rs, pub, priv)
+        return int(CKR_OK)
+
+    require_mechanism(rs, rv, "C_GenerateKeyPair", CKM_RSA_PKCS_KEY_PAIR_GEN, send)
+
+
+def _require_aes_generation(rs: Any, rv: int) -> None:
+    """After an AES key of a bad size was refused with ``rv``: a normal size must work."""
+
+    def send() -> int:
+        try:
+            key = gen_aes_key(rs.raw, rs.sh, 256, attrs={CKA_ENCRYPT: True, CKA_TOKEN: False})
+        except CkrAssertionError as exc:
+            return exc.rv
+        destroy_returned_handles(rs, key)
+        return int(CKR_OK)
+
+    require_mechanism(rs, rv, "C_GenerateKey", CKM_AES_KEY_GEN, send)
+
+
 class TestGenerateRsaExtremeKeySize:
     """Probe RSA keygen with extreme modulus size (0xFFFFFFFF bits).
 
@@ -500,7 +557,8 @@ class TestGenerateRsaExtremeKeySize:
         )
         context = "C_GenerateKeyPair(CKA_MODULUS_BITS=0xFFFFFFFF)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        judge_bad_argument(result.stdout, "C_GenerateKeyPair", _SIZE_RVS, context=context)
+        rv = judge_bad_argument(result.stdout, "C_GenerateKeyPair", _SIZE_RVS, context=context)
+        _require_rsa_generation(rs, rv)
 
 
 class TestGenerateRsaZeroKeySize:
@@ -530,7 +588,8 @@ class TestGenerateRsaZeroKeySize:
         )
         context = "C_GenerateKeyPair(CKA_MODULUS_BITS=0)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        judge_bad_argument(result.stdout, "C_GenerateKeyPair", _SIZE_RVS, context=context)
+        rv = judge_bad_argument(result.stdout, "C_GenerateKeyPair", _SIZE_RVS, context=context)
+        _require_rsa_generation(rs, rv)
 
 
 class TestGenerateAesExtremeKeySize:
@@ -561,4 +620,5 @@ class TestGenerateAesExtremeKeySize:
         )
         context = f"C_GenerateKey(CKA_VALUE_LEN={_CK_ULONG_MAX:#x})"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        judge_bad_argument(result.stdout, "C_GenerateKey", _SIZE_RVS, context=context)
+        rv = judge_bad_argument(result.stdout, "C_GenerateKey", _SIZE_RVS, context=context)
+        _require_aes_generation(rs, rv)
