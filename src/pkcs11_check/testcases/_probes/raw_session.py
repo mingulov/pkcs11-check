@@ -68,6 +68,8 @@ from pkcs11_check.testcases._probes._emit import (
     emit_rv_trace,
     flush_probe_sidecar,
     mark_python_finalized,
+    note_call_begins,
+    note_call_returned,
     note_probe_phase,
     probe_coverage_receipt,
     rv_trace_enabled,
@@ -201,7 +203,11 @@ class _CountingFuncPtr:
         # captured once so a mid-call switch cannot split the pair.
         target = bucket if bucket is not None else current_bucket()
         record_call(self._name, bucket=target, module=self._module)
-        result = self._func(*args)
+        note_call_begins()
+        try:
+            result = self._func(*args)
+        finally:
+            note_call_returned()
         try:
             rv = int(result)
         except (TypeError, ValueError):
