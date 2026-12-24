@@ -87,6 +87,7 @@ def test_no_skip_after_a_refusal_that_nobody_looked_at() -> None:
         (0x1234, pytest.fail.Exception),
         (CKR_DEVICE_ERROR, pytest.xfail.Exception),
         (CKR_GENERAL_ERROR, pytest.xfail.Exception),
+        (0x80000010, pytest.xfail.Exception),
         (CKR_CURVE_NOT_SUPPORTED, pytest.skip.Exception),
         (CKR_OK, pytest.skip.Exception),
     ],

@@ -47,7 +47,7 @@ from pkcs11_check.testcases._search_match import check_search
 from pkcs11_check.testcases.conftest import (
     import_ec_private_key_negotiated,
     import_rsa_private_key_negotiated,
-    is_known_error,
+    is_known_refusal,
     keygen_key_size_supported,
 )
 from pkcs11_check.testcases.x509.conftest import import_cert_object, pem_to_der
@@ -240,7 +240,7 @@ def _refusal_of_identity(
         step = "Signing"
         signature = sign_single(rs.raw, rs.sh, handles[1], mechanism, signed)
     except CkrAssertionError as exc:
-        if is_known_error(exc, _IDENTITY_SETUP_REJECT_RVS):
+        if is_known_refusal(exc, _IDENTITY_SETUP_REJECT_RVS):
             return f"TC {case} - {step} failed: {exc}"
         raise
     else:

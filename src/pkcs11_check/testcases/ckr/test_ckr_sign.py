@@ -16,6 +16,7 @@ from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKF_SIGN,
     CKM_AES_ECB,
     CKM_RSA_PKCS,
     CKM_SHA256_RSA_PKCS,
@@ -29,6 +30,7 @@ from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.access
@@ -126,6 +128,7 @@ class TestSignDataErrors:
         RSA-PKCS v1.5 signing: max data = k - 11 bytes = 245 for RSA-2048.
         """
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_RSA_PKCS, int(CKF_SIGN))
         _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             mech = mech_simple(CKM_RSA_PKCS)

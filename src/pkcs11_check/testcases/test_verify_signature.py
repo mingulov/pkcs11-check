@@ -136,10 +136,12 @@ class TestVerifySignatureRoundtrip:
             wrong_sig = b"\xff" * 256
             sig_ptr, sig_len = _sig_buf(wrong_sig)
             mech = mech_simple(CKM_RSA_PKCS)
+            function = "C_VerifySignatureInit"
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
                 skip_without_function(rs, "C_VerifySignatureInit", CKM_RSA_PKCS, CKF_VERIFY)
             if rv == CKR_OK:
+                function = "C_VerifySignature"
                 data_ptr, data_len = _data_buf(data)
                 rv = rs.raw.C_VerifySignature(rs.sh, data_ptr, data_len)
             if rv in NON_CLEAN_SIGNATURE_REJECT_RVS:
@@ -147,18 +149,19 @@ class TestVerifySignatureRoundtrip:
                     "nonspec_reject",
                     kind="crypto",
                     label="RSA_PKCS:C_VerifySignature wrong-sig",
-                    operation="C_VerifySignature",
+                    operation=function,
                     mechanism="CKM_RSA_PKCS",
                     actual=rv,
                     summary=(
-                        f"C_VerifySignature rejected wrong signature with non-clean CKR: "
-                        f"{ckr_name(rv)}"
+                        f"{function} rejected wrong signature with non-clean CKR: {ckr_name(rv)}"
                     ),
                 )
             classify_negative_rv(
                 rv,
                 SIGNATURE_REJECT_RVS,
                 label="C_VerifySignature of a wrong signature (CKR_OK accepts a forgery)",
+                operation=function,
+                mechanism="CKM_RSA_PKCS",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)

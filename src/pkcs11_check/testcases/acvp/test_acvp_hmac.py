@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -202,7 +203,9 @@ def _sign_hmac_with_key_fallback(
                 if on_negotiation is not None:
                     on_negotiation("C_CreateObject", key_type, exc.rv)
                 continue
-            if exc.operation != "C_CreateObject" or exc.rv not in _HMAC_REPORTED_REJECTIONS:
+            if exc.operation != "C_CreateObject" or not lists_refusal(
+                exc.rv, _HMAC_REPORTED_REJECTIONS
+            ):
                 raise
             _hmac_setup_or_sign_refused(vec, exc, key_type, operation=exc.operation, setup=True)
 
@@ -222,7 +225,7 @@ def _sign_hmac_with_key_fallback(
             if (
                 stage is None
                 or stage not in ("C_SignInit", "C_Sign")
-                or exc.rv not in _HMAC_REPORTED_REJECTIONS
+                or not lists_refusal(exc.rv, _HMAC_REPORTED_REJECTIONS)
             ):
                 raise
             _hmac_setup_or_sign_refused(vec, exc, key_type, operation=stage, setup=False)

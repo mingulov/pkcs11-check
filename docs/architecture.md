@@ -258,7 +258,26 @@ A vendor-defined code is a refusal whose meaning the framework does not know. Ev
 treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same
 other route, such as a generated key after a refused import, or ends as an expected failure
 that names the code. It is never a skip, and the appendix of the report counts these codes
-for each function.
+for each function. Where the standard asks for one certain code, a vendor-defined one is an
+expected failure as well: it neither excuses a wrong result nor proves one. Call
+`classify_rv_validity_or_none` (`testcases/_copy_mutability.py`) before such an assertion, and
+wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_signature_policy.py`).
+This does not hold for `CKR_BUFFER_TOO_SMALL` and `CKR_NO_EVENT`: they are no refusals but
+answers of a protocol, and a client needs exactly that code to go on.
+
+A test that compares the refusal of a valid request with a list of codes, also in the middle of
+an operation, treats a vendor-defined code like `CKR_FUNCTION_FAILED`: it is an expected
+failure where that code is one, and a failure where that code is one, for example after the
+module proved that it can do this. The one exception is a skip, which becomes an expected
+failure. `xfail_if_known_ckr` and `is_known_refusal` (`testcases/conftest.py`) follow this rule
+if `CKR_FUNCTION_FAILED` is in their list. `is_known_error` compares exactly; use it before a
+skip and where the module has to refuse.
+
+Never skip for every code that is not `CKR_OK`. Check first that the module offers the function,
+then call `expect_rv(rv, CKR_OK, operation=...)`: the common rule judges the code. Where another
+test judges the standard codes of the same call, call `classify_rv_validity_or_none` before the
+skip. A refused call that only checks whether an attack has worked does not show that it failed:
+compute the check in software, or end as an expected failure "not verified".
 
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused

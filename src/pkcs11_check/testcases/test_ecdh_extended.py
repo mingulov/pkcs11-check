@@ -79,7 +79,7 @@ from pkcs11_check.testcases._ec_export import (
     read_raw_ec_point_or_xfail,
     select_ecdh_point_form,
 )
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 
 pytestmark = pytest.mark.keymgmt
@@ -968,15 +968,16 @@ class TestXEdDSA:
                 bad_sig = bytes(bad_sig_arr)
 
                 xeddsa_v = mech_ulong(CKM_XEDDSA, CKM_SHA512)
-                result = verify_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_XEDDSA,
-                    data,
-                    bad_sig,
-                    mech_param=xeddsa_v,
-                )
+                with vendor_code_xfails("a changed signature", mechanism="CKM_XEDDSA"):
+                    result = verify_single(
+                        rs.raw,
+                        rs.sh,
+                        pub,
+                        CKM_XEDDSA,
+                        data,
+                        bad_sig,
+                        mech_param=xeddsa_v,
+                    )
                 require_rejected(
                     result,
                     what="a changed signature",

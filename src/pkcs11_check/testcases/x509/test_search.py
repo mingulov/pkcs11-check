@@ -34,7 +34,7 @@ from pkcs11_check.testcases._search_match import (
     check_selects,
     wanted_and_other,
 )
-from pkcs11_check.testcases.conftest import is_known_error
+from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
 from pkcs11_check.testcases.x509.conftest import (
     _build_cert_template,
     _canonical_self_signed_cert_der,
@@ -116,7 +116,7 @@ class TestCertificateSearchExtended:
             with wanted_and_other(rs, make) as certificates:
                 _check_searches(rs, certificates, _build_cert_template(ders[1]))
         except CkrAssertionError as exc:
-            if exc.operation == "C_CreateObject" and is_known_error(exc, _CERT_IMPORT_REJECT_RVS):
+            if exc.operation == "C_CreateObject" and is_known_refusal(exc, _CERT_IMPORT_REJECT_RVS):
                 xfail_as(
                     "not_operational",
                     kind="metadata",

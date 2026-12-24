@@ -75,6 +75,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import lists_refusal
 
 # CKK_GENERIC_SECRET is the raw integer value 0x10; CKK_SHA_1_HMAC is 0x28.
 # Some modules return CKK_GENERIC_SECRET for CKM_PBA_SHA1_WITH_SHA1_HMAC keys
@@ -119,7 +120,7 @@ _PBE_MECH_NAMES: dict[int, str] = {
 
 def _expect_pbe_gen_key_rv(rv: int, mech_type: int) -> None:
     mech_name = _PBE_MECH_NAMES[int(mech_type)]
-    if rv in _PBE_ERROR_RVS:
+    if lists_refusal(rv, _PBE_ERROR_RVS):
         C.classify(
             "not_operational",
             label=f"{mech_name}:C_GenerateKey",

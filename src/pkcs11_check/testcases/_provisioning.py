@@ -92,6 +92,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import lists_refusal
 
 _ATTRIBUTE_REFUSALS = (
     CKR_ATTRIBUTE_SENSITIVE,
@@ -822,7 +823,7 @@ def _bootstrap_rsa_unwrap_key(rs: Any, start_bits: int) -> tuple[int, int, int] 
             )
             return pub, priv, bits
         except CkrAssertionError as exc:
-            if exc.rv in _RSA_SIZE_REFUSED:
+            if lists_refusal(exc.rv, _RSA_SIZE_REFUSED):
                 continue  # try a larger size
             raise  # an unexpected keygen error is a real finding
     return None

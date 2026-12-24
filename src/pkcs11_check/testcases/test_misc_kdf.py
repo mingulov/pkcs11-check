@@ -128,6 +128,7 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
     require_ulong_attr,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
@@ -3660,7 +3661,7 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
             # Wire-level first: an undefined RV fails loud even on a
             # void leg (calibration-independent provider violation);
             # only defined-refusal availability defers.
-            _fail_undefined_setup_rv(exc.rv, label=label, operation=exc.operation)
+            _judge_setup_rv(exc.rv, label=label, operation=exc.operation)
             if control_terminal is not None:
                 cfound = None
             else:
@@ -3796,6 +3797,16 @@ def _fail_undefined_setup_rv(rv: int, *, label: str, operation: str) -> None:
         actual=rv,
         summary=f"{label}: setup returned undefined CK_RV {ckr_name(rv)}",
     )
+
+
+def _judge_setup_rv(rv: int, *, label: str, operation: str) -> None:
+    """Judge a setup code before a skip: only a standard refusal returns for it.
+
+    A vendor-defined code does not say that something is missing, so it is an expected
+    failure that names the code. Another test judges the standard code of the same call.
+    """
+    _fail_undefined_setup_rv(rv, label=label, operation=operation)
+    classify_rv_validity_or_none(rv, label=label, operation=operation, kind="metadata")
 
 
 def _assert_recovery_sealed_or_skip(rs: Any, handle: int, *, label: str) -> None:

@@ -71,6 +71,7 @@ from pkcs11_check.testcases.acvp.acvp_loader import (
 )
 from pkcs11_check.testcases.conftest import (
     is_known_error,
+    is_known_refusal,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
@@ -153,7 +154,9 @@ def _xfail_if_import_not_operational(exc: AssertionError, label: str) -> None:
     classification model -- recorded as xfail, never hidden as skip. A non-CKR
     AssertionError (harness/ctypes bug) propagates.
     """
-    if isinstance(exc, CkrAssertionError) and is_known_error(exc, _PQC_IMPORT_NOT_OPERATIONAL_RVS):
+    if isinstance(exc, CkrAssertionError) and is_known_refusal(
+        exc, _PQC_IMPORT_NOT_OPERATIONAL_RVS
+    ):
         classify(
             "not_operational",
             kind="crypto",

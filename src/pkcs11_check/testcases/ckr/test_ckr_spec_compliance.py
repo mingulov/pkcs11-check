@@ -44,6 +44,8 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_ENCRYPT,
+    CKF_VERIFY,
     CKK_AES,
     CKM_AES_CBC,
     CKM_AES_ECB,
@@ -74,6 +76,7 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.access
@@ -249,6 +252,7 @@ class TestCKRMechanismCompliance:
     def test_non_aligned_ecb_returns_data_len_range(self, p11_raw_session: Any) -> None:
         """AES-ECB with 15 bytes -> CKR_DATA_LEN_RANGE (spec)."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256)
         try:
             mech = mech_simple(CKM_AES_ECB)
@@ -347,6 +351,7 @@ class TestCKRVerifyCompliance:
     def test_bad_signature_returns_signature_invalid(self, p11_raw_session: Any) -> None:
         """Tampered signature -> CKR_SIGNATURE_INVALID (spec)."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, int(CKF_VERIFY))
         pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             data = b"spec compliance test"

@@ -62,6 +62,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_NOT_RECOGNIZED,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.surface_audit]
@@ -189,19 +190,21 @@ class TestMechProbeNoRegistry:
         ckf_sign = int(CKF_SIGN)
         ckf_digest = int(CKF_DIGEST)
 
+        function: str
         rv: int
         if flags & ckf_digest:
-            rv = rs.raw.C_DigestInit(rs.sh, mech.byref())
+            function, rv = "C_DigestInit", rs.raw.C_DigestInit(rs.sh, mech.byref())
         elif flags & ckf_sign:
-            rv = rs.raw.C_SignInit(rs.sh, mech.byref(), 0)
+            function, rv = "C_SignInit", rs.raw.C_SignInit(rs.sh, mech.byref(), 0)
         elif flags & ckf_encrypt:
-            rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), 0)
+            function, rv = "C_EncryptInit", rs.raw.C_EncryptInit(rs.sh, mech.byref(), 0)
         else:
             # Other operation type -- just confirm it didn't crash reaching here
             return
 
         # rv must be a recognisable CKR integer -- not a process crash
         assert isinstance(rv, int), f"{entry.mech_name}: Init returned non-integer {rv!r}"
+        classify_rv_validity_or_none(rv, label="start without a key", operation=function)
         assert rv in _VALID_INIT_RVCS, (
             f"{entry.mech_name}: Init returned unexpected CKR {ckr_name(rv)} (0x{rv:08x})"
         )
