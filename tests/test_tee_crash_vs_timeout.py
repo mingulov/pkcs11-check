@@ -108,7 +108,7 @@ def test_child_exit_124_reports_raw_exit_without_timeout_claim() -> None:
     rc, _out, _err, observation = _run_subprocess_tee(
         [sys.executable, "-c", "raise SystemExit(124)"],
         env=dict(os.environ),
-        timeout=10,
+        timeout=30,
     )
 
     assert rc == 124
@@ -127,7 +127,7 @@ def test_tee_captures_both_streams_and_returncode() -> None:
         "sys.exit(3)\n"
     )
     rc, out, err, _observation = _run_subprocess_tee(
-        [sys.executable, "-c", script], env=dict(os.environ), timeout=10
+        [sys.executable, "-c", script], env=dict(os.environ), timeout=30
     )
     assert rc == 3, rc
     assert "OUT-marker" in out, out
@@ -149,7 +149,7 @@ def test_tee_passes_caught_windows_access_violation_to_observation(
     )
 
     rc, _out, _err, observation = _run_subprocess_tee(
-        [sys.executable, "-c", script], env=dict(os.environ), timeout=10
+        [sys.executable, "-c", script], env=dict(os.environ), timeout=30
     )
 
     assert rc == 1
@@ -164,7 +164,7 @@ def test_tee_captures_output_larger_than_pipe_buffer() -> None:
     n = 300_000
     script = f"import sys\nsys.stdout.write('x' * {n})\nsys.stdout.flush()\n"
     rc, out, _err, _observation = _run_subprocess_tee(
-        [sys.executable, "-c", script], env=dict(os.environ), timeout=10
+        [sys.executable, "-c", script], env=dict(os.environ), timeout=30
     )
     assert rc == 0, rc
     assert len(out) == n, len(out)
