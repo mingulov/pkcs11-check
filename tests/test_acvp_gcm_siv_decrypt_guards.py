@@ -6,6 +6,8 @@ import ctypes
 from typing import Any
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.ciphers.aead import AESGCMSIV
 
 from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -19,6 +21,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._operability import reset_operability_cache
 from pkcs11_check.testcases.acvp.aes import test_gcm as gcm
+from tests._skip_assert import assert_runs
 
 
 class _GcmSivSession:
@@ -68,23 +71,74 @@ def test_gcm_siv_decrypt_invalid_vector_success_is_reported(
         gcm.test_acvp_aes_gcm_siv_decrypt(_GcmSivSession(), vec_id, vec)
 
 
-def test_gcm_siv_encrypt_wrong_ciphertext_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
+def _encrypt_gives(
+    monkeypatch: pytest.MonkeyPatch, output: bytes, vec_id: str, vec: dict[str, Any]
 ) -> None:
-    vec_id, vec = gcm._GCM_SIV_ENCRYPT_VECTORS[0]
-    wrong_ct = bytearray(vec["ct_expected"])
-    wrong_ct[0] ^= 1
-
     monkeypatch.setattr(gcm, "_import_aes_key", lambda *_a, **_k: 1)
-    monkeypatch.setattr(
-        gcm,
-        "encrypt_single",
-        lambda *_a, **_k: bytes(wrong_ct) + vec["tag_expected"],
-    )
+    monkeypatch.setattr(gcm, "encrypt_single", lambda *_a, **_k: output)
     monkeypatch.setattr(gcm, "destroy_quietly", lambda *_a: None)
+    gcm.test_acvp_aes_gcm_siv_encrypt(_GcmSivSession(), vec_id, vec)
 
+
+def test_gcm_siv_encrypt_accepts_the_right_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The data has the ciphertext and the tag together in ``ct``, and no field for the tag."""
+    assert len(gcm._GCM_SIV_ENCRYPT_VECTORS) == 60
+    for vec_id, vec in gcm._GCM_SIV_ENCRYPT_VECTORS:
+        assert len(vec["ct_expected"]) == len(vec["pt"]) + 16
+        assert_runs(_encrypt_gives, monkeypatch, vec["ct_expected"], vec_id, vec)
+    assert not classification.get_records()
+
+
+def test_gcm_siv_encrypt_data_is_what_the_host_computes() -> None:
+    try:
+        AESGCMSIV(bytes(16))
+    except UnsupportedAlgorithm:
+        pytest.skip("this host has no AES-GCM-SIV")
+    for _vec_id, vec in gcm._GCM_SIV_ENCRYPT_VECTORS:
+        output = AESGCMSIV(vec["key"]).encrypt(vec["iv"], vec["pt"] or b"", vec["aad"] or b"")
+        assert output == vec["ct_expected"]
+
+
+@pytest.mark.parametrize("plaintext", ["empty", "not empty"])
+@pytest.mark.parametrize(
+    ("fault", "part"),
+    [
+        (lambda out: out[:-1] + bytes([out[-1] ^ 1]), "(tag)"),
+        (lambda out: bytes([out[0] ^ 1]) + out[1:], "(ciphertext)"),
+        (lambda out: out[:-1], ""),
+        (lambda out: out[:-16], ""),
+        (lambda out: out + bytes(1), ""),
+        (lambda _out: b"", ""),
+    ],
+    ids=["tag", "ciphertext", "one byte short", "no tag", "one byte more", "nothing"],
+)
+def test_gcm_siv_encrypt_wrong_output_is_reported(
+    fault: Any, part: str, plaintext: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vec_id, vec = next(
+        (vid, v)
+        for vid, v in gcm._GCM_SIV_ENCRYPT_VECTORS
+        if bool(v["pt"]) == (plaintext != "empty")
+    )
     with pytest.raises(pytest.fail.Exception):
-        gcm.test_acvp_aes_gcm_siv_encrypt(_GcmSivSession(), vec_id, vec)
+        _encrypt_gives(monkeypatch, fault(vec["ct_expected"]), vec_id, vec)
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind) == ("wrong_result", "crypto")
+    if plaintext != "empty":
+        assert part in str(record.label)
+
+
+@pytest.mark.parametrize(
+    "vectors", ["_GCM_ENCRYPT_VECTORS", "_XPN_ENCRYPT_VECTORS", "_GMAC_VECTORS"]
+)
+def test_the_other_modes_have_a_tag_of_their_own(vectors: str) -> None:
+    """Their tests compare the two parts with two fields, so the tag must be in the data."""
+    rows = getattr(gcm, vectors)
+    assert rows
+    for vec_id, vec in rows:
+        assert vec["tag_expected"], vec_id
+        if "ct_expected" in vec:
+            assert len(vec["ct_expected"]) == len(vec["pt"]), vec_id
 
 
 def test_gcm_siv_decrypt_valid_wrong_plaintext_is_reported(
