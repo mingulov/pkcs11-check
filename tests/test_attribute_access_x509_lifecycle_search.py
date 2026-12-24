@@ -183,7 +183,7 @@ def test_peer_cert_label_missing_is_not_operational_and_continues(
     monkeypatch.setattr(x509_test_limbo_import, "skip_unless_cert_storage", lambda *a: None)
     monkeypatch.setattr(x509_test_limbo_import, "pem_to_der", lambda *a, **k: b"original-der-bytes")
     destroyed: list[int] = []
-    monkeypatch.setattr(x509_test_limbo_import, "import_cert_raw", lambda *a, **k: (handle, True))
+    monkeypatch.setattr(x509_test_limbo_import, "import_cert_raw", lambda *a, **k: handle)
     monkeypatch.setattr(
         x509_test_limbo_import, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h)
     )
@@ -205,7 +205,7 @@ def test_peer_cert_label_present_wrong_stays_hard(monkeypatch: pytest.MonkeyPatc
     handle = 82
     monkeypatch.setattr(x509_test_limbo_import, "skip_unless_cert_storage", lambda *a: None)
     monkeypatch.setattr(x509_test_limbo_import, "pem_to_der", lambda *a, **k: b"original-der-bytes")
-    monkeypatch.setattr(x509_test_limbo_import, "import_cert_raw", lambda *a, **k: (handle, False))
+    monkeypatch.setattr(x509_test_limbo_import, "import_cert_raw", lambda *a, **k: handle)
     monkeypatch.setattr(x509_test_limbo_import, "destroy_quietly", lambda *a: None)
     monkeypatch.setattr(
         x509_test_limbo_import,
@@ -234,7 +234,7 @@ def test_failure_cert_value_missing_is_not_operational_and_continues(
     monkeypatch.setattr(x509_test_limbo_import, "skip_unless_cert_storage", lambda *a: None)
     monkeypatch.setattr(x509_test_limbo_import, "pem_to_der", lambda *a, **k: b"original-der-bytes")
     destroyed: list[int] = []
-    monkeypatch.setattr(x509_test_limbo_import, "import_cert_raw", lambda *a, **k: (handle, False))
+    monkeypatch.setattr(x509_test_limbo_import, "import_cert_raw", lambda *a, **k: handle)
     monkeypatch.setattr(
         x509_test_limbo_import, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h)
     )
@@ -256,7 +256,7 @@ def test_failure_cert_value_present_wrong_stays_hard(monkeypatch: pytest.MonkeyP
     handle = 84
     monkeypatch.setattr(x509_test_limbo_import, "skip_unless_cert_storage", lambda *a: None)
     monkeypatch.setattr(x509_test_limbo_import, "pem_to_der", lambda *a, **k: b"original-der-bytes")
-    monkeypatch.setattr(x509_test_limbo_import, "import_cert_raw", lambda *a, **k: (handle, False))
+    monkeypatch.setattr(x509_test_limbo_import, "import_cert_raw", lambda *a, **k: handle)
     monkeypatch.setattr(x509_test_limbo_import, "destroy_quietly", lambda *a: None)
     monkeypatch.setattr(
         x509_test_limbo_import,

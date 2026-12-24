@@ -4,8 +4,8 @@ Tests certificate storage behavior of PKCS#11 modules against the x509-limbo
 corpus.
 
 Key design principle: certificates are imported in their REAL, unmodified state.
-`import_cert_raw` sends only `CKA_VALUE = raw_DER` to `C_CreateObject`, letting
-the module parse the cert itself.
+`import_cert_raw` sends the DER in `CKA_VALUE`. A module that parses it takes that alone;
+the others also get the subject, issuer and serial number, copied from it byte by byte.
 """
 
 from __future__ import annotations
@@ -129,7 +129,7 @@ class TestLimboCertImport:
         p11_module_session: Any,
         limbo_available: Any,
     ) -> None:
-        """Import peer certificate using raw CKA_VALUE."""
+        """Import the peer certificate as it is."""
         rs = p11_module_session
         skip_unless_cert_storage(rs)
         der = pem_to_der(tc["peer_certificate"])
@@ -138,9 +138,8 @@ class TestLimboCertImport:
 
         h = None
         try:
-            h, needed_attrs = import_cert_raw(
-                rs.raw,
-                rs.sh,
+            h = import_cert_raw(
+                rs,
                 der,
                 extra_attrs={
                     CKA_LABEL: _portable_label(tc["id"]),
@@ -165,13 +164,6 @@ class TestLimboCertImport:
                     operation="C_GetAttributeValue",
                     inherit_mechanism=False,
                     kind="metadata",
-                )
-
-            if needed_attrs:
-                note(
-                    f"Module required explicit SUBJECT/ISSUER/SERIAL_NUMBER "
-                    f"for {tc['id']} (CKR_TEMPLATE_INCOMPLETE)",
-                    ComplianceLevel.VENDOR,
                 )
 
         except AssertionError as e:
@@ -230,9 +222,8 @@ class TestLimboCertImport:
             h = None
             try:
                 try:
-                    h, _ = import_cert_raw(
-                        rs.raw,
-                        rs.sh,
+                    h = import_cert_raw(
+                        rs,
                         der,
                         extra_attrs={
                             CKA_LABEL: label,
@@ -249,9 +240,8 @@ class TestLimboCertImport:
                             CKR_USER_NOT_LOGGED_IN,
                         },
                     ):
-                        h, _ = import_cert_raw(
-                            rs.raw,
-                            rs.sh,
+                        h = import_cert_raw(
+                            rs,
                             der,
                             extra_attrs={
                                 CKA_LABEL: label,
@@ -296,21 +286,14 @@ def test_import_limbo_failure_cert_raw(
 
     h = None
     try:
-        h, needed_attrs = import_cert_raw(
-            rs.raw,
-            rs.sh,
+        h = import_cert_raw(
+            rs,
             der,
             extra_attrs={
                 CKA_LABEL: _portable_label(tc["id"]),
                 CKA_TOKEN: False,
             },
         )
-        if needed_attrs:
-            note(
-                f"[FAILURE cert] Module required explicit "
-                f"SUBJECT/ISSUER/SERIAL_NUMBER for {tc['id']}",
-                ComplianceLevel.VENDOR,
-            )
         # Cert stored - verify VALUE round-trips
         attrs = read_attributes(rs.raw, rs.sh, h, [CKA_VALUE])
         stored_value = attr_or_record(

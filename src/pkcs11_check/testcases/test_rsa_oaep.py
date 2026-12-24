@@ -349,7 +349,11 @@ class TestRSAOAEPCrossVerify:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_wrong_key_decrypt_fails(self, p11_raw_session: Any) -> None:
-        """Decrypting with wrong private key should fail."""
+        """Decrypting with a wrong private key must fail, whatever would come out.
+
+        The block that another key opens has no OAEP padding (RFC 8017, 7.1.2). Implicit
+        rejection, which returns random data instead of an error, exists for PKCS#1 v1.5 only.
+        """
         rs = p11_raw_session
         pub1, priv1 = gen_rsa_keypair_or_xfail(
             rs,
@@ -390,16 +394,17 @@ class TestRSAOAEPCrossVerify:
             rv = rs.raw.C_Decrypt(rs.sh, in_buf, len(ct), out_buf, byref(out_len))
             if rv != CKR_OK:
                 return  # Failed as expected
-            pt = bytes(out_buf[: out_len.value])
-            if pt == b"wrong key test":
-                classify(
-                    "accepted_invalid",
-                    kind="crypto",
-                    label="CKM_RSA_PKCS_OAEP:wrong-key decrypt",
-                    operation="C_Decrypt",
-                    mechanism="CKM_RSA_PKCS_OAEP",
-                    summary="Decryption with wrong key should fail",
-                )
+            opened = bytes(out_buf[: out_len.value]) == b"wrong key test"
+            classify(
+                "accepted_invalid",
+                kind="crypto",
+                label="CKM_RSA_PKCS_OAEP:wrong-key decrypt",
+                operation="C_Decrypt",
+                mechanism="CKM_RSA_PKCS_OAEP",
+                actual=rv,
+                summary="C_Decrypt with the wrong key returned CKR_OK and "
+                + ("the plaintext" if opened else "other data: the OAEP padding is not checked"),
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub1)
             destroy_quietly(rs.raw, rs.sh, priv1)

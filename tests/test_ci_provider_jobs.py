@@ -45,10 +45,6 @@ def test_provider_job_is_pinned_and_cannot_forgive_a_failure(name: str) -> None:
 def test_known_findings_name_existing_tests(name: str) -> None:
     folder = _ROOT / ".github" / _JOBS[name][0]
     nodes = list(load_policy(folder / "expected-failures.toml").cases)
-    listing = folder / "unclassified-failures.txt"
-    if listing.exists():
-        lines = listing.read_text(encoding="utf-8").splitlines()
-        nodes += [line.rsplit(" ", 1)[0] for line in lines if not line.startswith("#")]
     assert len(nodes) == len(set(nodes))
     for node in nodes:
         path, *parts = node.split("[")[0].split("::")
