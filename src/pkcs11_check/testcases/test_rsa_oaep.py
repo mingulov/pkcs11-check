@@ -19,7 +19,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -379,10 +379,9 @@ class TestRSAOAEPCrossVerify:
                 b"wrong key test",
                 mech_param=oaep,
             )
-            # Decrypt with wrong key -- should fail at Init or Decrypt stage
+            # The key is a valid one: only C_Decrypt can see that it does not fit.
             rv = rs.raw.C_DecryptInit(rs.sh, oaep.byref(), priv2)
-            if rv != CKR_OK:
-                return  # Failed as expected
+            expect_rv(rv, CKR_OK, operation="C_DecryptInit")
             import ctypes
             from ctypes import byref
 

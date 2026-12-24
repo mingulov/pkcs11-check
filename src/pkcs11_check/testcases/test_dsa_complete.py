@@ -995,9 +995,7 @@ class TestDSARaw:
             # Sign with wrong-length digest - must be rejected
             mech = mech_simple(CKM_DSA)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
-            if rv != CKR_OK:
-                # SignInit itself rejected it -- acceptable
-                return
+            expect_rv(rv, CKR_OK, operation="C_SignInit")  # It does not see the digest.
 
             in_buf = (ctypes.c_ubyte * len(bad_digest))(*bad_digest)
             out_len = ctypes.c_ulong(0)
@@ -1043,8 +1041,7 @@ class TestDSARaw:
 
             mech = mech_simple(CKM_DSA)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            if rv != CKR_OK:
-                return
+            expect_rv(rv, CKR_OK, operation="C_VerifyInit")
 
             in_buf = (ctypes.c_ubyte * len(bad_digest))(*bad_digest)
             sig_buf = (ctypes.c_ubyte * len(sig))(*sig)

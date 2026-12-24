@@ -42,6 +42,7 @@ from pkcs11_check.testcases.conftest import (
     CIPHER_INIT_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
@@ -191,12 +192,12 @@ class TestEncryptDataErrors:
     def test_ecb_non_aligned(self, p11_raw_session: Any, ckr_strict: bool, size: int) -> None:
         """AES-ECB with non-block-aligned data -> CKR_DATA_LEN_RANGE."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-ECB data-length setup")
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+            expect_rv(rv, CKR_OK, operation="C_EncryptInit")
             data = (ctypes.c_ubyte * size)(*([0xAA] * size))
             out_len = CK_ULONG(size + 16)
             out_buf = (ctypes.c_ubyte * (size + 16))()
@@ -270,8 +271,7 @@ class TestEncryptDataErrors:
         try:
             mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+            expect_rv(rv, CKR_OK, operation="C_EncryptInit")
             out_len = CK_ULONG(16)
             out_buf = (ctypes.c_ubyte * 16)()
             rv = rs.raw.C_Encrypt(rs.sh, None, 0, out_buf, byref(out_len))
@@ -343,14 +343,12 @@ class TestEncryptDataErrors:
         is wrong output (fail).
         """
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CBC_PAD"):
-            pytest.skip("AES_CBC_PAD not supported")
+        skip_unless_mechanism_flag(rs, CKM_AES_CBC_PAD, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-CBC-PAD setup")
         try:
             mech = mech_bytes(CKM_AES_CBC_PAD, b"\x00" * 16)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+            expect_rv(rv, CKR_OK, operation="C_EncryptInit")
             data = (ctypes.c_ubyte * 15)(*([0xAA] * 15))
             out_len = CK_ULONG(32)
             out_buf = (ctypes.c_ubyte * 32)()
@@ -394,6 +392,7 @@ class TestEncryptDataErrors:
         cipher = block_cipher_or_skip(rs)
         if not rs.has_mechanism("DES3_ECB"):
             pytest.skip("DES3 not supported - can't create wrong-type key")
+        skip_unless_mechanism(rs, "DES3_KEY_GEN")
         # Generate DES3 key
         from pkcs11_check.raw.pack import template as tmpl_fn
         from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
@@ -402,8 +401,7 @@ class TestEncryptDataErrors:
         t = tmpl_fn()  # empty template, module uses defaults
         des_key = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), t.ptr, t.count, byref(des_key))
-        if rv != CKR_OK:
-            pytest.skip(f"DES3 keygen failed: {ckr_name(rv)}")
+        expect_rv(rv, CKR_OK, operation="C_GenerateKey")
         try:
             mech_aes = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech_aes.byref(), des_key.value)

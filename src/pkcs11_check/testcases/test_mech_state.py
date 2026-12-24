@@ -208,8 +208,7 @@ class TestEncryptState:
         try:
             mech = cipher.packed()
             rv1 = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv1 != CKR_OK:
-                pytest.skip(f"First C_EncryptInit failed: 0x{rv1:08x}")
+            expect_rv(rv1, CKR_OK, operation="C_EncryptInit")
 
             # Second init while operation is active
             mech2 = cipher.packed()
@@ -475,8 +474,7 @@ class TestDigestState:
 
         mech = mech_simple(CKM_SHA256)
         rv1 = rs.raw.C_DigestInit(rs.sh, mech.byref())
-        if rv1 != CKR_OK:
-            pytest.skip(f"First C_DigestInit failed: 0x{rv1:08x}")
+        expect_rv(rv1, CKR_OK, operation="C_DigestInit")
 
         mech2 = mech_simple(CKM_SHA256)
         rv2 = rs.raw.C_DigestInit(rs.sh, mech2.byref())
@@ -552,8 +550,7 @@ class TestMultiPartCrossSession:
         try:
             mech = cipher.packed()
             rv1 = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv1 != CKR_OK:
-                pytest.skip(f"C_EncryptInit in session A failed: 0x{rv1:08x}")
+            expect_rv(rv1, CKR_OK, operation="C_EncryptInit")
 
             data = b"\x55" * 16
             in_buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
@@ -597,8 +594,7 @@ class TestMultiPartCrossSession:
         try:
             mech = mech_simple(CKM_SHA256)
             rv1 = rs.raw.C_DigestInit(rs.sh, mech.byref())
-            if rv1 != CKR_OK:
-                pytest.skip(f"C_DigestInit in session A failed: 0x{rv1:08x}")
+            expect_rv(rv1, CKR_OK, operation="C_DigestInit")
 
             data = b"\x66" * 16
             in_buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)

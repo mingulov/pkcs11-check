@@ -128,6 +128,7 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
     require_ulong_attr,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
@@ -3360,7 +3361,7 @@ def _skip_unless_single_byte_child(
     try:
         read = read_attributes(rs.raw, rs.sh, child, [CKA_VALUE_LEN])
     except CkrAssertionError as exc:
-        _fail_undefined_setup_rv(exc.rv, label=label, operation="C_GetAttributeValue")
+        _judge_setup_rv(exc.rv, label=label, operation="C_GetAttributeValue")
         pytest.skip(
             f"{label}: {leg} child length unreadable ({ckr_name(exc.rv)}); oracle untestable"
         )
@@ -3610,7 +3611,7 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
             },
         )
     except CkrAssertionError as exc:
-        _fail_undefined_setup_rv(exc.rv, label=label, operation="C_CreateObject")
+        _judge_setup_rv(exc.rv, label=label, operation="C_CreateObject")
         pytest.skip(f"{label}: control import refused ({ckr_name(exc.rv)}); fixture unbuildable")
     control_ok = False
     crv, cchild = -1, 0
@@ -3622,7 +3623,7 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
     try:
         crv, _raw_child = derive(cbase, leg="control")
         if crv != int(CKR_OK):
-            _fail_undefined_setup_rv(crv, label=label, operation="C_DeriveKey")
+            _judge_setup_rv(crv, label=label, operation="C_DeriveKey")
             pytest.skip(f"{label}: control derive refused ({ckr_name(crv)}); fixture unbuildable")
         cchild = _adopt_recovery_child(rs, _raw_child, cbase, label=label, leg="control")
         try:
@@ -3645,7 +3646,7 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
             # Wire-level first: an undefined RV fails loud even on a
             # void leg (calibration-independent provider violation);
             # only defined-refusal availability defers.
-            _fail_undefined_setup_rv(exc.rv, label=label, operation=exc.operation)
+            _judge_setup_rv(exc.rv, label=label, operation=exc.operation)
             if control_terminal is not None:
                 cfound = None
             else:
@@ -3696,7 +3697,7 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
             preserve_policy_attrs=True,
         )
     except CkrAssertionError as exc:
-        _fail_undefined_setup_rv(exc.rv, label=label, operation="C_CreateObject")
+        _judge_setup_rv(exc.rv, label=label, operation="C_CreateObject")
         pytest.skip(f"{label}: sealed import refused ({ckr_name(exc.rv)}); fixture unbuildable")
     srv, schild = -1, 0
     try:
@@ -3778,6 +3779,16 @@ def _fail_undefined_setup_rv(rv: int, *, label: str, operation: str) -> None:
     )
 
 
+def _judge_setup_rv(rv: int, *, label: str, operation: str) -> None:
+    """Judge a setup code before a skip: only a standard refusal returns for it.
+
+    A vendor-defined code does not say that something is missing, so it is an expected
+    failure that names the code. Another test judges the standard code of the same call.
+    """
+    _fail_undefined_setup_rv(rv, label=label, operation=operation)
+    classify_rv_validity_or_none(rv, label=label, operation=operation, kind="metadata")
+
+
 def _assert_recovery_sealed_or_skip(rs: Any, handle: int, *, label: str) -> None:
     """Prove the sealed recovery base kept its seal flags; skip when unprovable.
 
@@ -3787,7 +3798,7 @@ def _assert_recovery_sealed_or_skip(rs: Any, handle: int, *, label: str) -> None
     try:
         read = read_attributes(rs.raw, rs.sh, handle, [CKA_SENSITIVE, CKA_EXTRACTABLE])
     except CkrAssertionError as exc:
-        _fail_undefined_setup_rv(exc.rv, label=label, operation="C_GetAttributeValue")
+        _judge_setup_rv(exc.rv, label=label, operation="C_GetAttributeValue")
         pytest.skip(f"{label}: seal flags unreadable ({ckr_name(exc.rv)}); seal unproved")
     sensitive = attr_or_record(
         read,

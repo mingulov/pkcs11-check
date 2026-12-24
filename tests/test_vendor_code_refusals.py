@@ -21,18 +21,29 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _key_pairs as key_pairs
 from pkcs11_check.testcases import _signature_policy as signatures
+from pkcs11_check.testcases import _unjudged_refusal as unjudged
 from pkcs11_check.testcases import conftest as shared
+from pkcs11_check.testcases import mechanism_helpers
 from pkcs11_check.testcases import test_always_authenticate as always_auth
+from pkcs11_check.testcases import test_dsa_complete as dsa_complete
 from pkcs11_check.testcases import test_eddsa as eddsa_tests
 from pkcs11_check.testcases import test_mech_message as mech_message
 from pkcs11_check.testcases import test_mech_negative as mech_negative
 from pkcs11_check.testcases import test_mech_probe as mech_probe
+from pkcs11_check.testcases import test_mech_state as mech_state
+from pkcs11_check.testcases import test_misc_kdf as misc_kdf
+from pkcs11_check.testcases import test_rsa_oaep as rsa_oaep
+from pkcs11_check.testcases import test_secret_key_templates as key_templates
+from pkcs11_check.testcases import test_sensitivity as sensitivity
 from pkcs11_check.testcases import test_session_state_machine as state_machine
+from pkcs11_check.testcases._block_cipher import AES_ECB
 from pkcs11_check.testcases._probes import _ffi_length_base as ffi_length
 from pkcs11_check.testcases._probes import recover_length
 from pkcs11_check.testcases.acvp.aes import test_gcm as acvp_gcm
+from pkcs11_check.testcases.ckr import test_ckr_decrypt as ckr_decrypt
 from pkcs11_check.testcases.ckr import test_ckr_dual as ckr_dual
 from pkcs11_check.testcases.ckr import test_ckr_session as ckr_session
+from pkcs11_check.testcases.ckr import test_ckr_sign as ckr_sign
 from pkcs11_check.testcases.ckr import test_ckr_state as ckr_state
 from pkcs11_check.testcases.ckr import test_ckr_universal as ckr_universal
 from pkcs11_check.testcases.security import test_api_security as api_security
@@ -538,6 +549,150 @@ def test_a_vendor_code_is_expected_wherever_a_general_refusal_is() -> None:
 )
 def test_the_search_sees_an_exact_check(body: str, lines: list[int]) -> None:
     assert [line for line, _ in _exact_checks(f"def test():\n    {body}\n")] == lines
+
+
+@pytest.mark.parametrize(("rv", "wanted"), [(_FAILED, "xfail"), (VENDOR, "xfail"), (0x1234, None)])
+def test_a_refused_key_of_a_mechanism_test(rv: int, wanted: str | None) -> None:
+    try:
+        mechanism_helpers._xfail_if_keygen_runtime_reject(rv, "AES_CBC")
+    except pytest.xfail.Exception as exc:
+        assert wanted == "xfail"
+        assert rv != VENDOR or TEXT in str(exc)
+    else:
+        assert wanted is None  # the caller asserts CKR_OK next
+
+
+def _module(rv: int, *functions: str) -> Any:
+    return SimpleNamespace(
+        raw=SimpleNamespace(**{name: lambda *_a: rv for name in functions}),
+        sh=1,
+        has_mechanism=lambda _name: True,
+        has_mechanism_flag=lambda *_a: True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("rv", "wanted"),
+    [
+        (int(ck.CKR_MECHANISM_INVALID), "xfail"),
+        (VENDOR, "xfail"),
+        (0x1234, None),
+        (int(ck.CKR_DEVICE_ERROR), None),
+    ],
+)
+@pytest.mark.parametrize(
+    ("test", "function"),
+    [
+        (mech_state.TestDigestState().test_double_digest_init, "C_DigestInit"),
+        (mech_state.TestEncryptState().test_double_encrypt_init, "C_EncryptInit"),
+        (
+            lambda rs: ckr_decrypt.TestDecryptDataErrors().test_ecb_garbage_ciphertext(rs, False),
+            "C_DecryptInit",
+        ),
+        (
+            lambda rs: ckr_sign.TestSignDataErrors().test_rsa_pkcs_data_too_long(rs, False),
+            "C_SignInit",
+        ),
+        (rsa_oaep.TestRSAOAEPCrossVerify().test_wrong_key_decrypt_fails, "C_DecryptInit"),
+        (dsa_complete.TestDSARaw().test_raw_dsa_wrong_length_digest, "C_SignInit"),
+        (dsa_complete.TestDSARaw().test_raw_dsa_wrong_length_verify_digest, "C_VerifyInit"),
+    ],
+)
+def test_the_common_judge_decides_about_a_refused_start(
+    monkeypatch: pytest.MonkeyPatch, test: Any, function: str, rv: int, wanted: str | None
+) -> None:
+    for module in (mech_state, ckr_decrypt, ckr_sign, rsa_oaep, dsa_complete):
+        monkeypatch.setattr(module, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(rsa_oaep, "encrypt_single", lambda *_a, **_k: bytes(256))
+    monkeypatch.setattr(rsa_oaep, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
+    monkeypatch.setattr(dsa_complete, "sign_single", lambda *_a, **_k: bytes(40))
+    monkeypatch.setattr(dsa_complete, "_generate_dsa_keypair", lambda _rs: (1, 2, 3))
+    for module in (mech_state, ckr_decrypt):
+        monkeypatch.setattr(module, "gen_aes_key_or_xfail", lambda *_a, **_k: 1)
+    monkeypatch.setattr(ckr_sign, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
+    monkeypatch.setattr(mech_state, "block_cipher_or_skip", lambda _rs: AES_ECB)
+
+    with pytest.raises(CkrAssertionError) as refused:
+        test(_module(rv, function, "C_EncryptFinal"))
+    verdict = unjudged.judge(refused.value, lambda _mechanism: True)
+    assert (verdict and verdict[0]) == wanted
+    assert rv != VENDOR or (verdict and TEXT in verdict[1])
+
+
+def _unjudged_skips(source: str) -> list[int]:
+    """Lines of `if rv != CKR_OK: pytest.skip(...)`, where no code is looked at before."""
+    return [
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Compare)
+        and isinstance(node.test.ops[0], ast.NotEq)
+        and ast.unparse(node.test.comparators[0]) in {"CKR_OK", "int(CKR_OK)"}
+        and isinstance(node.body[0], ast.Expr)
+        and ast.unparse(node.body[0]).startswith("pytest.skip(")
+    ]
+
+
+def test_no_test_skips_for_a_code_that_nobody_looked_at() -> None:
+    root = Path(signatures.__file__).parent
+    found = [
+        f"{path.relative_to(root).as_posix()}:{line}"
+        for path in sorted(root.rglob("*.py"))
+        for line in _unjudged_skips(path.read_text(encoding="utf-8"))
+    ]
+    assert not found, "use expect_rv(rv, CKR_OK, operation=...), or judge the code before the skip"
+
+
+def test_the_search_sees_a_skip_for_any_code() -> None:
+    skip = "pytest.skip('x')"
+    assert _unjudged_skips(f"if rv != CKR_OK:\n    {skip}\n") == [1]
+    assert _unjudged_skips(f"if a[b] != int(CKR_OK):\n    {skip}\n") == [1]
+    assert _unjudged_skips(f"if rv != CKR_OK:\n    judge(rv)\n    {skip}\n") == []
+    assert _unjudged_skips(f"if rv == CKR_FUNCTION_NOT_SUPPORTED:\n    {skip}\n") == []
+
+
+def _find(rv: int) -> Any:
+    return sensitivity._FindOutcome(init_rv=rv, find_rv=-1, final_rv=-1, handles=(), complete=False)
+
+
+def _logout(rv: int) -> Any:
+    names = ("target_logout", "target_find", "control_find", "control_use", "target_stale_use")
+    return SimpleNamespace(steps=[SimpleNamespace(name=name, rv=rv) for name in names])
+
+
+def _refused_templates(rv: int) -> None:
+    module = _module(rv, "C_CreateObject")
+    key_templates.test_create_with_the_true_value_len(module, "generic_secret")
+
+
+@pytest.mark.parametrize(
+    ("rv", "wanted"), [(int(ck.CKR_DEVICE_ERROR), "skip"), (VENDOR, "xfail"), (0x1234, "fail")]
+)
+@pytest.mark.parametrize(
+    "step",
+    [
+        lambda rv: sensitivity._judge_find_control(outcome=_find(rv), handle=1, label="x"),
+        lambda rv: sensitivity._judge_wrong_value_find(outcome=_find(rv), label="x"),
+        lambda rv: sensitivity._assert_sealed_flags_or_skip(_module(rv), 1, label="x"),
+        lambda rv: misc_kdf._assert_recovery_sealed_or_skip(_module(rv), 1, label="x"),
+        lambda rv: misc_kdf._skip_unless_single_byte_child(
+            _module(rv), 1, label="x", leg="control", shape="extract"
+        ),
+        lambda rv: state_machine._judge_cross_token_trace(_logout(rv)),
+        _refused_templates,
+    ],
+)
+def test_a_later_step_skips_only_for_a_standard_code(
+    monkeypatch: pytest.MonkeyPatch, step: Any, rv: int, wanted: str
+) -> None:
+    """Another test judges the standard code of the same call; no other one names these two."""
+    for module in (sensitivity, misc_kdf):
+        monkeypatch.setattr(module, "read_attributes", _raises(rv, "C_GetAttributeValue"))
+    if wanted == "skip":
+        with pytest.raises(pytest.skip.Exception):
+            step(rv)
+    else:
+        assert _outcome(lambda: step(rv)) == wanted
 
 
 @pytest.mark.parametrize(

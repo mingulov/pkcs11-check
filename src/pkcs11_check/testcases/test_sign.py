@@ -24,7 +24,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_BASE,
@@ -482,6 +482,8 @@ class TestDSASignature:
         rs = p11_raw_session
         if not rs.has_mechanism("DSA_SHA256"):
             pytest.skip("CKM_DSA_SHA256 not supported")
+        skip_unless_mechanism(rs, "DSA_PARAMETER_GEN")
+        skip_unless_mechanism(rs, "DSA_KEY_PAIR_GEN")
 
         # Step 1: Generate DSA domain parameters
         dsa_tmpl = template(attr_ulong(CKA_PRIME_BITS, 2048))
@@ -490,8 +492,7 @@ class TestDSASignature:
         rv = rs.raw.C_GenerateKey(
             rs.sh, mech.byref(), dsa_tmpl.ptr, dsa_tmpl.count, byref(param_obj)
         )
-        if rv != CKR_OK:
-            pytest.skip(f"DSA parameter generation not supported: {ckr_name(rv)}")
+        expect_rv(rv, CKR_OK, operation="C_GenerateKey")
 
         pub_h = CK_OBJECT_HANDLE(0)
         priv_h = CK_OBJECT_HANDLE(0)
@@ -552,8 +553,7 @@ class TestDSASignature:
                 byref(pub_h),
                 byref(priv_h),
             )
-            if rv != CKR_OK:
-                pytest.skip(f"DSA key generation not supported: {ckr_name(rv)}")
+            expect_rv(rv, CKR_OK, operation="C_GenerateKeyPair")
 
             # Step 4: Sign and verify
             data = b"DSA test data for signing"

@@ -15,13 +15,14 @@ import pytest
 
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ULONG,
     CKA_LABEL,
     CKA_SENSITIVE,
     CKA_VALUE,
+    CKF_ENCRYPT,
     CKM_AES_ECB,
     CKM_SHA256,
     CKR_OBJECT_HANDLE_INVALID,
@@ -33,6 +34,7 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.security
@@ -62,12 +64,12 @@ class TestCKRDataErrors:
     def test_ckr_data_len_range_ecb(self, p11_raw_session: Any) -> None:
         """Non-block-aligned data in AES-ECB triggers CKR_DATA_LEN_RANGE."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256)
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+            expect_rv(rv, CKR_OK, operation="C_EncryptInit")
             data = (ctypes.c_ubyte * 15)(*([0] * 15))
             out_len = CK_ULONG(32)
             out_buf = (ctypes.c_ubyte * 32)()

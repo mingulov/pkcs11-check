@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 
 _KEY_TYPES = {"generic_secret": CKK_GENERIC_SECRET, "aes": CKK_AES}
 _AES_MECHANISMS = (
@@ -230,6 +231,7 @@ def test_create_with_the_true_value_len(p11_raw_session: Any, name: str) -> None
         note(f"{label} was accepted", ComplianceLevel.NOT_RECOMMENDED, _REF)
         return
     if _answer(rs, key_type, None) != CKR_OK:
+        classify_rv_validity_or_none(rv, label=label, operation="C_CreateObject")
         pytest.skip("the module refuses this key without CKA_VALUE_LEN too")
     _judge_refusal(label, rv, _REFUSES_LENGTH)
 

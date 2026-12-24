@@ -965,6 +965,9 @@ def _judge_cross_token_trace(trace: Any) -> None:
     ):
         assert required in by_name, f"{label}: probe contract broken (no {required} step)"
     if by_name["target_logout"] != int(CKR_OK):
+        classify_rv_validity_or_none(
+            by_name["target_logout"], label=label, operation="C_Logout", kind="lifecycle"
+        )
         pytest.skip(
             f"{label}: target logout failed "
             f"({ckr_name(by_name['target_logout'])}); cross-token leg untestable "

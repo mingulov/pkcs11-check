@@ -273,6 +273,12 @@ failure. `xfail_if_known_ckr` and `is_known_refusal` (`testcases/conftest.py`) f
 if `CKR_FUNCTION_FAILED` is in their list. `is_known_error` compares exactly; use it before a
 skip and where the module has to refuse.
 
+Never skip for every code that is not `CKR_OK`. Check first that the module offers the function,
+then call `expect_rv(rv, CKR_OK, operation=...)`: the common rule judges the code. Where another
+test judges the standard codes of the same call, call `classify_rv_validity_or_none` before the
+skip. A refused call that only checks whether an attack has worked does not show that it failed:
+compute the check in software, or end as an expected failure "not verified".
+
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused
 imports is printed at the end of the run and stored in `provisioning.json`.

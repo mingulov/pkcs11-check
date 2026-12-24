@@ -123,6 +123,7 @@ from pkcs11_check.testcases._attribute_values import (
     delivery_unproved,
     refusal_for,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -4398,6 +4399,16 @@ def _fail_undefined_find_rv(label: str, outcome: _FindOutcome) -> None:
             classification.raise_for_record(record)
 
 
+def _judge_refused_control_find(label: str, outcome: _FindOutcome, skipped: str) -> None:
+    """Judge a refused search that is only a control: a standard code skips, no other one."""
+    _fail_undefined_find_rv(label, outcome)
+    for stage, rv in outcome.staged_rvs():
+        if rv != int(CKR_OK):
+            operation = _FIND_STAGE_OPERATIONS[stage]
+            classify_rv_validity_or_none(rv, label=label, operation=operation, kind="metadata")
+            pytest.skip(f"{label}: {skipped.format(ckr_name(outcome.effective_rv))}")
+
+
 def _record_sealed_match(*, outcome: _FindOutcome, handle: int, label: str) -> Any | None:
     """Journal a proved sealed-handle match without raising (R3F4, R4-F4).
 
@@ -4454,12 +4465,9 @@ def _screen_sealed_find(*, outcome: _FindOutcome, handle: int, label: str) -> No
 
 def _judge_find_control(*, outcome: _FindOutcome, handle: int, label: str) -> None:
     """Judge the unsealed calibration find (must match exactly its handle)."""
-    _fail_undefined_find_rv(label, outcome)
-    rv = outcome.effective_rv
-    if rv != int(CKR_OK):
-        pytest.skip(
-            f"{label}: control find unobservable ({ckr_name(rv)}); find mechanics live elsewhere"
-        )
+    _judge_refused_control_find(
+        label, outcome, "control find unobservable ({}); find mechanics live elsewhere"
+    )
     if not outcome.complete:
         pytest.skip(f"{label}: control search incomplete; mechanics unproved")
     if outcome.handles == (handle,):
@@ -4537,12 +4545,9 @@ def _judge_wrong_value_find(*, outcome: _FindOutcome, label: str) -> None:
     defect, fails); an unobservable or incomplete search cannot
     calibrate and skips like the positive control.
     """
-    _fail_undefined_find_rv(label, outcome)
-    rv = outcome.effective_rv
-    if rv != int(CKR_OK):
-        pytest.skip(
-            f"{label}: wrong-value find unobservable ({ckr_name(rv)}); selectivity unproved"
-        )
+    _judge_refused_control_find(
+        label, outcome, "wrong-value find unobservable ({}); selectivity unproved"
+    )
     if not outcome.complete:
         pytest.skip(f"{label}: wrong-value search incomplete; selectivity unproved")
     if outcome.handles:
@@ -4729,17 +4734,9 @@ def _assert_sealed_flags_or_skip(rs: Any, handle: int, *, label: str) -> None:
     try:
         read = read_attributes(rs.raw, rs.sh, handle, [CKA_SENSITIVE, CKA_EXTRACTABLE])
     except CkrAssertionError as exc:
-        if not is_standard_ckr(exc.rv) and not is_vendor_defined_ckr(exc.rv):
-            record = classification.record_as(
-                "self_contradiction",
-                kind="metadata",
-                label=label,
-                operation="C_GetAttributeValue",
-                inherit_mechanism=False,
-                actual=exc.rv,
-                summary=f"{label}: seal-flag readback returned undefined CK_RV {ckr_name(exc.rv)}",
-            )
-            classification.raise_for_record(record)
+        classify_rv_validity_or_none(
+            exc.rv, label=label, operation="C_GetAttributeValue", kind="metadata"
+        )
         pytest.skip(f"{label}: seal flags unreadable ({ckr_name(exc.rv)}); seal unproved")
     sensitive = attr_or_record(
         read,

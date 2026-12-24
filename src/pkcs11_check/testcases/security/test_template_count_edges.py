@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CK_ULONG, CKR_OK
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
@@ -25,8 +26,7 @@ def test_get_attribute_value_zero_count_no_crash(p11_raw_session: Any) -> None:
     rs = p11_raw_session
     # A handle that exists: find any object; if none, skip (no object to query).
     init_rv = rs.raw.C_FindObjectsInit(rs.sh, None, 0)
-    if init_rv != CKR_OK:
-        pytest.skip(f"C_FindObjectsInit failed: {init_rv:#010x}")
+    expect_rv(init_rv, CKR_OK, operation="C_FindObjectsInit")
     found = (CK_OBJECT_HANDLE * 1)()
     n = CK_ULONG(0)
     rs.raw.C_FindObjects(rs.sh, found, 1, byref(n))
