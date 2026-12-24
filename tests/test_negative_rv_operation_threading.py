@@ -109,7 +109,8 @@ _FROZEN_VENDOR: dict[str, Any] = {
     "source": None,
     "spec_ref": "",
     "summary": "frozen-pin: rejected with vendor-defined CK_RV 0x80000001, "
-    "expected ['CKR_KEY_FUNCTION_NOT_PERMITTED']",
+    "expected ['CKR_KEY_FUNCTION_NOT_PERMITTED']; "
+    "vendor code 0x80000001, meaning unknown to this framework",
     "vector_id": None,
 }
 _FROZEN_UNDEFINED: dict[str, Any] = {
@@ -186,7 +187,8 @@ _FROZEN_POLICY_VENDOR: dict[str, Any] = {
     "severity": "LOW",
     "source": None,
     "spec_ref": "PKCS#11 v3.2 · C_EncapsulateKey · CKM_ML_KEM",
-    "summary": "frozen-pin: expected ['CKR_KEY_FUNCTION_NOT_PERMITTED'], got 0x80000001",
+    "summary": "frozen-pin: expected ['CKR_KEY_FUNCTION_NOT_PERMITTED'], got 0x80000001; "
+    "vendor code 0x80000001, meaning unknown to this framework",
     "vector_id": None,
 }
 _FROZEN_POLICY_UNDEFINED: dict[str, Any] = {
@@ -382,6 +384,7 @@ def test_record_form_none_summary_selects_template_text() -> None:
     assert vendor is not None
     assert vendor.summary == (
         "frozen-pin: expected ['CKR_KEY_FUNCTION_NOT_PERMITTED'], got 0x80000001"
+        "; vendor code 0x80000001, meaning unknown to this framework"
     )
     undefined = _negative_rv_record(_UNDEFINED_RV, _EXPECTED, label=_LABEL, summary=None)
     assert undefined is not None

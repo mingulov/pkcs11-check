@@ -1168,7 +1168,7 @@ class TestRSAPaddingOracle:
                             label="RSA PKCS#1 v1.5 valid-control decryption",
                             operation="C_Decrypt",
                             mechanism="CKM_RSA_PKCS",
-                            actual=ckr_name(int(v_attempt.rv)),
+                            actual=int(v_attempt.rv),
                             summary=(
                                 "independently constructed valid RSA PKCS#1 v1.5 "
                                 "ciphertext rejected "
@@ -1872,6 +1872,7 @@ class TestTimingBasic:
                         label="AES-CBC-PAD valid decrypt",
                         operation="C_Decrypt",
                         mechanism="CKM_AES_CBC_PAD",
+                        actual=rv,
                         summary=f"Valid CBC-PAD decrypt failed unexpectedly "
                         f"({ckr_name(rv)}) — timing comparison invalid",
                     )
@@ -1920,6 +1921,7 @@ class TestTimingBasic:
                         operation="C_Decrypt",
                         mechanism="CKM_AES_CBC_PAD",
                         expected=invalid_path_codes,
+                        actual=rv,
                         summary=f"Unexpected non-padding error on "
                         f"guaranteed-invalid CBC-PAD decrypt: {ckr_name(rv)} — "
                         f"timing comparison invalid",
