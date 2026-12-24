@@ -21,13 +21,14 @@ from tests._stack_dump import pytest_unconfigure_stack_dump  # noqa: F401
 """
 
 
-def _run(root: Path, source: str, *arguments: str) -> tuple[int, str]:
+def _run(root: Path, source: str, *arguments: str, timeout_plugin: bool = True) -> tuple[int, str]:
     (root / "conftest.py").write_text(_CONFTEST, encoding="utf-8")
     (root / "test_case.py").write_text(source, encoding="utf-8")
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
     env |= {"PYTHONPATH": str(_REPO), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "xdist.plugin", "-p", "pytest_timeout"]
+        [sys.executable, "-m", "pytest", "-q", "-p", "xdist.plugin"]
+        + (["-p", "pytest_timeout"] if timeout_plugin else [])
         + ["-p", "no:cacheprovider", "--rootdir", str(root), *arguments, str(root)],
         cwd=root,
         env=env,
@@ -100,6 +101,14 @@ def test_a_busy_test_survives_the_dump_at_its_own_limit(tmp_path: Path) -> None:
     assert code == 0, text
     assert text.count("is near its time limit") == 1, text
     assert "test_busy_past_the_dump is near its time limit of 10 s" in text, text
+
+
+def test_the_tests_run_without_pytest_timeout(tmp_path: Path) -> None:
+    """Nothing limits a test then, and the hook must not fail it."""
+    source = "import pytest\n\n@pytest.mark.timeout(1)\ndef test_quick():\n    pass\n"
+    code, text = _run(tmp_path, source, timeout_plugin=False)
+    assert code == 0, text
+    assert "1 passed" in text and "near its time limit" not in text, text
 
 
 def test_a_busy_interpreter_survives_many_dumps() -> None:

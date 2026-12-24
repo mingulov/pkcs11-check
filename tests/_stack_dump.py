@@ -38,6 +38,10 @@ def format_stacks() -> str:
 
 def time_limit(item: pytest.Item) -> float | None:
     """The limit that pytest-timeout applies to this test: marker, option, variable, ini."""
+    try:
+        ini = item.config.getini("timeout")
+    except ValueError:  # pytest-timeout is not loaded: nothing limits the test
+        return None
     marker = item.get_closest_marker("timeout")
     value: object = None
     if marker is not None:
@@ -45,7 +49,7 @@ def time_limit(item: pytest.Item) -> float | None:
     if value is None:
         value = item.config.getoption("timeout", None)
     if value is None:
-        value = os.environ.get("PYTEST_TIMEOUT") or item.config.getini("timeout") or None
+        value = os.environ.get("PYTEST_TIMEOUT") or ini or None
     limit = float(str(value)) if value is not None else 0.0
     return limit if limit > 0 else None
 
