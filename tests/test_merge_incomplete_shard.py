@@ -11,11 +11,19 @@ summed summary (cardinal rule: never hide a finding), and one corrupt
 from __future__ import annotations
 
 import json
+import re
+from io import StringIO
 from pathlib import Path
+from typing import Literal
 
 import pytest
+from rich.console import Console
 
-from pkcs11_check.core.file_runner import postprocess_jsonl_to_unified
+from pkcs11_check.core.file_runner import (
+    IsolatedReportConfig,
+    postprocess_jsonl_to_unified,
+    run_isolated_pytest_units,
+)
 from pkcs11_check.core.merge import merge_results_payloads, merge_shard_dirs
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.test_selection import CaseSelection, compute_batch_id
@@ -794,3 +802,106 @@ def test_outcomes_that_need_no_report_record_do_not_make_a_shard_incomplete(
     merged = merge_shard_dirs([s0], tmp_path / "out")
 
     assert merged["summary"]["incomplete"] is False
+
+
+_FINALIZE_EXITS = """
+import os
+import pkcs11_check.plugin as plugin
+
+class Raw:
+    def available_function_names(self):
+        return set()
+
+    def C_Finalize(self, _):
+        os._exit(7)
+
+def pytest_sessionstart(session):
+    session.config.stash[plugin._RAW_INSTANCE] = Raw()
+"""
+
+
+@pytest.mark.parametrize("granularity", ["file", "test"])
+@pytest.mark.parametrize(
+    ("conftest", "tests"),
+    [
+        (_FINALIZE_EXITS, "def test_ok(): pass\n"),
+        ("", "import os\ndef test_ok(): pass\ndef test_dies(): os._exit(3)\n"),
+        ("", "def test_ok(): pass\ndef test_fails(): assert False\n"),
+        ("", "import pytest\ndef test_ok(): pass\ndef test_x(): pytest.xfail('known')\n"),
+    ],
+    ids=["exit-while-closing", "exit-in-a-test", "failing-test", "expected-failure"],
+)
+def test_the_log_of_a_real_run_counts_as_whole_until_its_last_result_is_cut(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    conftest: str,
+    tests: str,
+    granularity: Literal["file", "test"],
+) -> None:
+    shard = tmp_path / "shard-0"
+    shard.mkdir()
+    (tmp_path / "conftest.py").write_text(conftest, encoding="utf-8")
+    unit = tmp_path / "test_unit.py"
+    unit.write_text(tests, encoding="utf-8")
+    units = [str(unit)]
+    if granularity == "test":
+        units = [f"{unit}::{name}" for name in re.findall(r"def (test_\w+)", tests)]
+    report = shard / "report.jsonl"
+    run_isolated_pytest_units(
+        units,
+        ["--p11-module", "/tmp/unused.so"],
+        timeout=60,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", shard / "results.json", jsonl_path=report),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity=granularity,
+    )
+
+    merge_shard_dirs([shard], tmp_path / "whole")
+
+    assert "cut or damaged" not in capsys.readouterr().err
+
+    lines = report.read_text(encoding="utf-8").splitlines(keepends=True)
+    last = max(
+        number
+        for number, line in enumerate(lines)
+        if json.loads(line).get("$report_type") in ("TestReport", "CollectReport")
+        and json.loads(line).get("outcome") == "failed"
+        or json.loads(line).get("when") == "call"
+    )
+    report.write_text("".join(lines[:last]), encoding="utf-8")
+
+    merged = merge_shard_dirs([shard], tmp_path / "cut")
+
+    assert "cut or damaged" in capsys.readouterr().err
+    assert merged["summary"]["incomplete"] is True
+
+
+def test_a_whole_log_of_a_file_without_tests_counts_as_whole(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shard = tmp_path / "shard-0"
+    shard.mkdir()
+    unit = tmp_path / "test_unit.py"
+    unit.write_text("raise RuntimeError('the file cannot be collected')\n", encoding="utf-8")
+    run_isolated_pytest_units(
+        [str(unit)],
+        ["--p11-module", "/tmp/unused.so"],
+        timeout=60,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig(
+            "json", shard / "results.json", jsonl_path=shard / "report.jsonl"
+        ),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="file",
+    )
+
+    merge_shard_dirs([shard], tmp_path / "whole")
+
+    assert "cut or damaged" not in capsys.readouterr().err
