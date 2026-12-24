@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._import_negotiation import RefusalCodes
 from pkcs11_check.testcases.conftest import assert_correct, is_known_error, is_known_refusal
 from pkcs11_check.testcases.x509.conftest import (
     import_cert_raw,
@@ -45,6 +46,11 @@ pytestmark = [
     pytest.mark.object,
     pytest.mark.module_session_fast,
 ]
+
+# After these the certificate is imported without CKA_TRUSTED.
+_TRUSTED_FLAG_REFUSALS = RefusalCodes(
+    (CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_READ_ONLY, CKR_USER_NOT_LOGGED_IN)
+)
 
 _all_cases = load_limbo_testcases()
 
@@ -218,14 +224,7 @@ class TestLimboCertImport:
                         },
                     )
                 except AssertionError as e:
-                    if is_known_error(
-                        e,
-                        {
-                            CKR_ATTRIBUTE_TYPE_INVALID,
-                            CKR_ATTRIBUTE_READ_ONLY,
-                            CKR_USER_NOT_LOGGED_IN,
-                        },
-                    ):
+                    if is_known_error(e, _TRUSTED_FLAG_REFUSALS):
                         h = import_cert_raw(
                             rs,
                             der,

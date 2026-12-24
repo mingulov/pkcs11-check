@@ -579,8 +579,10 @@ def test_requests_are_told_apart_and_keys_are_not_kept() -> None:
         describe({**certificate, ck.CKA_VALUE: bytes(range(start, start + 40))}) for start in (0, 1)
     )
     assert one != two, "a certificate may be refused for what it says"
-    labels = [describe(_key(CKA_LABEL=label)) for label in (b"a", b"b", b"", b"other")]
-    assert labels[0] == labels[1] and len(set(labels)) == 3
+    labels = [describe(_key(CKA_LABEL=b"x" * size)) for size in (1, 20, 0, 21, 32, 33, 64, 65, 300)]
+    assert labels[0] == labels[1] and labels[3] == labels[4]
+    assert labels[5] == labels[6] and labels[7] == labels[8]
+    assert len(set(labels)) == 5, "a module may refuse a name for its length"
 
 
 @pytest.mark.parametrize("way", ["one process", "resumed, completed", "resumed, pending"])
