@@ -67,7 +67,7 @@ def _demand_zero_capable() -> None:
     flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | getattr(mmap, "MAP_NORESERVE", 0)
     try:
         first = mmap.mmap(-1, OVERSIZE_WRITE_LEN, flags=flags)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, OverflowError) as exc:  # OverflowError: 32-bit process
         pytest.skip(f"cannot allocate the oversize demand-zero mapping: {exc}")
     first.close()
 
