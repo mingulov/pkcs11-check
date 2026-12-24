@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -121,6 +122,9 @@ def _every_fake_module_is_new() -> None:
     reset_key_pair_cache()
     reset_block_cipher_choice()
     reset_well_formed_cache()
+    v30 = sys.modules.get("pkcs11_check.testcases.test_v30_session")
+    if v30 is not None:
+        v30._EMPTY_NAME_REFUSED = None
 
 
 @pytest.fixture(autouse=True)

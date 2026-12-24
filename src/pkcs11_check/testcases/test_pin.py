@@ -21,21 +21,23 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
-    login_user,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
 )
+from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    find_objects,
     gen_aes_key,
 )
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_UTF8CHAR,
+    CKA_PRIVATE,
     CKF_SO_PIN_COUNT_LOW,
     CKF_SO_PIN_FINAL_TRY,
     CKF_SO_PIN_LOCKED,
@@ -47,15 +49,21 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INCORRECT,
     CKR_PIN_LEN_RANGE,
     CKR_PIN_LOCKED,
-    CKR_USER_ALREADY_LOGGED_IN,
     CKU_USER,
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._further_session import further_or_own_session
+from pkcs11_check.testcases._login_state import (
+    judge_wrong_pin,
+    logged_out,
+    login_after_logout,
+    login_required,
+    skip_at_pin_reader,
+)
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
-from pkcs11_check.testcases.conftest import get_pin_bytes
+from pkcs11_check.testcases.conftest import assert_no_module_fault, get_pin_bytes
 
 
 def _session_for_call(rs: Any) -> AbstractContextManager[int]:
@@ -64,15 +72,13 @@ def _session_for_call(rs: Any) -> AbstractContextManager[int]:
 
 
 # Acceptable CKR codes when an invalid PIN is supplied and rejected.
-# CKR_USER_ALREADY_LOGGED_IN is included because the fixture's slot
-# may already be authenticated; the session still cannot accept a new login.
 _INVALID_PIN_CKRS = (
     CKR_PIN_INCORRECT,
     CKR_PIN_LEN_RANGE,
     CKR_PIN_LOCKED,
     CKR_ARGUMENTS_BAD,
-    CKR_USER_ALREADY_LOGGED_IN,
 )
+
 
 pytestmark = [pytest.mark.security, pytest.mark.destructive]
 
@@ -85,103 +91,114 @@ def _try_login(raw: Any, sh: int, pin: bytes) -> int:
 
 @pytest.fixture
 def spared_pin(p11_raw_session: Any, p11_config: Any) -> None:
-    """Skip a test that would spend the last try of the PIN."""
+    """Skip a test that would spend the last try of the PIN, or that no good login can follow."""
+    if get_pin_bytes(p11_config) is None:
+        pytest.skip("No PIN configured: no good login would follow the wrong one")
+    skip_at_pin_reader(p11_raw_session)
     guard_user_lockout(p11_raw_session, p11_config)
+
+
+def _judge_locked_claim(rv: int) -> None:
+    """CKR_PIN_LOCKED for a wrong PIN, after the right PIN has logged in again."""
+    if rv == CKR_PIN_LOCKED:
+        xfail_as(
+            "nonspec_reject",
+            label="C_Login with a wrong PIN",
+            operation="C_Login",
+            mechanism=None,
+            inherit_mechanism=False,
+            expected=(CKR_PIN_INCORRECT,),
+            actual=rv,
+            summary="C_Login answered a wrong PIN with CKR_PIN_LOCKED, but the right PIN logs "
+            "in afterwards: the PIN was not locked",
+        )
 
 
 @pytest.mark.usefixtures("spared_pin")
 class TestWrongPIN:
     """Verify that wrong PINs are properly rejected."""
 
-    def test_wrong_pin_rejected(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """Login with wrong PIN must return CKR_PIN_INCORRECT."""
-        rs = p11_raw_session
-        with _session_for_call(rs) as test_sh:
-            rv = _try_login(rs.raw, test_sh, wrong_pin_like(pin_from_config(p11_config)))
-            assert rv in (
-                CKR_PIN_INCORRECT,
-                CKR_USER_ALREADY_LOGGED_IN,
-            ), f"Expected CKR_PIN_INCORRECT, got {ckr_name(rv)}"
-
-    def test_empty_pin_rejected(self, p11_raw_session: Any) -> None:
+    def test_empty_pin_rejected(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Login with empty PIN must fail."""
         rs = p11_raw_session
-        with _session_for_call(rs) as test_sh:
+        with _session_for_call(rs) as test_sh, logged_out(rs, get_pin_bytes(p11_config)):
             # Empty PIN - pass NULL pointer with length 0
             rv = rs.raw.C_Login(test_sh, CKU_USER, None, 0)
-            assert rv in _INVALID_PIN_CKRS, f"Empty PIN should not be accepted, got {ckr_name(rv)}"
+            judge_wrong_pin(rs, rv, _INVALID_PIN_CKRS, label="C_Login with an empty PIN")
+        _judge_locked_claim(rv)
 
     def test_correct_pin_after_wrong_attempt(self, p11_raw_session: Any, p11_config: Any) -> None:
         """After a wrong PIN attempt, correct PIN should still work (not locked after 1 try)."""
         pin_bytes = get_pin_bytes(p11_config)
-        if pin_bytes is None:
-            pytest.skip("No PIN configured")
         rs = p11_raw_session
 
-        # First: wrong PIN
-        with _session_for_call(rs) as test_sh:
-            _try_login(rs.raw, test_sh, wrong_pin_like(pin_bytes))
+        assert pin_bytes is not None  # spared_pin skips without one
+        with logged_out(rs, pin_bytes):
+            # First: wrong PIN
+            with _session_for_call(rs) as test_sh:
+                rv = _try_login(rs.raw, test_sh, wrong_pin_like(pin_bytes))
+                judge_wrong_pin(rs, rv, _INVALID_PIN_CKRS, label="C_Login with a wrong PIN")
 
-        # Then: correct PIN should succeed
-        with _session_for_call(rs) as test_sh2:
-            try:
-                login_user(rs.raw, test_sh2, CKU_USER, pin_bytes)
+            # Then: correct PIN should succeed
+            with _session_for_call(rs) as test_sh2:
+                login_after_logout(rs, test_sh2, pin_bytes)
                 # Verify the session actually works
                 key_h = gen_aes_key(rs.raw, test_sh2, 256)
                 assert key_h != 0
                 destroy_quietly(rs.raw, test_sh2, key_h)
-            finally:
-                rs.raw.C_Logout(test_sh2)
+        _judge_locked_claim(rv)
 
     def test_wrong_pin_does_not_reveal_objects(self, p11_raw_session: Any, p11_config: Any) -> None:
         """A failed login attempt must not expose any private objects."""
         rs = p11_raw_session
-        with _session_for_call(rs) as test_sh:
+        with _session_for_call(rs) as test_sh, logged_out(rs, get_pin_bytes(p11_config)):
             rv = _try_login(rs.raw, test_sh, wrong_pin_like(pin_from_config(p11_config)))
             if rv == CKR_OK:
                 # A wrong PIN that logs in is an authentication bypass:
                 # fail outright -- "no objects found" must not rescue it.
-                classify(
-                    "accepted_invalid",
-                    label="C_Login with a wrong PIN",
-                    operation="C_Login",
-                    actual=rv,
-                    summary="module accepted a wrong PIN (authentication bypass)",
+                judge_wrong_pin(rs, rv, _INVALID_PIN_CKRS, label="C_Login with a wrong PIN")
+            assert_no_module_fault(rv, "C_Login with a wrong PIN")
+            found = find_objects(rs.raw, test_sh, template_from_dict({CKA_PRIVATE: True}))
+            if found and login_required(rs):
+                fail_as(
+                    "self_contradiction",
+                    kind="lifecycle",
+                    label="private objects visible after a failed login",
+                    operation="C_FindObjects",
+                    mechanism=None,
+                    inherit_mechanism=False,
+                    summary=f"{len(found)} private object(s) visible after a refused C_Login",
                 )
-            # Otherwise login failed - expected
+        _judge_locked_claim(rv)
 
 
 @pytest.mark.usefixtures("spared_pin")
 class TestPINEdgeCases:
     """PIN handling edge cases."""
 
-    def test_very_long_pin(self, p11_raw_session: Any) -> None:
+    def test_very_long_pin(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Very long PIN (256 chars) - should fail cleanly, not crash."""
         rs = p11_raw_session
-        with _session_for_call(rs) as test_sh:
-            long_pin = b"A" * 256
-            rv = _try_login(rs.raw, test_sh, long_pin)
-            assert rv in _INVALID_PIN_CKRS, (
-                f"256-char PIN should not be accepted, got {ckr_name(rv)}"
-            )
+        with _session_for_call(rs) as test_sh, logged_out(rs, get_pin_bytes(p11_config)):
+            rv = _try_login(rs.raw, test_sh, b"A" * 256)
+            judge_wrong_pin(rs, rv, _INVALID_PIN_CKRS, label="C_Login with a 256-char PIN")
+        _judge_locked_claim(rv)
 
-    def test_unicode_pin(self, p11_raw_session: Any) -> None:
+    def test_unicode_pin(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Unicode characters in PIN - should fail cleanly."""
         rs = p11_raw_session
-        with _session_for_call(rs) as test_sh:
-            unicode_pin = "\u00e9\u00e8\u00ea\u00eb".encode()
-            rv = _try_login(rs.raw, test_sh, unicode_pin)
-            # Most modules reject non-ASCII PINs - any non-crash result is acceptable
-            _ = rv
+        with _session_for_call(rs) as test_sh, logged_out(rs, get_pin_bytes(p11_config)):
+            rv = _try_login(rs.raw, test_sh, "\u00e9\u00e8\u00ea\u00eb".encode())
+            judge_wrong_pin(rs, rv, _INVALID_PIN_CKRS, label="C_Login with a non-ASCII PIN")
+        _judge_locked_claim(rv)
 
-    def test_null_bytes_in_pin(self, p11_raw_session: Any) -> None:
+    def test_null_bytes_in_pin(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Null bytes in PIN - must not cause truncation or crash."""
         rs = p11_raw_session
-        with _session_for_call(rs) as test_sh:
-            null_pin = b"12\x0034"
-            rv = _try_login(rs.raw, test_sh, null_pin)
-            # Any non-crash result is acceptable
-            _ = rv
+        with _session_for_call(rs) as test_sh, logged_out(rs, get_pin_bytes(p11_config)):
+            rv = _try_login(rs.raw, test_sh, b"12\x0034")
+            judge_wrong_pin(rs, rv, _INVALID_PIN_CKRS, label="C_Login with a NUL byte in the PIN")
+        _judge_locked_claim(rv)
 
 
 # --- QC11a: sacrificial-token retry countdown and lockout (#52.6) -------------

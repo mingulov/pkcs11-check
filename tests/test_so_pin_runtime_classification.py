@@ -39,7 +39,7 @@ def _raw_session() -> SimpleNamespace:
 
 
 def _config() -> SimpleNamespace:
-    return SimpleNamespace(pin="1234")
+    return SimpleNamespace(pin="1234", so_pin="5678")
 
 
 def _patch_set_pin_setup(

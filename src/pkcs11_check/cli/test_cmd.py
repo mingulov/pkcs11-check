@@ -6586,6 +6586,12 @@ def test_command(
             baseline_source_path = runtime_config.disabled_tests_file or (
                 auto_discovered_baseline[0] if auto_discovered_baseline else None
             )
+            officer = runtime_config.so_pin
+            if not (officer and officer.get_secret_value()) and profile_disposable_receipt is None:
+                console.print(
+                    "[dim]No SO PIN (P11TEST_SO_PIN or --so-pin): tests that log in as the "
+                    "security officer are skipped.[/dim]"
+                )
         except FileNotFoundError as exc:
             console.print(f"[red]Error:[/red] {exc}")
             setup_exit_code = _resume_exit_code(state_file, 2) if resume else 2

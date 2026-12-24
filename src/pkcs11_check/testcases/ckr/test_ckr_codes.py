@@ -26,45 +26,16 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
-    CKR_PIN_INCORRECT,
     CKR_SESSION_HANDLE_INVALID,
-    CKR_USER_ALREADY_LOGGED_IN,
-    CKR_USER_TYPE_INVALID,
-    CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._further_session import further_or_own_session
-from pkcs11_check.testcases._so_login import guard_user_lockout
-from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
 from pkcs11_check.testcases.conftest import (
-    assert_no_module_fault,
     classify_negative_rv,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
 )
 
 pytestmark = pytest.mark.security
-
-
-class TestCKRPinErrors:
-    """Test PIN-related CKR codes."""
-
-    def test_ckr_pin_incorrect(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """Wrong PIN triggers CKR_PIN_INCORRECT."""
-        rs = p11_raw_session
-        # A further session where the token has one; login state is shared anyway.
-        with further_or_own_session(rs) as sh:
-            guard_user_lockout(rs, p11_config)
-            wrong_pin = wrong_pin_like(pin_from_config(p11_config))
-            pin_buf = (ctypes.c_ubyte * len(wrong_pin))(*wrong_pin)
-            rv = rs.raw.C_Login(sh, CKU_USER, pin_buf, len(wrong_pin))
-            # May get PIN_INCORRECT or USER_ALREADY_LOGGED_IN (if token-level login)
-            if rv == CKR_USER_ALREADY_LOGGED_IN or rv == CKR_USER_TYPE_INVALID:
-                pytest.skip("Token-level login prevents testing wrong PIN")
-            assert_no_module_fault(rv, "C_Login with a wrong PIN")
-            classify_negative_rv(
-                rv, (CKR_PIN_INCORRECT,), label="C_Login with a wrong PIN", operation="C_Login"
-            )
 
 
 class TestCKRMechanismErrors:
@@ -163,29 +134,6 @@ class TestCKRAttributeErrors:
             assert rv != CKR_OK or tmpl[0].ulValueLen == 0xFFFFFFFF
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
-
-
-class TestCKRSessionErrors:
-    """Test session-related CKR codes."""
-
-    def test_ckr_user_already_logged_in(self, p11_raw_session: Any) -> None:
-        """Double login triggers CKR_USER_ALREADY_LOGGED_IN.
-
-        Per PKCS#11 v3.2: C_Login when already logged in MUST return
-        CKR_USER_ALREADY_LOGGED_IN. Some modules return CKR_PIN_INCORRECT because
-        they re-validate the PIN on every C_Login call even when already authenticated.
-        CKR_USER_TYPE_INVALID is accepted for slots that require no login.
-        """
-        rs = p11_raw_session
-        # Already logged in via fixture; try to login again
-        pin = b"1234"  # default test PIN
-        pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
-        rv = rs.raw.C_Login(rs.sh, CKU_USER, pin_buf, len(pin))
-        assert rv in (
-            CKR_USER_ALREADY_LOGGED_IN,
-            CKR_USER_TYPE_INVALID,  # some modules: slot requires no login
-            CKR_PIN_INCORRECT,  # some modules: re-validate PIN on duplicate login
-        ), f"Expected CKR_USER_ALREADY_LOGGED_IN, got {ckr_name(rv)}"
 
 
 class TestCKRObjectErrors:
