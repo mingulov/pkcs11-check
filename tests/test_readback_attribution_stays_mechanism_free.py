@@ -317,6 +317,7 @@ _VISIBILITY_STUBS: dict[str, Any] = {
     "_create_data_obj": lambda *a, **k: 7,
     "close_session_quietly": lambda *a, **k: None,
     "_find_data_by_label": lambda *a, **k: [7],
+    "find_objects_if_offered": lambda *a, **k: [7],
     "destroy_quietly": lambda *a, **k: None,
     "destroy_labeled": lambda *a, **k: [],
 }

@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
-from pkcs11_check._plugin_report_attach import _judge_unjudged_refusal
+from pkcs11_check._plugin_report_attach import _apply_recorded_outcome, _judge_unjudged_refusal
 from pkcs11_check.raw import known_state, recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
@@ -192,7 +192,9 @@ def test_a_refusal_never_hides_a_finding_of_the_same_test() -> None:
     """The test recorded a finding and then asked for something that the module lacks."""
     C.record_as("wrong_result", label="readback")
     missing = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_FindObjectsInit", None)
-    assert _judge(missing).outcome == "failed"
+    report = _judge(missing)
+    _apply_recorded_outcome(report, C.get_records())
+    assert report.outcome == "failed" and "readback" in report.longrepr
 
 
 def test_an_import_that_worked_before_is_not_missing() -> None:
