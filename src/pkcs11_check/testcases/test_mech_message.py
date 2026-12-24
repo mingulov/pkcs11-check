@@ -94,7 +94,11 @@ from pkcs11_check.testcases.mechanism_helpers import (
 )
 from pkcs11_check.testcases.mechanism_registry import get_config
 from pkcs11_check.testcases.test_blake2 import _blake2b_hmac_reference
-from pkcs11_check.testcases.test_message_crypto import _message_sign, _message_verify
+from pkcs11_check.testcases.test_message_crypto import (
+    _message_sign,
+    _message_verify,
+    _require_message_functions,
+)
 
 pytestmark = [
     pytest.mark.mechanism_coverage,
@@ -118,7 +122,8 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
     """Phase 6 P3: classify a C_Message*Init result on an advertised mechanism.
 
     The caller has already confirmed the mechanism advertises the message flag
-    (CKF_MESSAGE_*) and the function is present, so the op is *advertised*:
+    (CKF_MESSAGE_*) and the function is present, so the op is *advertised*, and a stub
+    that answers CKR_FUNCTION_NOT_SUPPORTED is a refusal like any other:
 
     - ``CKR_OK`` -> return (pass; caller proceeds),
     - a known clean reject code -> ``xfail`` (advertised but not operational),
@@ -140,14 +145,8 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
 
     if rv == int(CKR_OK):
         return
-    if rv == int(CKR_FUNCTION_NOT_SUPPORTED):
-        # C_MessageEncryptInit / C_MessageSignInit (and their v3.0 message-family
-        # siblings) are optional functions: a module may expose a non-null
-        # function-table pointer yet stub the call with CKR_FUNCTION_NOT_SUPPORTED.
-        # That is capability absence, not a deviation -- skip, not xfail (mirrors
-        # the fix already applied to test_message_crypto.py / test_v30_session.py).
-        pytest.skip(f"{label}: not implemented (CKR_FUNCTION_NOT_SUPPORTED)")
     reject = (
+        int(CKR_FUNCTION_NOT_SUPPORTED),
         int(CKR_MECHANISM_INVALID),
         int(CKR_MECHANISM_PARAM_INVALID),
         int(CKR_FUNCTION_FAILED),
@@ -206,16 +205,10 @@ def _multipart_messages_missing(flags: int) -> NoReturn:
             label="C_EncryptMessageBegin (CKM_AES_GCM)",
             operation="C_EncryptMessageBegin",
             mechanism="CKM_AES_GCM",
-            summary="CKF_MULTI_MESSAGE is advertised but C_EncryptMessageBegin returns "
-            "CKR_FUNCTION_NOT_SUPPORTED",
+            summary="CKF_MULTI_MESSAGE is advertised but C_EncryptMessageBegin or "
+            "C_EncryptMessageNext is missing or returns CKR_FUNCTION_NOT_SUPPORTED",
         )
     pytest.skip("C_EncryptMessageBegin is not supported (CKF_MULTI_MESSAGE not advertised)")
-
-
-def _require_message_functions(rs: RawSession, *function_names: str) -> None:
-    for function_name in function_names:
-        if not hasattr(rs.raw, function_name):
-            pytest.skip(f"{function_name} not available on this module")
 
 
 def _skip_if_not_secret_key_registry_case(entry: MechEntry) -> None:
@@ -1296,13 +1289,11 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_GCM does not advertise CKF_MESSAGE_ENCRYPT")
 
-        _require_message_functions(
-            rs,
-            "C_MessageEncryptInit",
-            "C_EncryptMessageBegin",
-            "C_EncryptMessageNext",
-            "C_MessageEncryptFinal",
-        )
+        _require_message_functions(rs, "C_MessageEncryptInit", "C_MessageEncryptFinal")
+        if not (
+            hasattr(rs.raw, "C_EncryptMessageBegin") and hasattr(rs.raw, "C_EncryptMessageNext")
+        ):
+            _multipart_messages_missing(info["flags"])
 
         key_bytes = bytes(range(32))
         key = import_secret_key_negotiated(
@@ -1393,9 +1384,9 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_GCM does not advertise CKF_MESSAGE_ENCRYPT")
 
-        for fname in ("C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"):
-            if not hasattr(rs.raw, fname):
-                pytest.skip(f"{fname} not available on this module")
+        _require_message_functions(
+            rs, "C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"
+        )
 
         decrypt_advertised = bool(info["flags"] & int(CKF_MESSAGE_DECRYPT))
         missing_decrypt_func: str | None = None
@@ -1670,9 +1661,9 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_GCM does not advertise CKF_MESSAGE_ENCRYPT")
 
-        for fname in ("C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"):
-            if not hasattr(rs.raw, fname):
-                pytest.skip(f"{fname} not available on this module")
+        _require_message_functions(
+            rs, "C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"
+        )
 
         note(
             "CK_GCM_MESSAGE_PARAMS ivGenerator writes the generated IV back to pIv",
@@ -1783,9 +1774,9 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_CCM does not advertise CKF_MESSAGE_ENCRYPT")
 
-        for fname in ("C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"):
-            if not hasattr(rs.raw, fname):
-                pytest.skip(f"{fname} not available on this module")
+        _require_message_functions(
+            rs, "C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"
+        )
 
         note(
             "CK_CCM_MESSAGE_PARAMS nonceGenerator writes generated nonce and MAC outputs",
@@ -1893,8 +1884,7 @@ class TestMessageEncrypt:
         info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_GCM)
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_GCM does not advertise CKF_MESSAGE_ENCRYPT")
-        if not hasattr(rs.raw, "C_MessageEncryptInit"):
-            pytest.skip("C_MessageEncryptInit not available on this module")
+        _require_message_functions(rs, "C_MessageEncryptInit")
 
         # Decrypt-only key: explicitly NOT encrypt-capable.
         key = gen_aes_key(
@@ -1981,8 +1971,7 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_SIGN)):
             pytest.skip("CKM_AES_GMAC does not advertise CKF_MESSAGE_SIGN")
 
-        if not hasattr(rs.raw, "C_MessageSignInit"):
-            pytest.skip("C_MessageSignInit not available on this module")
+        _require_message_functions(rs, "C_MessageSignInit")
 
         key = gen_aes_key(
             rs.raw,

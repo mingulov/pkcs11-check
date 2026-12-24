@@ -64,7 +64,6 @@ from pkcs11_check.raw.types_std import (
     CKR_AEAD_DECRYPT_FAILED,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
-    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_SESSION_COUNT,
     CKR_WRAPPED_KEY_INVALID,
@@ -504,8 +503,6 @@ def _judge_refusal(
     refused: _RefusedError, case: AeadCase, generator: CKG, fixed_bits: int, *, worked: bool
 ) -> None:
     label = f"{refused.function} ({case.name}, {generator}, {fixed_bits} fixed bits)"
-    if refused.rv == CKR_FUNCTION_NOT_SUPPORTED and not worked:
-        pytest.skip(f"{label}: not implemented (CKR_FUNCTION_NOT_SUPPORTED)")
     # "Modules must implement CKG_GENERATE. Modules may also reject ulIvFixedBits values which
     # are too large." So the other generators and fixed bits are optional.
     optional = generator != CKG_GENERATE or fixed_bits > 0

@@ -21,10 +21,16 @@ from typing import Any
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
+from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.types_std import (
     CKF_ENCRYPT,
+    CKF_MESSAGE_DECRYPT,
+    CKF_MESSAGE_ENCRYPT,
+    CKF_MESSAGE_SIGN,
+    CKF_MESSAGE_VERIFY,
     CKM_AES_ECB,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_OK,
@@ -36,6 +42,7 @@ def _entry(config: Any) -> SimpleNamespace:
     return SimpleNamespace(
         mech_name="AES_ECB",
         mech_id=int(CKM_AES_ECB),
+        info_error=None,
         flags=int(CKF_ENCRYPT),
         min_key_size=128,
         max_key_size=256,
@@ -120,6 +127,62 @@ def test_minimal_key_reject_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     _run_encrypt(monkeypatch, minimal_rv=int(CKR_KEY_HANDLE_INVALID))
 
 
-def test_minimal_missing_fn_skips(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(pytest.skip.Exception):
+def test_missing_function_contradicts_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mechanism advertises an operation that the function list does not have."""
+    with pytest.raises(pytest.xfail.Exception, match="no C_EncryptInit"):
         _run_encrypt(monkeypatch, minimal_rv=None)
+
+
+class _MessageRaw:
+    """The four Init functions answer ``init_rvs`` in turn, and Final takes only the session."""
+
+    def __init__(self, init_name: str, *init_rvs: int) -> None:
+        self.final_calls = 0
+        answers = iter(init_rvs)
+        if init_rvs:
+            setattr(self, init_name, lambda _sh, _mech, _key: int(next(answers)))
+        setattr(self, init_name.replace("Init", "Final"), self._final)
+
+    def _final(self, _sh: int) -> int:
+        self.final_calls += 1
+        return int(CKR_OK)
+
+
+_MESSAGE_CASES = [
+    (CKF_MESSAGE_ENCRYPT, "C_MessageEncryptInit", "encrypt"),
+    (CKF_MESSAGE_DECRYPT, "C_MessageDecryptInit", "decrypt"),
+    (CKF_MESSAGE_SIGN, "C_MessageSignInit", "sign"),
+    (CKF_MESSAGE_VERIFY, "C_MessageVerifyInit", "verify"),
+]
+
+
+def _run_message(
+    monkeypatch: pytest.MonkeyPatch, case: tuple[int, str, Any], *rvs: int, flags: int | None = None
+) -> _MessageRaw:
+    flag, init_name, role = case
+    raw = _MessageRaw(init_name, *rvs)
+    for name in ("generate_key_for_encrypt", "generate_key_for_sign"):
+        monkeypatch.setattr(tmf, name, lambda *_a, **_k: (11, None))
+    monkeypatch.setattr(tmf, "_message_init_mech_or_skip", lambda _entry: mech_simple(CKM_AES_ECB))
+    monkeypatch.setattr(tmf, "destroy_quietly", lambda *_a, **_k: None)
+    entry = _entry(SimpleNamespace())
+    entry.flags = int(flag) if flags is None else flags
+    tmf.TestMechFlagBehavioralConformance().test_message_flag_callable(
+        SimpleNamespace(raw=raw, sh=1), entry, int(flag), init_name, role
+    )
+    return raw
+
+
+@pytest.mark.parametrize("case", _MESSAGE_CASES, ids=[case[1] for case in _MESSAGE_CASES])
+def test_message_flags(monkeypatch: pytest.MonkeyPatch, case: tuple[int, str, Any]) -> None:
+    refused, stub = int(CKR_KEY_HANDLE_INVALID), int(CKR_FUNCTION_NOT_SUPPORTED)
+    assert _run_message(monkeypatch, case, refused).final_calls == 0
+    assert _run_message(monkeypatch, case, int(CKR_OK)).final_calls == 1
+    assert _run_message(monkeypatch, case, stub, int(CKR_OK)).final_calls == 1
+    with pytest.raises(pytest.xfail.Exception, match=f"no {case[1]}"):
+        _run_message(monkeypatch, case)
+    with pytest.raises(pytest.skip.Exception, match="not advertised"):
+        _run_message(monkeypatch, case, flags=0)
+    with pytest.raises(Failed, match="valid key") as stub_failure:
+        _run_message(monkeypatch, case, stub, stub)
+    assert not isinstance(stub_failure.value, XFailed)

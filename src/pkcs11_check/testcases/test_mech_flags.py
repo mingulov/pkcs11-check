@@ -35,6 +35,10 @@ from pkcs11_check.raw.types_std import (
     CKF_DECRYPT,
     CKF_DIGEST,
     CKF_ENCRYPT,
+    CKF_MESSAGE_DECRYPT,
+    CKF_MESSAGE_ENCRYPT,
+    CKF_MESSAGE_SIGN,
+    CKF_MESSAGE_VERIFY,
     CKF_SIGN,
     CKF_SIGN_RECOVER,
     CKF_VERIFY,
@@ -48,6 +52,10 @@ from pkcs11_check.testcases.mechanism_helpers import (
     generate_key_for_encrypt,
     generate_key_for_sign,
     make_mech_param_or_skip,
+)
+from pkcs11_check.testcases.test_mech_message import (
+    _end_message_operation,
+    _message_init_mech_or_skip,
 )
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.flag_validation]
@@ -215,6 +223,9 @@ class TestMechFlags:
 
 def _abort_op(rs: RawSession, final_func_name: str) -> None:
     """Best-effort cleanup of a pending operation via the matching *Final."""
+    if final_func_name.startswith("C_Message"):
+        _end_message_operation(rs, final_func_name)
+        return
     final_fn: Any = getattr(rs.raw, final_func_name, None)
     if final_fn is None:
         return
@@ -282,7 +293,11 @@ def _retry_init_with_valid_key(
     if config is None:
         return None
     try:
-        params = make_mech_param_or_skip(entry)
+        params = (
+            _message_init_mech_or_skip(entry)
+            if init_name.startswith("C_Message")
+            else make_mech_param_or_skip(entry)
+        )
         handles: list[int] = []
         handle = 0
         if key_role in ("encrypt", "decrypt"):
@@ -330,7 +345,15 @@ def _assert_not_lie(
 ) -> None:
     """Check a flag probe: lie-RVs need valid-key strengthening for a FAIL."""
     if rv is None:
-        pytest.skip(f"{init_name} not present in module function list")
+        xfail_as(
+            "not_operational",
+            kind="metadata",
+            label=f"{entry.mech_name}:{flag_name}",
+            operation=init_name,
+            mechanism=entry.mech_name,
+            summary=f"{entry.mech_name} advertises {flag_name}, but the function list has no "
+            f"{init_name}",
+        )
     if rv not in _LIE_RVCS:
         return
     # F-009: the minimal probe (handle 0, NULL params) cannot carry a FAIL
@@ -399,6 +422,14 @@ def _assert_not_lie(
             f"{rv_name}, valid-key retry returned {ckr_name(retry_rv)} -- inconclusive"
         ),
     )
+
+
+_MESSAGE_INITS: tuple[tuple[int, str, _KeyRole], ...] = (
+    (int(CKF_MESSAGE_ENCRYPT), "C_MessageEncryptInit", "encrypt"),
+    (int(CKF_MESSAGE_DECRYPT), "C_MessageDecryptInit", "decrypt"),
+    (int(CKF_MESSAGE_SIGN), "C_MessageSignInit", "sign"),
+    (int(CKF_MESSAGE_VERIFY), "C_MessageVerifyInit", "verify"),
+)
 
 
 class TestMechFlagBehavioralConformance:
@@ -533,3 +564,35 @@ class TestMechFlagBehavioralConformance:
             rv,
             key_role="verify",
         )
+
+    @pytest.mark.parametrize(
+        ("flag", "init_name", "key_role"),
+        _MESSAGE_INITS,
+        ids=[case[1] for case in _MESSAGE_INITS],
+    )
+    def test_message_flag_callable(
+        self,
+        p11_module_session: RawSession,
+        mech_any_entry: MechEntry,
+        flag: int,
+        init_name: str,
+        key_role: _KeyRole,
+    ) -> None:
+        entry = mech_any_entry
+        flag_name = _MECH_FLAG_NAMES[flag]
+        _require_flag(entry, flag, flag_name)
+        final_name = init_name.removesuffix("Init") + "Final"
+        rv = _probe_init_with_key(p11_module_session, init_name, entry.mech_id)
+        try:
+            _assert_not_lie(
+                p11_module_session,
+                entry,
+                flag_name,
+                init_name,
+                rv,
+                key_role=key_role,
+                final_name=final_name,
+            )
+        finally:
+            if rv == CKR_OK:
+                _abort_op(p11_module_session, final_name)
