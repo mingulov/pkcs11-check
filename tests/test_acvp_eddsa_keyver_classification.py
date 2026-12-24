@@ -27,6 +27,7 @@ def _session() -> SimpleNamespace:
     )
 
 
+@pytest.mark.mixed_module_vectors
 def test_eddsa_acvp_public_keys_use_raw_rfc8032_encoding() -> None:
     """CKK_EC_EDWARDS CKA_EC_POINT is raw public-key bytes, not DER wrapped."""
     for _vec_id, vec in [*load_eddsa_keyver_vectors(), *load_eddsa_sigver_vectors()]:

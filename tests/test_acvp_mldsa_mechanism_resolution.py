@@ -260,6 +260,7 @@ def test_siggen_loader_raises_on_unknown_spelling(
         helpers.load_mldsa_siggen_vectors()
 
 
+@pytest.mark.mixed_module_vectors
 @pytest.mark.skipif(not ACVP_AVAILABLE, reason="ACVP vectors not cloned")
 def test_pinned_data_ml_dsa_collection_counts() -> None:
     """Pinned-data loader output: 75 keygen + 348 SigGen + 127 SigVer.
@@ -314,6 +315,7 @@ def test_siggen_loader_retains_interface_and_mode(
     ]
 
 
+@pytest.mark.mixed_module_vectors
 @pytest.mark.skipif(not ACVP_AVAILABLE, reason="ACVP vectors not cloned")
 def test_pinned_siggen_partition_by_interface() -> None:
     """348 selected rows: 168 external, and 90 internal with a message and 90 with mu."""
