@@ -25,6 +25,7 @@ from pkcs11_check.raw.rv import (
     ckr_name,
     expect_rv,
     is_standard_ckr,
+    is_undefined_ckr,
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
@@ -1556,7 +1557,7 @@ AEAD_CHANGED_DATA_RVS = (
 
 def is_refusal_without_a_reason(rv: int) -> bool:
     """An undefined code, or an error of the module: no sign that a change was detected."""
-    return rv in _MODULE_FAULT_RVS or not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv))
+    return rv in _MODULE_FAULT_RVS or is_undefined_ckr(rv)
 
 
 def classify_refusal(
@@ -1597,10 +1598,9 @@ def skip_refused(
     from pkcs11_check import classification as C
 
     if rv != CKR_OK and is_refusal_without_a_reason(rv):
-        defined = is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
+        # The collector turns an undefined code into a failure.
         C.classify(
-            "not_operational" if defined else "self_contradiction",
-            kind=None if defined else "metadata",
+            "not_operational",
             label=label,
             operation=operation,
             mechanism=mechanism,
