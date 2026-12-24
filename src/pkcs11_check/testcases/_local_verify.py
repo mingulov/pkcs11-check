@@ -14,15 +14,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, padding, rsa, utils
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.recipes import verify_single
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKM
+from pkcs11_check.raw.types_std import CKM, CKP_ML_DSA_44, CKP_ML_DSA_65, CKP_ML_DSA_87
 from pkcs11_check.testcases._ec_export import MalformedSignature as MalformedSignature  # re-export
 from pkcs11_check.testcases._ec_export import split_raw_ecdsa
 from pkcs11_check.testcases._signature_policy import (
@@ -222,6 +222,36 @@ def ecdsa_local_prehashed(
         return True
     except InvalidSignature:
         return False
+
+
+type _MLDSAPublicKey = mldsa.MLDSA44PublicKey | mldsa.MLDSA65PublicKey | mldsa.MLDSA87PublicKey
+
+_ML_DSA_PUBLIC_KEYS: dict[int, type[_MLDSAPublicKey]] = {
+    int(CKP_ML_DSA_44): mldsa.MLDSA44PublicKey,
+    int(CKP_ML_DSA_65): mldsa.MLDSA65PublicKey,
+    int(CKP_ML_DSA_87): mldsa.MLDSA87PublicKey,
+}
+
+
+def ml_dsa_local(
+    parameter_set: int, public_key: bytes, data: bytes, sig: bytes, *, is_mu: bool = False
+) -> bool | None:
+    """Verify an ML-DSA signature with an empty context (FIPS 204).
+
+    ``is_mu`` says that *data* is the message representative mu and not the message.
+    Returns None if the OpenSSL of this Python has no ML-DSA.
+    """
+    try:
+        key = _ML_DSA_PUBLIC_KEYS[int(parameter_set)].from_public_bytes(public_key)
+        if is_mu:
+            key.verify_mu(sig, data)
+        else:
+            key.verify(sig, data)
+    except InvalidSignature:
+        return False
+    except UnsupportedAlgorithm:
+        return None
+    return True
 
 
 def verify_roundtrip(
