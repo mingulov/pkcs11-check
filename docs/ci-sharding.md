@@ -261,6 +261,12 @@ admitted vector has one row with its full node ID, owner, accepted
 attempt (if present), verdict, effect, reason and phase observations.
 The case ID alone is not globally unique.
 
+If the module refused in one shard what it had accepted in another, the
+test fails, and its row here has the corrected state: `failed`, or `error`
+if a fixture was refused. It is not a positive check. The record of the
+shard itself keeps what was measured there. A crash, a timeout or a missing
+result is never replaced.
+
 An ACVP or Wycheproof duplicate-input skip names an input representative,
 not its outcome. It may be filtered, disabled, assigned to another batch
 or itself skipped. Look for its own comparison evidence before counting it.

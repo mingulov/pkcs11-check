@@ -72,6 +72,8 @@ class Change:
     #: was accepted, which the result only mentions.
     fails: bool
     workers: tuple[str, str] = ("", "")
+    #: The part of the test that the changed report is about.
+    phase: str = "call"
 
     @property
     def text(self) -> str:
@@ -82,6 +84,16 @@ class Change:
 
 
 type _Changes = dict[tuple[int, str], Change]
+
+
+def corrected_outcome(outcome: str | None, phases: Collection[str]) -> str | None:
+    """The outcome of a test if ``phases`` of it are failures now.
+
+    A crash or a timeout is worse, and a test without an outcome has not finished: they stay.
+    """
+    if outcome not in ("passed", "skipped", "xfailed", "xpassed", "failed"):
+        return outcome
+    return "failed" if set(phases) == {"call"} else "error"
 
 
 def _processes(log: Path) -> Iterator[_Process]:
@@ -189,7 +201,7 @@ def _rewrite(log: Path, target: Path, changes: _Changes) -> list[tuple[str, Chan
                 elif _TEST in line and (record := parse_report_log_line(line)) is not None:
                     change = changes.get((number, str(record.get("nodeid"))))
                     if change is not None and _change_record(record, change):
-                        done.append((unit, change))
+                        done.append((unit, replace(change, phase=str(record.get("when")))))
                         line = json.dumps(record).encode() + b"\n"  # noqa: PLW2901
                 out.write(line)
         if done or log != target:
