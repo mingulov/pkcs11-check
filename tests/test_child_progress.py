@@ -1,0 +1,376 @@
+"""A test process that ends early leaves word of what it was doing."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from io import StringIO
+from pathlib import Path
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from pkcs11_check.core import child_progress, file_runner
+from pkcs11_check.core._crash_classify import _analyze_report_jsonl
+from pkcs11_check.core._unit_tests import culprit_entries
+from pkcs11_check.core.file_runner import IsolatedReportConfig, run_isolated_pytest_units
+
+SOURCE = """
+import os, pytest
+from pathlib import Path
+from pkcs11_check.core import loader
+
+def die(code):
+    os._exit(code) if code >= 0 else os.kill(os.getpid(), -code)
+
+class Module:
+    @staticmethod
+    def from_lib(path, interface):
+        die({code})
+
+@pytest.fixture
+def module(monkeypatch):
+    monkeypatch.setattr(loader, "RawPKCS11", Module)
+    loader.load_module(Path(__file__))
+
+@pytest.fixture
+def plugin():
+    die({code})
+
+"""
+
+
+def _run(tmp_path: Path, code: int, body: str, granularity: Any = "mixed") -> dict[str, Any]:
+    target = tmp_path / "test_a.py"
+    target.write_text(SOURCE.replace("{code}", str(code)) + body, encoding="utf-8")
+    results = tmp_path / "results.json"
+    run_isolated_pytest_units(
+        [str(target)],
+        ["-p", "no:cacheprovider"],
+        timeout=120,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", results, jsonl_path=tmp_path / "report.jsonl"),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO()),
+        granularity=granularity,
+    )
+    payload: dict[str, Any] = json.loads(results.read_text(encoding="utf-8"))
+    return payload
+
+
+def _records(tmp_path: Path, kind: str) -> list[dict[str, Any]]:
+    lines = (tmp_path / "report.jsonl").read_text(encoding="utf-8").splitlines()
+    return [row for row in map(json.loads, lines) if row["$report_type"] == kind]
+
+
+def _classified(tmp_path: Path) -> list[str]:
+    return [
+        entry["reason"]
+        for row in _records(tmp_path, "TestReport")
+        for name, value in row["user_properties"]
+        if name == "pkcs11_classification"
+        for entry in value
+    ]
+
+
+@pytest.mark.parametrize("code", [0, 1, 7])
+def test_module_exit_in_the_first_setup_is_a_crash_of_that_test(tmp_path: Path, code: int) -> None:
+    payload = _run(tmp_path, code, "def test_1(module): pass\ndef test_2(): pass\n", "file")
+    assert _classified(tmp_path) == ["crash"]
+    assert _records(tmp_path, "HarnessError") == []
+    (unit,) = payload["units"]
+    assert [test["nodeid"].rpartition("::")[2] for test in unit["tests"]] == ["test_1"]
+    assert (payload["summary"]["failed"], payload["summary"]["error"]) == (1, 0)
+    # The other test did not run; the one that ended the process is not among them.
+    assert [name.rpartition("::")[2] for name in payload["unfinished_tests"]] == ["test_2"]
+
+
+def test_exit_without_the_module_stays_a_harness_error(tmp_path: Path) -> None:
+    payload = _run(tmp_path, 0, "def test_1(plugin): pass\n")
+    assert _classified(tmp_path) == []
+    assert len(_records(tmp_path, "HarnessError")) == 1
+    assert (payload["summary"]["failed"], payload["summary"]["error"]) == (0, 1)
+
+
+def test_module_exit_while_the_tests_are_collected_is_a_crash(tmp_path: Path) -> None:
+    body = "loader.RawPKCS11 = Module\nloader.load_module(Path(__file__))\ndef test_1(): pass\n"
+    _run(tmp_path, 0, body, granularity="file")
+    assert _classified(tmp_path) == ["crash"]
+
+
+def test_module_exit_in_a_later_test_counts_once(tmp_path: Path) -> None:
+    payload = _run(tmp_path, 0, "def test_1(): pass\ndef test_2(): die(0)\n")
+    assert (payload["summary"]["passed"], payload["summary"]["failed"]) == (1, 1)
+    assert payload["summary"]["total"] == 2
+
+
+PHASES = """
+import atexit, os, pytest
+from pathlib import Path
+from pkcs11_check.core import child_progress
+
+CODE = int(Path(__file__).stem[-1])
+
+@pytest.fixture
+def token():
+    child_progress.note_module_load()
+    if "{phase}" == "setup": os._exit(CODE)
+    yield
+    if "{phase}" == "teardown": os._exit(CODE)
+
+def test_first(): pass
+def test_second(token):
+    if "{phase}" == "call": os._exit(CODE)
+    if "{phase}" == "atexit": atexit.register(os._exit, CODE)
+def test_third(): pass
+"""
+
+FINALIZE = """
+import os, pytest
+from pathlib import Path
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session):
+    if "{phase}" == "finalize": os._exit(int(Path(session.items[0].path).stem[-1]))
+"""
+
+# As on Windows when the tests and the working folder are on two drives.
+NO_FILE_IN_IDS = """
+def pytest_itemcollected(item): item._nodeid = "::" + item.name
+"""
+
+
+def _run_phase(
+    tmp_path: Path, phase: str, conftest: str = ""
+) -> tuple[int, dict[int, dict[str, Any]]]:
+    """Run a file for each of the exit codes 1 to 5; return the results by exit code.
+
+    The code comes from the file name in the target of a unit, so each result is of its file.
+    """
+    conftest += FINALIZE.replace("{phase}", phase)
+    (tmp_path / "conftest.py").write_text(conftest, encoding="utf-8")
+    targets = [tmp_path / f"test_code{code}.py" for code in range(1, 6)]
+    for target in targets:
+        target.write_text(PHASES.replace("{phase}", phase), encoding="utf-8")
+    results = tmp_path / "results.json"
+    code = run_isolated_pytest_units(
+        [str(target) for target in targets],
+        ["-p", "no:cacheprovider"],
+        timeout=120,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", results, jsonl_path=tmp_path / "report.jsonl"),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO()),
+        granularity="mixed",
+    )
+    units = json.loads(results.read_text(encoding="utf-8"))["units"]
+    return code, {int(Path(unit["target"]).stem[-1]): unit for unit in units}
+
+
+@pytest.mark.parametrize("conftest", ["", NO_FILE_IN_IDS], ids=["", "no-file-in-ids"])
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown", "finalize"])
+def test_every_exit_code_of_the_module_is_a_crash(
+    tmp_path: Path, phase: str, conftest: str
+) -> None:
+    code, units = _run_phase(tmp_path, phase, conftest)
+    assert code == 1
+    assert _records(tmp_path, "HarnessError") == []
+    assert _classified(tmp_path) == ["crash"] * 5
+    for number, unit in units.items():
+        (test,) = unit["tests"]
+        file, _, running = test["nodeid"].partition("::")
+        assert running == ("" if phase == "finalize" else "test_second")
+        # The id is the one that pytest gives; without a file, the unit still names it.
+        assert Path(file).name == f"test_code{number}.py" or (running and not file)
+        assert (test["outcome"], unit["incomplete"]) == ("failed", True)
+
+
+def test_another_exit_code_after_the_tests_is_never_a_good_result(tmp_path: Path) -> None:
+    """pytest has ended normally here, so nothing shows whose exit handler it was."""
+    code, units = _run_phase(tmp_path, "atexit")
+    assert code != 0
+    for unit in units.values():
+        assert unit["incomplete"] is True
+        assert (unit["counts"]["passed"], unit["counts"]["error"]) == (3, 1)
+
+
+@pytest.mark.parametrize(
+    ("raised", "code"),
+    [("RuntimeError", 3), ("pytest.UsageError", 4), ("KeyboardInterrupt", 2)],
+)
+def test_an_exit_of_pytest_itself_is_no_crash_after_the_module_was_loaded(
+    tmp_path: Path, raised: str, code: int
+) -> None:
+    """pytest removes the progress file on each way out of its own."""
+    (tmp_path / "conftest.py").write_text(
+        "import pytest\nfrom pkcs11_check.core import child_progress\n"
+        "def pytest_runtest_protocol(item):\n"
+        "    child_progress.note_module_load()\n"
+        f"    if item.name == 'test_2': raise {raised}('broken')\n",
+        encoding="utf-8",
+    )
+    payload = _run(tmp_path, 0, "def test_1(): pass\ndef test_2(): pass\n")
+    assert _records(tmp_path, child_progress.CUT_OFF_TYPE) == []
+    assert _classified(tmp_path) == []
+    (error,) = _records(tmp_path, "HarnessError")
+    assert error["returncode"] == code
+    assert (payload["summary"]["failed"], payload["summary"]["error"]) == (0, 1)
+
+
+def test_a_harness_error_names_the_test_that_was_running(tmp_path: Path) -> None:
+    payload = _run(tmp_path, 3, "def test_1(plugin): pass\ndef test_2(): pass\n", "file")
+    ((error,),) = [unit["tests"] for unit in payload["units"]]
+    assert (error["outcome"], error["nodeid"].rpartition("::")[2]) == ("error", "test_1")
+    assert [name.rpartition("::")[2] for name in payload["unfinished_tests"]] == ["test_2"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_crash_in_a_setup_counts_once(tmp_path: Path) -> None:
+    body = "def test_1(): pass\ndef test_2(plugin): pass\ndef test_3(): pass\n"
+    payload = _run(tmp_path, -11, body)
+    summary = payload["summary"]
+    assert (summary["passed"], summary["crashed"], summary["total"]) == (2, 1, 3)
+    ((test,),) = [unit["tests"] for unit in payload["units"]]
+    assert test["nodeid"].endswith("test_a.py::test_2")
+    assert "crashed again when it ran alone" in test["longrepr"]
+    assert "Original crash detail" in test["longrepr"]
+
+
+@pytest.mark.parametrize("first", ["pass", "die(-11)"])
+def test_a_file_that_hangs_in_every_setup_is_split_into_its_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """The limit of a whole file is long, so it is not waited for again for each test."""
+    if first != "pass" and sys.platform == "win32":
+        pytest.skip("POSIX signals")
+    monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_a, **_k: 5)
+    hang = "@pytest.fixture\ndef hang():\n    import time; time.sleep(100)\n"
+    tests = "".join(f"def test_{number}(hang): pass\n" for number in range(3))
+    payload = _run(tmp_path, 0, f"def test_first(): {first}\n{hang}{tests}")
+    timed_out = {
+        test["nodeid"].rpartition("::")[2]
+        for unit in payload["units"]
+        for test in unit.get("tests", [])
+        if test["outcome"] == "timeout"
+    }
+    assert {"test_0", "test_1", "test_2"} <= timed_out
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    hangs = [
+        process["role"]
+        for process in state["process_observations"]
+        if process["termination"]["kind"] == "timeout" and "::" not in process["target"]
+    ]
+    assert len(hangs) <= 3, hangs
+
+
+@pytest.mark.parametrize("first", ["", "def test_first(): die(-11)\n"])
+def test_the_only_test_left_hangs_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    if first and sys.platform == "win32":
+        pytest.skip("POSIX signals")
+    monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_a, **_k: 5)
+    hang = "@pytest.fixture\ndef hang():\n    import time; time.sleep(100)\n"
+    payload = _run(tmp_path, 0, f"{first}{hang}def test_hangs(hang): pass\n")
+    timed_out = [
+        test["nodeid"].rpartition("::")[2]
+        for unit in payload["units"]
+        for test in unit.get("tests", [])
+        if test["outcome"] == "timeout"
+    ]
+    assert timed_out == ["test_hangs"]
+    assert payload["summary"]["timeout"] == 1
+    assert payload["summary"]["crashed"] == bool(first)
+
+
+@pytest.mark.parametrize("died", ["crashed", "timeout"])
+def test_one_entry_has_the_output_of_both_runs(died: str) -> None:
+    (entry,) = culprit_entries(
+        "a.py::t", died, "in file", alone=died, verified=True, returncode=-11, stdout="", stderr="B"
+    )
+    assert "B" in entry["longrepr"] and "in file" in entry["longrepr"]
+
+
+@pytest.fixture
+def progress(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setattr(child_progress, "_progress", child_progress._Progress())
+    monkeypatch.setenv(child_progress.PROGRESS_ENV, str(child_progress.progress_file_for(log)))
+    child_progress.begin()
+    return log
+
+
+def test_a_process_that_ends_normally_leaves_nothing(progress: Path) -> None:
+    assert child_progress.PROGRESS_ENV not in os.environ
+    child_progress.note_test("a.py::t")
+    child_progress.end()
+    child_progress.settle(progress)
+    assert list(progress.parent.iterdir()) == []
+
+
+def _process_ends() -> None:
+    """Close the file as the system does then: Windows does not delete an open one."""
+    assert child_progress._progress.fd is not None
+    os.close(child_progress._progress.fd)
+    child_progress._progress.fd = None
+
+
+def test_a_file_that_cannot_be_deleted_is_not_read_again(
+    progress: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def in_use(*_args: Any, **_kwargs: Any) -> None:
+        raise PermissionError(13, "in use")
+
+    child_progress.note_test("a.py::one")
+    _process_ends()
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", in_use)
+        child_progress.settle(progress)
+        assert child_progress.running_test(_read(progress)) == "a.py::one"
+    progress.write_text("", encoding="utf-8")
+    child_progress.settle(progress)
+    assert _read(progress) == []
+
+
+def _read(log: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_running_test_is_the_culprit_after_a_cut_line(progress: Path) -> None:
+    finished = {"$report_type": "TestReport", "nodeid": "a.py::one", "when": "teardown"}
+    progress.write_text(json.dumps(finished) + '\n{"$report_ty', encoding="utf-8")
+    child_progress.note_test("a.py::a_long_name")
+    child_progress.note_test("a.py::two")
+    _process_ends()
+    child_progress.settle(progress)
+    assert _analyze_report_jsonl(progress)[1:3] == ("a.py::two", ["a.py::one"])
+    assert not child_progress.progress_file_for(progress).exists()
+
+
+def test_no_test_is_blamed_between_tests(progress: Path) -> None:
+    child_progress.note_test("a.py::one")
+    child_progress.note_test(None)
+    child_progress.note_module_load()
+    _process_ends()
+    child_progress.settle(progress)
+    assert json.loads(progress.read_text(encoding="utf-8")) == {
+        "$report_type": child_progress.CUT_OFF_TYPE,
+        "module_loaded": True,
+    }
+
+
+def test_a_due_timeout_belongs_to_the_running_test_only(progress: Path) -> None:
+    child_progress.note_timeout_exit(0)
+    child_progress.note_test("a.py::one")
+    assert child_progress.timeout_exit_was_due(progress)
+    child_progress.note_test(None)
+    child_progress.note_test("a.py::two")
+    assert not child_progress.timeout_exit_was_due(progress)
+    child_progress.note_timeout_exit(100)
+    assert not child_progress.timeout_exit_was_due(progress)

@@ -12783,7 +12783,8 @@ def test_cli_none_failed_stream_replace_skips_restored_write_through_by_identity
     def _replace_and_alias(src: object, dst: object, *args: object, **kwargs: object) -> None:
         nonlocal aliased
         orig_os_replace(src, dst, *args, **kwargs)  # type: ignore[arg-type]
-        if not aliased and os.path.realpath(os.fspath(dst)) == os.path.realpath(provisioning):
+        restored = os.path.realpath(os.fspath(dst)) == os.path.realpath(provisioning)
+        if armed["on"] and not aliased and restored:
             aliased = True
             h2.unlink(missing_ok=True)
             os.link(provisioning, h2)
@@ -13157,7 +13158,8 @@ def test_cli_none_failed_stream_replace_zero_ino_aliased_paths_write_through(
     def _replace_and_alias(src: object, dst: object, *args: object, **kwargs: object) -> None:
         nonlocal aliased
         orig_os_replace(src, dst, *args, **kwargs)  # type: ignore[arg-type]
-        if not aliased and os.path.realpath(os.fspath(dst)) == os.path.realpath(provisioning):
+        restored = os.path.realpath(os.fspath(dst)) == os.path.realpath(provisioning)
+        if armed["on"] and not aliased and restored:
             aliased = True
             h2.unlink(missing_ok=True)
             os.link(provisioning, h2)

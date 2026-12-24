@@ -465,6 +465,13 @@ from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
     profile_user_setup_unverified,
 )
+from pkcs11_check.core.child_progress import (
+    CUT_OFF_TYPE,
+    PROGRESS_ENV,
+    progress_file_for,
+    running_test,
+    settle,
+)
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
     KIND_MODULE_FINALIZE,
@@ -502,13 +509,10 @@ _MAX_TIMEOUT_RETRIES = 3
 # inside a PKCS#11 call pre-empts CPython entirely, so there is nothing to
 # print, while every Python-level death leaves a traceback.
 _PYTHON_TRACEBACK_MARKER = "Traceback (most recent call last)"
-# Operator interruption is neither a provider finding nor a harness defect.
-# Exit codes 3/4 are pytest's reserved internal-error/usage-error codes and stay
-# harness evidence (pinned by test_progressive_timeout_confirmation_*): a module
-# choosing exactly those codes to kill the run is outside the threat model.
-# It keeps the historical harness-evidence path below.
-_OPERATOR_EXIT_CODES = frozenset({2})
-_RESERVED_PYTEST_EXIT_CODES = frozenset({3, 4})
+# pytest's own codes for an interruption, an internal error and a usage error. The code alone
+# does not say who ended the process. pytest removes the progress file on each of these ways
+# out, so a module is blamed for such a code only if the file was still there.
+_PYTEST_EXIT_CODES = frozenset({2, 3, 4})
 # Upper bound for the record-presence scan: the first test's setup-phase
 # record appears at the head of the stream, so a small prefix suffices.
 _TEST_REPORT_SCAN_LIMIT = 4 * 1024 * 1024
@@ -587,6 +591,29 @@ def _stream_has_test_reports(jsonl_path: Path | None) -> bool:
     return False
 
 
+def _file_limit_ran_out(status: str, jsonl_path: Path | None) -> bool:
+    """Whether the long time limit of a whole file ran out in the setup of its first test.
+
+    A module that hangs while it is loaded can block the timer of the single tests too. Then
+    each new try of the file would take the whole limit again, once for every test.
+    """
+    return (
+        status == "timeout"
+        and jsonl_path is not None
+        and running_test(iter_report_log_records(jsonl_path)) is not None
+        and not _stream_has_test_reports(jsonl_path)
+        and not _stream_has_timeout_expired(jsonl_path)
+    )
+
+
+def _stream_has_module_load(jsonl_path: Path | None) -> bool:
+    """Whether the process ended early and had begun to load the module."""
+    return jsonl_path is not None and any(
+        record.get("$report_type") == CUT_OFF_TYPE and record.get("module_loaded") is True
+        for record in iter_report_log_records(jsonl_path)
+    )
+
+
 def _module_terminated_process(
     *,
     returncode: int,
@@ -599,26 +626,68 @@ def _module_terminated_process(
 
     Requires the full conjunction, mirroring the probe layer:
 
-    * a non-negative exit code that is not operator interruption (signals take
-      the crash path before this is consulted; a C ``exit(0)`` from inside a
-      PKCS#11 call skips SessionFinish exactly like ``exit(n)`` does);
+    * a non-negative exit code (signals take the crash path before this is
+      consulted; a C ``exit(0)`` from inside a PKCS#11 call skips
+      SessionFinish exactly like ``exit(n)`` does);
     * no SessionFinish record (orderly pytest always writes one, including
       genuine no-tests-collected exit 5 and every all-pass exit 0);
     * no Python traceback in captured output (every Python-level death,
       including pytest internal errors, leaves one);
-    * at least one test-phase record (the provider only loads inside test
-      setup, so pre-first-record deaths cannot be attributed to it).
+    * proof that the module could have done it: a test-phase record, or, for a
+      death in the first setup or in the collection, the process's own note
+      that it had begun to load the module. Without either, for example when a
+      broken plugin ends the process, it stays harness evidence. For the exit
+      codes that pytest uses itself only the note counts: pytest removes it
+      when it ends the process on its own.
     """
 
     return (
         returncode >= 0
-        and returncode not in _OPERATOR_EXIT_CODES
-        and returncode not in _RESERVED_PYTEST_EXIT_CODES
         and session_exitstatus is None
         and _PYTHON_TRACEBACK_MARKER not in stderr
         and _PYTHON_TRACEBACK_MARKER not in stdout
-        and _stream_has_test_reports(jsonl_path)
+        and (
+            _stream_has_module_load(jsonl_path)
+            or (returncode not in _PYTEST_EXIT_CODES and _stream_has_test_reports(jsonl_path))
+        )
     )
+
+
+def module_exit_record(nodeid: str, returncode: int, diagnostic: str) -> dict[str, Any]:
+    """Return the report record for a module that ended the test process with an exit code."""
+    crash = Classification(
+        reason="crash",
+        outcome="fail",
+        severity="HIGH",
+        kind=None,
+        label=nodeid,
+        summary=f"{nodeid}: process terminated itself (exit {returncode})",
+        operation=None,
+        mechanism=None,
+        expected_ckr=None,
+        actual_ckr=None,
+        spec_ref="",
+        source=None,
+        vector_id=None,
+        detail={
+            "mode": "abrupt-exit",
+            "returncode": returncode,
+            "recovery_obs_seq": None,
+            "recovery_pid": None,
+        },
+    )
+    return {
+        "$report_type": "TestReport",
+        "nodeid": nodeid,
+        "when": "call",
+        "outcome": "failed",
+        "longrepr": (
+            f"{diagnostic}\n"
+            f"[abrupt-exit] file-level pytest process terminated itself "
+            f"with exit code {returncode} without a SessionFinish record"
+        ),
+        "user_properties": [["pkcs11_classification", serialize([crash])]],
+    }
 
 
 def _unlink_cleanup_sidecar(jsonl_path: Path) -> None:
@@ -1360,7 +1429,8 @@ def _cache_attempt_report(
             )
         if _cleanup_reason is not None and (stderr.strip() or stdout.strip()):
             diagnostic += f" [cleanup-evidence: {_cleanup_reason}]"
-        marker_nodeid = evidence_nodeid or unit
+        running = running_test(iter_report_log_records(jsonl_path))
+        marker_nodeid = evidence_nodeid or running or unit
         if _module_terminated_process(
             returncode=returncode,
             session_exitstatus=session_exitstatus,
@@ -1371,54 +1441,15 @@ def _cache_attempt_report(
             # The module terminated its own process (e.g. a C exit() from
             # inside a PKCS#11 call): a crash finding by project doctrine, kept
             # in provider counts.  It must never become inferred harness_error.
-            abrupt = {
-                "$report_type": "TestReport",
-                "nodeid": marker_nodeid,
-                "when": "call",
-                "outcome": "failed",
-                "longrepr": (
-                    f"{diagnostic}\n"
-                    f"[abrupt-exit] file-level pytest process terminated itself "
-                    f"with exit code {returncode} without a SessionFinish record"
-                ),
-                "user_properties": [
-                    [
-                        "pkcs11_classification",
-                        serialize(
-                            [
-                                Classification(
-                                    reason="crash",
-                                    outcome="fail",
-                                    severity="HIGH",
-                                    kind=None,
-                                    label=marker_nodeid,
-                                    summary=(
-                                        f"{marker_nodeid}: process terminated itself "
-                                        f"(exit {returncode})"
-                                    ),
-                                    operation=None,
-                                    mechanism=None,
-                                    expected_ckr=None,
-                                    actual_ckr=None,
-                                    spec_ref="",
-                                    source=None,
-                                    vector_id=None,
-                                    detail={
-                                        "mode": "abrupt-exit",
-                                        "returncode": returncode,
-                                        "recovery_obs_seq": None,
-                                        "recovery_pid": None,
-                                    },
-                                )
-                            ]
-                        ),
-                    ]
-                ],
-            }
+            # It is the finding of the test that was running, when one was.
+            marker_nodeid = evidence_nodeid or _identify_crash_culprit(jsonl_path)[0] or unit
+            abrupt = module_exit_record(marker_nodeid, returncode, diagnostic)
             with jsonl_path.open("a", encoding="utf-8") as report_fh:
                 report_fh.write(json.dumps(abrupt) + "\n")
+            # Read again with that record, so that the exit counts once: as in the
+            # report that is made from the log.
             detail = _merge_special_entries_into_detail(
-                detail,
+                _analyze_report_jsonl(jsonl_path)[0],
                 [
                     {
                         "nodeid": marker_nodeid,
@@ -2089,12 +2120,16 @@ def _run_outer_tee(
             env, _shard_binding_ctx, target, whole_file=role != "confirmation"
         )
     # FW2: per-attempt cleanup-evidence sidecar next to the report log.
+    report_path: Path | None = None
     if "--report-log" in cmd:
         _rl_index = cmd.index("--report-log") + 1
         if _rl_index < len(cmd):
-            env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(Path(cmd[_rl_index])))
+            report_path = Path(cmd[_rl_index])
+            env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(report_path))
+            env[PROGRESS_ENV] = str(progress_file_for(report_path))
     else:
         env.pop(CLEANUP_EVIDENCE_ENV, None)
+        env.pop(PROGRESS_ENV, None)
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -2112,6 +2147,9 @@ def _run_outer_tee(
         )
         save_run_state(state_file, state)
         raise
+    finally:
+        if report_path is not None:
+            settle(report_path)
 
     returncode = tee_result[0]
     captured_stdout = tee_result[1]
@@ -3689,6 +3727,11 @@ def _run_isolated_pytest_units_impl(
             known_tests[unit] = [t for t in tests if t not in disabled] if tests else None
         return known_tests[unit]
 
+    def several_left(unit: str, finished: set[str]) -> bool:
+        """Whether more than one test of a file is without a result, as far as known."""
+        tests = tests_of(unit, collect=True)
+        return tests is None or len(set(tests) - {name_in_file(t) for t in finished}) > 1
+
     def ended_early(result: FileRunResult) -> bool:
         """Whether the test process may have left tests without a final result."""
         if result.status in {"crashed", "timeout"}:
@@ -4235,6 +4278,10 @@ def _run_isolated_pytest_units_impl(
                                     iter_detail = None
 
                                 to_deselect.update(completed)
+                                if _file_limit_ran_out(iter_status, to_iter_jsonl) and several_left(
+                                    unit, to_deselect
+                                ):
+                                    culprit = None  # split the file instead
 
                                 # Merge partial results
                                 if iter_detail is not None:
@@ -4878,6 +4925,10 @@ def _run_isolated_pytest_units_impl(
                                     iter_detail = None
 
                                 deselect_set.update(completed)
+                                if _file_limit_ran_out(
+                                    iter_status, iter_jsonl_path
+                                ) and several_left(unit, deselect_set):
+                                    culprit = None  # split the file instead
 
                                 # Merge partial results
                                 if iter_detail is not None:
