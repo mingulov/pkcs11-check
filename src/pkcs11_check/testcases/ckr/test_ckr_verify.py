@@ -121,6 +121,7 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
+    xfail_if_offered_size_refused,
 )
 
 pytestmark = pytest.mark.access
@@ -799,6 +800,7 @@ class TestVerifyErrors:
             )
             hmac_key = generated or 0
         if hmac_key == 0:
+            xfail_if_offered_size_refused(rs, refusal, "SHA256_HMAC", len(key_bytes))
             pytest.skip("Cannot create HMAC key for SHA256_HMAC verify")
         try:
             data = b"CKR compliance test data"
