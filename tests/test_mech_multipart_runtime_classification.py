@@ -208,3 +208,61 @@ def test_multipart_verify_runtime_reject_is_xfail(
             _session(),
             _sign_entry(),
         )
+
+
+_TEXT = b"p" * 32
+
+
+def _refused(rv: int) -> CkrAssertionError:
+    return CkrAssertionError("refused", int(rv), "C_Decrypt")
+
+
+def _run_ciphertext_check(
+    monkeypatch: pytest.MonkeyPatch, *, multi: bytes, bad: Any, one_shot_works: bool = True
+) -> None:
+    """``multi`` is what the encryption in parts returns; ``bad`` what C_Decrypt makes of it."""
+
+    def decrypt(_raw: Any, _sh: int, _key: int, _mech: Any, data: bytes, **_: Any) -> bytes:
+        if data == b"one-shot" and one_shot_works or data == b"good":
+            return _TEXT
+        if isinstance(bad, bytes):
+            return bad
+        raise _refused(bad)
+
+    monkeypatch.setattr(mech_multipart, "generate_key_for_encrypt", lambda *_: (1, None))
+    monkeypatch.setattr(mech_multipart, "get_test_plaintext_bytes", lambda: _TEXT)
+    monkeypatch.setattr(mech_multipart, "encrypt_multipart", lambda *_a, **_k: multi)
+    monkeypatch.setattr(mech_multipart, "encrypt_single", lambda *_a, **_k: b"one-shot")
+    monkeypatch.setattr(mech_multipart, "decrypt_single", decrypt)
+    monkeypatch.setattr(mech_multipart, "destroy_quietly", lambda *_: None)
+    mech_multipart.TestMultipartEncrypt().test_multipart_ciphertext_decrypts(
+        _session(), _encrypt_entry(auth_tag_included=True)
+    )
+
+
+def test_right_multipart_ciphertext_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _run_ciphertext_check(monkeypatch, multi=b"good", bad=CKR_DEVICE_ERROR)
+
+
+def test_multipart_ciphertext_of_other_data_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(AssertionError, match="decrypts to other data"):
+        _run_ciphertext_check(monkeypatch, multi=b"wrong", bad=b"q" * 32)
+
+
+@pytest.mark.parametrize("rv", [CKR_ENCRYPTED_DATA_LEN_RANGE, CKR_GENERAL_ERROR])
+def test_refused_multipart_ciphertext_fails_if_one_shot_works(
+    monkeypatch: pytest.MonkeyPatch, rv: int
+) -> None:
+    """An authenticated cipher answers a wrong ciphertext with an error, not with wrong data."""
+    with pytest.raises(pytest.fail.Exception, match="refuses the multipart") as caught:
+        _run_ciphertext_check(monkeypatch, multi=b"wrong", bad=rv)
+    assert not isinstance(caught.value, pytest.xfail.Exception)
+
+
+def test_a_mechanism_that_never_decrypts_is_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="one-shot-control"):
+        _run_ciphertext_check(
+            monkeypatch, multi=b"wrong", bad=CKR_DEVICE_ERROR, one_shot_works=False
+        )

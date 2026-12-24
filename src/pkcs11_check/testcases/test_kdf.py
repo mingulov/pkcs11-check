@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac as hmac_mod
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -24,7 +25,9 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     read_attributes,
+    sign_single,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DERIVE,
@@ -47,6 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA3_256_KEY_DERIVE,
     CKM_SHA3_384_KEY_DERIVE,
     CKM_SHA3_512_KEY_DERIVE,
+    CKM_SHA224_HMAC,
     CKM_SHA256,
     CKM_SHA256_HMAC,
     CKM_SHA512_HMAC,
@@ -67,6 +71,7 @@ from pkcs11_check.testcases._ec_export import (
 )
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_ec_keypair_or_xfail,
@@ -254,6 +259,50 @@ class TestKeyDeriveSoftware:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 
 
+def _hkdf_sha256(ikm: bytes, *, salt: bytes, info: bytes) -> bytes:
+    """32 bytes of output key material: one block of RFC 5869 HKDF-Expand."""
+    prk = hmac_mod.digest(salt, ikm, "sha256")
+    return hmac_mod.digest(prk, info + b"\x01", "sha256")
+
+
+#: HMAC mechanisms, each for keys at least as long as its hash: a token may want that much.
+_HMACS = (("SHA256_HMAC", CKM_SHA256_HMAC, "sha256"), ("SHA224_HMAC", CKM_SHA224_HMAC, "sha224"))
+
+
+def _signs_like(rs: Any, derive: Callable[[], int], expected: bytes, *, mechanism: str) -> None:
+    """Compare a derived key that cannot be read by the MAC that it gives.
+
+    ``derive`` makes the same key again, for signing.
+    """
+    size = len(expected)
+    fitting = [
+        each
+        for each in _HMACS
+        if hashlib.new(each[2]).digest_size <= size and rs.has_mechanism(each[0])
+    ]
+    if not fitting:
+        return  # no way to use the key; the unreadable value is already on record
+    _, hmac_mechanism, hash_name = fitting[0]
+    data, signer = b"text to authenticate", 0
+    try:
+        signer = derive()
+        mac = sign_single(rs.raw, rs.sh, signer, hmac_mechanism, data)
+    except CkrAssertionError as exc:
+        if is_clean_refusal(exc):
+            return
+        raise
+    finally:
+        if signer:
+            destroy_quietly(rs.raw, rs.sh, signer)
+    assert_correct(
+        actual=mac,
+        expected=hmac_mod.digest(expected, data, hash_name),
+        label=f"{mechanism}:HMAC with the derived key",
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+    )
+
+
 class TestHKDF:
     """HKDF tests - requires CKM_HKDF_DERIVE (PKCS#11 v3.0+)."""
 
@@ -264,16 +313,18 @@ class TestHKDF:
             pytest.skip("HKDF not supported - requires PKCS#11 v3.0+")
 
     def test_hkdf_derive_basic(self, p11_raw_session: Any) -> None:
-        """Basic HKDF derivation with SHA-256."""
+        """HKDF with SHA-256 gives the output key material of RFC 5869."""
         rs = p11_raw_session
         if not rs.has_mechanism("HKDF_DERIVE"):
             pytest.skip("HKDF not supported")
 
         ikm = bytes(range(32))
+        expected = _hkdf_sha256(ikm, salt=b"salt", info=b"info")
         base_key = _import_generic_secret(rs, ikm)
         derived = 0
-        try:
-            derived = derive_key(
+
+        def derive(*, sign: bool = False) -> int:
+            return derive_key(
                 rs.raw,
                 rs.sh,
                 base_key,
@@ -285,6 +336,7 @@ class TestHKDF:
                     CKA_SENSITIVE: False,
                     CKA_EXTRACTABLE: True,
                     CKA_TOKEN: False,
+                    **({CKA_SIGN: True} if sign else {}),
                 },
                 mech_param=mech_hkdf(
                     CKM_HKDF_DERIVE,
@@ -295,6 +347,9 @@ class TestHKDF:
                     info=b"info",
                 ),
             )
+
+        try:
+            derived = derive()
             okm_attrs = read_attributes(rs.raw, rs.sh, derived, [CKA_VALUE])
             okm = attr_or_record(
                 okm_attrs,
@@ -303,15 +358,22 @@ class TestHKDF:
                 reason="not_operational",
                 inherit_mechanism=False,
             )
-            if okm is MISSING_ATTRIBUTE:
+            if okm is not MISSING_ATTRIBUTE:
+                assert_correct(
+                    actual=okm,
+                    expected=expected,
+                    label="CKM_HKDF_DERIVE:C_DeriveKey KAT",
+                    operation="C_DeriveKey",
+                    mechanism="CKM_HKDF_DERIVE",
+                )
                 return
-            assert len(okm) == 32
+            _signs_like(rs, lambda: derive(sign=True), expected, mechanism="CKM_HKDF_DERIVE")
         except AssertionError as exc:
             xfail_if_known_ckr(exc, _DERIVE_ERROR_RVS, "HKDF derivation not operational")
         finally:
-            destroy_quietly(rs.raw, rs.sh, base_key)
-            if derived:
-                destroy_quietly(rs.raw, rs.sh, derived)
+            for key in (base_key, derived):
+                if key:
+                    destroy_quietly(rs.raw, rs.sh, key)
 
 
 class TestECDHDerive:
@@ -593,31 +655,40 @@ class TestSHA3ShakeKeyDerive:
         ids=[m[0] for m in _SHA3_SHAKE_DERIVE_MECHS],
     )
     def test_derive_produces_key(self, p11_raw_session: Any, mech_name: str, ckm: int) -> None:
-        """Derive a key using hash-based derivation and verify it's usable."""
+        """The derived key is the hash of the base key."""
         rs = p11_raw_session
         if not rs.has_mechanism(mech_name):
             pytest.skip(f"{mech_name} not supported")
 
-        base_key = _import_generic_secret(rs, b"SHA3/SHAKE derive base key material!")
+        base_value = b"SHA3/SHAKE derive base key material!"
+        output_len = _SHA3_SHAKE_OUTPUT_LENGTHS[int(ckm)]
+        digest = hashlib.new(mech_name.removesuffix("_KEY_DERIVE").lower(), base_value)
+        is_xof = mech_name.startswith("SHAKE")
+        expected = digest.digest(output_len) if is_xof else digest.digest()  # type: ignore[call-arg]
+        base_key = _import_generic_secret(rs, base_value)
         derived = 0
+
+        def derive(*, sign: bool = False) -> int:
+            return derive_key(
+                rs.raw,
+                rs.sh,
+                base_key,
+                ckm,
+                attrs={
+                    CKA_CLASS: int(CKO_SECRET_KEY),
+                    CKA_KEY_TYPE: int(CKK_GENERIC_SECRET),
+                    CKA_VALUE_LEN: output_len,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                    CKA_EXTRACTABLE: True,
+                    **({CKA_SIGN: True} if sign else {}),
+                },
+                mech_param=None,
+            )
+
         try:
-            output_len = _SHA3_SHAKE_OUTPUT_LENGTHS[int(ckm)]
             try:
-                derived = derive_key(
-                    rs.raw,
-                    rs.sh,
-                    base_key,
-                    ckm,
-                    attrs={
-                        CKA_CLASS: int(CKO_SECRET_KEY),
-                        CKA_KEY_TYPE: int(CKK_GENERIC_SECRET),
-                        CKA_VALUE_LEN: output_len,
-                        CKA_TOKEN: False,
-                        CKA_SENSITIVE: False,
-                        CKA_EXTRACTABLE: True,
-                    },
-                    mech_param=None,
-                )
+                derived = derive()
             except AssertionError as exc:
                 xfail_if_known_ckr(
                     exc, _DERIVE_ERROR_RVS, f"{mech_name} derivation not operational"
@@ -633,8 +704,16 @@ class TestSHA3ShakeKeyDerive:
                 inherit_mechanism=False,
             )
             if val is MISSING_ATTRIBUTE:
+                _signs_like(rs, lambda: derive(sign=True), expected, mechanism=f"CKM_{mech_name}")
                 return
             assert isinstance(val, bytes) and len(val) == output_len
+            assert_correct(
+                actual=val,
+                expected=expected,
+                label=f"{mech_name}:C_DeriveKey KAT",
+                operation="C_DeriveKey",
+                mechanism=f"CKM_{mech_name}",
+            )
         finally:
             if derived:
                 destroy_quietly(rs.raw, rs.sh, derived)

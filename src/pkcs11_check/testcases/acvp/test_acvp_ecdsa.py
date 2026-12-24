@@ -3,12 +3,13 @@
 Tests ECDSA signature generation, verification, and key generation using official
 NIST ACVP vectors for P-256, P-384, and P-521 with SHA2-256, SHA2-384, and SHA2-512.
 
-Requires: scripts/fetch-optional-data.sh acvp
+Requires: pkcs11-check fetch-data acvp
 Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 """
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, cast
 
 import pytest
@@ -30,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKF_VERIFY,
     CKK_EC,
     CKM,
+    CKM_ECDSA,
     CKM_ECDSA_SHA256,
     CKM_ECDSA_SHA384,
     CKM_ECDSA_SHA512,
@@ -73,7 +75,7 @@ pytestmark = [pytest.mark.kat, pytest.mark.acvp]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
-        "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+        "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
         allow_module_level=True,
     )
 
@@ -454,12 +456,18 @@ class TestEcdsaKeyGen:
         )
         skip_duplicate_pkcs11_input(vec, "ECDSA KeyGen")
         set_params({"curve": vec.get("ec_curve_name", "")})
-        # Roundtrip below signs with CKM_ECDSA_SHA256 then verifies locally + on
-        # module: declare C_Sign only, one call -- C_Verify is backstopped by
-        # test_acvp_ecdsa_sigver.
-        set_mechanism("ECDSA_SHA256", operation="C_Sign", expect_success=True)
-        pub_key = priv_key = 0
         msg = b"ACVP keygen test"
+        # CKM_ECDSA_SHA256 hashes the message itself; CKM_ECDSA signs the digest.
+        if rs.has_mechanism("ECDSA_SHA256"):
+            name, mechanism, data = "ECDSA_SHA256", CKM_ECDSA_SHA256, msg
+        elif rs.has_mechanism("ECDSA"):
+            name, mechanism, data = "ECDSA", CKM_ECDSA, hashlib.sha256(msg).digest()
+        else:
+            pytest.skip("neither CKM_ECDSA_SHA256 nor CKM_ECDSA is supported")
+        # Roundtrip below signs then verifies locally + on module: declare C_Sign
+        # only, one call -- C_Verify is backstopped by test_acvp_ecdsa_sigver.
+        set_mechanism(name, operation="C_Sign", expect_success=True)
+        pub_key = priv_key = 0
         try:
             try:
                 pub_key, priv_key = gen_ec_keypair(
@@ -471,17 +479,17 @@ class TestEcdsaKeyGen:
                 )
                 assert pub_key != 0, f"{vec_id}: Public key handle is zero"
                 assert priv_key != 0, f"{vec_id}: Private key handle is zero"
-                sig = sign_single(rs.raw, rs.sh, priv_key, CKM_ECDSA_SHA256, msg)
+                sig = sign_single(rs.raw, rs.sh, priv_key, mechanism, data)
             except AssertionError as exc:
                 _handle_unsupported_curve(exc, vec["curve"])
                 return
 
-            # CKM_ECDSA_SHA256 hashes the message internally -> oracle uses SHA256.
+            # Either way the signature is over SHA-256 of the message.
             curve = _CURVE_TO_CRYPTO[vec["curve"]]()
             verify_roundtrip(
                 rs,
-                mechanism=CKM_ECDSA_SHA256,
-                data=msg,
+                mechanism=mechanism,
+                data=data,
                 signature=sig,
                 local=lambda: ecdsa_local(
                     read_ec_public_key_or_xfail(rs, pub_key, curve),

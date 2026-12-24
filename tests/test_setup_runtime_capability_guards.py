@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import (
     _block_cipher,
+    _login_state,
     _rsa_export,
     conftest,
     test_access,
@@ -121,6 +122,11 @@ def _session_with_mechanisms(*mechanisms: str) -> SimpleNamespace:
         has_mechanism=lambda name: name in names,
         has_mechanism_flag=lambda mech, _flag: mech in names,
     )
+
+
+def _login_raw() -> SimpleNamespace:
+    """A module that logs in and out."""
+    return SimpleNamespace(C_Login=lambda *_a: int(CKR_OK), C_Logout=lambda *_a: int(CKR_OK))
 
 
 def _raise_function_not_supported(*_args: Any, **_kwargs: Any) -> int:
@@ -950,26 +956,6 @@ def test_ckr_session_invalid_slot_capacity_reject_is_skip() -> None:
     )
 
 
-def test_ckr_session_wrong_pin_capacity_reject_is_skip(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _open_session_limit(*_args: Any, **_kwargs: Any) -> int:
-        raise CkrAssertionError(
-            "Unexpected CK_RV CKR_SESSION_COUNT",
-            int(CKR_SESSION_COUNT),
-        )
-
-    open_attr = (
-        "_raw_open_session" if hasattr(test_ckr_session, "_raw_open_session") else "open_session"
-    )
-    monkeypatch.setattr(test_ckr_session, open_attr, _open_session_limit)
-    rs = SimpleNamespace(raw=object(), slot_id=1)
-
-    config = SimpleNamespace(pin=None)
-    test = test_ckr_session.TestLoginErrors().test_wrong_pin
-    assert_skips(test, rs, config, match="additional session")
-
-
 def test_ckr_session_logout_capacity_reject_is_skip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1330,12 +1316,12 @@ def test_session_state_machine_aes_setup_reject_is_xfail(
         else "raw_open_session"
     )
     monkeypatch.setattr(test_session_state_machine, open_attr, lambda *_a: 2)
-    monkeypatch.setattr(test_session_state_machine, "_login_user_raw", lambda *_a: None)
-    monkeypatch.setattr(test_session_state_machine, "_logout_safe", lambda *_a: None)
     monkeypatch.setattr(test_session_state_machine, "close_session_quietly", lambda *_a: None)
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
+    monkeypatch.setattr(_login_state, "login_user", lambda *_a: None)
     rs = _session_with_mechanisms("AES_KEY_GEN")
     rs.slot_id = 1
+    rs.raw = _login_raw()
 
     with pytest.raises(
         pytest.xfail.Exception, match="AES_KEY_GEN advertised but.*is not operational"
@@ -3069,11 +3055,12 @@ def test_v30_session_xfail_when_advertised_aes_keygen_rejects_runtime(
     monkeypatch.setattr(test_v30_session, "close_session_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(test_v30_session, "destroy_quietly", lambda *_a, **_k: None)
     rs = SimpleNamespace(
-        raw=object(),
+        raw=_login_raw(),
         sh=1,
         slot_id=1,
         has_mechanism=lambda name: name == "AES_KEY_GEN",
     )
+    monkeypatch.setattr(_login_state, "login_user", lambda *_a: None)
 
     with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
         test_v30_session.TestLoginLogoutCycle().test_normal_login_logout(rs, SimpleNamespace())

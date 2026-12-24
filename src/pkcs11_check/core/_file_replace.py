@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+import stat
 import time
+import uuid
 from pathlib import Path
 
 from pkcs11_check.core._durability_io import _is_transient_write_error
@@ -22,3 +26,33 @@ def replace_when_free(source: Path | str, target: Path | str) -> None:
             if attempt == 39 or not _is_transient_write_error(exc):
                 raise
         time.sleep(0.05)
+
+
+def write_whole_text(path: Path, text: str) -> None:
+    """``Path.write_text``, but a text that does not fit on the disk leaves the old file.
+
+    A link, a file with a second name and a device are written directly: they must stay what
+    they are.
+    """
+    try:
+        old = path.lstat()
+    except FileNotFoundError:
+        old = None
+    if old is not None and (not stat.S_ISREG(old.st_mode) or old.st_nlink > 1):
+        path.write_text(text, encoding="utf-8")
+        return
+    temporary = path.with_name(f"{path.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
+    try:
+        temporary.touch(exist_ok=False)
+    except PermissionError:  # the file can be writable in a folder that is not
+        path.write_text(text, encoding="utf-8")
+        return
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        if old is not None:
+            temporary.chmod(stat.S_IMODE(old.st_mode))
+        replace_when_free(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        raise

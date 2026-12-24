@@ -77,8 +77,13 @@ the evidence through resume and merge, which exit `1` the same way.
   `summary.total`. A unit whose tests cannot be collected counts once and has no names. In a
   planned shard the list has the same tests as `unaccounted_nodeids` of the receipt when a file
   ends early. Only a test that was running when the module ended the process with an exit code is
-  not in the list: `summary` already counts it as the error or failure of its file. A merge joins
-  the lists.
+  not in the list: `summary` already counts it as failed. A merge joins the lists.
+- When a test process ends early, the runner adds a `ProcessCutOff` record to `report.jsonl`:
+  `nodeid` is the test that was running, if one was, and `module_loaded` says whether the process
+  had begun to load the module. A process that ends itself with an exit code is a `crash` finding
+  when a test phase was recorded or the module was loaded, and a `HarnessError` otherwise. For the
+  codes `2`, `3` and `4`, which pytest uses itself, it is a `crash` only if there is such a record
+  with `module_loaded`: pytest leaves none when it ends the process on its own.
 - `status` ∈ `passed | failed | crashed | timeout | empty | escalated | crash_limited`.
   `escalated` means a file-level crash was expanded to per-test isolation;
   `crash_limited` means remaining tests were abandoned after the configured crash budget.
@@ -146,6 +151,16 @@ the evidence through resume and merge, which exit `1` the same way.
   and makes the public exit `1`; raw `2`/`3`/`4` add the same evidence and return public `2` unless
   provider evidence makes it `1`. A complete raw `5` session is an empty pytest run and returns
   public `2` because the overall pkcs11-check run executed no tests.
+- With `--isolation none` the command waits for one process that runs all tests. If the module
+  crashes or ends that process, the finding is on the test that was running, the run is
+  `incomplete`, and the exit code is `1`, whatever code the module chose. If the process changes its
+  exit code after pytest has ended, for example in an exit handler, the run gets a `HarnessError`
+  and is `incomplete`, as with isolation. While the tests run,
+  `results.json` is an `incomplete` report without units, and the reports of an earlier run are
+  renamed to `pkcs11-check-previous-*` in the same directory. They get their names back only if
+  the run came to its end and the new reports cannot be written, and are deleted otherwise. If
+  the run was cut off and the reports cannot be written, `results.json` stays `incomplete`. A caller that runs the command
+  inside its own Python process has no waiting process and ends with the module.
 - A pytest collection/configuration failure that prevents a unit or run from starting is a
   harness error: it is represented by a failed `CollectReport`, counted under `error`, and marks
   the affected unit and run `incomplete`; it is not a provider fail, xfail, or crash finding. A
@@ -664,7 +679,22 @@ spelling only (see the version-stamp gate below).
   `test_data[].include_sha256`, always emitted (`""` means no selection was
   declared, and that empty string is a known value, never unknown), and the
   recorded `test_data[].fetched.include_sha256`, present only when the
-  receipt stamps it. `framework` is `{version, dirty, source}` with `source`
+  receipt stamps it. The Markdown report names `fetched.commit`, the data the
+  run used, and says `commit not recorded` when there is no receipt; it never
+  prints the pinned `commit` in its place. An incomplete receipt leaves only
+  `fetched_commit`. A resumed isolated run describes the data its results came
+  from, not the data there at resume time: the run state records the commits of
+  each invocation that ran tests (`data_used`). Where they differ from the
+  receipt on disk, `fetched` is left out and `fetched_commit` names the one
+  commit, or `used_commits` lists them all (`null`: not recorded, as for results
+  of a state file from an earlier release). An empty `used_commits` means the
+  run did not use the set, which was fetched afterwards. `test --resume` warns
+  when a run used two commits. `differential` refuses results with
+  `used_commits`, also when the data never changed, as for any resume from an
+  earlier release's state file: run that provider again without `--resume`.
+  `--allow-unverified-provenance` also gets past the refusal, but it skips every
+  provenance check, so it can hide a real difference in test data. `test` warns once when a fetched
+  commit differs from the pinned one. `framework` is `{version, dirty, source}` with `source`
   one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin),
   `git-describe`, or `package`; `environment` carries preflight facts only
   (`interface` from capability discovery, `slots` and `mechanisms` as

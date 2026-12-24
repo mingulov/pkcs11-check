@@ -16,6 +16,7 @@ from typing import Any, TypeGuard
 
 from rich.console import Console
 
+from pkcs11_check.core._file_replace import write_whole_text
 from pkcs11_check.core._report_records import (
     _COMPLIANCE_NOTE_FIELDS as _COMPLIANCE_NOTE_FIELDS,
 )
@@ -2411,7 +2412,5 @@ def postprocess_jsonl_to_unified(
     if run:
         payload["run"] = run
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    write_whole_text(output_path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     return payload

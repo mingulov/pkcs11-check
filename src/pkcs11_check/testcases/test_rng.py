@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import classify
 from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
 
 pytestmark = pytest.mark.security
@@ -149,10 +150,10 @@ class TestRNGStatistical:
         )
 
     def test_seed_random(self, p11_session: Any) -> None:
-        """C_SeedRandom should accept seed data without error.
+        """C_SeedRandom accepts seed data and leaves a working generator.
 
-        Seeding doesn't guarantee changed output (implementation-defined),
-        but it should not crash or error.
+        How the seed changes the output is implementation-defined, but two 32-byte
+        outputs that follow it differ and neither is one repeated byte.
         """
         from pkcs11_check.raw.types_std import (
             CKR_FUNCTION_NOT_SUPPORTED,
@@ -165,3 +166,14 @@ class TestRNGStatistical:
         if rv in skip_rvs:
             pytest.skip(f"C_SeedRandom not supported ({rv:#x})")
         assert rv == CKR_OK
+        outputs = [p11_session.generate_random(256) for _ in range(2)]
+        if outputs[0] == outputs[1] or any(len(set(output)) == 1 for output in outputs):
+            classify(
+                "wrong_result",
+                kind="crypto",
+                label="C_GenerateRandom:after C_SeedRandom",
+                operation="C_GenerateRandom",
+                summary="after C_SeedRandom the generator repeats itself or gives one "
+                "repeated byte",
+                detail={"outputs": [output.hex() for output in outputs]},
+            )

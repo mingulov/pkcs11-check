@@ -153,7 +153,6 @@ _REASONS = {
             "test_correct_pin_after_wrong_attempt",
             "test_empty_pin_rejected",
             "test_wrong_pin_does_not_reveal_objects",
-            "test_wrong_pin_rejected",
         ),
     ),
     "test_session_exhaustion.py::TestPinLengthPolicyOnDisposableToken": (
@@ -169,10 +168,7 @@ _REASONS = {
     ),
     "test_session_state_machine.py::TestSOLoginState": (
         "so_login",
-        (
-            "test_so_login_succeeds",
-            "test_so_logout_returns_to_public",
-        ),
+        ("test_so_logout_returns_to_public",),
     ),
     "test_so_pin.py::TestSOLogin": (
         "so_login",
@@ -209,6 +205,31 @@ _REASONS = {
     "x509/test_attributes.py::TestTrustedCertificateImportSO": (
         "so_login",
         ("test_so_import_trusted_cert",),
+    ),
+    "test_v30_session.py::TestCLoginUser": (
+        "pin",
+        (
+            "test_c_login_user_long_username",
+            "test_c_login_user_non_empty_username",
+            "test_c_login_user_username_with_embedded_nul",
+            "test_c_login_user_utf8_multibyte_username",
+            "test_c_login_user_wrong_pin",
+        ),
+    ),
+    "test_v30_session.py::TestLoginUserWithNameRecipe": (
+        "pin",
+        (
+            "test_login_user_with_name_empty_username",
+            "test_login_user_with_name_nonempty_username",
+        ),
+    ),
+    "test_v30_session.py::TestLoginLogoutCycle": (
+        "pin",
+        ("test_c_login_user_then_logout",),
+    ),
+    "security/test_api_boundary.py::TestLoginNullPin": (
+        "pin",
+        ("test_login_null_pin_nonzero_length",),
     ),
 }
 

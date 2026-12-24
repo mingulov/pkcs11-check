@@ -15,6 +15,7 @@ from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_quietly,
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
@@ -80,6 +81,10 @@ _CERT_STORAGE_NOT_OPERATIONAL_CKRS: tuple[int, ...] = (int(CKR_GENERAL_ERROR),)
 # slot_id -> can store a cert object. Process-global per slot (cert-storage capability is
 # stable for a slot across a run), mirroring the _IMPORT_SHAPE_WINNERS cache convention.
 _CERT_STORAGE_SUPPORTED: dict[int, bool] = {}
+# slot_id -> the vendor-defined code with which the module refused every certificate.
+_CERT_STORAGE_VENDOR_CODE: dict[int, int] = {}
+# slot_id -> does the module take the subject from CKA_VALUE itself.
+_PARSES_SUBJECT: dict[int, bool] = {}
 
 # C_GetAttributeValue may report these cleanly when a derived attribute is not
 # available.  Any other CK_RV is an unexpected provider/harness failure.
@@ -204,7 +209,8 @@ def attempt_store_cert(rs: Any, template: dict[int, Any]) -> tuple[int | None, i
     try:
         return _create_object(rs.raw, rs.sh, template), None
     except _CkrAssertionError as exc:
-        if exc.rv not in _CERT_STORAGE_REFUSAL_CKRS:
+        # A vendor-defined code is a refusal too: nothing says it means a fault.
+        if exc.rv not in _CERT_STORAGE_REFUSAL_CKRS and not is_vendor_defined_ckr(exc.rv):
             raise
         return None, exc.rv
 
@@ -212,9 +218,11 @@ def attempt_store_cert(rs: Any, template: dict[int, Any]) -> tuple[int | None, i
 def cert_storage_supported(rs: Any) -> bool:
     """Cached behavioral probe: can the module store ANY certificate object? Tries every
     cert_storage_templates() shape, then the spec-incomplete omit-CKA_SUBJECT minimal
-    template as a last-resort fallback (a module that only accepts the minimal template --
-    which import_cert_raw also tries first -- is still detected as supported). True on first
-    success, False ONLY if all are cleanly refused (exhaustive). Non-refusal CKR propagates."""
+    template as a last-resort fallback (a module that only accepts the minimal template
+    is still detected as supported). True on first
+    success, False ONLY if all are cleanly refused (exhaustive). Non-refusal CKR propagates.
+    A vendor-defined code among the refusals is kept for the gate: nobody can say what it
+    means, so it must not turn into a silent skip."""
     cached = _CERT_STORAGE_SUPPORTED.get(rs.slot_id)
     if cached is not None:
         return cached
@@ -225,12 +233,15 @@ def cert_storage_supported(rs: Any) -> bool:
     candidates = [tmpl for _n, tmpl in cert_storage_templates(der)]
     candidates.append(_minimal_cert_template(der))  # last-resort fallback
     supported = False
+    _CERT_STORAGE_VENDOR_CODE.pop(rs.slot_id, None)
     for tmpl in candidates:
-        handle, _rv = attempt_store_cert(rs, tmpl)
+        handle, rv = attempt_store_cert(rs, tmpl)
         if handle is not None:
             _destroy_quietly(rs.raw, rs.sh, handle)
             supported = True
             break
+        if rv is not None and is_vendor_defined_ckr(rv):
+            _CERT_STORAGE_VENDOR_CODE[rs.slot_id] = rv
     _CERT_STORAGE_SUPPORTED[rs.slot_id] = supported
     return supported
 
@@ -257,6 +268,17 @@ def skip_unless_cert_storage(rs: Any) -> None:
             "cert-object storage not operational (probe)",
         )
         raise
+    vendor_code = _CERT_STORAGE_VENDOR_CODE.get(rs.slot_id)
+    if not supported and vendor_code is not None:
+        xfail_as(
+            "not_operational",
+            kind="metadata",
+            label="cert-object storage (probe)",
+            operation="C_CreateObject",
+            inherit_mechanism=False,
+            actual=vendor_code,
+            summary=f"the module refuses every certificate object, with {vendor_code:#x}",
+        )
     if not supported:
         _pytest.skip("module cannot store CKO_CERTIFICATE objects (cert-storage probe)")
 
@@ -584,39 +606,42 @@ def import_cert_object(
         return h
 
 
-def import_cert_raw(
-    raw: Any,
-    sh: int,
-    der_data: bytes,
-    extra_attrs: dict[int, Any] | None = None,
-) -> tuple[int, bool]:
-    """Import a DER certificate using a minimal template (CKA_VALUE only).
+def _parses_subject(rs: Any) -> bool:
+    """Whether the module takes a plain certificate without CKA_SUBJECT (asked once)."""
+    known = _PARSES_SUBJECT.get(rs.slot_id)
+    if known is None:
+        plain = _minimal_cert_template(_canonical_self_signed_cert_der())
+        try:
+            destroy_quietly(rs.raw, rs.sh, create_object(rs.raw, rs.sh, plain))
+            known = True
+        except CkrAssertionError:  # test_cert_storage_requires_subject judges the code
+            known = False
+        _PARSES_SUBJECT[rs.slot_id] = known
+    return known
 
-    Returns (handle, needed_explicit_attrs).
+
+def import_cert_raw(rs: Any, der_data: bytes, extra_attrs: dict[int, Any] | None = None) -> int:
+    """Import a DER certificate as it is.
+
+    CKA_SUBJECT must be given at creation, so the names and the serial number are cut out
+    of the certificate. The parser copies the bytes: an odd encoding stays as it was. A
+    module that needs no subject parses the certificate itself; it gets only CKA_VALUE, so
+    that its own parser meets the odd ones.
     """
     from asn1crypto.x509 import Certificate as Asn1Cert  # type: ignore[import-untyped]
 
-    minimal: dict[int, Any] = {
-        CKA_CLASS: CKO_CERTIFICATE,
-        CKA_CERTIFICATE_TYPE: CKC_X_509,
-        CKA_VALUE: der_data,
-    }
-    if extra_attrs:
-        minimal.update(extra_attrs)
-
-    try:
-        return create_object(raw, sh, minimal), False
-    except CkrAssertionError as e:
-        if e.rv != int(CKR_TEMPLATE_INCOMPLETE):
-            raise
-
-    # Module requires explicit SUBJECT/ISSUER/SERIAL_NUMBER
-    cert_asn1 = Asn1Cert.load(der_data)
-    full: dict[int, Any] = dict(minimal)
-    full[CKA_SUBJECT] = cert_asn1.subject.dump()
-    full[CKA_ISSUER] = cert_asn1.issuer.dump()
-    full[CKA_SERIAL_NUMBER] = cert_asn1["tbs_certificate"]["serial_number"].dump()
-    return create_object(raw, sh, full), True
+    template = {**_minimal_cert_template(der_data), **(extra_attrs or {})}
+    if _parses_subject(rs):
+        try:
+            return create_object(rs.raw, rs.sh, template)
+        except CkrAssertionError as exc:
+            if exc.rv != CKR_TEMPLATE_INCOMPLETE:
+                raise
+    parsed = Asn1Cert.load(der_data)
+    template[CKA_SUBJECT] = parsed.subject.dump()
+    template[CKA_ISSUER] = parsed.issuer.dump()
+    template[CKA_SERIAL_NUMBER] = parsed["tbs_certificate"]["serial_number"].dump()
+    return create_object(rs.raw, rs.sh, template)
 
 
 def load_limbo_testcases() -> list[dict[str, Any]]:
@@ -679,7 +704,7 @@ def get_unique_limbo_crls(
 @pytest.fixture(scope="session")
 def limbo_available() -> None:
     if not _LIMBO_FILE.exists():
-        pytest.skip("x509-limbo data not found. Run scripts/fetch-optional-data.sh x509-limbo")
+        pytest.skip("x509-limbo data not found. Run: pkcs11-check fetch-data x509-limbo")
 
 
 @pytest.fixture

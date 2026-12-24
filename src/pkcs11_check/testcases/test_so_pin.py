@@ -57,8 +57,10 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INVALID,
     CKR_PIN_LEN_RANGE,
     CKR_PIN_LOCKED,
+    CKR_SESSION_COUNT,
     CKR_SESSION_READ_ONLY,
     CKR_TOKEN_WRITE_PROTECTED,
+    CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_PIN_NOT_INITIALIZED,
@@ -68,11 +70,16 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._further_session import further_or_own_session
+from pkcs11_check.testcases._login_state import (
+    judge_wrong_pin,
+    logged_out,
+    officer_login_after,
+    skip_at_pin_reader,
+)
 from pkcs11_check.testcases._probes import token_admin
-from pkcs11_check.testcases._so_login import guard_so_lockout, resolve_so_pin
+from pkcs11_check.testcases._so_login import NO_SO_PIN, guard_so_lockout, resolve_so_pin
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.conftest import (
-    assert_no_module_fault,
     classify_negative_rv,
     get_pin_bytes,
     is_known_error,
@@ -119,18 +126,25 @@ class TestSOLogin:
         rs = p11_raw_session
         # Deliberate wrong-PIN probe: burns one SO retry-counter step. Only run
         # with a pristine counter - skip if ANY CKF_SO_PIN_* counter flag is set.
+        so_pin, _ = resolve_so_pin(p11_config)
+        if so_pin is None:
+            pytest.skip(NO_SO_PIN)  # no good SO login would follow the wrong one
+        skip_at_pin_reader(rs)
         guard_so_lockout(rs.raw, rs.slot_id, explicit=False, require_pristine=True)
         with _session_for_call(rs) as test_sh:
-            so_pin, explicit = resolve_so_pin(p11_config)
-            wrong_pin = wrong_pin_like(so_pin if explicit else None)
+            wrong_pin = wrong_pin_like(so_pin)
             pin_buf = (CK_UTF8CHAR * len(wrong_pin))(*wrong_pin)
-            rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(wrong_pin))
-            assert_no_module_fault(rv, "C_Login(SO) with a wrong SO PIN")
-            classify_negative_rv(
-                rv,
-                (CKR_PIN_INCORRECT,),
-                label="C_Login(SO) with a wrong SO PIN",
-            )
+            # With the user logged in, the module refuses before it looks at the PIN.
+            with logged_out(rs, get_pin_bytes(p11_config)):
+                with officer_login_after(rs, test_sh, so_pin):
+                    rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(wrong_pin))
+                    judge_wrong_pin(
+                        rs,
+                        rv,
+                        (CKR_PIN_INCORRECT,),
+                        label="C_Login(SO) with a wrong SO PIN",
+                        user_type=CKU_SO,
+                    )
 
     def test_user_and_so_cannot_coexist(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Cannot login as SO when already logged in as user (same session)."""
@@ -139,7 +153,9 @@ class TestSOLogin:
         # Trying SO login should fail
         so_pin, explicit = resolve_so_pin(p11_config)
         if so_pin is None:
-            pytest.skip("No PIN configured")
+            pytest.skip(NO_SO_PIN)
+        if get_pin_bytes(p11_config) is None:
+            pytest.skip("No PIN configured")  # without the user PIN nobody is logged in
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
         rv = rs.raw.C_Login(rs.sh, CKU_SO, pin_buf, len(so_pin))
@@ -283,6 +299,8 @@ _QC11C_STEP_OPERATIONS = {
     "create_canary": "C_CreateObject",
 }
 _QC11C_CANONICAL_OLD_REJECTED = (int(CKR_PIN_INCORRECT),)
+#: C_Login answers that deny the user PIN which C_InitPIN has just set.
+_QC11C_PIN_DENIED = (int(CKR_USER_PIN_NOT_INITIALIZED), int(CKR_PIN_INCORRECT))
 
 
 def _qc11c_step_map(trace: token_admin.AdminTrace) -> dict[str, int]:
@@ -410,7 +428,23 @@ def _assess_provision_journey(
         reached = False
         refused_name = name
         operation = _QC11C_STEP_OPERATIONS[name]
-        if not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
+        if name == "user_login" and rv in _QC11C_PIN_DENIED:
+            records.append(
+                record_as(
+                    "self_contradiction",
+                    kind="lifecycle",
+                    label=f"{label}: {name}",
+                    operation=operation,
+                    mechanism=None,
+                    inherit_mechanism=False,
+                    expected=int(CKR_OK),
+                    actual=rv,
+                    summary=f"{label}: C_InitPIN returned CKR_OK, but C_Login with that PIN "
+                    f"answers {ckr_name(rv)}",
+                    detail=detail,
+                )
+            )
+        elif not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
             records.append(
                 record_as(
                     "self_contradiction",
@@ -834,6 +868,40 @@ def _judge_concurrent_pin_trace(trace: token_admin.AdminTrace, *, fails_only: bo
         for name, rv in thread_rvs.items()
         if name.endswith(":setpin") and name.count(":") == 2
     }
+    # Every thread logs in before any thread changes the PIN.
+    refused = {
+        i: thread_rvs[f"thread:{i}:login"]
+        for i in sorted(login_idx)
+        if thread_rvs[f"thread:{i}:login"] not in (int(CKR_OK), int(CKR_USER_ALREADY_LOGGED_IN))
+    }
+    # A refused login of a correct PIN is a broken promise, whatever the code says.
+    for index, rv in refused.items():
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"{label}: thread:{index}:login",
+            operation="C_Login",
+            mechanism=None,
+            inherit_mechanism=False,
+            expected=int(CKR_OK),
+            actual=rv,
+            summary=f"{label}: C_InitPIN returned CKR_OK, but C_Login with that PIN "
+            f"answers {ckr_name(rv)}",
+        )
+    # A token may give fewer sessions than the race asks for: it runs with those.
+    limited = {
+        name.split(":")[1]
+        for name, rv in thread_rvs.items()
+        if name.endswith(":open") and name.count(":") == 2 and rv == int(CKR_SESSION_COUNT)
+    }
+
+    def skip_without_a_race() -> None:
+        if limited and len(login_idx) < 2 and not fails_only:
+            pytest.skip(
+                f"{label}: the token opened {len(login_idx)} of the "
+                f"{len(login_idx) + len(limited)} sessions; a race needs two"
+            )
+
     final = {
         name.rpartition(":")[2]: rv
         for name, rv in (
@@ -845,12 +913,13 @@ def _judge_concurrent_pin_trace(trace: token_admin.AdminTrace, *, fails_only: bo
         # traces promise it (the prescan grades observed evidence on
         # possibly truncated traces and never asserts it).
         assert thread_rvs, f"{label}: probe contract broken (no thread steps)"
-        assert login_idx, f"{label}: probe contract broken (no thread logins)"
+        assert login_idx or limited, f"{label}: probe contract broken (no thread logins)"
         assert set(setpin) == login_idx, (
             f"{label}: probe contract broken (setpin/login mismatch "
             f"{sorted(setpin)} vs {sorted(login_idx)})"
         )
-        expected_final = {"P0"} | {f"P{int(i) + 1}" for i in login_idx}
+        # The child tries every candidate PIN, whether or not its thread took part.
+        expected_final = {"P0"} | {f"P{int(i) + 1}" for i in login_idx | limited}
         assert set(final) == expected_final, (
             f"{label}: probe contract broken (final coverage {sorted(final)} "
             f"vs {sorted(expected_final)})"
@@ -873,6 +942,7 @@ def _judge_concurrent_pin_trace(trace: token_admin.AdminTrace, *, fails_only: bo
         # returns silently (the gate, then the judge, decides the skip).
         if fails_only:
             return
+        skip_without_a_race()
         pytest.skip(f"{label}: no SetPIN succeeded; races untestable")
     if len(successful) > 1:
         fail_as(
@@ -983,6 +1053,7 @@ def _judge_concurrent_pin_trace(trace: token_admin.AdminTrace, *, fails_only: bo
             ),
             detail=detail,
         )
+    skip_without_a_race()
 
 
 def _run_qc11c_concurrent_node(

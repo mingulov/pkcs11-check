@@ -100,6 +100,7 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
 from pkcs11_check.testcases._so_login import (
+    NO_SO_PIN,
     guard_so_lockout,
     resolve_so_pin,
     skip_if_so_pin_rejected,
@@ -2299,7 +2300,7 @@ def _qc10a_so_pins(p11_config: Any, rs: Any) -> tuple[bytes, bytes, bool]:
         pytest.skip("No PIN configured")
     so_pin, explicit = resolve_so_pin(p11_config)
     if so_pin is None:
-        pytest.skip("No PIN configured")
+        pytest.skip(NO_SO_PIN)
     guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
     return user_pin, so_pin, explicit
 

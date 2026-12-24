@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Generator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.raw.types_std import CKA_VALUE
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKA_VALUE,
+    CKG_GENERATE,
+    CKG_GENERATE_RANDOM,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_FUNCTION_FAILED,
+    CKR_MECHANISM_PARAM_INVALID,
+)
 from pkcs11_check.testcases import test_aead_wrap_outputs as aead
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 
@@ -74,6 +85,25 @@ def test_make_keys_missing_value_retains_handles_and_returns_sentinel(
     assert "producer_mechanism=CKM_AES_GCM" in record.label
 
 
+def _generated(value: Any, name: str) -> SimpleNamespace:
+    """Packed parameters whose IV buffer reads as ``value`` after the call."""
+    return SimpleNamespace(
+        buffer_bytes=lambda _name: value,
+        buffer_storage=lambda asked: ((ctypes.c_ubyte * 12)(), 12) if asked == name else None,
+    )
+
+
+def _only_ckg_generate(mechanism: SimpleNamespace, argument: str = "iv_generator") -> Any:
+    """A packer for a module that has no CKG_GENERATE_RANDOM, which is optional."""
+
+    def pack(*_args: Any, **kwargs: Any) -> SimpleNamespace:
+        if kwargs[argument] == CKG_GENERATE_RANDOM:
+            raise CkrAssertionError("refused", int(CKR_MECHANISM_PARAM_INVALID))
+        return mechanism
+
+    return pack
+
+
 def _patch_gcm_roundtrip(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -81,17 +111,19 @@ def _patch_gcm_roundtrip(
     iv: Any = b"i" * 12,
     original: Any = b"o" * 16,
     calls: dict[str, int] | None = None,
+    wrapped: tuple[bytes, bytes] = (b"wrapped 1", b"wrapped 2"),
 ) -> list[int]:
+    outputs = iter(wrapped)
     monkeypatch.setattr(aead, "_make_keys", lambda _rs, _mechanism: (10, 11, original))
     monkeypatch.setattr(aead, "_require_wrap_flags", lambda *_args, **_kwargs: None)
-    mechanism = SimpleNamespace(buffer_bytes=lambda _name: iv)
-    monkeypatch.setattr(aead, "mech_gcm_wrap_generated_iv", lambda *_args, **_kwargs: mechanism)
+    mechanism = _generated(iv, "iv")
+    monkeypatch.setattr(aead, "mech_gcm_wrap_generated_iv", _only_ckg_generate(mechanism))
     monkeypatch.setattr(aead, "mech_gcm_wrap", lambda *_args, **_kwargs: object())
 
     def _wrap(*_args: Any, **_kwargs: Any) -> bytes:
         if calls is not None:
             calls["wrap"] = calls.get("wrap", 0) + 1
-        return b"wrapped"
+        return next(outputs)
 
     def _unwrap(*_args: Any, **_kwargs: Any) -> int:
         if calls is not None:
@@ -121,7 +153,7 @@ def test_missing_unwrapped_value_is_structured_and_skips_only_equality(
 
     aead.test_gcm_wrap_generated_iv_roundtrip(_rs(), object(), "3.2")
 
-    assert destroyed == [12, 10, 11]
+    assert destroyed == [12, 12, 10, 11]
     records = C.get_records()
     assert len(records) == 1
     assert records[0].reason == "not_operational"
@@ -147,8 +179,8 @@ def test_missing_target_value_keeps_independent_gcm_legs_running(
 
     aead.test_gcm_wrap_generated_iv_roundtrip(_rs(), object(), "3.2")
 
-    assert calls == {"wrap": 1, "unwrap": 1}
-    assert destroyed == [12, 10, 11]
+    assert calls == {"wrap": 2, "unwrap": 2}
+    assert destroyed == [12, 12, 10, 11]
     records = C.get_records()
     assert len(records) == 1
     assert records[0].reason == "not_operational"
@@ -237,8 +269,8 @@ def test_malformed_target_value_keeps_wrap_and_unwrap_running(
     with pytest.raises(pytest.fail.Exception):
         aead.test_gcm_wrap_generated_iv_roundtrip(_rs(), object(), "3.2")
 
-    assert calls == {"wrap": 1, "unwrap": 1}
-    assert destroyed == [12, 10, 11]
+    assert calls == {"wrap": 2, "unwrap": 2}
+    assert destroyed == [12, 12, 10, 11]
     records = C.get_records()
     assert len(records) == 1
     assert records[0].reason == "wrong_result"
@@ -258,11 +290,13 @@ def test_missing_target_value_uses_constant_ccm_data_length(
         lambda _rs, _mechanism: (10, 11, MISSING_ATTRIBUTE),
     )
     monkeypatch.setattr(aead, "_require_wrap_flags", lambda *_args, **_kwargs: None)
-    generated = SimpleNamespace(buffer_bytes=lambda _name: b"n" * 12)
+    generated = _generated(b"n" * 12, "nonce")
+    outputs = iter((b"wrapped 1", b"wrapped 2"))
 
     def _capture_generated(*_args: Any, **kwargs: Any) -> SimpleNamespace:
+        packed = _only_ckg_generate(generated, "nonce_generator")(**kwargs)
         calls["generated"].append(int(kwargs["data_len"]))
-        return generated
+        return packed
 
     def _capture_unwrap(*_args: Any, **kwargs: Any) -> object:
         calls["unwrap"].append(int(kwargs["data_len"]))
@@ -278,7 +312,7 @@ def test_missing_target_value_uses_constant_ccm_data_length(
         "mech_ccm_wrap",
         _capture_unwrap,
     )
-    monkeypatch.setattr(aead, "wrap_key", lambda *_args, **_kwargs: b"wrapped")
+    monkeypatch.setattr(aead, "wrap_key", lambda *_args, **_kwargs: next(outputs))
     monkeypatch.setattr(
         aead,
         "unwrap_key_for_mechanism_roundtrip",
@@ -290,8 +324,8 @@ def test_missing_target_value_uses_constant_ccm_data_length(
 
     aead.test_ccm_wrap_generated_nonce_roundtrip(_rs("AES_CCM"), object(), "3.2")
 
-    assert calls == {"generated": [16], "unwrap": [16]}
-    assert destroyed == [12, 10, 11]
+    assert calls == {"generated": [16, 16], "unwrap": [16, 16]}
+    assert destroyed == [12, 12, 10, 11]
     assert C.get_records()[0].mechanism is None
     assert "producer_mechanism=CKM_AES_CCM" in C.get_records()[0].label
 
@@ -299,7 +333,7 @@ def test_missing_target_value_uses_constant_ccm_data_length(
 def test_earlier_wrap_output_failure_is_preserved_with_missing_unwrapped_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    destroyed = _patch_gcm_roundtrip(monkeypatch, read_value={}, iv=b"\x00" * 12)
+    destroyed = _patch_gcm_roundtrip(monkeypatch, read_value={}, wrapped=(b"same", b"same"))
 
     with pytest.raises(pytest.fail.Exception):
         aead.test_gcm_wrap_generated_iv_roundtrip(_rs(), object(), "3.2")
@@ -309,16 +343,53 @@ def test_earlier_wrap_output_failure_is_preserved_with_missing_unwrapped_value(
     assert [record.reason for record in records] == ["wrong_result", "not_operational"]
     assert records[0].operation == "C_WrapKey"
     assert records[0].mechanism == "CKM_AES_GCM"
+    assert records[0].label == "CKM_AES_GCM:pIv used twice (CKG_GENERATE)"
     assert records[0].detail == {
-        "parameter": {
-            "name": "pIv",
-            "expected": "non-zero IV",
-            "actual": repr(b"\x00" * 12),
-        }
+        "reported_ivs": [(b"i" * 12).hex()] * 2,
+        "repeated_output": b"same".hex(),
     }
     assert records[1].operation == "C_GetAttributeValue"
     assert records[1].mechanism is None
     assert "producer_mechanism=CKM_AES_GCM" in records[1].label
+
+
+def test_a_zero_iv_is_a_legitimate_first_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_gcm_roundtrip(monkeypatch, read_value={CKA_VALUE: b"o" * 16}, iv=bytes(12))
+
+    aead.test_gcm_wrap_generated_iv_roundtrip(_rs(), object(), "3.2")
+
+    assert C.get_records() == []
+
+
+def test_an_iv_buffer_that_was_not_written_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, int] = {}
+    _patch_gcm_roundtrip(
+        monkeypatch, read_value={CKA_VALUE: b"o" * 16}, iv=aead.PATTERN, calls=calls
+    )
+
+    with pytest.raises(pytest.fail.Exception):
+        aead.test_gcm_wrap_generated_iv_roundtrip(_rs(), object(), "3.2")
+
+    assert calls == {"wrap": 1}
+    (record,) = C.get_records()
+    assert record.label == "CKM_AES_GCM:pIv (CKG_GENERATE)"
+
+
+def test_a_refused_second_wrap_is_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_gcm_roundtrip(monkeypatch, read_value={CKA_VALUE: b"o" * 16})
+    answers = iter([b"wrapped", CkrAssertionError("refused", int(CKR_FUNCTION_FAILED))])
+
+    def wrap(*_args: Any, **_kwargs: Any) -> bytes:
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(aead, "wrap_key", wrap)
+    with pytest.raises(pytest.xfail.Exception):
+        aead.test_gcm_wrap_generated_iv_roundtrip(_rs(), object(), "3.2")
+
+    assert [record.reason for record in C.get_records()] == ["not_operational"]
 
 
 def test_later_raw_unwrap_error_retains_prior_output_records(
@@ -328,7 +399,7 @@ def test_later_raw_unwrap_error_retains_prior_output_records(
     destroyed = _patch_gcm_roundtrip(
         monkeypatch,
         read_value={},
-        iv=b"\x00" * 12,
+        wrapped=(b"same", b"same"),
         original=MISSING_ATTRIBUTE,
         calls=calls,
     )
@@ -341,7 +412,7 @@ def test_later_raw_unwrap_error_retains_prior_output_records(
     with pytest.raises(RuntimeError, match="unwrap failed"):
         aead.test_gcm_wrap_generated_iv_roundtrip(_rs(), object(), "3.2")
 
-    assert calls == {"wrap": 1}
+    assert calls == {"wrap": 2}
     assert destroyed == [10, 11]
     records = C.get_records()
     assert [record.reason for record in records] == ["not_operational", "wrong_result"]
@@ -374,3 +445,118 @@ def test_wrap_output_modules_attribute_access_analyzer_is_clean() -> None:
 
     paths = [source_root / name for name in ("test_aead_wrap_outputs.py", "test_aes_modes.py")]
     assert analyze_paths(paths) == []
+
+
+# --- a module that really encrypts: which generator is blamed, and for what ---
+
+_WRAPPING_KEY, _TARGET = b"w" * 16, b"t" * 16
+
+
+class _WrapToken:
+    """Wraps with AES-GCM or AES-CCM; the subclasses decide about the IV."""
+
+    def __init__(self, name: str) -> None:
+        self.gcm = name == "AES_GCM"
+        self.asked: list[int] = []
+        self.unwraps = 0
+
+    def used_iv(self, generator: int, call: int) -> bytes:
+        return call.to_bytes(12, "big")
+
+    def reported_iv(self, used: bytes, given: bytes, call: int) -> bytes:
+        return used
+
+    def wrap(self, *_args: Any, mech_param: Any, **_kwargs: Any) -> bytes:
+        fields = mech_param.params
+        generator = int(fields.ivGenerator if self.gcm else fields.nonceGenerator)
+        call = len(self.asked)
+        self.asked.append(generator)
+        storage, length = mech_param.buffer_storage("iv" if self.gcm else "nonce")
+        given = bytes(storage[:length])
+        assert given == aead.PATTERN
+        used = self.used_iv(generator, call)
+        storage[:length] = self.reported_iv(used, given, call)
+        return self._cipher().encrypt(used, _TARGET, self._aad())
+
+    def _cipher(self) -> Any:
+        return (AESGCM if self.gcm else AESCCM)(_WRAPPING_KEY)
+
+    def _aad(self) -> bytes:
+        return b"gcm wrap generated iv" if self.gcm else b"ccm wrap generated nonce"
+
+    def unwrap(self, *_args: Any, wrapped_key: bytes, mech_param: bytes, **_kwargs: Any) -> int:
+        self.unwraps += 1
+        try:
+            assert self._cipher().decrypt(mech_param, wrapped_key, self._aad()) == _TARGET
+        except InvalidTag:
+            raise CkrAssertionError("tag", int(CKR_ENCRYPTED_DATA_INVALID)) from None
+        return 12
+
+
+class _GenerateRestarts(_WrapToken):
+    def used_iv(self, generator: int, call: int) -> bytes:
+        return bytes(12) if generator == CKG_GENERATE else call.to_bytes(12, "big")
+
+
+class _WritesOnlyFirst(_WrapToken):
+    def reported_iv(self, used: bytes, given: bytes, call: int) -> bytes:
+        return used if call == 0 else given
+
+
+class _SecondIsWrong(_WrapToken):
+    def reported_iv(self, used: bytes, given: bytes, call: int) -> bytes:
+        return used if call != 1 else b"x" * 12
+
+
+class _RefusesGenerate(_WrapToken):
+    def used_iv(self, generator: int, call: int) -> bytes:
+        if generator == CKG_GENERATE:
+            raise CkrAssertionError("refused", int(CKR_MECHANISM_PARAM_INVALID))
+        return super().used_iv(generator, call)
+
+
+class _RefusesBoth(_WrapToken):
+    def used_iv(self, generator: int, call: int) -> bytes:
+        raise CkrAssertionError("refused", int(CKR_MECHANISM_PARAM_INVALID))
+
+
+@pytest.mark.parametrize("name", ["AES_GCM", "AES_CCM"])
+@pytest.mark.parametrize(
+    ("kind", "outcome", "label"),
+    [
+        (_WrapToken, None, ""),
+        (_GenerateRestarts, pytest.fail.Exception, "used twice (CKG_GENERATE)"),
+        (_WritesOnlyFirst, pytest.fail.Exception, "(CKG_GENERATE)"),
+        (_SecondIsWrong, pytest.fail.Exception, "does not open with the reported tag and IV"),
+        (_RefusesGenerate, pytest.xfail.Exception, "C_WrapKey with CKG_GENERATE"),
+        (_RefusesBoth, pytest.skip.Exception, ""),
+    ],
+)
+def test_both_generators_of_a_real_wrap(
+    monkeypatch: pytest.MonkeyPatch, name: str, kind: type[_WrapToken], outcome: Any, label: str
+) -> None:
+    token = kind(name)
+    monkeypatch.setattr(aead, "_make_keys", lambda *_args: (10, 11, _TARGET))
+    monkeypatch.setattr(aead, "_require_wrap_flags", lambda *_args: None)
+    monkeypatch.setattr(aead, "wrap_key", token.wrap)
+    monkeypatch.setattr(aead, "unwrap_key_for_mechanism_roundtrip", token.unwrap)
+    monkeypatch.setattr(aead, "mech_gcm_wrap", lambda _mech, iv, **_kwargs: iv)
+    monkeypatch.setattr(aead, "mech_ccm_wrap", lambda _mech, iv, **_kwargs: iv)
+    monkeypatch.setattr(aead, "read_attributes", lambda *_args: {CKA_VALUE: _TARGET})
+    monkeypatch.setattr(aead, "destroy_quietly", lambda *_args: None)
+    test = (
+        aead.test_gcm_wrap_generated_iv_roundtrip
+        if token.gcm
+        else aead.test_ccm_wrap_generated_nonce_roundtrip
+    )
+    if outcome is None:
+        test(_rs(name), object(), "3.2")
+        assert token.asked == [CKG_GENERATE] * 2 + [CKG_GENERATE_RANDOM] * 2
+        assert token.unwraps == 4
+        assert C.get_records() == []
+        return
+    with pytest.raises(outcome) as caught:
+        test(_rs(name), object(), "3.2")
+    assert type(caught.value) is outcome or outcome is pytest.skip.Exception
+    if label:
+        assert label in C.get_records()[0].label

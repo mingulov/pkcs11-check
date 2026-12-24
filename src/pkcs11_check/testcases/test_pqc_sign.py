@@ -47,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_256F,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -274,7 +275,11 @@ class TestMLDSASignVerify:
             tampered = _PLAINTEXT[:-1] + bytes([_PLAINTEXT[-1] ^ 0xFF])
             try:
                 result = verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, tampered, sig)
-                assert not result, "Tampered message should fail verification"
+                require_rejected(
+                    result,
+                    what="a signature over changed data",
+                    mechanism="CKM_ML_DSA",
+                )
             except CkrAssertionError as exc:
                 # A tampered signature must be rejected; a clean non-spec reject
                 # code (e.g. CKR_DEVICE_ERROR instead of CKR_SIGNATURE_INVALID) is
@@ -569,7 +574,11 @@ class TestSLHDSASignVerify:
             tampered = _PLAINTEXT[:-1] + bytes([_PLAINTEXT[-1] ^ 0xFF])
             try:
                 result = verify_single(rs.raw, rs.sh, pub, CKM_SLH_DSA, tampered, sig)
-                assert not result, "Tampered message should fail SLH-DSA verification"
+                require_rejected(
+                    result,
+                    what="a signature over changed data",
+                    mechanism="CKM_SLH_DSA",
+                )
             except CkrAssertionError as exc:
                 # A tampered signature must be rejected; a clean non-spec reject
                 # code (e.g. CKR_DEVICE_ERROR instead of CKR_SIGNATURE_INVALID) is

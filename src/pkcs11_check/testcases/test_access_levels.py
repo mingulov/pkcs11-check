@@ -134,8 +134,10 @@ from pkcs11_check.testcases._further_session import (
     open_in_place,
 )
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
+from pkcs11_check.testcases._login_state import logged_out
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import (
+    NO_SO_PIN,
     guard_so_lockout,
     resolve_so_pin,
     skip_if_so_pin_rejected,
@@ -830,7 +832,9 @@ class TestUserSessionCapabilities:
         """USER session cannot switch to SO login."""
         so_pin, explicit = resolve_so_pin(p11_config)
         if so_pin is None:
-            pytest.skip("No PIN configured")
+            pytest.skip(NO_SO_PIN)  # a module that looks at the PIN first would count a try
+        if get_pin_bytes(p11_config) is None:
+            pytest.skip("No PIN configured")  # without the user PIN there is no USER session
         rs = p11_raw_session
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
@@ -2555,24 +2559,25 @@ class TestSOOnROSession:
         """C_Login(SO) on R/O session must fail per spec."""
         so_pin, explicit = resolve_so_pin(p11_config)
         if so_pin is None:
-            pytest.skip("No PIN configured")
+            pytest.skip(NO_SO_PIN)
         rs = p11_raw_session
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         flags_ro = CKF_SERIAL_SESSION
         s1 = open_in_place(rs, flags_ro, opener=raw_open_session)
         try:
-            pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
-            rv = rs.raw.C_Login(s1, CKU_SO, pin_buf, len(so_pin))
-            skip_if_so_pin_rejected(rv, explicit=explicit)
-            _classify_negative_operation_rv(
-                rv,
-                expected_rvs=(CKR_SESSION_READ_ONLY_EXISTS,),
-                label="C_Login(SO) on a read-only session (SO requires a R/W session)",
-                operation="C_Login",
-                mechanism=None,
-            )
+            # With the user logged in, a module may as well name the other user.
+            with logged_out(rs, get_pin_bytes(p11_config), sh=s1):
+                pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
+                rv = rs.raw.C_Login(s1, CKU_SO, pin_buf, len(so_pin))
+                skip_if_so_pin_rejected(rv, explicit=explicit)
+                _classify_negative_operation_rv(
+                    rv,
+                    expected_rvs=(CKR_SESSION_READ_ONLY_EXISTS,),
+                    label="C_Login(SO) on a read-only session (SO requires a R/W session)",
+                    operation="C_Login",
+                    mechanism=None,
+                )
         finally:
-            _logout_safe(rs.raw, s1)
             close_session_quietly(rs.raw, s1)
 
 

@@ -10,14 +10,24 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
 
 from pkcs11_check.classification import record_as
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.rv import REFUSAL_RVS, Asked, CkrAssertionError, ckr_name, was_accepted
+from pkcs11_check.raw.rv import (
+    REFUSAL_RVS,
+    Asked,
+    CkrAssertionError,
+    ckr_name,
+    note_accepted,
+    was_accepted,
+)
 from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_MECHANISM_INVALID,
+    CKR_OK,
 )
 from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
@@ -39,6 +49,10 @@ _STARTS_USE = frozenset(
     | {"C_MessageEncryptInit", "C_MessageDecryptInit", "C_MessageSignInit"}
     | {"C_MessageVerifyInit"}
 )
+
+_WITHOUT_KEY = frozenset({"C_DigestInit", "C_DigestXofInit"})
+#: The origins of a key that the module made by itself, see `_refuses_the_use`.
+_GENERATES_KEY = frozenset({"C_GenerateKey", "C_GenerateKeyPair"})
 
 Verdict = tuple[Literal["skip", "xfail"], str]
 
@@ -70,7 +84,48 @@ def _says_no(exc: BaseException) -> bool:
     if exc.operation == "C_CreateObject":
         return exc.rv in IMPORT_STORAGE_SHAPE_REJECTS
     function = exc.called or exc.operation
+    if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
+        return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
     return int(exc.rv) in REFUSAL_RVS and function in _MAKES_KEY | _STARTS_USE
+
+
+def _refuses_the_use(function: str | None, mechanism: int | None, origin: str | None) -> bool:
+    """Whether CKR_KEY_FUNCTION_NOT_PERMITTED only means "I do not do this".
+
+    It may for a key that the module generated. With an imported key the module accepted the
+    use in the template, so the code breaks a promise; an unknown ``origin`` counts as that.
+    A digest has no key at all.
+
+    It also has to be the only answer so far for this function and mechanism. Once the module
+    has accepted the mechanism, it contradicts itself and stays a failure. That is known for
+    this process, for its probes (see `note_uses_in_probe`) and for the other processes of a
+    run.
+    """
+    if function not in _STARTS_USE - _WITHOUT_KEY or origin not in _GENERATES_KEY:
+        return False
+    if function is None or mechanism is None:
+        return False
+    return not was_accepted(Asked(function, mechanism), int(CKR_MECHANISM_INVALID))
+
+
+def note_uses_in_probe(path: str) -> None:
+    """Note the uses of keys that the module accepted in a probe process.
+
+    ``path`` is the report of the calls that a probe leaves for its parent. A probe that
+    crashed leaves none, so what it did before is not known.
+    """
+    try:
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return
+    rows = report.get("call_counters") if isinstance(report, dict) else None
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, list) or len(row) != 5:
+            continue
+        _module, function, code, _count, mechanism = row
+        started = isinstance(function, str) and function in _STARTS_USE
+        if started and type(code) is int and code == CKR_OK and type(mechanism) is int:
+            note_accepted(Asked(function, mechanism))
 
 
 def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict | None:
@@ -112,6 +167,7 @@ def refused_call_line(exc: CkrAssertionError, offered: bool | None) -> str:
         "mechanism": exc.mechanism,
         "rv": int(exc.rv),
         "offered": offered,
+        "key_made_by": getattr(exc, "key_made_by", None),
     }
     return _REFUSED_CALL_MARKER + json.dumps(facts)
 
@@ -135,6 +191,7 @@ def refused_call_from(stdout: str) -> CkrAssertionError | None:
     # The key of the probe is unknown here, so only a mechanism as a whole can contradict.
     exc.accepted_before = was_accepted(Asked(function, mechanism, (_ANOTHER_PROCESS,)), rv)
     setattr(exc, "offered", facts.get("offered"))
+    setattr(exc, "key_made_by", facts.get("key_made_by"))
     return exc if is_clean_refusal(exc) else None
 
 

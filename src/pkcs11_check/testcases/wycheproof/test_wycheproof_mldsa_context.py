@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
@@ -244,9 +245,10 @@ def test_mldsa_context(vec_id: str, vec: dict[str, Any], p11_module_session: Any
                 kind="crypto",
             )
             mismatched = False
-        assert not mismatched, (
-            f"ML-DSA signature over a non-empty context verified under the empty "
-            f"context -- context not bound [{vec_id}]"
+        require_rejected(
+            mismatched,
+            what="a signature made under another context",
+            mechanism="CKM_ML_DSA",
         )
     finally:
         destroy_quietly(rs.raw, rs.sh, priv)

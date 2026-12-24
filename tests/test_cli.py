@@ -992,6 +992,36 @@ class TestTestCommand:
         assert seen[0].count("--ckr-strict") == 1
         assert "--ckr-strict" not in seen[1]
 
+    @pytest.mark.parametrize(
+        ("args", "env", "told"),
+        [
+            ([], None, True),
+            ([], "", True),
+            (["--so-pin", ""], "5678", True),
+            (["--so-pin", "5678"], None, False),
+            ([], "5678", False),
+        ],
+    )
+    def test_a_run_without_an_so_pin_says_what_it_skips(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        args: list[str],
+        env: str | None,
+        told: bool,
+    ) -> None:
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        monkeypatch.delenv("P11TEST_SO_PIN", raising=False)
+        if env is not None:
+            monkeypatch.setenv("P11TEST_SO_PIN", env)
+        monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", lambda *_a, **_k: 0)
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(test_cmd, "discover_pytest_units", lambda *_a, **_k: ["test_alpha.py"])
+        result = runner.invoke(app, ["test", "--module", str(module), "--isolation", "file", *args])
+        assert result.exit_code == 0, result.output
+        assert ("No SO PIN" in result.output) is told, result.output
+
     def test_test_bad_pin_fails_fast_without_running_units(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -12753,7 +12783,8 @@ def test_cli_none_failed_stream_replace_skips_restored_write_through_by_identity
     def _replace_and_alias(src: object, dst: object, *args: object, **kwargs: object) -> None:
         nonlocal aliased
         orig_os_replace(src, dst, *args, **kwargs)  # type: ignore[arg-type]
-        if not aliased and os.path.realpath(os.fspath(dst)) == os.path.realpath(provisioning):
+        restored = os.path.realpath(os.fspath(dst)) == os.path.realpath(provisioning)
+        if armed["on"] and not aliased and restored:
             aliased = True
             h2.unlink(missing_ok=True)
             os.link(provisioning, h2)
@@ -13127,7 +13158,8 @@ def test_cli_none_failed_stream_replace_zero_ino_aliased_paths_write_through(
     def _replace_and_alias(src: object, dst: object, *args: object, **kwargs: object) -> None:
         nonlocal aliased
         orig_os_replace(src, dst, *args, **kwargs)  # type: ignore[arg-type]
-        if not aliased and os.path.realpath(os.fspath(dst)) == os.path.realpath(provisioning):
+        restored = os.path.realpath(os.fspath(dst)) == os.path.realpath(provisioning)
+        if armed["on"] and not aliased and restored:
             aliased = True
             h2.unlink(missing_ok=True)
             os.link(provisioning, h2)

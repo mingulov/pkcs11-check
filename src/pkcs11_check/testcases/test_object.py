@@ -76,6 +76,7 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._rsa_export import rsa_public_key_from_attrs_or_xfail
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -347,9 +348,15 @@ class TestKeyPairAttributes:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_rsa_public_exponent(self, p11_raw_session: Any) -> None:
-        """RSA public exponent is readable and typical value."""
+        """The reported RSA public exponent is the one that was requested."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        requested = 65537
+        pub, priv = gen_rsa_keypair_or_xfail(
+            rs,
+            2048,
+            KeyUse.SIGN,
+            public_attrs={CKA_PUBLIC_EXPONENT: requested.to_bytes(3, "big")},
+        )
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_PUBLIC_EXPONENT])
             exp = attr_or_record(
@@ -360,8 +367,14 @@ class TestKeyPairAttributes:
                 inherit_mechanism=False,
             )
             if exp is not MISSING_ATTRIBUTE:
-                exp_int = int.from_bytes(exp, "big")
-                assert exp_int in (3, 17, 65537)  # Common RSA exponents
+                assert_correct(
+                    actual=int.from_bytes(exp, "big"),
+                    expected=requested,
+                    label="CKA_PUBLIC_EXPONENT:RSA-public",
+                    operation="C_GetAttributeValue",
+                    kind="metadata",
+                    mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -564,8 +577,12 @@ class TestKeyImportExport:
                 )
                 raise
             try:
+                with use_of_imported_key("RSA public key"):
+                    verified = verify_single(
+                        rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig
+                    )
                 assert_correct(
-                    actual=verify_single(rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig),
+                    actual=verified,
                     expected=True,
                     label="imported RSA public key signature",
                     operation="C_Verify",

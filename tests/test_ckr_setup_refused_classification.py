@@ -930,7 +930,7 @@ def test_grouped_buffer_measurement_credits_target_context_when_it_runs(
 ) -> None:
     """Fix round 1 positive control: a ran-and-deviated target IS grouped by context."""
     context = "C_WrapKey undersized output buffer guard"
-    stdout = "CKR:0x00000000\nGUARD_OVERWRITTEN:0\nRETURNED_COUNT:1\nOK\n"
+    stdout = "CKR:0x00000006\nGUARD_OVERWRITTEN:0\nRETURNED_COUNT:1\nOK\n"
     assert_xfails(raw_buffer._check_buffer_probe, 0, stdout, "", context=context)
     groups = _grouped_parent_records(
         tmp_path,

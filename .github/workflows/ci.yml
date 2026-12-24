@@ -412,3 +412,79 @@ jobs:
           python="$(uv run --no-sync -- python -c "import sys; print(sys.executable)")"
           uv pip install --python "$python" --reinstall --no-deps "$dist"/pkcs11_check-*.whl
           uv run --no-sync -- python scripts/check_profile_wheel.py
+
+  provider-tessera:
+    # A strict token in software: TesseraHSM with its own simulator. It refuses
+    # most key imports, so it shows tests that blame a correct but strict token.
+    # Runs every test except the Wycheproof and ACVP vector files. TesseraHSM is
+    # MIT licensed; it is built from a pinned commit and not published.
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TESSERA_COMMIT: 317884dbf6f27105ff9f5f55526670bc78530f07
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --frozen --extra dev
+      - name: Restore the module build
+        id: build
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/tessera-build
+          key: tessera-${{ runner.os }}-${{ runner.arch }}-${{ env.TESSERA_COMMIT }}-${{ hashFiles('.github/tessera/Cargo.lock', '.github/tessera/build.sh') }}
+      - name: Build the module and its simulator
+        if: steps.build.outputs.cache-hit != 'true'
+        run: |
+          attempt=0
+          until sudo apt-get update && sudo apt-get install -y cmake pkg-config \
+              clang libclang-dev libssl-dev libbsd-dev; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 5 ]; then exit 1; fi
+            sleep 30
+          done
+          bash .github/tessera/build.sh "$HOME/tessera-build"
+      - name: Save the module build
+        if: steps.build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/tessera-build
+          key: ${{ steps.build.outputs.cache-primary-key }}
+      - name: Cache the other test data
+        uses: actions/cache@v5
+        with:
+          path: ~/.local/share/pkcs11-check/data
+          key: testdata-cctv-limbo-${{ hashFiles('src/pkcs11_check/testcases/data/sources.toml') }}
+      - name: Fetch the pinned CCTV and x509-limbo data
+        run: |
+          uv run pkcs11-check fetch-data cctv
+          uv run pkcs11-check fetch-data x509-limbo
+      - name: Check that the token starts
+        run: |
+          bash .github/tessera/with-token.sh "$HOME/tessera-build" \
+            uv run pkcs11-check doctor --pin 1234 \
+            --module "$HOME/tessera-build/tsra_pkcs11.so"
+      - name: Run all tests except the Wycheproof and ACVP files
+        # The token state is in RAM (with-token.sh). The run fails while a known
+        # finding exists, so the gate judges the review of the known findings.
+        env:
+          P11TEST_DISABLED_TESTS_FILE: .github/tessera/left-out-tests.txt
+        run: |
+          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") test"
+          grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
+          results="$RUNNER_TEMP/tessera/results.json"
+          status=0
+          bash .github/tessera/with-token.sh "$HOME/tessera-build" \
+            uv run pkcs11-check test \
+            --module "$HOME/tessera-build/tsra_pkcs11.so" \
+            --pin 1234 \
+            --timeout 120 \
+            --isolation auto \
+            --marker "not (wycheproof or acvp)" \
+            --output json --output-file "$results" \
+            --expected-failures .github/tessera/expected-failures.toml || status=$?
+          uv run python scripts/check_gate_results.py "$results" \
+            --exit-code "$status" --min-total 7200 --min-passed 2850

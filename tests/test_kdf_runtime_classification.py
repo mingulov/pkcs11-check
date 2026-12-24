@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac as hmac_mod
 from collections.abc import Callable, Generator
 from types import SimpleNamespace
 from typing import Any
@@ -11,7 +12,14 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.raw.types_std import CKA_EC_POINT, CKA_VALUE, CKM_SHA3_224_KEY_DERIVE
+from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.types_std import (
+    CKA_EC_POINT,
+    CKA_VALUE,
+    CKM_SHA3_224_KEY_DERIVE,
+    CKR_OK,
+    CKR_TEMPLATE_INCONSISTENT,
+)
 from pkcs11_check.testcases import _ec_export, test_kdf
 from pkcs11_check.testcases._ec_export import ConventionalECPoint
 from tests._attribute_access_guard import analyze_file
@@ -106,10 +114,68 @@ def _configure_sha3_runtime(
     return read_handles, destroyed
 
 
+#: RFC 5869 with SHA-256, IKM 00..1f, salt "salt", info "info", 32 bytes.
+_OKM = bytes.fromhex("64cc2a23b7a1da4310420350405fdf5d632cb9bda3700d753e96cbcfeb81d449")
+
+
+def _run_hkdf(
+    monkeypatch: pytest.MonkeyPatch,
+    key: bytes,
+    *,
+    readable: bool,
+    refuses: int | None = None,
+    hmac: bool = True,
+) -> list[int]:
+    """Run the HKDF test on a module that derives ``key``. Returns the keys left over."""
+    alive = [11]
+
+    def derive(*_a: Any, **_k: Any) -> int:
+        if refuses is not None and len(alive) == 2:
+            expect_rv(refuses, CKR_OK, operation="C_DeriveKey")
+        alive.append(alive[-1] + 1)
+        return alive[-1]
+
+    monkeypatch.setattr(test_kdf, "_import_generic_secret", lambda *_a, **_k: 11)
+    monkeypatch.setattr(test_kdf, "derive_key", derive)
+    monkeypatch.setattr(
+        test_kdf, "read_attributes", lambda *_a: {CKA_VALUE: key} if readable else {}
+    )
+    monkeypatch.setattr(
+        test_kdf, "sign_single", lambda _r, _s, _k, _m, data: hmac_mod.digest(key, data, "sha256")
+    )
+    monkeypatch.setattr(test_kdf, "destroy_quietly", lambda _r, _s, handle: alive.remove(handle))
+    session = _session()
+    session.has_mechanism = lambda name: hmac or not name.endswith("_HMAC")
+    try:
+        test_kdf.TestHKDF().test_hkdf_derive_basic(session)
+    finally:
+        assert alive == []
+    return alive
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_hkdf_key_is_compared_with_the_rfc(monkeypatch: pytest.MonkeyPatch, readable: bool) -> None:
+    _run_hkdf(monkeypatch, _OKM, readable=readable)
+    assert [r.reason for r in C.get_records()] == ([] if readable else ["not_operational"])
+    with pytest.raises(pytest.fail.Exception, match="does not match known answer"):
+        _run_hkdf(monkeypatch, _OKM[:-1] + b"\x00", readable=readable)
+
+
+def test_hkdf_key_that_can_neither_be_read_nor_used_is_no_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refusal = int(CKR_TEMPLATE_INCONSISTENT)
+    _run_hkdf(monkeypatch, _OKM, readable=False, refuses=refusal)
+    _run_hkdf(monkeypatch, _OKM, readable=False, hmac=False)
+    assert {r.reason for r in C.get_records()} == {"not_operational"}
+
+
 def test_hkdf_missing_derived_value_records_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     destroyed: list[int] = []
+    session = _session()
+    session.has_mechanism = lambda name: not name.endswith("_HMAC")
     monkeypatch.setattr(test_kdf, "_import_generic_secret", lambda *_a, **_k: 11)
     monkeypatch.setattr(test_kdf, "derive_key", lambda *_a, **_k: 12)
     monkeypatch.setattr(test_kdf, "read_attributes", lambda *_a, **_k: {})
@@ -117,7 +183,7 @@ def test_hkdf_missing_derived_value_records_and_cleans_up(
         test_kdf, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle)
     )
 
-    test_kdf.TestHKDF().test_hkdf_derive_basic(_session())
+    test_kdf.TestHKDF().test_hkdf_derive_basic(session)
 
     assert destroyed == [11, 12]
     records = C.get_records()
@@ -693,8 +759,10 @@ def test_sha3_missing_derived_value_records_and_cleans_up(
         test_kdf, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle)
     )
 
+    session = _session()
+    session.has_mechanism = lambda name: not name.endswith("_HMAC")
     test_kdf.TestSHA3ShakeKeyDerive().test_derive_produces_key(
-        _session(), "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
+        session, "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
     )
 
     assert destroyed == [32, 31]
@@ -710,8 +778,10 @@ def test_sha3_missing_derived_value_drops_stale_active_mechanism(
     monkeypatch.setattr(test_kdf, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(test_kdf, "destroy_quietly", lambda *_a: None)
 
+    session = _session()
+    session.has_mechanism = lambda name: not name.endswith("_HMAC")
     test_kdf.TestSHA3ShakeKeyDerive().test_derive_produces_key(
-        _session(), "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
+        session, "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
     )
 
     record = C.get_records()[0]

@@ -203,6 +203,17 @@ def generated_instead(
     return key
 
 
+def readable_key(
+    rs: Any, *, key_type: int, size: int, attrs: Mapping[Any, Any] | None = None
+) -> tuple[int, bytes] | None:
+    """A generated key and its value, or None if the module does not give that."""
+    try:
+        return _generate_readable(rs.raw, rs.sh, key_type, size, attrs or {})
+    except _WrongSizeError as wrong:
+        _report_size(*wrong.found)
+        raise
+
+
 def readable_instead(
     rs: Any,
     exc: BaseException,
@@ -214,11 +225,7 @@ def readable_instead(
     """Like `generated_instead`, for a test that compares with its own calculation."""
     if not isinstance(exc, CkrAssertionError) or not import_refused(exc):
         return None
-    try:
-        made = _generate_readable(rs.raw, rs.sh, key_type, size, attrs or {})
-    except _WrongSizeError as wrong:
-        _report_size(*wrong.found)
-        raise
+    made = readable_key(rs, key_type=key_type, size=size, attrs=attrs)
     if made is not None:
         _note(exc.rv)
     return made

@@ -26,6 +26,7 @@ from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
 from pkcs11_check.core.report_log import F11_CONTRACT_VERSION
+from pkcs11_check.provenance import data_commit
 from pkcs11_check.report import health
 from pkcs11_check.report.capability import in_range_counts, render_capability_gaps
 from pkcs11_check.report.sanitize import sanitize_line, summarize_crash, truncate_ckr_list
@@ -96,11 +97,29 @@ def _provenance_line(provenance: dict[str, Any] | None) -> str:
     data = provenance.get("test_data")
     if isinstance(data, list) and data:
         handles = ", ".join(
-            f"{d.get('name')}@{(d.get('commit') or '')[:8]}" for d in data if d.get("name")
+            _data_handle(d) for d in data if d.get("name") and d.get("present") is not False
         )
         if handles:
             parts.append(f"data: {handles}")
+    else:
+        parts.append("data: not recorded")
     return " | ".join(parts)
+
+
+def _data_handle(entry: dict[str, Any]) -> str:
+    """Name one data set by the commit that was fetched, never by the pinned one."""
+    name = entry["name"]
+    used = entry.get("used_commits")
+    commits = used if isinstance(used, list) else [data_commit(entry)]
+    if not commits:
+        return f"{name} (not used by this run)"
+    known = [str(commit)[:8] for commit in commits if commit]
+    if not known:
+        return f"{name} (commit not recorded)"
+    handle = f"{name} mixed ({', '.join(known)})" if len(known) > 1 else f"{name}@{known[0]}"
+    if len(known) < len(commits):
+        handle += " (commit not recorded for some results)"
+    return handle
 
 
 def _top_params(param_breakdown: dict[str, int], top: int = 5) -> str:

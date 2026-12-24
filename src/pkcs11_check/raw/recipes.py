@@ -24,7 +24,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
-from .known_state import KeyRules, key_facts, key_for, key_rules
+from .known_state import KeyRules, key_facts, key_for, key_rules, made_by
 from .metadata_std import MECHANISM_NAMES
 from .pack import (
     PackedMechanism,
@@ -453,6 +453,20 @@ def _init_or_recover(
     if rv == CKR_OK:
         _note_operation_started(session, operation)
     return rv
+
+
+def _expect_started(
+    rv: int, key: int, context: str | None = None, operation: str | None = None
+) -> None:
+    """The start of an operation with ``key`` must succeed; an error says who made the key.
+
+    It is judged after the test, when the key may be gone.
+    """
+    try:
+        expect_rv(rv, CKR_OK, context=context, operation=operation)
+    except CkrAssertionError as exc:
+        setattr(exc, "key_made_by", made_by(key))
+        raise
 
 
 def _resolve_mech(
@@ -1291,7 +1305,7 @@ def encrypt_single(
         lambda: raw.C_EncryptInit(session, mech.byref(), key),
         operation="C_EncryptInit",
     )
-    expect_rv(rv, CKR_OK, context="C_EncryptInit", operation="C_EncryptInit")
+    _expect_started(rv, key, context="C_EncryptInit", operation="C_EncryptInit")
     in_buf = to_ubyte_buf(plaintext)
     hint = output_size_hint or ((len(plaintext) + output_overhead) if output_overhead > 0 else 0)
     try:
@@ -1335,7 +1349,7 @@ def sign_single(
         lambda: raw.C_SignInit(session, mech.byref(), key),
         operation="C_SignInit",
     )
-    expect_rv(rv, CKR_OK, operation="C_SignInit")
+    _expect_started(rv, key, operation="C_SignInit")
     in_buf = to_ubyte_buf(data)
     try:
         return _two_call_output(
@@ -1383,7 +1397,7 @@ def decrypt_single(
         lambda: raw.C_DecryptInit(session, mech.byref(), key),
         operation="C_DecryptInit",
     )
-    expect_rv(rv, CKR_OK, context="C_DecryptInit", operation="C_DecryptInit")
+    _expect_started(rv, key, context="C_DecryptInit", operation="C_DecryptInit")
     in_buf = to_ubyte_buf(ciphertext)
     try:
         return _two_call_output(
@@ -1422,7 +1436,7 @@ def verify_single(
         lambda: raw.C_VerifyInit(session, mech.byref(), key),
         operation="C_VerifyInit",
     )
-    expect_rv(rv, CKR_OK, operation="C_VerifyInit")
+    _expect_started(rv, key, operation="C_VerifyInit")
 
     data_buf = to_ubyte_buf(data)
     sig_buf = to_ubyte_buf(signature)
@@ -1464,7 +1478,7 @@ def sign_recover_single(
     )
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_SignRecover not supported by this module")
-    expect_rv(rv, CKR_OK)
+    _expect_started(rv, key)
     in_buf = to_ubyte_buf(data)
     return _two_call_output(raw, "C_SignRecover", session, in_buf, len(data))
 
@@ -1494,7 +1508,7 @@ def verify_recover_single(
     )
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_VerifyRecover not supported by this module")
-    expect_rv(rv, CKR_OK)
+    _expect_started(rv, key)
     sig_buf = to_ubyte_buf(signature)
     rec_len = CK_ULONG(0)
     rv = raw.C_VerifyRecover(session, sig_buf, len(signature), None, byref(rec_len))
@@ -2532,6 +2546,13 @@ def _note_repeating_search() -> None:
         note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_FindObjects")
 
 
+def _found_count(reported: int, capacity: int) -> int:
+    """PKCS #11 v3.2 §5.7.8: at most ulMaxObjectCount handles are returned."""
+    if reported > capacity:
+        raise AssertionError(f"C_FindObjects reported count {reported} above capacity {capacity}")
+    return reported
+
+
 def find_objects(
     raw: RawPKCS11,
     session: int,
@@ -2559,10 +2580,10 @@ def find_objects(
     result: list[int] = []
     try:
         while len(result) < max_count:
-            found = CK_ULONG(0)
-            rv = raw.C_FindObjects(session, handles, max_count - len(result), byref(found))
+            found, room = CK_ULONG(0), max_count - len(result)
+            rv = raw.C_FindObjects(session, handles, room, byref(found))
             expect_rv(rv, CKR_OK, operation="C_FindObjects")
-            page = handles[: found.value]
+            page = handles[: _found_count(found.value, room)]
             if set(page) <= set(result):
                 if page:
                     _note_repeating_search()
@@ -2706,11 +2727,7 @@ def _walk_object_search(
             found = CK_ULONG(0)
             rv = raw.C_FindObjects(session, handles, page_size, byref(found))
             expect_rv(rv, CKR_OK, operation="C_FindObjects")
-            raw_count = int(found.value)
-            if raw_count > page_size:
-                raise AssertionError(
-                    f"C_FindObjects reported count {raw_count} above capacity {page_size}"
-                )
+            raw_count = _found_count(found.value, page_size)
             if raw_count == 0 or sufficient([int(handles[i]) for i in range(raw_count)]):
                 break
         else:
@@ -3438,7 +3455,7 @@ def sign_multipart(
         lambda: raw.C_SignInit(session, mech.byref(), key),
         operation="C_SignInit",
     )
-    expect_rv(rv, CKR_OK, operation="C_SignInit")
+    _expect_started(rv, key, operation="C_SignInit")
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
         rv = raw.C_SignUpdate(session, in_buf, len(chunk))
@@ -3467,7 +3484,7 @@ def verify_multipart(
         lambda: raw.C_VerifyInit(session, mech.byref(), key),
         operation="C_VerifyInit",
     )
-    expect_rv(rv, CKR_OK)
+    _expect_started(rv, key)
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
         rv = raw.C_VerifyUpdate(session, in_buf, len(chunk))

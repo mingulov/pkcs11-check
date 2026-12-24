@@ -64,13 +64,29 @@ def test_guard_overwrite_fails_even_with_expected_ckr() -> None:
         )
 
 
+@pytest.mark.parametrize("returned", [0, 1, 32], ids=["none", "truncated", "all-claimed"])
+def test_success_for_a_buffer_that_is_too_small_fails(returned: int) -> None:
+    """CKR_OK promises the whole output, which the declared size cannot hold."""
+    fields = {"CKR": "0x00000000", "GUARD_OVERWRITTEN": "0", "RETURNED_COUNT": str(returned)}
+    with pytest.raises(pytest.fail.Exception, match="does not fit the declared size"):
+        classify_buffer_measurement(fields, context="C_Digest")
+    (item,) = get_records()
+    assert (item.reason, item.kind) == ("self_contradiction", "lifecycle")
+
+
+def test_another_refusal_of_a_buffer_that_is_too_small_is_a_deviation() -> None:
+    fields = {"CKR": "0x00000006", "GUARD_OVERWRITTEN": "0", "RETURNED_COUNT": "1"}
+    with pytest.raises(pytest.xfail.Exception, match="instead of expected"):
+        classify_buffer_measurement(fields, context="C_Digest")
+
+
 def test_clean_wrong_ckr_does_not_hide_retry_failure() -> None:
     """A retry failure outranks an initial clean CKR deviation."""
     with pytest.raises(pytest.fail.Exception, match="retry|count"):
         classify_buffer_measurement(
             {
                 "INITIAL_COUNT": "210",
-                "CKR": "0x00000000",
+                "CKR": "0x00000006",
                 "RETURNED_COUNT": "210",
                 "GUARD_OVERWRITTEN": "0",
                 "RETRY_CKR": "0x00000006",
@@ -266,7 +282,7 @@ def test_missing_terminal_incomplete_controls_provider_deviation() -> None:
     with pytest.raises(pytest.fail.Exception, match="complete OK measurement"):
         raw_buffer._check_buffer_probe(
             0,
-            "CKR:0x00000000\n"
+            "CKR:0x00000006\n"
             "INITIAL_COUNT:16\n"
             "RETURNED_COUNT:16\n"
             "GUARD_OVERWRITTEN:0\n"

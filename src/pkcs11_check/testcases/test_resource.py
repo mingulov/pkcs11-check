@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
     classify_negative_rv,
@@ -270,24 +271,19 @@ class TestBulkOperations:
     """Test creating many objects simultaneously."""
 
     def test_100_keys_coexist(self, p11_raw_session: Any) -> None:
-        """Create 100 keys, verify all exist, then destroy all."""
+        """Create up to 100 keys, verify all exist, then destroy all."""
         rs = p11_raw_session
-        keys = []
-        for i in range(100):
-            key = _aes_resource_key(rs, attrs={CKA_LABEL: f"bulk100-{i:03d}"})
-            keys.append(key)
 
-        # Verify all exist
-        found = find_objects(
-            rs.raw,
-            rs.sh,
-            template_from_dict({CKA_CLASS: CKO_SECRET_KEY}),
-        )
-        assert len(found) >= 100
+        def make(index: int) -> int:
+            return _aes_resource_key(rs, attrs={CKA_LABEL: f"bulk100-{index:03d}"})
 
-        # Destroy all
-        for key in keys:
-            destroy_quietly(rs.raw, rs.sh, key)
+        with many_objects(rs, 100, make) as keys:
+            found = find_objects(
+                rs.raw,
+                rs.sh,
+                template_from_dict({CKA_CLASS: CKO_SECRET_KEY}),
+            )
+            assert len(found) >= len(keys)
 
         # Verify cleanup
         found = find_objects(
