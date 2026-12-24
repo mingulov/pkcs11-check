@@ -641,8 +641,10 @@ def pytest_configure(config: pytest.Config) -> None:
     child_progress.begin()
 
     if profile_user_fixture_enabled(config) or config.getoption("p11_module", default=None):
-        # Local variables and arguments can be the PIN. The short style shows no arguments.
+        # Local variables and arguments can be the PIN. The short style shows no arguments;
+        # a full trace would use the long one for all functions, whatever the style is.
         config.option.showlocals = False
+        config.option.fulltrace = False
         if config.option.tbstyle in ("auto", "long"):
             config.option.tbstyle = "short"
 
