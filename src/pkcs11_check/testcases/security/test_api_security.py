@@ -1625,7 +1625,10 @@ def _table_source_attrs(probe: str, route: _TableRoute = _ECB_ROUTE) -> dict[Any
     if probe == "extractable_escalate":
         return {**base, CKA_EXTRACTABLE: False}
     if probe == "label_control":
-        return {**base, CKA_LABEL: _QC3B_LABEL_ORIGINAL}
+        # Only the label is read, so a token without exportable keys can run this one.
+        needless = (CKA_SENSITIVE, CKA_EXTRACTABLE)
+        rest = {attr: value for attr, value in base.items() if attr not in needless}
+        return {**rest, CKA_LABEL: _QC3B_LABEL_ORIGINAL}
     if probe == "value":
         return dict(base)
     raise KeyError(probe)

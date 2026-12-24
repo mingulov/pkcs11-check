@@ -264,8 +264,6 @@ class TestROTokenObjectCreation:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_VALUE: os.urandom(16),
                     CKA_TOKEN: True,
-                    CKA_SENSITIVE: False,
-                    CKA_EXTRACTABLE: True,
                 }
             )
             obj_h = CK_OBJECT_HANDLE(0)
@@ -404,8 +402,6 @@ class TestROSessionObjectsAllowed:
                     os.urandom(16),
                     attrs={
                         CKA_TOKEN: False,
-                        CKA_SENSITIVE: False,
-                        CKA_EXTRACTABLE: True,
                     },
                 )
             except AssertionError as exc:
@@ -508,8 +504,6 @@ class TestROTokenObjectMutation:
             128,
             attrs={
                 CKA_TOKEN: True,
-                CKA_EXTRACTABLE: True,
-                CKA_SENSITIVE: False,
                 CKA_LABEL: label,
             },
         )
@@ -545,8 +539,6 @@ class TestROTokenObjectMutation:
             128,
             attrs={
                 CKA_TOKEN: True,
-                CKA_EXTRACTABLE: True,
-                CKA_SENSITIVE: False,
                 CKA_LABEL: label,
             },
         )
@@ -718,8 +710,6 @@ class TestROExactCKR:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_VALUE: os.urandom(16),
                     CKA_TOKEN: True,
-                    CKA_SENSITIVE: False,
-                    CKA_EXTRACTABLE: True,
                 }
             )
             obj_h = CK_OBJECT_HANDLE(0)
