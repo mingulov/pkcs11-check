@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Iterator
 from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification
 from pkcs11_check.compliance import clear_notes, get_notes
@@ -37,6 +41,7 @@ from pkcs11_check.testcases._probes import (
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.ckr import (
     test_ckr_destructive,
+    test_ckr_dual,
     test_ckr_general,
     test_ckr_null_params,
     test_ckr_raw_buffer,
@@ -495,3 +500,83 @@ def test_absent_function_does_not_hide_another_answer(beside: str) -> None:
         _verdict(lambda: test_ckr_raw_buffer._check_buffer_probe(0, out, "", context="probe"))
         != "skip"
     )
+
+
+class _WrongOnce:
+    """A module on the host whose one named output has a wrong bit."""
+
+    def __init__(self, wrong: str) -> None:
+        self.wrong = wrong
+        self.private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.name = "AES_ECB"
+
+    def _out(self, name: str, output: bytes) -> bytes:
+        return bytes([output[0] ^ 1]) + output[1:] if name == self.wrong else output
+
+    def encrypt(self, _rs: object, _key: int, data: bytes) -> bytes:
+        cipher = Cipher(algorithms.AES(bytes(16)), modes.ECB()).encryptor()
+        return self._out(f"encrypt {data[0]}", cipher.update(data))
+
+    def decrypt(self, _rs: object, _key: int, data: bytes) -> bytes:
+        return Cipher(algorithms.AES(bytes(16)), modes.ECB()).decryptor().update(data)
+
+    def digest(self, _raw: object, _sh: int, _mechanism: int, data: bytes) -> bytes:
+        return self._out(f"digest {data.decode()}", hashlib.sha256(data).digest())
+
+    def sign(self, _raw: object, _sh: int, _key: int, _mechanism: int, data: bytes) -> bytes:
+        return self._out("sign", self.private.sign(data, padding.PKCS1v15(), hashes.SHA256()))
+
+
+@pytest.mark.parametrize(
+    ("test", "wrong", "verdict"),
+    [
+        ("encrypt_twice_succeeds", "nothing", "pass"),
+        ("encrypt_twice_succeeds", "encrypt 0", "fail"),
+        ("encrypt_twice_succeeds", "encrypt 17", "fail"),
+        ("digest_twice_succeeds", "nothing", "pass"),
+        ("digest_twice_succeeds", "digest data1", "fail"),
+        ("digest_twice_succeeds", "digest data2", "fail"),
+        ("sign_then_encrypt", "nothing", "pass"),
+        ("sign_then_encrypt", "sign", "fail"),
+        ("sign_then_encrypt", "encrypt 0", "fail"),
+    ],
+)
+def test_output_of_consecutive_operations(
+    monkeypatch: pytest.MonkeyPatch, test: str, wrong: str, verdict: str
+) -> None:
+    module = _WrongOnce(wrong)
+    for name, value in {
+        "block_cipher_or_skip": lambda _rs: module,
+        "gen_aes_key_or_xfail": lambda *_args, **_kwargs: 3,
+        "gen_rsa_keypair_or_xfail": lambda *_args, **_kwargs: (4, 5),
+        "destroy_quietly": lambda *_args: None,
+        "digest_single": module.digest,
+        "sign_single": module.sign,
+    }.items():
+        monkeypatch.setattr(test_ckr_dual, name, value)
+    monkeypatch.setattr(
+        test_ckr_dual,
+        "read_rsa_public_key_or_xfail",
+        lambda *_args, **_kwargs: module.private.public_key(),
+        raising=False,
+    )
+    rs = SimpleNamespace(
+        raw=None, sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=lambda *_args: True
+    )
+
+    wrapper = test_ckr_dual.TestOperationStateWrapper()
+    assert _verdict(lambda: getattr(wrapper, f"test_{test}")(rs)) == verdict
+    if verdict == "fail":
+        assert classification.get_records()[-1].reason == "wrong_result"
+
+
+def test_ciphertext_of_a_mode_that_cannot_decrypt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The token does not say that the mode can decrypt, so the test does not ask it to."""
+    module = _WrongOnce("nothing")
+    monkeypatch.setattr(module, "decrypt", lambda *_args: pytest.fail("decrypted"))
+    monkeypatch.setattr(test_ckr_dual, "block_cipher_or_skip", lambda _rs: module)
+    monkeypatch.setattr(test_ckr_dual, "gen_aes_key_or_xfail", lambda *_args, **_kwargs: 3)
+    monkeypatch.setattr(test_ckr_dual, "destroy_quietly", lambda *_args: None)
+    rs = SimpleNamespace(raw=None, sh=1, has_mechanism_flag=lambda *_args: False)
+
+    test_ckr_dual.TestOperationStateWrapper().test_encrypt_twice_succeeds(rs)
