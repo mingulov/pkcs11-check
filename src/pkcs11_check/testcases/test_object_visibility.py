@@ -14,14 +14,16 @@ import pytest
 from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user
 from pkcs11_check.raw.bootstrap import open_session as _raw_open_session
-from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
+from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template, template_from_dict
 from pkcs11_check.raw.recipes import (
     create_object as _raw_create_object,
 )
 from pkcs11_check.raw.recipes import (
     destroy_labeled,
+    destroy_object,
     destroy_quietly,
     find_objects,
+    find_objects_if_offered,
     read_attributes,
     set_attributes,
 )
@@ -110,6 +112,12 @@ def _find_data_by_label(raw: Any, sh: int, label: str) -> list[int]:
         attr_bytes(CKA_LABEL, label.encode("utf-8")),
     )
     return find_objects(raw, sh, tmpl)
+
+
+def _remove_data(raw: Any, sh: int, label: str) -> None:
+    """Destroy the CKO_DATA objects with a label, if the module has a search."""
+    wanted = template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label})
+    destroy_labeled(raw, sh, find_objects_if_offered(raw, sh, wanted) or (), label)
 
 
 def _find_by_label(raw: Any, sh: int, label: str) -> list[int]:
@@ -276,7 +284,7 @@ class TestTokenObjectPersistence:
                     kind="metadata",
                 )
         finally:
-            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
+            _remove_data(rs.raw, sh2, label)
             close_session_quietly(rs.raw, sh2)
 
     def test_token_object_value_preserved(self, p11_raw_session: Any, p11_config: Any) -> None:
@@ -332,7 +340,7 @@ class TestTokenObjectPersistence:
                     kind="metadata",
                 )
         finally:
-            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
+            _remove_data(rs.raw, sh2, label)
             close_session_quietly(rs.raw, sh2)
 
 
@@ -372,9 +380,7 @@ class TestPrivateVisibility:
                 close_session_quietly(rs.raw, sh_pub)
         finally:
             sh_cleanup = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
-            destroy_labeled(
-                rs.raw, sh_cleanup, _find_data_by_label(rs.raw, sh_cleanup, label), label
-            )
+            _remove_data(rs.raw, sh_cleanup, label)
             close_session_quietly(rs.raw, sh_cleanup)
 
     @pytest.mark.login_state
@@ -427,9 +433,7 @@ class TestPrivateVisibility:
                 close_session_quietly(rs.raw, sh_pub)
         finally:
             sh_cleanup = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
-            destroy_labeled(
-                rs.raw, sh_cleanup, _find_data_by_label(rs.raw, sh_cleanup, label), label
-            )
+            _remove_data(rs.raw, sh_cleanup, label)
             close_session_quietly(rs.raw, sh_cleanup)
 
     def test_private_object_visible_after_login(
@@ -469,7 +473,7 @@ class TestPrivateVisibility:
                     kind="metadata",
                 )
         finally:
-            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
+            _remove_data(rs.raw, sh2, label)
             close_session_quietly(rs.raw, sh2)
 
 
@@ -507,10 +511,8 @@ class TestCrossSessionModification:
                     close_session_quietly(rs.raw, sh_b)
             finally:
                 # Clean up by new label (may have changed)
-                destroy_labeled(
-                    rs.raw, sh_a, _find_data_by_label(rs.raw, sh_a, new_label), new_label
-                )
-                destroy_labeled(rs.raw, sh_a, _find_data_by_label(rs.raw, sh_a, label), label)
+                _remove_data(rs.raw, sh_a, new_label)
+                _remove_data(rs.raw, sh_a, label)
         finally:
             close_session_quietly(rs.raw, sh_a)
 
@@ -585,7 +587,7 @@ class TestCrossSessionModification:
                 finally:
                     close_session_quietly(rs.raw, sh_b)
             finally:
-                destroy_labeled(rs.raw, sh_a, _find_data_by_label(rs.raw, sh_a, label), label)
+                _remove_data(rs.raw, sh_a, label)
         finally:
             close_session_quietly(rs.raw, sh_a)
 
@@ -611,7 +613,7 @@ class TestCrossSessionDestruction:
                 assert len(found_before) >= 1, "Object not visible in session B before destroy"
 
                 # Destroy in A
-                rs.raw.C_DestroyObject(sh_a, h)
+                destroy_object(rs.raw, sh_a, h)
 
                 # Should be gone from B's search
                 found_after = _find_data_by_label(rs.raw, sh_b, label)
@@ -647,7 +649,7 @@ class TestCrossSessionDestruction:
                     )
                     return
 
-                rs.raw.C_DestroyObject(sh_a, h)
+                destroy_object(rs.raw, sh_a, h)
 
                 found_after = _find_data_by_label(rs.raw, sh_b, label)
                 assert len(found_after) == 0, "Destroyed session object still in session B"
@@ -712,7 +714,7 @@ class TestTokenPrivateInteraction:
             found = _find_data_by_label(rs.raw, sh2, label)
             assert len(found) >= 1, "Public token object not found in new session"
         finally:
-            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
+            _remove_data(rs.raw, sh2, label)
             close_session_quietly(rs.raw, sh2)
 
     def test_private_token_obj_persists_with_login(
@@ -759,7 +761,7 @@ class TestTokenPrivateInteraction:
                     kind="metadata",
                 )
         finally:
-            destroy_labeled(rs.raw, sh2, _find_data_by_label(rs.raw, sh2, label), label)
+            _remove_data(rs.raw, sh2, label)
             close_session_quietly(rs.raw, sh2)
 
 
@@ -967,7 +969,7 @@ class TestTokenObjectImmediateVisibility:
                 assert len(found) >= 1
 
                 # Destroy in A
-                rs.raw.C_DestroyObject(sh_a, h)
+                destroy_object(rs.raw, sh_a, h)
 
                 # Should be gone from B immediately
                 found_after = _find_data_by_label(rs.raw, sh_b, label)

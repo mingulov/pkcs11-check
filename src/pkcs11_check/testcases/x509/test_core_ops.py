@@ -21,6 +21,7 @@ from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import attr_bytes, template
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_object,
     destroy_quietly,
     find_objects,
     read_attributes,
@@ -467,7 +468,7 @@ class TestCertificateDestroy:
             interface_version=p11_interface_version,
             extra_attrs={CKA_TOKEN: False, CKA_LABEL: label},
         )
-        rs.raw.C_DestroyObject(rs.sh, h)
+        destroy_object(rs.raw, rs.sh, h)
 
         tmpl = template(attr_bytes(CKA_LABEL, label.encode("utf-8")))
         found = find_objects(rs.raw, rs.sh, tmpl)

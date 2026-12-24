@@ -42,6 +42,7 @@ from pkcs11_check.raw.recipes import (
     digest_single,
     encrypt_single,
     find_objects,
+    find_objects_if_offered,
     gen_aes_key,
     gen_rsa_keypair,
     generate_random,
@@ -2726,7 +2727,8 @@ class TestPublicSessionRestrictions:
                 destroy_labeled(
                     rs.raw,
                     s1,
-                    find_objects(rs.raw, s1, template_from_dict({CKA_LABEL: label})),
+                    find_objects_if_offered(rs.raw, s1, template_from_dict({CKA_LABEL: label}))
+                    or (),
                     label,
                 )
             close_session_quietly(rs.raw, s1)
@@ -2749,7 +2751,7 @@ class TestPublicSessionRestrictions:
         s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
             try:
-                create_object(
+                created = create_object(
                     rs.raw,
                     s1,
                     {
@@ -2774,14 +2776,7 @@ class TestPublicSessionRestrictions:
                 )
                 raise
 
-            # Cleanup
-            tmpl = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl), label)
+            destroy_quietly(rs.raw, s1, created)
         finally:
             close_session_quietly(rs.raw, s1)
 

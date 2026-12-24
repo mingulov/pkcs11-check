@@ -20,6 +20,7 @@ from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     create_object,
     destroy_labeled,
+    destroy_object,
     destroy_quietly,
     find_object_witnesses,
     find_objects,
@@ -393,7 +394,7 @@ class TestDataObjectDestroy:
                 CKA_TOKEN: False,
             },
         )
-        rs.raw.C_DestroyObject(rs.sh, h)
+        destroy_object(rs.raw, rs.sh, h)
         found = _search_by_label(rs.raw, rs.sh, label)
         assert len(found) == 0
 
@@ -416,7 +417,7 @@ class TestDataObjectDestroy:
             handles.append(h)
 
         for h in handles:
-            rs.raw.C_DestroyObject(rs.sh, h)
+            destroy_object(rs.raw, rs.sh, h)
 
         for lbl in labels:
             found = _search_by_label(rs.raw, rs.sh, lbl)

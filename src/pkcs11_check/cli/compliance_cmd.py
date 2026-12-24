@@ -9,6 +9,7 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
@@ -34,8 +35,11 @@ def compliance_report_command(
     slot: int = typer.Option(0, "--slot", "-s", min=0, help="Slot index to probe"),
 ) -> None:
     """Generate machine-readable PKCS#11 compliance report."""
+    if output not in ("json", "summary"):
+        console.print(f"[red]Error:[/red] Unknown output format: {output!r}")
+        raise typer.Exit(code=2)
     if not module.exists():
-        console.print(f"[red]Error:[/red] Module not found: {module}")
+        console.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")
         raise typer.Exit(code=3)
 
     # An explicitly requested results file is read and shape-checked once,
@@ -49,15 +53,17 @@ def compliance_report_command(
         try:
             results_present = results.exists()
         except OSError as exc:
-            console.print(f"[red]Error:[/red] cannot read results file {results}: {exc}")
+            console.print(
+                "[red]Error:[/red] cannot read results file " + escape(f"{results}: {exc}")
+            )
             raise typer.Exit(code=2) from exc
         if not results_present:
-            console.print(f"[red]Error:[/red] Results file not found: {results}")
+            console.print(f"[red]Error:[/red] Results file not found: {escape(str(results))}")
             raise typer.Exit(code=2)
         try:
             validated_results = validate_results_input(results)
         except ValueError as exc:
-            console.print(f"[red]Error:[/red] {exc}")
+            console.print(f"[red]Error:[/red] {escape(str(exc))}")
             raise typer.Exit(code=2) from exc
 
     # H-11: probe via info's spawn helper, like every sibling command. The
@@ -66,10 +72,10 @@ def compliance_report_command(
     try:
         probe = _run_isolated(collect_compliance_module_probe, str(module), interface, slot)
     except InfoQueryCrashError as exc:
-        console.print(f"[red]Error:[/red] {exc}")
+        console.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=3) from exc
     except InfoQueryError as exc:
-        console.print(f"[red]Error loading module:[/red] {exc}")
+        console.print(f"[red]Error loading module:[/red] {escape(str(exc))}")
         raise typer.Exit(code=3) from exc
 
     try:
@@ -81,16 +87,17 @@ def compliance_report_command(
             test_results_payload=validated_results,
         )
     except ValueError as exc:
-        console.print(f"[red]Error:[/red] {exc}")
+        console.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
 
     if output == "json":
         typer.echo(json.dumps(report, indent=2))
-    elif output == "summary":
-        _print_summary(report)
     else:
-        console.print(f"[red]Error:[/red] Unknown output format: {output!r}")
-        raise typer.Exit(code=2)
+        _print_summary(report)
+    if error := report["mechanisms_error"]:
+        # The rest of the report stands, but nobody may read it as an answer of the module.
+        typer.echo(f"Error: the mechanisms are not known: {error}", err=True)
+        raise typer.Exit(code=2 if probe.get("slot_missing") else 3)
 
 
 def _print_summary(report: dict[str, object]) -> None:
@@ -98,7 +105,7 @@ def _print_summary(report: dict[str, object]) -> None:
     agg: dict[str, object] = report.get("aggregate", {})  # type: ignore[assignment]
 
     console.print("\n[bold]PKCS#11 Compliance Report[/bold]")
-    console.print(f"  Module: {report.get('module', 'unknown')}")
+    console.print(f"  Module: {escape(str(report.get('module', 'unknown')))}")
     console.print(f"  Interface: v{report.get('interface_version', '?')}")
     console.print(f"  Timestamp: {report.get('timestamp', '?')}")
 
@@ -131,7 +138,10 @@ def _print_summary(report: dict[str, object]) -> None:
     # Mechanism summary
     mechs_sup = agg.get("mechanisms_supported", 0)
     mechs_total = agg.get("mechanisms_total", 0)
-    console.print(f"\n[bold]Mechanisms:[/bold] {mechs_sup}/{mechs_total} supported")
+    if error := report.get("mechanisms_error"):
+        console.print(f"\n[bold]Mechanisms:[/bold] unknown, {escape(str(error))}")
+    else:
+        console.print(f"\n[bold]Mechanisms:[/bold] {mechs_sup}/{mechs_total} supported")
 
     mechanisms: dict[str, str] = report.get("mechanisms", {})  # type: ignore[assignment]
     mech_table = Table(show_header=True)
@@ -140,12 +150,15 @@ def _print_summary(report: dict[str, object]) -> None:
     for name, status in sorted(mechanisms.items()):
         style = "green" if status == "SUPPORTED" else "dim"
         mech_table.add_row(name, f"[{style}]{status}[/{style}]")
-    console.print(mech_table)
+    if not error:
+        console.print(mech_table)
 
     # Function summary
     funcs_tested = agg.get("functions_tested", 0)
     funcs_total = agg.get("functions_total", 0)
-    console.print(f"\n[bold]Functions:[/bold] {funcs_tested}/{funcs_total} tested")
+    gap = report.get("coverage_gap")
+    more = f" or more: {escape(str(gap))}" if gap else ""
+    console.print(f"\n[bold]Functions:[/bold] {funcs_tested}/{funcs_total} tested{more}")
 
     functions: dict[str, dict[str, object]] = report.get("functions", {})  # type: ignore[assignment]
     func_table = Table(show_header=True)
@@ -197,6 +210,6 @@ def _print_summary(report: dict[str, object]) -> None:
     if notes:
         console.print(f"\n[bold]Compliance Notes:[/bold] {len(notes)}")
         for n in notes[:10]:
-            console.print(f"  [{n.get('level', '?')}] {n.get('description', '')}")
+            console.print(f"  [{n.get('level', '?')}] {n.get('description', '')}", markup=False)
         if len(notes) > 10:
             console.print(f"  ... and {len(notes) - 10} more")

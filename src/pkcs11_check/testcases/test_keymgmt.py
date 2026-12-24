@@ -539,7 +539,6 @@ class TestKeyWrapUnwrap:
     def test_wrap_unwrap_roundtrip(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Wrap and unwrap a key, verify material is preserved."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("CKM_AES_KEY_WRAP not supported")
         key_bytes = bytes(range(16))

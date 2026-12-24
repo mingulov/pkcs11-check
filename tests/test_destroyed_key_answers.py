@@ -34,7 +34,7 @@ def _read(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
         expect_rv(rv, OK, operation="C_GetAttributeValue")
 
     monkeypatch.setattr("pkcs11_check.raw.recipes.read_attributes", read)
-    rs: Any = SimpleNamespace(raw=None, sh=1)
+    rs: Any = SimpleNamespace(raw=SimpleNamespace(C_DestroyObject=lambda *_a: OK), sh=1)
     test_resource.TestUseAfterDestroy().test_read_attribute_after_destroy(rs)
 
 

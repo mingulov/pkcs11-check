@@ -191,8 +191,9 @@ pkcs11-check compare-results baseline/results.json candidate/results.json --outp
 
 Read both original exit statuses and both reports. Look for
 `verdict` equal to `no-regressions` **and** `incomplete` equal to `false`.
-An incomplete comparison can exit successfully. `compare-results` compares
-targets. A file can still pass after one of its cases disappears. Check
+An incomplete comparison can exit successfully. `compare-results` lists
+tests that disappeared (`missing_tests` in JSON) without failing for them,
+and needs the `report.jsonl` of both runs to name them. Check
 the preview in `selected.txt` against the call records in `report.jsonl`
 for each build. A listed case may never reach the operation. For vector
 tests, compare the input IDs and the outputs actually checked.

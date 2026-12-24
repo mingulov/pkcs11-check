@@ -17,6 +17,7 @@ from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     find_objects,
+    find_objects_if_offered,
     read_attributes,
     set_attributes,
 )
@@ -809,8 +810,8 @@ class TestSetAttributePositive:
             # returned CKR_OK; a rejected positive mutation cannot prove search.
             if not setter_rejected:
                 tmpl = template(attr_bytes(CKA_LABEL, b"after"))
-                found = find_objects(rs.raw, rs.sh, tmpl)
-                if len(found) < 1:
+                found = find_objects_if_offered(rs.raw, rs.sh, tmpl)
+                if found is not None and len(found) < 1:
                     hard_results.append(
                         record_as(
                             "wrong_result",

@@ -23,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_INITIALIZED,
@@ -149,6 +150,25 @@ def test_a_module_that_takes_no_key_at_all_shows_nothing(
 ) -> None:
     refusal = int(CKR_TEMPLATE_INCONSISTENT)
     assert _run(monkeypatch, _Module(refusal=refusal), 8, plain=refusal) == "xfail"
+
+
+@pytest.mark.parametrize(("worked_before", "verdict"), [(False, "pass"), (True, "fail")])
+def test_a_module_without_a_search_still_creates_the_object(
+    monkeypatch: pytest.MonkeyPatch, worked_before: bool, verdict: str
+) -> None:
+    module = _Module()
+    answers = module.C_FindObjectsInit
+    calls: list[int] = []
+
+    def search(*args: Any) -> int:
+        calls.append(1)
+        if worked_before and len(calls) == 1:
+            return answers(*args)
+        return int(CKR_FUNCTION_NOT_SUPPORTED)
+
+    monkeypatch.setattr(module, "C_FindObjectsInit", search)
+    assert _run(monkeypatch, module, 8) == verdict
+    assert module.seen.count(8) == (2 if worked_before else 1), "the object was not created"
 
 
 @pytest.mark.parametrize("depth", [1, 8, 80])

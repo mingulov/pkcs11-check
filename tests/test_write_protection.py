@@ -22,7 +22,7 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check import fixtures, plugin
 from pkcs11_check._plugin_report_attach import _attach_classification_to_report
 from pkcs11_check.cli import doctor_cmd
-from pkcs11_check.core._jsonl_extract import announce_write_protection
+from pkcs11_check.core._jsonl_extract import announce_run_limits
 from pkcs11_check.core._report_writers import write_junit_from_results_payload
 from pkcs11_check.core.doctor_probe import LoginProbe, probe_login
 from pkcs11_check.core.preflight import CapabilityManifest
@@ -176,7 +176,10 @@ def _item(*offered: int) -> Any:
         nodeid="testcases/test_x.py::t",
         funcargs={"p11_raw_session": session},
         location=("testcases/test_x.py", 1, "t"),
-        config=SimpleNamespace(getoption=lambda _name, default=None: default),
+        # The report of a run of the checker is made with the short traceback.
+        config=SimpleNamespace(
+            getoption=lambda name, default=None: "short" if name == "tbstyle" else default
+        ),
     )
 
 
@@ -1075,11 +1078,11 @@ _UNITS = [
 
 
 def test_the_run_says_what_was_not_tested(capsys: pytest.CaptureFixture[str]) -> None:
-    announce_write_protection(_UNITS)
+    announce_run_limits(_UNITS)
     said = " ".join(capsys.readouterr().err.split())
     assert "the token is write-protected" in said and "6 tests" in said
     assert "C_CreateObject 5, C_SetPIN 1" in said
-    announce_write_protection([{"skip_reasons": {"no AES": 9}}, {}])
+    announce_run_limits([{"skip_reasons": {"no AES": 9}}, {}])
     assert capsys.readouterr().err == ""
 
 

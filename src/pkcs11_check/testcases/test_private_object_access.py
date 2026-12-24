@@ -24,6 +24,7 @@ from pkcs11_check.raw.recipes import (
     destroy_labeled,
     destroy_quietly,
     find_objects,
+    find_objects_if_offered,
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -278,7 +279,7 @@ def _cleanup(rs: Any, pin: bytes, search: Any, label: str, handles: set[int], co
         rs.raw.C_CloseAllSessions(rs.slot_id)
         extra = sh = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
         rv = rs.raw.C_Login(sh, CKU_USER, buffer, len(pin))
-    done = destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, search), label)
+    done = destroy_labeled(rs.raw, sh, find_objects_if_offered(rs.raw, sh, search) or (), label)
     for handle in handles.difference(done):
         destroy_quietly(rs.raw, sh, handle)
     if extra:

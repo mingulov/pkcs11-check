@@ -340,6 +340,7 @@ from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
 from pkcs11_check.core.crash_codes import death_text, is_external_kill
+from pkcs11_check.core.missing_functions import describe_missing_functions
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
@@ -1809,8 +1810,9 @@ def write_junit_from_results_payload(
                     errors += 1
                 elif bucket == "skipped":
                     skipped += 1
-    if text := describe_skips(unit for unit in units if isinstance(unit, Mapping)):
-        ET.SubElement(suite, "system-out").text = _junit_sanitize_xml_text(text)
+    known = [unit for unit in units if isinstance(unit, Mapping)]
+    if limits := [t for t in (describe_skips(known), describe_missing_functions(known)) if t]:
+        ET.SubElement(suite, "system-out").text = _junit_sanitize_xml_text("\n".join(limits))
     suite.set("tests", str(len(suite.findall("testcase"))))
     suite.set("failures", str(failures))
     suite.set("errors", str(errors))
