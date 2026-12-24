@@ -102,6 +102,7 @@ def _run(folder: Path, *args: str, place: str = ".") -> subprocess.CompletedProc
         env=env,
         capture_output=True,
         encoding="utf-8",
+        errors="backslashreplace",  # the C locale passes the bytes of a name on
         timeout=240,
         check=False,
     )
@@ -221,6 +222,7 @@ def _tool(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
         env=command(folder)[1],
         capture_output=True,
         encoding="utf-8",
+        errors="backslashreplace",  # the C locale passes the bytes of a name on
         timeout=240,
         check=False,
     )
@@ -259,7 +261,9 @@ def test_a_path_that_is_not_utf8_loses_no_result(folder: Path, odd: str, mode: s
 def test_a_path_that_is_not_utf8_can_be_printed(folder: Path, odd: str) -> None:
     done = _tool(folder, "state", f"{odd}/missing.json")
     assert "UnicodeEncodeError" not in done.stderr
-    assert "\\udce9/missing.json" in done.stdout + done.stderr
+    # The real byte in the C locale, the escaped character everywhere else.
+    said = done.stdout + done.stderr
+    assert "caf\\xe9/missing.json" in said or "caf\\udce9/missing.json" in said
 
 
 @pytest.mark.parametrize("name", ["junit.xml", "quality.json"])
