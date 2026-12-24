@@ -1275,7 +1275,8 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     """CLI entry point for the helper subprocess."""
     args = _parse_args()
-    output = Path(args.output)
+    # Fixed before module code runs: a module may change the working directory.
+    output = Path(args.output).absolute()
     unfinished = CapabilityManifest(
         status=_UNFINISHED_STATUS,
         module_path=str(args.module),

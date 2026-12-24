@@ -1268,6 +1268,9 @@ def _setup_counters_durability(
         resolved: str | None = stored_dir
     else:
         resolved = env_dir or None
+    if resolved is not None:
+        # Children get this path, and a module may change their working directory.
+        resolved = os.path.abspath(resolved)
     _ACTIVE_COUNTERS_DIR = Path(resolved) if resolved else None
     if resolved is None:
         return pending_units

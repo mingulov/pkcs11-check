@@ -1,4 +1,4 @@
-"""A module that ends the preflight process is a finding of the module."""
+"""What a module does to the preflight process: end it, or move its working directory."""
 
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ import pytest
 from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.config import P11TestConfig
+from pkcs11_check.core import loader
+from pkcs11_check.core._durability_io import counters_run_dir_for_state
 from pkcs11_check.core.preflight import run_preflight_subprocess
 
 _HOOK = """
@@ -24,6 +27,9 @@ def _load(self, name, *args, **kwargs):
         when, code = _mode.split(":")
         if when == "load":
             os._exit(int(code))
+        if when == "chdir":
+            os.chdir(os.sep)
+            raise OSError("not a library")
         if when == "raise":
             raise type("HarnessFault", (BaseException,), {})("boom")
         atexit.register(os._exit, int(code))
@@ -100,3 +106,57 @@ def test_test_command_reports_a_module_that_exits_while_loaded(
         assert report["summary"]["crashed"] == 1
         assert report["summary"]["incomplete"] is True
         assert report["units"][0]["status"] == "crashed"
+
+
+def test_a_module_that_changes_directory_leaves_relative_paths_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _module(tmp_path, monkeypatch, "chdir:0")
+    monkeypatch.chdir(tmp_path)
+
+    manifest = run_preflight_subprocess(
+        module, interface="auto", slot=0, timeout=60, output_path=Path("manifest.json")
+    )
+    result = CliRunner().invoke(app, ["test", "-m", str(module), "--output", "text"])
+
+    # The answer is about the module, not about a file that the harness cannot find.
+    assert manifest.reason == "module_unloadable", manifest.error
+    assert result.exit_code == 3, result.output
+    assert "counter" not in result.output
+
+
+def test_the_counters_directory_is_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert counters_run_dir_for_state(Path("state.json"), "0a1b2c3d") == (
+        tmp_path / "state.json.counters.0a1b2c3d"
+    )
+
+
+def test_a_bare_file_name_loads_the_file_not_a_library_of_the_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "bare.so").write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    loaded: list[str] = []
+
+    def _from_lib(path: str, **kwargs: object) -> None:
+        loaded.append(path)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(loader.RawPKCS11, "from_lib", _from_lib)
+
+    with pytest.raises(OSError, match="stop here"):
+        loader.load_module(Path("bare.so"))
+
+    assert loaded == [str(tmp_path / "bare.so")]
+
+
+def test_the_configured_module_path_is_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert P11TestConfig(module=Path("sub/m.so")).module == tmp_path / "sub" / "m.so"
