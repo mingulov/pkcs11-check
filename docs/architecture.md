@@ -235,6 +235,7 @@ Helpers for a means:
 | Any cipher | `block_cipher_or_skip(rs)`, and `probe_block_cipher(ctx)` in a probe process (`testcases/_block_cipher.py`) |
 | Random input | `input_random_bytes(raw, session, length, context=rs)` (`raw/recipes.py`) |
 | An imported secret key | `import_secret_key_negotiated` (`testcases/_import_negotiation.py`) |
+| Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
 | A generated key | the `_or_xfail` helpers above |
 
 A test of the cipher, the generator, the template or the refusal itself names it
@@ -248,11 +249,15 @@ test ends as a skip (feature not offered) or an expected failure, not as a pass.
 
 If a test still ends at a clean refusal that it did not judge, one rule does
 (`testcases/_unjudged_refusal.py`): a skip if the module answers
-`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, otherwise an
+`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, or
+`CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
 that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
+
+If tests were skipped because a function is missing, the end of the run, the report and the
+JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 
 A vendor-defined code is a refusal whose meaning the framework does not know. Every path
 treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same

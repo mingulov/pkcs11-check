@@ -2085,12 +2085,16 @@ def announce_provisioning(totals: dict[str, int]) -> None:
         )
 
 
-def announce_write_protection(units: Iterable[Mapping[str, Any]]) -> None:
-    """Tell the reader of a run that its token was write-protected, and what that cost."""
+def announce_run_limits(units: Iterable[Mapping[str, Any]]) -> None:
+    """Tell the reader of a run what the token could not do, and what that cost."""
+    from pkcs11_check.core.missing_functions import describe_missing_functions
     from pkcs11_check.raw.write_protection import describe_skips
 
-    if text := describe_skips(units):
-        Console(stderr=True).print(f"Note: {text}", style="yellow", highlight=False, markup=False)
+    units = list(units)
+    for text in (describe_skips(units), describe_missing_functions(units)):
+        if text:
+            line = f"Note: {text}"
+            Console(stderr=True).print(line, style="yellow", highlight=False, markup=False)
 
 
 # Pseudo-unit owning session-global lifecycle records (C_Finalize teardown),

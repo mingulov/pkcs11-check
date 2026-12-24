@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
+from pkcs11_check.core.missing_functions import describe_missing_functions
 from pkcs11_check.core.report_log import F11_CONTRACT_VERSION
 from pkcs11_check.provenance import data_commit
 from pkcs11_check.raw.rv import is_vendor_defined_ckr
@@ -607,11 +608,11 @@ def render_provider(
     out.append("")
 
     banner = health.incomplete_banner(summary, units or [])
-    protected = describe_skips(units or [])
+    limits = (describe_skips(units or []), describe_missing_functions(units or []))
     notices = [
         *health.lost_target_banners(summary),
         *([banner] if banner else ()),
-        *([f"NOT EVERYTHING WAS TESTED: {protected}"] if protected else ()),
+        *(f"NOT EVERYTHING WAS TESTED: {limit}" for limit in limits if limit),
     ]
     for text in notices:
         out.append(f"> {text}")

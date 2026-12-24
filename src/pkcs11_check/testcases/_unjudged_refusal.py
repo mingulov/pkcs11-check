@@ -78,13 +78,20 @@ def is_clean_refusal(exc: BaseException) -> bool:
     return True
 
 
+def refuses_import(rv: int) -> bool:
+    """Whether C_CreateObject cleanly refused an object with ``rv``, or does not exist."""
+    return rv == CKR_FUNCTION_NOT_SUPPORTED or rv in IMPORT_STORAGE_SHAPE_REJECTS
+
+
 def _says_no(exc: BaseException) -> bool:
     """Whether ``exc`` is a refusal of a valid request with a code that means just that."""
     if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok or exc.accepted_before:
         return False
-    if exc.operation == "C_CreateObject":
-        return exc.rv in IMPORT_STORAGE_SHAPE_REJECTS
     function = exc.called or exc.operation
+    if function == "C_CreateObject" and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+        return True
+    if exc.operation == "C_CreateObject":
+        return refuses_import(exc.rv)
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
         return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
     return is_refusal(exc.rv) and function in _MAKES_KEY | _STARTS_USE
@@ -136,7 +143,7 @@ def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict |
     """
     if not isinstance(exc, CkrAssertionError) or not is_clean_refusal(exc):
         return None
-    if exc.operation == "C_CreateObject":
+    if exc.operation == "C_CreateObject" and exc.rv != CKR_FUNCTION_NOT_SUPPORTED:
         return _refused_import(exc)
     function, code = exc.called or exc.operation, int(exc.rv)
     name = None if exc.mechanism is None else ckm_name(exc.mechanism)

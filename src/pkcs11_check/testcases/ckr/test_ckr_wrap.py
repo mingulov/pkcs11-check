@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
@@ -698,6 +699,7 @@ class TestWrapKeyErrors:
             if exc.rv in (
                 CKR_ATTRIBUTE_TYPE_INVALID,
                 CKR_ATTRIBUTE_VALUE_INVALID,
+                CKR_FUNCTION_NOT_SUPPORTED,
                 CKR_KEY_TYPE_INCONSISTENT,
                 CKR_TEMPLATE_INCOMPLETE,
                 CKR_TEMPLATE_INCONSISTENT,

@@ -171,6 +171,19 @@ def test_an_optional_function_the_module_lacks_is_a_skip() -> None:
     assert "C_CopyObject is not supported" in report.longrepr[2]
 
 
+def test_a_module_without_import_is_a_skip() -> None:
+    missing = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_CreateObject", None)
+    for report in (_judge(missing), _judge(_probe_ends(missing, None))):
+        assert "C_CreateObject is not supported by the module" in report.longrepr[2]
+    assert not C.get_records()
+
+
+def test_an_import_that_worked_before_is_not_missing() -> None:
+    gone = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_CreateObject", None)
+    gone.accepted_before = True
+    assert _judge(gone).outcome == "failed"
+
+
 def test_a_listed_mechanism_without_its_function_is_recorded() -> None:
     report = _judge(_error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_WrapKey"), _session(ECB))
     assert hasattr(report, "wasxfail") and C.get_records()

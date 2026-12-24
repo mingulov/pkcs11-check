@@ -10,12 +10,14 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification, compliance
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import told_attribute
 from pkcs11_check.raw.rv import CkrAssertionError, ever_accepted, expect_rv
 from pkcs11_check.testcases import _generated_key as gk
 from pkcs11_check.testcases._import_negotiation import (
     RefusedImportError,
+    create_object_negotiated,
     reset_import_negotiation_cache,
 )
 from tests._scripted_objects import Attributes, ObjectStore, session, ulong
@@ -98,6 +100,27 @@ def test_a_refused_import_uses_a_generated_key_and_says_so(key_type: int, mechan
 def test_the_helper_of_the_negotiation_counts_as_a_refusal() -> None:
     refused = RefusedImportError(ck.CKR_TEMPLATE_INCONSISTENT, "key import")
     assert _get(_Raw(), _raising(refused)) == 77
+
+
+@pytest.mark.parametrize("through_negotiation", [False, True])
+def test_a_module_without_import_uses_a_generated_key(through_negotiation: bool) -> None:
+    """The negotiation skips such a test, which is right only if the test needs the import."""
+    raw = _Raw()
+    setattr(raw, "C_CreateObject", lambda *_a: int(ck.CKR_FUNCTION_NOT_SUPPORTED))
+    attrs = {ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_AES, ck.CKA_VALUE: bytes(32)}
+    session = SimpleNamespace(raw=raw, sh=1, reopen=None, refused_imports={})
+    create: Any = create_object_negotiated if through_negotiation else recipes.create_object
+    args = (session, attrs) if through_negotiation else (raw, 1, attrs)
+    assert _get(raw, lambda: create(*args)) == 77
+    (only,) = compliance.get_notes()
+    assert "CKR_FUNCTION_NOT_SUPPORTED" in only.description
+
+
+def test_another_skip_of_the_import_stays_a_skip() -> None:
+    raw = _Raw()
+    with pytest.raises(pytest.skip.Exception, match="no such curve"):
+        _get(raw, lambda: pytest.skip("no such curve"))
+    assert raw.generated == []
 
 
 @pytest.mark.parametrize(
@@ -267,10 +290,12 @@ def test_copy_identity_legs_never_take_a_generated_source(
 class _Lists(ObjectStore):
     """Refuses a list of allowed mechanisms, or a key without one, or every import."""
 
+    refusal = ck.CKR_TEMPLATE_INCONSISTENT
+
     def add(self, attributes: Attributes, out: Any, operation: str) -> int:
         listed = int(ck.CKA_ALLOWED_MECHANISMS) in attributes
         if operation == "C_CreateObject" and self.fault == "no-import":
-            return int(ck.CKR_TEMPLATE_INCONSISTENT)
+            return int(self.refusal)
         if listed == (self.fault in ("no-list", "no-import")) and self.fault:
             return int(ck.CKR_ATTRIBUTE_TYPE_INVALID)
         if operation == "C_GenerateKey":
@@ -287,12 +312,19 @@ class _Lists(ObjectStore):
         ("no-import", b"g" * 32, 1, False),
     ],
 )
+@pytest.mark.parametrize("refusal", [ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_FUNCTION_NOT_SUPPORTED])
 def test_a_module_that_refuses_the_list_of_mechanisms_gets_a_key_without_it(
-    monkeypatch: pytest.MonkeyPatch, fault: str, value: bytes, notes: int, listed: bool
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    value: bytes,
+    notes: int,
+    listed: bool,
+    refusal: int,
 ) -> None:
     monkeypatch.setattr(gk, "told_attribute", told_attribute)
     reset_import_negotiation_cache()
     module = _Lists(fault)
+    module.refusal = refusal  # type: ignore[assignment]
     uses = {ck.CKA_ENCRYPT: True, ck.CKA_TOKEN: False}
     key, got = gk.secret_key_for_mechanism(
         session(module), ck.CKM_AES_ECB, ck.CKK_AES, b"i" * 32, uses

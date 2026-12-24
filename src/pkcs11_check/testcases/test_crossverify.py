@@ -412,6 +412,7 @@ class TestHMACCrossVerify:
                 if is_known_error(
                     exc,
                     {
+                        CKR_FUNCTION_NOT_SUPPORTED,
                         CKR_MECHANISM_INVALID,
                         CKR_KEY_SIZE_RANGE,
                         CKR_TEMPLATE_INCONSISTENT,

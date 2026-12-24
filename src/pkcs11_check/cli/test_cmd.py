@@ -149,7 +149,7 @@ from pkcs11_check.core.file_runner import (
     _resume_exit_code,
     _run_artifact_guard_paths,
     announce_provisioning,
-    announce_write_protection,
+    announce_run_limits,
     append_junit_incomplete_case,
     discover_auto_isolation_units,
     discover_pytest_units,
@@ -2894,7 +2894,7 @@ def _assemble_json_artifacts_from_jsonl(
     )
     if junit_path is not None:
         write_junit_from_results_payload(junit_path, results_payload)
-    announce_write_protection(results_payload.get("units", ()))
+    announce_run_limits(results_payload.get("units", ()))
     return results_payload
 
 

@@ -83,6 +83,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
@@ -780,7 +781,12 @@ class TestVerifyErrors:
             except AssertionError as exc:
                 if is_known_error(
                     exc,
-                    {CKR_MECHANISM_INVALID, CKR_KEY_SIZE_RANGE, CKR_TEMPLATE_INCONSISTENT},
+                    {
+                        CKR_FUNCTION_NOT_SUPPORTED,
+                        CKR_MECHANISM_INVALID,
+                        CKR_KEY_SIZE_RANGE,
+                        CKR_TEMPLATE_INCONSISTENT,
+                    },
                 ):
                     refusal = exc
                     continue
