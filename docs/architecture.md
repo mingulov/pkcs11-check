@@ -95,7 +95,7 @@ See [interpreting-results.md](interpreting-results.md) for guidance on why xfail
 - Tests auto-skip on absent capability: `@pytest.mark.needs_function("C_X")` skips when the module lacks a v3.x function (`C_EncapsulateKey`, `C_*Message*`, `C_LoginUser`, `C_SessionCancel`, ...); in-test `rs.has_mechanism(...)` skips when a mechanism is absent. Interface version is reporting-only.
 - Mechanism availability checked at runtime via `rs.has_mechanism(name)` on `RawSession`
 - PQC tests always provide `CKA_PARAMETER_SET` (ML-KEM-768, ML-DSA-65, SLH-DSA-SHA2-128s defaults)
-- PIN tests marked `@destructive` to prevent token lockout (OpenCryptoki, TPM)
+- Wrong PINs cost retry attempts. A default run sends one wrong user PIN and no wrong SO PIN; the tests that send more are marked `destructive`; a good login follows every wrong try of a login test. The exact numbers, with the worst case, are in [commands.md](commands.md#wrong-pins-that-a-run-sends) and are pinned by `tests/test_wrong_try_counts.py`.
 
 ## Writing new tests
 

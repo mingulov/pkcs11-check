@@ -68,7 +68,10 @@ class Token(LimitedToken):
         self.logged_in = self.fault == "logout-does-nothing"
         return OK
 
-    def C_GetSessionInfo(self, session: int, _info: Any) -> int:  # noqa: N802
+    def C_GetSessionInfo(self, session: int, info: Any) -> int:  # noqa: N802
+        if session in self.sessions:  # the state numbers of CK_SESSION_INFO
+            rw = self.sessions[session]
+            info._obj.state = (3 if rw else 1) if self.logged_in else (2 if rw else 0)
         if session in self.sessions or self.fault == "closed-handle":
             return OK
         return int(CKR_SESSION_HANDLE_INVALID)
@@ -223,7 +226,6 @@ SINGLE: list[tuple[type, str]] = [
     (machine.TestLoginStateTransitions, "test_login_user_enables_private_access"),
     (machine.TestLoginStateTransitions, "test_logout_returns_to_public"),
     (machine.TestLoginStateTransitions, "test_login_logout_login_cycle"),
-    (machine.TestLoginConflicts, "test_double_user_login_rejected"),
     (machine.TestSessionFlags, "test_rw_session_flag"),
     (machine.TestSessionFlags, "test_ro_session_flag"),
     (machine.TestLogoutEffects, "test_private_session_key_invisible_after_logout"),

@@ -68,11 +68,16 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._further_session import further_or_own_session
+from pkcs11_check.testcases._login_state import (
+    judge_wrong_pin,
+    logged_out,
+    officer_login_after,
+    skip_at_pin_reader,
+)
 from pkcs11_check.testcases._probes import token_admin
-from pkcs11_check.testcases._so_login import guard_so_lockout, resolve_so_pin
+from pkcs11_check.testcases._so_login import NO_SO_PIN, guard_so_lockout, resolve_so_pin
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.conftest import (
-    assert_no_module_fault,
     classify_negative_rv,
     get_pin_bytes,
     is_known_error,
@@ -119,18 +124,25 @@ class TestSOLogin:
         rs = p11_raw_session
         # Deliberate wrong-PIN probe: burns one SO retry-counter step. Only run
         # with a pristine counter - skip if ANY CKF_SO_PIN_* counter flag is set.
+        so_pin, _ = resolve_so_pin(p11_config)
+        if so_pin is None:
+            pytest.skip(NO_SO_PIN)  # no good SO login would follow the wrong one
+        skip_at_pin_reader(rs)
         guard_so_lockout(rs.raw, rs.slot_id, explicit=False, require_pristine=True)
         with _session_for_call(rs) as test_sh:
-            so_pin, explicit = resolve_so_pin(p11_config)
-            wrong_pin = wrong_pin_like(so_pin if explicit else None)
+            wrong_pin = wrong_pin_like(so_pin)
             pin_buf = (CK_UTF8CHAR * len(wrong_pin))(*wrong_pin)
-            rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(wrong_pin))
-            assert_no_module_fault(rv, "C_Login(SO) with a wrong SO PIN")
-            classify_negative_rv(
-                rv,
-                (CKR_PIN_INCORRECT,),
-                label="C_Login(SO) with a wrong SO PIN",
-            )
+            # With the user logged in, the module refuses before it looks at the PIN.
+            with logged_out(rs, get_pin_bytes(p11_config)):
+                with officer_login_after(rs, test_sh, so_pin):
+                    rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(wrong_pin))
+                    judge_wrong_pin(
+                        rs,
+                        rv,
+                        (CKR_PIN_INCORRECT,),
+                        label="C_Login(SO) with a wrong SO PIN",
+                        user_type=CKU_SO,
+                    )
 
     def test_user_and_so_cannot_coexist(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Cannot login as SO when already logged in as user (same session)."""
@@ -139,7 +151,9 @@ class TestSOLogin:
         # Trying SO login should fail
         so_pin, explicit = resolve_so_pin(p11_config)
         if so_pin is None:
-            pytest.skip("No PIN configured")
+            pytest.skip(NO_SO_PIN)
+        if get_pin_bytes(p11_config) is None:
+            pytest.skip("No PIN configured")  # without the user PIN nobody is logged in
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
         rv = rs.raw.C_Login(rs.sh, CKU_SO, pin_buf, len(so_pin))

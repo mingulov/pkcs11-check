@@ -46,7 +46,8 @@ def wrong_pin_like(pin: str | bytes | None) -> bytes:
     """A wrong PIN that the token still has to compare: same length, same kinds of characters.
 
     A token may refuse a PIN of a length that it never allows without looking at it. Nothing
-    but that shape is taken from the PIN, because a traceback may print local values.
+    but that shape is taken from the PIN, because a traceback may print local values. The
+    first character always differs: some tokens compare only the first characters.
     """
     if not pin:
         return b"WRONG_PIN_XYZ_999"
@@ -58,7 +59,7 @@ def wrong_pin_like(pin: str | bytes | None) -> bytes:
         return ord(kind if char.isalnum() else other)
 
     wrong = bytes(like(byte, "9", "Z", "z", "#") for byte in raw)
-    return wrong if wrong != raw else bytes(like(byte, "8", "Y", "y", "*") for byte in raw)
+    return wrong if wrong[0] != raw[0] else bytes(like(byte, "8", "Y", "y", "*") for byte in raw)
 
 
 def pin_from_config(p11_config: Any) -> str | None:

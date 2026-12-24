@@ -388,8 +388,11 @@ class TestZeroLengthData:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.destructive
 class TestLoginNullPin:
     """Probe C_Login with NULL PIN pointer but non-zero length.
+
+    Destructive: a module may count it as a wrong try, and no good login follows it.
 
     This mismatch (NULL pointer + non-zero length) can cause crashes in
     modules that memcpy the PIN without checking the pointer first.

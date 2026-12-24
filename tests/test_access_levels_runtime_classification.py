@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKS_RW_USER_FUNCTIONS,
     CKU_CONTEXT_SPECIFIC,
 )
+from pkcs11_check.testcases import _login_state
 from pkcs11_check.testcases import test_access_levels as tal
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from tests._attribute_access_guard import analyze_file
@@ -61,13 +62,15 @@ def _session(login_rv: int) -> SimpleNamespace:
         info_ref._obj.flags = 0  # type: ignore[attr-defined]
         return int(CKR_OK)
 
-    raw = SimpleNamespace(C_Login=_login, C_GetTokenInfo=_token_info)
+    raw = SimpleNamespace(
+        C_Login=_login, C_Logout=lambda _sh: int(CKR_OK), C_GetTokenInfo=_token_info
+    )
     return SimpleNamespace(raw=raw, sh=1, slot_id=0, has_mechanism=lambda n: True)
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, login_rv: int) -> None:
     monkeypatch.setattr(tal, "raw_open_session", lambda *_a, **_k: 3)
-    monkeypatch.setattr(tal, "_logout_safe", lambda *_a, **_k: None)
+    monkeypatch.setattr(_login_state, "login_user", lambda *_a: None)
     monkeypatch.setattr(tal, "close_session_quietly", lambda *_a, **_k: None)
     tal.TestSOOnROSession().test_so_login_rejected_on_ro_session(
         _session(login_rv), SimpleNamespace(pin="1234", so_pin=None)

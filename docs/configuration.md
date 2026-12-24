@@ -38,7 +38,7 @@ key_inject = "unwrap"
 | `module` | `P11TEST_MODULE` | *(required)* | CLI only | Path to the PKCS#11 shared library. Required `--module` flag; env/TOML are never read. |
 | `slot` | `P11TEST_SLOT` | `0` | CLI only | Slot **index** into the present-token slot list, not a raw slot ID. NSS uses slot 1. Only `--slot` applies; provided env/TOML values warn (in `test` runs and `--show-config`) and are ignored. |
 | `pin` | `P11TEST_PIN` | none | CLI > env > TOML | User PIN. When unset, `C_Login` is never called. `--pin` bridges into the child environment. |
-| `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests fall back to guessing the user PIN. |
+| `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests skip; the user PIN is never tried as SO PIN. |
 | `interface` | `P11TEST_INTERFACE` | `auto` | CLI only | Interface version to request: `auto`, `2.40`, `3.0`, `3.1`, `3.2`. Only `--interface` applies. |
 
 PINs are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only.
@@ -164,7 +164,7 @@ with a set `P11TEST_PIN` does not inherit the env value. There is no way
 to log in with a literally empty user PIN; genuine empty-PIN tokens are
 not supported (no test path ever logged in with one). The SO PIN is
 exempt: an explicit empty SO PIN stays the empty credential (an unset SO
-PIN guesses the user PIN instead, so the two must not merge).
+PIN skips the SO tests instead, so the two must not merge).
 
 ## Environment variables that are not settings
 
