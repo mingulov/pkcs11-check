@@ -141,6 +141,8 @@ def _stable(value: Any) -> Any:
     if isinstance(value, str):
         value = re.sub(r"in \d+\.\d+s( \(\d+:\d+:\d+\))?", "in Ns", value)
         value = re.sub(r"0x[0-9a-f]{8,}", "0xN", value)  # thread ids in a crash trace
+        # Which helper threads still live at a crash is chance; the current thread stays.
+        value = re.sub(r"^Thread 0xN .*\n(?:  .*\n)+\n?", "", value, flags=re.MULTILINE)
         # After a timeout; the line is filled up with ~, so its ends depend on the number.
         value = re.sub(r"~* (Stack of \S+) \(\d+\) ~*", r"~ \1 (N) ~", value)
         return re.sub(r"pkcs11-check-[\w-]+?-\w{8}\.(jsonl|txt)", r"tmp.\1", value)
@@ -150,6 +152,19 @@ def _stable(value: Any) -> Any:
 def test_a_shorter_thread_number_is_no_difference() -> None:
     lines = [f"\n{f' Stack of MainThread ({n}) ':~^80}\n" for n in (812, 8123, 81234)]
     assert len(set(map(_stable, lines))) == 1
+
+
+def test_a_helper_thread_that_still_lives_is_no_difference() -> None:
+    helper = (
+        'Thread 0x{}1e1ff6c0 (most recent call first):\n  File "threading.py", line 1 in run\n\n'
+    )
+    current = 'Current thread 0x000076d622223780 (most recent call first):\n  File "{}", line 3\n'
+    traces = [
+        "Fatal Python error: Aborted\n\n" + "".join(helper.format(i) for i in ids) + current
+        for ids in ([], [1], [1, 2])
+    ]
+    assert len({_stable(trace.format("test_b.py")) for trace in traces}) == 1
+    assert _stable(traces[0].format("test_b.py")) != _stable(traces[0].format("test_c.py"))
 
 
 @pytest.mark.parametrize(
