@@ -235,10 +235,10 @@ def test_initialize_args_wrong_family_markers_are_harness_only(
     assert [item.reason for item in get_records()] == ["harness_error"]
 
 
-def test_initialize_args_64bit_shaped_undefined_rv_is_provider_failure(
+def test_initialize_args_undefined_rv_is_provider_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _patch(monkeypatch, 0x1000000000000000)
+    _patch(monkeypatch, 0x1234)
     with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
         tia.TestInitArgsMatrix().test_init_null_args(_config())
 
@@ -264,7 +264,7 @@ def test_initialize_args_allowed_init_state_cannot_be_setup_refusal(
     assert [item.reason for item in get_records()] == ["harness_error"]
 
 
-def test_initialize_args_64bit_undefined_setup_rv_is_provider_failure(
+def test_initialize_args_undefined_setup_rv_is_provider_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -272,7 +272,7 @@ def test_initialize_args_64bit_undefined_setup_rv_is_provider_failure(
         "_run_init_args_probe",
         lambda *_a, **_k: (
             0,
-            "SETUP_XFAIL:C_Initialize refused with 0x1000000000000000\n",
+            "SETUP_XFAIL:C_Initialize refused with 0x00001234\n",
             "",
         ),
     )

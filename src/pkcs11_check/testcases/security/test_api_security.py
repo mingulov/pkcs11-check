@@ -414,11 +414,19 @@ class TestWrapDecryptOracle:
                     # Claim-check: did the target actually hold its protection?
                     try:
                         tgt = read_attributes(rs.raw, rs.sh, target_h, [CKA_EXTRACTABLE])
-                    except CkrAssertionError:
+                    except CkrAssertionError as exc:
                         # The key is out already. A refusal of this read is not a refusal
                         # of the attack, so it must not reach the handler below.
                         if not raw_key:
                             raise
+                        record_as(
+                            "not_operational",
+                            kind="policy",
+                            label="wrap-decrypt oracle target CKA_EXTRACTABLE readback",
+                            operation="C_GetAttributeValue",
+                            inherit_mechanism=False,
+                            actual=exc.rv,
+                        )
                         tgt_extractable_raw: Any = MISSING_ATTRIBUTE
                     else:
                         tgt_extractable_raw = attr_or_record(

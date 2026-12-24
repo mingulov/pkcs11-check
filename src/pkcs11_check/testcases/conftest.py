@@ -1401,7 +1401,11 @@ def skip_if_token_write_protected(raw: Any, slot_id: int) -> None:
     info = CK_TOKEN_INFO()
     rv = raw.C_GetTokenInfo(slot_id, byref(info))
     if rv != CKR_OK:
-        classify_refusal(rv, label="C_GetTokenInfo of the token", operation="C_GetTokenInfo")
+        what, function = "C_GetTokenInfo of the token", "C_GetTokenInfo"
+        if gives_no_reason(rv):  # every module must serve this call
+            negative_rv_record(rv, (CKR_OK,), label=what, operation=function)
+        else:
+            classify_refusal(rv, label=what, operation=function)
         return  # Can't determine, let the test try
     if info.flags & CKF_WRITE_PROTECTED:
         pytest.skip(f"{write_protection.REASON}, says its token info")

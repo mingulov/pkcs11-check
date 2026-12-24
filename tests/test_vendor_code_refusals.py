@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 import importlib
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -38,7 +38,6 @@ from pkcs11_check.testcases import test_session_state_machine as state_machine
 from pkcs11_check.testcases._block_cipher import AES_ECB
 from pkcs11_check.testcases._probes import _ffi_length_base as ffi_length
 from pkcs11_check.testcases._probes import recover_length
-from pkcs11_check.testcases.acvp.aes import test_gcm as acvp_gcm
 from pkcs11_check.testcases.ckr import test_ckr_decrypt as ckr_decrypt
 from pkcs11_check.testcases.ckr import test_ckr_dual as ckr_dual
 from pkcs11_check.testcases.ckr import test_ckr_session as ckr_session
@@ -50,6 +49,7 @@ from pkcs11_check.testcases.security import test_handle_reuse as handle_reuse
 from pkcs11_check.testcases.security import test_tookan as tookan
 from pkcs11_check.testcases.security.conftest import child_setup_reject_known
 from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as wycheproof_pss
+from tests._vector_module import load_vector_module
 
 NO_SKIP_OR_XFAIL = True
 VENDOR = 0x80000010
@@ -204,7 +204,11 @@ def test_an_encoding_of_an_eddsa_key(
 
 def test_a_step_before_a_probe(capsys: pytest.CaptureFixture[str]) -> None:
     known = (int(ck.CKR_MECHANISM_INVALID),)
-    assert child_setup_reject_known(_error(VENDOR, "C_EncryptInit"), known, "init rejected")
+    general = (*known, int(ck.CKR_FUNCTION_FAILED))
+    refused = _error(VENDOR, "C_EncryptInit")
+    assert not child_setup_reject_known(refused, known, "init rejected")
+    assert capsys.readouterr().out == ""
+    assert child_setup_reject_known(refused, general, "init rejected")
     assert capsys.readouterr().out == f"SETUP_XFAIL:init rejected: {TEXT}\n"
     for rv in STAYS_A_FAILURE:
         assert not child_setup_reject_known(_error(rv, "C_EncryptInit"), known, "init rejected")
@@ -293,6 +297,7 @@ def test_the_decrypt_of_a_wrapped_key_that_must_not_leave(
 def test_the_decrypt_of_a_gcm_siv_vector(
     monkeypatch: pytest.MonkeyPatch, rv: int, wanted: str, valid: bool
 ) -> None:
+    acvp_gcm = load_vector_module("acvp.aes.test_gcm")
     monkeypatch.setattr(acvp_gcm, "_import_aes_key", lambda *_a, **_k: 1)
     monkeypatch.setattr(acvp_gcm, "decrypt_single", _raises(rv, "C_Decrypt"))
     monkeypatch.setattr(acvp_gcm, "destroy_quietly", lambda *_a: None)
@@ -326,8 +331,13 @@ _JUDGED_INSIDE = {"_verify_eddsa", "_dsa_invalid_verify_rejected_or_xfail"}
 
 
 def _names(node: ast.AST) -> set[str]:
-    calls = (n.func for n in ast.walk(node) if isinstance(n, ast.Call))
-    return {func.id for func in calls if isinstance(func, ast.Name)}
+    return {_called(n) for n in ast.walk(node) if isinstance(n, ast.Call)}
+
+
+def _called(call: ast.AST) -> str:
+    """The name of the called function, also as a member of its module."""
+    func = getattr(call, "func", None)
+    return getattr(func, "id", getattr(func, "attr", ""))
 
 
 def _unjudged_signature_checks(source: str) -> list[int]:
@@ -338,8 +348,9 @@ def _unjudged_signature_checks(source: str) -> list[int]:
     def judged(node: ast.AST) -> bool:
         while node in parent:
             node, inner = parent[node], node
-            if isinstance(node, ast.With) and "vendor_code_xfails" in _names(node.items[0]):
-                return True
+            if isinstance(node, ast.With) and inner in node.body:
+                if any("vendor_code_xfails" in _names(item) for item in node.items):
+                    return True
             if isinstance(node, ast.Try) and inner in node.body:
                 if any(_names(handler) & _JUDGES for handler in node.handlers):
                     return True
@@ -348,9 +359,11 @@ def _unjudged_signature_checks(source: str) -> list[int]:
     found = []
     for function in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
         for check in [n for n in ast.walk(function) if isinstance(n, ast.Call)]:
-            if getattr(check.func, "id", "") != "require_rejected" or not check.args:
+            if _called(check) != "require_rejected" or not check.args:
                 continue
             value: ast.AST = check.args[0]
+            if isinstance(value, ast.UnaryOp):
+                value = value.operand
             if isinstance(value, ast.Name):
                 before = [
                     n
@@ -360,7 +373,7 @@ def _unjudged_signature_checks(source: str) -> list[int]:
                     and ast.unparse(n.targets[0]) == ast.unparse(value)
                 ]
                 value = max(before, key=lambda n: n.lineno).value if before else value
-            name = getattr(getattr(value, "func", None), "id", "")
+            name = _called(value)
             if "verify" in name and name not in _JUDGED_INSIDE and not judged(value):
                 found.append(value.lineno)  # type: ignore[attr-defined]
     return found
@@ -380,11 +393,14 @@ def test_every_check_of_a_wrong_signature_judges_a_vendor_code() -> None:
 def test_the_search_sees_a_check_without_a_judge() -> None:
     bare = "def test():\n    ok = verify_single(1)\n    require_rejected(ok, what='')\n"
     direct = "def test():\n    require_rejected(verify_single(1), what='')\n"
+    member = "def test():\n    require_rejected(not recipes.verify_single(1), what='')\n"
     judged = (
         "def test():\n    with vendor_code_xfails(''):\n        ok = verify_single(1)\n"
         "    require_rejected(ok, what='')\n"
     )
-    assert [_unjudged_signature_checks(text) for text in (bare, direct, judged)] == [[2], [2], []]
+    second = judged.replace("with ", "with open('') as f, ")
+    texts = (bare, direct, member, judged, second)
+    assert [_unjudged_signature_checks(text) for text in texts] == [[2], [2], [2], [], []]
 
 
 _FAILED = int(ck.CKR_FUNCTION_FAILED)
@@ -507,6 +523,14 @@ def _exact_checks(source: str) -> list[tuple[int, ast.expr]]:
     return found
 
 
+def _module_of_the_suite(name: str) -> ModuleType:
+    """A skip in here would end the whole search, and nobody would notice."""
+    try:
+        return importlib.import_module(f"pkcs11_check.testcases.{name}")
+    except pytest.skip.Exception:
+        return load_vector_module(name)
+
+
 def test_a_vendor_code_is_expected_wherever_a_general_refusal_is() -> None:
     root = Path(signatures.__file__).parent
     found = []
@@ -515,7 +539,7 @@ def test_a_vendor_code_is_expected_wherever_a_general_refusal_is() -> None:
         if name.parts[0] == "characterization":
             continue
         for line, listed in _exact_checks(path.read_text(encoding="utf-8")):
-            module = importlib.import_module(".".join(("pkcs11_check", "testcases", *name.parts)))
+            module = _module_of_the_suite(".".join(name.parts))
             try:
                 codes = eval(ast.unparse(listed), dict(vars(module)))  # noqa: S307 - own source
             except NameError:
