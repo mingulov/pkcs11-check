@@ -28,7 +28,8 @@ CK_FUNCTION_LIST indices (0-based, after the CK_VERSION field):
 
 from __future__ import annotations
 
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, NoReturn
 
 import pytest
 
@@ -46,11 +47,14 @@ from pkcs11_check.raw.recipes import (
     RSAUsage,
     destroy_quietly,
     gen_rsa_keypair,
+    get_mechanism_info,
     sign_recover_single,
     verify_recover_single,
 )
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
+    CKF_SIGN_RECOVER,
+    CKF_VERIFY_RECOVER,
     CKM_RSA_X_509,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -63,7 +67,9 @@ from pkcs11_check.testcases._subprocess_result import assert_subprocess_complete
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
+    has_function,
     skip_if_not_implemented,
+    skip_without_function,
 )
 
 pytestmark = pytest.mark.full
@@ -157,7 +163,26 @@ def _ckr_records(stdout: str, context: str) -> tuple[list[Classification], bool,
     return records, malformed, found, function_not_supported
 
 
-def _skip_missing_functions(module: Any, names: tuple[str, ...]) -> None:
+_RECOVER_FLAGS = {"C_SignRecover": CKF_SIGN_RECOVER, "C_VerifyRecover": CKF_VERIFY_RECOVER}
+
+
+def _end_without(module: Any, slot_index: int | None, names: list[str]) -> NoReturn:
+    """End the test without the functions ``names``: a skip, unless the token offers one."""
+
+    def offers(mechanism: int, flag: int) -> bool:
+        slot = resolve_slot_id(list(module.get_slots(token_present=True)), slot_index)
+        flags = get_mechanism_info(module.raw, slot.slot_id, mechanism)["flags"]
+        return bool(flags & flag)
+
+    token = SimpleNamespace(raw=module.raw, has_mechanism_flag=offers)
+    for name in names:
+        flag = _RECOVER_FLAGS.get(name.removesuffix("Init"))
+        if flag is not None:
+            skip_without_function(token, name, CKM_RSA_X_509, flag)
+    pytest.skip(f"required PKCS#11 function(s) not available: {', '.join(names)}")
+
+
+def _skip_missing_functions(module: Any, slot_index: int | None, names: tuple[str, ...]) -> None:
     """Gate raw function capabilities independently from mechanism support."""
     raw = getattr(module, "raw", None)
     available_fn = getattr(raw, "available_function_names", None)
@@ -166,7 +191,7 @@ def _skip_missing_functions(module: Any, names: tuple[str, ...]) -> None:
     available = set(available_fn())
     missing = [name for name in names if name not in available]
     if missing:
-        pytest.skip(f"required PKCS#11 function(s) not available: {', '.join(missing)}")
+        _end_without(module, slot_index, missing)
 
 
 def _inspect_probe(
@@ -305,6 +330,7 @@ class TestSignRecover:
             pytest.skip("CKM_RSA_X_509 not supported by this module")
         _skip_missing_functions(
             p11_module,
+            p11_config.slot,
             ("C_GenerateKeyPair", "C_SignRecoverInit", "C_SignRecover"),
         )
 
@@ -332,10 +358,7 @@ class TestSignRecover:
         if "SKIP" in lines_map:
             pytest.skip(f"Module skipped sign-recover: {lines_map['SKIP']}")
         if function_not_supported:
-            pytest.skip(
-                "required PKCS#11 function(s) not operational: "
-                + ", ".join(f"{op}: CKR_FUNCTION_NOT_SUPPORTED" for op in function_not_supported)
-            )
+            _end_without(p11_module, p11_config.slot, [f"C_{op}" for op in function_not_supported])
         _require_result_fields(
             stdout,
             lines_map,
@@ -377,6 +400,7 @@ class TestSignRecover:
             pytest.skip("CKM_RSA_X_509 not supported by this module")
         _skip_missing_functions(
             p11_module,
+            p11_config.slot,
             (
                 "C_GenerateKeyPair",
                 "C_SignRecoverInit",
@@ -410,10 +434,7 @@ class TestSignRecover:
         if "SKIP" in lines_map:
             pytest.skip(f"Module skipped sign/verify-recover: {lines_map['SKIP']}")
         if function_not_supported:
-            pytest.skip(
-                "required PKCS#11 function(s) not operational: "
-                + ", ".join(f"{op}: CKR_FUNCTION_NOT_SUPPORTED" for op in function_not_supported)
-            )
+            _end_without(p11_module, p11_config.slot, [f"C_{op}" for op in function_not_supported])
         _require_result_fields(
             stdout,
             lines_map,
@@ -448,6 +469,7 @@ class TestSignRecover:
             pytest.skip("CKM_RSA_X_509 not supported by this module")
         _skip_missing_functions(
             p11_module,
+            p11_config.slot,
             ("C_GenerateKeyPair", "C_SignRecoverInit", "C_SignRecover"),
         )
 
@@ -475,10 +497,7 @@ class TestSignRecover:
         if "SKIP" in lines_map:
             pytest.skip(f"Module skipped sign-recover error test: {lines_map['SKIP']}")
         if function_not_supported:
-            pytest.skip(
-                "required PKCS#11 function(s) not operational: "
-                + ", ".join(f"{op}: CKR_FUNCTION_NOT_SUPPORTED" for op in function_not_supported)
-            )
+            _end_without(p11_module, p11_config.slot, [f"C_{op}" for op in function_not_supported])
         _require_result_fields(
             stdout,
             lines_map,
@@ -548,13 +567,12 @@ class TestSignRecoverRecipes:
     def _check_sign_recover(rs: Any) -> None:
         if not rs.has_mechanism("RSA_X_509"):
             pytest.skip("CKM_RSA_X_509 not supported")
-        try:
+        rv = int(CKR_FUNCTION_NOT_SUPPORTED)
+        if has_function(rs, "C_SignRecoverInit"):
             mech = mech_simple(CKM_RSA_X_509)
-            rv = rs.raw.C_SignRecoverInit(rs.sh, mech.byref(), 0)
-        except (AttributeError, TypeError):
-            pytest.skip("C_SignRecoverInit not available")
+            rv = int(rs.raw.C_SignRecoverInit(rs.sh, mech.byref(), 0))
         if rv == CKR_FUNCTION_NOT_SUPPORTED:
-            pytest.skip("C_SignRecover not supported by module")
+            skip_without_function(rs, "C_SignRecoverInit", CKM_RSA_X_509, CKF_SIGN_RECOVER)
 
     @staticmethod
     def _gen_recover_key(rs: Any) -> tuple[int, int]:
@@ -566,7 +584,7 @@ class TestSignRecoverRecipes:
         pub, priv = self._gen_recover_key(rs)
         try:
             data = b"\x00" + b"\xff" * 254
-            with skip_if_not_implemented():
+            with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER):
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             assert isinstance(sig, bytes)
             assert len(sig) == 256
@@ -584,9 +602,9 @@ class TestSignRecoverRecipes:
         pub, priv = self._gen_recover_key(rs)
         try:
             data = b"\x00" + b"\xff" * 254
-            with skip_if_not_implemented():
+            with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER):
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
-            with skip_if_not_implemented():
+            with skip_if_not_implemented(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER):
                 valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
             assert valid is True
             # Raw RSA (CKM_RSA_X_509) VerifyRecover returns sig^e mod n, i.e. the signed
@@ -625,7 +643,7 @@ class TestSignRecoverRecipes:
         pub, priv = self._gen_recover_key(rs)
         try:
             bad_sig = b"\x00" * 255
-            with skip_if_not_implemented():
+            with skip_if_not_implemented(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER):
                 valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, bad_sig)
             if valid is True or recovered != b"":
                 classify(

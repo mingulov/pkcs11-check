@@ -11,8 +11,10 @@ import pytest
 
 import pkcs11_check.testcases as testcases
 from pkcs11_check.raw import recipes
+from pkcs11_check.raw.types_std import CKF_DUAL_CRYPTO_OPERATIONS, CKF_ENCAPSULATE
 from pkcs11_check.testcases import test_digest as digest
 from pkcs11_check.testcases import test_sign_recover as sign_recover
+from pkcs11_check.testcases.conftest import skip_without_dual_operations, skip_without_function
 
 _ROOT = Path(testcases.__file__).parent
 
@@ -24,9 +26,22 @@ def _missing(name: str) -> Any:
     return recipe
 
 
-def _token() -> Any:
-    raw = SimpleNamespace(C_SignRecoverInit=lambda *_a: 0x60)
-    return SimpleNamespace(raw=raw, sh=1, slot_id=0, has_mechanism=lambda _name: True)
+def _token(*, offers: bool = False, tabled: bool = True) -> Any:
+    names = {"C_SignRecoverInit"}
+    raw = SimpleNamespace(
+        C_SignRecoverInit=lambda *_a: 0x60,
+        available_function_names=lambda: names,
+        selected_function_list_names=lambda: (
+            {"C_SignRecover", "C_VerifyRecover", "C_EncapsulateKey"} if tabled else names
+        ),
+    )
+    return SimpleNamespace(
+        raw=raw,
+        sh=1,
+        slot_id=0,
+        has_mechanism=lambda _name: True,
+        has_mechanism_flag=lambda _mechanism, _flag: offers,
+    )
 
 
 def test_digest_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -44,16 +59,59 @@ def test_digest_key(monkeypatch: pytest.MonkeyPatch) -> None:
         ("test_verify_recover_invalid_signature", "verify"),
     ],
 )
-def test_recover(monkeypatch: pytest.MonkeyPatch, test: str, missing: str) -> None:
+@pytest.mark.parametrize("offers", [False, True])
+def test_recover(monkeypatch: pytest.MonkeyPatch, test: str, missing: str, offers: bool) -> None:
     destroyed: list[int] = []
     monkeypatch.setattr(sign_recover, "gen_rsa_keypair", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(sign_recover, "destroy_quietly", lambda *a: destroyed.append(a[-1]))
     monkeypatch.setattr(sign_recover, "sign_recover_single", lambda *_a: bytes(256))
     name = {"sign": "C_SignRecover", "verify": "C_VerifyRecover"}[missing]
     monkeypatch.setattr(sign_recover, f"{missing}_recover_single", _missing(name))
-    with pytest.raises(pytest.skip.Exception, match=f"{name} not supported"):
-        getattr(sign_recover.TestSignRecoverRecipes(), test)(_token())
+    ends = pytest.xfail.Exception if offers else pytest.skip.Exception
+    text = f"{name} is not implemented" if offers else f"{name} not supported"
+    with pytest.raises(ends, match=text):
+        getattr(sign_recover.TestSignRecoverRecipes(), test)(_token(offers=offers))
     assert destroyed == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("offers", "tabled", "ends"),
+    [
+        (True, True, pytest.xfail.Exception),
+        (False, True, pytest.skip.Exception),
+        (True, False, pytest.skip.Exception),
+    ],
+)
+def test_a_flag_promises_the_function(offers: bool, tabled: bool, ends: Any) -> None:
+    """A table that is too old to have the function says nothing about the token."""
+    with pytest.raises(ends):
+        skip_without_function(
+            _token(offers=offers, tabled=tabled), "C_EncapsulateKey", 0x17, CKF_ENCAPSULATE
+        )
+
+
+def test_a_mistake_of_the_test_is_not_a_missing_function() -> None:
+    def broken(*_args: Any) -> int:
+        raise TypeError("wrong arguments")
+
+    token = _token()
+    token.raw.C_SignRecoverInit = broken
+    with pytest.raises(TypeError):
+        sign_recover.TestSignRecoverRecipes._check_sign_recover(token)
+
+
+@pytest.mark.parametrize("flags", [0, int(CKF_DUAL_CRYPTO_OPERATIONS)])
+def test_dual_operations(flags: int) -> None:
+    def token_info(_slot: int, info: Any) -> int:
+        info._obj.flags = flags
+        return 0
+
+    raw = SimpleNamespace(C_GetTokenInfo=token_info)
+    if flags:
+        skip_without_dual_operations(raw, 0, "C_SignEncryptUpdate", "was refused")
+        return
+    with pytest.raises(pytest.skip.Exception):
+        skip_without_dual_operations(raw, 0, "C_SignEncryptUpdate", "was refused")
 
 
 def _recipes_that_say_not_implemented() -> set[str]:

@@ -42,6 +42,7 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     skip_unless_mechanism,
     skip_unless_mechanism_flag,
+    skip_without_function,
 )
 
 pytestmark = pytest.mark.full
@@ -59,16 +60,16 @@ def _data_buf(data: bytes) -> tuple[Any, int]:
 
 class TestVerifySignatureRoundtrip:
     @staticmethod
-    def _skip_unless_available(rs: Any, *additional: str) -> None:
+    def _skip_unless_available(rs: Any, mechanism: int, *additional: str) -> None:
         available = rs.raw.available_function_names()
         for name in ("C_VerifySignatureInit", *additional):
             if name not in available:
-                pytest.skip(f"{name} not available in this module")
+                skip_without_function(rs, name, mechanism, CKF_VERIFY)
 
     def test_verify_signature_single_shot(self, p11_raw_session: Any) -> None:
         """Sign with C_SignInit, verify with C_VerifySignatureInit + C_VerifySignature."""
         rs = p11_raw_session
-        self._skip_unless_available(rs)
+        self._skip_unless_available(rs, CKM_RSA_PKCS)
         if not rs.has_mechanism("RSA_PKCS"):
             pytest.skip("CKM_RSA_PKCS not supported")
         skip_unless_mechanism_flag(rs, CKM_RSA_PKCS, int(CKF_VERIFY))
@@ -80,7 +81,7 @@ class TestVerifySignatureRoundtrip:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
-                pytest.skip("C_VerifySignatureInit listed but not operational")
+                skip_without_function(rs, "C_VerifySignatureInit", CKM_RSA_PKCS, CKF_VERIFY)
             assert rv == CKR_OK, f"C_VerifySignatureInit failed with 0x{rv:08x}"
             data_ptr, data_len = _data_buf(data)
             rv = rs.raw.C_VerifySignature(rs.sh, data_ptr, data_len)
@@ -92,7 +93,9 @@ class TestVerifySignatureRoundtrip:
     def test_verify_signature_multipart(self, p11_raw_session: Any) -> None:
         """Sign once with SHA-256/RSA, then verify the same message in parts."""
         rs = p11_raw_session
-        self._skip_unless_available(rs, "C_VerifySignatureUpdate", "C_VerifySignatureFinal")
+        self._skip_unless_available(
+            rs, CKM_SHA256_RSA_PKCS, "C_VerifySignatureUpdate", "C_VerifySignatureFinal"
+        )
         # PKCS #11 v3.2 sections 6.1.6 and 6.1.14, Table 47: raw RSA_PKCS
         # is single-part. Only the integrated mechanism fits both legs here.
         skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
@@ -108,7 +111,7 @@ class TestVerifySignatureRoundtrip:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
-                pytest.skip("C_VerifySignatureInit listed but not operational")
+                skip_without_function(rs, "C_VerifySignatureInit", CKM_SHA256_RSA_PKCS, CKF_VERIFY)
             assert rv == CKR_OK, f"C_VerifySignatureInit failed with 0x{rv:08x}"
             for chunk in chunks:
                 chunk_ptr, chunk_len = _data_buf(chunk)
@@ -123,7 +126,7 @@ class TestVerifySignatureRoundtrip:
     def test_verify_signature_wrong_sig(self, p11_raw_session: Any) -> None:
         """Wrong signature returns CKR_SIGNATURE_INVALID."""
         rs = p11_raw_session
-        self._skip_unless_available(rs)
+        self._skip_unless_available(rs, CKM_RSA_PKCS)
         if not rs.has_mechanism("RSA_PKCS"):
             pytest.skip("CKM_RSA_PKCS not supported")
         skip_unless_mechanism_flag(rs, CKM_RSA_PKCS, int(CKF_VERIFY))
@@ -135,7 +138,7 @@ class TestVerifySignatureRoundtrip:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
-                pytest.skip("C_VerifySignatureInit listed but not operational")
+                skip_without_function(rs, "C_VerifySignatureInit", CKM_RSA_PKCS, CKF_VERIFY)
             if rv == CKR_OK:
                 data_ptr, data_len = _data_buf(data)
                 rv = rs.raw.C_VerifySignature(rs.sh, data_ptr, data_len)
@@ -164,7 +167,9 @@ class TestVerifySignatureRoundtrip:
     def test_verify_signature_multipart_wrong_sig(self, p11_raw_session: Any) -> None:
         """C_VerifySignatureFinal (or Init) rejects a signature with one changed bit."""
         rs = p11_raw_session
-        self._skip_unless_available(rs, "C_VerifySignatureUpdate", "C_VerifySignatureFinal")
+        self._skip_unless_available(
+            rs, CKM_SHA256_RSA_PKCS, "C_VerifySignatureUpdate", "C_VerifySignatureFinal"
+        )
         skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
         skip_unless_mechanism_flag(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, int(CKF_GENERATE_KEY_PAIR))
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
@@ -180,7 +185,7 @@ class TestVerifySignatureRoundtrip:
             function = "C_VerifySignatureInit"
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
-                pytest.skip("C_VerifySignatureInit listed but not operational")
+                skip_without_function(rs, "C_VerifySignatureInit", CKM_SHA256_RSA_PKCS, CKF_VERIFY)
             for chunk in chunks:
                 if rv != CKR_OK:
                     break
@@ -228,7 +233,7 @@ class TestVerifySignatureRoundtrip:
         acceptance is a hard failure, not an xfail.
         """
         rs = p11_raw_session
-        self._skip_unless_available(rs)
+        self._skip_unless_available(rs, CKM_RSA_PKCS)
         if not rs.has_mechanism("RSA_PKCS"):
             pytest.skip("CKM_RSA_PKCS not supported")
         skip_unless_mechanism_flag(rs, CKM_RSA_PKCS, int(CKF_VERIFY))

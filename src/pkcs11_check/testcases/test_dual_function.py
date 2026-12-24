@@ -36,13 +36,11 @@ from pkcs11_check.classification import (
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, sign_single, to_ubyte_buf
-from pkcs11_check.raw.rv import ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
-    CK_TOKEN_INFO,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
-    CKF_DUAL_CRYPTO_OPERATIONS,
     CKK_GENERIC_SECRET,
     CKM_SHA256_HMAC,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -62,6 +60,7 @@ from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
+    skip_without_dual_operations,
 )
 
 pytestmark = pytest.mark.full
@@ -73,6 +72,9 @@ def _skip_missing_mechanisms(rs: Any, names: tuple[str, ...]) -> None:
             pytest.skip(f"{name} not supported by module")
 
 
+_DUAL_FUNCTIONS = ("C_DigestEncryptUpdate", "C_DecryptDigestUpdate")
+
+
 def _skip_missing_functions(rs: Any, names: tuple[str, ...]) -> None:
     """Gate function capabilities independently from mechanism advertisement."""
     available_fn = getattr(rs.raw, "available_function_names", None)
@@ -80,8 +82,17 @@ def _skip_missing_functions(rs: Any, names: tuple[str, ...]) -> None:
         return
     available = set(available_fn())
     missing = [name for name in names if name not in available]
-    if missing:
-        pytest.skip(f"required PKCS#11 function(s) not available: {', '.join(missing)}")
+    for name in missing:
+        if name not in _DUAL_FUNCTIONS:
+            pytest.skip(f"required PKCS#11 function(s) not available: {', '.join(missing)}")
+        skip_without_dual_operations(rs.raw, rs.slot_id, name, "is not in the function list")
+        xfail_as(
+            "not_operational",
+            label=name,
+            operation=name,
+            inherit_mechanism=False,
+            summary=f"{name} is missing, but the token has CKF_DUAL_CRYPTO_OPERATIONS",
+        )
 
 
 def _protocol_records(stdout: str, context: str) -> tuple[list[Classification], bool]:
@@ -466,13 +477,7 @@ def _refused(rs: Any, function: str, called: str, rv: int) -> NoReturn:
     CKF_DUAL_CRYPTO_OPERATIONS.
     """
     if rv in (CKR_OPERATION_ACTIVE, CKR_FUNCTION_NOT_SUPPORTED):
-        info = CK_TOKEN_INFO()
-        expect_rv(rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)), CKR_OK)
-        if not info.flags & CKF_DUAL_CRYPTO_OPERATIONS:
-            pytest.skip(
-                f"{called} returned {ckr_name(rv)}: the token does not do two operations at "
-                "once, and has no CKF_DUAL_CRYPTO_OPERATIONS"
-            )
+        skip_without_dual_operations(rs.raw, rs.slot_id, called, f"returned {ckr_name(rv)}")
     _not_operational(function, called, rv)
 
 

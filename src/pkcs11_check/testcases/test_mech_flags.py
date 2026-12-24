@@ -32,8 +32,10 @@ from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKF_DECAPSULATE,
     CKF_DECRYPT,
     CKF_DIGEST,
+    CKF_ENCAPSULATE,
     CKF_ENCRYPT,
     CKF_SIGN,
     CKF_SIGN_RECOVER,
@@ -43,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases.conftest import classify_refusal, skip_without_function
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
     generate_key_for_encrypt,
@@ -91,6 +94,15 @@ _MECH_FLAG_NAMES: dict[int, str] = {
     0x10000000: "CKF_ENCAPSULATE",
     0x20000000: "CKF_DECAPSULATE",
     0x80000000: "CKF_EXTENSION",
+}
+
+
+#: Functions that newer tables or many modules leave out, by the flag that promises them.
+_FLAG_FUNCTIONS: dict[int, tuple[str, ...]] = {
+    int(CKF_SIGN_RECOVER): ("C_SignRecoverInit", "C_SignRecover"),
+    int(CKF_VERIFY_RECOVER): ("C_VerifyRecoverInit", "C_VerifyRecover"),
+    int(CKF_ENCAPSULATE): ("C_EncapsulateKey",),
+    int(CKF_DECAPSULATE): ("C_DecapsulateKey",),
 }
 
 
@@ -332,6 +344,13 @@ def _assert_not_lie(
     if rv is None:
         pytest.skip(f"{init_name} not present in module function list")
     if rv not in _LIE_RVCS:
+        classify_refusal(
+            rv,
+            label=f"{entry.mech_name}: {init_name} without a key",
+            allow_ok=True,
+            operation=init_name,
+            mechanism=entry.mech_name,
+        )
         return
     # F-009: the minimal probe (handle 0, NULL params) cannot carry a FAIL
     # alone -- its rejection does not establish behavior with a valid key
@@ -533,3 +552,16 @@ class TestMechFlagBehavioralConformance:
             rv,
             key_role="verify",
         )
+
+    @pytest.mark.parametrize("flag", list(_FLAG_FUNCTIONS), ids=lambda flag: _MECH_FLAG_NAMES[flag])
+    def test_function_of_a_flag_exists(
+        self, p11_module_session: RawSession, mech_any_entry: MechEntry, flag: int
+    ) -> None:
+        """A flag promises functions, so the function table must have them."""
+        entry, rs = mech_any_entry, p11_module_session
+        _require_flag(entry, flag, _MECH_FLAG_NAMES[flag])
+        # An older table has no place for them, which says nothing about the token.
+        missing = rs.raw.missing_function_list_names()
+        for function in _FLAG_FUNCTIONS[flag]:
+            if function in missing:
+                skip_without_function(rs, function, entry.mech_id, flag)
