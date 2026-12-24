@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_HMAC,
     CKM_SHA256_HMAC_GENERAL,
     CKM_SHA256_RSA_PKCS,
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
@@ -88,6 +89,8 @@ _AUTHENTICATED_DECRYPT_REJECT_CKRS = (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
+# GCM authenticates, unlike the CBC vectors that share the tuple above.
+_AES_GCM_NEGATIVE_REJECT_CKRS = (CKR_AEAD_DECRYPT_FAILED, *_AUTHENTICATED_DECRYPT_REJECT_CKRS)
 _HMAC_REJECT_CKRS = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
 
 
@@ -292,7 +295,7 @@ class TestAESGCMWycheproof:
                 expected_rvs = (
                     (CKR_MECHANISM_PARAM_INVALID,)
                     if "ZeroLengthIv" in vec.get("flags", [])
-                    else _AUTHENTICATED_DECRYPT_REJECT_CKRS
+                    else _AES_GCM_NEGATIVE_REJECT_CKRS
                 )
                 _classify_negative_reject(
                     exc,
