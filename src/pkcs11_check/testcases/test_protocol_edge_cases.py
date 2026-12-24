@@ -150,7 +150,6 @@ class TestSpecAmbiguousCalls:
                 "slot_id": p11_config.slot,
                 "probe": "double_initialize",
             },
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

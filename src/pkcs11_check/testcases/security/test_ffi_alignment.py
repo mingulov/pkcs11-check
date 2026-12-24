@@ -155,7 +155,6 @@ class TestMisalignedAttributeValues:
                 "probe": "misaligned_scalar_attrs",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -203,7 +202,6 @@ class TestMisalignedMechanismPointer:
                 "probe": "misaligned_mechanism_ptr",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

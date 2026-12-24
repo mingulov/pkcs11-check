@@ -26,9 +26,6 @@ from _pytest.outcomes import Failed
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import (
-    TemplateArg,
-    attr_bool,
-    attr_ulong,
     mech_bytes,
     mech_simple,
     mech_wtls_key_mat,
@@ -41,6 +38,7 @@ from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
+    gen_secret_key,
     pack_attrs,
     read_attributes,
 )
@@ -109,22 +107,16 @@ _WTLS_PRE_MASTER_VERSION = b"\x01"
 _WTLS_MISSING_PARAM_REJECT_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 
 
-def _wtls_pre_master_template() -> TemplateArg:
-    """Build the shared CKM_WTLS_PRE_MASTER_KEY_GEN keygen template.
-
-    P11C-006: CKA_DERIVE/SENSITIVE/EXTRACTABLE/TOKEN are CK_BBOOL (1 byte),
-    not CK_ULONG -- packing them as CK_ULONG makes compliant modules reject
-    the template.
-    """
-    return template(
-        attr_ulong(CKA_KEY_TYPE, CKK_GENERIC_SECRET),
-        attr_ulong(CKA_VALUE_LEN, 20),
-        attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
-        attr_bool(CKA_DERIVE, True),
-        attr_bool(CKA_SENSITIVE, False),
-        attr_bool(CKA_EXTRACTABLE, True),
-        attr_bool(CKA_TOKEN, False),
-    )
+#: What the CKM_WTLS_PRE_MASTER_KEY_GEN tests ask for. All flags are one byte (CK_BBOOL).
+_WTLS_PRE_MASTER_ATTRS: dict[int, Any] = {
+    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+    CKA_VALUE_LEN: 20,
+    CKA_CLASS: CKO_SECRET_KEY,
+    CKA_DERIVE: True,
+    CKA_SENSITIVE: False,
+    CKA_EXTRACTABLE: True,
+    CKA_TOKEN: False,
+}
 
 
 # WTLS client/server random values (16 bytes each)
@@ -585,22 +577,11 @@ class TestWTLSPreMasterKeyGen:
             pytest.skip("CKM_WTLS_PRE_MASTER_KEY_GEN not supported")
 
         try:
-            from ctypes import byref
-
-            from pkcs11_check.raw.rv import expect_rv
-            from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CKR_OK
+            from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
             mech = mech_bytes(CKM_WTLS_PRE_MASTER_KEY_GEN, _WTLS_PRE_MASTER_VERSION)
-            tmpl = _wtls_pre_master_template()
             key = CK_OBJECT_HANDLE(0)
-            rv = rs.raw.C_GenerateKey(
-                rs.sh,
-                mech.byref(),
-                tmpl.ptr,
-                tmpl.count,
-                byref(key),
-            )
-            expect_rv(rv, CKR_OK)
+            gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS, handle=key)
             try:
                 if key.value == 0:
                     C.fail_as(
@@ -609,7 +590,7 @@ class TestWTLSPreMasterKeyGen:
                         label="CKM_WTLS_PRE_MASTER_KEY_GEN:C_GenerateKey handle",
                         operation="C_GenerateKey",
                         mechanism="CKM_WTLS_PRE_MASTER_KEY_GEN",
-                        actual=rv,
+                        actual=CKR_OK,
                         summary=(
                             "CKM_WTLS_PRE_MASTER_KEY_GEN returned CKR_OK without a key handle"
                         ),
@@ -671,22 +652,11 @@ class TestWTLSPreMasterKeyGen:
             pytest.skip("CKM_WTLS_PRE_MASTER_KEY_GEN not supported")
 
         try:
-            from ctypes import byref
-
-            from pkcs11_check.raw.rv import expect_rv
-            from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CKR_OK
+            from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
             mech = mech_bytes(CKM_WTLS_PRE_MASTER_KEY_GEN, _WTLS_PRE_MASTER_VERSION)
-            tmpl = _wtls_pre_master_template()
             key = CK_OBJECT_HANDLE(0)
-            rv = rs.raw.C_GenerateKey(
-                rs.sh,
-                mech.byref(),
-                tmpl.ptr,
-                tmpl.count,
-                byref(key),
-            )
-            expect_rv(rv, CKR_OK)
+            gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS, handle=key)
             try:
                 value = MISSING_ATTRIBUTE
                 hard_results: list[C.Classification] = []
@@ -755,24 +725,13 @@ class TestWTLSPreMasterKeyGen:
             pytest.skip("CKM_WTLS_PRE_MASTER_KEY_GEN not supported")
 
         try:
-            from ctypes import byref
-
-            from pkcs11_check.raw.rv import expect_rv
-            from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CKR_OK
+            from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
             mech = mech_bytes(CKM_WTLS_PRE_MASTER_KEY_GEN, _WTLS_PRE_MASTER_VERSION)
-            tmpl = _wtls_pre_master_template()
             key1 = CK_OBJECT_HANDLE(0)
             key2 = CK_OBJECT_HANDLE(0)
             hard_results: list[C.Classification] = []
-            rv = rs.raw.C_GenerateKey(
-                rs.sh,
-                mech.byref(),
-                tmpl.ptr,
-                tmpl.count,
-                byref(key1),
-            )
-            expect_rv(rv, CKR_OK)
+            gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS, handle=key1)
             try:
                 val1 = MISSING_ATTRIBUTE
                 if key1.value == 0:
@@ -805,14 +764,7 @@ class TestWTLSPreMasterKeyGen:
                     hard_results.append(mismatch)
 
                 try:
-                    rv = rs.raw.C_GenerateKey(
-                        rs.sh,
-                        mech.byref(),
-                        tmpl.ptr,
-                        tmpl.count,
-                        byref(key2),
-                    )
-                    expect_rv(rv, CKR_OK)
+                    gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS, handle=key2)
                     val2 = MISSING_ATTRIBUTE
                     if key2.value == 0:
                         hard_results.append(
@@ -891,7 +843,7 @@ class TestWTLSPreMasterKeyGen:
         from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
         mech = mech_simple(CKM_WTLS_PRE_MASTER_KEY_GEN)
-        tmpl = _wtls_pre_master_template()
+        tmpl = template(*pack_attrs(_WTLS_PRE_MASTER_ATTRS))
         key = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(
             rs.sh,

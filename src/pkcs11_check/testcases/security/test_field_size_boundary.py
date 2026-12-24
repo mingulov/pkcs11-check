@@ -283,7 +283,6 @@ class TestRsaModulusBitsOversizedValue:
                 "modulus_bits": _MODULUS_BITS_TRUNC,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -331,7 +330,6 @@ class TestPrimeBitsOversizedValue:
                 "prime_bits": _PRIME_BITS_TRUNC,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -366,7 +364,6 @@ class TestPrimeBitsOversizedValue:
                 "prime_bits": _PRIME_BITS_TRUNC,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -467,7 +464,6 @@ class TestGenerateKeyValueLenTruncation:
                 "value_len": _VALUE_LEN_TRUNC,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -528,7 +524,6 @@ class TestFindObjectsCountTruncation:
                 "max_count": TRUNCATION_LOW8,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

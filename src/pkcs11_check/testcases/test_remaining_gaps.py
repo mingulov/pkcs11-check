@@ -50,13 +50,13 @@ from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.pack import mech_ulong
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    gen_secret_key,
     read_attributes,
     sign_single,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
-    expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
@@ -227,7 +227,7 @@ def _run_gap_probe(
     p11_config: Any,
     probe: str,
     *,
-    timeout: int = 10,
+    timeout: int | None = None,
 ) -> tuple[int, str, str]:
     """Launch the ``remaining_gaps`` probe under the configured session.
 
@@ -1018,34 +1018,24 @@ class TestOtpKeyAttributes:
 
     def test_otp_key_format_attribute(self, p11_raw_session: Any) -> None:
         """CKA_OTP_FORMAT should be readable on OTP keys if supported."""
-        from pkcs11_check.raw.pack import attr_bool, mech_simple, template
-        from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
         rs = p11_raw_session
         if not rs.has_mechanism("HOTP_KEY_GEN"):
             pytest.skip("CKM_HOTP_KEY_GEN not supported")
-        tmpl = template(
-            attr_bool(CKA_TOKEN, False),
-            attr_bool(CKA_SIGN, True),
-        )
-        mech = mech_simple(CKM_HOTP_KEY_GEN)
-        key = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(
-            rs.sh,
-            mech.byref(),
-            tmpl.ptr,
-            tmpl.count,
-            byref(key),
-        )
         try:
-            expect_rv(rv, CKR_OK, context="CKM_HOTP_KEY_GEN C_GenerateKey")
+            key_h = gen_secret_key(
+                rs.raw,
+                rs.sh,
+                CKM_HOTP_KEY_GEN,
+                {CKA_TOKEN: False, CKA_SIGN: True},
+                context="CKM_HOTP_KEY_GEN C_GenerateKey",
+            )
         except CkrAssertionError as exc:
             xfail_if_known_ckr(
                 exc,
                 _HOTP_KEYGEN_ERROR_CKRS,
                 "CKM_HOTP_KEY_GEN advertised but key generation failed",
             )
-        key_h = key.value
         try:
             for attr_int in (CKA_OTP_FORMAT, CKA_OTP_LENGTH):
                 try:

@@ -17,12 +17,12 @@ import ctypes
 import sys
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
-from _pytest.outcomes import Failed
+from _pytest.outcomes import Failed, XFailed
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import dsa, ec
+from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa, x448, x25519
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import (
@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_MODULUS,
     CKA_MODULUS_BITS,
+    CKA_PUBLIC_EXPONENT,
     CKA_SIGN,
     CKA_SIGN_RECOVER,
     CKA_TOKEN,
@@ -398,23 +399,136 @@ def test_public_value_type_invalid_passes(family: str) -> None:
     _assert_cleanup(fake)
 
 
-@pytest.mark.parametrize("family", ["rsa", "ec", "edwards", "montgomery"])
-def test_public_value_present_spki_fails(family: str) -> None:
-    fake = _EncodingRaw()
-    spki = (
-        ec.generate_private_key(ec.SECP256R1())
-        .public_key()
-        .public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+def _generated(family: str) -> tuple[Any, dict[int, bytes]]:
+    """A key pair of our own, and what its public key object holds."""
+    if family == "rsa":
+        key: Any = rsa.generate_private_key(65537, 2048)
+        n = key.public_key().public_numbers().n
+        return key, {_MODULUS: n.to_bytes(256, "big"), int(CKA_PUBLIC_EXPONENT): b"\x01\x00\x01"}
+    if family == "ec":
+        key = ec.generate_private_key(ec.SECP256R1())
+        point = key.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+        )
+        return key, {_EC_POINT: b"\x04\x41" + point}
+    made = {
+        "edwards": ed25519.Ed25519PrivateKey,
+        "ed448": ed448.Ed448PrivateKey,
+        "montgomery": x25519.X25519PrivateKey,
+        "x448": x448.X448PrivateKey,
+    }
+    key = made[family].generate()
+    return key, {_EC_POINT: key.public_key().public_bytes_raw()}
+
+
+def _spki(key: Any) -> bytes:
+    blob: bytes = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )
-    fake.genpair_queue = [({_VALUE: spki}, {})]
-    with pytest.raises(Failed):
+    return blob
+
+
+def _pkcs8(key: Any) -> bytes:
+    blob: bytes = key.private_bytes(
+        serialization.Encoding.DER,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return blob
+
+
+def _raw_private(key: Any) -> bytes:
+    if isinstance(key, ec.EllipticCurvePrivateKey):
+        return key.private_numbers().private_value.to_bytes(32, "big")
+    if isinstance(key, rsa.RSAPrivateKey):
+        return key.private_numbers().d.to_bytes(256, "big")
+    raw: bytes = key.private_bytes_raw()
+    return raw
+
+
+def _show(family: str, public: dict[int, bytes], value: bytes) -> NoReturn:
+    """Judge a public key that shows ``value``; its records never hold the value."""
+    fake = _EncodingRaw()
+    fake.genpair_queue = [({**public, _VALUE: value}, {})]
+    family = {"ed448": "edwards", "x448": "montgomery"}.get(family, family)
+    try:
         object_case.TestAttributeValueEncodings().test_public_value_absent(_rs(fake), family)
-    assert any(rec.reason == "wrong_result" for rec in _records())
-    _assert_cleanup(fake)
+    finally:
+        _assert_cleanup(fake)
+        assert value == b"" or not any(
+            text in repr(record) for record in _records() for text in (repr(value), value.hex())
+        )
+    raise AssertionError("a shown CKA_VALUE is never a pass")
 
 
-def test_rsa_public_value_present_spki_fails() -> None:
-    test_public_value_present_spki_fails("rsa")
+_FAMILIES = ["rsa", "ec", "edwards", "ed448", "montgomery", "x448"]
+
+
+@pytest.mark.parametrize("family", _FAMILIES)
+def test_public_data_in_the_value_of_a_public_key_is_a_deviation(family: str) -> None:
+    key, public = _generated(family)
+    shown = [_spki(key)]
+    if family == "rsa":
+        shown += [public[_MODULUS], b"\x00" + public[_MODULUS]]
+        shown += [
+            key.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.PKCS1
+            )
+        ]
+    elif family == "ec":
+        point = public[_EC_POINT][2:]
+        compressed = key.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint
+        )
+        shown += [point, public[_EC_POINT], point[1:], compressed]
+    else:
+        point = public[_EC_POINT]
+        shown += [point, bytes([4, len(point)]) + point, bytes([3, len(point) + 1, 0]) + point]
+    for value in shown:
+        with pytest.raises(XFailed, match="public data of this key"):
+            _show(family, public, value)
+        assert _records()[-1].reason == "honest_deviation"
+
+
+@pytest.mark.parametrize("family", _FAMILIES)
+def test_private_data_in_the_value_of_a_public_key_fails(family: str) -> None:
+    key, public = _generated(family)
+    raw = _raw_private(key)
+    shown = [raw, _pkcs8(key)]
+    if family == "rsa":
+        prime = key.private_numbers().p.to_bytes(128, "big")
+        shown += [prime, b"header" + prime + b"trailer"]
+    else:
+        shown += [b"\x04" + bytes([len(raw)]) + raw, public[_EC_POINT] + raw]
+    for value in shown:
+        with pytest.raises(Failed, match="data of a private key"):
+            _show(family, public, value)
+        assert (_records()[-1].reason, _records()[-1].kind) == ("self_contradiction", "policy")
+
+
+@pytest.mark.parametrize("family", _FAMILIES)
+def test_another_public_key_in_the_value_of_a_public_key_fails(family: str) -> None:
+    _key, public = _generated(family)
+    other, _public = _generated(family)
+    with pytest.raises(Failed, match="another public key"):
+        _show(family, public, _spki(other))
+    assert _records()[-1].reason == "wrong_result"
+
+
+@pytest.mark.parametrize("family", _FAMILIES)
+@pytest.mark.parametrize("known", [True, False], ids=["known-key", "unreadable-key"])
+def test_a_value_that_cannot_be_decided_says_so(family: str, known: bool) -> None:
+    key, public = _generated(family)
+    value = b"some text of 32 bytes, no key at" if known else _spki(key)
+    with pytest.raises(XFailed, match="could not be decided"):
+        _show(family, public if known else {}, value)
+
+
+@pytest.mark.parametrize("family", _FAMILIES)
+def test_a_private_key_is_found_without_the_public_attributes(family: str) -> None:
+    key, _public = _generated(family)
+    with pytest.raises(Failed, match="data of a private key"):
+        _show(family, {}, _pkcs8(key))
 
 
 def test_ec_public_value_type_invalid_passes() -> None:

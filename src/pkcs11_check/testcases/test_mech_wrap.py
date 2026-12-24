@@ -31,6 +31,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_aes_key,
     gen_rsa_keypair,
+    gen_secret_key,
     read_attributes,
     wrap_key,
 )
@@ -412,17 +413,11 @@ def _build_des_wrap_key(rs: RawSession, entry: MechEntry, config: MechConfig) ->
     DES mechanisms require a DES key as the wrapping key, not AES.
     Uses fixed-length keygen (no CKA_VALUE_LEN needed).
     """
-    from ctypes import byref
 
-    from pkcs11_check.raw.pack import mech_simple, template
-    from pkcs11_check.raw.recipes import pack_attrs
-    from pkcs11_check.raw.rv import expect_rv
     from pkcs11_check.raw.types_std import (
-        CK_OBJECT_HANDLE,
         CKM_DES2_KEY_GEN,
         CKM_DES3_KEY_GEN,
         CKM_DES_KEY_GEN,
-        CKR_OK,
     )
 
     key_type = config.key_type
@@ -443,17 +438,11 @@ def _build_des_wrap_key(rs: RawSession, entry: MechEntry, config: MechConfig) ->
         CKA_DECRYPT: True,
         CKA_TOKEN: False,
     }
-    packed = pack_attrs(attrs)
-    tmpl = template(*packed)
-    mech = mech_simple(CKM(keygen_id))
-    handle = CK_OBJECT_HANDLE(0)
-    rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
     try:
-        expect_rv(rv, CKR_OK)
+        return gen_secret_key(rs.raw, rs.sh, keygen_id, attrs)
     except AssertionError as exc:
         _xfail_wrap_runtime_reject(exc, entry, "DES wrapping-key generation")
         raise
-    return handle.value
 
 
 def _build_generic_cipher_wrap_key(rs: RawSession, entry: MechEntry, config: MechConfig) -> int:
@@ -464,12 +453,7 @@ def _build_generic_cipher_wrap_key(rs: RawSession, entry: MechEntry, config: Mec
     Handles both variable-length (symmetric: Camellia, ARIA) and fixed-length
     (fixed_length: SEED, CDMF) key types.
     """
-    from ctypes import byref
 
-    from pkcs11_check.raw.pack import attr_ulong, mech_simple, template
-    from pkcs11_check.raw.recipes import pack_attrs
-    from pkcs11_check.raw.rv import expect_rv
-    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CKR_OK
     from pkcs11_check.testcases.mechanism_helpers import (
         FIXED_LENGTH_KEY_TYPES,
         pick_key_size,
@@ -492,24 +476,15 @@ def _build_generic_cipher_wrap_key(rs: RawSession, entry: MechEntry, config: Mec
         CKA_TOKEN: False,
     }
 
-    packed: list[Any] = []
     if not is_fixed:
         key_size = pick_key_size(entry, config) or 128
-        packed.append(attr_ulong(CKA_VALUE_LEN, key_size // 8))
-        packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-    else:
-        packed.extend(pack_attrs(attrs))
+        attrs = {CKA_VALUE_LEN: key_size // 8, **attrs}
 
-    tmpl = template(*packed)
-    mech = mech_simple(CKM(keygen_mech))
-    handle = CK_OBJECT_HANDLE(0)
-    rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
     try:
-        expect_rv(rv, CKR_OK)
+        return gen_secret_key(rs.raw, rs.sh, keygen_mech, attrs)
     except AssertionError as exc:
         _xfail_wrap_runtime_reject(exc, entry, "wrapping-key generation")
         raise
-    return handle.value
 
 
 def _build_target_aes_key(rs: RawSession, entry: MechEntry) -> int:

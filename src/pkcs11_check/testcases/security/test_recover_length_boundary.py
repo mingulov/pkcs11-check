@@ -91,7 +91,6 @@ class TestRecoverInputLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -132,7 +131,6 @@ class TestRecoverInputLengthBoundary:
                 "sig_len": sig_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -183,7 +181,6 @@ class TestRecoverOutputLengthBoundary:
                 "which": "verify_inflated_out_len",
             },
             pin=pin_from_config(p11_config),
-            timeout=20,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -224,7 +221,6 @@ class TestRecoverOutputLengthBoundary:
                 "which": "verify_one_byte_guard",
             },
             pin=pin_from_config(p11_config),
-            timeout=20,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -301,7 +297,6 @@ class TestRecoverOutputLengthBoundary:
                 "which": "sign_one_byte_guard",
             },
             pin=pin_from_config(p11_config),
-            timeout=20,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

@@ -114,7 +114,6 @@ def _run_probe(p11_config: Any, probe: str, *, slot_id: int | None = None) -> tu
         "ckr_raw_state",
         params,
         pin=pin_from_config(p11_config),
-        timeout=15,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )

@@ -33,6 +33,7 @@ from pkcs11_check.classification import (
 )
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
+    usual_flags,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -188,6 +189,11 @@ def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
             actual=rv,
             summary=f"{context}: {ckr_name(rv)}",
         )
+
+
+def _logout(raw: Any, sh: int) -> None:
+    """Log out, for a test of what follows: an ignored refusal would leave the user logged in."""
+    expect_rv(raw.C_Logout(sh), CKR_OK, operation="C_Logout")
 
 
 def _login_user_raw(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
@@ -558,6 +564,11 @@ class TestConcurrentSessionLogin:
 # ---------------------------------------------------------------------------
 
 
+def _open_writer(raw: Any, slot_id: int, flags: int) -> int:
+    """For the tests of the read/write session itself: no read-only one instead."""
+    return raw_open_session(raw, slot_id, flags, exact=True)
+
+
 class TestSessionFlags:
     """Verify session flag properties (rw, etc.)."""
 
@@ -565,7 +576,7 @@ class TestSessionFlags:
         """R/W session reports rw=True."""
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = open_in_place(rs, flags, opener=raw_open_session)
+        test_sh = open_in_place(rs, flags, opener=_open_writer)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
             assert is_rw is True
@@ -589,7 +600,7 @@ class TestSessionFlags:
         ro_sh = open_alongside(rs, flags=CKF_SERIAL_SESSION, opener=raw_open_session)
         try:
             with further_or_own_session(
-                rs, held=2, opener=raw_open_session, closer=close_session_quietly
+                rs, held=2, opener=_open_writer, closer=close_session_quietly
             ) as rw_sh:
                 assert bool(get_session_info(rs.raw, rw_sh)["flags"] & CKF_RW_SESSION) is True
 
@@ -600,9 +611,7 @@ class TestSessionFlags:
     def test_multiple_rw_sessions(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Multiple R/W sessions can be opened simultaneously: three, or two."""
         rs = p11_raw_session
-        with several_writers(
-            rs, 3, opener=raw_open_session, closer=close_session_quietly
-        ) as sessions:
+        with several_writers(rs, 3, opener=_open_writer, closer=close_session_quietly) as sessions:
             for sh in sessions:
                 assert bool(get_session_info(rs.raw, sh)["flags"] & CKF_RW_SESSION) is True
 
@@ -1248,7 +1257,9 @@ class TestLogoutEffects:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
-        label = "pub-logout-test"
+        label = f"pub-logout-{uuid.uuid4().hex[:12]}"
+        wanted = template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label})
+        created = False
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             _create_state_data_object(
@@ -1262,36 +1273,23 @@ class TestLogoutEffects:
                     CKA_PRIVATE: False,
                 },
             )
-
-            rs.raw.C_Logout(test_sh)
-
-            tmpl = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            found = find_objects(rs.raw, test_sh, tmpl)
-            # Public objects should still be visible
-            if len(found) == 0:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    "CKA_PRIVATE=False object not visible after logout",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec: public objects visible in public state",
+            created = True
+            _logout(rs.raw, test_sh)
+            if not find_objects(rs.raw, test_sh, wanted):
+                fail_as(
+                    "wrong_result",
+                    kind="lifecycle",
+                    label="public token object after C_Logout",
+                    operation="C_FindObjects",
+                    inherit_mechanism=False,
+                    expected="the object with CKA_PRIVATE=FALSE",
+                    actual="no object",
+                    summary="a token object with CKA_PRIVATE=FALSE is not found after C_Logout",
                 )
-
-            # Cleanup: re-login to destroy
-            _login_user_raw(rs.raw, test_sh, pin_bytes)
-            tmpl2 = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, tmpl2), label)
         finally:
+            if created:  # it needs the user again
+                _login_user_raw(rs.raw, test_sh, pin_bytes)
+                destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, wanted), label)
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
@@ -1532,7 +1530,7 @@ class TestLogoutEffects:
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            rs.raw.C_Logout(test_sh)
+            _logout(rs.raw, test_sh)
             # Random generation should work without login
             rand = generate_random(rs.raw, test_sh, 4)
             assert len(rand) == 4  # 32 bits = 4 bytes
@@ -1645,7 +1643,6 @@ class TestSessionCloseEffects:
                 "probe": "closed_session",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1951,9 +1948,9 @@ class TestSessionContextManager:
         handle (handle reuse or session ID recycling) contradicts its own C_CloseSession.
         """
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+        flags = usual_flags(rs.slot_id)
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
-        assert bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION) is True
+        assert (get_session_info(rs.raw, test_sh)["flags"] ^ flags) & CKF_RW_SESSION == 0
         close_session_quietly(rs.raw, test_sh)
 
         # Session should be closed - operations should fail

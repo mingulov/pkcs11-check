@@ -52,7 +52,10 @@ Mode summary:
 - `--isolation test`: one subprocess per collected pytest test nodeid
 - `--isolation none`: fastest path, all tests run in one process. It is not crash-safe: a crash or
   an exit of the module ends the run. The command waits for that process, so the crash is still
-  reported, the run is incomplete, and the exit code is not `0`.
+  reported, the run is incomplete, and the exit code is not `0`. It does not stop a module that
+  hangs: on Linux and macOS the per-test `--timeout` cannot interrupt a call that stays inside it,
+  and no limit applies while the module is closed or unloaded, so the run may not end. Set your own
+  time limit around the command, or use another isolation mode.
 
 An explicit `path::node` target remains that exact node unit in `auto`, even if collection finds
 the module-level `subprocess` marker. After a crash or timeout in a class or function target with
@@ -303,6 +306,16 @@ of their own with the reason. A resumed run does run them.
 - `--sessions` is ignored in isolated modes.
 - The normal `--timeout` value is still passed through to pytest as per-test timeout.
 - The file runner also has an outer subprocess timeout so a dead file runner does not hang forever.
+  Once no test is left, a test process has twice `--timeout`, at least 60 seconds, to close the
+  module and end. After that it is ended and the file is a timeout.
+- A test that runs the module in a process of its own (a probe) gives that process 60 seconds,
+  less when `--timeout` is shorter; a few probes of large operations take longer. A call that does
+  not return is a finding of the module, and so is a process that does not end after its calls
+  returned. A setup that does not finish is `probe_incomplete`. After a call did not return, the
+  other probes of that test file get 15 seconds, and their findings say so; one that is stopped
+  outside its calls is run again with the full limit. This is remembered inside one test process,
+  so not with `--isolation test`. `--max-crashes-per-file` does not
+  count these: the test process itself goes on.
 - `--max-crashes-per-file` defaults to `10` in `test` and `auto` isolation; `0` disables it.
 - Resume safety checks include the requested units, pytest arguments, relevant environment,
   and file/module metadata. A changed test file or changed module binary invalidates the old state.

@@ -90,8 +90,9 @@ the evidence through resume and merge, which exit `1` the same way.
   The durable `escalated` trigger remains a resume-control marker, but its crash/timeout
   return code is reflected as `crashed`/`timeout` (with a corresponding count) in grouped JSON
   and JUnit output, even when its per-test children passed.
-  `returncode < 0`
-  means the unit's subprocess died on a signal (a crash finding).
+  A unit whose subprocess died on a signal is `crashed`; on POSIX its
+  `returncode` is then the signal number as a positive value (`11` for SIGSEGV),
+  so the sign does not tell a signal from an exit code. Read `status`.
 - For runs executed under `--selection-manifest`, `results.json` emits top-level `selection`
   repeating the validated canonical manifest (`schema`, `plan_id`, `batch_id`, `source`,
   `source_collection_count`, `source_collection_sha256`, `nodeids`), and annotates the selected
@@ -559,7 +560,11 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
   previously-passing coverage, failure-count increase, crash/timeout-count
-  increase, unknown statuses), else `no-regressions`.
+  increase, unknown statuses, new failing tests), else `no-regressions`.
+- `new_failing_tests`: present only when not empty. Tests that fail or crash now
+  and did not in the baseline, in a file that both runs have, also when the file's
+  status and counts did not change. A file whose baseline has a failure without a
+  test name is left out.
 - `new_failures`: targets that passed in the baseline and fail now (`failed` |
   `crashed` | `timeout`). EXCLUDES skip->fail and newly-appearing failures --
   both still fire the verdict. Consumers MUST branch on `verdict` (+ exit

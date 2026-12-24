@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -33,6 +34,7 @@ _HEADER_DIR = _REPO_ROOT / "third_party" / "pkcs11-headers" / "3.2"
 _DRIVER = """
 import sys
 from pathlib import Path
+from typing import Any
 
 from pkcs11_check.core.loader import load_module
 from pkcs11_check.raw import bootstrap
@@ -87,23 +89,24 @@ def contract_fixture_so(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return out
 
 
-def _run_leg(
-    so_path: Path, tmp_path: Path, mode: str, timeout: int = 60
-) -> subprocess.CompletedProcess[str]:
+def _leg(so_path: Path, tmp_path: Path, mode: str) -> dict[str, Any]:
+    """The command of one leg, with the options to start it."""
     driver = tmp_path / f"qe3_driver_{mode.replace('-', '_')}.py"
     driver.write_text(_DRIVER, encoding="utf-8")
     env = dict(os.environ)
     env["PKCS11_CONTRACT_FIXTURE_MODE"] = mode
     env["PYTHONPATH"] = str(_REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
-    return subprocess.run(
-        [sys.executable, str(driver), str(so_path)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=timeout,
-        env=env,
-        cwd=str(_REPO_ROOT),
-    )
+    return {
+        "args": [sys.executable, str(driver), str(so_path)],
+        "text": True,
+        "encoding": "utf-8",
+        "env": env,
+        "cwd": str(_REPO_ROOT),
+    }
+
+
+def _run_leg(so_path: Path, tmp_path: Path, mode: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(**_leg(so_path, tmp_path, mode), capture_output=True, timeout=60)
 
 
 def test_native_healthy_roundtrip(contract_fixture_so: Path, tmp_path: Path) -> None:
@@ -133,12 +136,19 @@ def test_native_abrupt_segv_kills_driver(contract_fixture_so: Path, tmp_path: Pa
 @pytest.mark.skipif(sys.platform == "win32", reason="QE3 host lane only; LLP64 lane is IN5d")
 @pytest.mark.timeout(60)
 def test_native_hang_times_out(contract_fixture_so: Path, tmp_path: Path) -> None:
-    with pytest.raises(subprocess.TimeoutExpired) as excinfo:
-        _run_leg(contract_fixture_so, tmp_path, "hang", timeout=8)
+    leg = _leg(contract_fixture_so, tmp_path, "hang")
+    with subprocess.Popen(**leg, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+        try:
+            assert child.stdout is not None
+            # The time counts from the call before the hang, not from the start of the process.
+            text = child.stdout.readline() + child.stdout.readline()
+            with pytest.raises(subprocess.TimeoutExpired):
+                child.wait(timeout=2)
+        finally:
+            child.kill()
+        text += child.stdout.read()
     # Hang is pinned to C_OpenSession: init+slots printed, open never did.
-    out = excinfo.value.stdout or b""
-    text = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
-    assert "INIT-OK" in text and "SLOTS=[4242]" in text and "OPEN-OK" not in text
+    assert "INIT-OK" in text and "SLOTS=[4242]" in text and "OPEN" not in text
 
 
 def test_native_exit0_inside_close(contract_fixture_so: Path, tmp_path: Path) -> None:

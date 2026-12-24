@@ -661,7 +661,6 @@ def _run_probe(p11_config: Any, probe: str, *, slot_id: int | None = None) -> tu
         "ckr_raw_buffer",
         {"module_path": str(p11_config.module), "slot_id": slot_id, "probe": probe},
         pin=pin_from_config(p11_config),
-        timeout=15,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )

@@ -1258,7 +1258,7 @@ def test_fuzz_hmac_missing_mechanism_skips_before_import(
     def _unexpected_import(*_args: Any, **_kwargs: Any) -> int:
         raise AssertionError("HMAC fuzz key import should have been capability-guarded")
 
-    monkeypatch.setattr(test_fuzz, "import_secret_key", _unexpected_import)
+    monkeypatch.setattr(test_fuzz, "secret_key_for_mechanism", _unexpected_import)
     rs = _session_with_mechanisms()
 
     assert_skips(
@@ -2261,7 +2261,7 @@ def test_crossverify_missing_aes_ecb_skips_before_import(
 
     monkeypatch.setattr(
         test_crossverify,
-        "_import_aes_key_raw",
+        "secret_key_for_mechanism",
         lambda *_args, **_kwargs: pytest.fail("AES import should not run"),
     )
 
@@ -2286,26 +2286,6 @@ def test_crossverify_missing_digest_mechanism_skips_before_digest(
     assert_skips(
         test_crossverify.TestDigestCrossVerify().test_sha256, rs, match="SHA256 not supported"
     )
-
-
-def test_crossverify_aes_import_sets_allowed_mechanism(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, Any] = {}
-    rs = _session_with_mechanisms("AES_ECB")
-
-    def _capture_import(*_args: Any, attrs: dict[Any, Any] | None = None) -> int:
-        captured["attrs"] = attrs
-        return 1
-
-    monkeypatch.setattr(test_crossverify, "import_secret_key_negotiated", _capture_import)
-
-    key = test_crossverify._import_aes_key_raw(rs, bytes(range(16)), test_crossverify.CKM_AES_ECB)
-
-    assert key == 1
-    assert captured["attrs"][test_crossverify.CKA_ALLOWED_MECHANISMS] == [
-        test_crossverify.CKM_AES_ECB
-    ]
 
 
 def test_crossverify_rsa_keygen_reject_is_xfail(

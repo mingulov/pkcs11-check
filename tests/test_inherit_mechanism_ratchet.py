@@ -35,8 +35,9 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # A read-only session without a generator: +1, the class of a found object (guarded).
 # X3DH secret comparison: +1, the derived values (guarded).
 # AES-KW padding: +2, a generated key's value and the modulus of an unwrapped key (guarded).
+# Certificate search: -3 +1, one table of attributes; optional certificate attributes: +1 (guarded).
 # Host checks of generated keys: +1, a public key or shared secret (guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 501
+EXPECTED_ATTR_OR_RECORD_SITES = 500
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:

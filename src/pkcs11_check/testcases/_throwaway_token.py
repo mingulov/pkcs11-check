@@ -209,7 +209,7 @@ def launch_admin_probe(
     params: Mapping[str, Any],
     *,
     p11_config: Any,
-    timeout: int = 15,
+    timeout: int | None = None,
 ) -> ChildOutput:
     """Run one child probe against a minted token (fake-first seam for orchestration)."""
     merged = {"module_path": minted.module_path, "probe": probe, **params}
