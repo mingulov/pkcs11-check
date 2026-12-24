@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# The queue of ci.yml: runs of this repository wait for each other.
+concurrency:
+  group: ci
+  queue: max
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash
