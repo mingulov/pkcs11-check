@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
-from pkcs11_check._plugin_report_attach import _judge_unjudged_refusal
+from pkcs11_check._plugin_report_attach import _apply_recorded_outcome, _judge_unjudged_refusal
 from pkcs11_check.raw import known_state, recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
@@ -27,7 +27,8 @@ from pkcs11_check.raw.rv import (
     ever_accepted,
     expect_rv,
     last_call,
-    share_accepted,
+    note_accepted,
+    share_requests,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._unjudged_refusal import (
@@ -169,6 +170,37 @@ def test_other_exceptions_stay_failures(exc: BaseException) -> None:
 def test_an_optional_function_the_module_lacks_is_a_skip() -> None:
     report = _judge(_error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_CopyObject", None))
     assert "C_CopyObject is not supported" in report.longrepr[2]
+
+
+def test_a_module_without_import_is_a_skip() -> None:
+    missing = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_CreateObject", None)
+    for report in (_judge(missing), _judge(_probe_ends(missing, None))):
+        assert "C_CreateObject is not supported by the module" in report.longrepr[2]
+    assert not C.get_records()
+
+
+@pytest.mark.parametrize("name", ["C_DestroyObject", "C_FindObjectsInit", "C_SetAttributeValue"])
+def test_a_missing_function_for_objects_is_a_skip_unless_it_worked(name: str) -> None:
+    missing = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, name, None)
+    for report in (_judge(missing), _judge(_probe_ends(missing, None))):
+        assert f"{name} is not supported by the module" in report.longrepr[2]
+    note_accepted(Asked(name, None))
+    assert _judge(_error(ck.CKR_FUNCTION_NOT_SUPPORTED, name, None)).outcome == "failed"
+
+
+def test_a_refusal_never_hides_a_finding_of_the_same_test() -> None:
+    """The test recorded a finding and then asked for something that the module lacks."""
+    C.record_as("wrong_result", label="readback")
+    missing = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_FindObjectsInit", None)
+    report = _judge(missing)
+    _apply_recorded_outcome(report, C.get_records())
+    assert report.outcome == "failed" and "readback" in report.longrepr
+
+
+def test_an_import_that_worked_before_is_not_missing() -> None:
+    gone = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_CreateObject", None)
+    gone.accepted_before = True
+    assert _judge(gone).outcome == "failed"
 
 
 def test_a_listed_mechanism_without_its_function_is_recorded() -> None:
@@ -452,18 +484,18 @@ def test_a_use_of_keys_that_worked_before_stays_a_failure() -> None:
     assert _judge(caught.value, _session(ECB)).outcome == "failed"
 
 
-def test_a_use_of_keys_that_worked_in_another_process_stays_a_failure(tmp_path: Path) -> None:
-    raw = _raw()
-    try:
-        share_accepted(tmp_path)
-        assert _call(raw, 0) == 0
-        ever_accepted.clear()  # what a new process knows
-        share_accepted(tmp_path)
-        for mechanism, outcome in ((ECB, "failed"), (int(ck.CKM_AES_CBC), "skipped")):
-            exc = _refused_use("C_VerifyInit", mechanism)
-            assert _judge(exc).outcome == outcome
-    finally:
-        share_accepted(None)
+def test_a_use_of_keys_that_worked_in_another_process_is_noted() -> None:
+    """The verdict of this process rests on it, so the end of the run can correct it."""
+    raw, notes = _raw(), []
+    share_requests(notes.append)
+    assert _call(raw, 0) == 0
+    accepted = {note.get("accepted") for note in notes} - {None}
+    ever_accepted.clear()  # what a new process knows
+    for mechanism, known in ((ECB, True), (int(ck.CKM_AES_CBC), False)):
+        notes.clear()
+        assert _judge(_refused_use("C_VerifyInit", mechanism)).outcome == "skipped"
+        assumed = {note.get("assumed_new") for note in notes} - {None}
+        assert assumed and bool(assumed & accepted) is known
 
 
 def test_a_use_with_an_unknown_mechanism_is_not_excused() -> None:

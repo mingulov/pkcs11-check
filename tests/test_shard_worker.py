@@ -23,6 +23,7 @@ import pytest
 
 from pkcs11_check.core import shard_plan as sp
 from pkcs11_check.core.preflight import capability_identity_v1, run_preflight_subprocess
+from tests._native_cc import native_compiler
 
 REPO = Path(__file__).resolve().parent.parent
 HEX_B = "b" * 64
@@ -31,7 +32,7 @@ HEX_C = "c" * 64
 
 @pytest.fixture(scope="module")
 def qe3_so(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    compiler = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
+    compiler = native_compiler()
     if compiler is None:
         pytest.skip("no C compiler -- QE3 fixture unavailable")
     out = tmp_path_factory.mktemp("qe3-worker") / "contract_fixture.so"
@@ -1620,3 +1621,35 @@ def test_worker_output_symlink_to_custom_results_admitted(
     )
     assert merged.exit_code == 0, merged.output
     assert json.loads((tmp_path / "merged" / "results.json").read_bytes())["summary"]["passed"] == 2
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize("place", ["option", "file"])
+def test_a_wrong_pin_is_tried_once(tmp_path, tiny_root, qe3_so, monkeypatch, place) -> None:
+    """A planned shard ends before its tests, which would each try the wrong PIN again."""
+    import pkcs11_check.cli.test_cmd as tc
+    from pkcs11_check.core.doctor_probe import LoginProbe
+
+    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+    monkeypatch.delenv("P11TEST_PIN", raising=False)
+    _build_plan(tmp_path, qe3_so, tiny_root)
+    tried = []
+
+    def refuse(_module, **options):
+        tried.append(options["pin"])
+        return LoginProbe("pin_incorrect")
+
+    monkeypatch.setattr(tc, "run_login_probe_subprocess", refuse)
+    if place == "file":
+        (tmp_path / "work").mkdir()
+        monkeypatch.chdir(tmp_path / "work")
+        Path("pkcs11_check.toml").write_text('pin = "98765"\n', encoding="utf-8")
+    result, attempt_dir = _invoke(
+        tmp_path, tiny_root, qe3_so, extra=("--pin", "98765") if place == "option" else ()
+    )
+    assert result.exit_code == 2, result.output
+    assert tried == [b"98765"]
+    assert "PIN incorrect for slot 0" in result.output and "98765" not in result.output
+    receipt = _receipt(attempt_dir)
+    assert (receipt.state, receipt.terminal_reason) == ("incomplete", "pin_incorrect")
+    assert receipt.outcome_count == 0

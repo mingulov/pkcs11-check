@@ -6,14 +6,18 @@ import ctypes
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ARIA_CBC_ENCRYPT_DATA_PARAMS,
     CK_CAMELLIA_CBC_ENCRYPT_DATA_PARAMS,
     CK_DES_CBC_ENCRYPT_DATA_PARAMS,
     CK_SEED_CBC_ENCRYPT_DATA_PARAMS,
+    CKA_VALUE_LEN,
     CKK_ARIA,
     CKK_CAMELLIA,
     CKK_DES,
@@ -26,12 +30,15 @@ from pkcs11_check.raw.types_std import (
     CKM_CAMELLIA_ECB_ENCRYPT_DATA,
     CKM_CAMELLIA_KEY_GEN,
     CKM_DES3_CBC_ENCRYPT_DATA,
+    CKM_DES3_ECB_ENCRYPT_DATA,
     CKM_DES3_KEY_GEN,
     CKM_DES_CBC_ENCRYPT_DATA,
+    CKM_DES_ECB_ENCRYPT_DATA,
     CKM_DES_KEY_GEN,
     CKM_SEED_CBC_ENCRYPT_DATA,
     CKM_SEED_ECB_ENCRYPT_DATA,
     CKM_SEED_KEY_GEN,
+    CKR_DATA_LEN_RANGE,
 )
 from pkcs11_check.testcases import test_mech_derive as tmd
 
@@ -212,3 +219,24 @@ def test_des_kdf_file_is_selected_by_derive_marker() -> None:
     assert all(
         "test_des_cbc_encrypt_data_derive_matches_oracle_and_truncates" in n for n in selected
     )
+
+
+@pytest.mark.parametrize("des3", [False, True])
+def test_des_ecb_derive_gives_enough_data_for_the_key(
+    monkeypatch: pytest.MonkeyPatch, des3: bool
+) -> None:
+    """A right module refuses data that is shorter than the key (PKCS#11 v3.2 section 6.17.3)."""
+
+    def derive(*_args: Any, attrs: dict[int, Any], mech_param: Any) -> int:
+        if mech_param.params.ulLen < attrs[CKA_VALUE_LEN]:
+            raise CkrAssertionError("C_DeriveKey", int(CKR_DATA_LEN_RANGE))
+        assert mech_param.params.ulLen % 8 == 0
+        return 5
+
+    monkeypatch.setattr(tmd, "derive_key", derive)
+    monkeypatch.setattr(tmd, "_gen_des_base_key", lambda _rs, des3: 4)
+    monkeypatch.setattr(tmd, "destroy_quietly", lambda *_args: None)
+    rs: Any = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    mechanism = CKM_DES3_ECB_ENCRYPT_DATA if des3 else CKM_DES_ECB_ENCRYPT_DATA
+    entry: Any = SimpleNamespace(mech_id=mechanism, mech_name="DES_ECB_ENCRYPT_DATA")
+    tmd._derive_des_ecb(rs, entry, des3)

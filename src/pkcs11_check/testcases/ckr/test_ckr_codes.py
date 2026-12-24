@@ -14,25 +14,32 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.recipes import destroy_object, destroy_quietly, read_attributes
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKA_LABEL,
     CKA_SENSITIVE,
     CKA_VALUE,
+    CKF_ENCRYPT,
     CKM_AES_ECB,
     CKM_SHA256,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_DATA_LEN_RANGE,
+    CKR_MECHANISM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_SESSION_HANDLE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
+    classify_refusal,
     gen_aes_key_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.security
@@ -51,7 +58,13 @@ class TestCKRMechanismErrors:
             # Use SHA256 (digest mech) for encrypt - should fail
             mech = mech_simple(CKM_SHA256)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            assert rv != CKR_OK, "Using SHA256 as encryption mechanism should fail"
+            classify_refusal(
+                rv,
+                (CKR_MECHANISM_INVALID,),
+                label="C_EncryptInit with a digest mechanism",
+                operation="C_EncryptInit",
+                mechanism="CKM_SHA256",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -62,17 +75,23 @@ class TestCKRDataErrors:
     def test_ckr_data_len_range_ecb(self, p11_raw_session: Any) -> None:
         """Non-block-aligned data in AES-ECB triggers CKR_DATA_LEN_RANGE."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256)
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_EncryptInit", CKM_AES_ECB)
             data = (ctypes.c_ubyte * 15)(*([0] * 15))
             out_len = CK_ULONG(32)
             out_buf = (ctypes.c_ubyte * 32)()
             rv = rs.raw.C_Encrypt(rs.sh, data, 15, out_buf, byref(out_len))
-            assert rv != CKR_OK, "15-byte AES-ECB encrypt should fail"
+            classify_refusal(
+                rv,
+                (CKR_DATA_LEN_RANGE,),
+                label="C_Encrypt of 15 bytes with AES-ECB",
+                operation="C_Encrypt",
+                mechanism="CKM_AES_ECB",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -131,7 +150,15 @@ class TestCKRAttributeErrors:
             tmpl[0].ulValueLen = 0
             rv = rs.raw.C_GetAttributeValue(rs.sh, key, tmpl, 1)
             # Module should reject nonsense attribute type
-            assert rv != CKR_OK or tmpl[0].ulValueLen == 0xFFFFFFFF
+            unavailable = CK_ULONG(CK_UNAVAILABLE_INFORMATION).value
+            assert rv != CKR_OK or tmpl[0].ulValueLen == unavailable
+            classify_refusal(
+                rv,
+                (CKR_ATTRIBUTE_TYPE_INVALID,),
+                label="C_GetAttributeValue of an unknown attribute",
+                allow_ok=True,
+                operation="C_GetAttributeValue",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -146,7 +173,7 @@ class TestCKRObjectErrors:
         """Using a destroyed object's handle -> CKR_OBJECT_HANDLE_INVALID."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(rs, 256)
-        rs.raw.C_DestroyObject(rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
         # Negative op on a destroyed handle. Issue C_GetAttributeValue *directly*
         # (not via read_attributes, which would re-raise the correct
         # CKR_OBJECT_HANDLE_INVALID rejection as a setup error). Sizing call only.

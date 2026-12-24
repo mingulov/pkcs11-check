@@ -20,9 +20,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.crash_codes import (
-    crash_detail_name,
     ctypes_access_violation_code,
+    death_text,
     is_crash_returncode,
 )
 from pkcs11_check.core.preflight import (
@@ -32,9 +33,17 @@ from pkcs11_check.core.preflight import (
     preflight_child_env,
 )
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
+from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.write_protection import FLAG_MISSING, REASON
 
 if TYPE_CHECKING:
     from pkcs11_check.raw.api import RawPKCS11
+
+
+TOKEN_NOT_INITIALIZED = (
+    "not recognized / not initialized — initialize it "
+    "(softhsm2-util --init-token / certutil -N / pkcs11-tool --init-token)"
+)
 
 
 @dataclass(frozen=True)
@@ -46,6 +55,8 @@ class LoginProbe:
     status: str
     detail: str = ""
     returncode: int | None = None
+    #: The token refused a read/write session as write-protected, and opened a read-only one.
+    write_protected: bool = False
 
 
 def _probe_profile_login(
@@ -134,7 +145,10 @@ def probe_login(
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
 ) -> LoginProbe:
-    """Open a session and attempt a single C_Login, mapping the result."""
+    """Open the session that the tests use and attempt a single C_Login, mapping the result.
+
+    Without a PIN only the session is tried.
+    """
     from pkcs11_check.raw.api import RawPKCS11
     from pkcs11_check.raw.bootstrap import (
         UnconfirmedSessionHandleError,
@@ -145,11 +159,17 @@ def probe_login(
     )
     from pkcs11_check.raw.types_std import (
         CK_NOTIFY,
+        CK_TOKEN_INFO,
+        CKF_RW_SESSION,
         CKF_SERIAL_SESSION,
+        CKF_WRITE_PROTECTED,
         CKR_OK,
         CKR_PIN_INCORRECT,
+        CKR_PIN_INVALID,
+        CKR_PIN_LEN_RANGE,
         CKR_PIN_LOCKED,
         CKR_TOKEN_NOT_RECOGNIZED,
+        CKR_TOKEN_WRITE_PROTECTED,
         CKU_USER,
     )
 
@@ -180,23 +200,43 @@ def probe_login(
         if expected_slot_id is not None and slot_id != expected_slot_id:
             return LoginProbe("error", "Selected slot changed since discovery; reselect the token.")
         sess = session_handle_output()
+        kind = "read/write"
         rv = raw.C_OpenSession(
-            slot_id, int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
+            slot_id, int(CKF_SERIAL_SESSION | CKF_RW_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
         )
+        protected = LoginProbe("ok")
+        if rv == int(CKR_TOKEN_WRITE_PROTECTED):
+            info = CK_TOKEN_INFO()
+            known = raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) == int(CKR_OK)
+            missing = known and not info.flags & CKF_WRITE_PROTECTED
+            protected = LoginProbe(
+                "ok", REASON + (FLAG_MISSING if missing else ""), write_protected=True
+            )
+            sess = session_handle_output()
+            kind = "read-only"
+            rv = raw.C_OpenSession(
+                slot_id, int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
+            )
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
             return LoginProbe(
                 "token_not_recognized", "C_OpenSession returned CKR_TOKEN_NOT_RECOGNIZED"
             )
         if rv != int(CKR_OK):
-            return LoginProbe("error", f"C_OpenSession returned 0x{rv:08x}")
+            return LoginProbe(
+                "error",
+                f"C_OpenSession returned {ckr_name(rv)} (0x{rv:08x}) for a {kind} session,"
+                " which the tests need",
+            )
         try:
             confirmed_session_handle(sess.value)
         except UnconfirmedSessionHandleError as exc:
             return LoginProbe("error", str(exc))
-        pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
-        rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
+        rv = int(CKR_OK)
+        if pin:
+            pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
+            rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
         try:
-            if rv == int(CKR_OK):
+            if pin and rv == int(CKR_OK):
                 raw.C_Logout(sess.value)
             raw.C_CloseSession(sess.value)
         except (AttributeError, OSError, ctypes.ArgumentError) as exc:
@@ -204,9 +244,12 @@ def probe_login(
                 raise
             pass  # cleanup of the probe session is best-effort
         if rv == int(CKR_OK):
-            return LoginProbe("ok")
+            return protected
         if rv == int(CKR_PIN_INCORRECT):
             return LoginProbe("pin_incorrect")
+        if rv in (int(CKR_PIN_INVALID), int(CKR_PIN_LEN_RANGE)):
+            # Meant for functions that set a PIN, but it is a wrong PIN all the same.
+            return LoginProbe("pin_incorrect", f"C_Login returned {ckr_name(rv)}")
         if rv == int(CKR_PIN_LOCKED):
             return LoginProbe("pin_locked")
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
@@ -305,32 +348,31 @@ def run_login_probe_subprocess(
         cmd.extend(["--expected-slot-id", str(expected_slot_id)])
     if fresh_public_session:
         cmd.append("--fresh-public-session")
-    process = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-    )
-    raw_pid = getattr(process, "pid", None)
-    child_pid = raw_pid if isinstance(raw_pid, int) else None
-    try:
-        raw_out, raw_err = process.communicate(timeout=timeout)
-        returncode: int | None = process.returncode
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        # Reap without draining: wait() cannot hang on grandchildren-held
-        # pipes the way a second communicate() could (R18-5 hang class).
-        process.kill()
-        returncode = process.wait()
-        raw_out, raw_err = b"", b""
-        timed_out = True
-    except KeyboardInterrupt:
-        # run() parity: Ctrl-C kills the direct child instead of orphaning
-        # it; the interrupt propagates (no verdict on an aborted probe).
-        process.kill()
-        process.wait()
-        raise
-    # Binary pipes: stderr is scrubbed as raw bytes first (decoding
+    # Output goes to files, so a process that the module leaves behind cannot
+    # hold back the verdict of a probe that has ended.
+    with child_output() as files:
+        process = subprocess.Popen(cmd, stdout=files.stdout, stderr=files.stderr, env=env)
+        raw_pid = getattr(process, "pid", None)
+        child_pid = raw_pid if isinstance(raw_pid, int) else None
+        try:
+            raw_out, raw_err = (
+                value.encode() if isinstance(value, str) else value
+                for value in files.read(process.communicate(timeout=timeout))
+            )
+            returncode: int | None = process.returncode
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            process.kill()
+            returncode = process.wait()
+            raw_out, raw_err = b"", b""
+            timed_out = True
+        except KeyboardInterrupt:
+            # run() parity: Ctrl-C kills the direct child instead of orphaning
+            # it; the interrupt propagates (no verdict on an aborted probe).
+            process.kill()
+            process.wait()
+            raise
+    # Bytes: stderr is scrubbed as raw bytes first (decoding
     # would mangle exotic PINs past exact-match); stdout parses intact
     # (scrubbing it would rewrite JSON structure, including the verdict
     # status) and only its diagnostic detail is scrubbed after parsing.
@@ -378,7 +420,7 @@ def run_login_probe_subprocess(
         return LoginProbe("timeout", detail, returncode)
     assert returncode is not None
     if is_crash_returncode(returncode):
-        detail = f"login probe crashed ({crash_detail_name(returncode)})"
+        detail = f"login probe {death_text(returncode)}"
         _retain("crashed", detail)
         return LoginProbe("crashed", detail, returncode)
     for line in reversed(out.strip().splitlines()):
@@ -392,6 +434,7 @@ def run_login_probe_subprocess(
                 str(payload["status"]),
                 _scrub_pin_text(str(payload.get("detail", "")), pin),
                 returncode,
+                write_protected=payload.get("write_protected") is True,
             )
     detail = (
         "Profile login probe returned no verified diagnostic."

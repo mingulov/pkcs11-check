@@ -20,7 +20,7 @@ from pkcs11_check.raw.recipes import (
     gen_rsa_keypair,
     import_secret_key,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_AES_CBC_ENCRYPT_DATA_PARAMS,
     CK_AES_CCM_PARAMS,
@@ -79,6 +79,7 @@ from pkcs11_check.raw.types_std import (
     CKZ_SALT_SPECIFIED,
 )
 from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes._ffi_length_base import (
     HOSTILE_CALLER_PREFIX,
     _demand_readable_or_hostile,
@@ -129,8 +130,9 @@ def _run_aes_cbc_encrypt_data_malformed(ctx: ProbeContext, extra: dict[str, Any]
             size=32,
             attrs=attrs,
         )
-    except AssertionError as exc:
-        print(f"{SETUP_XFAIL_PREFIX}AES derive base-key import rejected: {exc}")
+    except CkrAssertionError as exc:
+        function = exc.operation or "C_CreateObject"
+        emit_setup_xfail(function, exc.rv, "AES derive base-key import rejected")
         raise _SetupRejected from exc
 
     try:

@@ -28,6 +28,11 @@ from tests._lost_worker_guard import (  # noqa: F401 -- pytest finds these hooks
     pytest_testnodeready_lost_worker,
     pytest_unconfigure_worker_error,
 )
+from tests._stack_dump import (  # noqa: F401 -- pytest finds these hooks by name
+    pytest_configure_stack_dump,
+    pytest_runtest_protocol_stack_dump,
+    pytest_unconfigure_stack_dump,
+)
 from tests._worker_temp import use_own_temp_root
 
 if TYPE_CHECKING:
@@ -109,15 +114,17 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _every_fake_module_is_new() -> None:
     """What one test's fake module accepted says nothing about the next one."""
-    from pkcs11_check.raw import known_state, rv
+    from pkcs11_check.raw import known_state, rv, shared_objects, write_protection
     from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
     from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
     from pkcs11_check.testcases._well_formed import reset_well_formed_cache
 
     known_state.forget_everything()
+    write_protection.forget_everything()
     rv.ever_accepted.clear()
-    rv.share_accepted(None)
+    rv.share_requests(None)
+    shared_objects.share_objects(None)
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()
@@ -125,6 +132,9 @@ def _every_fake_module_is_new() -> None:
     v30 = sys.modules.get("pkcs11_check.testcases.test_v30_session")
     if v30 is not None:
         v30._EMPTY_NAME_REFUSED = None
+    chains = sys.modules.get("pkcs11_check.testcases.acvp.aes.base_runner_simple")
+    if chains is not None:
+        chains.reset_multipart_faults()
 
 
 @pytest.fixture(autouse=True)
@@ -350,6 +360,17 @@ def pytest_terminal_summary(
         "release evidence; see docs/releasing.md.",
         yellow=True,
     )
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item: pytest.Item) -> Any:
+    """Fail a meta-test that ends as "xfailed" without an xfail marker: it has checked nothing."""
+    report = yield
+    if report.skipped and hasattr(report, "wasxfail") and not item.get_closest_marker("xfail"):
+        report.outcome = "failed"
+        report.longrepr = f"unexpected xfail, catch and compare it: {report.wasxfail}"
+        del report.wasxfail
+    return report
 
 
 # Taken here, because some tests replace pytest.skip.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 import pytest
 
@@ -12,11 +13,14 @@ from pkcs11_check.classification import (
     fail_as,
     raise_for_record,
     record,
+    xfail_as,
 )
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
-from pkcs11_check.raw.types_std import _CK_ULONG_MAX, CKR_OK
+from pkcs11_check.raw.types_std import _CK_ULONG_MAX, CKR, CKR_OK
 from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
+from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases.conftest import classify_negative_rv
 
 _SETUP_XFAIL_PREFIX = SETUP_XFAIL_PREFIX  # single source: the probe-layer sentinel
 # A child probe that observed a genuine break (e.g. a wrong-key operation that
@@ -55,6 +59,42 @@ def parse_setup_refused_payload(payload: str) -> tuple[str, int] | None:
     if not 0 < setup_rv <= _CK_ULONG_MAX:
         return None
     return setup_op, setup_rv
+
+
+def printed_rv(stdout: str) -> int | None:
+    """The code after ``CKR:`` that a probe printed for the call under test, if it is one."""
+    line = next((line for line in stdout.splitlines() if line.startswith("CKR:")), "")
+    text = line.removeprefix("CKR:").split(":", 1)[0].strip()
+    return int(text, 16) if text.startswith("0x") else None
+
+
+def required_rv(result: ProbeResult, function: str) -> int:
+    """The code that the probe printed for ``function``."""
+    rv = printed_rv(result.stdout)
+    assert rv is not None, f"{function}: unexpected output: {result.stdout}"
+    return rv
+
+
+def judge_repeated_call(result: ProbeResult, function: str, expected: CKR, what: str) -> None:
+    """Judge the code of ``what``, for which the standard has the code ``expected``.
+
+    Versions 2.40, 3.1 and 3.2 say the same: the code "means that the library has already been
+    initialized", or not yet, and it is in the list of ``function``. No version says that the
+    call must fail, and CKR_OK breaks no promise here. So it is a deviation, as in
+    test_reinitialize.py, and an undefined code is a failure.
+    """
+    rv = required_rv(result, function)
+    if rv == CKR_OK:
+        xfail_as(
+            "honest_deviation",
+            kind="lifecycle",
+            label=what,
+            operation=function,
+            expected=expected,
+            actual=rv,
+            summary=f"{what} in a row returned CKR_OK; expected {expected!s}",
+        )
+    classify_negative_rv(rv, (expected,), label=what, kind="lifecycle", operation=function)
 
 
 def setup_refused_record(context: str, setup_op: str, setup_rv: int) -> Classification:
@@ -97,6 +137,26 @@ def setup_refused_record(context: str, setup_op: str, setup_rv: int) -> Classifi
             "setup_rv": setup_rv,
             "target_reached": False,
         },
+    )
+
+
+def refused_start(stdout: str, *, context: str) -> Classification | None:
+    """The record for a call before the target that the child reports as refused, if any."""
+    for line in stdout.splitlines():
+        if line.startswith(_SETUP_REFUSED_PREFIX):
+            parsed = parse_setup_refused_payload(line.removeprefix(_SETUP_REFUSED_PREFIX))
+            if parsed is not None:
+                return setup_refused_record(context, *parsed)
+    return None
+
+
+def names_undefined_code(records: Sequence[Classification]) -> bool:
+    """True if the child ended because a call before the target answered no CK_RV at all."""
+    return any(
+        item.outcome == "fail"
+        and item.detail is not None
+        and item.detail.get("protocol_marker") == "SETUP_REFUSED"
+        for item in records
     )
 
 
@@ -168,7 +228,13 @@ def assert_ckr_subprocess_ok(
         record(classification)
 
     complete = any(line == "OK" or line.startswith("OK:") for line in lines)
-    termination, explicit_harness = assert_subprocess_completed(rc, stdout, stderr, context=context)
+    termination, explicit_harness = assert_subprocess_completed(
+        rc,
+        stdout,
+        stderr,
+        context=context,
+        already_attributed=names_undefined_code(semantic),
+    )
     malformed: Classification | None = None
     if malformed_marker is not None:
         malformed = Classification(

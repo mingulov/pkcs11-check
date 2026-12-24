@@ -37,12 +37,12 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 from pkcs11_check import provenance as provenance_mod
-from pkcs11_check.core._file_replace import replace_when_free
+from pkcs11_check.core._file_replace import UNENCODABLE, replace_when_free, write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
@@ -79,6 +79,7 @@ from pkcs11_check.core.report_log import (
     parse_report_log_line as _parse_report_log_line,
 )
 from pkcs11_check.core.report_log import user_property_names as _user_property_names
+from pkcs11_check.core.request_history import describe_changes, settle_shards
 from pkcs11_check.core.run_metrics import (
     MERGE_FAILURE_OUTCOMES,
     RESULT_OUTCOME_KEYS,
@@ -1176,6 +1177,54 @@ def _unusable_summary_reason(summary: Any, units: Any = None) -> str | None:
     return None
 
 
+#: Outcomes that are only ever counted from a test's own record. A failure, a crash, a
+#: timeout or an error can also be counted from the way a process ended.
+_RECORDED_OUTCOMES = ("passed", "skipped", "xfailed", "xpassed")
+
+
+def _test_key(nodeid: str) -> str:
+    """A nodeid without its folders: a log and a summary may spell the path differently."""
+    file, separator, test = nodeid.partition("::")
+    return file.replace("\\", "/").rpartition("/")[2] + separator + test
+
+
+def _unlogged_failures(units: Any, report_path: Path) -> list[str]:
+    """The failed tests that ``results.json`` names and the report log has no report of."""
+    named = {
+        _test_key(str(test["nodeid"])): str(test["nodeid"])
+        for unit in units or ()
+        for test in unit.get("tests") or ()
+        if test.get("outcome") == "failed" and test.get("nodeid")
+    }
+    for record in _stream_records(report_path) if named else ():
+        # A passed record, such as the setup of a test or the collection of a file,
+        # says nothing about a failure.
+        kind = record.get("$report_type")
+        if kind not in ("TestReport", "CollectReport") or record.get("outcome") == "passed":
+            continue
+        if isinstance(nodeid := record.get("nodeid"), str):
+            named.pop(_test_key(nodeid), None)
+    return sorted(named.values())
+
+
+def _lost_records(data: Mapping[str, Any], report_path: Path) -> str | None:
+    """Say which results of a shard the report log has no record of, or ``None``."""
+    summary = data["summary"]
+    with tempfile.TemporaryDirectory() as tmp:
+        logged = postprocess_jsonl_to_unified(report_path, Path(tmp) / "results.json")["summary"]
+    short = [
+        f"{logged.get(key, 0)} {key} tests (results.json counts {summary[key]})"
+        for key in _RECORDED_OUTCOMES
+        if summary.get(key, 0) > logged.get(key, 0)
+    ]
+    if failed := _unlogged_failures(data.get("units"), report_path):
+        more = f" and {len(failed) - 3} more" if len(failed) > 3 else ""
+        short.append(f"none of the failed {', '.join(failed[:3])}{more}")
+    if not short:
+        return None
+    return f"report.jsonl has records for {', '.join(short)}: it is cut or damaged"
+
+
 def _load_shard_payload(
     shard_dir: Path,
     warnings: list[str],
@@ -1347,9 +1396,14 @@ def _load_shard_payload(
                 # F-013: valid results but no report stream — the merged JSONL and
                 # the coverage extracted from it will be short. Say so loudly and
                 # mark the payload incomplete (flows into the merged summary).
+                lost = None
                 if not report_path.exists():
+                    lost = "report.jsonl missing"
+                elif planned_payload is None and not salvaged:  # planned: bytes are hashed
+                    lost = _lost_records(data, report_path)
+                if lost is not None:
                     warnings.append(
-                        f"{shard_dir.name}: report.jsonl missing; merged JSONL, coverage, "
+                        f"{shard_dir.name}: {lost}; merged JSONL, coverage, "
                         "and quality evidence will be short"
                     )
                     summary = data.setdefault("summary", {})
@@ -1507,8 +1561,12 @@ def _merge_shard_bundle(
     testcases_root: Path | None,
     planned_payloads: Mapping[Path, tuple[int, dict[str, Any], Path]] | None,
     expected_count: int | None = None,
+    corrected: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
-    """Merge legacy inputs or the exact payloads accepted by planned reconciliation."""
+    """Merge legacy inputs or the exact payloads accepted by planned reconciliation.
+
+    ``corrected`` gets the tests that contradict another shard, and their phases that fail.
+    """
     _reject_output_alias(shard_dirs, output_dir)
     if planned_payloads is None:
         for shard_dir in shard_dirs:
@@ -1583,6 +1641,16 @@ def _merge_shard_bundle(
         (d if planned_payloads is None else planned_payloads[d][2]) / "report.jsonl"
         for d in shard_dirs
     ]
+    # No shard knows what a module accepted in another one, so they are compared here.
+    settled = tempfile.TemporaryDirectory()
+    by_report = {d / "report.jsonl": each for d, each in zip(coverage_dirs, payloads, strict=True)}
+    report_paths, changes, unsettled = settle_shards(report_paths, by_report, Path(settled.name))
+    warnings += unsettled
+    for line in describe_changes(changes):
+        print(f"[merge] {line}", file=sys.stderr)
+    for change in changes:
+        if corrected is not None and change.fails:
+            corrected.setdefault(change.nodeid, []).append(change.phase)
     merged_report = output_dir / "report.jsonl"
     # Classification observability is read from these per-shard raw sources -- each one
     # declared separately (not the single concatenated `merged_report`) for two reasons:
@@ -1634,7 +1702,7 @@ def _merge_shard_bundle(
     call_counters = _merge_call_counter_blocks(shard_blocks)
     coverage_path = output_dir / "coverage.json"
     if coverage:
-        coverage_path.write_text(json.dumps(coverage, indent=2) + "\n", encoding="utf-8")
+        write_whole_text(coverage_path, json.dumps(coverage, indent=2) + "\n")
     else:
         # Retire a stale sidecar when this generation has no coverage: a
         # reused output directory must answer "unavailable", never the
@@ -1670,8 +1738,8 @@ def _merge_shard_bundle(
         testcases_root=testcases_root,
         shard_dirs=coverage_dirs,
     )
-    (output_dir / "results.json").write_text(
-        json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    write_whole_text(
+        output_dir / "results.json", json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
     )
 
     records = (
@@ -1684,6 +1752,7 @@ def _merge_shard_bundle(
         report_log_records=records,
         quality_report_evidence=quality_report_evidence,
     )
+    settled.cleanup()
     return merged
 
 
@@ -1963,6 +2032,16 @@ def _validate_planned_artifacts(
                 f"shard {receipt.shard_id}: recomputation failed: {exc}"
             ) from exc
         return None, str(exc)
+
+
+def _planned_name(raw: str, admitted: Collection[str]) -> str:
+    """The name that the plan uses for ``raw``, which can have a longer path."""
+    head, sep, tail = normalize_nodeid(raw).partition("::")
+    while head:
+        if (name := head + sep + tail) in admitted:
+            return name
+        head = head.partition("/")[2]
+    raise PlannedMergeRefusedError(f"a shard reports a test that is not in the plan: {raw!r:.160}")
 
 
 def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str]) -> set[str]:
@@ -2365,6 +2444,7 @@ def merge_planned_shard_dirs(
         cases = CaseReport() if case_junit else None
         included_payloads: dict[Path, tuple[int, dict[str, Any], Path]] = {}
         dispositions: list[dict[str, Any]] = []
+        corrected: dict[str, list[str]] = {}
         for shard_id in sorted(by_shard):
             shard_dir, receipt = by_shard[shard_id]
             disposition: dict[str, Any] = {
@@ -2418,6 +2498,7 @@ def merge_planned_shard_dirs(
                     staging,
                     testcases_root=testcases_root,
                     planned_payloads=included_payloads,
+                    corrected=corrected,
                 )
             except (
                 ValueError,
@@ -2433,6 +2514,10 @@ def merge_planned_shard_dirs(
                 raise PlannedMergeRefusedError(
                     f"hash-bound payload failed strict merge: {exc}"
                 ) from exc
+            planned = frozenset(plan.admitted)
+            corrected = {_planned_name(raw, planned): each for raw, each in corrected.items()}
+            if cases is not None:
+                cases.correct(corrected)
             plan_block: dict[str, Any] = {
                 "plan_id": plan.plan_id,
                 "receipt_set": dispatch,
@@ -2467,6 +2552,7 @@ def merge_planned_shard_dirs(
                         dispositions,
                         checks=checks,
                         observe=cases.observe_vector if cases is not None else None,
+                        corrected=corrected,
                     )
                 except (
                     ValueError,
@@ -2511,7 +2597,9 @@ def merge_planned_shard_dirs(
                     staging, plan, project_vector_costs, plan_block, merged.get("summary")
                 )
             (staging / "results.json").write_text(
-                json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+                errors=UNENCODABLE,
             )
             if cases is not None:
                 cases.write(

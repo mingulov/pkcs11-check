@@ -8,6 +8,7 @@ import os
 import sys
 from collections import Counter, defaultdict, deque
 from ctypes import byref, c_void_p, cast
+from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core._jsonl_append import JsonlAppender
@@ -15,7 +16,7 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std
+from . import known_state, metadata_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
 from .rv import Asked, ckr_name, last_call, note_accepted
 from .types_std import *  # noqa: F401,F403,F405
@@ -225,6 +226,9 @@ def _follow(name: str, args: tuple[Any, ...]) -> None:
         for i in _NEW_HANDLE_ARGS[name]:
             if i < len(args) and (made := getattr(args[i], "_obj", None)) is not None:
                 known_state.new_handle(_handle(args[0]), _handle(made))
+        if name == "C_DeriveKey" and len(args) > 1:
+            for handle in _handles_in_parameter(args[1]):
+                known_state.new_handle(_handle(args[0]), handle)
     elif name == "C_DestroyObject":
         known_state.handle_gone(_handle(args[1]))
     elif name == "C_SetAttributeValue":
@@ -243,6 +247,24 @@ def _follow(name: str, args: tuple[Any, ...]) -> None:
         known_state.logged_in(_handle(args[0]), _handle(args[1]))
     elif name == "C_Logout":
         known_state.logged_in(_handle(args[0]), None)
+
+
+def _handles_in_parameter(mechanism: Any) -> list[int]:
+    """The keys that a derivation returned inside its mechanism parameter.
+
+    Only memory that was packed here is read: a test may pass any other address.
+    """
+    owned = getattr(getattr(mechanism, "_obj", None), "_owned", ())
+    made: list[int] = []
+    for part in owned:
+        if isinstance(part, (CK_SSL3_KEY_MAT_OUT, CK_WTLS_KEY_MAT_OUT)):
+            names = [field[0] for field in part._fields_]
+            made += [getattr(part, name) for name in names if name.startswith("h")]
+        elif isinstance(part, ctypes.Array) and part._type_ is CK_DERIVED_KEY:
+            places = {each.phKey for each in part}
+            handles = [each for each in owned if isinstance(each, CK_OBJECT_HANDLE)]
+            made += [each.value for each in handles if ctypes.addressof(each) in places]
+    return [handle for handle in made if handle]
 
 
 def _asks_for_a_length(name: str, args: tuple[Any, ...]) -> bool:
@@ -739,6 +761,9 @@ class RawPKCS11:
         if interface not in _SUPPORTED_INTERFACES:
             msg = f"Unknown interface {interface!r}; must be one of {_SUPPORTED_INTERFACES}"
             raise ValueError(msg)
+        # The system loader searches its own folders for a bare file name and may find
+        # another module there, which would then get the PIN.
+        lib_path = str(Path(lib_path).absolute())
         self.library_path = lib_path
         directory = _windows_dll_directory(lib_path)
         if directory is not None and sys.platform == "win32":
@@ -888,6 +913,11 @@ class RawPKCS11:
         self._rv_trace = deque(maxlen=maxlen)
         self._rv_trace_total = 0
 
+    def disable_rv_trace(self) -> None:
+        """Stop tracing and forget the entries, as if it had never been enabled."""
+        self._rv_trace = None
+        self._rv_trace_total = 0
+
     def reset_rv_trace(self) -> None:
         """Clear the trace for the next test, preserving the configured maxlen.
 
@@ -899,7 +929,7 @@ class RawPKCS11:
 
     @property
     def rv_trace_enabled(self) -> bool:
-        """True once enable_rv_trace() has been called (distinguishes off vs empty)."""
+        """True after enable_rv_trace(), until disable_rv_trace() (distinguishes off vs empty)."""
         return self._rv_trace is not None
 
     @property
@@ -1020,6 +1050,8 @@ class RawPKCS11:
                 entry["out_len"] = out_len
             self._rv_trace.append(entry)
             self._rv_trace_total += 1
+        if without_login.is_watching():
+            without_login.seen(self, name, args, result)
         return ckr
 
     # C_* methods (C_Initialize, C_GenerateKey, C_OpenSession, ...) are attached

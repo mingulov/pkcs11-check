@@ -46,7 +46,6 @@ import ctypes
 from typing import Any
 
 from pkcs11_check.raw.recipes import destroy_quietly
-from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_HKDF_PARAMS,
@@ -77,6 +76,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
@@ -269,7 +269,7 @@ def _run_find_objects_count(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     # Empty template = match all objects; we are not looking for specific ones.
     rv_init = raw.C_FindObjectsInit(sh, None, 0)
     if rv_init != CKR_OK:
-        print(f"SETUP_XFAIL:C_FindObjectsInit rejected: {ckr_name(rv_init)}")
+        emit_setup_xfail("C_FindObjectsInit", rv_init, "C_FindObjectsInit rejected")
         return
 
     # Honest backing: the provider-visible capacity (max_count slots) plus a
@@ -359,7 +359,7 @@ def _import_hkdf_base_key(raw: Any, sh: int) -> int | None:
         ctypes.byref(base_key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:HKDF base key import not operational 0x{rv:08x}")
+        emit_setup_xfail("C_CreateObject", rv, "HKDF base key import not operational")
         return None
     return base_key.value
 

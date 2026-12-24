@@ -20,7 +20,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     read_attributes,
 )
-from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_ENCRYPT,
@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
@@ -73,6 +74,13 @@ def _assert_read_destroyed_handle_fails(rs: Any, key: int) -> None:
     except AssertionError as exc:
         if is_known_error(exc, HANDLE_ERRORS):
             return
+        if isinstance(exc, CkrAssertionError):
+            classify_rv_validity_or_none(
+                exc.rv,
+                label="C_GetAttributeValue on a destroyed object handle",
+                operation="C_GetAttributeValue",
+                kind="lifecycle",
+            )
         raise
     classify(
         "self_contradiction",

@@ -10,6 +10,7 @@ The work is bounded by count and by time.
 
 Output protocol:
   SETUP_XFAIL:<reason>   -- no usable slot
+  SETUP_REFUSED:C_GetSlotList:<code> -- the slot list was refused
   NO_MECHANISM           -- the slot does not list CKM_SHA256
   REPORT:{json}          -- return values, wrong digests, overlapping calls, mutex violations,
                             observations and call counts
@@ -68,6 +69,10 @@ LOCK_TIMEOUT = 20.0
 START_TIMEOUT = 30.0  # well inside the limit of the whole probe
 
 
+class _Worker(threading.Thread):
+    """A thread of the workload. While it runs, it is inside a call or will make another."""
+
+
 class _Mutex:
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -88,6 +93,7 @@ class MutexTracker:
         self.observations: set[str] = set()
         self.calls = {"CreateMutex": 0, "DestroyMutex": 0, "LockMutex": 0, "UnlockMutex": 0}
         self.null_destroys = 0
+        self._waiting: set[int] = set()
         self._guard = threading.Lock()
         self._next = 0
         # Kept alive for the whole process: the library holds these pointers.
@@ -137,20 +143,31 @@ class MutexTracker:
         elif mutex.stuck:
             return int(CKR_GENERAL_ERROR)  # Reported once; more waits would end in a timeout.
         else:
-            # A slow holder releases it now and then; only a mutex that is not
-            # released at all for the whole timeout is stuck.
+            # A mutex is stuck when it is not released at all for the whole timeout, and
+            # its holder is not at work: one call to a slow remote token can take longer.
             released = mutex.releases
-            while not mutex.lock.acquire(timeout=LOCK_TIMEOUT):
-                if mutex.releases == released:
-                    mutex.stuck = True
-                    self.violations.add(
-                        f"LockMutex waited {LOCK_TIMEOUT:.0f} s for a mutex never unlocked"
-                    )
-                    return int(CKR_GENERAL_ERROR)
-                released = mutex.releases
+            self._waiting.add(me)
+            try:
+                while not mutex.lock.acquire(timeout=LOCK_TIMEOUT):
+                    if mutex.releases == released and not self._at_work(mutex.holder):
+                        mutex.stuck = True
+                        self.violations.add(
+                            f"LockMutex waited {LOCK_TIMEOUT:.0f} s for a mutex never unlocked"
+                        )
+                        return int(CKR_GENERAL_ERROR)
+                    released = mutex.releases
+            finally:
+                self._waiting.discard(me)
         mutex.holder = me
         mutex.depth += 1
         return int(CKR_OK)
+
+    def _at_work(self, holder: int | None) -> bool:
+        """Whether the holder is a worker that still runs and does not wait for a mutex itself."""
+        return holder not in self._waiting and any(
+            isinstance(thread, _Worker) and thread.ident == holder
+            for thread in threading.enumerate()
+        )
 
     def unlock(self, handle: int | None) -> int:
         mutex = self._find("UnlockMutex", handle)
@@ -286,7 +303,7 @@ def _workload(
             )
         reports[worker]["done"] = True
 
-    pool = [threading.Thread(target=run, args=(worker,)) for worker in range(len(sessions))]
+    pool = [_Worker(target=run, args=(worker,)) for worker in range(len(sessions))]
     for thread in pool:
         thread.start()
     for thread in pool:
@@ -354,7 +371,7 @@ def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             try:
                 slots = get_slot_ids(raw)
             except CkrAssertionError as exc:
-                print(f"SETUP_XFAIL:C_GetSlotList rejected with {ckr_name(exc.rv)}")
+                print(f"SETUP_REFUSED:C_GetSlotList:0x{exc.rv:08x}")
                 return
             if not slots:
                 print("SETUP_XFAIL:no slot with a present token")

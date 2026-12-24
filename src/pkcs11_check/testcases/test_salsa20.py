@@ -12,23 +12,21 @@ OASIS PKCS#11 v3.2 spec: stream ciphers.
 
 from __future__ import annotations
 
-from ctypes import byref
 from typing import Any
 
 import pytest
 
 from pkcs11_check.classification import classify
-from pkcs11_check.raw.pack import mech_chacha20, mech_salsa20, mech_simple
+from pkcs11_check.raw.pack import mech_chacha20, mech_salsa20
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
+    gen_secret_key,
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_SIGN,
@@ -41,9 +39,8 @@ from pkcs11_check.raw.types_std import (
     CKM_POLY1305_KEY_GEN,
     CKM_SALSA20,
     CKM_SALSA20_KEY_GEN,
-    CKR_OK,
 )
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -72,18 +69,7 @@ def _gen_stream_key(
     attrs: dict[int, Any],
 ) -> int:
     """Generate a stream cipher key via C_GenerateKey."""
-    from pkcs11_check.raw.pack import attr_ulong
-    from pkcs11_check.raw.pack import template as mk_template
-    from pkcs11_check.raw.recipes import pack_attrs
-
-    packed = [attr_ulong(CKA_VALUE_LEN, bits // 8)]
-    packed.extend(pack_attrs(attrs))
-    tmpl = mk_template(*packed)
-    mech_p = mech_simple(mechanism)
-    key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(sh, mech_p.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
-    return key.value
+    return gen_secret_key(raw, sh, mechanism, {CKA_VALUE_LEN: bits // 8, **attrs})
 
 
 def _salsa20_encrypt_or_xfail(
@@ -280,7 +266,8 @@ class TestPoly1305:
             data = b"original message"
             tampered = b"tampered message"
             tag = sign_single(rs.raw, rs.sh, key, CKM_POLY1305, data)
-            result = verify_single(rs.raw, rs.sh, key, CKM_POLY1305, tampered, tag)
+            with vendor_code_xfails("a MAC over changed data", mechanism="CKM_POLY1305"):
+                result = verify_single(rs.raw, rs.sh, key, CKM_POLY1305, tampered, tag)
             require_rejected(
                 result,
                 what="a MAC over changed data",

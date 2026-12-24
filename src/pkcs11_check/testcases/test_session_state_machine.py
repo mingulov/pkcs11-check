@@ -33,6 +33,7 @@ from pkcs11_check.classification import (
 )
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
+    usual_flags,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -72,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKF_GENERATE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKK_AES,
     CKM_AES_KEY_GEN,
     CKM_SHA256,
     CKO_DATA,
@@ -106,6 +108,8 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import (
     check_probe_refusal,
     further_or_own_session,
@@ -115,6 +119,7 @@ from pkcs11_check.testcases._further_session import (
     writer_and_other,
     writer_then_other,
 )
+from pkcs11_check.testcases._generated_key import generated_instead
 from pkcs11_check.testcases._login_state import (
     judge_second_login,
     logged_out,
@@ -137,10 +142,12 @@ from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     classify_lifecycle_effect,
     classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     get_pin_bytes,
     negative_rv_record,
     reject_or_classify,
+    skip_refused,
     skip_unless_generate_random_supported,
     skip_unless_mechanism,
     skip_unless_mechanism_flag,
@@ -163,11 +170,19 @@ _DATA_OBJECT_SETUP_REJECT_RVS = (
 )
 
 
-def _create_state_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
-    """Create a setup data object for session-state visibility tests."""
+def _create_public_object(rs: Any, sh: int, label: str, *, token: bool) -> tuple[int, int]:
+    """Create an object with CKA_PRIVATE=FALSE; return its handle and its class.
+
+    A data object, or a generated key if the module does not take that.
+    """
+    common = {CKA_LABEL: label, CKA_TOKEN: token, CKA_PRIVATE: False}
     try:
-        return _raw_create_object(rs.raw, sh, attrs)
+        attrs: dict[Any, Any] = {CKA_CLASS: CKO_DATA, CKA_VALUE: b"public-data", **common}
+        return _raw_create_object(rs.raw, sh, attrs), int(CKO_DATA)
     except AssertionError as exc:
+        key = generated_instead(rs, exc, key_type=CKK_AES, size=16, attrs=common, session=sh)
+        if key is not None:
+            return key, int(CKO_SECRET_KEY)
         xfail_if_known_ckr(
             exc,
             _DATA_OBJECT_SETUP_REJECT_RVS,
@@ -178,7 +193,7 @@ def _create_state_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
 
 def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
     """Classify key-generation setup rejects returned directly as CK_RV."""
-    if rv in AES_KEYGEN_RUNTIME_REJECT_RVS:
+    if lists_refusal(rv, AES_KEYGEN_RUNTIME_REJECT_RVS):
         classify(
             "not_operational",
             label=context,
@@ -186,6 +201,11 @@ def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
             actual=rv,
             summary=f"{context}: {ckr_name(rv)}",
         )
+
+
+def _logout(raw: Any, sh: int) -> None:
+    """Log out, for a test of what follows: an ignored refusal would leave the user logged in."""
+    expect_rv(raw.C_Logout(sh), CKR_OK, operation="C_Logout")
 
 
 def _login_user_raw(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
@@ -236,6 +256,7 @@ def _cleanup_owned_token_object(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.login_state
 class TestLoginStateTransitions:
     """Verify login state transitions per OASIS spec."""
 
@@ -268,7 +289,7 @@ class TestLoginStateTransitions:
                     ),
                 )
             # Without login, private objects should be invisible
-            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY})
+            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY, CKA_PRIVATE: True})
             found = find_objects(rs.raw, test_sh, tmpl)
             if found:
                 fail_as(
@@ -407,6 +428,7 @@ class TestSOLoginState:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.login_state
 class TestLoginConflicts:
     """Verify login conflict behaviour per OASIS spec."""
 
@@ -556,6 +578,11 @@ class TestConcurrentSessionLogin:
 # ---------------------------------------------------------------------------
 
 
+def _open_writer(raw: Any, slot_id: int, flags: int) -> int:
+    """For the tests of the read/write session itself: no read-only one instead."""
+    return raw_open_session(raw, slot_id, flags, exact=True)
+
+
 class TestSessionFlags:
     """Verify session flag properties (rw, etc.)."""
 
@@ -563,7 +590,7 @@ class TestSessionFlags:
         """R/W session reports rw=True."""
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = open_in_place(rs, flags, opener=raw_open_session)
+        test_sh = open_in_place(rs, flags, opener=_open_writer)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
             assert is_rw is True
@@ -587,7 +614,7 @@ class TestSessionFlags:
         ro_sh = open_alongside(rs, flags=CKF_SERIAL_SESSION, opener=raw_open_session)
         try:
             with further_or_own_session(
-                rs, held=2, opener=raw_open_session, closer=close_session_quietly
+                rs, held=2, opener=_open_writer, closer=close_session_quietly
             ) as rw_sh:
                 assert bool(get_session_info(rs.raw, rw_sh)["flags"] & CKF_RW_SESSION) is True
 
@@ -598,9 +625,7 @@ class TestSessionFlags:
     def test_multiple_rw_sessions(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Multiple R/W sessions can be opened simultaneously: three, or two."""
         rs = p11_raw_session
-        with several_writers(
-            rs, 3, opener=raw_open_session, closer=close_session_quietly
-        ) as sessions:
+        with several_writers(rs, 3, opener=_open_writer, closer=close_session_quietly) as sessions:
             for sh in sessions:
                 assert bool(get_session_info(rs.raw, sh)["flags"] & CKF_RW_SESSION) is True
 
@@ -963,10 +988,13 @@ def _judge_cross_token_trace(trace: Any) -> None:
     ):
         assert required in by_name, f"{label}: probe contract broken (no {required} step)"
     if by_name["target_logout"] != int(CKR_OK):
-        pytest.skip(
+        skip_refused(
+            by_name["target_logout"],
             f"{label}: target logout failed "
             f"({ckr_name(by_name['target_logout'])}); cross-token leg untestable "
-            "(see same-slot QC9b logout tests)"
+            "(see same-slot QC9b logout tests)",
+            label=label,
+            operation="C_Logout",
         )
     # R4F11: validity grades first -- an undefined find RV fails the
     # metadata contract before any candidate is collected, so no
@@ -1194,6 +1222,7 @@ def _run_qc9b_cross_token_node(
         _judge_cross_token_trace(trace)
 
 
+@pytest.mark.login_state
 class TestLogoutEffects:
     """Verify that logout makes private objects inaccessible."""
 
@@ -1243,50 +1272,28 @@ class TestLogoutEffects:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
-        label = "pub-logout-test"
+        label = f"pub-logout-{uuid.uuid4().hex[:12]}"
+        wanted = None
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            _create_state_data_object(
-                rs,
-                test_sh,
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                    CKA_VALUE: b"public-data",
-                    CKA_TOKEN: True,
-                    CKA_PRIVATE: False,
-                },
-            )
-
-            rs.raw.C_Logout(test_sh)
-
-            tmpl = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            found = find_objects(rs.raw, test_sh, tmpl)
-            # Public objects should still be visible
-            if len(found) == 0:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    "CKA_PRIVATE=False object not visible after logout",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec: public objects visible in public state",
+            _, kind = _create_public_object(rs, test_sh, label, token=True)
+            wanted = template_from_dict({CKA_CLASS: kind, CKA_LABEL: label})
+            _logout(rs.raw, test_sh)
+            if not find_objects(rs.raw, test_sh, wanted):
+                fail_as(
+                    "wrong_result",
+                    kind="lifecycle",
+                    label="public token object after C_Logout",
+                    operation="C_FindObjects",
+                    inherit_mechanism=False,
+                    expected="the object with CKA_PRIVATE=FALSE",
+                    actual="no object",
+                    summary="a token object with CKA_PRIVATE=FALSE is not found after C_Logout",
                 )
-
-            # Cleanup: re-login to destroy
-            _login_user_raw(rs.raw, test_sh, pin_bytes)
-            tmpl2 = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, tmpl2), label)
         finally:
+            if wanted is not None:  # it needs the user again
+                _login_user_raw(rs.raw, test_sh, pin_bytes)
+                destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, wanted), label)
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
@@ -1340,17 +1347,7 @@ class TestLogoutEffects:
                     want_private=True,
                     want_token=False,
                 )
-                pub_h = _create_state_data_object(
-                    rs,
-                    s2,
-                    {
-                        CKA_CLASS: CKO_DATA,
-                        CKA_LABEL: pub_label,
-                        CKA_VALUE: b"qc9b-public",
-                        CKA_TOKEN: False,
-                        CKA_PRIVATE: False,
-                    },
-                )
+                pub_h, pub_class = _create_public_object(rs, s2, pub_label, token=False)
                 _assert_explicit_lifetime_attrs(
                     rs.raw,
                     s2,
@@ -1382,7 +1379,7 @@ class TestLogoutEffects:
 
                 # Setup proof: each object is visible before logout.
                 tmpl_priv = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: priv_label})
-                tmpl_pub = template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: pub_label})
+                tmpl_pub = template_from_dict({CKA_CLASS: pub_class, CKA_LABEL: pub_label})
                 tmpl_tok = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: tok_label})
                 assert priv_h in find_objects(rs.raw, s1, tmpl_priv, known=(priv_h,))
                 assert pub_h in find_objects(rs.raw, s2, tmpl_pub, known=(pub_h,))
@@ -1527,7 +1524,7 @@ class TestLogoutEffects:
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            rs.raw.C_Logout(test_sh)
+            _logout(rs.raw, test_sh)
             # Random generation should work without login
             rand = generate_random(rs.raw, test_sh, 4)
             assert len(rand) == 4  # 32 bits = 4 bytes
@@ -1640,7 +1637,6 @@ class TestSessionCloseEffects:
                 "probe": "closed_session",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1812,6 +1808,7 @@ class TestROvsRWSessionState:
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
+    @pytest.mark.login_state
     def test_ro_session_can_digest(self, p11_raw_session: Any, p11_config: Any) -> None:
         """R/O session can perform digest (no key needed)."""
         rs = p11_raw_session
@@ -1856,6 +1853,7 @@ class TestROvsRWSessionState:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.login_state
 class TestLogoutWithoutLogin:
     """Verify behaviour when logout is called without prior login."""
 
@@ -1883,6 +1881,13 @@ class TestLogoutWithoutLogin:
                     "C_Logout without prior C_Login did not raise CKR_USER_NOT_LOGGED_IN",
                     ComplianceLevel.NOT_RECOMMENDED,
                     reference="PKCS#11 spec: C_Logout when not logged in",
+                )
+            else:
+                classify_refusal(
+                    rv,
+                    (CKR_USER_NOT_LOGGED_IN,),
+                    label="C_Logout without prior C_Login",
+                    operation="C_Logout",
                 )
         finally:
             close_session_quietly(rs.raw, test_sh)
@@ -1918,6 +1923,13 @@ def _judge_closed_handle(function: str, rv: int) -> None:
                 "(spec requires CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED)"
             ),
         )
+    classify_rv_validity_or_none(
+        rv,
+        label=f"{function}:stale-session-handle",
+        operation=function,
+        kind="lifecycle",
+        expected=[CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED],
+    )
     assert rv in (
         CKR_SESSION_HANDLE_INVALID,
         CKR_SESSION_CLOSED,
@@ -1939,9 +1951,9 @@ class TestSessionContextManager:
         handle (handle reuse or session ID recycling) contradicts its own C_CloseSession.
         """
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+        flags = usual_flags(rs.slot_id)
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
-        assert bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION) is True
+        assert (get_session_info(rs.raw, test_sh)["flags"] ^ flags) & CKF_RW_SESSION == 0
         close_session_quietly(rs.raw, test_sh)
 
         # Session should be closed - operations should fail
@@ -1980,6 +1992,7 @@ class TestSessionContextManager:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.login_state
 class TestLoginTypeSpecificity:
     """Verify that different login types result in appropriate state."""
 

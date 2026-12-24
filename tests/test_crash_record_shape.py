@@ -55,11 +55,11 @@ def test_observation_timeout_is_probe_incomplete_not_crash():
 
 
 def test_signal_stays_crash_evidence():
-    """F14/P11C-0198-012: signals (incl. SIGKILL) remain crash evidence."""
+    """F14/P11C-0198-012: the signals of a fault remain crash evidence."""
     from pkcs11_check.core.file_runner import crash_classification as cc
     from pkcs11_check.core.process_observation import build_process_observation
 
-    for rc in (-11, -6, -9):
+    for rc in (-11, -6, -7):
         rec = cc(returncode=rc, target="x/test_y.py")
         assert rec["reason"] == "crash", rc
         assert rec["outcome"] == "fail" and rec["severity"] == "HIGH"
@@ -71,10 +71,10 @@ def test_signal_stays_crash_evidence():
         assert rec["reason"] == "crash"
         assert "exception" in str(rec["summary"]).lower()
     else:
-        obs = build_process_observation("x/test_y.py", "unit", 0, -9)
-        rec = cc(returncode=-9, target="x/test_y.py", observation=obs)
+        obs = build_process_observation("x/test_y.py", "unit", 0, -11)
+        rec = cc(returncode=-11, target="x/test_y.py", observation=obs)
         assert rec["reason"] == "crash"
-        assert "SIGKILL" in str(rec["summary"]) or "signal" in str(rec["summary"]).lower()
+        assert "SIGSEGV" in str(rec["summary"]) or "signal" in str(rec["summary"]).lower()
 
 
 def test_windows_exception_has_distinct_crash_summary():

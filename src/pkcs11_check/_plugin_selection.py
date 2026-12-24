@@ -26,6 +26,7 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check._plugin_state import (
     _SELECTION_TELEMETRY_KEY as _SELECTION_TELEMETRY_KEY,
 )
+from pkcs11_check.config import ConfigurationError
 from pkcs11_check.core.preflight import (
     CapabilityManifest,
     load_manifest,
@@ -48,6 +49,9 @@ def _manifest_failure_message(manifest: CapabilityManifest) -> str:
 def _ensure_manifest(config: pytest.Config) -> CapabilityManifest | None:
     cached = config.stash[_MANIFEST_KEY]
     if cached is not None:
+        # Each test file asks, and a module that hangs must be waited for only once.
+        if cached.status != "ok":
+            pytest.exit(_manifest_failure_message(cached), returncode=2)
         return cached
 
     module_path = config.getoption("p11_module", default=None)
@@ -61,13 +65,9 @@ def _ensure_manifest(config: pytest.Config) -> CapabilityManifest | None:
         except Exception as exc:
             pytest.exit(f"Unable to load p11 manifest: {exc}", returncode=2)
     else:
-        from tomllib import TOMLDecodeError
-
-        from pydantic import ValidationError
-
         try:
             merged = resolve_cli_settings(Path(module_path), config.getoption)
-        except (ValidationError, TOMLDecodeError) as exc:
+        except ConfigurationError as exc:
             raise pytest.UsageError(f"invalid pkcs11-check configuration: {exc}") from exc
         interface = merged.interface or "auto"
         slot = merged.slot
@@ -87,10 +87,10 @@ def _ensure_manifest(config: pytest.Config) -> CapabilityManifest | None:
         finally:
             manifest_path.unlink(missing_ok=True)
 
+    config.stash[_MANIFEST_KEY] = manifest
     if manifest.status != "ok":
         pytest.exit(_manifest_failure_message(manifest), returncode=2)
 
-    config.stash[_MANIFEST_KEY] = manifest
     return manifest
 
 

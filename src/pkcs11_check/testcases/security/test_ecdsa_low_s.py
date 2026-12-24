@@ -5,7 +5,8 @@ the malleable (r, n-s) twin. Neither behaviour is a defect: FIPS 186-5 does not
 mandate low-s normalisation, and ECDSA malleability is a known property of the
 scheme (SEC1 §4.1.3).
 
-The posture observations are recorded via compliance.note(). Clean provider
+The posture observations are recorded via compliance.note(). They say something only
+about a valid signature, so the host verifies it first. Clean provider
 refusals of an advertised operation are recorded as xfail; harness failures and
 unexpected return values remain visible as hard failures.
 
@@ -20,6 +21,8 @@ import hashlib
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
@@ -42,6 +45,8 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail
+from pkcs11_check.testcases._local_verify import ecdsa_local_prehashed
 from pkcs11_check.testcases.conftest import gen_ec_keypair_or_xfail, xfail_if_known_ckr
 
 pytestmark = pytest.mark.security
@@ -66,6 +71,23 @@ _ECDSA_SIGN_RUNTIME_REJECT_RVS = (
 )
 
 
+def _module_verifies(rs: Any, pub: int, signature: bytes, what: str) -> bool:
+    """Whether C_Verify accepts ``signature`` over the test digest."""
+    try:
+        return verify_single(rs.raw, rs.sh, pub, CKM_ECDSA, _DATA, signature)
+    except CkrAssertionError as exc:
+        # verify_single handles the two expected invalid-signature CKRs and
+        # returns False. Any other explicitly known clean refusal is an
+        # advertised-but-not-operational provider deviation; all other
+        # exceptions remain visible to the harness.
+        xfail_if_known_ckr(
+            exc,
+            _ECDSA_SIGN_RUNTIME_REJECT_RVS,
+            f"CKM_ECDSA advertised but {what} verification is not operational",
+        )
+        raise
+
+
 class TestEcdsaLowSPosture:
     """Posture probe: low-s enforcement and signature malleability."""
 
@@ -76,7 +98,8 @@ class TestEcdsaLowSPosture:
         resulting (r, s) pair.  Then presents the malleable twin (r, n-s) to
         C_Verify and notes whether the module accepts or rejects it.
 
-        All outcomes are compliance notes — this test can never fail.
+        The posture itself is a compliance note. The test fails only for a signature
+        that does not verify on the host, or that the module does not accept itself.
         """
         rs = p11_raw_session
 
@@ -116,12 +139,26 @@ class TestEcdsaLowSPosture:
                     label="CKM_ECDSA signature length",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
-                    expected=64,
-                    actual=len(sig),
+                    expected="64 bytes",
+                    actual=f"{len(sig)} bytes",
                     summary=(
                         "CKM_ECDSA returned an unexpected P-256 signature length: "
                         f"got {len(sig)}, expected 64"
                     ),
+                )
+
+            public_key = read_ec_public_key_or_xfail(
+                rs, pub, ec.SECP256R1(), label="CKM_ECDSA low-s posture"
+            )
+            if not ecdsa_local_prehashed(public_key, _DATA, sig, hashes.SHA256(), 32):
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label="CKM_ECDSA signature",
+                    operation="C_Sign",
+                    mechanism="CKM_ECDSA",
+                    summary="CKM_ECDSA returned a P-256 signature that does not verify on the "
+                    "host with the public key of the module",
                 )
 
             # --- Parse raw r || s (each 32 bytes, big-endian) ---
@@ -152,25 +189,7 @@ class TestEcdsaLowSPosture:
             s2 = _P256_N - s
             sig2 = r.to_bytes(32, "big") + s2.to_bytes(32, "big")
 
-            try:
-                twin_accepted = verify_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_ECDSA,
-                    _DATA,
-                    sig2,
-                )
-            except CkrAssertionError as exc:
-                # verify_single handles the two expected invalid-signature CKRs and
-                # returns False. Any other explicitly known clean refusal is an
-                # advertised-but-not-operational provider deviation; all other
-                # exceptions remain visible to the harness.
-                xfail_if_known_ckr(
-                    exc,
-                    _ECDSA_SIGN_RUNTIME_REJECT_RVS,
-                    "CKM_ECDSA advertised but malleable-twin verification is not operational",
-                )
+            twin_accepted = _module_verifies(rs, pub, sig2, "malleable-twin")
 
             if twin_accepted:
                 note(
@@ -181,6 +200,16 @@ class TestEcdsaLowSPosture:
                     test_id=test_id,
                 )
             else:
+                if not _module_verifies(rs, pub, sig, "own-signature"):
+                    fail_as(
+                        "self_contradiction",
+                        kind="crypto",
+                        label="CKM_ECDSA verification",
+                        operation="C_Verify",
+                        mechanism="CKM_ECDSA",
+                        summary="C_Verify(CKM_ECDSA) rejects the module's own signature, which "
+                        "is valid on the host",
+                    )
                 note(
                     "ECDSA rejected the malleable (r, n-s) twin — low-s / malleability "
                     "check present",

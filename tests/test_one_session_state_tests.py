@@ -12,16 +12,23 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification, compliance
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
+    CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_PRIVATE,
     CKA_TOKEN,
     CKF_RW_SESSION,
+    CKO_SECRET_KEY,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases import _generated_key
 from pkcs11_check.testcases import test_access_levels as access
 from pkcs11_check.testcases import test_session_state_machine as machine
 from tests.test_limited_sessions import FIXTURE_SESSION, LimitedToken
@@ -65,6 +72,10 @@ class Token(LimitedToken):
             return int(CKR_SESSION_HANDLE_INVALID)
         if not self.logged_in:
             return int(CKR_USER_NOT_LOGGED_IN)
+        if self.fault == "logout-refused":
+            return int(CKR_DEVICE_ERROR)
+        if self.fault == "logout-hides-public-objects":
+            self.objects = {}
         self.logged_in = self.fault == "logout-does-nothing"
         return OK
 
@@ -267,9 +278,50 @@ def test_one_session_at_a_time_is_enough(
         assert FIXTURE_SESSION not in token.closed
 
 
+@pytest.mark.parametrize("key_generation", [True, False])
+@pytest.mark.parametrize("fault", ["", "logout-hides-all"])
+def test_a_public_object_without_import_is_a_generated_key(
+    monkeypatch: pytest.MonkeyPatch, fault: str, key_generation: bool
+) -> None:
+    token = Token(*NO_LIMIT)
+    _fake(monkeypatch, token)
+
+    def refuse(*_args: Any) -> int:
+        exc = CkrAssertionError("refused", int(CKR_FUNCTION_NOT_SUPPORTED), "C_CreateObject")
+        exc.wanted_ok = True
+        raise exc
+
+    def generate(_raw: Any, sh: int, key_type: int, _size: int, attrs: Any) -> int | None:
+        named = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, **attrs}
+        return token.make(sh, named) if key_generation else None
+
+    def find(_raw: Any, sh: int, wanted: Any, **_: Any) -> list[int]:
+        assert wanted[CKA_CLASS] == CKO_SECRET_KEY
+        return [] if fault and not token.logged_in else token.find(sh, wanted)
+
+    monkeypatch.setattr(machine, "_raw_create_object", refuse)
+    monkeypatch.setattr(machine, "find_objects", find)
+    monkeypatch.setattr(_generated_key, "_generate", generate)
+    rs: Any = SimpleNamespace(raw=token, sh=FIXTURE_SESSION, slot_id=0)
+    config: Any = SimpleNamespace(pin="1234", so_pin=None)
+    run = machine.TestLogoutEffects().test_public_object_remains_after_logout
+    if not key_generation:
+        with pytest.raises(CkrAssertionError):
+            run(rs, config)
+    elif fault:
+        with pytest.raises(pytest.fail.Exception, match="not found after C_Logout"):
+            run(rs, config)
+    else:
+        run(rs, config)
+        assert len(compliance.get_notes()) == 1
+    assert not token.objects and set(token.sessions) == {FIXTURE_SESSION}
+
+
 LOGOUT_ONE = (machine.TestLoginStateTransitions, "test_logout_returns_to_public")
 LOGOUT_ALL = (machine.TestConcurrentSessionLogin, "test_logout_affects_all_sessions")
 CLOSED = (machine.TestSessionContextManager, "test_open_close_session_works")
+PUBLIC = (machine.TestLogoutEffects, "test_public_object_remains_after_logout")
+RANDOM = (machine.TestLogoutEffects, "test_generate_random_works_after_logout")
 DESTROYS = (machine.TestSessionCloseEffects, "test_close_session_destroys_its_session_objects")
 
 
@@ -281,8 +333,20 @@ DESTROYS = (machine.TestSessionCloseEffects, "test_close_session_destroys_its_se
         ("logout-does-nothing", ONE_WRITER, LOGOUT_ALL),
         ("closed-handle", ONE, CLOSED),
         ("objects-survive", ONE, DESTROYS),
+        ("logout-hides-public-objects", ONE, PUBLIC),
+        ("logout-refused", ONE, PUBLIC),
+        ("logout-refused", ONE, RANDOM),
     ],
-    ids=["logout-one", "logout-two", "logout-one-writer", "closed-handle-one", "objects-one"],
+    ids=[
+        "logout-one",
+        "logout-two",
+        "logout-one-writer",
+        "closed-handle-one",
+        "objects-one",
+        "public-object",
+        "public-refused",
+        "random-refused",
+    ],
 )
 def test_a_fault_is_still_reported(
     monkeypatch: pytest.MonkeyPatch,
@@ -290,6 +354,7 @@ def test_a_fault_is_still_reported(
     limits: tuple[int | None, int | None],
     test: tuple[type, str],
 ) -> None:
+    monkeypatch.setattr(machine, "skip_unless_generate_random_supported", lambda *_a, **_k: None)
     with pytest.raises((AssertionError, pytest.fail.Exception)):
         _run(monkeypatch, Token(*limits, fault=fault), *test)
 

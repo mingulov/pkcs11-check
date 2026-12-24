@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import ast
 import ctypes
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification, compliance
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.recipes import told_attribute
 from pkcs11_check.raw.rv import CkrAssertionError, ever_accepted, expect_rv
 from pkcs11_check.testcases import _generated_key as gk
-from pkcs11_check.testcases._import_negotiation import RefusedImportError
+from pkcs11_check.testcases._import_negotiation import (
+    RefusedImportError,
+    create_object_negotiated,
+    reset_import_negotiation_cache,
+)
+from tests._scripted_objects import Attributes, ObjectStore, session, ulong
 
 
 @pytest.fixture(autouse=True)
@@ -93,6 +102,27 @@ def test_a_refused_import_uses_a_generated_key_and_says_so(key_type: int, mechan
 def test_the_helper_of_the_negotiation_counts_as_a_refusal() -> None:
     refused = RefusedImportError(ck.CKR_TEMPLATE_INCONSISTENT, "key import")
     assert _get(_Raw(), _raising(refused)) == 77
+
+
+@pytest.mark.parametrize("through_negotiation", [False, True])
+def test_a_module_without_import_uses_a_generated_key(through_negotiation: bool) -> None:
+    """The negotiation skips such a test, which is right only if the test needs the import."""
+    raw = _Raw()
+    setattr(raw, "C_CreateObject", lambda *_a: int(ck.CKR_FUNCTION_NOT_SUPPORTED))
+    attrs = {ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_AES, ck.CKA_VALUE: bytes(32)}
+    session = SimpleNamespace(raw=raw, sh=1, reopen=None, refused_imports={})
+    create: Any = create_object_negotiated if through_negotiation else recipes.create_object
+    args = (session, attrs) if through_negotiation else (raw, 1, attrs)
+    assert _get(raw, lambda: create(*args)) == 77
+    (only,) = compliance.get_notes()
+    assert "CKR_FUNCTION_NOT_SUPPORTED" in only.description
+
+
+def test_another_skip_of_the_import_stays_a_skip() -> None:
+    raw = _Raw()
+    with pytest.raises(pytest.skip.Exception, match="no such curve"):
+        _get(raw, lambda: pytest.skip("no such curve"))
+    assert raw.generated == []
 
 
 @pytest.mark.parametrize(
@@ -257,3 +287,103 @@ def test_copy_identity_legs_never_take_a_generated_source(
 
     with pytest.raises(pytest.xfail.Exception, match="copy-mutability source setup"):
         getattr(test_keymgmt.TestCopyForbiddenMutation(), leg)(SimpleNamespace(raw=None, sh=1))
+
+
+class _Lists(ObjectStore):
+    """Refuses a list of allowed mechanisms, or a key without one, or every import."""
+
+    refusal = ck.CKR_TEMPLATE_INCONSISTENT
+
+    def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+        listed = int(ck.CKA_ALLOWED_MECHANISMS) in attributes
+        if operation == "C_CreateObject" and self.fault == "no-import":
+            return int(self.refusal)
+        if listed == (self.fault in ("no-list", "no-import")) and self.fault:
+            return int(ck.CKR_ATTRIBUTE_TYPE_INVALID)
+        if operation == "C_GenerateKey":
+            attributes[int(ck.CKA_VALUE)] = b"g" * 32
+        return super().add(attributes, out, operation)
+
+
+@pytest.mark.parametrize(
+    ("fault", "value", "notes", "listed"),
+    [
+        ("", b"i" * 32, 0, True),
+        ("needs-list", b"i" * 32, 0, True),
+        ("no-list", b"i" * 32, 1, False),
+        ("no-import", b"g" * 32, 1, False),
+    ],
+)
+@pytest.mark.parametrize("refusal", [ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_FUNCTION_NOT_SUPPORTED])
+def test_a_module_that_refuses_the_list_of_mechanisms_gets_a_key_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    value: bytes,
+    notes: int,
+    listed: bool,
+    refusal: int,
+) -> None:
+    monkeypatch.setattr(gk, "told_attribute", told_attribute)
+    reset_import_negotiation_cache()
+    module = _Lists(fault)
+    module.refusal = refusal  # type: ignore[assignment]
+    uses = {ck.CKA_ENCRYPT: True, ck.CKA_TOKEN: False}
+    key, got = gk.secret_key_for_mechanism(
+        session(module), ck.CKM_AES_ECB, ck.CKK_AES, b"i" * 32, uses
+    )
+    assert got == value and len(compliance.get_notes()) == notes
+    made = module.objects[key].get(int(ck.CKA_ALLOWED_MECHANISMS))
+    assert made == (ulong(ck.CKM_AES_ECB) if listed else None)
+    reset_import_negotiation_cache()
+
+
+def test_a_module_that_takes_no_key_at_all_keeps_the_verdict_of_the_import() -> None:
+    reset_import_negotiation_cache()
+    module = _Lists()
+    module.add = lambda *_args: int(ck.CKR_TEMPLATE_INCONSISTENT)  # type: ignore[method-assign]
+    with pytest.raises(RefusedImportError):
+        gk.secret_key_for_mechanism(session(module), ck.CKM_AES_ECB, ck.CKK_AES, b"i" * 32, {})
+    assert compliance.get_notes() == []
+    reset_import_negotiation_cache()
+
+
+_GATE = "skip_unless_create_object_supported"
+_ROUTES = frozenset(
+    {
+        "secret_key_or_generate",
+        "secret_key_with_known_value",
+        "secret_key_for_mechanism",
+        "generated_instead",
+        "readable_instead",
+    }
+)
+
+
+def _called(node: ast.AST) -> set[str]:
+    names = {getattr(call, "func", None) for call in ast.walk(node) if isinstance(call, ast.Call)}
+    return {name.id for name in names if isinstance(name, ast.Name)} | {
+        name.attr for name in names if isinstance(name, ast.Attribute)
+    }
+
+
+def test_no_test_is_skipped_before_it_tries_a_generated_key() -> None:
+    """The gate skips on a module without C_CreateObject, so the other route is never taken."""
+    root = Path(gk.__file__).parent
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+        routes = set(_ROUTES)
+        for _ in range(2):  # helpers of the file that take the route
+            routes |= {f.name for f in functions if _called(f) & routes and f.name[:5] != "test_"}
+        for scope in [*functions, *(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef))]:
+            gates = [
+                part
+                for part in (scope.body if isinstance(scope, ast.ClassDef) else [scope])
+                if isinstance(part, ast.FunctionDef)
+                and any(isinstance(step, ast.Expr) and _GATE in _called(step) for step in part.body)
+                and (part is scope or part.decorator_list and part.name[:5] != "test_")
+            ]
+            if gates and _called(scope) & routes:
+                found.append(f"{path.relative_to(root).as_posix()}: {scope.name}")
+    assert not found, "\n".join(found)

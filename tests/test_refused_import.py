@@ -8,7 +8,9 @@ every vector.
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Callable
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +25,7 @@ from pkcs11_check._plugin_report_attach import (
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.shared_objects import new_value, ordinary_value
 from pkcs11_check.testcases import _import_negotiation as negotiation
 
 CLEAN_CODES = [int(code) for code in negotiation.IMPORT_STORAGE_SHAPE_REJECTS]
@@ -147,8 +150,8 @@ def test_a_module_that_refuses_only_one_value_gets_every_other_key(module: Any) 
     for _ in range(3):
         assert not getattr(_refused(rs, _key(weak)), "remembered")
         assert negotiation.create_object_negotiated(rs, _key(b"b" * 16)) > 0
-    # An ordinary key each time, and from the second time on the key accepted before.
-    assert len(fake.destroyed) == 5, "a key made only for a check must be destroyed"
+    # An ordinary key each time: it also shows that the module still takes keys.
+    assert len(fake.destroyed) == 3, "a key made only for a check must be destroyed"
 
 
 @pytest.mark.parametrize(
@@ -266,11 +269,13 @@ def test_a_form_that_works_is_found_and_reused(module: Any) -> None:
 
 def test_the_ordinary_key_has_odd_parity_and_is_not_weak() -> None:
     for size in (8, 16, 24, 32):
-        value = negotiation.ordinary_value(size)
-        assert len(value) == size and len(set(value)) > size // 2
-        assert all(byte.bit_count() % 2 for byte in value)
-    halves = negotiation.ordinary_value(24)
-    assert len({halves[:8], halves[8:16], halves[16:]}) == 3
+        values = [make(size) for make in (ordinary_value, new_value, new_value)]
+        for value in values:
+            assert len(value) == size and len(set(value)) > size // 2
+            assert all(byte.bit_count() % 2 for byte in value)
+            assert len({value[i : i + 8] for i in range(0, size, 8)}) == size // 8
+        assert len(set(values)) == 3
+    assert [len(new_value(size)) for size in range(8)] == list(range(8))
 
 
 @pytest.mark.parametrize("recipe", ["import_secret_key", "create_object"])
@@ -574,16 +579,46 @@ def test_requests_are_told_apart_and_keys_are_not_kept() -> None:
         describe({**certificate, ck.CKA_VALUE: bytes(range(start, start + 40))}) for start in (0, 1)
     )
     assert one != two, "a certificate may be refused for what it says"
-    labels = [describe(_key(CKA_LABEL=label)) for label in (b"a", b"other", b"", b"x" * 300)]
-    assert labels[0] == labels[1] and len(set(labels)) == 3
+    labels = [describe(_key(CKA_LABEL=b"x" * size)) for size in (1, 20, 0, 21, 32, 33, 64, 65, 300)]
+    assert labels[0] == labels[1] and labels[3] == labels[4]
+    assert labels[5] == labels[6] and labels[7] == labels[8]
+    assert len(set(labels)) == 5, "a module may refuse a name for its length"
 
 
-def test_every_way_to_run_announces_what_the_token_refused() -> None:
+@pytest.mark.parametrize("way", ["one process", "resumed, completed", "resumed, pending"])
+def test_every_way_to_run_announces_what_the_token_refused(
+    way: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """Whoever writes provisioning.json also tells the reader of the run about it."""
-    from pkcs11_check.cli import test_cmd
-    from pkcs11_check.core import file_runner
+    from pkcs11_check.cli.test_cmd import _assemble_json_artifacts_from_jsonl
+    from tests import test_file_runner as runs
 
-    for module, ways in ((test_cmd, 1), (file_runner, 2)):
-        text = Path(str(module.__file__)).read_text(encoding="utf-8")
-        assert text.count("provisioning_path.write_text(") == ways
-        assert text.count('announce_provisioning(provisioning_data["totals"])') == ways
+    refusals = {"$report_type": "ProvisioningReport", "by_class": {"secret": {"refused_import": 3}}}
+    records = [*runs._resume_new_unit_records("test_a.py"), refusals]
+    if way == "one process":
+        raw = tmp_path / "raw.jsonl"
+        raw.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+        _assemble_json_artifacts_from_jsonl(raw, str(tmp_path / "results.json"), {})
+    else:
+        shard = runs._resume_shard_setup(tmp_path, monkeypatch, pending=way.endswith("pending"))
+        runs._write_unit_report_record_cache(shard["state_file"], "test_a.py", records)
+        runs._resume_run(shard, StringIO())
+
+    written = json.loads((tmp_path / "provisioning.json").read_text(encoding="utf-8"))
+    assert written["totals"]["refused_import"] == 3
+    assert "The token refused 3 key or object imports" in " ".join(capsys.readouterr().err.split())
+
+
+def test_a_fault_while_a_new_key_is_tried_is_not_hidden(module: Any) -> None:
+    """The refused key has a label, so another one is tried, and then an accepted one again."""
+    code: list[Any] = [None]
+    module(lambda attrs: code[0] if attrs.get(ck.CKA_LABEL) != b"one" else code[0] and refusal)
+    refusal = ck.CKR_ATTRIBUTE_VALUE_INVALID
+    rs = _own()
+    assert negotiation.create_object_negotiated(rs, _key(bytes(range(16)))) > 0
+    code[0] = ck.CKR_DEVICE_ERROR
+    exc = _refused(rs, _key(bytes(range(16)), CKA_LABEL=b"one"))
+    assert exc.rv == ck.CKR_DEVICE_ERROR

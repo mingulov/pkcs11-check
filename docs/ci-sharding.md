@@ -261,6 +261,14 @@ admitted vector has one row with its full node ID, owner, accepted
 attempt (if present), verdict, effect, reason and phase observations.
 The case ID alone is not globally unique.
 
+If the module refused in one shard an equal request that it had accepted in
+another, for a test that comes earlier in the normal order of the files and
+of the tests in them, the test fails, and its row here has the corrected
+state: `failed`, or `error` if a fixture was refused. It is not a positive
+check. The record of the shard itself keeps what was measured there. A crash,
+a timeout or a missing result is never replaced. If `results.json` of a shard
+has no unit for such a test, the merge says so and is incomplete.
+
 An ACVP or Wycheproof duplicate-input skip names an input representative,
 not its outcome. It may be filtered, disabled, assigned to another batch
 or itself skipped. Look for its own comparison evidence before counting it.
@@ -455,7 +463,7 @@ intact; a later successful merge without this option removes the old XML.
   **not** necessarily the retained JSON outcome count.
 
 Gate on the merge exit, JSON and applicable coverage requirement. Neither
-a green XML display nor the unit-target verdict of `compare-results`
+a green XML display nor the verdict of `compare-results`
 proves that the same vector IDs were checked. A file can still pass after
 its selection shrinks or all its cases report explicit non-support.
 

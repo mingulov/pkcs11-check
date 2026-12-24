@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import time
 from ctypes import byref
+from statistics import median
 from typing import Any
 
 import pytest
@@ -25,17 +26,17 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.pack import mech_simple, template
+from pkcs11_check.raw.pack import template
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_aes_key,
     gen_rsa_keypair,
+    gen_secret_key,
     get_mechanism_info,
     import_rsa_public_key,
-    pack_attrs,
     sign_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_DECRYPT,
@@ -69,7 +70,7 @@ from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_rsa_keypair_or_xfail,
-    is_known_error,
+    is_known_refusal,
 )
 
 pytestmark = pytest.mark.security
@@ -193,12 +194,7 @@ def _generate_fixed_des_key(raw: Any, sh: int, mechanism: int) -> int:
         CKA_DECRYPT: True,
         CKA_TOKEN: False,
     }
-    tmpl = template(*pack_attrs(attrs))
-    mech = mech_simple(mechanism)
-    key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
-    return key.value
+    return gen_secret_key(raw, sh, mechanism, attrs)
 
 
 class TestWeakRsaKeySize:
@@ -213,7 +209,7 @@ class TestWeakRsaKeySize:
         try:
             pub, priv = gen_rsa_keypair(rs.raw, rs.sh, bits)
         except CkrAssertionError as exc:
-            if not is_known_error(exc, KEYPAIR_RUNTIME_REJECT_RVS):
+            if not is_known_refusal(exc, KEYPAIR_RUNTIME_REJECT_RVS):
                 raise
             return  # audit-ok: hardening probe; rejecting the weak key size is correct
         try:
@@ -286,7 +282,7 @@ class TestDeprecatedMechanismOperation:
                         reference=f"CKM_{mech_name} uses a weak hash algorithm",
                     )
                 except CkrAssertionError as exc:
-                    if not is_known_error(exc, CIPHER_OP_RUNTIME_REJECT_RVS):
+                    if not is_known_refusal(exc, CIPHER_OP_RUNTIME_REJECT_RVS):
                         raise
                     pass  # audit-ok: hardening probe; rejecting the deprecated mechanism is correct
             finally:
@@ -364,10 +360,10 @@ class TestWeakKeySizeAcceptance:
                 key_h = _generate_fixed_des_key(rs.raw, rs.sh, mechanism)
         except CkrAssertionError as exc:
             if keygen_name == "AES_KEY_GEN":
-                if not is_known_error(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
+                if not is_known_refusal(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
                     raise
                 return  # audit-ok: AES-64 rejection is a conformant invalid-size response
-            if is_known_error(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
+            if is_known_refusal(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
                 label = f"{keygen_name} advertised but fixed-size key generation is not operational"
                 classification.xfail_as(
                     "not_operational",
@@ -420,8 +416,10 @@ class TestPinTimingSideChannel:
         """Time correct vs wrong PIN logins to detect timing side channels.
 
         Measures login latency for correct and incorrect PINs, then compares
-        the mean times. A large difference suggests the module short-circuits
-        on PIN mismatch, leaking whether the PIN length or prefix is correct.
+        the median times, which one pause of the machine does not move. A large
+        difference suggests the module short-circuits on PIN mismatch, leaking
+        whether the PIN length or prefix is correct. The right PIN follows each
+        wrong one, so that the token does not lock.
         """
         from pkcs11_check.raw.bootstrap import logout_quietly
         from pkcs11_check.raw.types_std import CK_UTF8CHAR
@@ -468,21 +466,21 @@ class TestPinTimingSideChannel:
         if not correct_times or not wrong_times:
             return  # Not enough data
 
-        mean_correct = sum(correct_times) / len(correct_times)
-        mean_wrong = sum(wrong_times) / len(wrong_times)
+        usual_correct = median(correct_times)
+        usual_wrong = median(wrong_times)
 
         # Avoid division by zero
-        if mean_correct == 0 and mean_wrong == 0:
+        if usual_correct == 0 and usual_wrong == 0:
             return
 
-        baseline = max(mean_correct, mean_wrong)
-        diff_pct = abs(mean_correct - mean_wrong) / baseline * 100
+        baseline = max(usual_correct, usual_wrong)
+        diff_pct = abs(usual_correct - usual_wrong) / baseline * 100
 
         if diff_pct > _PIN_TIMING_THRESHOLD_PCT:
             note(
-                f"PIN timing variance detected: correct login avg "
-                f"{mean_correct / 1e6:.2f}ms vs wrong PIN avg "
-                f"{mean_wrong / 1e6:.2f}ms ({diff_pct:.1f}% difference)",
+                f"PIN timing variance detected: correct login median "
+                f"{usual_correct / 1e6:.2f}ms vs wrong PIN median "
+                f"{usual_wrong / 1e6:.2f}ms ({diff_pct:.1f}% difference)",
                 ComplianceLevel.VENDOR,
                 reference="Timing side channels can reveal PIN validity; "
                 "constant-time comparison recommended",
@@ -527,7 +525,7 @@ class TestLowPbkdf2IterationAcceptance:
         module declined (also fine -- no finding either way).  Either outcome
         is note-only: low iteration counts are spec-permitted, not forbidden.
         """
-        from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_pbkdf2, template
+        from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_pbkdf2
         from pkcs11_check.raw.types_std import (
             CKA_CLASS,
             CKA_EXTRACTABLE,
@@ -628,7 +626,7 @@ class TestSmallRsaPublicKeyImport:
         try:
             key_h = import_rsa_public_key(rs.raw, rs.sh, n=self._RSA512_N, e=self._RSA512_E)
         except CkrAssertionError as exc:
-            if not is_known_error(exc, KEYPAIR_RUNTIME_REJECT_RVS):
+            if not is_known_refusal(exc, KEYPAIR_RUNTIME_REJECT_RVS):
                 raise
             return  # audit-ok: hardening probe; rejecting the small key is correct
 

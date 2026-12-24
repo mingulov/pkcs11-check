@@ -19,7 +19,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     read_attributes,
 )
-from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_KEY_TYPE,
@@ -27,13 +26,18 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
+    CKR_DATA_LEN_RANGE,
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._well_formed import judge_valid_request, require_mechanism
-from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
+from pkcs11_check.testcases.conftest import (
+    classify_refusal,
+    gen_aes_key_or_xfail,
+    gen_rsa_keypair_or_xfail,
+)
 
 pytestmark = pytest.mark.security
 
@@ -75,6 +79,13 @@ class TestAESParameterFuzz:
                 CKM_AES_CBC,
                 lambda: rs.raw.C_EncryptInit(rs.sh, good.byref(), key_h),
             )
+            classify_refusal(
+                rv,
+                label="C_EncryptInit with a bad parameter",
+                allow_ok=True,
+                operation="C_EncryptInit",
+                mechanism="CKM_AES_CBC",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -92,6 +103,13 @@ class TestAESParameterFuzz:
                 out_len = CK_ULONG(256)
                 out_buf = (ctypes.c_ubyte * 256)()
                 rv2 = rs.raw.C_Encrypt(rs.sh, data_buf, 16, out_buf, byref(out_len))
+                classify_refusal(
+                    rv2,
+                    label="C_Encrypt with a needless parameter",
+                    allow_ok=True,
+                    operation="C_Encrypt",
+                    mechanism="CKM_AES_ECB",
+                )
                 if rv2 == CKR_OK:
                     assert out_len.value == 16
             # Any non-crash result is acceptable
@@ -102,6 +120,13 @@ class TestAESParameterFuzz:
                 "C_EncryptInit",
                 CKM_AES_ECB,
                 lambda: rs.raw.C_EncryptInit(rs.sh, good.byref(), key_h),
+            )
+            classify_refusal(
+                rv,
+                label="C_EncryptInit with a bad parameter",
+                allow_ok=True,
+                operation="C_EncryptInit",
+                mechanism="CKM_AES_ECB",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
@@ -125,6 +150,13 @@ class TestDigestParameterFuzz:
             out_len = CK_ULONG(64)
             out_buf = (ctypes.c_ubyte * 64)()
             rv2 = rs.raw.C_Digest(rs.sh, data_buf, 9, out_buf, byref(out_len))
+            classify_refusal(
+                rv2,
+                label="C_Digest with a needless parameter",
+                allow_ok=True,
+                operation="C_Digest",
+                mechanism="CKM_SHA256",
+            )
             if rv2 == CKR_OK:
                 assert out_len.value == 32  # If it works, still correct output
         # Any non-crash result is acceptable
@@ -135,6 +167,13 @@ class TestDigestParameterFuzz:
             "C_DigestInit",
             CKM_SHA256,
             lambda: rs.raw.C_DigestInit(rs.sh, good.byref()),
+        )
+        classify_refusal(
+            rv,
+            label="C_DigestInit with a bad parameter",
+            allow_ok=True,
+            operation="C_DigestInit",
+            mechanism="CKM_SHA256",
         )
 
 
@@ -154,6 +193,13 @@ class TestSignParameterFuzz:
                 out_len = CK_ULONG(512)
                 out_buf = (ctypes.c_ubyte * 512)()
                 rv2 = rs.raw.C_Sign(rs.sh, data_buf, 14, out_buf, byref(out_len))
+                classify_refusal(
+                    rv2,
+                    label="C_Sign with a needless parameter",
+                    allow_ok=True,
+                    operation="C_Sign",
+                    mechanism="CKM_SHA256_RSA_PKCS",
+                )
                 if rv2 == CKR_OK:
                     assert out_len.value == 256
             # Any non-crash result is acceptable
@@ -164,6 +210,13 @@ class TestSignParameterFuzz:
                 "C_SignInit",
                 CKM_SHA256_RSA_PKCS,
                 lambda: rs.raw.C_SignInit(rs.sh, good.byref(), priv_h),
+            )
+            classify_refusal(
+                rv,
+                label="C_SignInit with a bad parameter",
+                allow_ok=True,
+                operation="C_SignInit",
+                mechanism="CKM_SHA256_RSA_PKCS",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_h)
@@ -215,6 +268,13 @@ class TestKeyGenParameterFuzz:
             return int(code)
 
         require_mechanism(rs, rv, "C_GenerateKey", CKM_AES_KEY_GEN, generate)
+        classify_refusal(
+            rv,
+            label="C_GenerateKey with a bad parameter",
+            allow_ok=True,
+            operation="C_GenerateKey",
+            mechanism="CKM_AES_KEY_GEN",
+        )
 
 
 class TestEncryptDataFuzz:
@@ -232,8 +292,13 @@ class TestEncryptDataFuzz:
                 out_len = CK_ULONG(256)
                 out_buf = (ctypes.c_ubyte * 256)()
                 rv2 = rs.raw.C_Encrypt(rs.sh, None, 0, out_buf, byref(out_len))
-                # Any non-crash result is acceptable
-                _ = rv2
+                classify_refusal(
+                    rv2,
+                    label="C_Encrypt of no data",
+                    allow_ok=True,
+                    operation="C_Encrypt",
+                    mechanism=f"CKM_{cipher.name}",
+                )
             else:
                 judge_valid_request(rv, f"C_EncryptInit({cipher.name})", "C_EncryptInit")
         finally:
@@ -252,7 +317,13 @@ class TestEncryptDataFuzz:
                 out_len = CK_ULONG(256)
                 out_buf = (ctypes.c_ubyte * 256)()
                 rv2 = rs.raw.C_Encrypt(rs.sh, data_buf, 15, out_buf, byref(out_len))
-                assert rv2 != CKR_OK, f"Non-aligned {cipher.name} should fail, got {ckr_name(rv2)}"
+                classify_refusal(
+                    rv2,
+                    (CKR_DATA_LEN_RANGE,),
+                    label=f"C_Encrypt of 15 bytes with {cipher.name}",
+                    operation="C_Encrypt",
+                    mechanism=f"CKM_{cipher.name}",
+                )
             else:
                 judge_valid_request(rv, f"C_EncryptInit({cipher.name})", "C_EncryptInit")
         finally:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import hmac
 from collections.abc import Generator
@@ -12,7 +13,20 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
-from pkcs11_check.raw.types_std import CKA_VALUE
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CK_PRF_DATA_PARAM,
+    CK_SP800_108_DKM_LENGTH_FORMAT,
+    CK_SP800_108_DKM_LENGTH_SUM_OF_SEGMENTS,
+    CKA_VALUE,
+    CKM_SP800_108_COUNTER_KDF,
+    CKM_SP800_108_FEEDBACK_KDF,
+    CKR_ARGUMENTS_BAD,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
+    CKR_MECHANISM_PARAM_INVALID,
+)
 from pkcs11_check.testcases import test_sp800_108_kdf
 
 
@@ -315,3 +329,137 @@ def test_sp800_additional_key_derivation_with_a_wrong_value_fails(
         _run_additional_key(monkeypatch, values)
     (record,) = C.get_records()
     assert (record.reason, record.operation) == ("wrong_result", "C_DeriveKey")
+
+
+_FIXED = b"SP800-108 test label\x00SP800-108 test context"
+
+
+def _prf(data: bytes) -> bytes:
+    return hmac.new(bytes(range(32)), data, hashlib.sha256).digest()
+
+
+def _module_values(mech_type: int, lengths: list[int], method: int, fault: str) -> list[bytes]:
+    """What a module returns for one call, computed apart from the testcase module."""
+    segments = sum((length + 31) // 32 * 32 for length in lengths)
+    use_segments = method == CK_SP800_108_DKM_LENGTH_SUM_OF_SEGMENTS and fault != "keys"
+    total = segments if use_segments else sum(lengths)
+    fixed = _FIXED + (total if fault == "bytes" else total * 8).to_bytes(4, "big")
+    blocks: list[bytes] = []
+    previous = b""
+    chain = fixed
+    for counter in range(1, len(lengths) + 1):
+        if mech_type == CKM_SP800_108_COUNTER_KDF:
+            blocks.append(_prf(counter.to_bytes(4, "big") + fixed))
+        elif mech_type == CKM_SP800_108_FEEDBACK_KDF:
+            previous = _prf(previous + fixed)
+            blocks.append(previous)
+        else:
+            chain = _prf(chain)
+            blocks.append(_prf(chain + fixed))
+    if fault == "contiguous":
+        stream = b"".join(blocks)
+        return [stream[sum(lengths[:i]) :][: lengths[i]] for i in range(len(lengths))]
+    return [block[:length] for block, length in zip(blocks, lengths, strict=True)]
+
+
+def _run_on_fake(
+    monkeypatch: pytest.MonkeyPatch,
+    test: tuple[str, str],
+    *,
+    fault: str = "",
+    refusal: int | None = None,
+) -> list[int]:
+    """Run one testcase method on a fake module; return the number of keys of each call."""
+    class_name, method_name = test
+    refs: list[Any] = []
+    values: dict[int, bytes] = {}
+    calls: list[int] = []
+    original = test_sp800_108_kdf._additional_derived_keys
+
+    def _additional_keys(count: int, key_bits: int) -> tuple[Any, list[Any], list[Any]]:
+        derived_array, handles, keepalive = original(count, key_bits)
+        refs.extend(handles)
+        return derived_array, handles, keepalive
+
+    def _derive(_rs: Any, _base: int, mech_type: int, key_bits: int, mp: Any) -> int:
+        count = 1 + mp.params.ulAdditionalDerivedKeys
+        calls.append(count)
+        if refusal is not None:
+            raise CkrAssertionError("refused", refusal, operation="C_DeriveKey")
+        data = ctypes.cast(mp.params.pDataParams, ctypes.POINTER(CK_PRF_DATA_PARAM))
+        dkm = ctypes.cast(data[4].pValue, ctypes.POINTER(CK_SP800_108_DKM_LENGTH_FORMAT))
+        keys = _module_values(
+            mech_type, [key_bits // 8] * count, dkm.contents.dkmLengthMethod, fault
+        )
+        values[11] = keys[0]
+        for handle, ref, value in zip(range(12, 12 + len(refs)), refs, keys[1:], strict=True):
+            ref.value = handle
+            values[handle] = value
+        return 11
+
+    monkeypatch.setattr(test_sp800_108_kdf, "_create_base_key", lambda *_args: 10)
+    monkeypatch.setattr(test_sp800_108_kdf, "_additional_derived_keys", _additional_keys)
+    monkeypatch.setattr(test_sp800_108_kdf, "_sp800_derive", _derive)
+    monkeypatch.setattr(
+        test_sp800_108_kdf,
+        "read_attributes",
+        lambda _raw, _sh, handle, _attrs: {CKA_VALUE: values[handle]},
+    )
+    monkeypatch.setattr(test_sp800_108_kdf, "destroy_quietly", lambda *_args: None)
+    cls = getattr(test_sp800_108_kdf, class_name)
+    mechanism = class_name.removeprefix("TestSP800108").removesuffix("KDF")
+    name = {"Counter": "COUNTER", "Feedback": "FEEDBACK", "DoublePipeline": "DOUBLE_PIPELINE"}
+    getattr(cls(), method_name)(_session(f"SP800_108_{name[mechanism]}_KDF"))
+    return calls
+
+
+_SEGMENTS = ("TestSP800108CounterKDF", "test_derive_sum_of_segments")
+_ADDITIONAL = [
+    (f"TestSP800108{mode}KDF", "test_additional_derived_key_handles")
+    for mode in ("Counter", "Feedback", "DoublePipeline")
+]
+
+
+@pytest.mark.parametrize("test", [_SEGMENTS, *_ADDITIONAL])
+def test_sp800_correct_module_passes_with_one_derivation(
+    monkeypatch: pytest.MonkeyPatch, test: tuple[str, str]
+) -> None:
+    calls = _run_on_fake(monkeypatch, test)
+    assert calls == [1 if test == _SEGMENTS else 2]
+    assert C.get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("test", "fault"),
+    [(test, "bytes") for test in (_SEGMENTS, *_ADDITIONAL)]
+    + [(_SEGMENTS, "keys")]
+    + [(test, "contiguous") for test in _ADDITIONAL],
+)
+def test_sp800_wrong_derivation_fails(
+    monkeypatch: pytest.MonkeyPatch, test: tuple[str, str], fault: str
+) -> None:
+    with pytest.raises(pytest.fail.Exception):
+        _run_on_fake(monkeypatch, test, fault=fault)
+    record = C.get_records()[0]
+    assert (record.reason, record.operation) == ("wrong_result", "C_DeriveKey")
+
+
+@pytest.mark.parametrize(
+    "code", [CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID, CKR_FUNCTION_NOT_SUPPORTED]
+)
+def test_sp800_refused_segment_sum_is_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _run_on_fake(monkeypatch, _SEGMENTS, refusal=int(code))
+    (record,) = C.get_records()
+    assert record.reason == "not_operational"
+
+
+@pytest.mark.parametrize("code", [CKR_GENERAL_ERROR, CKR_DEVICE_ERROR, 0x12345678])
+def test_sp800_segment_sum_error_code_stays_a_failure(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    with pytest.raises(CkrAssertionError):
+        _run_on_fake(monkeypatch, _SEGMENTS, refusal=int(code))
+    assert C.get_records() == []

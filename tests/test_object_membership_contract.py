@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases import _search_match
 from pkcs11_check.testcases import test_data_objects as data
 from pkcs11_check.testcases import test_duplicate_labels as duplicate
 from pkcs11_check.testcases import test_object as objects
@@ -336,12 +337,14 @@ def test_empty_sample_after_successful_creation_is_not_a_pass(
 def test_certificate_handle_search_needs_a_witness_or_exhaustion(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    pages = [[1], [2], []] if case == "true-miss" else [[1], [21]] * 4
+    pages = [[1], [2], []] if case == "true-miss" else [[1], [21], []] * 4
     cursor = _Cursor(*pages)
     fields = {CKA_SUBJECT: b"subject", CKA_ISSUER: b"issuer", CKA_SERIAL_NUMBER: b"serial"}
     monkeypatch.setattr(certificates, "skip_unless_cert_storage", lambda *_: None)
     monkeypatch.setattr(certificates, "pem_to_der", lambda *_: b"fixture")
-    monkeypatch.setattr(certificates, "import_cert_object", lambda *_a, **_k: 21)
+    made = iter((21, 22))
+    monkeypatch.setattr(certificates, "import_cert_object", lambda *_a, **_k: next(made))
+    monkeypatch.setattr(_search_match, "told_attribute", lambda *_a: fields[CKA_SUBJECT])
     monkeypatch.setattr(
         certificates, "read_attributes", lambda _raw, _sh, _h, attrs: {attrs[0]: fields[attrs[0]]}
     )
@@ -353,19 +356,16 @@ def test_certificate_handle_search_needs_a_witness_or_exhaustion(
 
     C.set_mechanism("CKM_STALE", operation="C_GenerateKey")
     if case == "true-miss":
-        with pytest.raises(pytest.xfail.Exception):
+        with pytest.raises(pytest.fail.Exception):
             check()
         (record,) = C.get_records()
         assert (record.reason, record.mechanism, record.operation) == (
-            "not_operational",
+            "wrong_result",
             None,
             "C_FindObjects",
         )
     else:
-        try:
-            check()
-        except pytest.xfail.Exception:
-            pytest.fail("a hit on the second page was incorrectly classified as missing")
+        check()
         assert not C.get_records()
     assert cursor.final == (1 if case == "true-miss" else 4)
-    assert cursor.destroyed == [21] and cursor.calls == len(pages)
+    assert cursor.destroyed == [21, 22] and cursor.calls == len(pages)

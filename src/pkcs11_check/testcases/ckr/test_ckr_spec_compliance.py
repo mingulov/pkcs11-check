@@ -25,6 +25,7 @@ from pkcs11_check.raw.pack import (
     template,
 )
 from pkcs11_check.raw.recipes import (
+    destroy_object,
     destroy_quietly,
     digest_single,
     encrypt_single,
@@ -44,6 +45,8 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_ENCRYPT,
+    CKF_VERIFY,
     CKK_AES,
     CKM_AES_CBC,
     CKM_AES_ECB,
@@ -62,13 +65,19 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._well_formed import DATA_OBJECT, require_import, skip_if_not_offered
+from pkcs11_check.testcases._well_formed import (
+    DATA_OBJECT,
+    judge_valid_start,
+    require_import,
+    skip_if_not_offered,
+)
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.access
@@ -244,12 +253,12 @@ class TestCKRMechanismCompliance:
     def test_non_aligned_ecb_returns_data_len_range(self, p11_raw_session: Any) -> None:
         """AES-ECB with 15 bytes -> CKR_DATA_LEN_RANGE (spec)."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256)
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_EncryptInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_EncryptInit", CKM_AES_ECB)
             data = (ctypes.c_ubyte * 15)(*([0] * 15))
             out_len = CK_ULONG(32)
             out_buf = (ctypes.c_ubyte * 32)()
@@ -320,7 +329,7 @@ class TestCKRObjectCompliance:
         """Using destroyed handle -> CKR_OBJECT_HANDLE_INVALID (spec)."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(rs, 256)
-        rs.raw.C_DestroyObject(rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
         tmpl = (CK_ATTRIBUTE * 1)()
         tmpl[0].type = CKA_LABEL
         tmpl[0].pValue = None
@@ -343,6 +352,7 @@ class TestCKRVerifyCompliance:
     def test_bad_signature_returns_signature_invalid(self, p11_raw_session: Any) -> None:
         """Tampered signature -> CKR_SIGNATURE_INVALID (spec)."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, int(CKF_VERIFY))
         pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             data = b"spec compliance test"
@@ -354,8 +364,7 @@ class TestCKRVerifyCompliance:
 
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            if rv != CKR_OK:
-                pytest.skip(f"C_VerifyInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_RSA_PKCS)
 
             data_buf = (ctypes.c_ubyte * len(data))(*data)
             sig_buf = (ctypes.c_ubyte * len(tampered))(*tampered)

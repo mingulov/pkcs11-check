@@ -6,17 +6,21 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from xml.etree import ElementTree as ET  # nosec B405
 
+from pkcs11_check.raw.write_protection import describe_skips
+
 if TYPE_CHECKING:
     from pkcs11_check.core.test_selection import CaseSelection
 
+from pkcs11_check.core._file_replace import write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
 )
@@ -335,6 +339,8 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
+from pkcs11_check.core.crash_codes import death_text, is_external_kill
+from pkcs11_check.core.missing_functions import describe_missing_functions
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
@@ -381,13 +387,38 @@ def write_isolated_json_report(
         unfinished_tests=unfinished_tests,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_whole_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     return payload
 
 
 def _canonical_unit_executions(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Continue stamps across single observations, then canonicalize independent attempts."""
     return _canonical_executions(iter_continued_unit_rows(rows))
+
+
+def _killed_without_result(
+    results: Iterable[FileRunResult], tests: Iterable[Mapping[str, Any]], *, went_on: Container[str]
+) -> bool:
+    """Whether something else ended a process and the test that was running has no result.
+
+    ``went_on`` are the units that ran again without the finished tests. There the entry of the
+    killed test says whether it had a result when it ran alone.
+    """
+
+    def killed(code: object) -> bool:
+        return isinstance(code, int) and is_external_kill(code)
+
+    return any(
+        result.status == "crashed" and killed(result.returncode) and result.target not in went_on
+        for result in results
+    ) or any(
+        "::" in str(test.get("nodeid"))
+        and test["nodeid"] not in went_on
+        and test.get("outcome") == "crashed"
+        and killed(test.get("returncode"))
+        and "isolation_outcome" not in test
+        for test in tests
+    )
 
 
 def _build_isolated_json_payload(
@@ -575,7 +606,9 @@ def _build_isolated_json_payload(
         if any(not r.completion_verified for r in file_results):
             unit["incomplete"] = True
             unit["completion_verified"] = False
-        if detail.get("incomplete") is True:
+        if detail.get("incomplete") is True or _killed_without_result(
+            file_results, detail.get("tests") or (), went_on=state.dead_tests
+        ):
             unit["incomplete"] = True
         if detail.get("harness_error") is True:
             unit["harness_error"] = True
@@ -1380,18 +1413,23 @@ def write_isolated_junit_report(
                 or f"Unit {safe_target} failed in isolated mode."
             )
         elif status == "crashed":
+            killed = is_external_kill(result.returncode)
             error = ET.SubElement(
                 case,
                 "error",
                 {
-                    "message": f"isolated unit crashed (returncode {result.returncode})",
+                    "message": (
+                        f"isolated unit {death_text(result.returncode)}"
+                        if killed
+                        else f"isolated unit crashed (returncode {result.returncode})"
+                    ),
                     "type": "crashed",
                 },
             )
             error.text = (
                 detail_longrepr
                 or captured_diagnostic
-                or f"Unit {safe_target} crashed in isolated mode."
+                or f"Unit {safe_target} {'was killed' if killed else 'crashed'} in isolated mode."
             )
         elif status == "timeout":
             error = ET.SubElement(
@@ -1520,7 +1558,7 @@ def write_isolated_junit_report(
 
     tree = ET.ElementTree(suite)
     ET.indent(tree, space="  ")
-    tree.write(path, encoding="utf-8", xml_declaration=True)
+    _write_whole_xml(path, tree)
 
 
 # Outcomes rendering as a JUnit <error>: hard infrastructure-level
@@ -1530,6 +1568,13 @@ _JUNIT_ERROR_OUTCOMES = frozenset({"error", "crashed", "timeout", "crash_limited
 # Outcomes rendering as a JUnit <skipped>: genuine skips plus expected
 # failures (pytest junitxml tradition: xfail -> skipped).
 _JUNIT_SKIPPED_OUTCOMES = frozenset({"skipped", "xfailed"})
+
+
+def _write_whole_xml(path: Path, tree: ET.ElementTree[Any]) -> None:
+    """``tree.write``, but a report that does not fit on the disk leaves the old file."""
+    buffer = io.BytesIO()
+    tree.write(buffer, encoding="utf-8", xml_declaration=True)
+    write_whole_text(path, buffer.getvalue().decode("utf-8"))
 
 
 def append_junit_incomplete_case(path: Path, message: str) -> bool:
@@ -1554,7 +1599,7 @@ def append_junit_incomplete_case(path: Path, message: str) -> bool:
     ET.SubElement(case, "error", {"type": "incomplete", "message": message})
     for name, total in totals.items():
         suite.set(name, str(total))
-    tree.write(path, encoding="utf-8", xml_declaration=True)
+    _write_whole_xml(path, tree)
     return True
 
 
@@ -1765,6 +1810,9 @@ def write_junit_from_results_payload(
                     errors += 1
                 elif bucket == "skipped":
                     skipped += 1
+    known = [unit for unit in units if isinstance(unit, Mapping)]
+    if limits := [t for t in (describe_skips(known), describe_missing_functions(known)) if t]:
+        ET.SubElement(suite, "system-out").text = _junit_sanitize_xml_text("\n".join(limits))
     suite.set("tests", str(len(suite.findall("testcase"))))
     suite.set("failures", str(failures))
     suite.set("errors", str(errors))
@@ -1773,7 +1821,7 @@ def write_junit_from_results_payload(
     path.parent.mkdir(parents=True, exist_ok=True)
     tree = ET.ElementTree(suite)
     ET.indent(tree, space="  ")
-    tree.write(path, encoding="utf-8", xml_declaration=True)
+    _write_whole_xml(path, tree)
 
 
 def write_isolated_report(

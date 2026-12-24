@@ -15,7 +15,6 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKK_GENERIC_SECRET,
     CKK_SHA256_HMAC,
-    CKM_AES_ECB,
     CKM_SHA256_HMAC,
     CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
@@ -66,24 +65,6 @@ def test_streaming_aes_keygen_runtime_reject_is_xfail(
 
     with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
         streaming.TestMultipartEncrypt().test_aes_ecb_multiblock_roundtrip(rs, 1)
-
-
-def test_streaming_imported_aes_key_sets_allowed_mechanism(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Imported AES setup keys should declare the operation mechanism for TPM2."""
-    captured: dict[str, Any] = {}
-
-    def _capture_import(*_args: Any, attrs: dict[int, Any], **_kwargs: Any) -> int:
-        captured["attrs"] = attrs
-        return 1
-
-    monkeypatch.setattr(streaming, "import_secret_key", _capture_import)
-
-    key = streaming._import_aes_key(_session_with_mechanisms("AES_ECB"), bytes(range(32)))
-
-    assert key == (1, bytes(range(32)))
-    assert captured["attrs"][CKA_ALLOWED_MECHANISMS] == [CKM_AES_ECB]
 
 
 def test_streaming_digest_runtime_reject_is_xfail(

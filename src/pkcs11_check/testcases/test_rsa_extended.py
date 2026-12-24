@@ -68,13 +68,15 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases._x931 import verify_x931_signature, x931_sign_input
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
     classify_discrimination,
+    classify_negative_rv,
+    is_refusal_without_a_reason,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
 )
@@ -326,7 +328,8 @@ class TestRSAX931:
             tampered[-1] ^= 0xFF
             tampered_sig = bytes(tampered)
 
-            result = verify_single(rs.raw, rs.sh, pub, CKM_RSA_X9_31, sign_input, tampered_sig)
+            with vendor_code_xfails("a changed signature", mechanism="CKM_RSA_X9_31"):
+                result = verify_single(rs.raw, rs.sh, pub, CKM_RSA_X9_31, sign_input, tampered_sig)
             require_rejected(
                 result,
                 what="a changed signature",
@@ -358,7 +361,8 @@ class TestRSAX931:
                 xfail_if_known_ckr(exc, _RSA_OP_REJECT_RVS, "CKM_RSA_X9_31 sign not operational")
                 raise
 
-            result = verify_single(rs.raw, rs.sh, pub, CKM_RSA_X9_31, other_input, sig)
+            with vendor_code_xfails("a signature over other data", mechanism="CKM_RSA_X9_31"):
+                result = verify_single(rs.raw, rs.sh, pub, CKM_RSA_X9_31, other_input, sig)
             require_rejected(
                 result,
                 what="a signature over other data",
@@ -877,7 +881,12 @@ class TestRSAAESKeyWrap:
                 # forgery-acceptance (no readback needed: the invalid leg either
                 # raised a clean CkrAssertionError or handed back a live handle).
                 if isinstance(invalid_outcome, CkrAssertionError):
-                    pass  # cleanly rejected -- nothing further to classify
+                    # Judge the code first: an undefined or module-fault code is no
+                    # rejection, whether or not the key value was readable.
+                    if is_refusal_without_a_reason(invalid_outcome.rv):
+                        classify_negative_rv(
+                            invalid_outcome.rv, (), label=tamper_label, kind="crypto"
+                        )
                 elif isinstance(invalid_outcome, BaseException):
                     raise invalid_outcome
                 else:

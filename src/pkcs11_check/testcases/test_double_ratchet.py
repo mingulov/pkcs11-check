@@ -84,6 +84,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     is_known_error,
+    is_known_refusal,
     reject_or_classify,
 )
 
@@ -336,7 +337,7 @@ def _create_ec_keypairs(
             if is_known_error(exc, _MONTGOMERY_CURVE_REJECT_RVS):
                 rejections.append(f"{curve_name} pair {len(pairs) + 1}: {exc}")
                 continue
-            if not is_known_error(exc, _MONTGOMERY_KEYGEN_REJECT_RVS):
+            if not is_known_refusal(exc, _MONTGOMERY_KEYGEN_REJECT_RVS):
                 raise
             xfail_as(
                 "not_operational",
@@ -448,7 +449,7 @@ class TestX2RatchetDerive:
                 destroy_quietly(rs.raw, rs.sh, derived)
         except AssertionError as exc:
             # Check if it's a known "not yet operational" CKR
-            if is_known_error(exc, _RATCHET_ERROR_RVS):
+            if is_known_refusal(exc, _RATCHET_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -501,7 +502,7 @@ class TestX2RatchetDerive:
                     ),
                 )
             except CkrAssertionError as exc:
-                if is_known_error(exc, _RATCHET_ERROR_RVS):
+                if is_known_refusal(exc, _RATCHET_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -541,7 +542,7 @@ class TestX2RatchetDerive:
                     ),
                 )
             except CkrAssertionError as exc:
-                if is_known_error(exc, _RATCHET_ERROR_RVS):
+                if is_known_refusal(exc, _RATCHET_ERROR_RVS):
                     second_derive_error = C.record_as(
                         "not_operational",
                         kind="crypto",
@@ -823,7 +824,7 @@ class TestX2RatchetDerive:
             finally:
                 destroy_quietly(rs.raw, rs.sh, derived)
         except AssertionError as exc:
-            if is_known_error(exc, _RATCHET_ERROR_RVS):
+            if is_known_refusal(exc, _RATCHET_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -877,7 +878,7 @@ class TestX2RatchetDerive:
             finally:
                 destroy_quietly(rs.raw, rs.sh, derived)
         except AssertionError as exc:
-            if is_known_error(exc, _RATCHET_ERROR_RVS):
+            if is_known_refusal(exc, _RATCHET_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1103,7 +1104,7 @@ class TestX2RatchetEncrypt:
         except AssertionError as exc:
             if _refused_at_start(exc, "C_EncryptInit"):
                 return
-            if is_known_error(exc, _RATCHET_ERROR_RVS):
+            if is_known_refusal(exc, _RATCHET_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1150,7 +1151,7 @@ class TestX2RatchetEncrypt:
         except AssertionError as exc:
             if _refused_at_start(exc, "C_EncryptInit"):
                 return
-            if is_known_error(exc, _RATCHET_ERROR_RVS):
+            if is_known_refusal(exc, _RATCHET_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1255,7 +1256,7 @@ class TestX2RatchetEncrypt:
             # A key taken for encryption must be taken for decryption too.
             if _refused_at_start(exc, "C_EncryptInit"):
                 return
-            if is_known_error(exc, _RATCHET_ERROR_RVS):
+            if is_known_refusal(exc, _RATCHET_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",

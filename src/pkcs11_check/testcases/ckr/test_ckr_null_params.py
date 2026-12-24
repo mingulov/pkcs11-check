@@ -15,40 +15,30 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD
+from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD, CKR_OK
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
-from pkcs11_check.testcases._well_formed import require_generator
+from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
+from pkcs11_check.testcases.ckr._subprocess import printed_rv
+from pkcs11_check.testcases.conftest import classify_negative_rv
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 
 
-def _check_null_result(
-    func_name: str,
-    rc: int,
-    out: str,
-    err: str,
-) -> int:
-    """Validate NULL parameter test result and return its code.
-
-    Expected outcomes:
-    - CKR_ARGUMENTS_BAD (0x07): correct per spec
-    - Other CKR: module validates but returns different error (acceptable)
-    - Segfault (rc < 0): module doesn't validate NULL and must fail
-    """
+def _null_result(func_name: str, rc: int, out: str, err: str) -> int:
+    """The code that ``func_name`` gave for a NULL argument. A crash of the module is a failure."""
     assert_subprocess_completed(rc, out, err, context=f"{func_name}(NULL)")
+    if any(line.startswith("CKR:") and line.endswith(":not_exported") for line in out.splitlines()):
+        pytest.skip(f"{func_name} is not an exported symbol, so the call was not made")
+    ckr = printed_rv(out)
+    assert ckr is not None, f"{func_name}: unexpected output: {out} | stderr: {err}"
+    return ckr
 
-    # Parse CKR from stdout
-    ckr_line = next((line for line in out.splitlines() if line.startswith("CKR:")), None)
-    assert ckr_line is not None, f"{func_name}: unexpected output: {out} | stderr: {err}"
-    ckr_str = ckr_line.removeprefix("CKR:").split(":", 1)[0].strip()
-    ckr = int(ckr_str, 16)
 
-    if ckr == CKR_ARGUMENTS_BAD:
-        pass  # Correct per spec
-    elif ckr == 0:  # CKR_OK
-        # Module accepted NULL - compliance deviation
+def _judge_null_result(func_name: str, ckr: int) -> None:
+    """CKR_ARGUMENTS_BAD is right, CKR_OK is noted, and every other code is judged as such."""
+    if ckr == CKR_OK:
         from pkcs11_check.compliance import ComplianceLevel, note
 
         note(
@@ -56,16 +46,13 @@ def _check_null_result(
             ComplianceLevel.NOT_RECOMMENDED,
             reference="PKCS#11 v3.2: CKR_ARGUMENTS_BAD",
         )
-    else:
-        # Other CKR - module validates but returns different error
-        from pkcs11_check.compliance import ComplianceLevel, note
+        return
+    classify_negative_rv(ckr, (CKR_ARGUMENTS_BAD,), label=f"{func_name}(NULL)", operation=func_name)
 
-        note(
-            f"{func_name}(NULL): returned CKR 0x{ckr:08x} (expected ARGUMENTS_BAD)",
-            ComplianceLevel.NOT_RECOMMENDED,
-            reference="PKCS#11 v3.2: CKR_ARGUMENTS_BAD",
-        )
-    return ckr
+
+def _check_null_result(func_name: str, rc: int, out: str, err: str) -> None:
+    """Judge the answer to a NULL argument, or the crash."""
+    _judge_null_result(func_name, _null_result(func_name, rc, out, err))
 
 
 class TestNullParameters:
@@ -76,7 +63,6 @@ class TestNullParameters:
         result = run_probe(
             "ckr_null_params",
             {"module_path": str(p11_config.module), "probe": "get_info"},
-            timeout=10,
             coverage="raw",
         )
         _check_null_result("C_GetInfo", result.returncode, result.stdout, result.stderr)
@@ -86,7 +72,6 @@ class TestNullParameters:
         result = run_probe(
             "ckr_null_params",
             {"module_path": str(p11_config.module), "probe": "get_slot_list"},
-            timeout=10,
             coverage="raw",
         )
         _check_null_result("C_GetSlotList", result.returncode, result.stdout, result.stderr)
@@ -107,7 +92,6 @@ class TestNullParameters:
                 "slot_id": p11_config.slot,
                 "extra": {"module_path": module},
             },
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -132,9 +116,10 @@ class TestNullParameters:
                 "extra": {"module_path": module},
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        rv = _check_null_result("C_GenerateRandom", result.returncode, result.stdout, result.stderr)
+        rv = _null_result("C_GenerateRandom", result.returncode, result.stdout, result.stderr)
+        skip_if_no_generator(request, rv)
+        _judge_null_result("C_GenerateRandom", rv)
         require_generator(request, rv)

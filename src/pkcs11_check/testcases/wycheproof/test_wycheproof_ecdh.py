@@ -12,6 +12,7 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.classification import classify, set_params
+from pkcs11_check.fixtures import discovery_epoch_for
 from pkcs11_check.raw.pack import mech_ecdh
 from pkcs11_check.raw.recipes import (
     derive_key,
@@ -54,6 +55,7 @@ from pkcs11_check.testcases._provisioning import provision_ec_private_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     is_known_error,
+    is_known_refusal,
     reject_or_classify,
     xfail_if_known_ckr,
 )
@@ -80,11 +82,11 @@ _UNSUPPORTED_CURVES: set[tuple[Any, str]] = set()
 
 
 def _curve_scope(rs: Any) -> Any:
-    """Discovery epoch for *rs*, with a stable fallback for bare fakes."""
+    """Discovery epoch for *rs*, also for a bare fake that has none itself."""
     epoch = getattr(rs, "discovery_epoch", None)
     if epoch is not None:
         return epoch
-    return (id(getattr(rs, "raw", None)), getattr(rs, "slot_id", None), 0)
+    return discovery_epoch_for(getattr(rs, "raw", None), getattr(rs, "slot_id", 0))
 
 
 _CURVE_UNSUPPORTED_CKRS = (
@@ -314,7 +316,7 @@ def test_ecdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[s
             )
             _UNSUPPORTED_CURVES.add((epoch, curve))
             pytest.skip(f"Cannot import EC private key for ECDH: {exc}")
-        if isinstance(exc, CkrAssertionError) and is_known_error(
+        if isinstance(exc, CkrAssertionError) and is_known_refusal(
             exc, _EC_PRIVATE_IMPORT_UNSUPPORTED_CKRS
         ):
             # ECDH1_DERIVE is advertised (gate passed above) and some modules

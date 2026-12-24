@@ -72,6 +72,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encapsulate_key,
     encrypt_single,
+    function_is_missing,
     gen_aes_key,
     gen_ec_keypair,
     gen_keypair,
@@ -197,6 +198,7 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_DSA_87,
     CKP_SLH_DSA_SHA2_128S,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -221,6 +223,7 @@ from pkcs11_check.testcases._attribute_values import (
 from pkcs11_check.testcases._copy_mutability import (
     KEYMGMT_POLICY_SHAPED_REFUSE_RVS,
     PROBE_PLAINTEXT,
+    WrapChainValidation,
     aes_ecb_encrypt,
     classify_rv_validity_or_none,
     read_qc3_attributes,
@@ -238,7 +241,7 @@ from pkcs11_check.testcases._local_verify import (
     rsa_pkcs15_local,
 )
 from pkcs11_check.testcases._x931 import x931_sign_input
-from pkcs11_check.testcases.conftest import skip_unless_create_object_supported
+from pkcs11_check.testcases.conftest import skip_refused, skip_unless_create_object_supported
 
 
 @dataclass(frozen=True)
@@ -502,6 +505,33 @@ def resolve_pqc_family(rs: Any) -> PqcFamily:
 # ---------------------------------------------------------------------------
 
 
+#: A recipe gives these functions a buffer of the length that the module reported just before.
+_SIZED_BY_THE_MODULE = frozenset({"C_Decrypt", "C_Encrypt", "C_Sign", "C_WrapKey"})
+
+
+def _judge_code_or_none(
+    rv: int, *, label: str, operation: str, kind: str | None = None, mechanism: str | None = None
+) -> None:
+    """End the test for a code of a recipe that is no refusal at all; return for any other one."""
+    if rv == CKR_BUFFER_TOO_SMALL and operation in _SIZED_BY_THE_MODULE:
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label=label,
+            operation=operation,
+            mechanism=mechanism,
+            inherit_mechanism=False,
+            actual=rv,
+            summary=(
+                f"{label}: {operation} answered CKR_BUFFER_TOO_SMALL for a buffer of the "
+                "length that the module reported"
+            ),
+        )
+    classify_rv_validity_or_none(
+        rv, label=label, operation=operation, kind=kind, mechanism=mechanism
+    )
+
+
 def void_qc4_setup_rv(
     rv: int,
     expected_rvs: Any,
@@ -512,7 +542,7 @@ def void_qc4_setup_rv(
     mechanism: str | None = None,
 ) -> NoReturn:
     """Void a leg on a raw-RV setup refusal (validity first, RV preserved)."""
-    classify_rv_validity_or_none(rv, label=label, operation=operation, kind=kind)
+    _judge_code_or_none(rv, label=label, operation=operation, kind=kind)
     xfail_qc3_setup_refusal(
         CkrAssertionError(f"{label}: refused with {ckr_name(rv)}", rv),
         expected_rvs,
@@ -533,7 +563,7 @@ def void_qc4_setup_exc(
     mechanism: str | None = None,
 ) -> NoReturn:
     """Void a leg on a recipe-raised setup refusal (validity first, RV preserved)."""
-    classify_rv_validity_or_none(exc.rv, label=label, operation=operation, kind=kind)
+    _judge_code_or_none(exc.rv, label=label, operation=operation, kind=kind)
     xfail_qc3_setup_refusal(
         exc, expected_rvs, label=label, operation=operation, kind=kind, mechanism=mechanism
     )
@@ -679,7 +709,7 @@ def read_peer_claim(rs: Any, handle: int, *, label: str) -> list[str] | None:
     try:
         attrs = read_attributes(rs.raw, rs.sh, handle, [int(CKA_ALLOWED_MECHANISMS)])
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(
+        _judge_code_or_none(
             exc.rv,
             label=f"{label}: peer claim",
             operation="C_GetAttributeValue",
@@ -760,9 +790,7 @@ def classify_excluded_refusal_rv(
             detail=detail,
         )
         return
-    classify_rv_validity_or_none(
-        rv, label=label, operation=operation, kind="policy", mechanism=mechanism
-    )
+    _judge_code_or_none(rv, label=label, operation=operation, kind="policy", mechanism=mechanism)
     xfail_as(
         "nonspec_reject",
         kind="policy",
@@ -789,9 +817,7 @@ def classify_included_refusal_rv(
     spec_ref: str,
 ) -> None:
     """An included mechanism refused where supported is a deviation, not a pass."""
-    classify_rv_validity_or_none(
-        rv, label=label, operation=operation, kind="policy", mechanism=mechanism
-    )
+    _judge_code_or_none(rv, label=label, operation=operation, kind="policy", mechanism=mechanism)
     xfail_as(
         "honest_deviation",
         kind="policy",
@@ -1028,7 +1054,7 @@ def _refused_use_or_void_control(
     """
     if control:
         void_qc4_setup_rv(use_rv, (), label=label, operation=use_op)
-    classify_rv_validity_or_none(use_rv, label=label, operation=use_op, kind="policy")
+    _judge_code_or_none(use_rv, label=label, operation=use_op, kind="policy")
     _xfail_unproved_use(label, operation, spec_ref, use_rv)
 
 
@@ -1223,7 +1249,7 @@ def _destroy_all(rs: Any, handles: Iterable[int | None]) -> list[BaseException]:
             harness_failure.add_note(f"C_DestroyObject cleanup failed for owned handle {handle}")
             errors.append(harness_failure)
             continue
-        if drv != int(CKR_OK):
+        if drv != int(CKR_OK) and not function_is_missing(drv, "C_DestroyObject"):
             failure = CkrAssertionError(
                 f"C_DestroyObject cleanup refused for owned handle {handle} ({ckr_name(drv)})",
                 drv,
@@ -2191,29 +2217,9 @@ def _run_wrap_policy_leg(rs: Any, leg: str, use: str) -> None:
                 operation="C_WrapKey",
                 mechanism="CKM_AES_KEY_WRAP",
             )
-        # F5: SAME blob/oracle/effect checks as the main leg before the
-        # negative oracle is admitted; an unvalidated control blob voids.
-        control_chain = validate_wrap_chain(
-            control_blob,
-            kek=QC4_AES_BASE,
-            expected_key=QC4_AES_PEER,
-            label=f"{label} control",
-        )
-        if not control_chain.validated:
-            xfail_as(
-                "not_operational",
-                kind="policy",
-                label=f"{label} control",
-                operation="C_WrapKey",
-                mechanism="CKM_AES_KEY_WRAP",
-                inherit_mechanism=False,
-                actual=int(CKR_OK),
-                spec_ref=row.citation,
-                summary=(
-                    f"{label} control: wrap output fails the local KW oracle; support unproved"
-                ),
-                detail={"support": "unproved-control", **control_chain.evidence},
-            )
+        # F5: the same output and effect checks as the main leg before the
+        # negative oracle is admitted.
+        _require_computed_blob(control_blob, label=f"{label} control", spec_ref=row.citation)
         try:
             control_reunwrapped = unwrap_key(
                 rs.raw,
@@ -2288,6 +2294,34 @@ def _run_wrap_policy_leg(rs: Any, leg: str, use: str) -> None:
         _cleanup_owned(rs, [control, target, kek])
 
 
+def _require_computed_blob(
+    blob: bytes, *, label: str, spec_ref: str, detail: dict[str, Any] | None = None
+) -> WrapChainValidation:
+    """Fail unless ``C_WrapKey`` gave the wrapped peer key, computed on the host.
+
+    Both keys are known and CKM_AES_KEY_WRAP without a parameter is deterministic, so any other
+    output with CKR_OK is a wrong result.
+    """
+    chain = validate_wrap_chain(blob, kek=QC4_AES_BASE, expected_key=QC4_AES_PEER, label=label)
+    if not chain.validated:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation="C_WrapKey",
+            mechanism="CKM_AES_KEY_WRAP",
+            inherit_mechanism=False,
+            actual=int(CKR_OK),
+            spec_ref=spec_ref,
+            summary=(
+                f"{label}: C_WrapKey said CKR_OK, but its output is not the wrapped key "
+                f"({len(blob)} bytes)"
+            ),
+            detail={**(detail or {}), **chain.evidence},
+        )
+    return chain
+
+
 def _check_wrap_blob_and_reunwrap(
     rs: Any,
     kek: int,
@@ -2300,47 +2334,10 @@ def _check_wrap_blob_and_reunwrap(
     spec_ref: str,
 ) -> None:
     """Effect leg for a completed wrap: local KW proof, re-unwrap, round-trip."""
-    if not blob or len(blob) % 8 != 0:
-        xfail_as(
-            "honest_deviation",
-            kind="policy",
-            label=label,
-            operation="C_WrapKey",
-            mechanism="CKM_AES_KEY_WRAP",
-            inherit_mechanism=False,
-            actual=int(CKR_OK),
-            spec_ref=spec_ref,
-            summary=(
-                f"{label}: accepted but the wrap blob is KW-malformed "
-                f"(blob_len={len(blob)}); no normative output shape, effect unproved"
-            ),
-            detail={
-                "disposition": "unproved-effect",
-                "blob_len": len(blob),
-                "peer_allowed_mechanisms": peer_claim,
-            },
-        )
-    chain = validate_wrap_chain(blob, kek=QC4_AES_BASE, expected_key=QC4_AES_PEER, label=label)
-    if not chain.validated:
-        xfail_as(
-            "honest_deviation",
-            kind="policy",
-            label=label,
-            operation="C_WrapKey",
-            mechanism="CKM_AES_KEY_WRAP",
-            inherit_mechanism=False,
-            actual=int(CKR_OK),
-            spec_ref=spec_ref,
-            summary=(
-                f"{label}: accepted but the blob fails the local KW oracle; wrap effect unvalidated"
-            ),
-            detail={
-                "disposition": "unproved-effect",
-                "peer_allowed_mechanisms": peer_claim,
-                **chain.evidence,
-            },
-        )
-    if excluded and chain.validated:
+    chain = _require_computed_blob(
+        blob, label=label, spec_ref=spec_ref, detail={"peer_allowed_mechanisms": peer_claim}
+    )
+    if excluded:
         # F9: the bypass is PROVED by the local KW unwrap to the known
         # target material -- fail before any later fallible call (module
         # re-unwrap, round-trip) can downgrade it to unproved.
@@ -2378,7 +2375,7 @@ def _check_wrap_blob_and_reunwrap(
             },
         )
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_UnwrapKey", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_UnwrapKey", kind="policy")
         _xfail_unproved_use(label, "C_WrapKey", spec_ref, exc.rv)
     try:
         check_ecb_use(
@@ -2409,8 +2406,7 @@ def _check_wrap_blob_and_reunwrap(
                 },
             )
             return
-        # Unreachable: an excluded leg with a validated chain fails before
-        # the module re-unwrap (F9); anything else xfailed above.
+        # Unreachable: an excluded leg fails before the module re-unwrap (F9).
     finally:
         _cleanup_owned(rs, [unwrapped])
 
@@ -2467,6 +2463,7 @@ def _run_unwrap_policy_leg(rs: Any, leg: str, use: str) -> None:
                 operation="C_WrapKey",
                 mechanism="CKM_AES_KEY_WRAP",
             )
+        _require_computed_blob(blob, label=f"{label} blob premise", spec_ref=row.citation)
         constrained = _import_constrained_aes(
             rs,
             QC4_AES_BASE,
@@ -2852,7 +2849,7 @@ def _run_encapsulate_policy_leg(rs: Any, leg: str) -> None:
                     _kem_secret_template(f"qc4a-encaps-{leg}-peer-secret"),
                 )
             except CkrAssertionError as exc:
-                classify_rv_validity_or_none(
+                _judge_code_or_none(
                     exc.rv, label=label, operation="C_DecapsulateKey", kind="policy"
                 )
                 _xfail_unproved_use(label, "C_EncapsulateKey", row.citation, exc.rv)
@@ -4059,9 +4056,7 @@ def _read_optional_bytes(
     try:
         attrs = read_attributes(rs.raw, rs.sh, handle, [int(attr)])
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_GetAttributeValue", kind="policy"
-        )
+        _judge_code_or_none(exc.rv, label=label, operation="C_GetAttributeValue", kind="policy")
         _note_qc4_observation(
             f"{label}: component read refused ({ckr_name(exc.rv)}); "
             "treated as unknown for adjudication",
@@ -4138,7 +4133,7 @@ def _use_aes_oracle(
     try:
         observed = encrypt_single(rs.raw, rs.sh, handle, CKM_AES_ECB, PROBE_PLAINTEXT)
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_Encrypt", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_Encrypt", kind="policy")
         outcome.rvs.append(ckr_name(exc.rv))
         return outcome
     if len(observed) != len(PROBE_PLAINTEXT):
@@ -4297,7 +4292,7 @@ def _use_rsa_encrypt(
     try:
         ciphertext = encrypt_single(rs.raw, rs.sh, handle, CKM_RSA_PKCS, plaintext)
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_Encrypt", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_Encrypt", kind="policy")
         outcome.rvs.append(ckr_name(exc.rv))
         return outcome
     oracle = (
@@ -4372,7 +4367,7 @@ def _use_rsa_sign(
     try:
         signature = sign_single(rs.raw, rs.sh, handle, CKM_SHA256_RSA_PKCS, QC4_SIGN_DATA)
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
         outcome.rvs.append(ckr_name(exc.rv))
         return outcome
     if pub is None:
@@ -4451,7 +4446,7 @@ def _use_ec_verify(
     try:
         verified = verify_single(rs.raw, rs.sh, handle, CKM_ECDSA, QC4_ECDSA_DIGEST, raw_sig)
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_Verify", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_Verify", kind="policy")
         outcome.rvs.append(ckr_name(exc.rv))
         return outcome
     if not verified:
@@ -4499,7 +4494,7 @@ def _use_ec_sign(
     try:
         signature = sign_single(rs.raw, rs.sh, handle, CKM_ECDSA, QC4_ECDSA_DIGEST)
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
         outcome.rvs.append(ckr_name(exc.rv))
         return outcome
     # N2/F4 shape gate immediately after a successful Sign, BEFORE any
@@ -4619,9 +4614,7 @@ def _read_admitted_pqc_param_set(
     try:
         attrs = read_attributes(rs.raw, rs.sh, handle, [int(CKA_PARAMETER_SET)])
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_GetAttributeValue", kind="policy"
-        )
+        _judge_code_or_none(exc.rv, label=label, operation="C_GetAttributeValue", kind="policy")
         _note_qc4_observation(
             f"{label}: parameter-set readback refused ({ckr_name(exc.rv)}); "
             "parameter set unqualified",
@@ -4674,7 +4667,7 @@ def _use_pqc_verify_admitted(
     try:
         signature = sign_single(rs.raw, rs.sh, signer, family.sign_mech, QC4_SIGN_DATA)
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
         xfail_as(
             "honest_deviation",
             kind="policy",
@@ -4700,7 +4693,7 @@ def _use_pqc_verify_admitted(
             rs.raw, rs.sh, admitted, family.sign_mech, QC4_SIGN_DATA, signature
         )
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_Verify", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_Verify", kind="policy")
         outcome.rvs.append(ckr_name(exc.rv))
         return outcome
     outcome.coherent = verified
@@ -4733,7 +4726,7 @@ def _use_pqc_sign_admitted(
     try:
         signature = sign_single(rs.raw, rs.sh, admitted, family.sign_mech, QC4_SIGN_DATA)
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
         outcome.rvs.append(ckr_name(exc.rv))
         return outcome
     if qualified_family is None:
@@ -4751,7 +4744,7 @@ def _use_pqc_sign_admitted(
             rs.raw, rs.sh, verifier, family.sign_mech, QC4_SIGN_DATA, signature
         )
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(exc.rv, label=label, operation="C_Verify", kind="policy")
+        _judge_code_or_none(exc.rv, label=label, operation="C_Verify", kind="policy")
         outcome.unverifiable = True
         outcome.rvs.append(ckr_name(exc.rv))
         return outcome
@@ -5071,7 +5064,7 @@ def _read_sourcing_pub(rs: Any, handle: int, *, label: str) -> bytes:
     try:
         attrs = read_attributes(rs.raw, rs.sh, handle, [int(CKA_VALUE)])
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(
+        _judge_code_or_none(
             exc.rv,
             label=f"{label} PQC sourcing",
             operation="C_GetAttributeValue",
@@ -5670,10 +5663,15 @@ def _run_unwrap_malformed_cell(rs: Any, family: str, malformation: str) -> None:
         try:
             blob = wrap_key(rs.raw, rs.sh, kek, src_priv, CKM_AES_KEY_WRAP)
         except CkrAssertionError as exc:
+            chance = ""
+            if family == "rsa" and exc.rv == CKR_KEY_SIZE_RANGE:
+                # The mechanism zero pads (v3.2 section 6.16.3); a module that does
+                # not can wrap only some generated keys, so this cell varies by run.
+                chance = " (an RSA key's encoded length differs between generated keys)"
             void_qc4_setup_exc(
                 exc,
                 (),
-                label=f"{label} blob premise",
+                label=f"{label} blob premise{chance}",
                 operation="C_WrapKey",
                 mechanism="CKM_AES_KEY_WRAP",
             )
@@ -6040,9 +6038,7 @@ def _genkey_acceptance_uses(
     try:
         attrs = read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE])
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_GetAttributeValue", kind="policy"
-        )
+        _judge_code_or_none(exc.rv, label=label, operation="C_GetAttributeValue", kind="policy")
         value = None
     else:
         record_count = len(get_records())
@@ -6071,7 +6067,7 @@ def _genkey_acceptance_uses(
         try:
             observed = encrypt_single(rs.raw, rs.sh, handle, CKM_AES_ECB, PROBE_PLAINTEXT)
         except CkrAssertionError as exc:
-            classify_rv_validity_or_none(exc.rv, label=label, operation="C_Encrypt", kind="policy")
+            _judge_code_or_none(exc.rv, label=label, operation="C_Encrypt", kind="policy")
             outcome.rvs.append(ckr_name(exc.rv))
             return [outcome]
         if len(observed) != len(PROBE_PLAINTEXT):
@@ -6709,14 +6705,17 @@ def _run_rsa_sign_downstream(rs: Any, malformation: str) -> None:
         # F13: only STANDARD refusals skip as inapplicable; undefined fails
         # the metadata contract and vendor takes the visible alternate xfail.
         classify_rv_validity_or_none(rv, label=label, operation="C_CreateObject", kind="policy")
-        pytest.skip(
-            "inapplicable: malformed object correctly refused; downstream row not exercised"
+        skip_refused(
+            int(rv),
+            "inapplicable: malformed object correctly refused; downstream row not exercised",
+            label=label,
+            operation="C_CreateObject",
         )
     try:
         try:
             signature = sign_single(rs.raw, rs.sh, handle.value, CKM_SHA256_RSA_PKCS, QC4_SIGN_DATA)
         except CkrAssertionError as exc:
-            classify_rv_validity_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
+            _judge_code_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
             xfail_as(
                 "honest_deviation",
                 kind="policy",
@@ -6955,7 +6954,12 @@ def _run_rsa_sign_wrong_algo(rs: Any, mech_name: str) -> None:
         # F13: only STANDARD refusals skip as inapplicable; undefined fails
         # the metadata contract and vendor takes the visible alternate xfail.
         classify_rv_validity_or_none(rv, label=label, operation="C_CreateObject", kind="policy")
-        pytest.skip("inapplicable: franken object correctly refused; row not exercised")
+        skip_refused(
+            int(rv),
+            "inapplicable: franken object correctly refused; row not exercised",
+            label=label,
+            operation="C_CreateObject",
+        )
     try:
         mech = _wrong_algo_mech_param(entry)
         rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), handle.value))

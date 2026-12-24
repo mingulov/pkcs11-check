@@ -169,7 +169,10 @@ class RawSlot:
         """Only a confirmed inventory can classify a mechanism as absent."""
         observation = self.inspect_mechanisms()
         expect_rv(
-            observation.ckrs[-1], CKR_OK, context=observation.status, operation="C_GetMechanismList"
+            observation.ckrs[-1],
+            CKR_OK,
+            context=f"C_GetMechanismList {observation.status}",
+            operation="C_GetMechanismList",
         )
         if observation.status != "returned":
             raise ValueError("C_GetMechanismList returned incomplete or changing output")
@@ -532,7 +535,8 @@ def load_module(
             raise ValueError(msg)
 
         child_progress.note_module_load()
-        raw = RawPKCS11.from_lib(str(path), interface=interface)
+        # Absolute: the system loader searches its own folders for a bare file name.
+        raw = RawPKCS11.from_lib(str(path.absolute()), interface=interface)
 
         # Initialize the cryptoki library. C_Initialize may return
         # CKR_CRYPTOKI_ALREADY_INITIALIZED (0x00000191) if another part of the

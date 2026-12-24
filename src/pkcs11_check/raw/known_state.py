@@ -9,6 +9,7 @@ in? Only then the module contradicts itself, because anything else may be a good
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from .types_std import (
@@ -47,11 +48,17 @@ key_rules: dict[int, KeyRules] = {}
 #: The session in which each object was made: closing it may free the handle.
 _key_sessions: dict[int, int] = {}
 
+#: The objects that were there before, as far as a search returned them, with their slot.
+#: Like every handle, theirs is good for as long as the token has a session.
+_found_objects: dict[int, int | None] = {}
+
 #: Slot and read-write flag of the open sessions.
 sessions: dict[int, tuple[int, bool]] = {}
 
 #: The user who is logged in, by slot.
 logins: dict[int, int] = {}
+#: The slot that the run tests. Its number says nothing: each token of a run has another one.
+tested_slot: int | None = None
 
 #: The use that each function needs of its keys. A key without it may be refused with any code.
 NEEDED_USE: dict[str, tuple[int, ...]] = {
@@ -105,11 +112,14 @@ def whole_key(handle: int) -> object:
 
 
 def session_state(session: int) -> tuple[int, bool, int | None] | None:
-    """Slot, read-write flag and user of ``session``, or None if it was not seen to open."""
+    """Slot, read-write flag and user of ``session``, or None if it was not seen to open.
+
+    The slot is -1 for the one that the run tests.
+    """
     if session not in sessions:
         return None
     slot, writable = sessions[session]
-    return slot, writable, logins.get(slot)
+    return -1 if slot == tested_slot else slot, writable, logins.get(slot)
 
 
 def made_by(handle: int) -> str | None:
@@ -117,6 +127,22 @@ def made_by(handle: int) -> str | None:
     rules = key_rules.get(handle)
     origin = rules.whole[0] if rules and isinstance(rules.whole, tuple) else None
     return origin if isinstance(origin, str) else None
+
+
+def made_here(handle: int) -> bool:
+    """Whether a call of this process made the object of ``handle``."""
+    return handle in _key_sessions
+
+
+def objects_found(session: int, handles: Iterable[int]) -> None:
+    """A search returned ``handles``: what was not made here was there before."""
+    slot = sessions.get(session, (None, False))[0]
+    _found_objects.update({each: slot for each in handles if not made_here(each)})
+
+
+def was_there_before(handle: int) -> bool:
+    """Whether ``handle`` is the one of an object that a search found and nobody here made."""
+    return handle in _found_objects
 
 
 def forget_key(handle: int) -> None:
@@ -127,14 +153,15 @@ def forget_key(handle: int) -> None:
 
 def new_handle(session: int, handle: int) -> None:
     """The module made an object: what was known about an older one with its handle is over."""
-    forget_key(handle)
+    handle_gone(handle)
     _key_sessions[handle] = session
 
 
 def handle_gone(handle: int) -> None:
-    """The object of ``handle`` was destroyed."""
+    """The object of ``handle`` was destroyed: the next one may get its number."""
     forget_key(handle)
     _key_sessions.pop(handle, None)
+    _found_objects.pop(handle, None)
 
 
 def session_opened(session: int, slot: int, writable: bool) -> None:
@@ -142,13 +169,20 @@ def session_opened(session: int, slot: int, writable: bool) -> None:
 
 
 def session_closed(session: int) -> None:
-    """The module may use the handles of ``session`` again; its last one ends the login."""
+    """The module may use the handles of ``session`` again; its last one ends the login.
+
+    The handles of objects that were found end with the last session too. Without the slot of
+    ``session`` nobody knows whether it was the last one.
+    """
     # Other threads may add keys and sessions meanwhile: list() copies in one step.
     for handle in [h for h, home in list(_key_sessions.items()) if home == session]:
         handle_gone(handle)
     slot, _ = sessions.pop(session, (None, False))
-    if slot is not None and all(other != slot for other, _ in list(sessions.values())):
-        logins.pop(slot, None)
+    if slot is None or any(other == slot for other, _ in list(sessions.values())):
+        return
+    logins.pop(slot, None)
+    for handle in [h for h, its in list(_found_objects.items()) if its in (slot, None)]:
+        _found_objects.pop(handle, None)
 
 
 def all_sessions_closed(slot: int | None) -> None:
@@ -159,6 +193,7 @@ def all_sessions_closed(slot: int | None) -> None:
         facts.clear()
     if slot is None:
         logins.clear()
+        _found_objects.clear()
 
 
 def logged_in(session: int, user: int | None) -> None:

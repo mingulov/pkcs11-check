@@ -10,17 +10,19 @@ import warnings
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
 from pkcs11_check.config import P11TestConfig
+from pkcs11_check.config_layers import load_config
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.loader import (
     SUPPORTED_INTERFACES,
     P11Module,
     load_module,
 )
+from pkcs11_check.raw import without_login
 from pkcs11_check.raw.api import RawPKCS11
 
 _RV_TRACE_TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -70,6 +72,20 @@ def _apply_rv_trace(raw: RawPKCS11, p11_config: P11TestConfig) -> None:
     """
     if p11_config.rv_trace:
         raw.enable_rv_trace(maxlen=p11_config.rv_trace_compact)
+    else:
+        _end_own_rv_trace(raw, p11_config)
+
+
+def _end_own_rv_trace(raw: RawPKCS11, p11_config: P11TestConfig) -> None:
+    """Switch off a trace that a test enabled for itself.
+
+    ``raw`` lives as long as the process, so the trace would go on in every later test. The
+    session fixtures call this after the test too: a test that uses only ``p11_module`` has no
+    reset point of its own. The report of the test already has its trace by then.
+    """
+    disable = getattr(raw, "disable_rv_trace", None)
+    if disable is not None and not p11_config.rv_trace:
+        disable()
 
 
 def resolve_cli_settings(module_path: Path | str, getoption: Callable[..., Any]) -> P11TestConfig:
@@ -137,7 +153,7 @@ def resolve_cli_settings(module_path: Path | str, getoption: Callable[..., Any])
     ext_cmd = getoption("p11_external_provision_cmd", default=None)
     if ext_cmd is not None:
         kwargs["external_provision_cmd"] = ext_cmd
-    cfg = P11TestConfig(**kwargs)
+    cfg = load_config(**kwargs)
     # The interface validates once, here, for both paths (#88R33-5):
     # collection and runtime must agree before either loads the
     # module. Empty normalizes to auto (explicitly unset); anything
@@ -163,6 +179,7 @@ def p11_config(request: pytest.FixtureRequest) -> P11TestConfig:
     from pkcs11_check.testcases._probes.runner import set_selected_slot
 
     set_selected_slot(settings.slot)
+    without_login.configured(pin=settings.pin is not None)
     return settings
 
 
@@ -200,6 +217,8 @@ def p11_module(p11_config: P11TestConfig, request: pytest.FixtureRequest) -> P11
             ):
                 raise ValueError("Selected slot discovery belongs to a different configuration")
             module.bound_slot = (manifest.slot_index, manifest.selected_slot_id)
+            if manifest.token_flags is not None:
+                without_login.flags_known(manifest.selected_slot_id, manifest.token_flags)
     return module
 
 
@@ -521,6 +540,7 @@ def p11_session(p11_module: P11Module, p11_config: P11TestConfig) -> Generator[A
     try:
         yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap_log)
     finally:
+        _end_own_rv_trace(raw, p11_config)
         _teardown_session(raw, sh, logged_in, fixture_name="p11_session")
         # This is a fresh function-scoped session: a reopen request raised by a
         # recipe here refers to THIS (now-closed) session, not the shared one, so
@@ -1022,15 +1042,39 @@ def p11_public_raw_session(
     yield from _raw_session_lifetime(p11_module, p11_config, public_only=True)
 
 
+def _open_beside_the_file_session(
+    p11_module: P11Module, p11_config: P11TestConfig, *, public_only: bool
+) -> tuple[RawPKCS11, int, int, bool]:
+    """A session for one test, also where the token allows no second one.
+
+    The session that the test file shares may still be open. Only after CKR_SESSION_COUNT it
+    is closed and the token asked once more; the next test that shares it opens a new one.
+    """
+    from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.raw.types_std import CKR_SESSION_COUNT
+
+    def open_it() -> tuple[RawPKCS11, int, int, bool]:
+        if public_only:
+            return _open_or_reinit(p11_module, p11_config, public_only=True)
+        return _open_or_reinit(p11_module, p11_config)
+
+    try:
+        return open_it()
+    except CkrAssertionError as exc:
+        holder = _ModuleSessionHolder.current
+        if exc.rv != int(CKR_SESSION_COUNT) or holder is None or not holder.make_room():
+            raise
+    return open_it()
+
+
 def _raw_session_lifetime(
     p11_module: P11Module, p11_config: P11TestConfig, *, public_only: bool
 ) -> Generator[RawSession]:
     from pkcs11_check.raw.recipes import consume_session_reopen_request
 
-    if public_only:
-        raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config, public_only=True)
-    else:
-        raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config)
+    raw, sh, slot_id, logged_in = _open_beside_the_file_session(
+        p11_module, p11_config, public_only=public_only
+    )
     bootstrap_log = dict(raw.call_log)
     raw.reset_call_log()
     raw.reset_used_mechanisms()
@@ -1038,6 +1082,7 @@ def _raw_session_lifetime(
     try:
         yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap_log)
     finally:
+        _end_own_rv_trace(raw, p11_config)
         name = "p11_public_raw_session" if public_only else "p11_raw_session"
         _teardown_session(raw, sh, logged_in, fixture_name=name)
         # Fresh function-scoped session: discard any reopen request a recipe
@@ -1066,6 +1111,9 @@ class _ModuleSessionHolder:
     C_CloseSession / C_Logout / C_Finalize damage is detected by the health
     check below and triggers a reopen.
     """
+
+    #: The holder of the test file that runs now.
+    current: ClassVar[_ModuleSessionHolder | None] = None
 
     def __init__(self, p11_module: P11Module, p11_config: P11TestConfig) -> None:
         self._module = p11_module
@@ -1179,6 +1227,16 @@ class _ModuleSessionHolder:
     def close(self) -> None:
         self._close()
 
+    def make_room(self) -> bool:
+        """Close the session after the token refused a further one; False if none is open."""
+        from pkcs11_check.testcases._further_session import READ_WRITE, check_session_count_refusal
+
+        if self._sh is None or self._slot_id is None:
+            return False
+        check_session_count_refusal(self.raw, self._slot_id, flags=READ_WRITE)
+        self._close()
+        return True
+
 
 @pytest.fixture(scope="module")
 def _p11_module_session_holder(
@@ -1187,9 +1245,11 @@ def _p11_module_session_holder(
 ) -> Generator[_ModuleSessionHolder]:
     """Module-scoped holder; lifecycle bound to the test module."""
     holder = _ModuleSessionHolder(p11_module, p11_config)
+    _ModuleSessionHolder.current = holder
     try:
         yield holder
     finally:
+        _ModuleSessionHolder.current = None
         holder.close()
 
 
@@ -1248,5 +1308,6 @@ def p11_module_session(
     try:
         yield session
     finally:
+        _end_own_rv_trace(raw, p11_config)
         if fast_reuse and getattr(request.node, MODULE_SESSION_CALL_FAILED_ATTR, False):
             holder.require_health_check()

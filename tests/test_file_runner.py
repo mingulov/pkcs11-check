@@ -10,7 +10,7 @@ from collections import Counter
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import IO, Any
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -420,14 +420,15 @@ def test_collect_pytest_nodeids_reports_collection_failure(
         cmd: list[str],
         *,
         check: bool,
-        capture_output: bool,
+        stdout: IO[bytes],
+        stderr: IO[bytes],
         text: bool,
         env: dict[str, str],
         encoding: str | None = None,
         errors: str | None = None,
         cwd: Path | str | None = None,
     ) -> SimpleNamespace:
-        del cmd, check, capture_output, text, env, encoding, errors, cwd
+        del cmd, check, stdout, stderr, text, env, encoding, errors, cwd
         return SimpleNamespace(returncode=4, stdout="", stderr="usage error")
 
     monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
@@ -517,14 +518,15 @@ def test_collect_pytest_nodeids_scrubs_pytest_addopts(
         cmd: list[str],
         *,
         check: bool,
-        capture_output: bool,
+        stdout: IO[bytes],
+        stderr: IO[bytes],
         text: bool,
         env: dict[str, str],
         encoding: str | None = None,
         errors: str | None = None,
         cwd: Path | str | None = None,
     ) -> SimpleNamespace:
-        del check, capture_output, text, encoding, errors, cwd
+        del check, stdout, stderr, text, encoding, errors, cwd
         seen.update(env)
         # Simulate a child that wrote nothing: drop the pre-created
         # (empty) output file so the core takes the missing-manifest path.
@@ -14751,15 +14753,20 @@ def _resume_run(shard: dict[str, Any], console_output: StringIO, **extra: Any) -
     )
 
 
+def _is_temporary_of(path: Path, target: Path) -> bool:
+    """True for the file that write_whole_text fills and then renames onto ``target``."""
+    return path.parent == target.parent and path.name.startswith(f"{target.name}.tmp-")
+
+
 def _publication_onestore_deny(
     monkeypatch: pytest.MonkeyPatch, target: Path, message: str
 ) -> list[bool]:
-    """One-shot denied write_text on exactly one path (039 sibling REDs)."""
+    """One-shot refused write of the new content of exactly one file (039 sibling REDs)."""
     fired: list[bool] = []
     real_write_text = Path.write_text
 
     def _denied(self: Path, *args: object, **kwargs: object) -> int:
-        if self == target and not fired:
+        if _is_temporary_of(self, target) and not fired:
             fired.append(True)
             raise PermissionError(message)
         return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
@@ -14771,13 +14778,13 @@ def _publication_onestore_deny(
 def _publication_onestore_torn(
     monkeypatch: pytest.MonkeyPatch, target: Path, prefix: bytes, message: str
 ) -> list[bool]:
-    """One-shot torn write on exactly one path (close-before-raise, 039)."""
+    """One-shot torn write of the new content of one file (close-before-raise, 039)."""
     fired: list[bool] = []
     real_open = Path.open
 
     def _torn(self: Path, *args: object, **kwargs: object) -> Any:
         mode = args[0] if args else kwargs.get("mode", "")
-        if self == target and ("w" in str(mode) or "+" in str(mode)) and not fired:
+        if _is_temporary_of(self, target) and "w" in str(mode) and not fired:
             handle = real_open(self, *args, **kwargs)
             try:
                 if "b" in str(mode):
@@ -14793,6 +14800,43 @@ def _publication_onestore_torn(
 
     monkeypatch.setattr(Path, "open", _torn)
     return fired
+
+
+def _publication_onestore_no_rename(
+    monkeypatch: pytest.MonkeyPatch, target: Path, message: str
+) -> list[bool]:
+    """One-shot refused rename of the new content onto one file."""
+    fired: list[bool] = []
+    real_replace = Path.replace
+
+    def _refused(self: Path, other: Any) -> Path:
+        if _is_temporary_of(self, target) and Path(other) == target and not fired:
+            fired.append(True)
+            raise OSError(message)
+        return real_replace(self, other)
+
+    monkeypatch.setattr(Path, "replace", _refused)
+    return fired
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["completed", "pending"])
+@pytest.mark.parametrize("sibling", ["results_path", "coverage_path", "provisioning_path"])
+def test_resume_refused_rename_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pending: bool, sibling: str
+) -> None:
+    """The last step of a write fails: the prior shard stays, and no temporary file."""
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=pending)
+    fired = _publication_onestore_no_rename(monkeypatch, shard[sibling], "rename refused")
+    console_output = StringIO()
+    with pytest.raises(PublicationError, match="rename refused"):
+        _resume_run(shard, console_output)
+    assert fired == [True]
+    assert shard["results_path"].read_bytes() == _SHARD_PRIOR_SUMMARY
+    assert shard["report_jsonl_path"].read_bytes() == shard["prior_stream"]
+    assert shard["coverage_path"].read_bytes() == _SHARD_PRIOR_COVERAGE
+    assert shard["provisioning_path"].read_bytes() == _SHARD_PRIOR_PROVISIONING
+    assert "could not be restored" not in console_output.getvalue()
+    assert not [path.name for path in tmp_path.iterdir() if ".tmp-" in path.name]
 
 
 def test_resume_completed_denied_summary_write_restores_prior_shard(
@@ -14912,23 +14956,9 @@ def test_resume_completed_partial_summary_write_restores_prior_shard(
         "_run_subprocess_tee",
         lambda *_args, **_kwargs: pytest.fail("a completed resume must not execute"),
     )
-    fired: list[bool] = []
-    real_open = Path.open
-
-    def _torn_open(self: Path, *args: object, **kwargs: object) -> Any:
-        mode = args[0] if args else kwargs.get("mode", "")
-        if self == results_path and ("w" in str(mode) or "+" in str(mode)) and not fired:
-            handle = real_open(self, *args, **kwargs)
-            try:
-                handle.write('{"torn": "prefix", ')
-                handle.flush()
-            finally:
-                handle.close()
-            fired.append(True)
-            raise OSError("039 R2: torn summary write")
-        return real_open(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", _torn_open)
+    fired = _publication_onestore_torn(
+        monkeypatch, results_path, b'{"torn": "prefix", ', "039 R2: torn summary write"
+    )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="torn summary write") as excinfo:
         run_isolated_pytest_units(
@@ -15087,23 +15117,9 @@ def test_resume_pending_partial_summary_write_restores_prior_shard(
         return (0, "", "")
 
     monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
-    fired: list[bool] = []
-    real_open = Path.open
-
-    def _torn_open(self: Path, *args: object, **kwargs: object) -> Any:
-        mode = args[0] if args else kwargs.get("mode", "")
-        if self == results_path and ("w" in str(mode) or "+" in str(mode)) and not fired:
-            handle = real_open(self, *args, **kwargs)
-            try:
-                handle.write('{"torn": "prefix", ')
-                handle.flush()
-            finally:
-                handle.close()
-            fired.append(True)
-            raise OSError("039 F2: torn summary write")
-        return real_open(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", _torn_open)
+    fired = _publication_onestore_torn(
+        monkeypatch, results_path, b'{"torn": "prefix", ', "039 F2: torn summary write"
+    )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="torn summary write") as excinfo:
         run_isolated_pytest_units(
@@ -15354,7 +15370,7 @@ def test_resume_completed_denied_coverage_write_restores_prior_shard(
     real_write_text = Path.write_text
 
     def _denied(self: Path, *args: object, **kwargs: object) -> int:
-        if self == shard["coverage_path"] and not stream_at_fault:
+        if _is_temporary_of(self, shard["coverage_path"]) and not stream_at_fault:
             stream_at_fault.append(shard["report_jsonl_path"].read_bytes())
             raise PermissionError("039 RC1: denied coverage write")
         return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
@@ -15426,7 +15442,7 @@ def test_resume_completed_denied_provisioning_write_restores_prior_shard(
     real_write_text = Path.write_text
 
     def _denied(self: Path, *args: object, **kwargs: object) -> int:
-        if self == shard["provisioning_path"] and "stream" not in landed:
+        if _is_temporary_of(self, shard["provisioning_path"]) and "stream" not in landed:
             landed["stream"] = shard["report_jsonl_path"].read_bytes() != shard["prior_stream"]
             landed["coverage"] = shard["coverage_path"].read_bytes() != _SHARD_PRIOR_COVERAGE
             raise PermissionError("039 RP1: denied provisioning write")

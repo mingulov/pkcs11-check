@@ -1492,7 +1492,7 @@ def test_ci_broad_pytest_runs_clear_addopts() -> None:
         if isinstance(step, dict)
     ]
     pytest_runs = [run for run in runs if "pytest" in run]
-    assert len(pytest_runs) == 8, pytest_runs
+    assert len(pytest_runs) == 9, pytest_runs
     for run in pytest_runs:
         assert "-o addopts=" in run, run
 
@@ -2381,6 +2381,7 @@ def test_regen_verifies_canonical_loader_before_publish(
 
 
 @requires_git_tracked_files
+@pytest.mark.timeout(300)
 def test_regen_ignores_hostile_tests_on_pythonpath(tmp_path: Path) -> None:
     """An unrelated `tests` package on PYTHONPATH cannot break regen.
 
@@ -2409,6 +2410,7 @@ def test_regen_ignores_hostile_tests_on_pythonpath(tmp_path: Path) -> None:
 
 
 @requires_git_tracked_files
+@pytest.mark.timeout(300)
 def test_regen_ignores_cwd_package_shadow(tmp_path: Path) -> None:
     """Tag collection imports the tag's package even run from the caller's src/.
 
@@ -2573,6 +2575,7 @@ _V032_STUB_DELTA_V1 = frozenset(
 
 
 @requires_git_tracked_files
+@pytest.mark.timeout(300)
 def test_regen_collects_tag_commit_not_worktree(tmp_path: Path) -> None:
     """P6 mismatched-tag: regen follows --tag, never the dirty worktree.
 

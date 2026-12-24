@@ -39,6 +39,8 @@ uv run pkcs11-check test --module /path/to/module.so --uri 'pkcs11:token=Lab%20A
 
 `info --show-uri` prints, for every token, a URI that matches only that token in the same inventory. It uses as few token fields as it can, so a serial number appears only when it is needed to tell tokens apart; `info` without the option prints no serial numbers. A URI marked as transient relies on the slot ID, which a module may assign differently next time. When no URI can be given, `info` says why, for example because the token information changed between two reads.
 
+`info` ends with exit code 0 when the module answered every question. It ends with 3 when the module cannot be loaded or crashes, and also when only a part could be read, for example when `C_GetMechanismInfo` returns `CKR_OK` for a mechanism but leaves a field unset. The text then names each missing part. Wrong options give 2.
+
 | Attribute | Matches |
 |---|---|
 | `token`, `serial`, `manufacturer`, `model` | The token's label, serial number, manufacturer and model |
@@ -85,6 +87,10 @@ uv run pkcs11-check test --module /path/to/module.so --worker-config workers.tom
 | `independent` | `true` states that this target is separate although the tool cannot tell it from another one |
 
 **What stays the same.** A test file runs on one token from start to end, in its normal order, and no two test processes ever use one token at the same time. Results are reported in the normal order. Crashes, timeouts, retries and `--max-crashes-per-file` are handled as in a run with one token. There is no list of tests that are allowed to run this way: every selected test runs.
+
+**Requests that the module accepted in another file.** A module that refuses a request which it accepted earlier in the run contradicts itself, and the test fails. Within a file this is known at once. Between files, equal requests are compared when all files are done, in the normal order of the files and of the tests in them, whichever token they used: the end of the output lists each result that changed and names both tests, and says if they ran on different tokens. For the same reason `--stop-on-failure` does not stop at a contradiction that is found this way. Requests are equal if everything that a module may look at is equal, also the state of the session. For the import of a secret key the size and the attributes are enough, but only if no correct module may dislike its value: a DES key with wrong parity or an AES-XTS key with two equal halves is compared with the very same key only. A refusal is no contradiction if another object may have the label, the ID or the value.
+
+**A module that stops taking objects.** After a refused import, an object like one that the same token accepted earlier in the run is sent, and the test fails if it is refused now. It gets a new label and ID, and a secret key a new value, because a module may allow each of them only once. That finding belongs to the token where it happened. **With several workers a module that stops taking objects at some point can pass**, because each token then sees fewer objects: if no such object was accepted on that token before, there is nothing to compare with. Test such a module with one worker. With `--isolation none` it can fail more tests, because one process also remembers the private keys, which are never written down for another one. A module that answers the same request in the same way every time gets the same results with any number of tokens.
 
 **What must be true of the tokens.** They must be separate, with the same mechanisms and capabilities. Before any test starts, each token is opened and compared with the first one, and each PIN is tried once. The run stops if a token is missing, refuses its PIN, answers the login differently from the others, differs in its capabilities, is listed twice, or cannot be told apart from another. Either every token has a PIN or none has; the same goes for the SO PIN. A target without `pin_env` uses the PIN of the run. Test processes also run side by side, so a daemon or a device behind the tokens must accept that. If the provider limits sessions or slows down under load, that limit applies to all the tokens together and can change results; compare with a run on one token before you rely on it.
 
@@ -483,16 +489,30 @@ uv run pkcs11-check compare-results base.json curr.json --no-fail # report witho
 uv run pkcs11-check compare-results base.json curr.json --output json # machine-readable verdict
 ```
 
-`compare-results` exits 1 when the candidate regresses (new failures, lost coverage of a
-previously-exercised target, an increase in the failure or crash/timeout count, or an
-unrecognized unit status). For release sign-off, require complete inputs in addition
-to a clean comparison. In JSON, check that `verdict` is `no-regressions` and that
-`incomplete` is `false`: an incomplete input can still yield exit 0. The text output has an
+`compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
+previously-exercised target, an increase in the failure or crash/timeout count, an
+unrecognized unit status, or a test that passed and is xfailed or skipped now). A file that is
+no `results.json` ends with exit 2.
+
+A test that has no result now, in a file that both runs have, is listed under a heading of its
+own, and so is a failing or crashed file that is gone. Test sets change between versions, so
+this alone keeps exit 0, but the last line then says how many results are missing instead of
+`NO REGRESSIONS`. A test that gets better is no regression.
+
+`results.json` has no names for tests that passed. They come from the `report.jsonl` in the
+same directory, so keep both files together. Without a log that fits, the output has a `NOTE`,
+missing tests and tests that no longer pass are given as a number. A test that another one
+replaced is then not noticed, or counts as no longer passing if the new one does not pass.
+
+For release sign-off, require complete inputs in addition
+to a clean comparison. In JSON, check that `verdict` is `no-regressions`, that
+`incomplete` is `false`, and that there is no `missing_tests`: an incomplete input can still
+yield exit 0. The text output has an
 `INCOMPLETE` line for such an input, with the number of tests without a final result. Check the original
 test or merge exit statuses as well. Use strict merge's vector reference to compare
-individual positive vectors; the result comparator compares targets, not vector IDs.
-Only for a test file that moved between the two versions does it also compare the test
-cases, from the `report.jsonl` next to each `results.json`. A lost case is a regression.
+individual positive vectors; the result comparator does not check which vectors ran.
+For a test file that moved between the two versions it compares every phase of the test
+cases, also from the `report.jsonl` next to each `results.json`. There a lost case is a regression.
 Keep each `report.jsonl` in the directory of its own `results.json`: when one is missing,
 damaged, or does not name as many cases as the results count, the cases are `unknown`, the
 moved file stays lost and the exit code is 1.
@@ -504,6 +524,16 @@ before comparing: reading two paths is not a transaction.
 
 For a worked end-to-end example - build two SoftHSM2 versions in Docker and diff them with
 `compare-results` and `compare-coverage` - see [docker-examples.md](docker-examples.md).
+
+## Compliance report
+
+```bash
+uv run pkcs11-check compliance-report --module /path/to/module.so --results results.json
+```
+
+The report lists the standard mechanisms and functions, and says which of them the module supports and the run used. JSON is the default, `--output summary` prints tables.
+
+When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of tested functions is a lower bound, for example because a test process crashed.
 
 ## Deterministic-test verdict comparison
 

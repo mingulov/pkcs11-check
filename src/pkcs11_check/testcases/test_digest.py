@@ -53,6 +53,7 @@ from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
     is_known_error,
+    skip_if_not_implemented,
     xfail_if_known_ckr,
 )
 
@@ -124,7 +125,8 @@ def _gen_extractable_aes_key_or_xfail(rs: Any, bits: int) -> int:
 def _digest_key_or_skip_or_xfail(rs: Any, key: int) -> bytes:
     _require_digest_mechanism(rs, CKM_SHA256)
     try:
-        return digest_single_with_key(rs.raw, rs.sh, CKM_SHA256, key)
+        with skip_if_not_implemented():
+            return digest_single_with_key(rs.raw, rs.sh, CKM_SHA256, key)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_FUNCTION_NOT_SUPPORTED,)):
             pytest.skip("C_DigestKey not supported by this module")

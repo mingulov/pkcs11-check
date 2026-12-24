@@ -26,7 +26,7 @@ import pytest
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode, is_external_kill
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.rv import ckr_name
@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_RANDOM_NO_RNG,
+    CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -68,6 +69,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
 )
+from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._well_formed import require_generator
 from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
@@ -79,7 +81,12 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
 )
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    judge_refused_setup,
+    printed_number,
+    require_accepted,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
@@ -163,7 +170,6 @@ def _run_ffi_length_probe(
             "probe": probe,
         },
         pin=pin_from_config(p11_config),
-        timeout=10,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )
@@ -202,8 +208,12 @@ def _observe_hostile_caller_robustness(
     demand-zero mapping can back. Whatever the provider did -- crash, hang,
     reject, or accept -- the caller owns the fault, so the outcome is an
     ``EXTENDED`` compliance note, never a conformance or security finding.
-    The only loud path is a Python-traceback child exit, which is a probe bug.
+    The loud paths are a Python-traceback child exit, which is a probe bug, and a
+    child that something else killed, because its observation is missing.
     """
+    if is_external_kill(rc):
+        # Something else ended the child, so nothing was observed: no note, a missing result.
+        assert_subprocess_completed(rc, stdout, stderr, context=label_op)
     if is_crash_returncode(rc):
         note(
             f"hostile-caller robustness observation (non-normative): {label_op} "
@@ -366,6 +376,8 @@ def _classify_unhonorable_length_outcome(
                 summary=line.removeprefix(SETUP_XFAIL_PREFIX).strip(),
             )
 
+    judge_refused_setup(stdout, context=label_op)
+
     # rc == 0: parse TARGET_RV.
     rv = _parse_prefixed_int(stdout, "TARGET_RV:")
 
@@ -422,7 +434,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -460,7 +471,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -493,7 +503,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -527,7 +536,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -560,7 +568,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -665,7 +672,6 @@ class TestMessageApiLengthBoundary:
                 "plaintext_len": plaintext_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -724,7 +730,6 @@ class TestMessageApiLengthBoundary:
                 "ciphertext_len": ciphertext_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -786,7 +791,6 @@ class TestMessageApiLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -843,7 +847,6 @@ class TestMessageApiLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -906,7 +909,6 @@ class TestMessageApiLengthBoundary:
                 "signature_len": signature_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -973,7 +975,6 @@ class TestMessageApiLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1047,7 +1048,6 @@ class TestMessageApiLengthBoundary:
                 "next_signature_len": next_signature_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1109,7 +1109,6 @@ class TestMessageApiLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1182,7 +1181,6 @@ class TestIsizeMaxUpdateLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1227,7 +1225,6 @@ class TestRandomIsizeLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1279,7 +1276,6 @@ class TestAllocationGuard:
                 "value_len": _ALLOC_GUARD_VALUE_LEN,
             },
             pin=pin_from_config(p11_config),
-            timeout=5,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1363,7 +1359,6 @@ class TestMechanismNullInnerParams:
                 "probe": "ecdh_null_public_data",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1407,7 +1402,6 @@ class TestMechanismNullInnerParams:
                 "probe": "oaep_null_source_data",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1444,7 +1438,6 @@ class TestMechanismNullInnerParams:
                 "probe": "hkdf_null_salt",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1500,7 +1493,6 @@ class TestIsizeMaxOutputLength:
                 "out_len": out_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1545,7 +1537,6 @@ class TestIsizeMaxOutputLength:
                 "out_len": out_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1590,7 +1581,6 @@ class TestIsizeMaxOutputLength:
                 "sig_len": sig_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1645,7 +1635,6 @@ class TestHkdfNullInfo:
                 "probe": "hkdf_null_info",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1701,7 +1690,6 @@ class TestEddsaNullContext:
                 "probe": "eddsa_null_context_data",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1747,7 +1735,6 @@ class TestMlDsaExplicitEmptyContext:
                 "probe": "mldsa_empty_context",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1759,6 +1746,23 @@ class TestMlDsaExplicitEmptyContext:
             context=("C_Verify(ML-DSA, pContext non-NULL, ulContextLen=0)"),
         )
         # audit-ok(2026-06-19): positive op -- empty context is RFC 8032 default; CKR_OK is correct.
+        rv, function = printed_number(stdout, "init_rv"), "C_VerifyInit"
+        if rv == CKR_OK:
+            rv, function = printed_number(stdout, "verify_rv"), "C_Verify"
+        assert rv is not None, f"the probe did not report the answer of {function}"
+        label = f"{function}(ML-DSA, empty context by a non-NULL pointer)"
+        if rv in (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE):
+            classify(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation=function,
+                mechanism="CKM_ML_DSA",
+                expected=CKR_OK,
+                actual=rv,
+                summary=f"{label}: the module's own signature is rejected ({ckr_name(rv)})",
+            )
+        require_accepted(rv, function, context=label)
 
 
 # ---------------------------------------------------------------------------
@@ -1827,7 +1831,6 @@ class TestSimpleKdfNullData:
                 "probe": "concat_base_data_null",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1897,7 +1900,6 @@ class TestAesCbcEncryptDataMalformedParams:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1964,7 +1966,6 @@ class TestRsaPssSaltLengthBoundary:
                 "salt_len": salt_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2025,7 +2026,6 @@ class TestGcmAadLengthBoundary:
                 "aad_len": aad_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2081,7 +2081,6 @@ class TestCcmAadLengthBoundary:
                 "aad_len": aad_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2140,7 +2139,6 @@ class TestPbkdf2NestedLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2232,7 +2230,6 @@ class TestPbeNestedLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2276,7 +2273,6 @@ class TestTlsKdfNullParams:
                 "probe": "tls_kdf_null_label",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2338,7 +2334,6 @@ class TestTlsKdfRandomLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2382,7 +2377,6 @@ class TestSp800108NullDataParams:
                 "probe": "sp800_108_null_data_params",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2437,7 +2431,6 @@ class TestSp800108NestedCountBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2471,7 +2464,6 @@ class TestSp800108NestedCountBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2537,7 +2529,6 @@ class TestRsaOaepSourceDataLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2593,7 +2584,6 @@ class TestGcmIvLengthBoundary:
                 "iv_len": iv_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2651,7 +2641,6 @@ class TestGcmTagBitsLengthBoundary:
                 "tag_bits": tag_bits,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2708,7 +2697,6 @@ class TestCcmNonceLengthBoundary:
                 "nonce_len": nonce_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2766,7 +2754,6 @@ class TestCcmMacLengthBoundary:
                 "mac_len": mac_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2823,7 +2810,6 @@ class TestEddsaContextLengthBoundary:
                 "ctx_len": ctx_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2898,7 +2884,7 @@ class TestUpdateOutputGuard:
                 "wrong_result",
                 kind="crypto",
                 label=f"{op} output-buffer guard byte overwritten",
-                actual=_parse_prefixed_int(stdout, "GUARD_OVERWRITE:"),
+                actual=f"{_parse_prefixed_int(stdout, 'GUARD_OVERWRITE:')} guard bytes overwritten",
                 summary="module wrote past the requested output length (OOB write)",
             )
         init_rv = _parse_prefixed_int(stdout, "INIT_RV:")
@@ -2906,6 +2892,7 @@ class TestUpdateOutputGuard:
             classify(
                 "not_operational",
                 label=f"{op} guard probe",
+                actual=init_rv,
                 summary=f"C_{side}Init returned {ckr_name(init_rv)}",
             )
         query_rv = _parse_prefixed_int(stdout, "QUERY_RV:")
@@ -2913,6 +2900,7 @@ class TestUpdateOutputGuard:
             classify(
                 "not_operational",
                 label=f"{op} guard probe",
+                actual=query_rv,
                 summary=f"{op} size query returned {ckr_name(query_rv)}",
             )
         final_rv = _parse_prefixed_int(stdout, "FINAL_RV:")
@@ -2927,7 +2915,7 @@ class TestUpdateOutputGuard:
                 kind="crypto",
                 label=label,
                 operation=op,
-                actual=length,
+                actual=f"{length} bytes",
                 summary=f"{op} returned CKR_OK and reported {length} bytes in a 1-byte buffer",
             )
         finish_rv = _parse_prefixed_int(stdout, "FINISH_RV:")
@@ -2948,8 +2936,8 @@ class TestUpdateOutputGuard:
                 kind="crypto",
                 label=label,
                 operation=op,
-                actual=joined,
-                expected=16,
+                actual=f"{joined} bytes",
+                expected="16 bytes",
                 summary=f"{op} returned CKR_OK for a 1-byte buffer, but together with "
                 f"C_{side}Final it gave out {joined} bytes for a block of 16: data is lost",
             )
@@ -3093,6 +3081,7 @@ class TestContinueAfterNullOutputQuery:
             classify(
                 "not_operational",
                 label=f"{op} continuation probe",
+                actual=init_rv,
                 summary=f"Init returned {ckr_name(init_rv)}",
             )
         if has_update_step:
@@ -3101,6 +3090,7 @@ class TestContinueAfterNullOutputQuery:
                 classify(
                     "not_operational",
                     label=f"{op} continuation probe",
+                    actual=update_rv,
                     summary=f"Update returned {ckr_name(update_rv)}",
                 )
         query_rv = _parse_prefixed_int(stdout, "QUERY_RV:")
@@ -3108,6 +3098,7 @@ class TestContinueAfterNullOutputQuery:
             classify(
                 "not_operational",
                 label=f"{op} continuation probe",
+                actual=query_rv,
                 summary=f"NULL-output size query returned {ckr_name(query_rv)}",
             )
         continuation_rv = _parse_prefixed_int(stdout, "CONTINUATION_RV:")
@@ -3128,6 +3119,7 @@ class TestContinueAfterNullOutputQuery:
         classify(
             "honest_deviation",
             label=f"{op} continuation after NULL-output size query",
+            actual=continuation_rv,
             summary=f"{op} continuation returned {ckr_name(continuation_rv)}",
         )
 
@@ -3189,7 +3181,7 @@ class TestSingleShotOutputGuard:
                 "wrong_result",
                 kind="crypto",
                 label=f"{op} output-buffer guard byte overwritten",
-                actual=_parse_prefixed_int(stdout, "GUARD_OVERWRITE:"),
+                actual=f"{_parse_prefixed_int(stdout, 'GUARD_OVERWRITE:')} guard bytes overwritten",
                 summary=f"single-shot {op} wrote past the requested output length (OOB write)",
             )
         init_rv = _parse_prefixed_int(stdout, "INIT_RV:")
@@ -3197,6 +3189,7 @@ class TestSingleShotOutputGuard:
             classify(
                 "not_operational",
                 label=f"{op} single-shot guard probe",
+                actual=init_rv,
                 summary=f"C_{side}Init returned {ckr_name(init_rv)}",
             )
         target_rv = _parse_prefixed_int(stdout, "TARGET_RV:")

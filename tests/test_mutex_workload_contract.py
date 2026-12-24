@@ -205,7 +205,7 @@ class _Library:
             message = bytes(data)[:length]
             self.messages.append((session, len(message), message[:40]))
             if "slow" in self.bugs:
-                time.sleep(1)
+                time.sleep(0.3)
             if "thread_dies" in self.bugs and threaded:
                 raise _DeathError
             if "shared_buffer" in self.bugs:
@@ -348,6 +348,30 @@ def test_clean_refusals_xfail(monkeypatch: pytest.MonkeyPatch, bug: str) -> None
     assert _run(monkeypatch, _Library(bug)) == "xfail"
 
 
+@pytest.mark.parametrize("threaded", [False, True])
+@pytest.mark.parametrize(
+    "function",
+    ["C_Initialize", "C_Finalize", "C_GetSlotList", "C_OpenSession", "C_Digest", "C_CloseSession"],
+)
+def test_an_undefined_code_fails(
+    monkeypatch: pytest.MonkeyPatch, function: str, threaded: bool
+) -> None:
+    library = _Library()
+    real, calls = getattr(library, function), itertools.count()
+    # The first session and its trial and control digests belong to the single thread.
+    first = {"C_OpenSession": 1, "C_CloseSession": 1, "C_Digest": 6}.get(function, 0)
+
+    def answer(*args: Any) -> int:
+        rv = int(real(*args))
+        return 0x1234 if next(calls) >= (first if threaded else 0) else rv
+
+    monkeypatch.setattr(library, function, answer)
+    assert _run(monkeypatch, library) == "fail"
+    record = next(each for each in C.get_records() if each.outcome == "fail")
+    assert (record.reason, record.kind) == ("self_contradiction", "metadata")
+    assert record.operation == function
+
+
 def test_cant_lock_skips(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _run(monkeypatch, _Library("cant_lock")) == "skip"
 
@@ -465,9 +489,34 @@ def test_real_runs_repeat_on_several_threads() -> None:
 
 
 def test_a_slow_library_with_one_lock_is_not_blamed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A thread that waits for three others waits longer than the limit, and one digest
-    # may still take 1.5 s longer than planned on a busy machine.
-    assert _run(monkeypatch, _Library("slow"), digests=1, lock_timeout=2.5) == "pass"
+    # Each digest takes longer than the limit, as one through a slow network can.
+    assert _run(monkeypatch, _Library("slow"), digests=1, lock_timeout=0.05) == "pass"
+
+
+def test_threads_that_wait_for_each_other_are_stuck(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both still run, but none of them will ever release its mutex."""
+    monkeypatch.setattr(probe, "LOCK_TIMEOUT", 0.2)
+    tracker = probe.MutexTracker()
+    handles = [ctypes.c_void_p(), ctypes.c_void_p()]
+    for handle in handles:
+        tracker.create(ctypes.addressof(handle))
+    both = threading.Barrier(2)
+
+    def cross(first: int | None, second: int | None) -> None:
+        tracker.lock(first)
+        both.wait(timeout=30)
+        if tracker.lock(second) == CKR_OK:
+            tracker.unlock(second)
+        tracker.unlock(first)
+
+    one, other = (handle.value for handle in handles)
+    workers = [probe._Worker(target=cross, args=pair) for pair in ((one, other), (other, one))]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=30)
+        assert not worker.is_alive()
+    assert any("never unlocked" in text for text in tracker.violations)
 
 
 class _Limited(_Library):

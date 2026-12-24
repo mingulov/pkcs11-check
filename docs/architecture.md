@@ -235,7 +235,10 @@ Helpers for a means:
 | Any cipher | `block_cipher_or_skip(rs)`, and `probe_block_cipher(ctx)` in a probe process (`testcases/_block_cipher.py`) |
 | Random input | `input_random_bytes(raw, session, length, context=rs)` (`raw/recipes.py`) |
 | An imported secret key | `import_secret_key_negotiated` (`testcases/_import_negotiation.py`) |
+| Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
 | A generated key | the `_or_xfail` helpers above |
+| A search for a cleanup or a side check | `find_objects_if_offered` (`raw/recipes.py`) |
+| A destroyed object, for a check of what follows | `destroy_object` (`raw/recipes.py`); `destroy_quietly` is for cleanups |
 
 A test of the cipher, the generator, the template or the refusal itself names it
 directly and does not use these.
@@ -248,15 +251,60 @@ test ends as a skip (feature not offered) or an expected failure, not as a pass.
 
 If a test still ends at a clean refusal that it did not judge, one rule does
 (`testcases/_unjudged_refusal.py`): a skip if the module answers
-`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, otherwise an
+`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, or
+`CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
 that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
+If tests were skipped because a function is missing, the end of the run, the report and the
+JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
+
+A vendor-defined code is a refusal whose meaning the framework does not know. Every path
+treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same
+other route, such as a generated key after a refused import, or ends as an expected failure
+that names the code. It is never a skip, and the appendix of the report counts these codes
+for each function. Where the standard asks for one certain code, a vendor-defined one is an
+expected failure as well: it neither excuses a wrong result nor proves one. Call
+`classify_rv_validity_or_none` (`testcases/_copy_mutability.py`) before such an assertion, and
+wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_signature_policy.py`).
+This does not hold for `CKR_BUFFER_TOO_SMALL` and `CKR_NO_EVENT`: they are no refusals but
+answers of a protocol, and a client needs exactly that code to go on.
+
+A test that compares the refusal of a valid request with a list of codes, also in the middle of
+an operation, treats a vendor-defined code like `CKR_FUNCTION_FAILED`: it is an expected
+failure where that code is one, and a failure where that code is one, for example after the
+module proved that it can do this. The one exception is a skip, which becomes an expected
+failure. `xfail_if_known_ckr` and `is_known_refusal` (`testcases/conftest.py`) follow this rule
+if `CKR_FUNCTION_FAILED` is in their list. `is_known_error` compares exactly; use it before a
+skip and where the module has to refuse.
+
+Never skip for every code that is not `CKR_OK`. `judge_valid_start` (`testcases/_well_formed.py`)
+judges the refused start of a valid operation, and `skip_refused` (`testcases/conftest.py`) skips
+only for a standard refusal of the request. A refused call that only checks whether an attack has
+worked does not show that it failed: compute the check in software, or end as an expected failure
+"not verified".
+
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused
 imports is printed at the end of the run and stored in `provisioning.json`.
+
+### Write-protected tokens
+
+Open sessions with `open_session` (`raw/bootstrap.py`), in tests and in probe processes. If the
+token refuses a read/write session with `CKR_TOKEN_WRITE_PROTECTED`, it returns a read-only one and
+asks only once per process. A test about the read/write session itself passes `exact=True`. A test
+that calls `C_OpenSession` directly, but not because of the flags, takes them from `usual_flags`.
+
+Do not check for the write protection in a test. `raw/write_protection.py` watches the calls on
+such a token: a test that ends at a properly refused write is skipped, and an accepted write is a
+finding. Tokens that open read/write sessions get no additional call.
+
+The same holds for a token that needs a login while no user PIN is configured, see
+`raw/without_login.py`: do not check for a PIN only because the module may answer
+`CKR_USER_NOT_LOGGED_IN`. A test about what works before, at or after a login has the marker
+`login_state` and is never skipped for that reason. With a PIN there is no additional call.
 
 ## At-source test-outcome classification
 
@@ -278,6 +326,14 @@ reason; a pass reason returns normally). Thin typed wrappers `fail_as(reason, **
 KAT output equality is checked with `assert_correct(*, actual, expected, label, …)`
 (`testcases/conftest.py`): equal values pass; a mismatch emits a `wrong_result`/`crypto` record and
 fails. The existing `classify_*` / `assert_ckr` helpers now route through this same machinery.
+
+An undefined return code is never an expected failure. A record with an xfail reason whose
+`actual` is one becomes `self_contradiction` / `metadata`, a failure, whichever helper emits
+it. Without `actual` the code of the refusal being handled counts.
+
+A number in `actual` or `expected` is therefore always a return code. Give a length, a size, a
+handle, a state or flags as text: `actual=f"{len(signature)} bytes"`. As a number, a length of
+1 would appear in the report as `CKR_CANCEL`. `tests/test_record_values.py` checks the source.
 
 ### Discriminating params (`set_params`)
 

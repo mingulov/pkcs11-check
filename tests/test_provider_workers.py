@@ -141,6 +141,15 @@ def _stable(value: Any) -> Any:
     if isinstance(value, str):
         value = re.sub(r"in \d+\.\d+s( \(\d+:\d+:\d+\))?", "in Ns", value)
         value = re.sub(r"0x[0-9a-f]{8,}", "0xN", value)  # thread ids in a crash trace
+        # Which helper threads still live at a crash is chance, and their stacks decide which
+        # part of the current thread's stack is left out of an excerpt: keep its first lines.
+        value = re.sub(r"^Thread 0xN .*\n(?:  .*\n)+\n?", "", value, flags=re.MULTILINE)
+        value = re.sub(
+            r"(Current thread .*\n(?:  .*\n){2})"
+            r"(?:(?:  .*|\[\.\.\. \d+ characters left out \.\.\.\]\n.*)\n)*",
+            r"\1",
+            value,
+        )
         # After a timeout; the line is filled up with ~, so its ends depend on the number.
         value = re.sub(r"~* (Stack of \S+) \(\d+\) ~*", r"~ \1 (N) ~", value)
         return re.sub(r"pkcs11-check-[\w-]+?-\w{8}\.(jsonl|txt)", r"tmp.\1", value)
@@ -150,6 +159,31 @@ def _stable(value: Any) -> Any:
 def test_a_shorter_thread_number_is_no_difference() -> None:
     lines = [f"\n{f' Stack of MainThread ({n}) ':~^80}\n" for n in (812, 8123, 81234)]
     assert len(set(map(_stable, lines))) == 1
+
+
+def test_a_helper_thread_that_still_lives_is_no_difference() -> None:
+    def trace(helpers: int, name: str = "test_b.py") -> str:
+        helper = (
+            "Thread 0x000076d61e1ff6c0 (most recent call first):\n"
+            + '  File "threading.py", line 1 in run\n' * 5
+            + "\n"
+        )
+        stack = "".join(f'  File "{name}", line {n} in f\n' for n in range(200))
+        return (
+            "Fatal Python error: Aborted\n\n"
+            + helper * helpers
+            + "Current thread 0x000076d622223780 (most recent call first):\n"
+            + stack
+            + "\nExtension modules: _cffi_backend (total: 1)"
+        )
+
+    def excerpt(text: str) -> str:
+        return f"{text[:1500]}\n[... {len(text) - 3000} characters left out ...]\n{text[-1500:]}"
+
+    for shown in (str, excerpt):
+        assert len({_stable(shown(trace(helpers))) for helpers in (0, 1, 2)}) == 1
+        assert _stable(shown(trace(0))) != _stable(shown(trace(0, "test_c.py")))
+        assert "Extension modules" in _stable(shown(trace(1)))
 
 
 @pytest.mark.parametrize(
@@ -432,16 +466,19 @@ def test_crash_limit_counts_the_same_with_workers(tmp_path: Path, limit: int) ->
 def test_a_file_stays_on_one_worker_in_order(tmp_path: Path, granularity: str) -> None:
     folder = tmp_path / "suite"
     folder.mkdir()
-    log = tmp_path / "order"
+    # One file for each target: on Windows an append is two steps, so of two processes that
+    # append to the same file at the same time one can overwrite the line of the other.
+    order = tmp_path / "order"
+    order.mkdir()
     units = []
     for name in "abc":
         path = folder / f"test_{name}.py"
         path.write_text(
-            "import os, time, pytest\n"
+            "import os, pathlib, time, pytest\n"
             "@pytest.mark.parametrize('n', range(3))\n"
             "def test_step(n):\n"
-            f"    with open({str(log)!r}, 'a') as f:\n"
-            f"        f.write(f'{name} {{n}} ' + os.environ['TARGET'] + '\\n')\n"
+            f"    with (pathlib.Path({str(order)!r}) / os.environ['TARGET']).open('a') as f:\n"
+            f"        f.write(f'{name} {{n}}\\n')\n"
             "    time.sleep(0.05)\n",
             encoding="utf-8",
         )
@@ -450,7 +487,11 @@ def test_a_file_stays_on_one_worker_in_order(tmp_path: Path, granularity: str) -
         )
     code, *_ = _run(tmp_path / "out", units, workers=2, granularity=granularity)
     assert code == 0
-    seen = [line.split() for line in log.read_text(encoding="utf-8").splitlines()]
+    seen = [
+        [*line.split(), target.name]
+        for target in order.iterdir()
+        for line in target.read_text(encoding="utf-8").splitlines()
+    ]
     assert len({target for _, _, target in seen}) > 1
     for name in "abc":
         steps = [(n, target) for file, n, target in seen if file == name]

@@ -24,11 +24,12 @@ from pkcs11_check.raw.recipes import (
     destroy_labeled,
     destroy_quietly,
     find_objects,
+    find_objects_if_offered,
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
     CK_SESSION_INFO,
     CK_ULONG,
     CKA_CLASS,
@@ -58,6 +59,8 @@ from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import so_session
 from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     get_pin_bytes,
@@ -69,6 +72,7 @@ pytestmark = pytest.mark.access
 
 _MARKER = b"private object content"
 _MECHANISMS = {"private_key": "SHA256_RSA_PKCS"}
+_USE = {"data": "C_GetAttributeValue", "secret_key": "C_Encrypt", "private_key": "C_Sign"}
 
 
 def _login_user(rs: Any, pin: bytes) -> None:
@@ -76,6 +80,15 @@ def _login_user(rs: Any, pin: bytes) -> None:
     rv = rs.raw.C_Login(rs.sh, CKU_USER, buffer, len(pin))
     if rv not in (CKR_OK, CKR_USER_ALREADY_LOGGED_IN):
         xfail_as("not_operational", label="normal user login", operation="C_Login", actual=rv)
+
+
+def _read(raw: Any, sh: int, handle: int, attribute: int) -> tuple[int, bytes]:
+    """The attribute as this session reads it: (CK_RV, value). Both of ours are short."""
+    buffer = (ctypes.c_ubyte * 512)()
+    wanted = CK_ATTRIBUTE(attribute, ctypes.cast(buffer, ctypes.c_void_p), len(buffer))
+    rv = int(raw.C_GetAttributeValue(sh, handle, ctypes.byref(wanted), 1))
+    size = int(wanted.ulValueLen)
+    return rv, bytes(buffer[:size]) if rv == CKR_OK and size <= len(buffer) else b""
 
 
 def _use(
@@ -87,8 +100,7 @@ def _use(
     names the key.
     """
     if kind == "data":
-        value = read_or_none(raw, sh, handle, CKA_VALUE)
-        return (-1, b"") if value is None else (int(CKR_OK), value)
+        return _read(raw, sh, handle, CKA_VALUE)
     secret = kind == "secret_key"
     mech = cipher.packed() if secret else mech_simple(CKM_SHA256_RSA_PKCS)
     init = raw.C_EncryptInit if secret else raw.C_SignInit
@@ -233,7 +245,12 @@ def _check_logout(context: str, rv: int) -> None:
 
 def _assert_logged_out(rs: Any, context: str, logged_in: tuple[int, ...]) -> None:
     info = CK_SESSION_INFO()
-    if rs.raw.C_GetSessionInfo(rs.sh, ctypes.byref(info)) == CKR_OK and info.state in logged_in:
+    rv = int(rs.raw.C_GetSessionInfo(rs.sh, ctypes.byref(info)))
+    if rv != CKR_OK:
+        classify_negative_rv(
+            rv, (), label=f"{context}: C_GetSessionInfo", operation="C_GetSessionInfo"
+        )
+    if info.state in logged_in:
         fail_as(
             "self_contradiction",
             kind="lifecycle",
@@ -262,7 +279,7 @@ def _cleanup(rs: Any, pin: bytes, search: Any, label: str, handles: set[int], co
         rs.raw.C_CloseAllSessions(rs.slot_id)
         extra = sh = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
         rv = rs.raw.C_Login(sh, CKU_USER, buffer, len(pin))
-    done = destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, search), label)
+    done = destroy_labeled(rs.raw, sh, find_objects_if_offered(rs.raw, sh, search) or (), label)
     for handle in handles.difference(done):
         destroy_quietly(rs.raw, sh, handle)
     if extra:
@@ -294,16 +311,28 @@ def _attempts(
 ) -> list[str]:
     """What the session reaches of the object, by search and by the owner's old handle."""
     breaches = []
+    refusals = []
     found = find_objects(rs.raw, sh, search)
     if found:
         breaches.append("the search returned it")
     for handle, how in [*((h, "a found handle") for h in found), (old, "the old handle")]:
         # Only an object that still shows our label is ours: handle numbers may be reused.
-        seen = read_or_none(rs.raw, sh, handle, CKA_LABEL) == label.encode()
+        rv, shown = _read(rs.raw, sh, handle, CKA_LABEL)
+        refusals.append(("C_GetAttributeValue", rv))
+        seen = shown == label.encode()
         if seen:
             breaches.append(f"{how} reads its label")
         # A use that gives the owner's own output proves the object even without the label.
         rv, output = _use(rs.raw, sh, handle, kind, cipher)
+        refusals.append((_USE[kind], rv))
         if rv == CKR_OK and (output == expected or seen or handle in found):
             breaches.append(f"{how} can use it")
+    if not breaches:
+        for operation, rv in refusals:
+            classify_refusal(
+                rv,
+                label=f"{operation} with a private object that is closed",
+                allow_ok=True,
+                operation=operation,
+            )
     return breaches

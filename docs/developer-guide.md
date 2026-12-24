@@ -107,8 +107,10 @@ discovery records as passed tests.
 
 Choose an operation your module offers. This example continues with SHA-256
 and checks the digest of an empty message against an independent reference.
-It uses a read/write session even without login. If your module only opens
-read-only sessions, keep the public Profile results and record that limit.
+It uses a read/write session even without login. If your module refuses that
+with `CKR_TOKEN_WRITE_PROTECTED`, the run uses read-only sessions and skips the
+tests that need to write to the token. See
+[A write-protected token](interpreting-results.md#a-write-protected-token).
 
 The broader `--marker smoke` selection includes local inventory expectations
 for AES, RSA and the number of mechanisms. A small module can fail these
@@ -189,8 +191,9 @@ pkcs11-check compare-results baseline/results.json candidate/results.json --outp
 
 Read both original exit statuses and both reports. Look for
 `verdict` equal to `no-regressions` **and** `incomplete` equal to `false`.
-An incomplete comparison can exit successfully. `compare-results` compares
-targets. A file can still pass after one of its cases disappears. Check
+An incomplete comparison can exit successfully. `compare-results` lists
+tests that disappeared (`missing_tests` in JSON) without failing for them,
+and needs the `report.jsonl` of both runs to name them. Check
 the preview in `selected.txt` against the call records in `report.jsonl`
 for each build. A listed case may never reach the operation. For vector
 tests, compare the input IDs and the outputs actually checked.

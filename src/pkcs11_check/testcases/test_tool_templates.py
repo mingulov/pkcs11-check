@@ -15,6 +15,7 @@ import pytest
 
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
+    destroy_object,
     destroy_quietly,
     find_objects,
     gen_aes_key,
@@ -128,7 +129,7 @@ class TestConcurrentFindObjects:
                 template_from_dict({CKA_CLASS: CKO_SECRET_KEY}),
             )
             assert len(found) >= 1
-            destroy_quietly(rs.raw, rs.sh, key)
+            destroy_object(rs.raw, rs.sh, key)
 
         # All destroyed
         found = find_objects(

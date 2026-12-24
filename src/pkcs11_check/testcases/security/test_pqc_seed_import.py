@@ -113,7 +113,6 @@ def test_pqc_bad_seed_import(
             "template": template,
         },
         pin=pin_from_config(p11_config),
-        timeout=30,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )
@@ -154,6 +153,15 @@ def _judge(
             expected=CKR_OK,
             actual=control_rv,
             **where,
+        )
+    if "wrong_output" in facts:
+        function, size = facts["wrong_output"]
+        classify(
+            "wrong_result",
+            kind="crypto",
+            summary=f"{label}: {function} with a right key gave {size} bytes, "
+            f"not the length of {param_set}",
+            **{**where, "operation": function},
         )
     if "control_use_rv" in facts:
         classify(

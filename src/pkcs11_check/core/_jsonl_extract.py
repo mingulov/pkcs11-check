@@ -186,6 +186,7 @@ from pkcs11_check.core.call_counters import (
     CALL_COUNTERS_PROPERTY,
     CALL_COUNTERS_REPORT_TYPE,
 )
+from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.counters_schema import (
     LOST_REPORT_TYPE,
     PARTIAL_REPORT_TYPE,
@@ -315,6 +316,58 @@ def _exact_finite_duration_sum(terms: Sequence[float]) -> float:
         return 0.0
 
 
+class _LostCoverage:
+    """Test processes that ended before they wrote what they had called.
+
+    A process writes its coverage once, at the end of its pytest session. A session
+    without that record and without an end was cut off, and its calls are not known.
+    """
+
+    def __init__(self) -> None:
+        self.lost: Counter[tuple[str, str]] = Counter()
+        self._target = ""
+        self._test = ""
+        self._open = False
+
+    def start(self) -> None:
+        self.end()
+        self._open = True
+
+    def end(self) -> None:
+        if self._open:
+            self.lost[(self._target or self._test.partition("::")[0], self._test)] += 1
+        self._open = False
+        self._test = ""
+
+    def saved(self) -> None:
+        self._open = False
+
+    def see(self, record: Mapping[str, Any]) -> None:
+        kind = record.get("$report_type")
+        if kind == "IsolatedUnitReport":
+            target = str(record.get("target") or "")
+            if target != self._target:  # the next unit; its session starts after this record
+                self.end()
+            self._target = target
+        elif kind == CUT_OFF_TYPE:
+            self._test = str(record.get("nodeid") or "")
+            if record.get("module_loaded") is False:
+                self._open = False
+
+    def fields(self) -> dict[str, Any]:
+        """The keys for ``coverage.json``; none when nothing is lost."""
+        self.end()
+        if not self.lost:
+            return {}
+        return {
+            "incomplete": True,
+            "lost_processes": [
+                {"target": target, "test": test or None, "processes": number}
+                for (target, test), number in self.lost.items()
+            ],
+        }
+
+
 def extract_coverage_from_jsonl(
     jsonl_path: Path, *, shard_boundaries: Iterable[int] | None = None
 ) -> dict[str, Any] | None:
@@ -393,6 +446,7 @@ def extract_coverage_from_jsonl(
     # records (malformed lines are skipped, never yielded, both here and in
     # the concatenator's counting pass, so they cannot misalign positions).
     boundaries = frozenset(shard_boundaries or ())
+    lost = _LostCoverage()
     # Streamed via the shared binary-decode iterator (report_log.iter_report_log_records)
     # rather than a text-mode `for line in fh` loop, so a single undecodable byte anywhere
     # in the file only drops that one line instead of raising UnicodeDecodeError and losing
@@ -402,11 +456,14 @@ def extract_coverage_from_jsonl(
     for yielded, rec in enumerate(_iter_report_log_records(jsonl_path, on_invalid=_open_segment)):
         if yielded in boundaries:
             _open_segment()
+            lost.end()
         report_type = rec.get("$report_type")
         if report_type == "SessionStart":
             _open_segment()
+            lost.start()
             continue
         if report_type == "SessionFinish":
+            lost.saved()
             # Finish-closed: claims after an intact SessionFinish belong to
             # a new unmeasured segment, exactly like a fresh SessionStart
             # boundary, until measured in that segment.
@@ -421,11 +478,13 @@ def extract_coverage_from_jsonl(
             _open_segment()
             continue
         if report_type != "CoverageReport":
+            lost.see(rec)
             claim = _positive_call_claim(rec)
             if claim is not None:
                 session_claims[-1][claim] += 1
             continue
         found = True
+        lost.saved()
         fc = rec.get("function_coverage")
         if not isinstance(fc, dict):
             # Present-but-malformed coverage block (e.g. JSON null): the row
@@ -637,6 +696,7 @@ def extract_coverage_from_jsonl(
             "crashed_names": sorted(all_crashed_mechs),
             "timeout_names": sorted(all_timeout_mechs),
         },
+        **lost.fields(),
     }
 
 
@@ -2083,6 +2143,18 @@ def announce_provisioning(totals: dict[str, int]) -> None:
             style="yellow",
             highlight=False,
         )
+
+
+def announce_run_limits(units: Iterable[Mapping[str, Any]]) -> None:
+    """Tell the reader of a run what the token could not do, and what that cost."""
+    from pkcs11_check.core.missing_functions import describe_missing_functions
+    from pkcs11_check.raw.write_protection import describe_skips
+
+    units = list(units)
+    for text in (describe_skips(units), describe_missing_functions(units)):
+        if text:
+            line = f"Note: {text}"
+            Console(stderr=True).print(line, style="yellow", highlight=False, markup=False)
 
 
 # Pseudo-unit owning session-global lifecycle records (C_Finalize teardown),

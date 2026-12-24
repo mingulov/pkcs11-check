@@ -255,23 +255,27 @@ def test_join_workers_shared_deadline_never_sticks_healthy_siblings(
 def test_join_workers_wall_time_bounded_for_stuck_threads(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Live proof through the real loop: 4 stuck threads cost ~2 slices."""
+    """Live proof through the real loop: 4 stuck threads cost one bound and one grace."""
     monkeypatch.setattr(child_probe, "JOIN_BOUND_SECONDS", 0.2)
     monkeypatch.setattr(child_probe, "REJOIN_GRACE_SECONDS", 0.2)
+    waits: list[float] = []
+
+    class _Counted(threading.Thread):
+        def join(self, timeout: float | None = None) -> None:
+            assert timeout is not None
+            waits.append(timeout)
+            super().join(timeout)
+
     release = threading.Event()  # never set: every thread stays stuck
-    threads = [
-        threading.Thread(target=release.wait, daemon=True, name=f"flive-w{i}") for i in range(4)
-    ]
+    threads = [_Counted(target=release.wait, daemon=True, name=f"flive-w{i}") for i in range(4)]
     for thread in threads:
         thread.start()
-    start = time.monotonic()
     stuck = _join_workers(threads)
-    elapsed = time.monotonic() - start
     assert sorted(stuck) == [f"flive-w{i}" for i in range(4)]
     assert "THREAD_TIMEOUT:" in capsys.readouterr().out
-    # Serial joins need 4 x (0.2 + 0.2) = 1.6 s minimum; a shared deadline
-    # needs ~0.4 s. Either side has 2x+ margin against scheduling jitter.
-    assert elapsed < 1.0
+    # Serial joins ask for 4 x (0.2 + 0.2) = 1.6 s, a shared deadline for 0.4 s at most.
+    # The sum of what was asked for does not depend on how busy the machine is.
+    assert sum(waits) <= 0.4 + 0.01
 
 
 def test_join_workers_healthy_threads_join_without_timeout(
@@ -294,11 +298,16 @@ def test_join_workers_late_join_within_grace_returns_clean(
 ) -> None:
     """Control: a miss on the first pass that joins in grace is not stuck."""
     monkeypatch.setattr(child_probe, "JOIN_BOUND_SECONDS", 0.15)
-    monkeypatch.setattr(child_probe, "REJOIN_GRACE_SECONDS", 2.0)
+    monkeypatch.setattr(child_probe, "REJOIN_GRACE_SECONDS", 20.0)
     release = threading.Event()
-    thread = threading.Thread(
-        target=lambda: release.wait(timeout=0.4), daemon=True, name="flive-w0"
-    )
+    thread = threading.Thread(target=release.wait, daemon=True, name="flive-w0")
+    say = child_probe._say
+
+    def missed(line: str) -> None:
+        say(line)
+        release.set()  # the worker ends after the first pass has missed it, not at a set time
+
+    monkeypatch.setattr(child_probe, "_say", missed)
     thread.start()
     assert _join_workers([thread]) == []
     assert "THREAD_TIMEOUT:flive-w0" in capsys.readouterr().out
@@ -670,9 +679,14 @@ def test_a_failed_first_pair_does_not_hold_the_others() -> None:
 
 
 def _run_worker(
-    monkeypatch: pytest.MonkeyPatch, call: str, code: int, pace: child_probe.Pace | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    call: str,
+    code: int | None,
+    pace: child_probe.Pace | None = None,
 ) -> list[str]:
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        if code is None:
+            return 5, 6
         raise CkrAssertionError("refused", int(code))
 
     monkeypatch.setattr(child_probe, call, refuse)
@@ -708,6 +722,35 @@ def test_no_room_for_a_key_is_no_failure(
     assert _run_worker(monkeypatch, call, int(CKR_DEVICE_MEMORY)) == []
     lines = capsys.readouterr().out.splitlines()
     assert lines == [f"STIMULUS_SKIPPED:{name}:0x00000031", "WORKER_DONE:0"]
+
+
+@_KEY_CALLS
+def test_a_module_that_generates_no_keys_does_the_rest(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], call: str, name: str
+) -> None:
+    assert _run_worker(monkeypatch, call, int(CKR_FUNCTION_NOT_SUPPORTED)) == []
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [f"STIMULUS_SKIPPED:{name}:0x00000054", "WORKER_DONE:0"]
+
+
+@pytest.mark.parametrize(
+    ("codes", "lines"),
+    [
+        ([CKR_FUNCTION_NOT_SUPPORTED], ["STIMULUS_SKIPPED:destroy:0x00000054", "WORKER_DONE:0"]),
+        ([CKR_OK, CKR_FUNCTION_NOT_SUPPORTED], ["CLEANUP_FAILED:destroy:0x00000054"]),
+    ],
+    ids=["never", "worked-before"],
+)
+def test_keys_that_cannot_be_destroyed_end_with_their_session(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    codes: list[int],
+    lines: list[str],
+) -> None:
+    left = list(codes)
+    monkeypatch.setattr(child_probe, "destroy_quietly", lambda *_a: int(left.pop(0)))
+    _run_worker(monkeypatch, "gen_rsa_keypair", None)
+    assert capsys.readouterr().out.splitlines() == lines and left == []
 
 
 @_KEY_CALLS

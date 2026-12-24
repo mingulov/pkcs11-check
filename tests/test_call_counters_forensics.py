@@ -360,7 +360,7 @@ def test_sigkill_mid_first_test_leaves_zero_counter_shape(tmp_path: Path) -> Non
     if sys.platform == "win32":
         assert termination["kind"] == "exception"
     else:
-        assert termination["kind"] == "signal"
+        assert termination["kind"] == "external-kill"
         assert termination["signal_name"] == "SIGKILL"
     # The observation carries no pid: today a zero-evidence death is
     # unnameable anywhere in the durable artifacts (Task 3 registry fills this).

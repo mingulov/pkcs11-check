@@ -61,6 +61,7 @@ _S32 = 0xFFFFFFFF
 _SPLAT = 0xFFFFFFFFFFFFFFFF
 _PLAT_NAME = "CK_UNAVAILABLE_INFORMATION"
 _S32_NAME = "CK_UNAVAILABLE_INFORMATION_32"
+_ULONG_NAMES = frozenset({"c_ulong", "CK_ULONG"})
 _WIDTH_TOKENS = frozenset({_PLAT_NAME, "CK_ULONG", "c_ulong", "sizeof", "requires_64bit_ck_ulong"})
 _S1_TREES = (_ROOT / "tests", _ROOT / "src" / "pkcs11_check" / "testcases")
 _S2_TREES = (_ROOT / "src", _ROOT / "tests", _ROOT / "scripts")
@@ -109,6 +110,23 @@ def _value_ints(node: ast.AST) -> set[int]:
     return {
         n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, int)
     }
+
+
+def _names_and_ints(tree: ast.AST) -> tuple[set[str], set[int]]:
+    """:func:`_value_names` and :func:`_value_ints` in one walk.
+
+    It shows for most files that there is nothing for S1 and S2 to look for.
+    """
+    names: set[str] = set()
+    ints: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, int):
+            ints.add(node.value)
+    return names, ints
 
 
 def _simple_value(node: ast.expr) -> bool:
@@ -309,14 +327,17 @@ def _width_branched(body: ast.AST) -> bool:
 
 def s1_offenders_in_source(source: str, label: str) -> list[str]:
     """Ungated sentinel-distinctness premises in one source text."""
-    return _s1_from_tree(source, label, ast.parse(source, filename=label))
+    tree = ast.parse(source, filename=label)
+    return _s1_from_tree(source, label, tree, *_names_and_ints(tree))
 
 
-def _s1_from_tree(source: str, label: str, tree: ast.Module) -> list[str]:
+def _s1_from_tree(
+    source: str, label: str, tree: ast.Module, names: set[str], ints: set[int]
+) -> list[str]:
     # Aliases and behavior tags still need both spelling seeds underneath.
     # Match parsed integers/names -- never raw text, which normalization and
     # alternate literal bases would slip past -- and skip files without both.
-    if not all(_spell_refs(tree, {_S32_NAME}, {_PLAT_NAME})):
+    if not (_S32_NAME in names or _S32 in ints) or not (_PLAT_NAME in names or _SPLAT in ints):
         return []
     lines = source.splitlines()
     mod32, modplat = _spell_names(tree.body)
@@ -382,7 +403,7 @@ def _is_sizeof_ulong(node: ast.AST) -> bool:
     return (
         isinstance(node, ast.Call)
         and _value_names(node) >= {"sizeof"}
-        and bool(_value_names(node) & {"c_ulong", "CK_ULONG"})
+        and bool(_value_names(node) & _ULONG_NAMES)
     )
 
 
@@ -390,7 +411,7 @@ def _is_recompute(node: ast.AST) -> bool:
     """A local ``c_ulong(-1)`` / ``(1 << (sizeof(c_ulong)*8)) - 1`` shape."""
     if isinstance(node, ast.Call) and node.args and _is_minus_one(node.args[0]):
         names = _value_names(node.func)
-        if names & {"c_ulong", "CK_ULONG"}:
+        if names & _ULONG_NAMES:
             return True
     if (
         isinstance(node, ast.BinOp)
@@ -405,10 +426,13 @@ def _is_recompute(node: ast.AST) -> bool:
 
 def s2_sites_in_source(source: str, label: str) -> list[tuple[str, str, int]]:
     """``(label, bound name, lineno)`` for every local sentinel recompute."""
-    return _s2_from_tree(label, ast.parse(source, filename=label))
+    tree = ast.parse(source, filename=label)
+    return _s2_from_tree(label, tree, _names_and_ints(tree)[0])
 
 
-def _s2_from_tree(label: str, tree: ast.Module) -> list[tuple[str, str, int]]:
+def _s2_from_tree(label: str, tree: ast.Module, names: set[str]) -> list[tuple[str, str, int]]:
+    if not names & _ULONG_NAMES:  # both shapes of a recompute have one of them
+        return []
     # Assignment ancestry only serves to name a detected recompute: find the
     # candidates first and skip the index entirely for files without any.
     candidates = [node for node in ast.walk(tree) if _is_recompute(node)]
@@ -561,9 +585,10 @@ def _scan_width(scans: _WidthScans, path: Path) -> _WidthFindings:
     # Failures are never stored: every guard that reads the file raises them
     # itself.
     tree = ast.parse(source, filename=label)
+    names, ints = _names_and_ints(tree)
     findings: _WidthFindings = (
-        _attempt(lambda: _s1_from_tree(source, label, tree)),
-        _attempt(lambda: _s2_from_tree(label, tree)),
+        _attempt(lambda: _s1_from_tree(source, label, tree, names, ints)),
+        _attempt(lambda: _s2_from_tree(label, tree, names)),
         _attempt(lambda: list(_s4_from_tree(tree))),
     )
     if not any(isinstance(outcome, Exception) for outcome in findings):
@@ -745,6 +770,9 @@ def test_s2_detector_fires_and_spares() -> None:
     assert s2_sites_in_source(clean, "x.py") == []
 
 
+# Whichever of the three whole-tree guards runs first parses the whole tree (~10s on
+# Linux, more on Windows and in a 32-bit process): keep the repo-default timeout.
+@pytest.mark.timeout(300)
 def test_s1_sentinel_distinctness_premises_are_gated(width_scans: _WidthScans) -> None:
     offenders: list[str] = []
     for tree in _S1_TREES:
@@ -759,6 +787,7 @@ def test_s1_sentinel_distinctness_premises_are_gated(width_scans: _WidthScans) -
     )
 
 
+@pytest.mark.timeout(300)
 def test_s2_no_local_sentinel_recompute(width_scans: _WidthScans) -> None:
     offenders: list[str] = []
     found: set[tuple[str, str]] = set()
@@ -826,6 +855,7 @@ def test_s4_computed_sentinel_via_intermediate_constant() -> None:
     }
 
 
+@pytest.mark.timeout(300)
 def test_s4_width_literal_census_is_pinned(width_scans: _WidthScans) -> None:
     found = s4_census(width_scans)
     assert found == list(_S4_CENSUS), (
@@ -942,14 +972,20 @@ def test_a_detector_failure_reaches_only_the_guard_that_reads_the_file(
 ) -> None:
     """S4 folds constants recursively; S1 and S2 share its parse, not its errors."""
     _use_synthetic_tree(monkeypatch, tmp_path)
-    terms = sys.getrecursionlimit() + 200
-    deep = b"_TOTAL = " + b"+".join([b"1"] * terms) + b"\n"
-    (tmp_path / "scripts" / "generated.py").write_bytes(deep)  # only S2 reads scripts/
+
+    # The failure is injected: how deep a source must be to overflow differs
+    # between interpreters, and the C parser overflows first on some of them.
+    def overflow(node: ast.AST, known: dict[str, int]) -> int | None:
+        raise RecursionError("too deep to fold")
+
+    monkeypatch.setattr(sys.modules[__name__], "_fold_int", overflow)
+    source = b"_TOTAL = 1 + 1\n"
+    (tmp_path / "scripts" / "generated.py").write_bytes(source)  # only S2 reads scripts/
     scans: _WidthScans = {}
     test_s2_no_local_sentinel_recompute(scans)
     test_s4_width_literal_census_is_pinned(scans)
 
-    (tmp_path / "tests" / "test_generated.py").write_bytes(deep)  # all three read it
+    (tmp_path / "tests" / "test_generated.py").write_bytes(source)  # all three read it
     test_s1_sentinel_distinctness_premises_are_gated(scans)
     test_s2_no_local_sentinel_recompute(scans)
     for _ in range(2):

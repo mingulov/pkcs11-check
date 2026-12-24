@@ -74,17 +74,18 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
 )
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
-    skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
@@ -207,8 +208,7 @@ class TestEncryptState:
         try:
             mech = cipher.packed()
             rv1 = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv1 != CKR_OK:
-                pytest.skip(f"First C_EncryptInit failed: 0x{rv1:08x}")
+            judge_valid_start(rs, rv1, "C_EncryptInit", cipher.mechanism)
 
             # Second init while operation is active
             mech2 = cipher.packed()
@@ -309,7 +309,6 @@ class TestSignState:
     def test_sign_single_part_output_call_terminates(self, p11_raw_session: RawSession) -> None:
         """Successful two-call C_Sign must terminate before a new C_SignInit."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         if not rs.has_mechanism("SHA256_HMAC"):
             pytest.skip("CKM_SHA256_HMAC not supported")
 
@@ -474,8 +473,7 @@ class TestDigestState:
 
         mech = mech_simple(CKM_SHA256)
         rv1 = rs.raw.C_DigestInit(rs.sh, mech.byref())
-        if rv1 != CKR_OK:
-            pytest.skip(f"First C_DigestInit failed: 0x{rv1:08x}")
+        judge_valid_start(rs, rv1, "C_DigestInit", CKM_SHA256)
 
         mech2 = mech_simple(CKM_SHA256)
         rv2 = rs.raw.C_DigestInit(rs.sh, mech2.byref())
@@ -551,8 +549,7 @@ class TestMultiPartCrossSession:
         try:
             mech = cipher.packed()
             rv1 = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv1 != CKR_OK:
-                pytest.skip(f"C_EncryptInit in session A failed: 0x{rv1:08x}")
+            judge_valid_start(rs, rv1, "C_EncryptInit", cipher.mechanism)
 
             data = b"\x55" * 16
             in_buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
@@ -562,6 +559,12 @@ class TestMultiPartCrossSession:
             # Session B has no encrypt operation initialised; Update here
             # must be rejected.
             rv_b = rs.raw.C_EncryptUpdate(sh_b, in_buf, len(data), out_buf, byref(out_len))
+            classify_rv_validity_or_none(
+                rv_b,
+                label="operation of another session",
+                operation="C_EncryptUpdate",
+                kind="lifecycle",
+            )
             assert rv_b in _CROSS_SESSION_NOT_INIT_RVCS, (
                 f"C_EncryptUpdate from un-initialised session B returned "
                 f"0x{rv_b:08x}, expected CKR_OPERATION_NOT_INITIALIZED — "
@@ -590,12 +593,17 @@ class TestMultiPartCrossSession:
         try:
             mech = mech_simple(CKM_SHA256)
             rv1 = rs.raw.C_DigestInit(rs.sh, mech.byref())
-            if rv1 != CKR_OK:
-                pytest.skip(f"C_DigestInit in session A failed: 0x{rv1:08x}")
+            judge_valid_start(rs, rv1, "C_DigestInit", CKM_SHA256)
 
             data = b"\x66" * 16
             in_buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
             rv_b = rs.raw.C_DigestUpdate(sh_b, in_buf, len(data))
+            classify_rv_validity_or_none(
+                rv_b,
+                label="operation of another session",
+                operation="C_DigestUpdate",
+                kind="lifecycle",
+            )
             assert rv_b in _CROSS_SESSION_NOT_INIT_RVCS, (
                 f"C_DigestUpdate from un-initialised session B returned "
                 f"0x{rv_b:08x}, expected CKR_OPERATION_NOT_INITIALIZED — "
@@ -845,7 +853,6 @@ class TestAeadWithoutData:
     @staticmethod
     def _import_key(rs: RawSession, name: str, flag: int, usage: int) -> int:
         skip_unless_mechanism_flag(rs, _AEADS[name].mechanism, flag)
-        skip_unless_create_object_supported(rs)
         return import_secret_key_negotiated(
             rs,
             _AEADS[name].key_type,

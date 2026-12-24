@@ -1,4 +1,4 @@
-"""`pkcs11-check crash-calls` -- pinpoint the C_* call each crashed unit died in."""
+"""`pkcs11-check crash-calls` -- name the C_* call in which each process ended."""
 
 from __future__ import annotations
 
@@ -6,10 +6,15 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from pkcs11_check.core.crash_journal import summarize_crash_journals
 
 console = Console()
+
+
+def _error(reason: str) -> None:
+    console.print(f"[red]Error:[/red] {reason}", soft_wrap=True)
 
 
 def crash_calls_command(
@@ -19,22 +24,37 @@ def crash_calls_command(
         "(PKCS11_CHECK_RV_TRACE_JOURNAL_DIR from an isolated run)",
     ),
 ) -> None:
-    """Show, per crashed unit, the last C_* call before the crash + its journal file.
+    """Show the C_* calls that did not return: the module crashed, hung or was killed there.
 
     Reads the write-ahead journals written when crash journaling is enabled
-    (``PKCS11_CHECK_RV_TRACE_JOURNAL_DIR=<dir>``). Each journal that ends on an
-    unmatched call is a crash; the trailing call is where the module died.
+    (``PKCS11_CHECK_RV_TRACE_JOURNAL_DIR=<dir>``). The journal of a process that ended
+    in a call has no return for it. It does not say whether that was a crash or a
+    hang that the runner ended; the results of the run do. Exit 2: no folder, no
+    journal, or a journal that cannot be read.
     """
-    rows = summarize_crash_journals(journal_dir)
-    if not rows:
-        console.print(
-            f"[yellow]No crash journals with an incomplete call in[/yellow] {journal_dir}"
-        )
-        return
-    console.print(f"[bold]{len(rows)} crash journal(s) in[/bold] {journal_dir}:")
+    folder = escape(str(journal_dir))
+    if not journal_dir.is_dir():
+        _error(f"not a folder: {folder}")
+        raise typer.Exit(code=2)
+    total = len(list(journal_dir.glob("*.jsonl")))
+    if not total:
+        _error(f"no journals (*.jsonl) in {folder}")
+        raise typer.Exit(code=2)
+    unreadable: list[str] = []
+    rows = summarize_crash_journals(journal_dir, unreadable)
+    console.print(
+        f"[bold]{len(rows)} of {total} journal(s) end in a call that did not return "
+        f"(crash, hang or kill)[/bold] in {folder}",
+        soft_wrap=True,
+    )
     for r in rows:
         mech = r.get("mech")
         extras = "".join(f" {k}={r[k]}" for k in ("mech_params", "in_len", "out_len") if k in r)
         console.print(
-            f"  [red]{r['fn']}[/red] i={r['i']} mech={mech}{extras}  [dim]{r['journal']}[/dim]"
+            f"  [red]{r['fn']}[/red] i={r['i']} mech={mech}{extras}  "
+            f"[dim]{escape(r['journal'])}[/dim]"
         )
+    for problem in unreadable:
+        _error(f"cannot read {escape(problem)}")
+    if unreadable:
+        raise typer.Exit(code=2)

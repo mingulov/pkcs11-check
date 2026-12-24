@@ -58,10 +58,10 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.core.process_observation import termination_from_returncode
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
     CKR_OBJECT_HANDLE_INVALID,
@@ -75,7 +75,7 @@ from pkcs11_check.testcases._subprocess_result import (
     assert_subprocess_completed,
 )
 from pkcs11_check.testcases.conftest import classify_negative_rv
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
+from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash, judge_refused_setup
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
@@ -87,7 +87,6 @@ _COMPLETION_REJECT_RVS = (
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_KEY_HANDLE_INVALID,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
 )
 
 # For the RSA decrypt probe the ciphertext is intentionally invalid (256 zero
@@ -108,6 +107,10 @@ _AES_DECRYPT_REJECT_RVS = _COMPLETION_REJECT_RVS + (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
+
+
+# Only GCM of these modes authenticates.
+_AES_GCM_DECRYPT_REJECT_RVS = _AES_DECRYPT_REJECT_RVS + (CKR_AEAD_DECRYPT_FAILED,)
 
 
 def _parse_rv(output: str, prefix: str) -> int | None:
@@ -159,7 +162,6 @@ class TestSignOperationStateUAF:
                 "probe": "sign",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -238,7 +240,6 @@ class TestAesEncryptDestroyUAF:
                 "ckm": ckm,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -314,7 +315,6 @@ class TestAesDecryptDestroyUAF:
                 "ckm": ckm,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -325,11 +325,14 @@ class TestAesDecryptDestroyUAF:
             err,
             context=f"C_Decrypt({ckm}) after C_DestroyObject (operation-state UAF)",
         )
+        reject_rvs = (
+            _AES_GCM_DECRYPT_REJECT_RVS if mech_name == "AES_GCM" else _AES_DECRYPT_REJECT_RVS
+        )
         dec_rv = _parse_rv(out, "DECRYPT_RV:")
         if dec_rv is not None:
             classify_negative_rv(
                 dec_rv,
-                _AES_DECRYPT_REJECT_RVS,
+                reject_rvs,
                 label=f"C_Decrypt({label}) after destroy of active AES key",
                 allow_ok=True,
             )
@@ -337,7 +340,7 @@ class TestAesDecryptDestroyUAF:
         if dec_rv2 is not None:
             classify_negative_rv(
                 dec_rv2,
-                _AES_DECRYPT_REJECT_RVS,
+                reject_rvs,
                 label=f"C_Decrypt({label}, 2nd pass) after destroy of active AES key",
                 allow_ok=True,
             )
@@ -378,7 +381,6 @@ class TestDigestOperationStateUAF:
                 "probe": "digest",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -425,7 +427,6 @@ class TestVerifyOperationStateUAF:
                 "probe": "verify",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -752,8 +753,10 @@ def _check_direct_handle_probe(
         timed_out=SUBPROCESS_TIMEOUT_MARKER in stderr,
         stderr=stderr,
     )
-    interrupted = str(termination["kind"]) in {"signal", "exception", "timeout"}
+    interrupted = str(termination["kind"]) in {"signal", "external-kill", "exception", "timeout"}
     normal_completion = rc == 0 and not interrupted
+    if normal_completion:
+        judge_refused_setup(stdout, context=context)
     errors: list[str] = []
     marker_order: list[str] = []
     marker_validity: list[bool] = []
@@ -1112,7 +1115,6 @@ class TestDeriveOperationStateUAF:
                 "probe": "derive",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1171,7 +1173,6 @@ class TestCrossSessionOperationStateUAF:
                 "probe": "cross_session",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1242,7 +1243,6 @@ class TestSignEcdsaOperationStateUAF:
                 "probe": "ecdsa_sign",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1314,7 +1314,6 @@ class TestDecryptRsaOperationStateUAF:
                 "probe": "rsa_decrypt",
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

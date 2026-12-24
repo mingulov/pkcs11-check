@@ -38,7 +38,12 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
-from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    ckr_name,
+    is_standard_ckr,
+    is_undefined_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CKR_CANT_LOCK,
     CKR_CRYPTOKI_NOT_INITIALIZED,
@@ -51,6 +56,7 @@ from pkcs11_check.testcases._further_session import READ_ONLY, check_session_cou
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases.ckr._subprocess import refused_start
 
 pytestmark = [pytest.mark.access]
 
@@ -58,7 +64,9 @@ _RV_VALUE_RE = re.compile(r"0x[0-9a-f]{8,16}")
 _CALLED_RE = re.compile(r"CALLED=(C_\w+):(\d+)")
 
 
-def _run_callback_probe(p11_config: Any, probe: str, timeout: int = 15) -> tuple[int, str, str]:
+def _run_callback_probe(
+    p11_config: Any, probe: str, timeout: int | None = None
+) -> tuple[int, str, str]:
     """Run the mutex-callback probe in a subprocess and return (rc, stdout, stderr).
 
     The child (``_probes/mutex_callback_safety.py``) loads the module via raw ctypes and
@@ -510,7 +518,6 @@ class TestMutexCallbackUse:
             "mutex_workload",
             {"module_path": str(p11_config.module), "slot_id": p11_config.slot},
             pin=pin_from_config(p11_config),
-            timeout=60,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -518,6 +525,10 @@ class TestMutexCallbackUse:
         assert_subprocess_completed(
             result.returncode, result.stdout, result.stderr, context=context
         )
+        refused = refused_start(result.stdout, context=context)
+        if refused is not None:
+            record(refused)
+            raise_for_record(refused)
         lines = result.stdout.splitlines()
         setup = [line for line in lines if line.startswith("SETUP_XFAIL:")]
         if setup:
@@ -554,6 +565,21 @@ def _check_session_refusal(
     check_session_count_refusal(raw, slot_id, flags=READ_ONLY, held=max(refused))
 
 
+def _fail_for_undefined_code(errors: list[str], context: str) -> None:
+    """Fail for the first ``<function>:<code>`` whose code is no CK_RV; it has no name."""
+    for error in errors:
+        function, code = error.split(":", 1)
+        if code.startswith("0x") and is_undefined_ckr(int(code, 16)):
+            fail_as(
+                "self_contradiction",
+                kind="metadata",
+                label=context,
+                operation=function,
+                actual=int(code, 16),
+                summary=f"{context}: {function} returned the undefined code {code}",
+            )
+
+
 def _judge_mutex_use(report: dict[str, Any], context: str) -> None:
     init = report["init"]
     if init == CKR_CANT_LOCK:
@@ -568,6 +594,8 @@ def _judge_mutex_use(report: dict[str, Any], context: str) -> None:
     if init != CKR_OK:
         xfail_as("not_operational", label=context, operation="C_Initialize", actual=init)
     control, threaded = report["control"], report["threaded"]
+    final = f"C_Finalize:{ckr_name(report['final'])}"
+    _fail_for_undefined_code([*control["errors"], *threaded["errors"], final], context)
     if control.get("needs_pin"):
         pytest.skip("digests need a login and no PIN is configured")
     if control["wrong"] or threaded["wrong"]:

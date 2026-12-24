@@ -16,6 +16,7 @@ from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKF_SIGN,
     CKM_AES_ECB,
     CKM_RSA_PKCS,
     CKM_SHA256_RSA_PKCS,
@@ -23,11 +24,13 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_SIGN, assert_ckr
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.access
@@ -125,12 +128,12 @@ class TestSignDataErrors:
         RSA-PKCS v1.5 signing: max data = k - 11 bytes = 245 for RSA-2048.
         """
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_RSA_PKCS, int(CKF_SIGN))
         _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
-            if rv != CKR_OK:
-                pytest.skip(f"C_SignInit failed: 0x{rv:08x}")
+            judge_valid_start(rs, rv, "C_SignInit", CKM_RSA_PKCS)
             data = (ctypes.c_ubyte * 246)(*([0x42] * 246))
             sig_len = CK_ULONG(256)
             sig_buf = (ctypes.c_ubyte * 256)()

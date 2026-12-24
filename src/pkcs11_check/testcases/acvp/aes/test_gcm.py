@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._operability import Operability, OperabilityResult, probe_operability
 from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_acvp_vectors
 from pkcs11_check.testcases.acvp.aes.base import (
@@ -244,10 +245,12 @@ def test_acvp_aes_gcm_siv_encrypt(
                 "AES_GCM_SIV advertised but encrypt is not operational",
             )
             raise
+        # The data has the tag at the end of ``ct`` (RFC 8452), and no field of its own for it.
+        expected = vec["ct_expected"] + vec["tag_expected"]
         ct_got, tag_got = result[:-16], result[-16:]
         assert_correct(
             actual=ct_got,
-            expected=vec["ct_expected"],
+            expected=expected[:-16],
             label=f"AES-GCM-SIV:C_Encrypt KAT {vec_id} (ciphertext)",
             operation="C_Encrypt",
             mechanism="CKM_AES_GCM_SIV",
@@ -256,7 +259,7 @@ def test_acvp_aes_gcm_siv_encrypt(
         )
         assert_correct(
             actual=tag_got,
-            expected=vec["tag_expected"],
+            expected=expected[-16:],
             label=f"AES-GCM-SIV:C_Encrypt KAT {vec_id} (tag)",
             operation="C_Encrypt",
             mechanism="CKM_AES_GCM_SIV",
@@ -336,6 +339,13 @@ def test_acvp_aes_gcm_siv_decrypt(
                         vector_id=vec.get("_vector_id"),
                     )
                 return
+            classify_rv_validity_or_none(
+                exc.rv,
+                label="AES_GCM_SIV:decrypt",
+                operation=exc.operation or "C_Decrypt",
+                kind="crypto",
+                mechanism="CKM_AES_GCM_SIV",
+            )
             xfail_if_known_ckr(
                 exc,
                 CIPHER_OP_RUNTIME_REJECT_RVS,

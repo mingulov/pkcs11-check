@@ -122,7 +122,7 @@ class _Commands(LazyGroup):
             "crash-calls",
             "pkcs11_check.cli.crash_calls_cmd",
             "crash_calls_command",
-            "Show, per crashed unit, the last C_* call before the crash + its journal file.",
+            "Show the C_* calls that did not return: the module crashed, hung or was killed there.",
         ),
         LazyCommand(
             "differential",
@@ -157,6 +157,10 @@ app = typer.Typer(
     no_args_is_help=True,
     invoke_without_command=True,
     cls=_Commands,
+    # The interpreter's own traceback: the one of rich never ends if errors refer to each other.
+    pretty_exceptions_enable=False,
+    # Local variables can be the PIN. Older versions of typer show them by default.
+    pretty_exceptions_show_locals=False,
 )
 
 

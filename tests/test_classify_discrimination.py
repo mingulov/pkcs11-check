@@ -4,22 +4,35 @@ from __future__ import annotations
 
 import pytest
 
-from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKR_DEVICE_ERROR, CKR_GENERAL_ERROR
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.types_std import (
+    CKR_DEVICE_ERROR,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
+)
 from pkcs11_check.testcases.conftest import classify_discrimination
+from tests._skip_assert import assert_xfails
 
 
 def _clean(rv: int) -> CkrAssertionError:
     return CkrAssertionError("rejected", rv)
 
 
-def test_discriminated_passes_regardless_of_code() -> None:
-    # valid accepted + tampered rejected with a catch-all code -> returns (pass), no raise
-    classify_discrimination(
-        valid_accepted=True, invalid_outcome=_clean(CKR_DEVICE_ERROR), label="t"
-    )
-    classify_discrimination(
-        valid_accepted=True, invalid_outcome=_clean(CKR_GENERAL_ERROR), label="t"
+def test_discriminated_passes_for_any_refusal() -> None:
+    # valid accepted + tampered rejected -> returns (pass), no raise
+    for rv in (CKR_ENCRYPTED_DATA_INVALID, CKR_FUNCTION_FAILED):
+        classify_discrimination(valid_accepted=True, invalid_outcome=_clean(rv), label="t")
+
+
+@pytest.mark.parametrize("rv", [CKR_DEVICE_ERROR, CKR_GENERAL_ERROR])
+def test_an_error_without_a_reason_is_recorded(rv: int) -> None:
+    assert_xfails(
+        classify_discrimination,
+        valid_accepted=True,
+        invalid_outcome=_clean(rv),
+        label="t",
+        match=ckr_name(rv),
     )
 
 

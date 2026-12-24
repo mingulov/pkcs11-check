@@ -22,7 +22,7 @@ import pytest
 
 from pkcs11_check.testcases import test_dual_function, test_sign_recover
 from pkcs11_check.testcases.ckr import test_ckr_raw_state
-from tests._skip_assert import assert_skips
+from tests._skip_assert import assert_skips, assert_xfails
 
 _PIN = "s3cr3t-PIN-DO-NOT-LEAK"
 
@@ -54,7 +54,12 @@ def test_ckr_raw_state_pin_routed_to_run_probe_not_params(
     monkeypatch.setattr(test_ckr_raw_state, "run_probe", _fake_run_probe)
 
     # Run a probe that goes through _run_probe() and launches the child probe module.
-    test_ckr_raw_state.TestOperationActive().test_double_encrypt_init(_cfg())
+    # The fake child reports CKR_OK for the second start, which is a recorded deviation.
+    assert_xfails(
+        test_ckr_raw_state.TestOperationActive().test_double_encrypt_init,
+        _cfg(),
+        match="silent restart",
+    )
 
     # The PIN must be forwarded to run_probe via pin= only (the runner injects it into
     # the child env under _P11CHECK_PIN); it must never appear in the probe params.
@@ -74,7 +79,11 @@ def test_ckr_raw_state_no_pin_means_pin_none(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(test_ckr_raw_state, "run_probe", _fake_run_probe)
 
     cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=0, pin=None)
-    test_ckr_raw_state.TestOperationActive().test_double_encrypt_init(cfg)
+    assert_xfails(
+        test_ckr_raw_state.TestOperationActive().test_double_encrypt_init,
+        cfg,
+        match="silent restart",
+    )
 
     assert captured["pin"] is None
 

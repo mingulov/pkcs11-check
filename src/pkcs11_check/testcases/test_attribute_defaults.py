@@ -79,12 +79,14 @@ from pkcs11_check.testcases._attribute_values import (
     require_bool_attr,
     token_default_property,
 )
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     is_known_error,
+    is_refusal_without_a_reason,
     skip_if_data_objects_unsupported,
 )
 
@@ -515,7 +517,7 @@ def _gen_minimal_pair(rs: Any, family: str) -> tuple[int, int]:
             pub_skip=pub_skip,
         )
     except CkrAssertionError as exc:
-        if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             C.xfail_as(
                 "not_operational",
                 kind="metadata",
@@ -744,7 +746,7 @@ class TestOmittedUsageFlagDefaults:
                     pub_skip={CKA_EC_PARAMS},
                 )
             except CkrAssertionError as exc:
-                if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+                if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
                     records.append(
                         C.record_as(
                             "not_operational",
@@ -954,8 +956,20 @@ class TestOmittedUsageFlagDefaults:
                         ),
                     )
                 )
-            elif is_standard_ckr(rv) or is_vendor_defined_ckr(rv):
+            elif not is_refusal_without_a_reason(rv):
                 pass  # Clean refusal: the False claim is honored.
+            elif is_standard_ckr(rv):
+                records.append(
+                    C.record_as(
+                        "nonspec_reject",
+                        label="CKA_DERIVE=False derive refusal",
+                        operation="C_DeriveKey",
+                        inherit_mechanism=False,
+                        actual=rv,
+                        detail=judge_detail,
+                        summary=f"derive returned {ckr_name(rv)}, an error of the module itself",
+                    )
+                )
             else:
                 records.append(
                     C.record_as(

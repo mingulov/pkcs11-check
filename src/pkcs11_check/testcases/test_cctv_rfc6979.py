@@ -6,8 +6,8 @@ derivation.  With P-256 the first k candidate has a 2^-32 chance of landing
 in the rejection zone; this vector was constructed to trigger exactly that.
 
 Most PKCS#11 modules use hardware or OS RNG nonces rather than RFC 6979, so
-the sign output is non-deterministic.  The signature mismatch is classified as
-xfail at the comparison point.  The PUBLIC KEY IMPORT + VERIFY path IS tested
+the sign output is non-deterministic.  Another signature is an xfail if it verifies
+with the public key, and a wrong result if not.  The PUBLIC KEY IMPORT + VERIFY path IS tested
 unconditionally and must succeed when ECDSA_SHA256 is available.
 
 Vector source: src/pkcs11_check/testcases/data/cctv/RFC6979/README.md
@@ -19,8 +19,10 @@ from __future__ import annotations
 from typing import Any, NoReturn
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 
-from pkcs11_check.classification import classify, fail_as, set_params, xfail_as
+from pkcs11_check.classification import fail_as, set_params, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -50,8 +52,10 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._local_verify import ecdsa_der_local, ecdsa_local
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_ec_private_key
+from pkcs11_check.testcases._well_formed import remembered_request
 from pkcs11_check.testcases.conftest import (
     import_ec_public_key_negotiated,
     is_known_error,
@@ -176,13 +180,14 @@ def test_rfc6979_ecdsa_verify(p11_raw_session: Any) -> None:
     pub_key = 0
     try:
         try:
-            pub_key = import_ec_public_key_negotiated(
-                rs,
-                ec_params=_EC_PARAMS,
-                ec_point=_EC_POINT_DER,
-                attrs={CKA_VERIFY: True},
-                purpose="CCTV RFC6979 P-256 public key import",
-            )
+            with remembered_request(rs.sh, "import", _EC_POINT_DER.hex()):
+                pub_key = import_ec_public_key_negotiated(
+                    rs,
+                    ec_params=_EC_PARAMS,
+                    ec_point=_EC_POINT_DER,
+                    attrs={CKA_VERIFY: True},
+                    purpose="CCTV RFC6979 P-256 public key import",
+                )
         except AssertionError as e:
             _skip_or_xfail_cctv_ec_import_reject(e, "P-256 public-key")
 
@@ -212,13 +217,50 @@ def test_rfc6979_ecdsa_verify(p11_raw_session: Any) -> None:
             destroy_quietly(rs.raw, rs.sh, pub_key)
 
 
+def _classify_other_signature(sig: bytes) -> NoReturn:
+    """A random nonce is allowed, and a signature that does not verify is not."""
+    label = "ECDSA_SHA256:sign (RFC6979 deterministic k)"
+    public_key = ec.EllipticCurvePublicNumbers(
+        int.from_bytes(_PUB_QX, "big"), int.from_bytes(_PUB_QY, "big"), ec.SECP256R1()
+    ).public_key()
+    raw = len(sig) == len(_EXPECTED_SIG)
+    if raw:
+        verified = ecdsa_local(public_key, _MSG, sig, hashes.SHA256(), len(_EXPECTED_R))
+    else:
+        verified = ecdsa_der_local(public_key, _MSG, sig, hashes.SHA256())
+    if not verified:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation="C_Sign",
+            mechanism="CKM_ECDSA_SHA256",
+            expected="a signature that the public key of the vector verifies",
+            actual=f"{len(sig)} bytes",
+            summary=f"{label}: the signature does not verify with the public key of the vector",
+        )
+    if raw:
+        summary = "Module does not use RFC 6979 deterministic k"
+    else:
+        summary = "Module returns the signature in DER, and not as the raw r || s of PKCS#11"
+    xfail_as(
+        "honest_deviation",
+        kind="crypto",
+        label=label,
+        operation="C_Sign",
+        mechanism="CKM_ECDSA_SHA256",
+        summary=f"{summary} (got {sig.hex()[:32]}..., expected {_EXPECTED_SIG.hex()[:32]}...)",
+    )
+
+
 def test_rfc6979_ecdsa_sign_deterministic(p11_raw_session: Any, p11_config: Any) -> None:
     """Sign with the RFC 6979 private key and compare to the expected signature.
 
     The CCTV vector exercises the P-256 rejection-sampling path (first k
     candidate is in the rejection zone).  Only RFC 6979 implementations will
     produce the expected r||s bytes.  All others will produce a different but
-    mathematically valid signature - those runs are marked xfail.
+    mathematically valid signature - those runs are marked xfail.  A signature that
+    does not verify with the public key of the vector is a wrong result.
     """
     rs = p11_raw_session
     if not rs.has_mechanism("ECDSA_SHA256"):
@@ -229,15 +271,16 @@ def test_rfc6979_ecdsa_sign_deterministic(p11_raw_session: Any, p11_config: Any)
     try:
         try:
             # Routes through provision_ec_private_key (create or unwrap depending on module).
-            priv_key = provision_ec_private_key(
-                rs,
-                p11_config,
-                ec_params=_EC_PARAMS,
-                value=_PRIV_D,
-                key_type=CKK_EC,
-                attrs={CKA_SIGN: True},
-                label="cctv RFC6979 ECDSA KAT",
-            )
+            with remembered_request(rs.sh, "import", "private", _EC_POINT_DER.hex()):
+                priv_key = provision_ec_private_key(
+                    rs,
+                    p11_config,
+                    ec_params=_EC_PARAMS,
+                    value=_PRIV_D,
+                    key_type=CKK_EC,
+                    attrs={CKA_SIGN: True},
+                    label="cctv RFC6979 ECDSA KAT",
+                )
         except AssertionError as e:
             _skip_or_xfail_cctv_ec_import_reject(e, "P-256 private-key")
 
@@ -251,17 +294,7 @@ def test_rfc6979_ecdsa_sign_deterministic(p11_raw_session: Any, p11_config: Any)
             )
             raise
         if sig != _EXPECTED_SIG:
-            classify(
-                "honest_deviation",
-                kind="crypto",
-                label="ECDSA_SHA256:sign (RFC6979 deterministic k)",
-                operation="C_Sign",
-                mechanism="CKM_ECDSA_SHA256",
-                summary=(
-                    "Module does not use RFC 6979 deterministic k "
-                    f"(got {sig.hex()[:32]}..., expected {_EXPECTED_SIG.hex()[:32]}...)"
-                ),
-            )
+            _classify_other_signature(sig)
     finally:
         if priv_key:
             destroy_quietly(rs.raw, rs.sh, priv_key)

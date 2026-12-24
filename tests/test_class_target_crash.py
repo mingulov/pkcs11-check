@@ -27,7 +27,7 @@ from pkcs11_check.core._unit_discovery import (
     discover_auto_isolation_units,
     discover_pytest_units,
 )
-from pkcs11_check.core._unit_tests import session_cut_off
+from pkcs11_check.core._unit_tests import DeathCount, session_cut_off
 from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.file_runner import run_isolated_pytest_units
 from tests._child_crash import CRASH
@@ -655,8 +655,59 @@ def test_the_crashes_of_a_file_are_counted_in_one_pass() -> None:
     )
     state.process_observations = processes
     results.append(FileRunResult("test_b.py::test_0", "crashed", -6, 1.0))  # another file
-    assert _count_test_level_crashes_for_file(state, file_key) == 5
+    assert _count_test_level_crashes_for_file(state, file_key) == DeathCount(own=5)
     assert processes.passes == 1
     state.results = results[5:]  # no crash: nothing to look up
-    assert _count_test_level_crashes_for_file(state, file_key) == 0
+    assert _count_test_level_crashes_for_file(state, file_key) == DeathCount()
     assert processes.passes == 1
+
+
+_SECOND_IN_A_PROCESS = """
+import time
+
+import pytest
+
+_calls = []
+
+
+@pytest.mark.parametrize("n", range(7))
+def test_n(n):
+    _calls.append(n)
+    if n == {hang}:
+        time.sleep(60)
+    if len(_calls) == 2:
+        {crash}
+"""
+
+
+@pytest.mark.parametrize("hang", [None, 0], ids=["crashes", "after-a-timeout"])
+def test_a_crash_that_no_test_does_alone_does_not_end_the_file(
+    tmp_path: Path, hang: int | None
+) -> None:
+    # A module that dies on its n-th call in a process: every test passes on its own, so a
+    # process for each test gives them all a result. The crash limit must not take that away.
+    path = tmp_path / "test_product.py"
+    path.write_text(_SECOND_IN_A_PROCESS.format(crash=CRASH, hang=hang), encoding="utf-8")
+    assert _run(tmp_path, str(path), timeout=3 if hang == 0 else 30, max_crashes_per_file=2) == 1
+    summary = _summary(tmp_path)
+    assert summary.get("crash_limited", 0) == 0 and _not_run(tmp_path) == []
+    # Each death is one finding: the file does not get one more entry of its own.
+    died = summary["crashed"] + summary.get("timeout", 0)
+    assert died == 2 and summary["passed"] == (6 if hang == 0 else 7)
+    assert summary["total"] == died + summary["passed"]
+    assert len(_named(tmp_path, "crashed")) == (1 if hang == 0 else 2)
+
+
+@pytest.mark.parametrize("name", ["tc11-valid", "/b"])
+def test_the_console_names_the_test_that_crashed(tmp_path: Path, name: str) -> None:
+    # A test id has brackets, which the console must not read as its own markup.
+    path = tmp_path / "test_product.py"
+    path.write_text(
+        "import pytest\n\n\n"
+        f"@pytest.mark.parametrize('n', [0, 1], ids=['ok', '{name}'])\n"
+        f"def test_n(n):\n    if n:\n        {CRASH}\n",
+        encoding="utf-8",
+    )
+    output = io.StringIO()
+    assert _run(tmp_path, str(path), output=output) == 1
+    assert f"test_n[{name}]" in output.getvalue()

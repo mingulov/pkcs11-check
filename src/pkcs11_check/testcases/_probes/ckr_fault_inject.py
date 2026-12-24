@@ -7,17 +7,17 @@ injection probes -- forces a specific CK_RV on one function:
 
   ``"inject_device_removed_on_encrypt"`` -- generate an AES key, C_EncryptInit, then C_Encrypt
       must surface the injected CKR_DEVICE_REMOVED.  Emits ``OK:DEVICE_REMOVED`` / ``FAIL:no_error``
-      / ``OTHER:0x{rv:08x}`` (setup failures -> ``SETUP_XFAIL:...``).
+      / ``OTHER:0x{rv:08x}`` (setup failures -> ``SETUP_REFUSED:...``).
   ``"inject_device_error_on_sign"`` -- generate an RSA keypair, C_SignInit, then C_Sign must
       surface the injected CKR_DEVICE_ERROR.  Emits ``OK:DEVICE_ERROR`` / ``FAIL:no_error`` /
-      ``OTHER:0x{rv:08x}`` (setup failures -> ``SETUP_XFAIL:...``).
+      ``OTHER:0x{rv:08x}`` (setup failures -> ``SETUP_REFUSED:...``).
   ``"inject_device_memory_on_generate_key"`` -- C_GenerateKey must surface the injected
       CKR_DEVICE_MEMORY.  Emits ``OK:DEVICE_MEMORY`` / ``FAIL:no_error`` / ``OTHER:0x{rv:08x}``.
   ``"proxy_loads_real_module"`` -- the proxy loads the real module and lists slots.  Emits
       ``OK:{n}_slots``.  Runs at ``Level.INIT`` (C_Initialize + slot list only, no session/login --
       the legacy child never opened a session).
   ``"proxy_encrypt_decrypt"`` -- full AES-ECB encrypt/decrypt roundtrip through the proxy.  Emits
-      ``OK:encrypt_decrypt_roundtrip`` (setup failure -> ``SETUP_XFAIL:...``).
+      ``OK:encrypt_decrypt_roundtrip`` (setup failure -> ``SETUP_REFUSED:...``).
 
 The fault-proxy reads its delegation + injection config from the environment as it loads, which
 happens inside ``probe_main``'s ``from_lib`` -- *before* ``_run``.  So ``PKCS11_REAL_MODULE`` (and,
@@ -38,7 +38,7 @@ parent-side ``in stdout`` checks):
   ``OTHER:0x{rv:08x}``              -- some other CK_RV
   ``OK:{n}_slots``                  -- proxy slot delegation
   ``OK:encrypt_decrypt_roundtrip``  -- proxy AES roundtrip
-  ``SETUP_XFAIL:...``               -- a setup step cleanly failed
+  ``SETUP_REFUSED:...``               -- a setup step cleanly failed
 
 Required ``extra`` keys:
   ``"probe"``       -- one of the dispatch keys above.
@@ -62,7 +62,7 @@ from typing import Any
 from pkcs11_check.raw.bootstrap import get_slot_ids
 from pkcs11_check.raw.pack import attr_ulong, mech_simple, template
 from pkcs11_check.raw.recipes import gen_aes_key, gen_rsa_keypair
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -85,13 +85,13 @@ def _inject_device_removed_on_encrypt(ctx: ProbeContext) -> None:
     sh: int = ctx.sh
     try:
         key = gen_aes_key(ctx.raw, sh, 256)
-    except AssertionError as exc:
-        print(f"SETUP_XFAIL:C_GenerateKey for fault-injected encrypt failed: {exc}")
+    except CkrAssertionError as exc:
+        print(f"SETUP_REFUSED:C_GenerateKey:0x{exc.rv:08x}")
     else:
         mech = probe_block_cipher(ctx).packed()
         rv = ctx.raw.C_EncryptInit(sh, mech.byref(), key)
         if rv != CKR_OK:
-            print(f"SETUP_XFAIL:C_EncryptInit for fault injection failed: {ckr_name(rv)}")
+            print(f"SETUP_REFUSED:C_EncryptInit:0x{rv:08x}")
         else:
             data = (ctypes.c_ubyte * 16)(*([0] * 16))
             out_len = CK_ULONG(32)
@@ -111,13 +111,13 @@ def _inject_device_error_on_sign(ctx: ProbeContext) -> None:
     sh: int = ctx.sh
     try:
         _pub, priv = gen_rsa_keypair(ctx.raw, sh, 2048)
-    except AssertionError as exc:
-        print(f"SETUP_XFAIL:C_GenerateKeyPair for fault-injected sign failed: {exc}")
+    except CkrAssertionError as exc:
+        print(f"SETUP_REFUSED:C_GenerateKeyPair:0x{exc.rv:08x}")
     else:
         mech = mech_simple(CKM_SHA256_RSA_PKCS)
         rv = ctx.raw.C_SignInit(sh, mech.byref(), priv)
         if rv != CKR_OK:
-            print(f"SETUP_XFAIL:C_SignInit for fault injection failed: {ckr_name(rv)}")
+            print(f"SETUP_REFUSED:C_SignInit:0x{rv:08x}")
         else:
             data = (ctypes.c_ubyte * 4)(*b"test")
             sig_len = CK_ULONG(256)
@@ -159,8 +159,8 @@ def _proxy_encrypt_decrypt(ctx: ProbeContext) -> None:
     sh: int = ctx.sh
     try:
         key = gen_aes_key(ctx.raw, sh, 256)
-    except AssertionError as exc:
-        print(f"SETUP_XFAIL:C_GenerateKey for proxy roundtrip failed: {exc}")
+    except CkrAssertionError as exc:
+        print(f"SETUP_REFUSED:C_GenerateKey:0x{exc.rv:08x}")
     else:
         cipher = probe_block_cipher(ctx)
         ct = cipher.encrypt(ctx, key, b"\x00" * 16)

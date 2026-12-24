@@ -19,7 +19,7 @@ from pkcs11_check.raw.bootstrap import (
     login_user,
 )
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import attr_bool, attr_bytes, mech_simple, template
+from pkcs11_check.raw.pack import attr_bytes, template
 from pkcs11_check.raw.recipes import (
     create_object,
     decrypt_single,
@@ -29,6 +29,7 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     gen_aes_key,
     gen_ec_keypair,
+    gen_secret_key,
     read_attributes,
     sign_single,
     unwrap_key,
@@ -36,9 +37,8 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.recipes import (
     wrap_key as wrap_key_recipe,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CK_ULONG,
     CKA_CLASS,
     CKA_DERIVE,
@@ -112,7 +112,10 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
-from pkcs11_check.testcases.security.conftest import handle_child_provider_finding
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    handle_child_provider_finding,
+)
 from pkcs11_check.testcases.test_session_state_machine import (
     _assert_explicit_lifetime_attrs,
     _assert_old_private_handle_invalid,
@@ -950,7 +953,13 @@ class TestECDSATimingBasic:
         self,
         p11_raw_session: Any,
     ) -> None:
-        """ECDSA P-256 signing should have low timing variance."""
+        """ECDSA P-256 signing should have low timing variance.
+
+        Compares the middle half of the times with their median. A busy machine takes the
+        processor away for milliseconds in some calls, here in more than a tenth of them,
+        and mean and standard deviation then blame a correct module. Times that are far
+        off in fewer than a quarter of the calls are therefore not reported.
+        """
         import time
 
         rs = p11_raw_session
@@ -980,28 +989,26 @@ class TestECDSATimingBasic:
 
             import statistics
 
-            mean_t = statistics.mean(times)
-            stdev_t = statistics.stdev(times)
-            cv = stdev_t / mean_t if mean_t > 0 else 0
+            lower, usual, upper = statistics.quantiles(times, n=4)
+            spread = (upper - lower) / usual if usual > 0 else 0
 
-            # For very fast operations (<1ms), OS scheduling jitter dominates
-            # and CV can be high. This 100-sample CV heuristic is *informational
-            # only* -- a real Minerva-class leak (CVE-2019-13627, CVE-2023-6135)
-            # needs thousands of signatures + bimodal-distribution analysis. A
-            # high CV here is a flag for further investigation, not proof of a
-            # leak, so it must not gate the suite (catalog §F Timing tests).
-            if cv >= 1.0:
+            # This 100-sample heuristic is *informational only* -- a real Minerva-class
+            # leak (CVE-2019-13627, CVE-2023-6135) needs thousands of signatures +
+            # bimodal-distribution analysis. A wide spread here is a flag for further
+            # investigation, not proof of a leak, so it must not gate the suite
+            # (catalog §F Timing tests).
+            if spread >= 1.0:
                 from pkcs11_check.compliance import ComplianceLevel, note
 
                 note(
-                    f"ECDSA P-256 100-sample timing CV={cv:.3f} "
-                    f"(mean={mean_t * 1000:.2f}ms, stdev={stdev_t * 1000:.2f}ms) "
+                    f"ECDSA P-256 100-sample timing spread {spread:.3f} of the median "
+                    f"(quartiles {lower * 1000:.2f}ms, {usual * 1000:.2f}ms, "
+                    f"{upper * 1000:.2f}ms) "
                     "-- review with a full Minerva-style multi-thousand-sample "
                     "analysis to confirm or rule out a timing leak",
                     ComplianceLevel.NOT_RECOMMENDED,
-                    reference="CVE-2019-13627 / CVE-2023-6135 (Minerva). 100-"
-                    "sample CV is environment-sensitive (OS scheduling jitter "
-                    "alone can push CV past 1.0 on shared runners).",
+                    reference="CVE-2019-13627 / CVE-2023-6135 (Minerva). The spread of "
+                    "100 samples also depends on the environment.",
                 )
                 classify(
                     "honest_deviation",
@@ -1009,9 +1016,9 @@ class TestECDSATimingBasic:
                     label="ECDSA timing variance (Minerva sanity)",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
-                    summary=f"ECDSA timing CV={cv:.3f} -- informational, needs deeper "
-                    "Minerva analysis to confirm leak",
-                    detail={"channel": "timing", "cv": round(cv, 3), "samples": 100},
+                    summary=f"ECDSA timing spread {spread:.3f} of the median -- informational, "
+                    "varies with machine load; needs deeper Minerva analysis to confirm a leak",
+                    detail={"channel": "timing", "spread": round(spread, 3), "samples": 100},
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1111,8 +1118,8 @@ class TestBoundaryLengthCrypto:
                         "wrong_result",
                         kind="crypto",
                         label="RSA-2048 PKCS#1 encrypt output length",
-                        actual=len(ct),
-                        expected=256,
+                        actual=f"{len(ct)} bytes",
+                        expected="256 bytes",
                         summary="RSA-2048 ciphertext is not 256 bytes",
                     )
 
@@ -1208,21 +1215,9 @@ class TestWrapUnsupportedMechanismRegression:
             attrs={CKA_WRAP: True, CKA_UNWRAP: True},
         )
         # 3DES keygen uses CKM_DES3_KEY_GEN with no CKA_VALUE_LEN
-        des3_tmpl = template(
-            attr_bool(CKA_EXTRACTABLE, True),
-            attr_bool(CKA_SENSITIVE, False),
+        des3_key = gen_secret_key(
+            rs.raw, rs.sh, CKM_DES3_KEY_GEN, {CKA_EXTRACTABLE: True, CKA_SENSITIVE: False}
         )
-        des3_mech = mech_simple(CKM_DES3_KEY_GEN)
-        des3_h = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(
-            rs.sh,
-            des3_mech.byref(),
-            des3_tmpl.ptr,
-            des3_tmpl.count,
-            byref(des3_h),
-        )
-        expect_rv(rv, CKR_OK)
-        des3_key = des3_h.value
 
         try:
             try:
@@ -1269,7 +1264,6 @@ class TestDecryptCrashRegression:
                 "probe": "rsa_encrypt_decrypt",
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1285,8 +1279,8 @@ class TestDecryptCrashRegression:
             mechanism="CKM_RSA_PKCS",
         ):
             return
-        assert rc == 0, f"RSA encrypt/decrypt crashed (rc={rc}): {err}"
-        assert "OK:" in out or "ERROR:" in out
+        assert_subprocess_no_crash(rc, out, err, context="RSA encrypt/decrypt roundtrip")
+        assert "OK:" in out, f"the probe did not finish the roundtrip: {out[-300:]}"
 
 
 class TestMutexDeadlockRegression:

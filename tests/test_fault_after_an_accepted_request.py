@@ -1,0 +1,441 @@
+"""A device or general error is a contradiction once the module accepted the same request."""
+
+from __future__ import annotations
+
+import ctypes
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification
+from pkcs11_check.raw import known_state
+from pkcs11_check.raw import rv as raw_rv
+from pkcs11_check.raw.types_std import (
+    CKA_LABEL,
+    CKM_AES_ECB,
+    CKM_ECDSA,
+    CKM_RSA_PKCS_OAEP,
+    CKM_SHA256_HMAC,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_REMOVED,
+    CKR_GENERAL_ERROR,
+    CKR_MECHANISM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
+)
+from pkcs11_check.testcases import conftest, test_cctv_ed25519, test_cctv_mldsa, test_cctv_rfc6979
+from pkcs11_check.testcases._key_pairs import KeyUse, reset_key_pair_cache
+from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases.ckr import test_ckr_decrypt, test_ckr_encrypt, test_ckr_verify
+
+P256 = bytes.fromhex("06082a8648ce3d030107")
+ED25519 = bytes.fromhex("06032b6570")
+SESSION = 77
+FAULTS = [int(CKR_DEVICE_ERROR), int(CKR_GENERAL_ERROR)]
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(raw_rv, "ever_accepted", type(raw_rv.ever_accepted)())
+    monkeypatch.setattr(raw_rv, "_request_log", None)
+    monkeypatch.setitem(known_state.sessions, SESSION, (0, True))
+    raw_rv.last_call.seen = None
+    reset_key_pair_cache()
+    classification.clear()
+    yield
+    raw_rv.last_call.seen = None
+    reset_key_pair_cache()
+    classification.clear()
+
+
+class _Token:
+    """A token that makes keys until ``rv`` is set."""
+
+    def __init__(self) -> None:
+        self.rv = int(CKR_OK)
+        self.raw = SimpleNamespace(
+            C_GenerateKey=self._make,
+            C_GenerateKeyPair=self._make,
+            C_CreateObject=self._make,
+            C_DestroyObject=lambda *_args: 0,
+            available_function_names=lambda: frozenset({"C_CreateObject"}),
+        )
+        self.sh = SESSION
+        self.slot_id = 0
+
+    def _make(self, *args: Any) -> int:
+        if self.rv == CKR_OK:
+            for each in args[-2:]:
+                if hasattr(each, "_obj") and isinstance(each._obj, ctypes.c_ulong):
+                    each._obj.value = 5
+        return self.rv
+
+    def has_mechanism(self, _name: str) -> bool:
+        return True
+
+    def has_mechanism_flag(self, _name: str, _flag: int) -> bool:
+        return True
+
+
+GENERATORS: dict[str, Callable[[Any], object]] = {
+    "AES": lambda rs: conftest.gen_aes_key_or_xfail(rs, 256),
+    "AES trial": conftest.require_operational_aes_keygen,
+    "RSA": lambda rs: conftest.gen_rsa_keypair_or_xfail(rs, 2048),
+    "RSA one use": lambda rs: conftest.gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN),
+    "EC": lambda rs: conftest.gen_ec_keypair_or_xfail(rs, P256),
+    "Edwards": lambda rs: conftest.gen_edwards_keypair_or_xfail(rs, ED25519),
+}
+
+
+def _judged(call: Callable[[], object]) -> str:
+    try:
+        call()
+    except pytest.skip.Exception:
+        return "skip"
+    except pytest.xfail.Exception:
+        return "xfail"
+    except pytest.fail.Exception:
+        return "fail"
+    return "pass"
+
+
+def _is_the_contradiction() -> None:
+    record = classification.get_records()[-1]
+    assert (record.reason, record.kind) == ("self_contradiction", "lifecycle")
+    assert "accepted the same request earlier" in (record.summary or "")
+
+
+@pytest.mark.parametrize("name", GENERATORS)
+@pytest.mark.parametrize("rv", FAULTS)
+def test_generator_that_worked_before(name: str, rv: int) -> None:
+    token = _Token()
+    token.rv = rv
+    assert _judged(lambda: GENERATORS[name](token)) == "xfail", "the first answer"
+    token.rv = int(CKR_OK)
+    assert _judged(lambda: GENERATORS[name](token)) == "pass"
+    token.rv = rv
+    assert _judged(lambda: GENERATORS[name](token)) == "fail"
+    _is_the_contradiction()
+
+
+def test_ml_dsa_generator_that_worked_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = _Token()
+    monkeypatch.setattr(test_cctv_mldsa, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(test_cctv_mldsa, "sign_single", lambda *_args: pytest.skip("made"))
+    name, vector = test_cctv_mldsa._ALL_VECTORS[0]
+
+    def test() -> None:
+        test_cctv_mldsa.test_cctv_mldsa_sign_verify(token, name, vector)
+
+    token.rv = int(CKR_GENERAL_ERROR)
+    assert _judged(test) == "xfail", "the first answer"
+    token.rv = int(CKR_OK)
+    assert _judged(test) == "skip"
+    token.rv = int(CKR_GENERAL_ERROR)
+    assert _judged(test) == "fail"
+    _is_the_contradiction()
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_another_request_was_accepted_before(rv: int) -> None:
+    token = _Token()
+    conftest.gen_aes_key_or_xfail(token, 128)
+    conftest.gen_rsa_keypair_or_xfail(token, 2048)
+    conftest.gen_ec_keypair_or_xfail(token, P256)
+    token.rv = rv
+
+    for other in (
+        lambda: conftest.gen_aes_key_or_xfail(token, 256),
+        lambda: conftest.gen_rsa_keypair_or_xfail(token, 3072),
+        lambda: conftest.gen_ec_keypair_or_xfail(token, bytes.fromhex("06052b81040022")),
+    ):
+        assert _judged(other) == "xfail"
+
+
+def test_what_may_be_a_reason_is_not_the_same_request() -> None:
+    """The same rule as for a refusal: another session, an unknown one, or a name."""
+    token = _Token()
+    named = {CKA_LABEL: b"name"}
+    conftest.gen_aes_key_or_xfail(token, 128)
+    conftest.gen_aes_key_or_xfail(token, 128, named)
+    token.rv = int(CKR_DEVICE_ERROR)
+    assert _judged(lambda: conftest.gen_aes_key_or_xfail(token, 128, named)) == "xfail"
+    known_state.sessions[SESSION] = (0, False)
+    assert _judged(lambda: conftest.gen_aes_key_or_xfail(token, 128)) == "xfail"
+    del known_state.sessions[SESSION]
+    assert _judged(lambda: conftest.gen_aes_key_or_xfail(token, 128)) == "xfail"
+    known_state.sessions[SESSION] = (0, True)
+    assert _judged(lambda: conftest.gen_aes_key_or_xfail(token, 128)) == "fail"
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_public_key_import_that_worked_before(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    token = _Token()
+
+    def import_key(*_args: Any, **_kwargs: Any) -> int:
+        raw_rv.expect_rv(token.rv, CKR_OK, operation="C_CreateObject")
+        return 5
+
+    for module in (test_cctv_rfc6979, test_ckr_verify):
+        monkeypatch.setattr(module, "import_ec_public_key_negotiated", import_key)
+        monkeypatch.setattr(module, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(test_cctv_rfc6979, "verify_single", lambda *_args: True)
+    monkeypatch.setattr(test_ckr_verify, "_verify_init_or_classify", lambda *_a, **_k: None)
+    monkeypatch.setattr(test_ckr_verify, "_control_verify_or_classify", lambda *_a, **_k: None)
+    token.raw.C_Verify = lambda *_args: 0
+
+    verify = test_ckr_verify.TestVerifyErrors()
+    for test in (
+        lambda: test_cctv_rfc6979.test_rfc6979_ecdsa_verify(token),
+        lambda: verify.test_ecdsa_fixed_vector_shorter_even_encoding_verifies(token),
+    ):
+        token.rv = rv
+        assert _judged(test) == "xfail", "the first answer"
+        token.rv = int(CKR_OK)
+        assert _judged(test) == "pass"
+        token.rv = rv
+        assert _judged(test) == "fail"
+        _is_the_contradiction()
+
+
+def _start(function: str, mechanism: int, rv: int, *, whole: bool = True) -> None:
+    """Let the call layer see a start that returned ``rv``."""
+    asked = raw_rv.Asked(
+        function, int(mechanism), (("key",),), (), (("state",),) if whole else (), has_data=True
+    )
+    if rv == CKR_OK:
+        raw_rv.note_accepted(asked)
+    raw_rv.last_call.seen = (asked, rv)
+
+
+@pytest.mark.parametrize("rv", [*FAULTS, int(CKR_MECHANISM_INVALID)])
+def test_start_that_worked_before(rv: int) -> None:
+    token = _Token()
+
+    def judge(answer: int = rv, *, whole: bool = True) -> str:
+        _start("C_EncryptInit", CKM_AES_ECB, answer, whole=whole)
+        return _judged(lambda: judge_valid_start(token, answer, "C_EncryptInit", CKM_AES_ECB))
+
+    assert judge() == "xfail", "the first answer"
+    assert judge(int(CKR_OK)) == "pass"
+    assert judge(whole=False) == "xfail", "not enough is known about the request"
+    assert judge(int(CKR_DEVICE_REMOVED)) == "xfail"
+    assert judge() == "fail"
+    _is_the_contradiction()
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_other_starts_that_worked_before(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    token = _Token()
+    answer = rv
+
+    def start(function: str, mechanism: int) -> Callable[..., int]:
+        def call(*_args: Any) -> int:
+            _start(function, mechanism, answer)
+            return answer
+
+        return call
+
+    token.raw.C_DecryptInit = start("C_DecryptInit", int(CKM_RSA_PKCS_OAEP))
+    token.raw.C_VerifyInit = start("C_VerifyInit", int(CKM_ECDSA))
+    monkeypatch.setattr(test_ckr_decrypt, "gen_rsa_keypair_or_xfail", lambda *_args: (1, 2))
+    monkeypatch.setattr(test_ckr_decrypt, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(test_ckr_decrypt, "assert_ckr", lambda *_args: None)
+    token.raw.C_Decrypt = lambda *_args: 0x40
+    mechanism = SimpleNamespace(byref=lambda: None)
+
+    for test in (
+        lambda: test_ckr_decrypt.TestDecryptDataErrors().test_rsa_oaep_garbage(token, False),
+        lambda: test_ckr_verify._verify_init_or_classify(token, mechanism, 1, label="control"),
+    ):
+        answer = rv
+        assert _judged(test) == "xfail", "the first answer"
+        answer = int(CKR_OK)
+        assert _judged(test) == "pass"
+        answer = rv
+        assert _judged(test) == "fail"
+        _is_the_contradiction()
+
+
+@pytest.mark.parametrize("function", ["C_EncryptInit", "C_DecryptInit"])
+def test_key_that_was_just_made_does_not_exist(
+    monkeypatch: pytest.MonkeyPatch, function: str
+) -> None:
+    """The module returned that handle one call before."""
+    token = _Token()
+    setattr(token.raw, function, lambda *_args: int(CKR_OBJECT_HANDLE_INVALID))
+    module: Any = test_ckr_encrypt if function == "C_EncryptInit" else test_ckr_decrypt
+    monkeypatch.setattr(module, "gen_aes_key_or_xfail", lambda *_args, **_kwargs: 5)
+    monkeypatch.setattr(module, "destroy_quietly", lambda *_args: None)
+
+    if function == "C_EncryptInit":
+        outcome = _judged(
+            lambda: test_ckr_encrypt.TestEncryptDataErrors().test_ecb_non_aligned(token, False, 15)
+        )
+    else:
+        outcome = _judged(
+            lambda: test_ckr_decrypt.TestDecryptDataErrors().test_ecb_ciphertext_not_aligned(
+                token, False, 15
+            )
+        )
+
+    assert outcome == "fail"
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("self_contradiction", function)
+
+
+def test_generation_does_not_use_a_handle() -> None:
+    token = _Token()
+    answer = int(CKR_OBJECT_HANDLE_INVALID)
+    assert _judged(lambda: judge_valid_start(token, answer, "C_GenerateKey", 0x1080)) == "xfail"
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_other_import_that_worked_before(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    token = _Token()
+
+    def import_key(*_args: Any, **_kwargs: Any) -> int:
+        raw_rv.expect_rv(token.rv, CKR_OK, operation="C_CreateObject")
+        return 5
+
+    monkeypatch.setattr(test_cctv_ed25519, "_der_point", {"ed25519": False})
+    monkeypatch.setattr(test_cctv_ed25519, "provision_public_key", import_key)
+    monkeypatch.setattr(test_cctv_rfc6979, "provision_ec_private_key", import_key)
+    for module in (test_cctv_ed25519, test_cctv_rfc6979):
+        monkeypatch.setattr(module, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(
+        test_cctv_ed25519, "verify_eddsa_signature_with_supported_params", lambda *_a, **_k: True
+    )
+    monkeypatch.setattr(
+        test_cctv_rfc6979, "sign_single", lambda *_args: test_cctv_rfc6979._EXPECTED_SIG
+    )
+
+    def vector(key: str) -> dict[str, Any]:
+        return {"number": 1, "key": key * 32, "sig": "00" * 64, "msg": "m", "flags": None}
+
+    tests: list[tuple[Callable[[], object], Callable[[], object] | None]] = [
+        (
+            lambda: test_cctv_ed25519.test_ed25519_cctv(vector("11"), token, None),
+            lambda: test_cctv_ed25519.test_ed25519_cctv(vector("22"), token, None),
+        ),
+        (lambda: test_cctv_rfc6979.test_rfc6979_ecdsa_sign_deterministic(token, None), None),
+    ]
+    for test, with_another_key in tests:
+        token.rv = rv
+        assert _judged(test) == "xfail", "the first answer"
+        token.rv = int(CKR_OK)
+        assert _judged(test) == "pass"
+        token.rv = rv
+        assert _judged(test) == "fail"
+        _is_the_contradiction()
+        assert with_another_key is None or _judged(with_another_key) == "xfail"
+
+
+MAC_ANSWERS = [*FAULTS, int(CKR_MECHANISM_INVALID), int(CKR_OBJECT_HANDLE_INVALID)]
+
+
+@pytest.mark.parametrize("rv", MAC_ANSWERS)
+def test_mac_start_that_worked_for_the_correct_tag(rv: int) -> None:
+    """The start for the next tag asks for the same thing, with the same key."""
+    mac = next(mac for mac in test_ckr_verify._MACS if mac.name == "SHA256_HMAC")
+    token = _Token()
+    starts: list[int] = []
+
+    def start(*_args: Any) -> int:
+        starts.append(1)
+        return int(CKR_OK) if len(starts) == 1 else rv
+
+    token.raw.C_VerifyInit = start
+    token.raw.C_Verify = lambda *_args: int(CKR_OK)
+    test = test_ckr_verify.TestVerifyErrors().test_mac_with_another_length
+
+    assert _judged(lambda: test(token, False, mac, False)) == "fail"
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("self_contradiction", "C_VerifyInit")
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_mac_start_that_worked_in_another_test(rv: int) -> None:
+    def judge(answer: int) -> str:
+        _start("C_VerifyInit", CKM_SHA256_HMAC, answer)
+        return _judged(
+            lambda: test_ckr_verify._judge_control(
+                answer, label="tag", operation="C_VerifyInit", mechanism="CKM_SHA256_HMAC"
+            )
+        )
+
+    assert judge(rv) == "xfail", "the first answer"
+    assert judge(int(CKR_OK)) == "pass"
+    assert judge(rv) == "fail"
+    _is_the_contradiction()
+
+
+def test_verify_start_does_not_know_the_new_key() -> None:
+    token = _Token()
+    token.raw.C_VerifyInit = lambda *_args: int(CKR_OBJECT_HANDLE_INVALID)
+    mechanism = SimpleNamespace(byref=lambda: None)
+    assert (
+        _judged(
+            lambda: test_ckr_verify._verify_init_or_classify(token, mechanism, 1, label="control")
+        )
+        == "fail"
+    )
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_ecdsa_signature_that_was_made_before(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    token = _Token()
+    answer = rv
+
+    def sign(*_args: Any) -> bytes:
+        raw_rv.expect_rv(answer, CKR_OK, operation="C_SignInit")
+        return b""
+
+    monkeypatch.setattr(test_ckr_verify, "import_ec_private_key_negotiated", lambda *_a, **_k: 1)
+    monkeypatch.setattr(test_ckr_verify, "gen_ec_keypair_or_xfail", lambda *_args: (1, 2))
+    monkeypatch.setattr(test_ckr_verify, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(test_ckr_verify, "sign_single", sign)
+    verify = test_ckr_verify.TestVerifyErrors()
+    for test in (
+        lambda: verify.test_ecdsa_fixed_vector_sign_returns_exact_width(token),
+        lambda: verify.test_ecdsa_overlong_zero_padded_halves(token, False, 1),
+    ):
+        answer = rv
+        assert _judged(test) == "xfail", "the first answer"
+        monkeypatch.setattr(
+            test_ckr_verify, "sign_single", lambda *_args: test_ckr_verify._QC5A_SIG_FULL
+        )
+        monkeypatch.setattr(
+            test_ckr_verify,
+            "assert_exact_dss_width_or_classify",
+            lambda *_a, **_k: pytest.skip("made"),
+        )
+        monkeypatch.setattr(
+            test_ckr_verify, "parse_raw_dss_or_classify", lambda *_a, **_k: pytest.skip("made")
+        )
+        assert _judged(test) == "skip"
+        monkeypatch.setattr(test_ckr_verify, "sign_single", sign)
+        assert _judged(test) == "fail"
+        _is_the_contradiction()
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_largest_counter_that_was_accepted_before(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    token = _Token()
+    answer = rv
+    token.raw.C_EncryptInit = lambda *_args: answer
+    token.raw.C_Encrypt = lambda *_args: pytest.skip("started")
+    monkeypatch.setattr(test_ckr_encrypt, "gen_aes_key_or_xfail", lambda *_a, **_k: 5)
+    monkeypatch.setattr(test_ckr_encrypt, "destroy_quietly", lambda *_args: None)
+
+    def test() -> None:
+        test_ckr_encrypt.TestEncryptDataErrors().test_ctr_counter_overflow(token, False)
+
+    assert _judged(test) == "xfail", "the first answer"
+    answer = int(CKR_OK)
+    assert _judged(test) == "skip"
+    answer = rv
+    assert _judged(test) == "fail"
+    _is_the_contradiction()

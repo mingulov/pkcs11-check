@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -18,6 +18,7 @@ from pkcs11_check.core._report_writers import (
     _junit_sanitize_xml_text,
     _junit_unique_identity,
 )
+from pkcs11_check.core.request_history import corrected_outcome
 from pkcs11_check.core.run_metrics import MERGE_FAILURE_OUTCOMES
 from pkcs11_check.core.shard_plan import ShardPlan
 
@@ -28,12 +29,23 @@ class CaseReport:
     def __init__(self) -> None:
         self.outcomes: dict[str, str] = {}
         self.details: dict[str, str] = {}
+        self._unproven: dict[str, str] = {}
 
     def accept(self, ledger: Mapping[str, str], *, completed: bool) -> None:
         # An incomplete worker can contribute a finding, never clean credit.
         for nodeid, outcome in ledger.items():
             if completed or outcome in MERGE_FAILURE_OUTCOMES:
                 self.outcomes[nodeid] = outcome
+            else:
+                self._unproven[nodeid] = outcome
+
+    def correct(self, corrected: Mapping[str, Collection[str]]) -> None:
+        """Take over the failures that only the comparison of the shards has shown."""
+        for nodeid, phases in corrected.items():
+            before = self.outcomes.get(nodeid, self._unproven.get(nodeid))
+            after = corrected_outcome(before, phases)
+            if after is not None and after != before:
+                self.outcomes[nodeid] = after
 
     def observe_vector(self, nodeid: str, row: Mapping[str, Any]) -> None:
         """Consume the very same audited rows as vector-coverage.jsonl."""

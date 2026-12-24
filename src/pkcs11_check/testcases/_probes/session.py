@@ -50,6 +50,7 @@ from pkcs11_check.core.cleanup_evidence import (
     record_cleanup_outcome,
 )
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.raw import without_login, write_protection
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
@@ -58,7 +59,7 @@ from pkcs11_check.raw.bootstrap import (
     open_session,
     resolve_slot_id,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM_INFO,
     CK_MECHANISM_TYPE,
@@ -76,6 +77,9 @@ from pkcs11_check.testcases._probes._emit import (
     emit_rv_trace,
     flush_probe_sidecar,
     mark_python_finalized,
+    note_call_begins,
+    note_call_returned,
+    note_probe_phase,
     probe_coverage_receipt,
     rv_trace_enabled,
     rv_trace_maxlen,
@@ -249,6 +253,22 @@ def _snapshot_legacy_coverage(raw: RawPKCS11) -> _LegacyCoverageSnapshot:
     )
 
 
+def _note_each_call(raw: RawPKCS11) -> None:
+    """Let the parent see when a call began, so that slow calls are not taken for a hang."""
+    call = getattr(raw, "_call", None)
+    if call is None:
+        return
+
+    def noted(name: str, *args: Any) -> Any:
+        note_call_begins()
+        try:
+            return call(name, *args)
+        finally:
+            note_call_returned()
+
+    setattr(raw, "_call", noted)
+
+
 class _ProbeTeardown:
     """Idempotent child teardown: snapshot legacy, close/finalize, write once -- at most once.
 
@@ -367,6 +387,18 @@ def _emit_refused_call(raw: RawPKCS11, slot_id: int | None, exc: CkrAssertionErr
     print(refused_call_line(exc, offered), flush=True)
 
 
+def _report_refused_start(function: str, exc: CkrAssertionError) -> None:
+    """Tell the parent that the module refused a call that every probe needs.
+
+    A number that is no CK_RV is not a refusal: the child names the call and ends with the error,
+    so that every parent fails, also one that knows only the text of a refusal.
+    """
+    if is_undefined_ckr(exc.rv):
+        print(f"SETUP_REFUSED:{function}:0x{exc.rv:08x}", flush=True)
+        raise exc
+    print(f"SETUP_XFAIL:{function} rejected with {ckr_name(exc.rv)}")
+
+
 def probe_main(
     run_fn: Callable[[ProbeContext, dict[str, Any]], None],
     *,
@@ -379,7 +411,8 @@ def probe_main(
     I3 — PIN travels only via _P11CHECK_PIN env var; never serialised into params/argv.
          C_Login is skipped when the env var is absent.
     I4 — child never calls classify()/fail_as()/xfail_as(); a clean setup failure
-         prints SETUP_XFAIL:<reason> to stdout and exits 0. A wrong
+         prints SETUP_XFAIL:<reason> to stdout and exits 0; an undefined code
+         prints SETUP_REFUSED:<function>:<code> and exits 1. A wrong
          configured PIN (B5a: operator config, never not_operational)
          prints HARNESS_ERROR: and exits 1, so the parent raises one
          harness_error fail instead of xfail.
@@ -394,12 +427,15 @@ def probe_main(
     # reads its absence as 'the module terminated the process from inside a PKCS#11
     # call', so a load failure here must not look the same as one.
     atexit.register(mark_python_finalized)
+    note_probe_phase("setup")
     # SECOND, before any provider call: the child's own launch record, so a
     # supervisor that dies before its parent-side note flushes still leaves
     # this launch attributable (#88R23-1). After the atexit registration so
     # a fail-closed spawn refusal still finalizes (Python-level death, not
     # a module termination).
     note_own_probe_spawn()
+    write_protection.tell_parent()
+    without_login.configured(pin=without_login.NO_PIN_ENV not in os.environ, telling=True)
     params = ProbeParams.load(sys.argv[1])
     requested_interface = getattr(params, "interface", None)
     interface = requested_interface or "auto"
@@ -407,6 +443,8 @@ def probe_main(
         raw = RawPKCS11.from_lib(params.module_path)
     else:
         raw = RawPKCS11.from_lib(params.module_path, interface=interface)
+
+    _note_each_call(raw)
 
     # Enable RV trace before any C_* calls so initialisation appears in the trace (I7).
     # The atexit handler is registered first; atexit is LIFO so it fires *after* the
@@ -431,6 +469,7 @@ def probe_main(
         )
 
         if level == Level.LOAD:
+            note_probe_phase("call")
             run_fn(ctx, params.extra)
             return
 
@@ -444,11 +483,12 @@ def probe_main(
             rv = raw.C_Initialize(None)
             expect_rv(rv, CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED)
         except CkrAssertionError as exc:
-            print(f"SETUP_XFAIL:C_Initialize rejected with {ckr_name(exc.rv)}")
+            _report_refused_start("C_Initialize", exc)
             return
         teardown.initialized = True
 
         if level == Level.INIT:
+            note_probe_phase("call")
             run_fn(ctx, params.extra)
             return
 
@@ -459,7 +499,7 @@ def probe_main(
         try:
             slots = get_slot_ids(raw)
         except CkrAssertionError as exc:
-            print(f"SETUP_XFAIL:C_GetSlotList rejected with {ckr_name(exc.rv)}")
+            _report_refused_start("C_GetSlotList", exc)
             return
         if not slots:
             print("SETUP_XFAIL:no slot with a present token")
@@ -475,7 +515,7 @@ def probe_main(
             # xfail: a yanked token or renumbering module explains it as
             # well as a harness bug, and the RV alone cannot establish
             # the cause -- explicit self-blame would be unsound.
-            print(f"SETUP_XFAIL:C_OpenSession rejected with {ckr_name(exc.rv)}")
+            _report_refused_start("C_OpenSession", exc)
             return
         teardown.sh = sh
         ctx.sh = sh
@@ -501,14 +541,17 @@ def probe_main(
                         # misleading probe_incomplete follow-on.
                         emit_harness_error(exc, phase="C_Login with configured PIN")
                         raise SystemExit(1) from None
-                    print(f"SETUP_XFAIL:C_Login rejected with {ckr_name(exc.rv)}")
+                    _report_refused_start("C_Login", exc)
                     return
 
+        note_probe_phase("call")
         run_fn(ctx, params.extra)
     except CkrAssertionError as exc:
-        _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
+        if not write_protection.tell_the_end(exc) and not without_login.tell_the_end(exc):
+            _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
         raise
     finally:
+        note_probe_phase("closing")
         # Do teardown in ordinary control flow: exceptions raised by atexit handlers do not
         # affect the child exit code, which would otherwise hide a Windows provider fault.
         teardown()

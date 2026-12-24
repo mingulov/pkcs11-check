@@ -11,9 +11,12 @@ A test of C_CreateObject or of a fixed value imports directly and does not use t
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable, Mapping
 from ctypes import byref
 from typing import Any, NoReturn
+
+import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, get_notes, note
@@ -26,9 +29,10 @@ from pkcs11_check.raw.recipes import (
     pack_attrs,
     told_attribute,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
+    CKA_ALLOWED_MECHANISMS,
     CKA_CLASS,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
@@ -49,14 +53,16 @@ from pkcs11_check.raw.types_std import (
     CKM_DES3_KEY_GEN,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_SHA224_KEY_GEN,
+    CKM_SHA256_HMAC,
     CKM_SHA256_KEY_GEN,
     CKM_SHA384_KEY_GEN,
     CKM_SHA512_KEY_GEN,
     CKM_SHA_1_KEY_GEN,
+    CKO_SECRET_KEY,
     CKR_OK,
 )
-from pkcs11_check.testcases._import_negotiation import IMPORT_STORAGE_SHAPE_REJECTS
-from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases._import_negotiation import create_object_negotiated
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal, refuses_import
 
 _KEYGEN = {
     int(key_type): int(mechanism)
@@ -72,6 +78,14 @@ _KEYGEN = {
         (CKK_SHA512_HMAC, CKM_SHA512_KEY_GEN),
     )
 }
+
+#: Extra attributes and key types of an HMAC-SHA256 key, in the order to try. Some modules need
+#: the list of allowed mechanisms, others refuse it.
+HMAC_SHA256_FORMS: tuple[tuple[dict[int, Any], int], ...] = tuple(
+    itertools.product(
+        ({CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC]}, {}), (CKK_SHA256_HMAC, CKK_GENERIC_SECRET)
+    )
+)
 
 #: Printed by a probe process that used a generated key, followed by the code of the refusal.
 _PROBE_PREFIX = "GENERATED_KEY:"
@@ -96,11 +110,29 @@ def import_refused(exc: BaseException) -> bool:
     )
 
 
+def _import(import_key: Callable[[], int]) -> int:
+    """``import_key()``, with a missing C_CreateObject as the refusal that it is.
+
+    The negotiated import skips the test then. That is too early here: a generated key may do.
+    """
+    try:
+        return import_key()
+    except pytest.skip.Exception as skipped:
+        refusal = skipped.__context__
+        if not isinstance(refusal, CkrAssertionError) or refusal.operation != "C_CreateObject":
+            raise
+    raise refusal
+
+
 def _note(rv: int) -> None:
     text = (
-        f"C_CreateObject refused a key that this test only needs ({ckr_name(rv)}): "
-        "it used a generated key of the same type, size and attributes instead"
+        f"C_CreateObject refused an object that this test only needs ({refusal_name(rv)}): "
+        "it used a generated key instead"
     )
+    _note_once(text)
+
+
+def _note_once(text: str) -> None:
     if all(each.description != text for each in get_notes()):
         note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_CreateObject")
 
@@ -153,8 +185,8 @@ def _report_size(mechanism: int, made: int, size: int) -> None:
         label="generated key size",
         operation="C_GenerateKey",
         mechanism=MECHANISM_NAMES.get(mechanism, f"0x{mechanism:08x}"),
-        expected=size,
-        actual=made,
+        expected=f"{size} bytes",
+        actual=f"{made} bytes",
         summary=f"C_GenerateKey made a key of {made} bytes, but was asked for {size}",
     )
 
@@ -241,7 +273,7 @@ def secret_key_or_generate(
 ) -> int:
     """The handle from ``import_key``, or of a generated key if the import was refused."""
     try:
-        return import_key()
+        return _import(import_key)
     except CkrAssertionError as exc:
         key = generated_instead(rs, exc, key_type=key_type, size=size, attrs=attrs)
         if key is None:
@@ -263,12 +295,49 @@ def secret_key_with_known_value(
     of the key it generated.
     """
     try:
-        return import_key(), value
+        return _import(import_key), value
     except CkrAssertionError as exc:
         made = readable_instead(rs, exc, key_type=key_type, size=len(value), attrs=attrs)
         if made is None:
             raise
         return made
+
+
+def secret_key_for_mechanism(
+    rs: Any, mechanism: int, key_type: int, value: bytes, attrs: Mapping[Any, Any]
+) -> tuple[int, bytes]:
+    """A key for ``mechanism`` and its value, for a test that compares with its own calculation.
+
+    It asks for a key that allows only ``mechanism``. A module that refuses the list gets the
+    same request without it. Then a generated key is the next choice, again in both forms.
+    """
+    refused: CkrAssertionError | None = None
+    plain = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
+    forms: tuple[Mapping[Any, Any], ...] = (
+        {**attrs, CKA_ALLOWED_MECHANISMS: [mechanism]},  # some modules need the list
+        attrs,
+    )
+    for form in forms:
+        try:
+            wanted = {**plain, **form}
+            key = _import(lambda: create_object_negotiated(rs, wanted, purpose="secret key import"))
+        except CkrAssertionError as exc:
+            if not import_refused(exc):
+                raise
+            refused = refused or exc
+        else:
+            if refused is not None:
+                _note_once(
+                    f"C_CreateObject refused CKA_ALLOWED_MECHANISMS ({refusal_name(refused.rv)}): "
+                    "the test does not need the list and used a key without it"
+                )
+            return key, value
+    assert refused is not None
+    for form in forms:
+        made = readable_instead(rs, refused, key_type=key_type, size=len(value), attrs=form)
+        if made is not None:
+            return made
+    raise refused
 
 
 def _announce(rv: int) -> None:
@@ -291,7 +360,7 @@ def probe_generated_instead(
     attrs: Mapping[Any, Any] | None = None,
 ) -> int | None:
     """For a probe process whose C_CreateObject returned ``rv``: a generated key, or None."""
-    if rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+    if not refuses_import(rv):
         return None
     try:
         key = _generate(raw, sh, key_type, size, attrs or {})
@@ -312,7 +381,7 @@ def probe_readable_instead(
     attrs: Mapping[Any, Any] | None = None,
 ) -> tuple[int, bytes] | None:
     """Like `probe_generated_instead`, with the value of the key."""
-    if rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+    if not refuses_import(rv):
         return None
     try:
         made = _generate_readable(raw, sh, key_type, size, attrs or {})
@@ -334,7 +403,7 @@ def probe_secret_key_or_generate(
 ) -> int:
     """`secret_key_or_generate` for a probe process, which tells its parent."""
     try:
-        return import_key()
+        return _import(import_key)
     except CkrAssertionError as exc:
         if not import_refused(exc):
             raise

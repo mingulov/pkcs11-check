@@ -1551,7 +1551,7 @@ def test_zero_length_aes_cbc_probe_calls_run_probe(monkeypatch: pytest.MonkeyPat
 
     def _stub_probe(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="init_rv=0\nrv=0\n", stderr="")
 
     monkeypatch.setattr(test_api_boundary, "gen_aes_key_or_xfail", lambda *_a, **_kw: 1)
     monkeypatch.setattr(test_api_boundary, "destroy_returned_handles", lambda *_a: None)
@@ -1637,7 +1637,7 @@ def test_arithmetic_aes_probe_calls_run_probe_with_correct_params(
 
     def _stub_probe(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
 
     monkeypatch.setattr(test_arithmetic_overflow, "gen_aes_key_or_xfail", lambda *_a, **_k: 1)
     monkeypatch.setattr(test_arithmetic_overflow, "destroy_returned_handles", lambda *_a: None)
@@ -1669,7 +1669,7 @@ def test_arithmetic_pss_probe_calls_run_probe_with_correct_params(
 
     def _stub_probe(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
 
     monkeypatch.setattr(
         test_arithmetic_overflow,
@@ -2055,7 +2055,7 @@ def test_ffi_null_pin_scripts_use_utf8char_pointers(
 
     def _capture(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
 
     monkeypatch.setattr(test_ffi_null_pointer, "run_probe", _capture)
 
@@ -2077,7 +2077,7 @@ def test_ffi_null_init_token_scripts_use_utf8char_pointers(
 
     def _capture(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
 
     monkeypatch.setattr(test_ffi_null_pointer, "run_probe", _capture)
 
@@ -2455,7 +2455,9 @@ def test_recover_input_length_child_skips_on_function_level_fns(
 
     assert_skips(
         test_recover_length_boundary.TestRecoverInputLengthBoundary().test_sign_recover_huge_data_len_does_not_crash,
-        _RawSession(),
+        SimpleNamespace(
+            raw=None, has_mechanism=lambda _n: True, has_mechanism_flag=lambda _m, _f: False
+        ),
         cfg,
         0x7FFFFFFFFFFFFFFF,
         match="C_SignRecoverInit",
@@ -2476,7 +2478,9 @@ def test_recover_output_length_child_skips_on_function_level_fns(
 
     assert_skips(
         test_recover_length_boundary.TestRecoverOutputLengthBoundary().test_verify_recover_inflated_pul_data_len_does_not_crash,
-        _RawSession(),
+        SimpleNamespace(
+            raw=None, has_mechanism=lambda _n: True, has_mechanism_flag=lambda _m, _f: False
+        ),
         cfg,
         match="C_VerifyRecoverInit",
     )

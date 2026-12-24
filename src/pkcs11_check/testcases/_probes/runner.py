@@ -22,13 +22,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, final
 
@@ -70,12 +73,14 @@ from pkcs11_check.core.call_counters import (
     note_probe_spawned,
     registration_info,
 )
+from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
     CleanupEvidenceState,
     read_cleanup_evidence,
 )
 from pkcs11_check.core.counters_schema import is_lost_key, is_worker_uuid, mint_filename_nonce
+from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.loader import SUPPORTED_INTERFACES
 from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
@@ -83,8 +88,17 @@ from pkcs11_check.core.process_observation import (
     record_process_observation,
 )
 from pkcs11_check.core.subprocess_trace import record_subprocess_rv_trace
+from pkcs11_check.raw import without_login
+from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
+from pkcs11_check.testcases._probes._emit import (
+    PROBE_LIMIT_MARKER,
+    PROBE_PHASE_ENV,
+    PROBE_PHASE_MARKER,
+    PROBE_PHASE_SLOW,
+    PROBE_PHASES,
+)
 from pkcs11_check.testcases._probes.params import ProbeParams
 from pkcs11_check.testcases._raw_subprocess import ingest_raw_subprocess_coverage
 from pkcs11_check.testcases._subprocess_preamble import (
@@ -93,21 +107,6 @@ from pkcs11_check.testcases._subprocess_preamble import (
     ingest_subprocess_coverage,
 )
 from pkcs11_check.testcases._unjudged_refusal import note_uses_in_probe
-
-
-def _as_text(stream: str | bytes | None) -> str:
-    """Decode a possibly-bytes subprocess stream to text.
-
-    ``TimeoutExpired.stdout`` / ``.stderr`` can be ``bytes`` even when
-    ``subprocess.run`` is called with ``text=True``; the exception is raised
-    mid-``communicate()`` before decoding completes.  This mirrors the same
-    helper in ``_subprocess_preamble.py``.
-    """
-    if stream is None:
-        return ""
-    if isinstance(stream, bytes):
-        return stream.decode(errors="replace")
-    return stream
 
 
 @dataclass(frozen=True)
@@ -910,12 +909,143 @@ def set_selected_slot(slot: int | None) -> None:
     _selected_slot = slot
 
 
+#: The limit for one probe child: start of Python, load, login and the calls. It is generous
+#: because a busy machine or a slow token is no proof of a hang; it costs time only when
+#: something does not end.
+PROBE_TIMEOUT_SECONDS = 60
+
+#: The limit for the other probes of a test file once one of them did not return from a call,
+#: so that a module that hangs in every probe does not cost the common limit each time.
+HUNG_PROBE_TIMEOUT_SECONDS = 15
+
+#: The time limit and the file of the running test; see set_test_timeout.
+_test_timeout: float | None = None
+_test_file: str | None = None
+_test_started: float | None = None
+_clock = time.monotonic
+#: The test files of this process in which a probe did not return from a call.
+_hung_files: set[str] = set()
+
+
+def set_test_timeout(seconds: float | None, test_file: str | None = None) -> None:
+    """Tell the probes the time limit and the file of the test that launches them."""
+    global _test_timeout, _test_file, _test_started
+    _test_timeout = seconds
+    _test_file = test_file
+    _test_started = _clock()
+
+
+def _time_for_probes() -> float | None:
+    """What is left of the running test's time for its probes, or ``None`` without a limit."""
+    if not _test_timeout:
+        return None
+    used = 0.0 if _test_started is None else _clock() - _test_started
+    return max(1, int(_test_timeout * 0.8)) - used
+
+
+def _usual_probe_timeout() -> int:
+    if not _test_timeout:
+        return PROBE_TIMEOUT_SECONDS
+    return min(PROBE_TIMEOUT_SECONDS, max(1, int(_test_timeout * 0.8)))
+
+
+def default_probe_timeout() -> int:
+    """The limit of a probe that asks for none.
+
+    All probes of a test share 80% of its limit, so that they end before it does. A probe
+    never gets less than ``HUNG_PROBE_TIMEOUT_SECONDS`` (or the usual limit, if that is
+    shorter): a shorter one would call a slow machine a hang.
+    """
+    left = _time_for_probes()
+    usual = _usual_probe_timeout()
+    if left is None:
+        return usual
+    return min(usual, max(HUNG_PROBE_TIMEOUT_SECONDS, math.ceil(left)))
+
+
+def _budget_note(limit: int) -> str:
+    """Why ``limit`` is less than the usual one, if it is."""
+    usual = _usual_probe_timeout()
+    if limit >= usual:
+        return ""
+    return (
+        f"the limit was {limit} s instead of {usual} s, because the test has one time limit "
+        f"of {_test_timeout:g} s and earlier work used part of it"
+    )
+
+
+def _read_phase(path: str, limit: float) -> str:
+    """How far a probe child says it got before ``limit``; "unknown" if it says nothing.
+
+    A call that ran for less than half of the limit is no proof of a hang: the time went to
+    the calls before it, and those returned.
+    """
+    now = time.monotonic()
+    try:
+        with open(path, encoding="ascii") as handle:
+            phase, _, since = handle.read().strip().partition(" ")
+        running = now - float(since)
+    except (OSError, ValueError):
+        return "unknown"
+    if phase not in PROBE_PHASES:
+        return "unknown"
+    return PROBE_PHASE_SLOW if phase == "call" and 0 <= running < limit / 2 else phase
+
+
 def run_probe(
     probe: str,
     params: Mapping[str, Any],
     *,
     pin: str | None = None,
-    timeout: int = 15,
+    timeout: int | None = None,
+    refused_at_once: bool = False,
+    coverage: Literal["session", "raw"] = "session",
+    interface: str | None = None,
+) -> ProbeResult:
+    """Launch a probe (see ``_launch_probe``) with the limit that applies to it.
+
+    ``timeout`` is in seconds; give one only for a probe that needs longer than the common
+    limit, ``default_probe_timeout()``. After a probe of a test file did not return from a
+    call, the others of that file that ask for no limit get ``HUNG_PROBE_TIMEOUT_SECONDS``.
+    So does a probe that says ``refused_at_once``: its last call asks for something so large
+    that a module which starts to work on it takes more memory every second.
+    """
+    launch = partial(_launch_probe, probe, params, pin=pin, coverage=coverage, interface=interface)
+    if timeout is not None:
+        return launch(timeout=timeout)
+    full = default_probe_timeout()
+    short = HUNG_PROBE_TIMEOUT_SECONDS
+    left = _time_for_probes()
+    # A short launch may have to be repeated. If the test has no time for a repeat that is at
+    # least as long, one launch with the full limit is the better use of it.
+    if not (refused_at_once or _test_file in _hung_files) or (
+        short >= full or (left is not None and left < 2 * short)
+    ):
+        return launch(timeout=full, limit_note=_budget_note(full))
+    why = (
+        "a module must refuse this at once"
+        if refused_at_once
+        else "an earlier probe of this test file did not return from a call"
+    )
+    note = f"the limit was {short} s instead of {full} s, because {why}"
+    result = launch(timeout=short, limit_note=note)
+    if result.returncode != SUBPROCESS_TIMEOUT_RC or (
+        f"{PROBE_PHASE_MARKER}call\n{PROBE_LIMIT_MARKER}" in result.stderr
+    ):
+        return result
+    # Not stopped in one long call, for example still in its setup: the short limit proves
+    # nothing then, so it gets the full one.
+    again = default_probe_timeout()
+    return launch(timeout=again, limit_note=_budget_note(again))
+
+
+def _launch_probe(
+    probe: str,
+    params: Mapping[str, Any],
+    *,
+    pin: str | None = None,
+    timeout: int,
+    limit_note: str = "",
     coverage: Literal["session", "raw"] = "session",
     interface: str | None = None,
 ) -> ProbeResult:
@@ -927,7 +1057,9 @@ def run_probe(
             any PIN-bearing key (``ProbeParams.dump`` raises ``PinInParamsError`` if one
             is found — Invariant I3).
         pin: User PIN.  Forwarded to the child via ``_P11CHECK_PIN`` env only (I3).
-        timeout: Subprocess timeout in seconds.  Exceeded -> rc 124 + timeout marker (I8).
+        timeout: Subprocess timeout in seconds.  Exceeded -> rc 124 + timeout marker (I8), and
+            a line with the phase that the child had reached.
+        limit_note: Why the limit is shorter than the common one, for the verdict's text.
         coverage: ``"session"`` routes ingested coverage to the preamble accumulators
             (``ingest_subprocess_coverage``); ``"raw"`` routes to the raw accumulators
             (``ingest_raw_subprocess_coverage``) — Invariant I6.
@@ -969,6 +1101,8 @@ def run_probe(
         env["_P11CHECK_PIN"] = pin
     else:
         env.pop("_P11CHECK_PIN", None)
+    if without_login.is_watching():
+        env[without_login.NO_PIN_ENV] = "1"
 
     # Probe children ride the receipt channel (coverage + probe sidecar),
     # never the registry: strip the counters identity so a grandchild can
@@ -1036,6 +1170,9 @@ def run_probe(
     cleanup_fd, cleanup_path = tempfile.mkstemp(suffix=".jsonl", prefix="p11cleanup-")
     os.close(cleanup_fd)
     env[CLEANUP_EVIDENCE_ENV] = cleanup_path
+    phase_fd, phase_path = tempfile.mkstemp(suffix=".txt", prefix="p11phase-")
+    os.close(phase_fd)
+    env[PROBE_PHASE_ENV] = phase_path
 
     rc: int | None = None
     out: str = ""
@@ -1049,20 +1186,22 @@ def run_probe(
             json.dump(payload, fh)
 
         cmd = [sys.executable, "-u", "-m", f"pkcs11_check.testcases._probes.{probe}", params_path]
-        # Popen + communicate, mirroring subprocess.run exactly
-        # (same kwargs, same TimeoutExpired kill/reap/partial semantics
-        # including the Windows re-collect): run() drops the child pid,
-        # but the spawn record below needs it.
-        with subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            # F18: provider bytes on the pipe must not cost the markers.
-            errors="replace",
-            env=env,
-        ) as proc:
+        # Popen, not subprocess.run: the spawn record below needs the child pid.
+        # Output goes to files, so a process that the module leaves behind cannot
+        # turn a finished probe into a timeout.
+        with (
+            child_output() as files,
+            subprocess.Popen(
+                cmd,
+                stdout=files.stdout,
+                stderr=files.stderr,
+                text=True,
+                encoding="utf-8",
+                # F18: provider bytes must not cost the markers.
+                errors="replace",
+                env=env,
+            ) as proc,
+        ):
             if probe_sidecar is not None:
                 # Durable spawn record before the child can flush
                 # (#88R22-4): a supervisor killed before its child
@@ -1079,29 +1218,27 @@ def run_probe(
                         birth=birth_token_for_pid(proc.pid),
                     )
                 except (ValueError, CounterPersistenceError):
-                    # Reap without draining (#88R23-6): communicate()
-                    # waits for pipe EOF, which a grandchild holding an
-                    # inherited pipe delays past the probe timeout. The
-                    # output is discarded (we raise), so wait() suffices
-                    # on every platform (unlike the timeout path, which
-                    # mirrors run()'s partial-output capture).
+                    # The output is discarded (we raise).
                     proc.kill()
                     proc.wait()
                     raise
             try:
-                out, err = proc.communicate(timeout=timeout)
+                out, err = files.decoded(proc.communicate(timeout=timeout))
                 rc = proc.returncode
+                if is_external_kill(rc):
+                    # No limit ran out, so a short call is no sign of a slow module either.
+                    err += f"\n{PROBE_PHASE_MARKER}{_read_phase(phase_path, limit=0)}\n"
             except subprocess.TimeoutExpired as exc:
-                # TimeoutExpired.stdout/.stderr can be bytes even with text=True
-                # (raised mid-communicate() before decoding) -- use _as_text (I8).
                 proc.kill()
-                if sys.platform == "win32":
-                    exc.stdout, exc.stderr = proc.communicate()
-                else:
-                    proc.wait()
+                proc.wait()
                 timed_out = True
-                out = _as_text(exc.stdout)
-                err = _as_text(exc.stderr) + f"\n{SUBPROCESS_TIMEOUT_MARKER}:{timeout}s\n"  # I8
+                out, err = files.decoded((exc.stdout, exc.stderr))
+                # Always written, so that only this last line counts and not one from a module.
+                phase = _read_phase(phase_path, timeout)
+                if phase == "call" and _test_file is not None:
+                    _hung_files.add(_test_file)
+                err += f"\n{PROBE_PHASE_MARKER}{phase}\n{PROBE_LIMIT_MARKER}{limit_note}\n"
+                err += f"{SUBPROCESS_TIMEOUT_MARKER}:{timeout}s\n"  # I8
                 rc = SUBPROCESS_TIMEOUT_RC
 
         # A non-negative exit code alone cannot tell "the module called exit() from inside
@@ -1191,7 +1328,9 @@ def run_probe(
         record_process_observation(observation)
         return ProbeResult(
             returncode=rc,
-            stdout=take_generated_key_of_probe(take_choice_of_probe(out)),
+            stdout=without_login.take_from_probe(
+                take_from_probe(take_generated_key_of_probe(take_choice_of_probe(out)))
+            ),
             stderr=err,
             observation=observation,
             cleanup_state=cleanup_state,
@@ -1229,6 +1368,7 @@ def run_probe(
                 or (_fin_state.failed_kinds and not _fw2_reconciled)
             ):
                 to_remove = [p for p in to_remove if p != cleanup_path]
+        to_remove.append(phase_path)
         for p in to_remove:
             try:
                 os.unlink(p)

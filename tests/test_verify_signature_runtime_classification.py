@@ -40,14 +40,16 @@ def _session(*, init_rv: int = 0, verify_rv: int = 0) -> SimpleNamespace:
 # --- wrong-signature guard (verify-time) ---------------------------------
 
 
-def _run_wrong_sig(monkeypatch: pytest.MonkeyPatch, verify_rv: int) -> None:
+def _run_wrong_sig(
+    monkeypatch: pytest.MonkeyPatch, verify_rv: int, init_rv: int = int(CKR_OK)
+) -> None:
     monkeypatch.setattr(tvs, "gen_rsa_keypair", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(tvs, "destroy_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(
-        tvs.TestVerifySignatureRoundtrip, "_skip_unless_available", staticmethod(lambda _rs: None)
+        tvs.TestVerifySignatureRoundtrip, "_skip_unless_available", staticmethod(lambda *_a: None)
     )
     tvs.TestVerifySignatureRoundtrip().test_verify_signature_wrong_sig(
-        _session(init_rv=int(CKR_OK), verify_rv=verify_rv)
+        _session(init_rv=init_rv, verify_rv=verify_rv)
     )
 
 
@@ -66,6 +68,18 @@ def test_wrong_sig_other_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
         _run_wrong_sig(monkeypatch, int(CKR_GENERAL_ERROR))
 
 
+def test_wrong_sig_refused_at_init_is_judged_like_one_at_verify(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C_VerifySignatureInit gets the signature, so it may refuse it. Not every code does that."""
+    _run_wrong_sig(monkeypatch, -1, init_rv=int(CKR_SIGNATURE_INVALID))
+    for rv in (int(CKR_GENERAL_ERROR), 0x80000011):
+        with pytest.raises(pytest.xfail.Exception):
+            _run_wrong_sig(monkeypatch, -1, init_rv=rv)
+    with pytest.raises(Failed):
+        _run_wrong_sig(monkeypatch, -1, init_rv=0x1234)
+
+
 # --- wrong-key guard (init-time reject path) -----------------------------
 
 
@@ -74,7 +88,7 @@ def _run_wrong_key(monkeypatch: pytest.MonkeyPatch, init_rv: int) -> None:
     monkeypatch.setattr(tvs, "sign_single", lambda *_a, **_k: b"\x01" * 256)
     monkeypatch.setattr(tvs, "destroy_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(
-        tvs.TestVerifySignatureRoundtrip, "_skip_unless_available", staticmethod(lambda _rs: None)
+        tvs.TestVerifySignatureRoundtrip, "_skip_unless_available", staticmethod(lambda *_a: None)
     )
     tvs.TestVerifySignatureRoundtrip().test_verify_signature_wrong_key(_session(init_rv=init_rv))
 

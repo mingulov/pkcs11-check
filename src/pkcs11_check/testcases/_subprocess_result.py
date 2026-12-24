@@ -7,13 +7,22 @@ import re
 import pytest
 
 from pkcs11_check.classification import Classification, classify, fail_as, record
-from pkcs11_check.core.crash_codes import crash_detail_name
+from pkcs11_check.core.crash_codes import (
+    crash_detail_name,
+    external_kill_cause,
+    external_kill_text,
+)
 from pkcs11_check.core.process_observation import termination_from_returncode
 from pkcs11_check.core.subprocess_trace import (
     RV_TRACE_MARKER,
     record_subprocess_rv_trace,
 )
-from pkcs11_check.testcases._probes._emit import HARNESS_ERROR_MARKER
+from pkcs11_check.testcases._probes._emit import (
+    HARNESS_ERROR_MARKER,
+    PROBE_LIMIT_MARKER,
+    PROBE_PHASE_MARKER,
+    PROBE_PHASE_SLOW,
+)
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 
 # The two process-level dispositions ``assert_subprocess_completed`` can record for a
@@ -164,6 +173,51 @@ def _report_probe_incomplete(
     fail_as("probe_incomplete", label=context, summary=summary, detail=classification_detail)
 
 
+def _probe_phase(stderr: str) -> str | None:
+    """The phase the runner recorded for a probe that it had to end, or ``None``."""
+    for line in reversed(stderr.splitlines()):
+        if line.startswith(PROBE_PHASE_MARKER):
+            return line.removeprefix(PROBE_PHASE_MARKER)
+    return None
+
+
+_KILLED_DURING = {
+    "setup": " before the call under test was made (loading, C_Initialize, session or login)",
+    "call": " while the call under test was running",
+    "closing": " after the calls of the probe had returned, while it was closing",
+}
+
+
+def _report_killed_from_outside(
+    rc: int, *, stdout: str, stderr: str, context: str, detail: dict[str, object]
+) -> None:
+    """Fail because something else ended the child: no fault of a module sends this signal.
+
+    The result is missing. The text says only what is known, and how far the probe got.
+    """
+    during = _KILLED_DURING.get(_probe_phase(stderr) or "", " at an unknown point")
+    fail_as(
+        "probe_incomplete",
+        label=context,
+        summary=(
+            f"{context}: the probe process was {external_kill_text(rc)}{during}, so its result "
+            f"is missing; {external_kill_cause(rc)}\n"
+            f"stdout: {_format_subprocess_stream(stdout)}\n"
+            f"stderr: {_format_subprocess_stream(stderr)}"
+        ),
+        detail=detail,
+    )
+
+
+def _probe_limit_note(stderr: str) -> str:
+    """Why the runner gave a probe less than the common limit, as a suffix for the headline."""
+    for line in reversed(stderr.splitlines()):
+        if line.startswith(PROBE_LIMIT_MARKER):
+            note = line.removeprefix(PROBE_LIMIT_MARKER)
+            return f" ({note})" if note else ""
+    return ""
+
+
 def _crash_headline(
     termination_kind: object,
     *,
@@ -185,10 +239,18 @@ def _crash_headline(
         f"stdout: {_format_subprocess_stream(stdout)}\nstderr: {_format_subprocess_stream(stderr)}"
     )
     if termination_kind == "timeout":
+        if crash_phase is None and _probe_phase(stderr) == "closing":
+            return (
+                f"{context}: module hung while closing -- the probe's calls had returned, "
+                f"but the process did not end within the time limit (session close, "
+                f"C_Finalize, library unload or process exit)"
+                f"{_probe_limit_note(stderr)}\n{streams}"
+            )
         if crash_phase is None:
             return (
                 f"{context}: module hung -- subprocess timed out without returning "
-                f"on the probe input (must reject impossible inputs, not hang)\n{streams}"
+                f"on the probe input (must reject impossible inputs, not hang)"
+                f"{_probe_limit_note(stderr)}\n{streams}"
             )
         if crash_phase == "setup":
             return (
@@ -273,8 +335,9 @@ def assert_subprocess_completed(
     child exited non-zero (e.g. it parsed a malformed marker and recorded its own
     ``harness_error``). The unresolved-attribution fallback is then suppressed so the
     caller's own, better-informed record stands alone. Crash, hang, and explicit
-    ``HARNESS_ERROR:`` dispositions are unaffected -- a crash still outranks everything,
-    which is why callers invoke this before acting on their own protocol findings.
+    ``HARNESS_ERROR:`` dispositions and a kill from outside are unaffected -- a crash
+    still outranks everything, which is why callers invoke this before acting on their own
+    protocol findings.
 
     Pass ``observation`` (``ProbeResult.observation``) when the caller has it: the
     runner-built termination then governs instead of a re-derivation from stderr text,
@@ -297,6 +360,40 @@ def assert_subprocess_completed(
         timed_out = SUBPROCESS_TIMEOUT_MARKER in stderr
         termination = termination_from_returncode(rc, timed_out=timed_out, stderr=stderr)
     termination_kind = termination["kind"]
+    if termination_kind == "timeout" and crash_phase is None and _probe_phase(stderr) == "setup":
+        # The call under test was never made, so there is no proof of a hang in it.
+        _report_probe_incomplete(
+            "the setup of the probe did not finish within the time limit, so the call under "
+            "test was never made (loading, C_Initialize, session or login were still running)"
+            f"{_probe_limit_note(stderr)}",
+            stdout=stdout,
+            stderr=stderr,
+            context=context,
+            classification_detail={"probe_incomplete": True, "termination": termination},
+        )
+    if termination_kind == "external-kill":
+        _report_killed_from_outside(
+            rc,
+            stdout=stdout,
+            stderr=stderr,
+            context=context,
+            detail={"probe_incomplete": True, "termination": termination},
+        )
+    if (
+        termination_kind == "timeout"
+        and crash_phase is None
+        and _probe_phase(stderr) == PROBE_PHASE_SLOW
+    ):
+        # Its calls returned until then, so there is no proof of a hang either.
+        _report_probe_incomplete(
+            "the probe did not finish within the time limit, but its last call had begun only "
+            "shortly before, so the module or the machine is slow, or the last call hangs"
+            f"{_probe_limit_note(stderr)}",
+            stdout=stdout,
+            stderr=stderr,
+            context=context,
+            classification_detail={"probe_incomplete": True, "termination": termination},
+        )
     if termination_kind in {"signal", "exception", "timeout", "abrupt_exit"}:
         # The module hung on the probe input (subprocess timed out without
         # returning). A conformant module must reject an impossible input, not
@@ -346,9 +443,14 @@ def assert_subprocess_completed(
                 "implemented by the module (absent from the function list)"
             )
         if rc == 1 and not already_attributed:
+            from pkcs11_check.raw.without_login import refusal_from
+            from pkcs11_check.raw.write_protection import refused_write_from
             from pkcs11_check.testcases._unjudged_refusal import refused_call_from
 
-            if (refusal := refused_call_from(stdout)) is not None:
+            refusal = (
+                refused_write_from(stdout) or refusal_from(stdout) or refused_call_from(stdout)
+            )
+            if refusal is not None:
                 raise refusal  # judged by the rule for every unjudged refusal
         if already_attributed:
             # The caller knows why this child died and has recorded it. Adding an

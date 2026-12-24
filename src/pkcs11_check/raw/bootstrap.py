@@ -11,9 +11,10 @@ from ctypes import byref
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
+from . import known_state, write_protection
 from .api import _PTR_SIZE, RawPKCS11, function_list_header_size
 from .metadata_std import FUNCTION_INDICES
-from .rv import expect_rv
+from .rv import CkrAssertionError, expect_rv
 from .types_std import (
     CK_INVALID_HANDLE,
     CK_NOTIFY,
@@ -23,7 +24,10 @@ from .types_std import (
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CK_UTF8CHAR,
+    CKF_RW_SESSION,
+    CKF_SERIAL_SESSION,
     CKR_OK,
+    CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
 )
@@ -198,6 +202,8 @@ def resolve_slot_id[T](slots: Sequence[T], slot_index: int | None) -> T:
     selected = slots[idx]
     if selected is None:
         raise UnconfirmedSlotListError(f"slot index {idx} was not confirmed; reselect the token")
+    if isinstance(selected, int):
+        known_state.tested_slot = selected
     return selected
 
 
@@ -240,19 +246,46 @@ def confirmed_session_handle(value: int) -> int:
     return value
 
 
-def open_session(raw: RawPKCS11, slot_id: int, flags: int) -> int:
+def open_session(raw: RawPKCS11, slot_id: int, flags: int, *, exact: bool = False) -> int:
+    """Open a session.
+
+    On a write-protected token a read/write session becomes a read-only one: the only kind
+    that it has, and enough for everything but changes of the token. It is asked once per
+    process, see `write_protection`. ``exact`` is for a test of the read/write session itself.
+    Every other refusal is raised.
+    """
+    if flags & CKF_RW_SESSION and not exact and write_protection.is_known(slot_id):
+        write_protection.watch(raw)
+        flags &= ~CKF_RW_SESSION
     session = session_handle_output()
-    expect_rv(
-        raw.C_OpenSession(
-            slot_id,
-            flags,
-            None,
-            CK_NOTIFY(),
-            byref(session),
-        ),
-        CKR_OK,
+    rv = raw.C_OpenSession(
+        slot_id,
+        flags,
+        None,
+        CK_NOTIFY(),
+        byref(session),
     )
-    return confirmed_session_handle(session.value)
+    try:
+        expect_rv(rv, CKR_OK)
+    except CkrAssertionError:
+        if rv != CKR_TOKEN_WRITE_PROTECTED or not flags & CKF_RW_SESSION:
+            raise
+        write_protection.found(raw, slot_id)
+        if exact:
+            raise
+    else:
+        return confirmed_session_handle(session.value)
+    return open_session(raw, slot_id, flags & ~CKF_RW_SESSION)
+
+
+def usual_flags(slot_id: int) -> int:
+    """The flags with which `open_session` opens the session of a test.
+
+    For a test that has to call ``C_OpenSession`` itself, but not because of these flags.
+    """
+    if write_protection.is_known(slot_id):
+        return int(CKF_SERIAL_SESSION)
+    return int(CKF_SERIAL_SESSION | CKF_RW_SESSION)
 
 
 def login_user(
@@ -354,4 +387,5 @@ __all__ = [
     "logout_quietly",
     "open_session",
     "resolve_slot_id",
+    "usual_flags",
 ]

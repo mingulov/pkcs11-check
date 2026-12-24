@@ -540,7 +540,7 @@ def _fetch_one_locked(
         tmp = Path(tmpdir)
         zip_path = tmp / "archive.zip"
 
-        console.print(f"\n[bold]{name}[/bold]: {desc}")
+        console.print(f"\n[bold]{escape(str(name))}[/bold]: {desc}")
         _print_license_line(entry)
         _download_with_progress(url, zip_path, f"Downloading {name}")
 
@@ -584,7 +584,7 @@ def _fetch_one_locked(
         console.print(f"  Installed {count} files to {dest}")
 
         for path in _locate_upstream_license_paths(dest, license_files):
-            console.print(f"  upstream license: {path}")
+            console.print(f"  upstream license: {escape(str(path))}")
 
     return True
 
@@ -612,7 +612,7 @@ def _show_status(data_dir: Path) -> None:
     """Show status of each source."""
     sources = _load_manifest()
     fetched = _read_fetched_versions(data_dir)
-    console.print(f"[bold]Test vector data status[/bold] (target: {data_dir})\n")
+    console.print(f"[bold]Test vector data status[/bold] (target: {escape(str(data_dir))})\n")
     for name, entry in sources.items():
         desc = str(entry.get("description", name))
         license_id = str(entry.get("license") or "unknown")
@@ -649,7 +649,7 @@ def _print_checksums() -> None:
         repo = str(entry["repo"])
         commit = str(entry["commit"])
         url = f"https://github.com/{repo}/archive/{commit}.zip"
-        console.print(f"  {name}: {url}")
+        console.print(f"  {escape(str(name))}: {url}")
         # The downloader opens the path itself. A live delete-on-close
         # temporary file cannot be reopened this way on Windows.
         with tempfile.TemporaryDirectory() as tmp:
@@ -799,7 +799,7 @@ def fetch_disabled_command(
         with urlopen(_DISABLED_BASELINE_URL, timeout=_DOWNLOAD_TIMEOUT_S) as resp:  # nosec B310
             content = resp.read().decode("utf-8")
     except Exception as exc:
-        console.print(f"[red]Download failed:[/red] {exc}")
+        console.print(f"[red]Download failed:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     lines = [

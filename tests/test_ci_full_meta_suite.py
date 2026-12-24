@@ -14,8 +14,10 @@ _BROAD_JOBS = {
     "smoke-windows": ("windows-latest", "-v"),
 }
 #: Each file stays whole and in order on one process; a lost process is never replaced.
-#: A test that hangs prints its stack before the 60 s timeout ends its process.
-_PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50"
+#: A test that hangs prints its stack shortly before its own time limit (tests/_stack_dump.py).
+#: No ``faulthandler_timeout``: its watchdog reads frames without the GIL and can crash a
+#: busy test, which a test with a longer limit of its own is after 50 s.
+_PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0"
 #: Lanes that run the suite in two parts side by side. macOS runners are scarce: one job.
 _IN_PARTS = ("meta-tests", "meta-tests-ascii-locale", "smoke-windows")
 _PART = "--ci-part=${{ matrix.part }}/2"
@@ -59,7 +61,9 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
     later = job["steps"][job["steps"].index(step) + 1 :]
     if lane in _IN_PARTS:
         # Every part runs, whatever the other does; what follows the suite runs once.
-        assert job["strategy"] == {"fail-fast": False, "matrix": {"part": [1, 2]}}
+        # On Linux one after the other: together they take no longer than one part on Windows.
+        limit = {} if lane == "smoke-windows" else {"max-parallel": 1}
+        assert job["strategy"] == {"fail-fast": False, **limit, "matrix": {"part": [1, 2]}}
         assert all(other.get("if") == "matrix.part == 1" for other in later)
         command = f"{command} {_PART}"
     else:

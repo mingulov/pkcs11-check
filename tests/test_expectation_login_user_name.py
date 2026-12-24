@@ -47,6 +47,5 @@ def test_login_user_name_clean_refusal_is_xfail(monkeypatch: pytest.MonkeyPatch)
     assert_xfails(_login, monkeypatch, CKR_OPERATION_NOT_INITIALIZED)
 
 
-def test_login_user_name_device_error_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(CkrAssertionError):
-        _login(monkeypatch, CKR_DEVICE_ERROR)
+def test_login_user_name_device_error_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert_xfails(_login, monkeypatch, CKR_DEVICE_ERROR, match="CKR_DEVICE_ERROR")

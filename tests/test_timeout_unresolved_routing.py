@@ -158,19 +158,19 @@ def test_sigsegv_crash_stays_provider_visible(tmp_path: Path) -> None:
     assert group["routing"] == "PROVIDER_REPORT"
 
 
-def test_sigkill_is_crash_evidence_not_timeout(tmp_path: Path) -> None:
-    """0198 Cosmian/pkcs11-rs-style SIGKILLs need OOM attribution -- they must
-    never be timeout-classified."""
+def test_sigkill_is_neither_a_crash_nor_a_timeout(tmp_path: Path) -> None:
+    """Something outside the module sends SIGKILL, and that was not our own timeout."""
     path = tmp_path / "report.jsonl"
     path.write_text("", encoding="utf-8")
     record = crash_classification(returncode=-9, target="tests/test_kdf.py")
     groups = extract_groups(path, crashes=[record])
     enrich(groups, module_issues_text="", provider="cosmian")
     (group,) = groups
-    assert group["reason"] == "crash"
-    assert group["reason"] != "probe_incomplete"
+    assert (group["outcome"], group["severity"]) == ("fail", "HIGH")
+    assert group["reason"] == "probe_incomplete"
+    assert "killed from outside with signal 9" in str(group["summary"])
     assert "timed out" not in str(group["summary"]).lower()
-    assert group["routing"] == "PROVIDER_REPORT"
+    assert group["routing"] == "EVIDENCE_RERUN"
 
 
 def test_unresolved_records_reject_known_issue_override(tmp_path: Path) -> None:

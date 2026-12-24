@@ -1,13 +1,12 @@
 """Regression test for catalog §F Timing tests: ECDSA timing-variance heuristic must be
 informational (xfail), not a hard fail.
 
-CV-based timing-leak detection over 100 ECDSA P-256 signatures is
-environment-sensitive: OS scheduling jitter alone can push CV past 1.0
-on shared CI runners or under load, producing false positives for a
-"timing leak". Real Minerva-class attacks (CVE-2019-13627,
-CVE-2023-6135) need thousands of signatures plus a bimodal-distribution
-statistical analysis -- a single CV>=1.0 over 100 ops is a *flag for
-further investigation*, not proof of a leak.
+Timing-leak detection over 100 ECDSA P-256 signatures is environment-sensitive:
+OS scheduling jitter alone moves mean and standard deviation far apart on shared
+CI runners or under load, so the check looks at the middle half of the times.
+Real Minerva-class attacks (CVE-2019-13627, CVE-2023-6135) need thousands of
+signatures plus a bimodal-distribution statistical analysis -- a wide spread over
+100 ops is a *flag for further investigation*, not proof of a leak.
 
 Per the project classification model + the catalog F entry, this is
 PKCS11-CHECK: make non-gating / informational. The test should record
@@ -59,22 +58,31 @@ def _stub_session(monkeypatch: Any) -> SimpleNamespace:
     return rs
 
 
-def test_ecdsa_timing_variance_low_cv_passes(monkeypatch: Any) -> None:
+def _runs(monkeypatch: Any, elapsed: list[float]) -> None:
     rs = _stub_session(monkeypatch)
-    # 100 near-constant samples -> CV ~ 0
-    monkeypatch.setattr("time.perf_counter", _ScriptedPerfCounter([1e-4] * 100))
+    monkeypatch.setattr("time.perf_counter", _ScriptedPerfCounter(elapsed))
     tcr.TestECDSATimingBasic().test_ecdsa_timing_variance(rs)
 
 
-def test_ecdsa_timing_variance_high_cv_is_xfail_not_fail(monkeypatch: Any) -> None:
-    """High CV must be classified as xfail (informational), not a hard fail.
+@pytest.mark.parametrize(
+    "elapsed",
+    [
+        [1e-4] * 100,
+        [1e-4] * 50 + [1.0] + [1e-4] * 49,
+        # A correct module on a busy machine: it lost the processor in every fifth call.
+        [1e-4, 2e-4, 1.5e-4, 1.3e-4, 5e-3] * 20,
+    ],
+    ids=["constant", "one pause of 1 s", "busy machine"],
+)
+def test_ecdsa_timing_of_a_correct_module_passes(monkeypatch: Any, elapsed: list[float]) -> None:
+    try:
+        _runs(monkeypatch, elapsed)
+    except pytest.xfail.Exception as exc:
+        pytest.fail(f"blamed the module: {exc}")
 
-    A 90/10 bimodal between ~1us and ~1ms gives CV ~ 3 -- the kind of
-    extreme bimodality a noisy CI scheduler can spuriously produce. The
-    heuristic must not hard-fail on it.
-    """
-    rs = _stub_session(monkeypatch)
-    elapsed = [1e-6] * 90 + [1e-3] * 10
-    monkeypatch.setattr("time.perf_counter", _ScriptedPerfCounter(elapsed))
+
+@pytest.mark.parametrize("slow", [1e-3, 1e-1])
+def test_ecdsa_timing_that_varies_is_xfail_not_fail(monkeypatch: Any, slow: float) -> None:
+    """Two very different times must be classified as xfail (informational), not a hard fail."""
     with pytest.raises(pytest.xfail.Exception):
-        tcr.TestECDSATimingBasic().test_ecdsa_timing_variance(rs)
+        _runs(monkeypatch, [1e-6, 1e-6, slow, 1e-6, slow] * 20)

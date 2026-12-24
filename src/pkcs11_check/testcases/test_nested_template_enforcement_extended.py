@@ -41,7 +41,13 @@ from pkcs11_check.raw.pack import (
     mech_simple,
     template,
 )
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, to_ubyte_buf, wrap_key
+from pkcs11_check.raw.recipes import (
+    destroy_quietly,
+    function_is_missing,
+    read_attributes,
+    to_ubyte_buf,
+    wrap_key,
+)
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -121,7 +127,9 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
+    is_refusal_without_a_reason,
     negative_rv_record,
+    skip_refused,
     skip_unless_mechanism_flag,
 )
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
@@ -144,6 +152,18 @@ _TEMPLATE_ATTR_SETUP_REJECT_RVS = (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+
+
+def _skip_if_template_is_refused(rv: int, attribute: str, operation: str) -> None:
+    """Skip when the token takes no such template. An error of the module is a finding."""
+    if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
+        skip_refused(
+            rv,
+            f"{attribute} not supported by {operation}: {ckr_name(rv)}",
+            label=f"{operation} with {attribute}",
+            operation=operation,
+        )
+
 
 _UNWRAP_TEMPLATE_ENFORCEMENT_RVS = (
     CKR_ACTION_PROHIBITED,
@@ -326,8 +346,7 @@ class TestOaepUnwrapTemplateEnforcement:
                 byref(priv_rsa),
             )
             if rv != CKR_OK:
-                if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
-                    pytest.skip(f"CKA_UNWRAP_TEMPLATE not supported at RSA keygen: {ckr_name(rv)}")
+                _skip_if_template_is_refused(rv, "CKA_UNWRAP_TEMPLATE", "C_GenerateKeyPair")
                 classify(
                     "not_operational",
                     label="CKA_UNWRAP_TEMPLATE keypair/object setup",
@@ -536,8 +555,7 @@ class TestEcdhDeriveTemplateEnforcement:
                 byref(priv_base),
             )
             if rv != CKR_OK:
-                if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
-                    pytest.skip(f"CKA_DERIVE_TEMPLATE not supported at EC keygen: {ckr_name(rv)}")
+                _skip_if_template_is_refused(rv, "CKA_DERIVE_TEMPLATE", "C_GenerateKeyPair")
                 classify(
                     "not_operational",
                     label="CKA_DERIVE_TEMPLATE keypair/object setup",
@@ -723,10 +741,7 @@ class TestHkdfDeriveTemplateEnforcement:
                 byref(base_key),
             )
             if rv != CKR_OK:
-                if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
-                    pytest.skip(
-                        f"CKA_DERIVE_TEMPLATE not supported at base-key import: {ckr_name(rv)}"
-                    )
+                _skip_if_template_is_refused(rv, "CKA_DERIVE_TEMPLATE", "C_CreateObject")
                 classify(
                     "not_operational",
                     label="CKA_DERIVE_TEMPLATE keypair/object setup",
@@ -923,8 +938,7 @@ class TestUnwrapTemplateRepeatedAttributes:
                 kek_tmpl.count,
                 byref(kek),
             )
-            if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
-                pytest.skip(f"CKA_UNWRAP_TEMPLATE not supported at key generation: {ckr_name(rv)}")
+            _skip_if_template_is_refused(rv, "CKA_UNWRAP_TEMPLATE", "C_GenerateKey")
             if rv != CKR_OK:
                 C.xfail_as(
                     "not_operational",
@@ -947,6 +961,14 @@ class TestUnwrapTemplateRepeatedAttributes:
             # the caller to repeat the attributes of the template, others may refuse that.
             rv, unprotected = unwrap()
             if rv != CKR_OK:
+                if is_refusal_without_a_reason(rv):
+                    negative_rv_record(
+                        rv,
+                        (CKR_TEMPLATE_INCONSISTENT,),
+                        label="CKA_UNWRAP_TEMPLATE without a conflict",
+                        operation="C_UnwrapKey",
+                        mechanism=mechanism,
+                    )
                 rv, unprotected = unwrap(*sealed)
             if rv != CKR_OK:
                 C.xfail_as(
@@ -1014,7 +1036,6 @@ class TestDeeplyNestedTemplates:
             "nested_template_depth",
             {"module_path": str(p11_config.module), "depth": depth},
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1024,7 +1045,11 @@ class TestDeeplyNestedTemplates:
         if not after:
             classify("probe_incomplete", label=f"{context}: the probe did not finish")
         rv = int(after[0].removeprefix("AFTER_RV:"), 0)
-        if rv != CKR_OK:
+        begun = [line for line in result.stdout.splitlines() if ":Init:" in line]
+        never_searched = all(
+            line.endswith(f":0x{CKR_FUNCTION_NOT_SUPPORTED:08x}") for line in begun
+        )
+        if rv != CKR_OK and not (never_searched and function_is_missing(rv, "C_FindObjectsInit")):
             classify(
                 "self_contradiction",
                 kind="lifecycle",

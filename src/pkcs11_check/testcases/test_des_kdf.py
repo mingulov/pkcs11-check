@@ -252,7 +252,7 @@ def _derive_or_xfail(
                 operation="C_DeriveKey",
                 mechanism=mechanism_name,
                 expected="non-zero object handle",
-                actual=handle,
+                actual=f"object handle {handle}",
                 summary=f"{label}: CKR_OK returned a zero derived-key handle",
             )
         return handle
@@ -353,7 +353,7 @@ def test_des_cbc_encrypt_data_derive_matches_oracle_and_truncates(
             mechanism=None,
             inherit_mechanism=False,
             expected="non-zero object handle",
-            actual=base_key,
+            actual=f"object handle {base_key}",
             summary=(
                 f"{mechanism_name}: fixed-key provisioning returned CKR_OK with a zero handle"
             ),

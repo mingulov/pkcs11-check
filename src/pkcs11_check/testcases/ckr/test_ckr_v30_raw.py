@@ -24,7 +24,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_MECHANISM_INVALID,
     CKR_OK,
-    CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -50,7 +49,6 @@ def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:
         "ckr_v30_raw",
         {"module_path": str(p11_config.module), "probe": probe},
         pin=pin_from_config(p11_config),
-        timeout=15,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )
@@ -77,7 +75,7 @@ def _check(rc: int, out: str, err: str, func: str) -> None:
         "C_MessageDecryptInit": (CKR_MECHANISM_INVALID,),
         "C_MessageSignInit": (CKR_MECHANISM_INVALID,),
         "C_MessageVerifyInit": (CKR_MECHANISM_INVALID,),
-        "C_SessionCancel": (CKR_OK, CKR_OPERATION_ACTIVE),
+        "C_SessionCancel": (CKR_OK,),
     }.get(func, (CKR_ARGUMENTS_BAD,))
     return _check_protocol(rc, out, err, func, expected_phases, expected_rvs)
 
@@ -144,6 +142,6 @@ class TestSessionCancelErrors:
     """v3.0 C_SessionCancel error conditions."""
 
     def test_cancel_no_operation(self, p11_config: Any) -> None:
-        """C_SessionCancel with no active operation."""
+        """C_SessionCancel with no flag and no active operation -> CKR_OK (v3.2 section 5.6.5)."""
         rc, out, err = _run_probe(p11_config, "session_cancel_no_operation")
         _check(rc, out, err, "C_SessionCancel")

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+import time
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,9 @@ from pkcs11_check.core import child_progress, file_runner
 from pkcs11_check.core._crash_classify import _analyze_report_jsonl
 from pkcs11_check.core._unit_tests import culprit_entries
 from pkcs11_check.core.file_runner import IsolatedReportConfig, run_isolated_pytest_units
+
+# every test starts several processes
+pytestmark = pytest.mark.timeout(300)
 
 SOURCE = """
 import os, pytest
@@ -242,14 +247,42 @@ def test_crash_in_a_setup_counts_once(tmp_path: Path) -> None:
     assert "Original crash detail" in test["longrepr"]
 
 
+@pytest.fixture
+def limit_in_a_hang(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The limit of a process passes when a test hangs, however long the start took."""
+
+    class _Child(subprocess.Popen[bytes]):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.progress = (kwargs.get("env") or {}).get(child_progress.PROGRESS_ENV)
+            super().__init__(*args, **kwargs)
+
+        def _hangs(self) -> bool:
+            try:
+                state = json.loads(Path(self.progress or "").read_bytes().split(b"\n", 1)[0])
+            except (OSError, ValueError):  # not there yet, or being written
+                return False
+            return bool(state["nodeid"]) and not state["nodeid"].endswith("::test_first")
+
+        def wait(self, timeout: float | None = None) -> int:
+            if timeout is not None and self.progress:
+                until = time.monotonic() + timeout
+                while self.poll() is None and not self._hangs() and time.monotonic() < until:
+                    time.sleep(0.02)
+                timeout = 0.5
+            return super().wait(timeout)
+
+    monkeypatch.setattr(subprocess, "Popen", _Child)
+    # Only a process that never gets to a test needs all of it.
+    monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_a, **_k: 40)
+
+
 @pytest.mark.parametrize("first", ["pass", "die(-11)"])
 def test_a_file_that_hangs_in_every_setup_is_split_into_its_tests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+    tmp_path: Path, limit_in_a_hang: None, first: str
 ) -> None:
     """The limit of a whole file is long, so it is not waited for again for each test."""
     if first != "pass" and sys.platform == "win32":
         pytest.skip("POSIX signals")
-    monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_a, **_k: 5)
     hang = "@pytest.fixture\ndef hang():\n    import time; time.sleep(100)\n"
     tests = "".join(f"def test_{number}(hang): pass\n" for number in range(3))
     payload = _run(tmp_path, 0, f"def test_first(): {first}\n{hang}{tests}")
@@ -270,12 +303,9 @@ def test_a_file_that_hangs_in_every_setup_is_split_into_its_tests(
 
 
 @pytest.mark.parametrize("first", ["", "def test_first(): die(-11)\n"])
-def test_the_only_test_left_hangs_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
-) -> None:
+def test_the_only_test_left_hangs_once(tmp_path: Path, limit_in_a_hang: None, first: str) -> None:
     if first and sys.platform == "win32":
         pytest.skip("POSIX signals")
-    monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_a, **_k: 5)
     hang = "@pytest.fixture\ndef hang():\n    import time; time.sleep(100)\n"
     payload = _run(tmp_path, 0, f"{first}{hang}def test_hangs(hang): pass\n")
     timed_out = [
@@ -292,7 +322,15 @@ def test_the_only_test_left_hangs_once(
 @pytest.mark.parametrize("died", ["crashed", "timeout"])
 def test_one_entry_has_the_output_of_both_runs(died: str) -> None:
     (entry,) = culprit_entries(
-        "a.py::t", died, "in file", alone=died, verified=True, returncode=-11, stdout="", stderr="B"
+        "a.py::t",
+        died,
+        "in file",
+        alone=died,
+        verified=True,
+        died_with=-11,
+        returncode=-11,
+        stdout="",
+        stderr="B",
     )
     assert "B" in entry["longrepr"] and "in file" in entry["longrepr"]
 
@@ -374,3 +412,25 @@ def test_a_due_timeout_belongs_to_the_running_test_only(progress: Path) -> None:
     assert not child_progress.timeout_exit_was_due(progress)
     child_progress.note_timeout_exit(100)
     assert not child_progress.timeout_exit_was_due(progress)
+
+
+def test_a_file_that_cannot_be_deleted_does_not_say_cut_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to delete the file while the parent looks into it."""
+    report = tmp_path / "report.jsonl"
+    report.write_text("{}\n", encoding="utf-8")
+    progress = child_progress.progress_file_for(report)
+    monkeypatch.setenv(child_progress.PROGRESS_ENV, str(progress))
+    child_progress.begin()
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "used by another process")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", refuse)
+        child_progress.end()
+    child_progress.settle(report)
+
+    assert report.read_text(encoding="utf-8") == "{}\n"
+    assert not progress.exists()

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import os
+import signal
 import sys
 import threading
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -62,6 +65,9 @@ from pkcs11_check._plugin_report_attach import (
     _drain_rv_trace as _drain_rv_trace,
 )
 from pkcs11_check._plugin_report_attach import (
+    _expected_failure_traceback_without_parsing as _expected_failure_traceback_without_parsing,
+)
+from pkcs11_check._plugin_report_attach import (
     _is_previous_item_setup_failure as _is_previous_item_setup_failure,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -75,6 +81,9 @@ from pkcs11_check._plugin_report_attach import (
 )
 from pkcs11_check._plugin_report_attach import (
     _park_early_teardown_notes as _park_early_teardown_notes,
+)
+from pkcs11_check._plugin_report_attach import (
+    _record_accepted_writes as _record_accepted_writes,
 )
 from pkcs11_check._plugin_report_attach import (
     _remember_module_session_call_outcome as _remember_module_session_call_outcome,
@@ -99,6 +108,12 @@ from pkcs11_check._plugin_report_attach import (
 )
 from pkcs11_check._plugin_report_attach import (
     _rv_trace_properties_from_report as _rv_trace_properties_from_report,
+)
+from pkcs11_check._plugin_report_attach import (
+    _skip_refused_write as _skip_refused_write,
+)
+from pkcs11_check._plugin_report_attach import (
+    _skip_without_a_pin as _skip_without_a_pin,
 )
 from pkcs11_check._plugin_report_attach import (
     _synthetic_unclassified_record as _synthetic_unclassified_record,
@@ -332,6 +347,10 @@ _TIMEOUT_EXIT_CODE = 124
 # same lock -- a disarm that lands first always suppresses the exit.
 _timeout_disarm_lock = threading.Lock()
 
+#: Where a node is in the results of its collector, and where the current test is in its file.
+_INDEX = pytest.StashKey[int]()
+_PLACE_OF_TEST = pytest.StashKey[list[int] | None]()
+
 
 def _on_timeout_expired(item: Any) -> None:
     """Dump every thread's stack, then exit with the framework's timeout code.
@@ -344,6 +363,14 @@ def _on_timeout_expired(item: Any) -> None:
     with _timeout_disarm_lock:
         if getattr(item, "_pkcs11_check_timeout_disarmed", False):
             return
+    try:
+        _explain_timeout(item)
+    finally:
+        # Also after an error: the output can be gone, for example with the runner.
+        os._exit(_TIMEOUT_EXIT_CODE)
+
+
+def _explain_timeout(item: Any) -> None:
     # F-012 evidence: a harness-owned TimeoutExpired record, written before any
     # diagnosis, so the parent can tell a watchdog kill from a provider that
     # merely exited 124. Best-effort -- never let it block the exit.
@@ -374,7 +401,27 @@ def _on_timeout_expired(item: Any) -> None:
         sys.stderr.write(f"(stack dump unavailable: {exc!r})\n")
     sys.stderr.flush()
     sys.stdout.flush()
-    os._exit(_TIMEOUT_EXIT_CODE)
+
+
+def _end_with_runner() -> None:
+    """End this process and those it started when the runner is gone, for example by SIGKILL.
+
+    Nobody would read the results, and a call that hangs would keep the token in use. A thread
+    can do it while the main one is stuck in native code. On Windows a process does not see that
+    its parent ended; there the time limit of the test has to do.
+    """
+    if sys.platform == "win32":
+        return
+    runner = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == runner:
+            time.sleep(1)
+        if os.getpgrp() == os.getpid():
+            os.killpg(0, signal.SIGKILL)
+        os._exit(_TIMEOUT_EXIT_CODE)
+
+    threading.Thread(target=watch, name="pkcs11-check-runner-watch", daemon=True).start()
 
 
 def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
@@ -639,9 +686,16 @@ def pytest_configure(config: pytest.Config) -> None:
     from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
 
     child_progress.begin()
+    if os.environ.get(UNIT_CHILD_ENV):
+        _end_with_runner()
 
-    if profile_user_fixture_enabled(config):
+    if profile_user_fixture_enabled(config) or config.getoption("p11_module", default=None):
+        # Local variables and arguments can be the PIN. The short style shows no arguments;
+        # a full trace would use the long one for all functions, whatever the style is.
         config.option.showlocals = False
+        config.option.fulltrace = False
+        if config.option.tbstyle in ("auto", "long"):
+            config.option.tbstyle = "short"
 
     if config.getoption("p11_profile_disposable_receipt", default=None) is not None:
         from pkcs11_check.core.characterization.disposable_admission import (
@@ -657,9 +711,20 @@ def pytest_configure(config: pytest.Config) -> None:
     if config.getoption("p11_module", default=None):
         from pkcs11_check.core._durability_io import durability_dir
         from pkcs11_check.core.provider_workers import WORKER_ENV
-        from pkcs11_check.raw.rv import share_accepted
+        from pkcs11_check.raw.rv import share_requests
+        from pkcs11_check.raw.shared_objects import share_objects
 
-        share_accepted(durability_dir(), os.environ.get(WORKER_ENV, ""))
+        def write(record: dict[str, Any]) -> None:
+            # The plugin of the report log may be configured after this one, and closed before
+            # the last call. The module did nothing wrong if the log cannot be written.
+            if (log := getattr(config, "_report_log_plugin", None)) is not None:
+                if (place := config.stash.get(_PLACE_OF_TEST, None)) is not None:
+                    record = record | {"place": place}
+                with contextlib.suppress(OSError, ValueError):
+                    log._write_json_data(record)
+
+        share_requests(write, os.environ.get(WORKER_ENV, ""))
+        share_objects(durability_dir(), os.environ.get(WORKER_ENV, ""))
 
     for marker in MARKER_DEFINITIONS:
         config.addinivalue_line("markers", f"{marker.name}: {marker.description}")
@@ -1062,6 +1127,40 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     _ensure_manifest(config)
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> Any:
+    """Number what a file or a class in it has, before anything is selected from it."""
+    report = yield
+    if report.passed and collector.getparent(pytest.Module) is not None:
+        for index, node in enumerate(report.result):
+            node.stash[_INDEX] = index
+    return report
+
+
+def _place_in_file(item: pytest.Item) -> list[int] | None:
+    """The index of ``item`` in its file, after that of its class.
+
+    It is the same whichever tests of the file are selected. None if pytest moves the test
+    to others with the same parameter of a class, module or session.
+    """
+    scopes = getattr(getattr(item, "callspec", None), "_arg2scope", {}).values()
+    if any(scope.value != "function" for scope in scopes):
+        return None
+    place: list[int] = []
+    node: pytest.Item | pytest.Collector | None = item
+    while node is not None and not isinstance(node, pytest.File):
+        if (index := node.stash.get(_INDEX, None)) is None:
+            return None
+        place.insert(0, index)
+        node = node.parent
+    return place if node is not None else None
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item: pytest.Item) -> None:
+    item.config.stash[_PLACE_OF_TEST] = _place_in_file(item)
+
+
 def pytest_runtest_logstart(nodeid: str, location: Any) -> None:
     # IN7 F5: logstart fires for every item incl. skip-marked ones (the
     # skipping plugin's tryfirst setup raises before runtest_setup).
@@ -1099,13 +1198,18 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
-    outcome = yield
+    with _expected_failure_traceback_without_parsing(item, call):
+        outcome = yield
     report = outcome.get_result()
     # The pytest11 entry point also sees unrelated projects. Never
     # downgrade their setup or call failures to checker capability gaps.
-    if report.failed and _is_testcase_item(item):
-        _convert_missing_function_to_skip(report, call)
-        _judge_unjudged_refusal(item, report, call)
+    if _is_testcase_item(item):
+        _skip_refused_write(report, call)
+        _skip_without_a_pin(item, report, call)
+        if report.failed:
+            _convert_missing_function_to_skip(report, call)
+            _judge_unjudged_refusal(item, report, call)
+        _record_accepted_writes(report)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
     _attach_check_evidence_to_report(item, report)

@@ -7,7 +7,6 @@ exercises the derived-key handoff into an actual decrypt operation.
 
 from __future__ import annotations
 
-from ctypes import byref
 from typing import Any, NoReturn
 
 import pytest
@@ -17,15 +16,13 @@ from pkcs11_check.raw.pack import (
     PackedMechanism,
     mech_bytes,
     mech_pbkdf2,
-    template_from_dict,
 )
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
+    gen_secret_key,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_EXTRACTABLE,
@@ -55,7 +52,6 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
-    CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -150,11 +146,7 @@ def _generate_key_with_mech(
     raw: Any, session: int, mech: PackedMechanism, attrs: dict[int, Any]
 ) -> int:
     """C_GenerateKey with a custom mechanism (for PBKDF2)."""
-    tmpl = template_from_dict(attrs)
-    key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(session, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
-    return key.value
+    return gen_secret_key(raw, session, mech, attrs)
 
 
 @pytest.mark.parametrize("vec_id,vec", _ALL_PBES2_VECTORS, ids=[v[0] for v in _ALL_PBES2_VECTORS])

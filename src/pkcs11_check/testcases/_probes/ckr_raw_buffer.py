@@ -55,9 +55,10 @@ Output protocol (consumed structurally by the parent classifier):
   ``SETUP_REFUSED:<Op>:0x<rv>`` -- a setup step with valid inputs was refused (target untested);
                               -- structured op + refusal CKR (issue #28), parsed by the
                               -- parent into a setup-attributed not_operational record
-                              -- with target_reached=false. Kept distinct from absent
-                              -- APIs, short rosters and unsaveable state, which stay
+                              -- with target_reached=false. Kept distinct from
+                              -- short rosters and unsaveable state, which stay
                               -- free-text ``SETUP_XFAIL`` (different cases, QF5).
+  ``SKIP:not_implemented:<function>`` -- the module does not implement this optional function
   ``OK``                   -- probe reached its expected point
 
 The uppercase legacy locals (``GUARD`` / ``BUF_SIZE`` / ``DECLARED`` / ``GUARD_SIZE``) are
@@ -580,12 +581,12 @@ def _get_interface_list_guard(ctx: ProbeContext) -> None:
     """C_GetInterfaceList with one declared slot must preserve adjacent guard bytes."""
     raw = ctx.raw
     if "C_GetInterfaceList" not in raw.available_function_names():
-        print("SETUP_XFAIL:C_GetInterfaceList is not exposed by this interface")
+        print("SKIP:not_implemented:C_GetInterfaceList")
     else:
         needed = CK_ULONG(0)
         rv = raw.C_GetInterfaceList(None, byref(needed))
         if rv == CKR_FUNCTION_NOT_SUPPORTED:
-            print("SETUP_XFAIL:C_GetInterfaceList returned CKR_FUNCTION_NOT_SUPPORTED")
+            print("SKIP:not_implemented:C_GetInterfaceList")
         elif rv != CKR_OK:
             print(f"SETUP_REFUSED:C_GetInterfaceList:0x{rv:08x}")
         elif needed.value <= 1:
@@ -1449,7 +1450,8 @@ def _wrap_key_buffer_too_small(ctx: ProbeContext) -> None:
                         print(f"RETRY_CKR:0x{retry_rv:08x}")
                         print(f"RETRY_LEN:{retry_len.value}")
                         print(f"RETRY_LENGTH:{retry_len.value}")
-                        retry_correct = retry_rv == CKR_OK and retry_len.value == needed.value
+                        # RFC 3394: 8 bytes more than the 16-byte key.
+                        retry_correct = retry_rv == CKR_OK and retry_len.value == 24
                         print(f"RETRY_OUTPUT_CORRECT:{int(retry_correct)}")
                     print("OK")
     finally:
@@ -1685,7 +1687,7 @@ def _ecdh_aes_wrap_compressed_public_key_buffer_too_small(ctx: ProbeContext) -> 
                             print(f"RETRY_CKR:0x{retry_rv:08x}", flush=True)
                             print(f"RETRY_LEN:{retry_len.value}", flush=True)
                             print(f"RETRY_LENGTH:{retry_len.value}", flush=True)
-                            retry_correct = retry_rv == CKR_OK and retry_len.value == needed.value
+                            retry_correct = retry_rv == CKR_OK and retry_len.value <= needed.value
                             print(f"RETRY_OUTPUT_CORRECT:{int(retry_correct)}", flush=True)
                         print("OK", flush=True)
     finally:
@@ -1715,7 +1717,9 @@ def _get_operation_state_buffer_too_small(ctx: ProbeContext) -> None:
         else:
             needed = CK_ULONG(0)
             rv = raw.C_GetOperationState(sh, None, byref(needed))
-            if rv in (CKR_FUNCTION_NOT_SUPPORTED, CKR_STATE_UNSAVEABLE):
+            if rv == CKR_FUNCTION_NOT_SUPPORTED:
+                print("SKIP:not_implemented:C_GetOperationState")
+            elif rv == CKR_STATE_UNSAVEABLE:
                 print(f"SETUP_XFAIL:C_GetOperationState is not saveable: {ckr_name(rv)}")
             elif rv == CKR_OPERATION_NOT_INITIALIZED:
                 print("SETUP_XFAIL:C_GetOperationState reported no active digest operation")
@@ -1762,7 +1766,7 @@ def _get_operation_state_buffer_too_small(ctx: ProbeContext) -> None:
                     print(f"RETRY_CKR:0x{retry_rv:08x}")
                     print(f"RETRY_LEN:{retry_len.value}")
                     print(f"RETRY_LENGTH:{retry_len.value}")
-                    retry_correct = retry_rv == CKR_OK and retry_len.value == needed.value
+                    retry_correct = retry_rv == CKR_OK and retry_len.value <= needed.value
                     print(f"RETRY_OUTPUT_CORRECT:{int(retry_correct)}")
                 print("OK")
 

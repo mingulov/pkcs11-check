@@ -191,8 +191,6 @@ class _MinimalSession:
 
 def _detect_variant_via_pkcs11(config: pytest.Config) -> _CtsDetectionResult:
     """Load module, open session, detect CTS variant, clean up."""
-    from tomllib import TOMLDecodeError
-
     from pkcs11_check.core.loader import load_module
     from pkcs11_check.raw.bootstrap import (
         close_session_quietly,
@@ -223,13 +221,12 @@ def _detect_variant_via_pkcs11(config: pytest.Config) -> _CtsDetectionResult:
     # skips). The module stays CLI-only by design (fixtures skip without
     # --p11-module). Only forwarding a subset would leak env/TOML values
     # that CLI overrides at runtime, so the full shared resolver runs.
-    from pydantic import ValidationError
-
+    from pkcs11_check.config import ConfigurationError
     from pkcs11_check.fixtures import resolve_cli_settings
 
     try:
         merged = resolve_cli_settings(Path(module_path), config.getoption)
-    except (ValidationError, TOMLDecodeError) as exc:
+    except ConfigurationError as exc:
         raise pytest.UsageError(f"invalid pkcs11-check configuration: {exc}") from exc
     # The interface arrives validated and normalized (the resolver owns
     # it for both paths); the pin unwraps only when configured.

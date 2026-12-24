@@ -6,8 +6,18 @@ Subprocess wrapper for crash-safe test execution.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+import pytest
+
 from pkcs11_check.classification import fail_as, raise_for_record, record_as, xfail_as
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_refusal,
+    is_vendor_defined_ckr,
+    refusal_name,
+)
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_INVALID,
@@ -16,22 +26,27 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
     CKR_SESSION_HANDLE_INVALID,
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._probes._emit import (
     PROVIDER_FINDING_MARKER,
+    SETUP_REFUSED_PREFIX,
     parse_provider_finding,
 )
 from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases.ckr._subprocess import parse_setup_refused_payload
+from pkcs11_check.testcases.conftest import classify_negative_rv
 
 # Clean rejection of boundary/invalid inputs (not crash, not OK)
 BOUNDARY_REJECT_CKRS = {
@@ -60,6 +75,17 @@ DATA_REJECT_CKRS = {
     CKR_DEVICE_ERROR,
     CKR_ARGUMENTS_BAD,
 }
+
+# Codes that fit a refused NULL pointer or wrong length in any function. A device or general
+# error is none of them: it says nothing about the argument.
+BAD_ARGUMENT_RVS = (
+    CKR_ARGUMENTS_BAD,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_FUNCTION_FAILED,
+)
 
 # CKR names for subprocess output parsing
 BOUNDARY_REJECT_NAMES = frozenset(ckr_name(int(c)) for c in BOUNDARY_REJECT_CKRS)
@@ -99,6 +125,108 @@ def assert_subprocess_no_crash(
                 label=context,
                 summary=line.removeprefix(SETUP_XFAIL_PREFIX).strip(),
             )
+        judge_refused_setup(line, context=context)
+
+
+def judge_refused_setup(stdout: str, *, context: str) -> None:
+    """End the test if a call that the probe needs first was answered with an error."""
+    for line in stdout.splitlines():
+        if not line.startswith(SETUP_REFUSED_PREFIX):
+            continue
+        payload = line.removeprefix(SETUP_REFUSED_PREFIX).strip()
+        refused = parse_setup_refused_payload(payload)
+        if refused is None:
+            fail_as(
+                "probe_incomplete",
+                label=context,
+                summary=f"{context}: malformed SETUP_REFUSED marker {payload!r}",
+            )
+        function, rv = refused
+        require_accepted(rv, function, context=context)
+
+
+def printed_number(stdout: str, name: str) -> int | None:
+    """The number that a probe printed last as ``name=<int>``."""
+    mark = f"{name}="
+    found = [line.removeprefix(mark) for line in stdout.splitlines() if line.startswith(mark)]
+    return int(found[-1]) if found else None
+
+
+def require_accepted(rv: int, function: str, *, context: str) -> None:
+    """End the test unless ``function`` accepted a valid request with ``rv``."""
+    if rv == CKR_OK:
+        return
+    if rv == CKR_FUNCTION_NOT_SUPPORTED:
+        pytest.skip(f"{function} is not supported by the module")
+    if is_refusal(rv):
+        xfail_as(
+            "not_operational",
+            label=context,
+            operation=function,
+            inherit_mechanism=False,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{context}: {function} refused a valid request with {refusal_name(rv)}",
+        )
+    raise CkrAssertionError(
+        f"{context}: {function} answered a valid request with {ckr_name(rv)}", rv, function
+    )
+
+
+def _answer(stdout: str, steps: Sequence[tuple[str, str]], context: str) -> int:
+    """The code of the call that a probe is about (``rv=<int>``).
+
+    ``steps`` are the valid calls before it: the name under which the probe printed the code,
+    and the function. If one was refused, the test ends there.
+    """
+    for name, function in steps:
+        code = printed_number(stdout, name)
+        if code is not None:
+            require_accepted(code, function, context=context)
+    rv = printed_number(stdout, "rv")
+    assert rv is not None, f"{context}: the probe did not report rv: {stdout[-300:]}"
+    return rv
+
+
+def judge_length_query(
+    stdout: str, function: str, *, context: str, steps: Sequence[tuple[str, str]] = ()
+) -> None:
+    """Judge a call with a NULL output buffer: it asks for the length and must succeed."""
+    require_accepted(_answer(stdout, steps, context), function, context=context)
+
+
+def judge_bad_argument(
+    stdout: str,
+    function: str,
+    expected: Sequence[int] = (),
+    *,
+    context: str,
+    steps: Sequence[tuple[str, str]] = (),
+    may_accept: bool = False,
+) -> int:
+    """Judge a call with a bad argument, and return its code.
+
+    ``expected`` are the codes that fit besides `BAD_ARGUMENT_RVS`. ``may_accept`` is for a
+    call that the standard allows to succeed.
+    """
+    rv = _answer(stdout, steps, context)
+    if rv == CKR_FUNCTION_NOT_SUPPORTED:
+        pytest.skip(f"{function} is not supported by the module")
+    classify_negative_rv(
+        rv,
+        (*expected, *BAD_ARGUMENT_RVS),
+        label=context,
+        kind="policy",
+        operation=function,
+        allow_ok=may_accept,
+    )
+    return rv
+
+
+def judge_null_pin(stdout: str, function: str, expected: Sequence[int], *, context: str) -> None:
+    """Judge a call with a NULL PIN: right only for a token that asks for the PIN itself."""
+    asks = printed_number(stdout, "protected_path") == 1
+    judge_bad_argument(stdout, function, expected, context=context, may_accept=asks)
 
 
 def handle_child_provider_finding(
@@ -193,18 +321,18 @@ def child_setup_reject_known(
     """Classify a setup reject inside a crash-isolated child script.
 
     If ``exc`` matches one of ``known_ckrs`` (a clean, advertised-but-not-
-    operational reject), emit a ``SETUP_XFAIL`` marker on stdout and return True
-    so the caller can stop the probe cleanly; the parent's
-    ``assert_subprocess_no_crash`` turns the marker into a classified
+    operational reject) or carries a vendor-defined code, emit a ``SETUP_XFAIL``
+    marker on stdout and return True so the caller can stop the probe cleanly; the
+    parent's ``assert_subprocess_no_crash`` turns the marker into a classified
     ``not_operational`` xfail.
     Otherwise return False so the caller re-raises -- an unexpected error or
     crash must still surface, never be hidden by the setup guard.
     """
     from pkcs11_check.testcases.conftest import is_known_error
 
-    if is_known_error(exc, known_ckrs):
-        rv = getattr(exc, "rv", None)
-        detail = ckr_name(rv) if rv is not None else str(exc)
+    rv = getattr(exc, "rv", None)
+    if is_known_error(exc, known_ckrs) or (rv is not None and is_vendor_defined_ckr(rv)):
+        detail = refusal_name(rv) if rv is not None else str(exc)
         print(f"{SETUP_XFAIL_PREFIX}{purpose}: {detail}", flush=True)
         return True
     return False

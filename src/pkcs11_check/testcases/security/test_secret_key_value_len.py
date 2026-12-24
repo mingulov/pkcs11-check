@@ -20,18 +20,17 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._probes._emit import parse_provider_finding
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._well_formed import AES_KEY, require_import
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.conftest import classify_negative_rv, classify_refusal
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
     handle_child_provider_finding,
@@ -50,8 +49,6 @@ _VALUE_LEN_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
     CKR_MECHANISM_INVALID,
     CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
 )
 
 
@@ -60,6 +57,27 @@ def _parse_prefixed_int(output: str, prefix: str) -> int:
         if line.startswith(prefix):
             return int(line.removeprefix(prefix), 0)
     raise AssertionError(f"Missing {prefix!r} line in subprocess output: {output[-300:]}")
+
+
+def _judge_target(
+    stdout: str,
+    context: str,
+    operation: str,
+    mechanism: str | None = None,
+    *,
+    allow_ok: bool = True,
+) -> int:
+    """The code of the call under test. An error of the module is no refusal of the length."""
+    rv = _parse_prefixed_int(stdout, "TARGET_RV:")
+    classify_refusal(
+        rv,
+        _VALUE_LEN_REJECT_RVS,
+        label=context,
+        allow_ok=allow_ok,
+        operation=operation,
+        mechanism=mechanism,
+    )
+    return rv
 
 
 class TestCreateObjectSecretKeyValueLen:
@@ -90,7 +108,6 @@ class TestCreateObjectSecretKeyValueLen:
                 "include_value": include_value,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -117,7 +134,7 @@ class TestCreateObjectSecretKeyValueLen:
         )
         key_type = CKK_AES if key_type_name == "CKK_AES" else CKK_GENERIC_SECRET
         well_formed = {**AES_KEY, CKA_KEY_TYPE: key_type}
-        rv = _parse_prefixed_int(result.stdout, "TARGET_RV:")
+        rv = _judge_target(result.stdout, context, "C_CreateObject")
         require_import(request, rv, well_formed, key_type_name)
 
 
@@ -136,7 +153,6 @@ class TestExistingSecretKeyValueLen:
                 "which": "copy_secret_key",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -158,6 +174,7 @@ class TestExistingSecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        _judge_target(result.stdout, context, "C_CopyObject")
 
     def test_set_secret_key_oversized_value_len_does_not_crash(
         self,
@@ -171,7 +188,6 @@ class TestExistingSecretKeyValueLen:
                 "which": "set_secret_key_attr",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -193,6 +209,7 @@ class TestExistingSecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        _judge_target(result.stdout, context, "C_SetAttributeValue")
 
 
 class TestDigestKeySecretKeyValueLen:
@@ -215,19 +232,21 @@ class TestDigestKeySecretKeyValueLen:
                 "which": "digest_key",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"C_DigestKey(secret key imported with CKA_VALUE_LEN={_ULONG_MAX:#x})"
+        # The probe can report the stored length or a wrong digest.
+        finding, _ = parse_provider_finding(result.stdout)
+        digest = finding is not None and finding["reason"] == "wrong_result"
         if handle_child_provider_finding(
             result.returncode,
             result.stdout,
             result.stderr,
             context=context,
-            expected_reason="self_contradiction",
-            expected_kind="metadata",
-            operation="C_GetAttributeValue",
+            expected_reason="wrong_result" if digest else "self_contradiction",
+            expected_kind="crypto" if digest else "metadata",
+            operation="C_DigestKey" if digest else "C_GetAttributeValue",
             mechanism="CKM_SHA256",
         ):
             return
@@ -237,6 +256,7 @@ class TestDigestKeySecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        _judge_target(result.stdout, context, "C_DigestKey", "CKM_SHA256")
 
 
 class TestUnwrapSecretKeyValueLen:
@@ -261,7 +281,6 @@ class TestUnwrapSecretKeyValueLen:
                 "which": "aes_ecb_unwrap",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -283,6 +302,7 @@ class TestUnwrapSecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        _judge_target(result.stdout, context, "C_UnwrapKey", "CKM_AES_ECB")
 
 
 class TestGenerateKeySecretKeyValueLen:
@@ -305,7 +325,6 @@ class TestGenerateKeySecretKeyValueLen:
                 "which": "generate_generic_secret",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -351,7 +370,6 @@ class TestGenerateKeySecretKeyValueLen:
                 "which": "generate_pbkdf2",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -410,7 +428,6 @@ class TestDeriveKeySecretKeyValueLen:
                 "output_value_len": output_value_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -432,3 +449,6 @@ class TestDeriveKeySecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        # No module can give the impossible length.
+        possible = output_value_len != _ULONG_MAX
+        _judge_target(result.stdout, context, "C_DeriveKey", "CKM_HKDF_DERIVE", allow_ok=possible)

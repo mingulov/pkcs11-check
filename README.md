@@ -121,6 +121,9 @@ Two non-obvious rules:
 
 Use **`pkcs11-check doctor`** to diagnose the setup. It checks login only when
 a PIN is supplied. Verify the configuration before repeating a failed login.
+It also says whether the token is write-protected; tests that need to write to
+the token are then skipped. Without a PIN it says whether the token requires
+a login; tests that need one are then skipped.
 
 For large runs against software tokens that sync every write to disk (not
 SoftHSM2), a RAM disk can help; see [docs/ram-disk-token-files.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/ram-disk-token-files.md).

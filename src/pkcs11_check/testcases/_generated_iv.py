@@ -1,12 +1,19 @@
 """IVs and nonces that the token generates in the message API: are they ever used twice?
 
 PKCS#11 v3.2 section 6.13.7 says of ``ivGenerator`` and ``nonceGenerator``: "Each IV must be
-unique for a given session." So a repeat under one key fails inside one operation and also
-after a new ``C_MessageEncryptInit`` in the same session. The text promises nothing across two
-sessions, and "the initial IV counter is zero" even allows a counter to start again there. So
-such a repeat is no violation of PKCS#11, but the messages lose their protection all the same
-(NIST SP 800-38D and 800-38C ask for uniqueness per key): it is a compliance note. The first
-value is free: a counter starts at zero.
+unique for a given session." What a repeat under one key means depends on where it happens:
+
+* Inside one operation it is a failure, whatever the generator.
+* After a new ``C_MessageEncryptInit`` in the same session it is a failure for ``CKG_GENERATE``
+  and ``CKG_GENERATE_RANDOM``. For ``CKG_GENERATE_COUNTER`` and ``CKG_GENERATE_COUNTER_XOR``
+  it is an expected failure: section 6.13.2 also says "the initial IV counter is zero" and does
+  not say when a counter starts again, so a module may read it as: in every new operation.
+  This covers only a counter that starts again from the beginning: an operation that repeats
+  another value, such as the last one used, is a failure for these two as well.
+* In a second session it is a compliance note. PKCS#11 promises nothing there, but the messages
+  lose their protection all the same (NIST SP 800-38D and 800-38C ask for uniqueness per key).
+
+The first value is free: a counter starts at zero.
 
 A repeat is proven by the output: all messages have the same plaintext and associated data, so
 ciphertext and tag are equal exactly when the IV that was used is equal.
@@ -48,6 +55,8 @@ from pkcs11_check.raw.types_std import (
     CKF_SERIAL_SESSION,
     CKG,
     CKG_GENERATE,
+    CKG_GENERATE_COUNTER,
+    CKG_GENERATE_COUNTER_XOR,
     CKK_AES,
     CKM,
     CKM_AES_CCM,
@@ -55,7 +64,6 @@ from pkcs11_check.raw.types_std import (
     CKR_AEAD_DECRYPT_FAILED,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
-    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_SESSION_COUNT,
     CKR_WRAPPED_KEY_INVALID,
@@ -78,6 +86,9 @@ PLAINTEXT = b"one plaintext for every message!"
 AAD = b"generated-iv-aad"
 
 _SPEC_REF = "PKCS#11 v3.2 section 6.13.7"
+
+#: "The initial IV counter is zero", and nothing says when it starts again.
+_COUNTER_GENERATORS = (CKG_GENERATE_COUNTER, CKG_GENERATE_COUNTER_XOR)
 
 
 @dataclass(frozen=True)
@@ -263,19 +274,32 @@ def _no_import(function: str, code: str) -> None:
 def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
     """An AES-256 key, and its value where it is known.
 
-    Imported, or generated where the module refuses that. A token that has only sensitive keys
-    still gets the check: the outputs show a repeat without the value.
+    A token that has only sensitive keys still gets the check: the outputs show a repeat
+    without the value.
     """
     attrs: dict[Any, Any] = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
     purpose = f"{case.name} generated-IV key"
+    return key_with_value(
+        rs,
+        CKK_AES,
+        attrs,
+        purpose,
+        lambda: gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose=purpose),
+    )
+
+
+def key_with_value(
+    rs: Any, key_type: int, attrs: dict[Any, Any], purpose: str, hidden_key: Callable[[], int]
+) -> tuple[int, bytes | None]:
+    """A 32-byte key and its value: imported, else generated and read, else ``hidden_key``."""
     ask_readable = False
     try:
         return secret_key_with_known_value(
             rs,
             lambda: import_secret_key_negotiated(
-                rs, CKK_AES, KEY_VALUE, attrs=attrs, purpose=purpose, on_unsupported=_no_import
+                rs, key_type, KEY_VALUE, attrs=attrs, purpose=purpose, on_unsupported=_no_import
             ),
-            key_type=CKK_AES,
+            key_type=key_type,
             value=KEY_VALUE,
             attrs=attrs,
         )
@@ -285,10 +309,10 @@ def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
         if not import_refused(exc):
             raise  # otherwise a readable generated key was refused too
     if ask_readable:
-        made = readable_key(rs, key_type=CKK_AES, size=32, attrs=attrs)
+        made = readable_key(rs, key_type=key_type, size=32, attrs=attrs)
         if made is not None:
             return made
-    return gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose=purpose), None
+    return hidden_key(), None
 
 
 def _encrypt(
@@ -339,7 +363,9 @@ def _encrypt(
     expect_rv(final, CKR_OK, operation="C_MessageEncryptFinal")
 
 
-def _finding(case: AeadCase, generator: CKG, reason: str, what: str, **detail: Any) -> Any:
+def _finding(
+    case: AeadCase, generator: CKG, reason: str, what: str, *, advice: str = "", **detail: Any
+) -> C.Classification:
     return C.record_as(
         reason,
         kind="crypto",
@@ -347,8 +373,33 @@ def _finding(case: AeadCase, generator: CKG, reason: str, what: str, **detail: A
         operation="C_EncryptMessage",
         mechanism=case.name,
         spec_ref=_SPEC_REF,
-        summary=f"{case.name} with {generator}: {what}",
+        summary=f"{case.name} with {generator}: {what}{advice}",
         detail=detail,
+    )
+
+
+_RESTART_ADVICE = (
+    ". PKCS#11 v3.2 can be read both ways: each IV must be unique for a given session (6.13.7), "
+    "but the initial IV counter is zero (6.13.2), and it does not say when the counter starts "
+    "again. With such a module the caller must give new fixed bits, a new start value "
+    "(CKG_GENERATE_COUNTER_XOR) or a new key for each C_MessageEncryptInit"
+)
+
+
+def _restarted(messages: list[Message], index: int, same: list[Message]) -> bool:
+    """Whether the operation of messages[index] repeats earlier ones from their first message on.
+
+    ``same`` are the earlier messages of the session that equal messages[index].
+    """
+
+    def outputs(operation: int) -> list[bytes]:
+        return [m.output for m in messages[: index + 1] if m.operation == operation]
+
+    current = outputs(messages[index].operation)
+    return all(
+        outputs(m.operation)[: len(current)] == current
+        and outputs(m.operation).index(m.output) == len(current) - 1
+        for m in same
     )
 
 
@@ -420,8 +471,9 @@ def judge(
             )
         )
 
-    scopes: set[str] = set()
+    scopes: set[tuple[str, bool]] = set()
     for index, message in enumerate(messages):
+        may_restart = False
         same = [m for m in messages[:index] if m.output == message.output]
         if not same:
             continue
@@ -429,6 +481,9 @@ def judge(
             scope = "within one operation"
         elif any(m.session == message.session for m in same):
             scope = "after a new C_MessageEncryptInit in the same session"
+            may_restart = generator in _COUNTER_GENERATORS and _restarted(
+                messages, index, [m for m in same if m.session == message.session]
+            )
         else:
             note(
                 f"{case.name} {generator}: an IV was used again under the same key in a second "
@@ -438,16 +493,17 @@ def judge(
                 reference=case.unique_per_key,
             )
             continue
-        if scope in scopes:
+        if (scope, may_restart) in scopes:
             continue
-        scopes.add(scope)
+        scopes.add((scope, may_restart))
         records.append(
             _finding(
                 case,
                 generator,
-                "wrong_result",
+                "honest_deviation" if may_restart else "wrong_result",
                 f"an IV was used again under the same key {scope}; the same plaintext gave the "
                 "same ciphertext and tag",
+                advice=_RESTART_ADVICE if may_restart else "",
                 reported_ivs=[m.iv.hex() for m in messages],
                 repeated_ciphertext=message.output[:-TAG_LEN].hex(),
                 repeated_tag=message.output[-TAG_LEN:].hex(),
@@ -460,8 +516,6 @@ def _judge_refusal(
     refused: _RefusedError, case: AeadCase, generator: CKG, fixed_bits: int, *, worked: bool
 ) -> None:
     label = f"{refused.function} ({case.name}, {generator}, {fixed_bits} fixed bits)"
-    if refused.rv == CKR_FUNCTION_NOT_SUPPORTED and not worked:
-        pytest.skip(f"{label}: not implemented (CKR_FUNCTION_NOT_SUPPORTED)")
     # "Modules must implement CKG_GENERATE. Modules may also reject ulIvFixedBits values which
     # are too large." So the other generators and fixed bits are optional.
     optional = generator != CKG_GENERATE or fixed_bits > 0
@@ -494,7 +548,8 @@ def check_generated_ivs(
     """Encrypt one plaintext several times under one key and judge the generated IVs.
 
     Two messages in one operation and one after a second ``C_MessageEncryptInit``; with
-    ``second_session`` also one there.
+    ``second_session`` also one there. The first operation needs its two messages: they tell a
+    counter that starts again (0, 1, then 0) from one that takes its last value again (0, 1, 1).
     """
     messages: list[Message] = []
     stopped: Exception | None = None
@@ -524,7 +579,9 @@ def check_generated_ivs(
     finally:
         if second:
             close_session_quietly(rs.raw, second)
-    C.raise_strongest(judge(case, generator, messages, key_value=key_value, fixed_bits=fixed_bits))
+    records = judge(case, generator, messages, key_value=key_value, fixed_bits=fixed_bits)
+    # A failure comes first. An expected one waits: what stopped the run may be worse.
+    C.raise_strongest([record for record in records if record.outcome == "fail"])
     if key_value is None and messages:
         note(
             f"{case.name} {generator}: the module does not show the value of the key, so "
@@ -543,3 +600,4 @@ def check_generated_ivs(
             ComplianceLevel.STANDARD,
             reference=_SPEC_REF,
         )
+    C.raise_strongest(records)

@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes._ffi_length_base import (
     HOSTILE_CALLER_PREFIX,
     _demand_readable_or_hostile,
@@ -74,7 +75,7 @@ def _run_encrypt_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             rv2 = raw.C_Encrypt(sh, buf, data_len, out_buf, ctypes.byref(out_len))
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
-            print(f"{SETUP_XFAIL_PREFIX}C_EncryptInit not operational 0x{rv:08x}")
+            emit_setup_xfail("C_EncryptInit", rv, "C_EncryptInit not operational")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -112,7 +113,7 @@ def _run_decrypt_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             rv2 = raw.C_Decrypt(sh, buf, data_len, out_buf, ctypes.byref(out_len))
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
-            print(f"{SETUP_XFAIL_PREFIX}C_DecryptInit not operational 0x{rv:08x}")
+            emit_setup_xfail("C_DecryptInit", rv, "C_DecryptInit not operational")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -149,7 +150,7 @@ def _run_sign_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             rv2 = raw.C_Sign(sh, buf, data_len, sig_buf, ctypes.byref(sig_len))
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
-            print(f"{SETUP_XFAIL_PREFIX}C_SignInit not operational 0x{rv:08x}")
+            emit_setup_xfail("C_SignInit", rv, "C_SignInit not operational")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -185,7 +186,7 @@ def _run_verify_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             rv2 = raw.C_Verify(sh, buf, data_len, sig_buf, 32)
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
-            print(f"{SETUP_XFAIL_PREFIX}C_VerifyInit not operational 0x{rv:08x}")
+            emit_setup_xfail("C_VerifyInit", rv, "C_VerifyInit not operational")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -220,7 +221,7 @@ def _run_digest_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         rv2 = raw.C_Digest(sh, buf, data_len, digest_buf, ctypes.byref(digest_len))
         print(f"TARGET_RV:0x{rv2:08x}")
     else:
-        print(f"{SETUP_XFAIL_PREFIX}C_DigestInit not operational 0x{rv:08x}")
+        emit_setup_xfail("C_DigestInit", rv, "C_DigestInit not operational")
 
 
 def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
@@ -262,7 +263,7 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 rv2 = getattr(raw, op)(sh, buf, data_len, out_buf, ctypes.byref(out_len))
                 print(f"TARGET_RV:0x{rv2:08x}")
             else:
-                print(f"{SETUP_XFAIL_PREFIX}{init_op} not operational 0x{rv:08x}")
+                emit_setup_xfail(init_op, rv, f"{init_op} not operational")
         finally:
             destroy_quietly(raw, sh, key)
     elif op == "C_SignUpdate":
@@ -284,7 +285,7 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 rv2 = raw.C_SignUpdate(sh, buf, data_len)
                 print(f"TARGET_RV:0x{rv2:08x}")
             else:
-                print(f"{SETUP_XFAIL_PREFIX}C_SignInit not operational 0x{rv:08x}")
+                emit_setup_xfail("C_SignInit", rv, "C_SignInit not operational")
         finally:
             destroy_quietly(raw, sh, key)
     elif op == "C_VerifyUpdate":
@@ -306,7 +307,7 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 rv2 = raw.C_VerifyUpdate(sh, buf, data_len)
                 print(f"TARGET_RV:0x{rv2:08x}")
             else:
-                print(f"{SETUP_XFAIL_PREFIX}C_VerifyInit not operational 0x{rv:08x}")
+                emit_setup_xfail("C_VerifyInit", rv, "C_VerifyInit not operational")
         finally:
             destroy_quietly(raw, sh, key)
     elif op == "C_DigestUpdate":
@@ -326,7 +327,7 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             rv2 = raw.C_DigestUpdate(sh, buf, data_len)
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
-            print(f"{SETUP_XFAIL_PREFIX}C_DigestInit not operational 0x{rv:08x}")
+            emit_setup_xfail("C_DigestInit", rv, "C_DigestInit not operational")
     else:
         raise ValueError(f"Unhandled op: {op}")
 
@@ -401,7 +402,7 @@ def _run_sign_isize_output(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             rv2 = raw.C_Sign(sh, data, 16, sig_buf, ctypes.byref(sig_len))
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
-            print(f"{SETUP_XFAIL_PREFIX}C_SignInit not operational 0x{rv:08x}")
+            emit_setup_xfail("C_SignInit", rv, "C_SignInit not operational")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -443,7 +444,7 @@ def _run_digest_isize_output(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         rv2 = raw.C_Digest(sh, data, 16, digest_buf, ctypes.byref(digest_len))
         print(f"TARGET_RV:0x{rv2:08x}")
     else:
-        print(f"{SETUP_XFAIL_PREFIX}C_DigestInit not operational 0x{rv:08x}")
+        emit_setup_xfail("C_DigestInit", rv, "C_DigestInit not operational")
 
 
 def _run_verify_isize_sig_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
@@ -477,7 +478,7 @@ def _run_verify_isize_sig_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             rv2 = raw.C_Verify(sh, data, 16, sig_buf, sig_len_val)
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
-            print(f"{SETUP_XFAIL_PREFIX}C_VerifyInit not operational 0x{rv:08x}")
+            emit_setup_xfail("C_VerifyInit", rv, "C_VerifyInit not operational")
     finally:
         destroy_quietly(raw, sh, key)
 

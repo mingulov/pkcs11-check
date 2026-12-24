@@ -7,9 +7,13 @@ from ctypes import byref
 
 import pytest
 
-from pkcs11_check.config import P11TestConfig
-from pkcs11_check.fixtures import _teardown_session, resolve_cli_settings
-from pkcs11_check.raw import RawPKCS11
+from pkcs11_check.config import ConfigurationError, P11TestConfig
+from pkcs11_check.fixtures import (
+    _teardown_session,
+    discovery_epoch_for,
+    resolve_cli_settings,
+)
+from pkcs11_check.raw import RawPKCS11, without_login
 from pkcs11_check.raw.bootstrap import (
     get_slot_ids,
     login_user,
@@ -28,14 +32,10 @@ from pkcs11_check.raw.types_std import (
 
 def _merged_config(request: pytest.FixtureRequest) -> P11TestConfig:
     """Merged CLI > env > TOML settings shared with the runtime path (S3)."""
-    from tomllib import TOMLDecodeError
-
-    from pydantic import ValidationError
-
     module_path = request.config.getoption("p11_module")
     try:
         return resolve_cli_settings(module_path, request.config.getoption)
-    except (ValidationError, TOMLDecodeError) as exc:
+    except ConfigurationError as exc:
         raise pytest.UsageError(f"invalid pkcs11-check configuration: {exc}") from exc
 
 
@@ -47,6 +47,7 @@ def raw_pkcs11(request: pytest.FixtureRequest) -> Generator[RawPKCS11]:
         pytest.skip("No --p11-module specified")
     cfg = _merged_config(request)
     raw = RawPKCS11.from_lib(str(module_path), interface=cfg.interface or "auto")
+    without_login.configured(pin=cfg.pin is not None)
     yield raw
 
 
@@ -91,15 +92,15 @@ def raw_session(
 
 # --- Mechanism availability helper ---
 
-_raw_mechanism_cache: dict[tuple[int, int], frozenset[str]] = {}
+_raw_mechanism_cache: dict[int, frozenset[str]] = {}
 
 
 def raw_has_mechanism(raw: RawPKCS11, slot_id: int, name: str) -> bool:
     """Check if a PKCS#11 slot supports a named mechanism (via raw layer).
 
-    The mechanism list is cached per (raw-id, slot) pair.
+    The mechanism list is cached per discovery epoch (module instance, generation, slot).
     """
-    key = (id(raw), slot_id)
+    key = discovery_epoch_for(raw, slot_id)
     cached = _raw_mechanism_cache.get(key)
     if cached is None:
         count = CK_ULONG(0)

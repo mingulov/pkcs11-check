@@ -8,7 +8,8 @@ collection-safe capability manifest before test setup.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
@@ -19,12 +20,15 @@ if TYPE_CHECKING:
 
 from pkcs11_check import classification as _classification
 from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.recipes import observe_keys
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
     expect_rv,
     is_standard_ckr,
+    is_undefined_ckr,
     is_vendor_defined_ckr,
+    refusal_name,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -45,6 +49,8 @@ from pkcs11_check.raw.types_std import (
     CKK_RSA,
     CKM,
     CKM_EC_EDWARDS_KEY_PAIR_GEN,
+    CKM_EC_KEY_PAIR_GEN,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
@@ -75,16 +81,18 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_VALIDATED,
     CKR_SESSION_CLOSED,
     CKR_SESSION_HANDLE_INVALID,
+    CKR_SESSION_READ_ONLY,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_TOKEN_NOT_PRESENT,
+    CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE as _MISSING_ATTRIBUTE,
 )
 from pkcs11_check.testcases._attribute_values import attr_or_record as _attr_or_record
 from pkcs11_check.testcases._capability import Capability, capability_for
-from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
+from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS, lists_refusal
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
 # re-exported (redundant `as` aliases mark intentional re-export) so the public API
@@ -102,7 +110,27 @@ from pkcs11_check.testcases._import_negotiation import (
 from pkcs11_check.testcases._import_negotiation import (
     reset_import_negotiation_cache as reset_import_negotiation_cache,
 )
+from pkcs11_check.testcases._key_strength import KeyStrength
 from pkcs11_check.testcases._operability import not_operational_reason
+from pkcs11_check.testcases._probes.runner import set_test_timeout
+
+
+def _test_time_limit(item: pytest.Item) -> float | None:
+    """The time limit of one test, read the way pytest-timeout reads it."""
+    marker = item.get_closest_marker("timeout")
+    if marker is not None and (marker.args or "timeout" in marker.kwargs):
+        value = marker.args[0] if marker.args else marker.kwargs["timeout"]
+    else:
+        value = item.config.getoption("timeout", None)
+    try:
+        return float(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Let the probes of this test end before the test does."""
+    set_test_timeout(_test_time_limit(item), str(item.path))
 
 
 def set_vector_context_from_node(node: Any) -> None:
@@ -127,6 +155,16 @@ def _vector_reproducer_context(request: pytest.FixtureRequest) -> None:
     classification context is reset per test by the plugin teardown (clear()).
     """
     set_vector_context_from_node(request.node)
+
+
+_KEY_STRENGTH = KeyStrength()
+
+
+@pytest.fixture(autouse=True)
+def _keys_as_strong_as_asked_for() -> Iterator[None]:
+    """Compare each generated key and its signatures with the requested strength."""
+    with observe_keys(_KEY_STRENGTH):
+        yield
 
 
 # F-036: CKR_OPERATION_NOT_VALIDATED (the v3.2 sanctioned validation-policy
@@ -529,6 +567,29 @@ def require_keygen_key_size(rs: Any, keygen_mech: str | int, bits: int, *, label
     pytest.skip(f"{label}: key size {bits} outside advertised range for {keygen_mech}")
 
 
+def xfail_if_offered_size_refused(
+    rs: Any, refusal: BaseException | None, mechanism: str, size: int
+) -> None:
+    """Expected failure if ``refusal`` is CKR_KEY_SIZE_RANGE for a key size that is offered.
+
+    ``size`` is in bytes. C_GetMechanismInfo gives the sizes of some mechanisms in bits, so
+    either unit counts. The refusal of any other size only says what the token does not do.
+    """
+    if getattr(refusal, "rv", None) != CKR_KEY_SIZE_RANGE:
+        return
+    if any(keygen_key_size_supported(rs, mechanism, value) for value in (size, size * 8)):
+        label = f"import of a {size}-byte key for CKM_{mechanism}"
+        _classification.xfail_as(
+            "not_operational",
+            label=label,
+            operation="C_CreateObject",
+            mechanism=f"CKM_{mechanism}",
+            expected=CKR_OK,
+            actual=CKR_KEY_SIZE_RANGE,
+            summary=f"{label} was refused with CKR_KEY_SIZE_RANGE, but the token offers that size",
+        )
+
+
 def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = None) -> None:
     """Skip or xfail when AES_KEY_GEN cannot provide setup keys for a test.
 
@@ -539,10 +600,13 @@ def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = No
         pytest.skip("AES_KEY_GEN not supported by module")
 
     from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+    from pkcs11_check.raw.types_std import CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     key = 0
     try:
-        key = gen_aes_key(rs.raw, rs.sh, 128, attrs=attrs)
+        with remembered_request(rs.sh, int(CKM_AES_KEY_GEN), 128, templates=(attrs,)):
+            key = gen_aes_key(rs.raw, rs.sh, 128, attrs=attrs)
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,
@@ -552,6 +616,70 @@ def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = No
     finally:
         if key:
             destroy_quietly(rs.raw, rs.sh, key)
+
+
+def has_function(rs: Any, function: str) -> bool:
+    """Whether the function table of the module has ``function``."""
+    names = getattr(rs.raw, "available_function_names", None)
+    return not callable(names) or function in names()
+
+
+def skip_without_function(rs: Any, function: str, mechanism: Any = None, flag: int = 0) -> NoReturn:
+    """Skip because ``function`` is not implemented, unless the token offers it.
+
+    ``flag`` is the CKF_ flag of C_GetMechanismInfo that promises ``function`` for
+    ``mechanism``. A token that sets it contradicts itself. Only a function table too old to
+    have the function at all proves nothing about the token.
+    """
+    from pkcs11_check import classification as C
+    from pkcs11_check.raw.api import ckm_name
+
+    tabled = getattr(rs.raw, "selected_function_list_names", None)
+    too_old = callable(tabled) and function not in tabled() and not has_function(rs, function)
+    if flag and not too_old and rs.has_mechanism_flag(mechanism, int(flag)):
+        name = ckm_name(int(mechanism))
+        C.xfail_as(
+            "not_operational",
+            label=f"{function} with {name}",
+            operation=function,
+            mechanism=name,
+            summary=f"{function} is not implemented, but C_GetMechanismInfo offers it for {name}",
+        )
+    pytest.skip(f"{function} not supported by this module")
+
+
+def skip_without_dual_operations(raw: Any, slot_id: int, function: str, why: str) -> None:
+    """Skip after ``function`` was refused, unless the token has CKF_DUAL_CRYPTO_OPERATIONS.
+
+    A session need not do two operations at once; a token that does says so with this flag.
+    """
+    from ctypes import byref
+
+    from pkcs11_check.raw.types_std import CK_TOKEN_INFO, CKF_DUAL_CRYPTO_OPERATIONS
+
+    info = CK_TOKEN_INFO()
+    expect_rv(raw.C_GetTokenInfo(slot_id, byref(info)), CKR_OK, operation="C_GetTokenInfo")
+    if not info.flags & CKF_DUAL_CRYPTO_OPERATIONS:
+        pytest.skip(
+            f"{function} {why}: the token does not do two operations at once, and has no "
+            "CKF_DUAL_CRYPTO_OPERATIONS"
+        )
+
+
+@contextmanager
+def skip_if_not_implemented(
+    rs: Any = None, function: str = "", mechanism: Any = None, flag: int = 0
+) -> Iterator[None]:
+    """Skip if a recipe finds that the module does not have an optional function.
+
+    With ``function`` and its ``flag`` see :func:`skip_without_function`.
+    """
+    try:
+        yield
+    except NotImplementedError as exc:
+        if function:
+            skip_without_function(rs, function, mechanism, flag)
+        pytest.skip(str(exc))
 
 
 def require_mechanism_or_skip(session: Any, name: str) -> None:
@@ -606,6 +734,7 @@ def gen_aes_key_or_xfail(
 
     from pkcs11_check.raw.recipes import gen_aes_key
     from pkcs11_check.raw.types_std import CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     session = rs.sh if sh is None else sh
     mech = CKM_AES_KEY_GEN if mechanism is None else mechanism
@@ -617,11 +746,12 @@ def gen_aes_key_or_xfail(
         "is not operational"
     )
     try:
-        return gen_aes_key(rs.raw, session, bits, **kwargs)
+        with remembered_request(session, int(mech), bits, templates=(attrs,)):
+            return gen_aes_key(rs.raw, session, bits, **kwargs)
     except CkrAssertionError as exc:
         # Keep the exact CKR gate provider-general, but preserve the positive
         # producer operation and mechanism when setup is cleanly refused.
-        if exc.rv in AES_KEYGEN_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, AES_KEYGEN_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
                 "not_operational",
                 label=setup_message,
@@ -977,22 +1107,31 @@ def gen_rsa_keypair_or_xfail(
 
     from pkcs11_check.raw.recipes import RSAUsage
     from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     if usage is None:
         usage = RSAUsage.SIGN | RSAUsage.DECRYPT
 
     try:
-        return gen_rsa_keypair(
-            rs.raw,
+        with remembered_request(
             rs.sh,
+            int(CKM_RSA_PKCS_KEY_PAIR_GEN),
             bits,
-            needs,
-            usage=usage,
-            public_attrs=public_attrs,
-            private_attrs=private_attrs,
-        )
+            needs and needs.name,
+            usage.value,
+            templates=(public_attrs, private_attrs),
+        ):
+            return gen_rsa_keypair(
+                rs.raw,
+                rs.sh,
+                bits,
+                needs,
+                usage=usage,
+                public_attrs=public_attrs,
+                private_attrs=private_attrs,
+            )
     except CkrAssertionError as exc:
-        if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
                 "not_operational",
                 label="RSA keypair setup",
@@ -1028,16 +1167,24 @@ def gen_ec_keypair_or_xfail(
         pytest.skip("EC_KEY_PAIR_GEN not supported by module")
 
     from pkcs11_check.testcases._key_pairs import gen_ec_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     try:
-        return gen_ec_keypair(
-            rs.raw,
+        with remembered_request(
             rs.sh,
-            curve_oid,
-            public_attrs=public_attrs,
-            private_attrs=private_attrs,
-            needs=needs,
-        )
+            int(CKM_EC_KEY_PAIR_GEN),
+            curve_oid.hex(),
+            needs and needs.name,
+            templates=(public_attrs, private_attrs),
+        ):
+            return gen_ec_keypair(
+                rs.raw,
+                rs.sh,
+                curve_oid,
+                public_attrs=public_attrs,
+                private_attrs=private_attrs,
+                needs=needs,
+            )
     except CkrAssertionError as exc:
         if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
             baseline_exc = _plain_curve_gen_refusal(rs, curve_oid)
@@ -1055,7 +1202,7 @@ def gen_ec_keypair_or_xfail(
                 f"EC curve not supported by module: {detail} "
                 f"(baseline refused: {ckr_name(baseline_exc.rv)})"
             )
-        if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
                 "not_operational",
                 label="EC keypair setup",
@@ -1139,6 +1286,7 @@ def gen_edwards_keypair_or_xfail(
 
     from pkcs11_check.raw.pack import attr_bytes
     from pkcs11_check.raw.recipes import gen_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     pub_defaults: dict[Any, Any] = {CKA_VERIFY: True}
     priv_defaults: dict[Any, Any] = {CKA_SIGN: True}
@@ -1148,16 +1296,22 @@ def gen_edwards_keypair_or_xfail(
         priv_defaults.update(private_attrs)
 
     try:
-        return gen_keypair(
-            rs.raw,
+        with remembered_request(
             rs.sh,
             int(CKM_EC_EDWARDS_KEY_PAIR_GEN),
-            pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
-            priv_base=[],
-            public_attrs=pub_defaults,
-            private_attrs=priv_defaults,
-            pub_skip={CKA_EC_PARAMS},
-        )
+            curve_oid.hex(),
+            templates=(pub_defaults, priv_defaults),
+        ):
+            return gen_keypair(
+                rs.raw,
+                rs.sh,
+                int(CKM_EC_EDWARDS_KEY_PAIR_GEN),
+                pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
+                priv_base=[],
+                public_attrs=pub_defaults,
+                private_attrs=priv_defaults,
+                pub_skip={CKA_EC_PARAMS},
+            )
     except AssertionError as exc:
         if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
             baseline_exc = _plain_edwards_gen_refusal(rs, curve_oid)
@@ -1201,17 +1355,25 @@ def get_pin_bytes(p11_config: Any) -> bytes | None:
 
 
 def skip_if_token_write_protected(raw: Any, slot_id: int) -> None:
-    """Skip test if the token is write-protected (cannot create token objects)."""
+    """Skip test if the token is write-protected (cannot create token objects).
+
+    A token that refused a read/write session is asked for the write itself: a refusal ends
+    the test with the same skip, and an accepted write or a fault does not stay unseen.
+    """
     from ctypes import byref
 
+    from pkcs11_check.raw import write_protection
     from pkcs11_check.raw.types_std import CK_TOKEN_INFO, CKF_WRITE_PROTECTED, CKR_OK
 
+    if write_protection.is_known(slot_id):
+        return
     info = CK_TOKEN_INFO()
     rv = raw.C_GetTokenInfo(slot_id, byref(info))
     if rv != CKR_OK:
+        classify_refusal(rv, label="C_GetTokenInfo of the token", operation="C_GetTokenInfo")
         return  # Can't determine, let the test try
     if info.flags & CKF_WRITE_PROTECTED:
-        pytest.skip("Token is write-protected -- cannot create token objects")
+        pytest.skip(f"{write_protection.REASON}, says its token info")
 
 
 def is_known_error(
@@ -1226,12 +1388,23 @@ def is_known_error(
     return isinstance(exc, CkrAssertionError) and exc.rv in error_rvs
 
 
+def is_known_refusal(
+    exc: BaseException, refusal_rvs: set[Any] | frozenset[Any] | tuple[Any, ...]
+) -> bool:
+    """`is_known_error` for the refusal of a valid request, see `lists_refusal`.
+
+    Do not use it before a skip, or where the module has to refuse the request: a
+    vendor-defined code proves neither a missing feature nor the right reason.
+    """
+    return isinstance(exc, CkrAssertionError) and lists_refusal(exc.rv, refusal_rvs)
+
+
 def _matched_ckr_name(exc: BaseException, known_ckrs: Any) -> str | None:
     """Return the CKR name that matched ``exc``, or None if no match.
 
     Only :class:`CkrAssertionError` carries trusted return-value identity.
     """
-    if not isinstance(exc, CkrAssertionError) or exc.rv not in known_ckrs:
+    if not isinstance(exc, CkrAssertionError) or not lists_refusal(exc.rv, known_ckrs):
         return None
     return ckr_name(exc.rv)
 
@@ -1243,7 +1416,8 @@ def xfail_if_known_ckr(
 ) -> None:
     """xfail if ``exc`` corresponds to a known CKR, otherwise re-raise.
 
-    Matches only the exact ``CkrAssertionError.rv`` value.
+    Matches the ``CkrAssertionError.rv`` value, and a vendor-defined code where the list
+    takes a refusal without a reason, see `lists_refusal`.
 
     Use this instead of ``except (AssertionError, Exception): pytest.xfail(...)``
     so that only specific CKR failures become expected failures, while
@@ -1359,6 +1533,20 @@ def _negative_rv_entry(
     )
 
 
+def _says_write_protected_first(rv: int, expected_rvs: Any) -> bool:
+    """Whether a write-protected token refused a write in a read-only session.
+
+    v3.2, 5.1.6: CKR_TOKEN_WRITE_PROTECTED "has higher priority than CKR_SESSION_READ_ONLY".
+    """
+    from pkcs11_check.raw import write_protection
+
+    return (
+        rv == CKR_TOKEN_WRITE_PROTECTED
+        and CKR_SESSION_READ_ONLY in expected_rvs
+        and write_protection.refused_only_writes()
+    )
+
+
 def negative_rv_record(
     rv: int,
     expected_rvs: tuple[Any, ...] | set[Any] | frozenset[Any],
@@ -1401,7 +1589,7 @@ def negative_rv_record(
             actual=rv,
             summary=accepted_summary,
         )
-    if rv in expected_rvs:
+    if rv in expected_rvs or _says_write_protected_first(rv, expected_rvs):
         return None
     reason, arm_kind, default_summary = _negative_rv_unexpected_arm(
         rv, expected_rvs, label=label, kind=kind
@@ -1463,6 +1651,10 @@ def classify_negative_rv(
         C.raise_for_record(record)
 
 
+#: A length query "may somewhat exceed" the size of the output "but should not exceed it by a
+#: large amount" (PKCS#11 v3.2 section 5.2). The standard gives no number; this is ours.
+MAX_QUERY_EXCESS = 1024
+
 # Errors of the module itself: none of them says anything about the request.
 _MODULE_FAULT_RVS = (
     CKR_CRYPTOKI_NOT_INITIALIZED,
@@ -1486,7 +1678,61 @@ AEAD_CHANGED_DATA_RVS = (
 
 def is_refusal_without_a_reason(rv: int) -> bool:
     """An undefined code, or an error of the module: no sign that a change was detected."""
-    return rv in _MODULE_FAULT_RVS or not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv))
+    return rv in _MODULE_FAULT_RVS or is_undefined_ckr(rv)
+
+
+def classify_refusal(
+    rv: int,
+    expected_rvs: tuple[Any, ...] | set[Any] | frozenset[Any] = (),
+    *,
+    label: str,
+    allow_ok: bool = False,
+    kind: str | None = None,
+    operation: str | None = None,
+    mechanism: str | None = None,
+) -> None:
+    """Judge a call that had to be refused, where the exact code is not the question.
+
+    Every defined code that can be about the request passes. ``CKR_OK``, an undefined code
+    and an error of the module itself go to :func:`classify_negative_rv`.
+    """
+    if rv == CKR_OK or is_refusal_without_a_reason(rv):
+        classify_negative_rv(
+            rv,
+            expected_rvs,
+            label=label,
+            allow_ok=allow_ok,
+            kind=kind,
+            operation=operation,
+            mechanism=mechanism,
+        )
+
+
+def skip_refused(
+    rv: int, reason: str, *, label: str, operation: str, mechanism: str | None = None
+) -> NoReturn:
+    """Skip because a request that a token may refuse was refused, or the test cannot go on.
+
+    That needs a code that can be about the request. An undefined code is a failure. An error
+    of the module itself and a vendor-defined code are expected failures: neither shows a
+    missing feature.
+    """
+    from pkcs11_check import classification as C
+
+    vendor = is_vendor_defined_ckr(rv)
+    if rv != CKR_OK and (vendor or is_refusal_without_a_reason(rv)):
+        # The collector turns an undefined code into a failure.
+        why = "" if vendor else ", which is no refusal of the request"
+        C.classify(
+            "not_operational",
+            label=label,
+            operation=operation,
+            mechanism=mechanism,
+            inherit_mechanism=mechanism is not None,
+            actual=rv,
+            summary=f"{label}: {operation} returned {refusal_name(rv)}{why}",
+        )
+    pytest.skip(reason)
 
 
 def assert_no_module_fault(rv: int, label: str) -> None:

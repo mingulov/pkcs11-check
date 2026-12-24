@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode, is_external_kill
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import CKA_TOKEN
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
@@ -30,6 +30,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
 )
+from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -70,9 +71,13 @@ def _observe_hostile_caller_robustness(
     scalar storage has no cited acceptance obligation. Whatever the provider
     did -- crash, hang, reject, or accept -- the caller owns the fault, so the
     outcome is an ``EXTENDED`` compliance note, never a conformance or
-    security finding. The only loud path is a Python-traceback child exit,
-    which is a probe bug.
+    security finding. The loud paths are a Python-traceback child exit, which
+    is a probe bug, and a child that something else killed, because its
+    observation is missing.
     """
+    if is_external_kill(rc):
+        # Something else ended the child, so nothing was observed: no note, a missing result.
+        assert_subprocess_completed(rc, stdout, stderr, context=context)
     if is_crash_returncode(rc):
         note(
             f"hostile-caller robustness observation (non-normative): {context} "
@@ -155,7 +160,6 @@ class TestMisalignedAttributeValues:
                 "probe": "misaligned_scalar_attrs",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -203,7 +207,6 @@ class TestMisalignedMechanismPointer:
                 "probe": "misaligned_mechanism_ptr",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

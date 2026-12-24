@@ -20,14 +20,16 @@ from enum import Flag, auto
 from typing import Any, Literal, Protocol, overload
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.raw.rv import Asked, was_accepted
 
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
-from .known_state import KeyRules, key_facts, key_for, key_rules, made_by
+from .known_state import KeyRules, key_facts, key_for, key_rules, made_by, session_state
 from .metadata_std import MECHANISM_NAMES
 from .pack import (
     PackedMechanism,
+    TemplateArg,
     attr_bytes,
     attr_ulong,
     mech_simple,
@@ -39,11 +41,20 @@ from .rv import (
     CkrAssertionError,
     ckr_name,
     expect_rv,
+    is_refusal,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
 from .same_object import read_or_none, with_known_handles
-from .shared_objects import looks_random, note_object
+from .shared_objects import (
+    is_ordinary,
+    is_unobjectionable,
+    looks_random,
+    note_given,
+    note_object,
+    note_refused_object,
+    was_given,
+)
 from .struct_evidence import observe_written_members
 from .types_std import (
     CK_ATTRIBUTE,
@@ -650,15 +661,10 @@ _NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
 _KEY_KIND = (CKA_KEY_TYPE, CKA_EC_PARAMS, CKA_PARAMETER_SET)
 
 
-def _is_ordinary(value: bytes) -> bool:
-    """Whether ``value`` is no weak key: it looks random and none of its parts repeats.
-
-    The semi-weak DES keys have at most four different bytes in eight.
-    """
-    parts = [value[i : i + 8] for i in range(0, len(value), 8)]
-    if any(len(part) == 8 and len({byte & 0xFE for byte in part}) <= 4 for part in parts):
-        return False
-    return looks_random(value) and len(set(parts)) == len(parts)
+#: Lengths in bytes that a module may allow for a label or an ID at most. Names between the
+#: same two limits are the same request: with the exact length, hardly two tests would ask for
+#: the same, and a module that contradicts itself would not be noticed.
+_USUAL_NAME_LIMITS = (0, 20, 32, 64)
 
 
 def _describe_value(attr: int, given: Any, is_key: bool) -> object:
@@ -671,7 +677,7 @@ def _describe_value(attr: int, given: Any, is_key: bool) -> object:
         given = given.strftime("%Y%m%d").encode()
     if isinstance(given, bytes):
         if attr in _NAMES:
-            return ("named", len(given) > 0, len(given) > 64)
+            return ("named", sum(len(given) > most for most in _USUAL_NAME_LIMITS))
         if is_key and attr in _KEY_NUMBERS and looks_random(given):
             return len(given)
         # Never the bytes themselves: they may be a key.
@@ -686,17 +692,68 @@ def _describe_value(attr: int, given: Any, is_key: bool) -> object:
 def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]:
     """What a module decides on when it is asked for a key or object with ``templates``.
 
-    Two ordinary keys of one type, size and set of attributes are the same request.
+    Two ordinary keys of one type, size and set of attributes are the same request. The value
+    of a secret key that a module may dislike, such as one with wrong parity, is part of it.
     """
+    return tuple(_describe_template(each or {}) for each in templates)
+
+
+def _describe_template(attrs: Mapping[Any, Any]) -> tuple[object, ...]:
+    by_size = attrs.get(CKA_CLASS) != CKO_SECRET_KEY or is_unobjectionable(attrs)
     return tuple(
-        tuple(
-            sorted(
-                (int(attr), _describe_value(int(attr), given, CKA_KEY_TYPE in (each or {})))
-                for attr, given in (each or {}).items()
+        sorted(
+            (
+                int(attr),
+                _describe_value(
+                    int(attr), given, CKA_KEY_TYPE in attrs and (by_size or attr != CKA_VALUE)
+                ),
             )
+            for attr, given in attrs.items()
         )
-        for each in templates
     )
+
+
+def describe_import(session: int, attrs: Mapping[Any, Any]) -> tuple[object, ...]:
+    """A C_CreateObject with ``attrs`` in a session in its present state, as a request."""
+    return ("C_CreateObject", session_state(session), describe_request(attrs))
+
+
+def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: TemplateArg) -> None:
+    """Judge the answer to C_CreateObject.
+
+    A key that any module takes contradicts an earlier one of its kind. Everything else may be
+    refused for its value, so only the very same object says something about it, and no token
+    object: that may exist. Nor does an object with a label, an ID or a value that this process
+    gave to another one, which may be there still.
+    """
+    if is_refusal(rv):
+        note_refused_object(session, attrs)
+    asked = describe_import(session, attrs)
+    try:
+        expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked, details=_exactly(sent))
+    except CkrAssertionError as exc:
+        same = exc.same_object
+        only = () if same is None or attrs.get(CKA_TOKEN) else (same,)
+        if attrs.get(CKA_TOKEN) or not is_unobjectionable(attrs):
+            others = (kind for kind in exc.unless_before if kind != asked)
+            exc.unless_before = (*others, *(only if is_refusal(rv) else ()))
+        if was_given(attrs):
+            exc.unless_before = ()
+        raise
+    note_object(session, attrs)
+
+
+def _exactly(sent: TemplateArg) -> tuple[object, ...]:
+    """The whole of ``sent`` as the module gets it, whatever the order or Python type was.
+
+    It is a hash because it goes to the report log, where the later files of the run are
+    compared with it, and ``sent`` may hold a secret: also the wrapping key of the user.
+    """
+    values = sorted(
+        (int(each.type), ctypes.string_at(each.pValue, each.ulValueLen) if each.ulValueLen else b"")
+        for each in sent.array
+    )
+    return (hashlib.sha256(repr(values).encode()).hexdigest(),)
 
 
 def _plain(value: Any) -> object:
@@ -717,6 +774,7 @@ def _note_key(
     ``policy`` says what it may be used for if ``templates`` do not: the size of a private
     key is in the template of its public key, but its uses are not.
     """
+    note_given(*templates)
     attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
     size: object = None
     for attr, bits in ((CKA_MODULUS_BITS, 1), (CKA_VALUE_LEN, 8)):
@@ -735,7 +793,7 @@ def _note_key(
     if isinstance(exponent, bytes):
         exponent = int.from_bytes(exponent, "big")
     value = attrs.get(CKA_VALUE)
-    ordinary = not isinstance(value, bytes) or _is_ordinary(value)
+    ordinary = not isinstance(value, bytes) or is_ordinary(value)
     rules = templates if policy is None else (policy,)
     given_as = {int(attr): value for each in rules for attr, value in (each or {}).items()}
     kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
@@ -748,6 +806,57 @@ def _note_key(
         mechanisms=None if allowed is None else frozenset(int(each) for each in listed),
         whole=(origin, describe_request(*templates, policy)),
     )
+
+
+class KeyObserver(Protocol):
+    """What wants to know about generated keys and their signatures."""
+
+    def made(
+        self, raw: Any, session: int, key: int, mechanism: int, attribute: int, asked: object
+    ) -> None: ...
+
+    def signed(self, key: int, signature: bytes) -> None: ...
+
+
+_KEY_OBSERVER: KeyObserver | None = None
+
+
+@contextmanager
+def observe_keys(observer: KeyObserver) -> Iterator[None]:
+    """Tell ``observer`` about each generated key with a requested strength, and signatures."""
+    global _KEY_OBSERVER
+    outer = _KEY_OBSERVER
+    _KEY_OBSERVER = observer
+    try:
+        yield
+    finally:
+        _KEY_OBSERVER = outer
+
+
+def gen_secret_key(
+    raw: RawPKCS11,
+    sh: int,
+    mechanism: int | PackedMechanism,
+    attrs: Mapping[Any, Any],
+    *,
+    context: str | None = None,
+    handle: CK_OBJECT_HANDLE | None = None,
+) -> int:
+    """Call C_GenerateKey with exactly ``attrs``, for a key or domain parameters.
+
+    The request is described to `expect_rv`: the refusal of one kind of key does not
+    contradict that the module made another kind, whichever test came first.
+    ``handle`` receives what the module wrote, also with an error, for a caller that cleans up.
+    """
+    tmpl = template(*pack_attrs(attrs))
+    mech = mechanism if isinstance(mechanism, PackedMechanism) else mech_simple(mechanism)
+    details = mech.describe()
+    key = CK_OBJECT_HANDLE(0) if handle is None else handle
+    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
+    asked = ("C_GenerateKey", int(mech.ck.mechanism), describe_request(attrs))
+    expect_rv(rv, CKR_OK, context=context, request=asked, details=details)
+    _note_key("C_GenerateKey", key.value, attrs)
+    return key.value
 
 
 def gen_aes_key(
@@ -766,17 +875,11 @@ def gen_aes_key(
         _defaults[CKA_KEY_TYPE] = CKK_AES
     if attrs:
         _defaults.update(attrs)
-    packed = [attr_ulong(CKA_VALUE_LEN, bits // 8)]
-    packed.extend(pack_attrs(_defaults, skip={CKA_VALUE_LEN}))
-    tmpl = template(*packed)
-    mech = mech_simple(mechanism)
-    key = CK_OBJECT_HANDLE(0)
-
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    attrs = {**_defaults, CKA_VALUE_LEN: bits // 8}
-    expect_rv(rv, CKR_OK, request=("C_GenerateKey", int(mechanism), describe_request(attrs)))
-    _note_key("C_GenerateKey", key.value, attrs)
-    return key.value
+    _defaults.pop(CKA_VALUE_LEN, None)
+    key = gen_secret_key(raw, sh, mechanism, {CKA_VALUE_LEN: bits // 8, **_defaults})
+    if _KEY_OBSERVER is not None:
+        _KEY_OBSERVER.made(raw, sh, key, int(mechanism), int(CKA_VALUE_LEN), bits // 8)
+    return key
 
 
 def gen_keypair(
@@ -835,6 +938,16 @@ def gen_keypair(
         public_attrs,
         policy=private_attrs or {},
     )
+    parameter_set = {**fixed[0], **(public_attrs or {})}.get(CKA_PARAMETER_SET)
+    if _KEY_OBSERVER is not None and parameter_set is not None:
+        _KEY_OBSERVER.made(
+            raw,
+            session,
+            pub_handle.value,
+            int(mechanism),
+            int(CKA_PARAMETER_SET),
+            parameter_set,
+        )
     return pub_handle.value, priv_handle.value
 
 
@@ -955,10 +1068,8 @@ def import_secret_key(
 
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
     sent = {**(attrs or {}), CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
-    asked = ("C_CreateObject", describe_request(sent))
-    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    _expect_created(rv, session, sent, tmpl)
     _note_key("C_CreateObject", handle.value, sent)
-    note_object(session, sent)
 
     return handle.value
 
@@ -1225,10 +1336,8 @@ def create_object(
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    asked = ("C_CreateObject", describe_request(attrs))
-    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    _expect_created(rv, session, attrs, tmpl)
     _note_key("C_CreateObject", handle.value, attrs)
-    note_object(session, attrs)
     return handle.value
 
 
@@ -1251,6 +1360,26 @@ def destroy_quietly(raw: RawPKCS11, session: int, handle: int) -> int | None:
         return None
     except (AttributeError, ctypes.ArgumentError):
         return None
+
+
+def function_is_missing(rv: int, function: str) -> bool:
+    """Whether ``rv`` says that the module has no ``function``, and nothing shows that it does.
+
+    For a step that a test can do without, such as a cleanup: the test goes on, with a note.
+    """
+    if rv != CKR_FUNCTION_NOT_SUPPORTED or was_accepted(Asked(function, None), int(rv)):
+        return False
+    from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+
+    text = f"{function} is not supported by the module; the tests go on where they can"
+    if all(each.description != text for each in get_notes()):
+        note(text, ComplianceLevel.STANDARD, reference=f"PKCS#11 {function}")
+    return True
+
+
+def destroy_object(raw: RawPKCS11, session: int, handle: int) -> None:
+    """Destroy an object for a test of what follows; use `destroy_quietly` for a cleanup."""
+    expect_rv(raw.C_DestroyObject(session, handle), CKR_OK, operation="C_DestroyObject")
 
 
 def destroy_labeled(
@@ -1352,7 +1481,7 @@ def sign_single(
     _expect_started(rv, key, operation="C_SignInit")
     in_buf = to_ubyte_buf(data)
     try:
-        return _two_call_output(
+        signature = _two_call_output(
             raw,
             "C_Sign",
             session,
@@ -1363,6 +1492,9 @@ def sign_single(
     except BaseException:
         _cancel_operation(raw, session, int(CKF_SIGN))
         raise
+    if _KEY_OBSERVER is not None:
+        _KEY_OBSERVER.signed(int(key), signature)
+    return signature
 
 
 def decrypt_single(
@@ -2634,6 +2766,17 @@ _PROOF_CRYPTO_STRONG_MATERIAL_ATTRS = (
 )
 
 
+def find_objects_if_offered(raw: RawPKCS11, session: int, tmpl: Any = None) -> list[int] | None:
+    """`find_objects`, or None from a module without a search, for a cleanup or a side check."""
+    try:
+        return find_objects(raw, session, tmpl)
+    except CkrAssertionError as exc:
+        searches = exc.operation == "C_FindObjectsInit"
+        if searches and function_is_missing(exc.rv, "C_FindObjectsInit"):
+            return None
+        raise
+
+
 def find_objects_exhaustive(
     raw: RawPKCS11,
     session: int,
@@ -3460,7 +3603,10 @@ def sign_multipart(
         in_buf = to_ubyte_buf(chunk)
         rv = raw.C_SignUpdate(session, in_buf, len(chunk))
         expect_rv(rv, CKR_OK)
-    return _two_call_output(raw, "C_SignFinal", session)
+    signature = _two_call_output(raw, "C_SignFinal", session)
+    if _KEY_OBSERVER is not None:
+        _KEY_OBSERVER.signed(int(key), signature)
+    return signature
 
 
 def verify_multipart(
@@ -4144,6 +4290,7 @@ __all__ = [
     "gen_ec_keypair",
     "gen_keypair",
     "gen_rsa_keypair",
+    "gen_secret_key",
     "generate_random",
     "get_mechanism_list",
     "get_object_size",

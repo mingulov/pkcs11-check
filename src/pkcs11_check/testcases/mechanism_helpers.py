@@ -38,6 +38,7 @@ from pkcs11_check.raw.pack_mechanisms import (
 )
 from pkcs11_check.raw.recipes import (
     gen_keypair,
+    gen_secret_key,
     get_mechanism_info,
     pack_attrs,
     sign_multipart,
@@ -45,7 +46,7 @@ from pkcs11_check.raw.recipes import (
     verify_multipart,
     verify_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_OTP_PARAMS,
     CKA_DECRYPT,
@@ -93,6 +94,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import KeygenRecipe, MechConfig, ParamRecipe
@@ -345,7 +347,7 @@ def _skip_if_keygen_mechanism_absent(rs: Any, keygen_mech: int, mech_name: str) 
 
 
 def _xfail_if_keygen_runtime_reject(rv: int, mech_name: str) -> None:
-    if rv not in _KEYGEN_RUNTIME_REJECT_RVS:
+    if not lists_refusal(rv, _KEYGEN_RUNTIME_REJECT_RVS):
         return
     from pkcs11_check.classification import classify
 
@@ -374,7 +376,7 @@ def _pbkdf2_keygen_mechanism() -> Any:
 def _xfail_if_keypair_runtime_reject(exc: CkrAssertionError, mech_name: str) -> None:
     from pkcs11_check.classification import classify
 
-    if exc.rv not in _KEYPAIR_RUNTIME_REJECT_RVS:
+    if not lists_refusal(exc.rv, _KEYPAIR_RUNTIME_REJECT_RVS):
         return
     classify(
         "not_operational",
@@ -1570,8 +1572,6 @@ def gen_generic_secret(
 
     Returns the key handle. Asserts CKR_OK.
     """
-    from pkcs11_check.raw.pack import attr_ulong, template
-    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
     attrs: dict[int, Any] = {
         CKA_KEY_TYPE: CKK_GENERIC_SECRET,
@@ -1582,12 +1582,7 @@ def gen_generic_secret(
     if extra_attrs:
         attrs.update(extra_attrs)
 
-    packed = [attr_ulong(CKA_VALUE_LEN, bits // 8)]
-    packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-
-    tmpl = template(*packed)
-    mech = mech_simple(CKM_GENERIC_SECRET_KEY_GEN)
-    handle = CK_OBJECT_HANDLE(0)
-    rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-    expect_rv(rv, CKR_OK, context="Generic secret key gen")
-    return handle.value
+    attrs = {**attrs, CKA_VALUE_LEN: bits // 8}
+    return gen_secret_key(
+        rs.raw, rs.sh, CKM_GENERIC_SECRET_KEY_GEN, attrs, context="Generic secret key gen"
+    )

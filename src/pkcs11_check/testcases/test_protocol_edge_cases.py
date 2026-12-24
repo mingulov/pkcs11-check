@@ -34,12 +34,16 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CRYPTOKI_ALREADY_INITIALIZED,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_HOST_MEMORY,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
-from pkcs11_check.testcases.conftest import reject_or_classify
+from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok, judge_repeated_call
+from pkcs11_check.testcases.conftest import classify_refusal, reject_or_classify
 
 pytestmark = pytest.mark.security
 
@@ -69,14 +73,12 @@ class TestResourceExhaustion:
             for _ in range(200):
                 keys.append(gen_aes_key(rs.raw, rs.sh, 128))
         except CkrAssertionError as exc:
-            if is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv):
-                pass  # audit-ok: resource-exhaustion probe; typed clean limit is acceptable
-            else:
-                reject_or_classify(
-                    exc,
-                    (),
+            if exc.rv not in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY):
+                classify_refusal(
+                    exc.rv,
+                    (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY),
                     label="C_GenerateKey resource-exhaustion refusal",
-                    kind="metadata",
+                    operation="C_GenerateKey",
                 )
         finally:
             for k in keys:
@@ -101,14 +103,12 @@ class TestResourceExhaustion:
                     )
                 )
         except CkrAssertionError as exc:
-            if is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv):
-                pass  # audit-ok: resource-exhaustion probe; typed clean limit is acceptable
-            else:
-                reject_or_classify(
-                    exc,
-                    (),
+            if exc.rv not in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY):
+                classify_refusal(
+                    exc.rv,
+                    (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY),
                     label="C_CreateObject resource-exhaustion refusal",
-                    kind="metadata",
+                    operation="C_CreateObject",
                 )
         for o in objs:
             destroy_quietly(rs.raw, rs.sh, o)
@@ -144,7 +144,7 @@ class TestSpecAmbiguousCalls:
     """DoS via spec-ambiguous calls (task 7.16)."""
 
     def test_double_initialize(self, p11_config: Any) -> None:
-        """C_Initialize called twice - must return OK or ALREADY_INITIALIZED."""
+        """C_Initialize called twice -> CKR_CRYPTOKI_ALREADY_INITIALIZED."""
         result = run_probe(
             "protocol_edge_cases",
             {
@@ -152,12 +152,15 @@ class TestSpecAmbiguousCalls:
                 "slot_id": p11_config.slot,
                 "probe": "double_initialize",
             },
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert result.returncode == 0, f"Double init crashed: {result.stderr}"
-        assert "OK:" in result.stdout
+        assert_ckr_subprocess_ok(
+            result.returncode, result.stdout, result.stderr, context="a second C_Initialize"
+        )
+        judge_repeated_call(
+            result, "C_Initialize", CKR_CRYPTOKI_ALREADY_INITIALIZED, "a second C_Initialize"
+        )
 
     def test_get_function_list_always_works(
         self,
@@ -252,13 +255,12 @@ class TestV240V32AttributeMix:
                 public_attrs={CKA_TOKEN: False},
             )
         except CkrAssertionError as exc:
-            if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
-                reject_or_classify(
-                    exc,
-                    (),
-                    label="CKA_TOKEN=False RSA key-generation crash guard",
-                    kind="metadata",
-                )
+            classify_refusal(
+                exc.rv,
+                label="CKA_TOKEN=False RSA key-generation crash guard",
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+            )
         else:
             destroy_quietly(rs.raw, rs.sh, public)
             destroy_quietly(rs.raw, rs.sh, private)
@@ -268,7 +270,6 @@ class TestV240V32AttributeMix:
         p11_raw_session: Any,
     ) -> None:
         """CKA_ENCAPSULATE on non-PQC AES key - must reject, not crash."""
-        from pkcs11_check.testcases.conftest import reject_or_classify
 
         rs = p11_raw_session
         exc: CkrAssertionError | None = None

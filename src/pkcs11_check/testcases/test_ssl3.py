@@ -20,7 +20,6 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from ctypes import byref
 from typing import Any
 
 import pytest
@@ -29,8 +28,6 @@ from _pytest.outcomes import Failed
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import (
-    attr_bool,
-    attr_ulong,
     mech_bytes,
     mech_ssl3_key_mat,
     mech_ssl3_master_key_derive,
@@ -42,6 +39,7 @@ from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
+    gen_secret_key,
     pack_attrs,
     read_attributes,
     sign_single,
@@ -90,7 +88,7 @@ from pkcs11_check.testcases._tls_recorders import (
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     destroy_returned_handles,
-    is_known_error,
+    is_known_refusal,
     reject_or_classify,
 )
 
@@ -166,7 +164,7 @@ def _read_provider_attribute(
             mechanism=mechanism,
         )
     except AssertionError as exc:
-        if is_known_error(exc, error_rvs):
+        if is_known_refusal(exc, error_rvs):
             C.record_as(
                 "not_operational",
                 kind="metadata",
@@ -444,26 +442,19 @@ class TestSSL3PreMasterKeyGen:
         # The mechanism parameter is CK_VERSION with SSL 3.0 = (3, 0).
         ver = CK_VERSION(3, 0)
         mech = mech_bytes(CKM_SSL3_PRE_MASTER_KEY_GEN, bytes(ver))
-        tmpl = template(
-            attr_ulong(CKA_KEY_TYPE, CKK_GENERIC_SECRET),
-            attr_ulong(CKA_VALUE_LEN, 48),
-            attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
-            attr_bool(CKA_SENSITIVE, False),
-            attr_bool(CKA_EXTRACTABLE, True),
-            attr_bool(CKA_TOKEN, False),
-            attr_bool(CKA_DERIVE, True),
-        )
+        attrs = {
+            CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+            CKA_VALUE_LEN: 48,
+            CKA_CLASS: CKO_SECRET_KEY,
+            CKA_SENSITIVE: False,
+            CKA_EXTRACTABLE: True,
+            CKA_TOKEN: False,
+            CKA_DERIVE: True,
+        }
         key = CK_OBJECT_HANDLE(0)
         hard_results: list[C.Classification] = []
         try:
-            rv = rs.raw.C_GenerateKey(
-                rs.sh,
-                mech.byref(),
-                tmpl.ptr,
-                tmpl.count,
-                byref(key),
-            )
-            expect_rv(rv, CKR_OK)
+            gen_secret_key(rs.raw, rs.sh, mech, attrs, handle=key)
             try:
                 raw_val = MISSING_ATTRIBUTE
                 if key.value == 0:
@@ -523,7 +514,7 @@ class TestSSL3PreMasterKeyGen:
                     destroy_quietly(rs.raw, rs.sh, key.value)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _DERIVE_ERROR_RVS):
+            if is_known_refusal(exc, _DERIVE_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -543,27 +534,20 @@ class TestSSL3PreMasterKeyGen:
 
         ver = CK_VERSION(3, 0)
         mech = mech_bytes(CKM_SSL3_PRE_MASTER_KEY_GEN, bytes(ver))
-        tmpl = template(
-            attr_ulong(CKA_KEY_TYPE, CKK_GENERIC_SECRET),
-            attr_ulong(CKA_VALUE_LEN, 48),
-            attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
-            attr_bool(CKA_SENSITIVE, False),
-            attr_bool(CKA_EXTRACTABLE, True),
-            attr_bool(CKA_TOKEN, False),
-            attr_bool(CKA_DERIVE, True),
-        )
+        attrs = {
+            CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+            CKA_VALUE_LEN: 48,
+            CKA_CLASS: CKO_SECRET_KEY,
+            CKA_SENSITIVE: False,
+            CKA_EXTRACTABLE: True,
+            CKA_TOKEN: False,
+            CKA_DERIVE: True,
+        }
         hard_results: list[C.Classification] = []
         try:
             key1 = CK_OBJECT_HANDLE(0)
             key2 = CK_OBJECT_HANDLE(0)
-            rv = rs.raw.C_GenerateKey(
-                rs.sh,
-                mech.byref(),
-                tmpl.ptr,
-                tmpl.count,
-                byref(key1),
-            )
-            expect_rv(rv, CKR_OK)
+            gen_secret_key(rs.raw, rs.sh, mech, attrs, handle=key1)
             try:
                 val1 = MISSING_ATTRIBUTE
                 if key1.value == 0:
@@ -596,14 +580,7 @@ class TestSSL3PreMasterKeyGen:
                     hard_results.append(mismatch)
 
                 try:
-                    rv = rs.raw.C_GenerateKey(
-                        rs.sh,
-                        mech.byref(),
-                        tmpl.ptr,
-                        tmpl.count,
-                        byref(key2),
-                    )
-                    expect_rv(rv, CKR_OK)
+                    gen_secret_key(rs.raw, rs.sh, mech, attrs, handle=key2)
                     val2 = MISSING_ATTRIBUTE
                     if key2.value == 0:
                         hard_results.append(
@@ -658,7 +635,7 @@ class TestSSL3PreMasterKeyGen:
                     destroy_quietly(rs.raw, rs.sh, key1.value)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _DERIVE_ERROR_RVS):
+            if is_known_refusal(exc, _DERIVE_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -743,7 +720,7 @@ class TestSSL3MasterKeyDerive:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _DERIVE_ERROR_RVS):
+            if is_known_refusal(exc, _DERIVE_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -826,7 +803,7 @@ class TestSSL3MasterKeyDerive:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _DERIVE_ERROR_RVS):
+            if is_known_refusal(exc, _DERIVE_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -913,7 +890,7 @@ class TestSSL3MasterKeyDeriveDH:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _DERIVE_ERROR_RVS):
+            if is_known_refusal(exc, _DERIVE_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -997,7 +974,7 @@ class TestSSL3MasterKeyDeriveDH:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _DERIVE_ERROR_RVS):
+            if is_known_refusal(exc, _DERIVE_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1093,7 +1070,7 @@ class TestSSL3KeyAndMacDerive:
                 )
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _DERIVE_ERROR_RVS):
+            if is_known_refusal(exc, _DERIVE_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1277,7 +1254,7 @@ class TestSSL3KeyAndMacDerive:
                 )
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _DERIVE_ERROR_RVS):
+            if is_known_refusal(exc, _DERIVE_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1342,7 +1319,7 @@ def _ssl3_mac(rs: Any, key: int, mechanism: str, data: bytes) -> bytes:
             mech_param=mech_ulong(code, _SSL3_MAC_BYTES),
         )
     except AssertionError as exc:
-        if is_known_error(exc, _MAC_ERROR_RVS):
+        if is_known_refusal(exc, _MAC_ERROR_RVS):
             classify(
                 "not_operational",
                 kind="crypto",

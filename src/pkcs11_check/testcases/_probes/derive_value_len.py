@@ -31,7 +31,7 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     pack_attrs,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -57,7 +57,8 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
-from pkcs11_check.testcases._probes._emit import emit_provider_finding
+from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
+from pkcs11_check.testcases._probes._emit import emit_provider_finding, emit_setup_xfail
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 CONTROL_LEN = 32
@@ -113,17 +114,19 @@ def _setup(ctx: ProbeContext, which: str, handles: list[int]) -> tuple[Any, int]
         return mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point), priv
 
     def secret(value: bytes) -> int:
-        handle = import_secret_key(
+        attrs = {
+            CKA_DERIVE: True,
+            CKA_TOKEN: False,
+            CKA_SENSITIVE: False,
+            CKA_EXTRACTABLE: True,
+        }
+        handle = probe_secret_key_or_generate(
             raw,
             sh,
-            CKK_GENERIC_SECRET,
-            value,
-            attrs={
-                CKA_DERIVE: True,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-                CKA_EXTRACTABLE: True,
-            },
+            lambda: import_secret_key(raw, sh, CKK_GENERIC_SECRET, value, attrs=attrs),
+            key_type=CKK_GENERIC_SECRET,
+            size=len(value),
+            attrs=attrs,
         )
         handles.append(handle)
         return handle
@@ -170,11 +173,11 @@ def _main(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         try:
             mech, base = _setup(ctx, which, handles)
         except CkrAssertionError as exc:
-            print(f"SETUP_XFAIL:{which} base key refused: {ckr_name(exc.rv)}")
+            emit_setup_xfail(exc.operation or "C_CreateObject", exc.rv, f"{which} base key refused")
             return
         rv, key = derive(CONTROL_LEN)
         if rv != CKR_OK:
-            print(f"SETUP_XFAIL:{which} control derivation refused: {ckr_name(rv)}")
+            emit_setup_xfail("C_DeriveKey", rv, f"{which} control derivation refused")
             return
         length = _key_length(raw, sh, key)
         if length is not None and length != CONTROL_LEN:

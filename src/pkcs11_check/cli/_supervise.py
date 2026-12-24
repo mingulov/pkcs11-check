@@ -11,7 +11,9 @@ Only the ``pkcs11-check`` program does this. A caller of the Python functions st
 
 from __future__ import annotations
 
+import codecs
 import contextlib
+import io
 import json
 import os
 import signal
@@ -19,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -40,16 +42,21 @@ class _Role:
 def run_main(app: Callable[[], Any]) -> None:
     """Call the command line program, and in the run process note its exit code."""
     raw = os.environ.pop(RUN_ENV, "")  # not for the processes that the run starts
+    if isinstance(sys.stdout, io.TextIOWrapper) and _can_refuse(sys.stdout):
+        # A path can contain bytes that are not UTF-8, and the C locale can have no character
+        # for our marks. ``stderr`` is like this by default.
+        sys.stdout.reconfigure(errors="backslashreplace")
     if not raw:
         _Role.program = True
-        app()
+        with _stopped_like_ctrl_c():
+            _call(app)
         return
     _Role.folder = folder = Path(raw)
     _end_with_parent()
     _take_one_interrupt()
     code = 1
     try:
-        app()
+        _call(app)
         code = 0
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
@@ -57,6 +64,60 @@ def run_main(app: Callable[[], Any]) -> None:
     finally:
         with contextlib.suppress(OSError):
             (folder / _RUNNING).rename(folder / f"{_EXIT}{code}")
+
+
+def _can_refuse(stream: io.TextIOWrapper) -> bool:
+    """Whether some text ends in an error on this stream instead of an escape."""
+    if stream.errors == "surrogateescape":  # only gives back the bytes of a path
+        return codecs.lookup(stream.encoding).name != "utf-8"
+    return stream.errors == "strict"
+
+
+def _call(app: Callable[[], Any]) -> None:
+    """Call the program. An error of the operating system ends it with its reason, not a traceback.
+
+    A full disk or a missing permission is nothing that a reader of our code could explain. The
+    notes of the error say what it means for the run.
+    """
+    try:
+        app()
+    except OSError as exc:
+        from rich.console import Console
+
+        console = Console(stderr=True)
+        with contextlib.suppress(OSError):  # it can be this output that is gone
+            for line in (f"Error: {exc}", *getattr(exc, "__notes__", ())):
+                console.print(line, markup=False, highlight=False, soft_wrap=True)
+        raise SystemExit(1) from None
+
+
+@contextlib.contextmanager
+def _stopped_like_ctrl_c() -> Iterator[None]:
+    """Let SIGTERM and SIGHUP stop the command in the same orderly way as Ctrl-C.
+
+    They would end only this process, and a test process that hangs in the module would stay.
+    Afterwards the command ends by that signal, as a process without a handler does.
+    """
+    received: list[int] = []
+
+    def stop(number: int, _frame: Any) -> None:
+        if not received:
+            received.append(number)
+            raise KeyboardInterrupt
+
+    for name in () if sys.platform == "win32" else ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name)
+        if signal.getsignal(number) == signal.SIG_DFL:  # ``nohup`` ignores SIGHUP
+            signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        if received:
+            for stream in (sys.stdout, sys.stderr):
+                with contextlib.suppress(OSError, ValueError):
+                    stream.flush()
+            signal.signal(received[0], signal.SIG_DFL)
+            os.kill(os.getpid(), received[0])
 
 
 def can_supervise() -> bool:
