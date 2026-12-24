@@ -16,6 +16,7 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_SIZE_RANGE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -70,6 +71,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, run: Callable[[Any], None], rv: int) -
         CKR_TEMPLATE_INCONSISTENT,
         CKR_FUNCTION_NOT_SUPPORTED,
         CKR_KEY_SIZE_RANGE,
+        CKR_DEVICE_ERROR,
     ],
 )
 @pytest.mark.parametrize("name", _TESTS)
@@ -85,6 +87,6 @@ def test_refused_key_is_an_expected_failure(
 
 
 @pytest.mark.parametrize("name", _TESTS)
-def test_device_error_stays_a_failure(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    exc = _run(monkeypatch, _TESTS[name], int(CKR_DEVICE_ERROR))
+def test_a_full_device_stays_a_failure(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    exc = _run(monkeypatch, _TESTS[name], int(CKR_DEVICE_MEMORY))
     assert judge(exc, lambda _mechanism: True) is None

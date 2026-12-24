@@ -174,9 +174,10 @@ def test_input_of_another_test_is_judged_only_there(
 
 
 def test_refused_start_is_no_answer_to_the_length(monkeypatch: pytest.MonkeyPatch) -> None:
-    _answer(monkeypatch, f"init_rv={int(t.CKR_KEY_SIZE_RANGE)}\n")
-    assert_xfails(_data("C_Encrypt"), match="C_EncryptInit refused a valid request")
-    _answer(monkeypatch, f"init_rv={int(t.CKR_DEVICE_ERROR)}\n")
+    for code in (t.CKR_KEY_SIZE_RANGE, t.CKR_DEVICE_ERROR):
+        _answer(monkeypatch, f"init_rv={int(code)}\n")
+        assert_xfails(_data("C_Encrypt"), match="C_EncryptInit refused a valid request")
+    _answer(monkeypatch, f"init_rv={int(t.CKR_DEVICE_MEMORY)}\n")
     with pytest.raises(AssertionError, match="C_EncryptInit answered a valid request"):
         assert_runs(_data("C_Encrypt"))
 

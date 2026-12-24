@@ -17,7 +17,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import CkrAssertionError, ever_accepted
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _key_pairs as key_pairs
 from pkcs11_check.testcases import _signature_policy as signatures
@@ -423,19 +423,6 @@ def test_a_vendor_code_counts_where_a_general_refusal_does(
         assert _outcome(positive_operation) == ("xfail" if known else "fail")
 
 
-def test_a_vendor_code_after_the_same_request_was_accepted_stays_a_failure() -> None:
-    for rv in (_FAILED, VENDOR):
-        exc = _error(rv, "C_Encrypt")
-        exc.wanted_ok = True
-        ever_accepted.add(("C_Encrypt",))
-        exc.set_contradicts(("C_Encrypt",))
-        with pytest.raises(pytest.fail.Exception, match="accepted the same request earlier"):
-            try:
-                raise exc
-            except CkrAssertionError as caught:
-                shared.xfail_if_known_ckr(caught, (_FAILED,), "encrypt is not operational")
-
-
 @pytest.mark.parametrize(("rv", "ends"), [(_FAILED, True), (VENDOR, True), (0x1234, False)])
 def test_a_refused_step_of_a_probe_program(
     capsys: pytest.CaptureFixture[str], rv: int, ends: bool
@@ -668,7 +655,8 @@ def _refused_templates(rv: int) -> None:
 @pytest.mark.parametrize(
     ("rv", "wanted"),
     [
-        (int(ck.CKR_FUNCTION_FAILED), pytest.skip.Exception),
+        (int(ck.CKR_KEY_SIZE_RANGE), pytest.skip.Exception),
+        (int(ck.CKR_FUNCTION_FAILED), pytest.xfail.Exception),
         (int(ck.CKR_DEVICE_ERROR), pytest.xfail.Exception),
         (VENDOR, "xfail"),
         (0x1234, "fail"),
@@ -704,7 +692,8 @@ def test_a_later_step_skips_only_for_a_refusal_of_the_request(
 @pytest.mark.parametrize(
     ("codes", "wanted"),
     [
-        ((ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_FUNCTION_FAILED), "skip"),
+        ((ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_KEY_SIZE_RANGE), "skip"),
+        ((ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_FUNCTION_FAILED), "xfail"),
         ((ck.CKR_TEMPLATE_INCONSISTENT, VENDOR), "xfail"),
         ((VENDOR, 0x1234), "fail"),
     ],

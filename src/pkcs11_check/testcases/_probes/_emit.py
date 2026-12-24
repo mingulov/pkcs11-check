@@ -217,16 +217,16 @@ def emit_setup_refused(function: str, rv: int) -> None:
 def refusals_go_to_the_parent() -> Iterator[None]:
     """For the calls that a probe needs first: the parent judges an error of one of them.
 
-    A clean refusal leaves the probe uncaught, as everywhere, for the common rule. Any other
-    code is reported with its function, and the probe goes on after the block.
+    A refusal, or an error without a reason, leaves the probe uncaught for the common rule.
+    Any other code is reported with its function, and the probe goes on after the block.
     """
     from pkcs11_check.raw.rv import CkrAssertionError
-    from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+    from pkcs11_check.testcases._unjudged_refusal import is_excusable
 
     try:
         yield
     except CkrAssertionError as exc:
-        if is_clean_refusal(exc) or exc.operation is None:
+        if is_excusable(exc) or exc.operation is None:
             raise
         emit_setup_refused(exc.operation, exc.rv)
 

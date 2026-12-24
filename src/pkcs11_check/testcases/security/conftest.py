@@ -14,8 +14,8 @@ from pkcs11_check.classification import fail_as, raise_for_record, record_as, xf
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
-    is_refusal,
     is_vendor_defined_ckr,
+    may_contradict,
     refusal_name,
 )
 from pkcs11_check.raw.types_std import (
@@ -158,7 +158,7 @@ def require_accepted(rv: int, function: str, *, context: str) -> None:
         return
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         pytest.skip(f"{function} is not supported by the module")
-    if is_refusal(rv):
+    if may_contradict(rv):
         xfail_as(
             "not_operational",
             label=context,

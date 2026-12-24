@@ -29,6 +29,7 @@ from pkcs11_check.raw.rv import (
     ckr_name,
     ever_accepted,
     expect_rv,
+    gives_no_reason,
     is_standard_ckr,
     is_undefined_ckr,
     is_vendor_defined_ckr,
@@ -1744,15 +1745,15 @@ def skip_refused(
     """Skip because a request that a token may refuse was refused, or the test cannot go on.
 
     That needs a code that can be about the request. An undefined code is a failure. An error
-    of the module itself and a vendor-defined code are expected failures: neither shows a
-    missing feature.
+    of the module itself, or one that gives no reason, is an expected failure: it does not show
+    a missing feature.
     """
     from pkcs11_check import classification as C
 
-    vendor = is_vendor_defined_ckr(rv)
-    if rv != CKR_OK and (vendor or is_refusal_without_a_reason(rv)):
+    fault = is_refusal_without_a_reason(rv)
+    if rv != CKR_OK and (fault or gives_no_reason(rv)):
         # The collector turns an undefined code into a failure.
-        why = "" if vendor else ", which is no refusal of the request"
+        why = ", which is no refusal of the request" if fault else ""
         C.classify(
             "not_operational",
             label=label,

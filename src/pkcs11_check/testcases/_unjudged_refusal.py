@@ -24,7 +24,9 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     Kind,
     ckr_name,
+    gives_no_reason,
     is_refusal,
+    is_vendor_defined_ckr,
     note_accepted,
     refusal_name,
     same_was_accepted,
@@ -68,18 +70,33 @@ Verdict = tuple[Literal["skip", "xfail"], str]
 def is_clean_refusal(exc: BaseException) -> bool:
     """Whether the module cleanly refused a valid request, going by the call itself.
 
+    Then another route is worth a try. The verdict asks `is_excusable`.
+
     A module that accepted the same request earlier does offer it. Its
     refusal then comes from what happened in between, which is what a test may be
     looking for. A refusal during the cleanup after another error does not replace
     that error either.
     """
+    return _refused_a_valid_request(exc, reason_needed=True)
+
+
+def is_excusable(exc: BaseException) -> bool:
+    """`is_clean_refusal`, or the same with an error that gives no reason.
+
+    No test judged ``exc``. Its code does not matter then: the module failed to serve a valid
+    request, and nothing shows that it ever did.
+    """
+    return _refused_a_valid_request(exc, reason_needed=False)
+
+
+def _refused_a_valid_request(exc: BaseException, *, reason_needed: bool) -> bool:
     if not isinstance(exc, CkrAssertionError):
         return False
     if exc.called is not None and exc.operation not in (None, exc.called):
         return False  # the code of one call, judged after another
     earlier: BaseException | None = exc
     while earlier is not None:
-        if not _says_no(earlier):
+        if not _says_no(earlier, reason_needed=reason_needed):
             return False
         earlier = earlier.__context__
     return True
@@ -90,18 +107,22 @@ def refuses_import(rv: int) -> bool:
     return rv == CKR_FUNCTION_NOT_SUPPORTED or rv in IMPORT_STORAGE_SHAPE_REJECTS
 
 
-def _says_no(exc: BaseException) -> bool:
-    """Whether ``exc`` is a refusal of a valid request with a code that means just that."""
+def _says_no(exc: BaseException, *, reason_needed: bool) -> bool:
+    """Whether ``exc`` is a refusal of a valid request, with a code that means just that.
+
+    Without ``reason_needed`` it may also be one that gives no reason (`gives_no_reason`).
+    """
     if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok or exc.accepted_before:
         return False
     function = exc.called or exc.operation
     if function in ABOUT_OBJECTS and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
         return True
+    no_reason = not reason_needed and gives_no_reason(exc.rv)
     if exc.operation == "C_CreateObject":
-        return refuses_import(exc.rv)
+        return no_reason or refuses_import(exc.rv)
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
         return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
-    return is_refusal(exc.rv) and function in _MAKES_KEY | _STARTS_USE
+    return (no_reason or is_refusal(exc.rv)) and function in _MAKES_KEY | _STARTS_USE
 
 
 def _refuses_the_use(function: str | None, mechanism: int | None, origin: str | None) -> bool:
@@ -151,7 +172,7 @@ def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict |
 
     ``offers`` tells whether the token lists a mechanism, or None if unknown.
     """
-    if not isinstance(exc, CkrAssertionError) or not is_clean_refusal(exc):
+    if not isinstance(exc, CkrAssertionError) or not is_excusable(exc):
         return None
     if exc.operation == "C_CreateObject" and exc.rv != CKR_FUNCTION_NOT_SUPPORTED:
         return _refused_import(exc)
@@ -250,7 +271,7 @@ def refused_call_from(stdout: str) -> CkrAssertionError | None:
     exc.accepted_before = was_accepted(Asked(function, mechanism, (_ANOTHER_PROCESS,)), rv)
     setattr(exc, "offered", facts.get("offered"))
     setattr(exc, "key_made_by", facts.get("key_made_by"))
-    return exc if is_clean_refusal(exc) else None
+    return exc if is_excusable(exc) else None
 
 
 def _refused_import(exc: CkrAssertionError) -> Verdict:
@@ -258,12 +279,13 @@ def _refused_import(exc: CkrAssertionError) -> Verdict:
         from pkcs11_check.testcases._provisioning import record_provisioning_event
 
         record_provisioning_event("import", "refused_import")
+    code = f" with {refusal_name(exc.rv)}" if is_vendor_defined_ckr(exc.rv) else ""
     return _expected(
         exc,
         "C_CreateObject",
         label="object import refused",
         mechanism=None,
-        text=f"object import refused; the test could not start its operation: {exc}",
+        text=f"object import refused{code}; the test could not start its operation: {exc}",
     )
 
 

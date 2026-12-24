@@ -33,10 +33,11 @@ from pkcs11_check.raw.rv import (
     ckr_name,
     ever_accepted,
     expect_rv,
-    is_refusal,
+    gives_no_reason,
     is_standard_ckr,
     is_vendor_defined_ckr,
     last_call,
+    may_contradict,
     refusal_name,
     same_was_accepted,
 )
@@ -84,10 +85,6 @@ from pkcs11_check.testcases._import_negotiation import (
 )
 
 _FAULTS = (CKR_DEVICE_ERROR, CKR_DEVICE_MEMORY, CKR_DEVICE_REMOVED, CKR_HOST_MEMORY)
-
-#: Errors that give no reason. The first one says that an offered operation does not work, but
-#: after the module accepted the same request it contradicts itself, as with a refusal.
-_NO_REASON = (CKR_DEVICE_ERROR, CKR_GENERAL_ERROR)
 
 #: Well-formed objects, to compare a bad template with.
 DATA_OBJECT = {CKA_CLASS: CKO_DATA, CKA_LABEL: b"control", CKA_VALUE: b"value", CKA_TOKEN: False}
@@ -163,7 +160,7 @@ def judge_valid_request(rv: int, what: str, function: str) -> None:
         return
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         pytest.skip(f"{function} is not supported by the module, so its refusal shows nothing")
-    if not _is_refusal(rv) or rv == CKR_GENERAL_ERROR:
+    if not (_is_refusal(rv) or gives_no_reason(rv)):
         raise CkrAssertionError(f"{what}: unexpected CK_RV {ckr_name(rv)}", rv, function)
     xfail_as(
         "not_operational",
@@ -274,10 +271,10 @@ def remembered_request(
 ) -> Iterator[None]:
     """Remember that the module accepted the request inside, and mark an error of the same one.
 
-    The recipes do this for a refusal. Here a device or general error gets the same mark, and
-    whoever records it as "not operational" then records a contradiction. ``what`` and
-    ``templates`` describe the request. The same rules hold as for a refusal: nothing is said
-    about a session of which not all is known, or an object with a label or ID.
+    The recipes do this for the whole request. ``what`` and ``templates`` add what the test
+    calls the same, for an error that gives no reason. Whoever records it as "not operational"
+    then records a contradiction. Nothing is said about a session of which not all is known, or
+    an object with a label or ID.
     """
     state = session_state(session) if isinstance(session, int) else None
     named = any(int(attr) in (CKA_LABEL, CKA_ID) for each in templates for attr in each or {})
@@ -285,7 +282,7 @@ def remembered_request(
     try:
         yield
     except CkrAssertionError as exc:
-        if exc.rv in _NO_REASON and state and not named:
+        if gives_no_reason(exc.rv) and state and not named:
             exc.set_contradicts(kind)
         raise
     if state and not named and kind not in ever_accepted:
@@ -299,10 +296,14 @@ def _same_start_was_accepted(rv: int) -> bool:
     asked = last_call.seen[0]
     # The module may dislike an IV, for example because it was used before.
     of_the_data = asked.has_data and _may_be_about_the_parameter(rv)
-    judged = rv in _NO_REASON or is_refusal(rv)
     if asked.function.startswith("C_Generate"):  # the call does not show its templates
         return False
-    return judged and bool(asked.whole) and not of_the_data and same_was_accepted(tuple(asked))
+    return (
+        may_contradict(rv)
+        and bool(asked.whole)
+        and not of_the_data
+        and same_was_accepted(tuple(asked))
+    )
 
 
 def fail_if_start_contradicts(
@@ -314,7 +315,7 @@ def fail_if_start_contradicts(
     it now does not know. ``worked`` says that the caller itself saw the start succeed with
     the same key.
     """
-    known = worked and (rv in _NO_REASON or is_refusal(rv))
+    known = worked and may_contradict(rv)
     if known or _same_start_was_accepted(rv):
         summary = (
             f"{label} was refused with {refusal_name(rv)}; the module accepted the same "

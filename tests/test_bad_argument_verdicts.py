@@ -143,8 +143,7 @@ def test_an_error_of_the_module_is_no_clean_refusal(
     outcome: Any, module: Any, cls: Any, name: str, given: Any
 ) -> None:
     for code in (ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR):
-        got = outcome(module, cls, name, given, f"rv={int(code)}\n")
-        assert got == ("fail" if name == "test_null_output_final" else "xfail")
+        assert outcome(module, cls, name, given, f"rv={int(code)}\n") == "xfail"
 
 
 @every_test
@@ -178,7 +177,8 @@ ONE_SHOT = [
         (ck.CKR_KEY_SIZE_RANGE, "xfail"),
         (0x80000010, "xfail"),
         (ck.CKR_FUNCTION_NOT_SUPPORTED, "skip"),
-        (ck.CKR_DEVICE_ERROR, "fail"),
+        (ck.CKR_DEVICE_ERROR, "xfail"),
+        (ck.CKR_DEVICE_MEMORY, "fail"),
         (0x1234, "fail"),
     ],
 )
@@ -316,7 +316,12 @@ _SIZES = [
 @pytest.mark.parametrize(("cls", "name", "generator"), _SIZES)
 @pytest.mark.parametrize(
     ("answer", "wanted"),
-    [(ck.CKR_OK, "pass"), (ck.CKR_MECHANISM_INVALID, "xfail"), (ck.CKR_GENERAL_ERROR, "fail")],
+    [
+        (ck.CKR_OK, "pass"),
+        (ck.CKR_MECHANISM_INVALID, "xfail"),
+        (ck.CKR_GENERAL_ERROR, "xfail"),
+        (ck.CKR_DEVICE_MEMORY, "fail"),
+    ],
 )
 def test_a_refused_size_counts_only_if_a_normal_size_is_taken(
     monkeypatch: pytest.MonkeyPatch, cls: str, name: str, generator: str, answer: int, wanted: str

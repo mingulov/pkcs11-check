@@ -51,6 +51,7 @@ from .rv import (
     is_refusal,
     is_standard_ckr,
     is_vendor_defined_ckr,
+    may_contradict,
 )
 from .same_object import read_or_none, with_known_handles
 from .shared_objects import (
@@ -750,7 +751,7 @@ def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: Templ
         only = () if same is None or attrs.get(CKA_TOKEN) else (same,)
         if attrs.get(CKA_TOKEN) or not is_unobjectionable(attrs):
             others = (kind for kind in exc.unless_before if kind != asked)
-            exc.unless_before = (*others, *(only if is_refusal(rv) else ()))
+            exc.unless_before = (*others, *(only if may_contradict(rv) else ()))
         if was_given(attrs):
             exc.unless_before = ()
         if rv == CKR_FUNCTION_NOT_SUPPORTED:  # it is not about this object, but about its kind
