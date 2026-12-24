@@ -348,9 +348,8 @@ def _on_timeout_expired(item: Any) -> None:
             return
     try:
         _explain_timeout(item)
-    except Exception:  # noqa: BLE001 - the output can be gone, for example with the runner
-        pass
     finally:
+        # Also after an error: the output can be gone, for example with the runner.
         os._exit(_TIMEOUT_EXIT_CODE)
 
 

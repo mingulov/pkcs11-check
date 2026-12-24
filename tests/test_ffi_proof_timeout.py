@@ -27,6 +27,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 import pkcs11_check.plugin as plugin_mod
 from pkcs11_check.cli.test_cmd import _build_pytest_args
 from pkcs11_check.core.file_runner import _TIMEOUT_RETURN_CODE
@@ -108,13 +110,16 @@ class TestOwnedTimeoutTimer:
 
             flush = fileno = write
 
-        exits: list[int] = []
-        monkeypatch.setattr(plugin_mod.os, "_exit", exits.append)
+        def ends(code: int) -> None:  # like the real one, it does not return
+            raise SystemExit(code)
+
+        monkeypatch.setattr(plugin_mod.os, "_exit", ends)
         monkeypatch.setattr(sys, "stderr", _Gone())
 
-        plugin_mod._on_timeout_expired(_FakeItem())  # type: ignore[attr-defined]
+        with pytest.raises(SystemExit) as ended:
+            plugin_mod._on_timeout_expired(_FakeItem())  # type: ignore[attr-defined]
 
-        assert exits == [_TIMEOUT_RETURN_CODE]
+        assert ended.value.code == _TIMEOUT_RETURN_CODE
 
     def test_in_process_run_delegates_instead_of_self_exiting(self, monkeypatch: Any) -> None:
         """--isolation none runs pytest in-process; os._exit there loses results.json."""

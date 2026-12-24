@@ -30,7 +30,10 @@ def test_last():
 
 def _is_running(pid: int) -> bool:
     asked = subprocess.run(
-        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+        ["ps", "-o", "stat=", "-p", str(pid)],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
     )
     return asked.stdout.strip()[:1] not in ("", "Z")
 
@@ -52,7 +55,7 @@ def test_no_process_stays_behind(folder: Path, mode: str, name: str) -> None:  #
     (folder / "test_b.py").write_text(HANG, encoding="utf-8")
     argv, env = command(folder, *RUNS[mode])
     pids: list[int] = []
-    with (folder / "output.txt").open("w") as output:
+    with (folder / "output.txt").open("w", encoding="utf-8") as output:
         run = subprocess.Popen(argv, cwd=folder, env=env, stdout=output, stderr=output)
     try:
         _wait_for("the test did not start", (folder / "pids").exists)

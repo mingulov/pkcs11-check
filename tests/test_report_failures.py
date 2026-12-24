@@ -277,7 +277,7 @@ def test_another_report_that_cannot_be_written(folder: Path, name: str) -> None:
 @pytest.mark.parametrize("mode", ["auto", "workers"])
 def test_an_output_that_is_full_does_not_stop_the_tests(folder: Path, mode: str) -> None:
     argv, env = command(folder, *RUNS[mode])
-    with open("/dev/full", "w") as full:
+    with open("/dev/full", "w", encoding="utf-8") as full:
         subprocess.run(
             argv,
             cwd=folder,
