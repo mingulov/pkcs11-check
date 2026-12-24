@@ -299,7 +299,7 @@ def _run_mode_roundtrip(node: str) -> tuple[tuple[bool, bool, int, bytes | None]
 def test_ctx_null_pointer_sends_null_pcontext_with_zero_len() -> None:
     """context_data=None packs a structure with NULL pContextData, len 0."""
     shapes = _run_mode_roundtrip("test_edwards25519_ctx_null_pointer_roundtrip")
-    assert len(shapes) == 5  # roundtrip sign+verify, pure sign, 2 cross verifies
+    assert len(shapes) == 6  # two sign+verify pairs, 2 cross verifies
     assert shapes[0] == (True, False, 0, None)
     assert shapes[1] == (True, False, 0, None)
 
@@ -308,7 +308,7 @@ def test_ctx_empty_bytes_sends_non_null_pcontext_with_zero_len() -> None:
     """context_data=b"" packs a structure with a non-NULL pointer, len 0 --
     the ABI-distinct empty representation."""
     shapes = _run_mode_roundtrip("test_edwards25519_ctx_empty_bytes_roundtrip")
-    assert len(shapes) == 5  # roundtrip sign+verify, pure sign, 2 cross verifies
+    assert len(shapes) == 6  # two sign+verify pairs, 2 cross verifies
     assert shapes[0] == (True, True, 0, b"")
     assert shapes[1] == (True, True, 0, b"")
 
@@ -336,7 +336,7 @@ def test_ctx_structures_carry_sizeof_eddsa_params() -> None:
 
     captured = _drive_mode_node("test_edwards25519_ctx_empty_bytes_roundtrip")
 
-    assert len(captured) == 5  # roundtrip sign+verify, pure sign, 2 cross verifies
+    assert len(captured) == 6  # two sign+verify pairs, 2 cross verifies
     for mech in captured:
         if mech.params is None:
             assert mech.ck.ulParameterLen == 0
@@ -353,13 +353,14 @@ def test_empty_nodes_separate_both_directions_with_honest_provider() -> None:
         ("test_edwards25519_ctx_empty_bytes_roundtrip", (True, True, 0, b"")),
     ):
         shapes = _run_mode_roundtrip(node)
-        # sign(struct), verify(struct), sign(NULL), verify(struct), verify(NULL)
-        assert len(shapes) == 5
+        # sign(struct), verify(struct), sign(NULL), verify(NULL), verify(struct), verify(NULL)
+        assert len(shapes) == 6
         assert shapes[0] == empty_shape
         assert shapes[1] == empty_shape
         assert shapes[2] == (False, False, 0, None)  # pure sign
-        assert shapes[3] == empty_shape  # pure sig under empty structure
-        assert shapes[4] == (False, False, 0, None)  # empty sig under NULL
+        assert shapes[3] == (False, False, 0, None)  # pure sig verifies
+        assert shapes[4] == empty_shape  # pure sig under empty structure
+        assert shapes[5] == (False, False, 0, None)  # empty sig under NULL
 
 
 # ---------------------------------------------------------------------------
@@ -410,7 +411,7 @@ def test_empty_bytes_node_refutes_pure_collapse() -> None:
 
 def test_ph_mode_exercises_all_separation_directions() -> None:
     """The ph separation node must sign ph + NULL + ctx and verify each
-    signature under a different mode, all drawing rejection (False)."""
+    signature under its own mode and under a different one."""
     import unittest.mock as mock
     from types import SimpleNamespace
 
@@ -418,13 +419,16 @@ def test_ph_mode_exercises_all_separation_directions() -> None:
 
     captured: list[tuple[str, Any]] = []
 
+    def _mode(mech: Any) -> bytes:
+        return (b"P" if mech.params is None else b"H" if mech.params.phFlag else b"C") * 64
+
     def _sign(*args: Any, **kwargs: Any) -> bytes:
         captured.append(("sign", kwargs["mech_param"]))
-        return b"S" * 64
+        return _mode(kwargs["mech_param"])
 
     def _verify(*args: Any, **kwargs: Any) -> bool:
         captured.append(("verify", kwargs["mech_param"]))
-        return False
+        return bool(args[5] == _mode(kwargs["mech_param"]))
 
     rs = SimpleNamespace(raw=object(), sh=1)
     with (
@@ -435,7 +439,7 @@ def test_ph_mode_exercises_all_separation_directions() -> None:
 
     kinds = [op for op, _ in captured]
     assert kinds.count("sign") == 3
-    assert kinds.count("verify") == 4
+    assert kinds.count("verify") == 7
 
     ph_flags: list[bool | None] = []
     for _op, mech in captured:
@@ -444,3 +448,54 @@ def test_ph_mode_exercises_all_separation_directions() -> None:
     assert True in ph_flags  # ph structures exercised
     assert False in ph_flags  # ctx structures exercised
     assert None in ph_flags  # NULL pure exercised
+
+
+_NEGATIVE_NODES = [
+    ("TestEdDSASignVerify", "test_wrong_data_fails"),
+    ("TestEd448", "test_wrong_data_fails"),
+    ("TestEdDSAParametrizedModes", "test_eddsa_context_mismatch_does_not_verify"),
+    ("TestEdDSAParametrizedModes", "test_eddsa_pure_and_ctx_modes_do_not_cross_verify"),
+    ("TestEdDSAParametrizedModes", "test_eddsa_ph_mode_does_not_cross_verify"),
+    ("TestEdDSAParametrizedModes", "test_edwards25519_ctx_null_pointer_roundtrip"),
+    ("TestEdDSAParametrizedModes", "test_edwards25519_ctx_empty_bytes_roundtrip"),
+]
+
+
+@pytest.mark.parametrize("fault", ["", "garbage", "garbage-pure"])
+@pytest.mark.parametrize(("group", "node"), _NEGATIVE_NODES)
+def test_a_rejection_counts_only_after_the_signature_verified(
+    monkeypatch: pytest.MonkeyPatch, group: str, node: str, fault: str
+) -> None:
+    """A module whose signatures are all garbage rejects them too, for the wrong reason."""
+    from types import SimpleNamespace
+
+    from pkcs11_check import classification
+    from pkcs11_check.testcases import test_eddsa as eddsa
+
+    def _make(data: bytes, mech: Any) -> bytes:
+        params = mech.params
+        mode = _decode_eddsa_wire(mech), None if params is None else bool(params.phFlag)
+        return repr((data, mode)).encode()
+
+    def _sign(*args: Any, mech_param: Any) -> bytes:
+        broken = fault == "garbage" or (fault == "garbage-pure" and mech_param.params is None)
+        return b"garbage" if broken else _make(args[4], mech_param)
+
+    def _verify(*args: Any, mech_param: Any) -> bool:
+        return bool(args[5] == _make(args[4], mech_param))
+
+    monkeypatch.setattr(eddsa, "sign_single", _sign)
+    monkeypatch.setattr(eddsa, "verify_single", _verify)
+    # The length of the signatures is what the round trips check first.
+    monkeypatch.setattr(eddsa, "len", lambda _value: 64, raising=False)
+    test = getattr(getattr(eddsa, group)(), node)
+    signs_pure = node != "test_eddsa_context_mismatch_does_not_verify"
+    classification.clear()
+    try:
+        if fault == "" or (fault == "garbage-pure" and not signs_pure):
+            test(SimpleNamespace(raw=object(), sh=1), (7, 8))
+        else:
+            with pytest.raises((pytest.fail.Exception, AssertionError)):
+                test(SimpleNamespace(raw=object(), sh=1), (7, 8))
+    finally:
+        classification.clear()
