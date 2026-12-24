@@ -16,7 +16,6 @@ from pkcs11_check.raw.types_std import (
     CKR_HOST_MEMORY,
 )
 from pkcs11_check.testcases import _many_objects, test_resource, test_search
-from tests._skip_assert import assert_skips
 
 
 class _Token:
@@ -81,9 +80,10 @@ def test_the_objects_that_fit_are_enough(
 
 @_TESTS
 @pytest.mark.parametrize("room", [0, 1])
-def test_too_few_objects_skip(monkeypatch: pytest.MonkeyPatch, test: Any, room: int) -> None:
+def test_too_few_objects_xfail(monkeypatch: pytest.MonkeyPatch, test: Any, room: int) -> None:
     token = _Token(room)
-    assert_skips(test, _use(monkeypatch, token), match=f"room for {room} of")
+    with pytest.raises(pytest.xfail.Exception, match=f"room for {room} of"):
+        test(_use(monkeypatch, token))
     assert not token.keys
 
 

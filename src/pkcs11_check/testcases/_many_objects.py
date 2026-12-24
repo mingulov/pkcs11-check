@@ -6,8 +6,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-import pytest
-
+from pkcs11_check.classification import xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -34,7 +33,14 @@ def many_objects(rs: Any, wanted: int, make: Callable[[int], int]) -> Iterator[l
                     raise
                 held = f"the token has room for {len(handles)} of {wanted} objects"
                 if len(handles) < _FEWEST:
-                    pytest.skip(f"{held} ({ckr_name(exc.rv)})")
+                    xfail_as(
+                        "not_operational",
+                        label="many objects at once",
+                        operation=exc.operation,
+                        inherit_mechanism=False,
+                        actual=exc.rv,
+                        summary=f"{held} ({ckr_name(exc.rv)}), too few for this test",
+                    )
                 note(f"{held} ({ckr_name(exc.rv)})", ComplianceLevel.STANDARD)
                 break
         yield handles
