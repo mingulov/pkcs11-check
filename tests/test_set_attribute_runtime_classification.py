@@ -166,7 +166,7 @@ def _positive_label_setup(
         return value
 
     monkeypatch.setattr(tsa, "read_attributes", _read)
-    monkeypatch.setattr(tsa, "find_objects", lambda *_a, **_k: [1])
+    monkeypatch.setattr(tsa, "find_objects_if_offered", lambda *_a, **_k: [1])
     monkeypatch.setattr(
         tsa,
         "template",

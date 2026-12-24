@@ -240,6 +240,7 @@ def test_stateful_uses_operational_aes128_keygen(
         lambda *_args, **_kwargs: next(find_results),
     )
     monkeypatch.setattr(test_stateful, "destroy_quietly", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(test_stateful, "destroy_object", lambda *_args: None)
     rs = _session_with_mechanisms("AES_KEY_GEN")
 
     test_stateful.test_object_count_consistency(rs)

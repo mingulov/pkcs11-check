@@ -48,6 +48,9 @@ def _manifest_failure_message(manifest: CapabilityManifest) -> str:
 def _ensure_manifest(config: pytest.Config) -> CapabilityManifest | None:
     cached = config.stash[_MANIFEST_KEY]
     if cached is not None:
+        # Each test file asks, and a module that hangs must be waited for only once.
+        if cached.status != "ok":
+            pytest.exit(_manifest_failure_message(cached), returncode=2)
         return cached
 
     module_path = config.getoption("p11_module", default=None)
@@ -87,10 +90,10 @@ def _ensure_manifest(config: pytest.Config) -> CapabilityManifest | None:
         finally:
             manifest_path.unlink(missing_ok=True)
 
+    config.stash[_MANIFEST_KEY] = manifest
     if manifest.status != "ok":
         pytest.exit(_manifest_failure_message(manifest), returncode=2)
 
-    config.stash[_MANIFEST_KEY] = manifest
     return manifest
 
 

@@ -24,7 +24,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    find_objects,
+    find_objects_if_offered,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
@@ -358,12 +358,12 @@ def _reopen_and_search(
     if proof_rv != CKR_OK:
         return new_sh, ("C_GetSessionInfo", proof_rv), []
     try:
-        found = find_objects(
+        found = find_objects_if_offered(
             rs.raw, new_sh, template_from_dict({CKA_LABEL: _CLOSE_ALL_SESSION_LABEL})
         )
     except CkrAssertionError as exc:
         return new_sh, ("C_FindObjects", exc.rv), []
-    return new_sh, None, found
+    return new_sh, None, found or []
 
 
 # --- Stale-search oracles (QC6c) -------------------------------------------

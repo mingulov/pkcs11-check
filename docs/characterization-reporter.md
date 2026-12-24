@@ -70,6 +70,13 @@ unbound call to an operation observation.
   oversized/malformed record is marked invalid, and adjacent fragments are not
   joined across it. Optional `results.json` diagnostics are parsed as JSON,
   retained only as whitelisted counters. Keep the original artifacts privately.
+- The text names the tests whose process ended early, by a crash, a kill or a
+  timeout. In JSON they are in `source.ended_early`: each entry has the `node`
+  (null if no test was running) and `timeout`, true if the log records a timeout.
+  The log does not tell a crash from a kill by the runner; the counts of crashes
+  and timeouts come from `--results-json`.
+- A file without a single record of a report log, such as a `results.json`, is an
+  input error with exit 2.
 - A zero reporter exit means reporting completed. It says nothing about whether
   the native run finished, whether the provider behaved correctly, or whether
   observation collection succeeded. If one requested input cannot be read,

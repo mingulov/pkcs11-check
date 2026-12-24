@@ -93,6 +93,9 @@ the evidence through resume and merge, which exit `1` the same way.
   A unit whose subprocess died on a signal is `crashed`; on POSIX its
   `returncode` is then the signal number as a positive value (`11` for SIGSEGV),
   so the sign does not tell a signal from an exit code. Read `status`.
+  This includes a process that something else ended with SIGKILL or SIGTERM. It is no crash of the
+  module: its entry in `executions` has the termination kind `external-kill` instead of `signal`,
+  and the finding has the reason `probe_incomplete`.
 - For runs executed under `--selection-manifest`, `results.json` emits top-level `selection`
   repeating the validated canonical manifest (`schema`, `plan_id`, `batch_id`, `source`,
   `source_collection_count`, `source_collection_sha256`, `nodeids`), and annotates the selected
@@ -295,6 +298,17 @@ entries by ID within one registry version. Keep the original labels and
 flag unresolved entries on their own: an unknown or ambiguous identifier
 may be missing from `advertised_names` even when it was listed. An
 invocation is evidence of an attempt, not of success on its own.
+
+A process saves its coverage when it ends. When one crashed, hung or was ended
+early, its calls are missing here, and the file has two more keys: `incomplete`
+(`true`) and `lost_processes`, a list of `{target, test, processes}` with the test
+file, the test that was running (or null) and the number of processes that were
+lost there. All lists and counts are then lower bounds: a name in
+`not_invoked_names` or `uncalled_names` has no **recorded** call, and can have been
+called. `quality.json` then gives such a mechanism the status `unknown` instead of
+`not_invoked`, and has a warning. `compare-coverage --output json` has a key
+`incomplete` that maps `baseline` or `candidate` to the reason; it does not change
+`has_loss` or the exit code. Without a lost process none of these keys exist.
 
 ### `quality.json`
 A conservative quality audit (summary counts, per-finding details, warnings)
@@ -549,22 +563,43 @@ with different layouts, use the optional [vector reference](ci-sharding.md#prese
 at strict merge. The target comparison below has a different denominator.
 
 `pkcs11-check compare-results BASELINE CURRENT` compares two `results.json`
-files (per-target status crossings + summary-count deltas). Add `--output json`
-for the machine-readable verdict consumed by CI integrations (default `text`,
-whose rendering is byte-stable for complete runs). For an incomplete run the text
+files (per-target status crossings, summary-count deltas, and tests that no longer
+pass). Add `--output json` for the machine-readable verdict consumed by CI integrations.
+The default `text` is for people and can change. For an incomplete run the text
 has an `INCOMPLETE` line that counts the tests without a final result, and
-`NO REGRESSIONS` is followed by `(incomplete run)`. The exit code does not change.
+the result is followed by `(incomplete run)`. The exit code does not change.
 `--verbose` affects text only; the JSON shape is fixed.
 
 JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
   previously-passing coverage, failure-count increase, crash/timeout-count
-  increase, unknown statuses, new failing tests), else `no-regressions`.
+  increase, unknown statuses, new failing tests, tests no longer passing), else
+  `no-regressions`. `no-regressions` does not mean that every test of the baseline still
+  has a result: see `missing_tests` and `lost`.
 - `new_failing_tests`: present only when not empty. Tests that fail or crash now
   and did not in the baseline, in a file that both runs have, also when the file's
   status and counts did not change. A file whose baseline has a failure without a
   test name is left out.
+- `no_longer_passing`: present only when not empty. `[{target, number, baseline, current}]`:
+  tests that passed in the baseline and are `xfailed` or `skipped` now, in a file that both
+  runs have. `target` is a test only if its earlier result is known; `number` is then 1.
+  Otherwise `target` is a file (`all files` when only the totals could be compared), `number`
+  says how many tests at least, and `current` is `xfailed or skipped`. From the numbers alone,
+  a passed test that was replaced by a new skipped one looks the same. A test that fails now
+  is in `new_failing_tests`.
+- `missing_tests`: present only when not empty. `[{target, number, baseline}]`: tests without
+  a result now, in a file that both runs have: renamed, removed or not run. They do not fire
+  the verdict. `baseline` is the earlier outcome, or null when `target` is a file. The key
+  `perhaps_counted_twice` is there only when the report log of the baseline is not usable and
+  its crashes may explain so many of the `number`: a crash in a teardown is counted in addition
+  to the result of its test. Lost cases of a moved file are in `moved_files` instead.
+- `earlier_result_unknown`: present only when not empty. `[{target, current}]`: tests that are
+  `xfailed` or `skipped` now and whose earlier result the baseline does not tell. They do not
+  fire the verdict by themselves.
+- `passed_names_unknown`: `{baseline, current}` with the reason for each side whose passed
+  tests have no names, and absent otherwise. `results.json` only counts them; the names come
+  from the `report.jsonl` next to it, if it agrees with the results.
 - `new_failures`: targets that passed in the baseline and fail now (`failed` |
   `crashed` | `timeout`). EXCLUDES skip->fail and newly-appearing failures --
   both still fire the verdict. Consumers MUST branch on `verdict` (+ exit
@@ -576,7 +611,7 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   status fact).
 - `added`: EVERY baseline-absent/current-present target, whatever its status.
 - `counts`: `{metric: {baseline, current, delta}}` for `total | passed | failed
-  | crash | skipped` (failures fold `failed+error+crashed+timeout`; `crash` is
+  | crash | skipped | xfailed | xpassed` (failures fold `failed+error+crashed+timeout`; `crash` is
   `crashed+timeout`; a missing `total` falls back to the target count).
 - `incomplete`: whether EITHER side was incomplete (timeout, crash limit,
   unverified completion, summary flags), re-derived per side via the same
@@ -614,10 +649,10 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   `raw` is `{verdict, transitions}` without any mapping.
 
 Exit codes: 1 on regressions (unless `--no-fail`), 0 when clean; 2 on usage
-errors (missing input file, malformed JSON, invalid `--output` value); 1 on
-structurally-invalid-but-parseable payloads. Report and errors go to stdout in
-both modes, EXCEPT structural-invalid in text mode, which keeps the historical
-traceback on stderr (stdout empty). In JSON mode every error is the adopted
+errors (missing or unreadable input file, malformed JSON, a file that is no
+`results.json`, invalid `--output` value). Up to 0.3 a JSON file of
+another shape ended with 1 or 0. Report and errors go to stdout in
+both modes. In JSON mode every error is the adopted
 error envelope `{"status": "error", "errors": [...]}` on stdout with the exit
 preserved; an invalid `--output` value always reports human text (the mode is
 unknown, so json cannot be honored). Lifecycle-ID tolerance is out of scope

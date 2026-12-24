@@ -17,6 +17,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.differential import (
     ProvenanceFingerprint,
     comparable_nodeids,
@@ -62,6 +63,7 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
     seen_record = False
     session_active = False
     session_has_tests = False
+    last_test = ""
     completion = SessionCompletionTracker()
     try:
         with path.open(encoding="utf-8") as report:
@@ -89,11 +91,22 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                         f"malformed report log {path}:{line_number}: "
                         "first record is not SessionStart"
                     )
+                if session_active and report_type in (CUT_OFF_TYPE, "TimeoutExpired"):
+                    during = record.get("nodeid") or "an unknown test"
+                    raise ValueError(
+                        f"incomplete report log {path}:{line_number}: a test process ended early "
+                        f"(crash, kill or timeout) during {during}"
+                    )
                 if report_type == "SessionStart":
                     if session_active:
+                        # Logs up to 0.3.5 have no record of the early end.
+                        after = f" after a record of {last_test}" if last_test else ""
                         raise ValueError(
-                            f"malformed report log {path}:{line_number}: duplicate SessionStart"
+                            f"incomplete report log {path}:{line_number}: the session before "
+                            "this line has no end, so its test process ended early (crash, kill "
+                            f"or timeout){after}"
                         )
+                    last_test = ""
                     session_active = True
                     session_has_tests = False
                 elif report_type == "SessionFinish":
@@ -135,6 +148,7 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                             f"malformed report log {path}:{line_number}: invalid TestReport outcome"
                         )
                     session_has_tests = True
+                    last_test = nodeid
                     if when == "teardown" and outcome != "passed":
                         raise ValueError(
                             f"incomplete report log ({outcome} teardown): {path}:{line_number}"
@@ -274,13 +288,13 @@ def differential_command(
         try:
             name, path = _parse_provider_arg(arg)
         except ValueError as exc:
-            _err.print(f"[red]Error:[/red] {exc}")
+            _err.print(f"[red]Error:[/red] {escape(str(exc))}")
             raise typer.Exit(code=2) from exc
         if name in seen_names:
-            _err.print(f"[red]Error:[/red] duplicate provider name: {name}")
+            _err.print(f"[red]Error:[/red] duplicate provider name: {escape(str(name))}")
             raise typer.Exit(code=2)
         if path in seen_paths:
-            _err.print(f"[red]Error:[/red] duplicate report path: {path}")
+            _err.print(f"[red]Error:[/red] duplicate report path: {escape(str(path))}")
             raise typer.Exit(code=2)
         seen_names.add(name)
         seen_paths.add(path)
@@ -304,7 +318,7 @@ def differential_command(
             if not outcomes:
                 raise ValueError(f"report log contains no test outcomes: {path}")
         except ValueError as exc:
-            _err.print(f"[red]Error:[/red] {exc}")
+            _err.print(f"[red]Error:[/red] {escape(str(exc))}")
             raise typer.Exit(code=2) from exc
         per_provider[name] = outcomes
         per_provider_mixed[name] = mixed
@@ -316,7 +330,7 @@ def differential_command(
             if fingerprint is not None:
                 fingerprints.append(fingerprint)
     except ValueError as exc:
-        _err.print(f"[red]Error:[/red] {exc}")
+        _err.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
 
     if allow_unverified_provenance:
@@ -340,7 +354,7 @@ def differential_command(
     components = comparison_components(per_provider, nodeids=comparable)
     if len(components) != 1:
         groups = " | ".join(",".join(sorted(component)) for component in components)
-        _err.print(f"[red]Error:[/red] provider evidence is disconnected: {groups}")
+        _err.print(f"[red]Error:[/red] provider evidence is disconnected: {escape(str(groups))}")
         raise typer.Exit(code=2)
 
     disagreements = find_disagreements(
