@@ -302,6 +302,8 @@ of their own with the reason. A resumed run does run them.
 - `--sessions` is ignored in isolated modes.
 - The normal `--timeout` value is still passed through to pytest as per-test timeout.
 - The file runner also has an outer subprocess timeout so a dead file runner does not hang forever.
+  Once no test is left, a test process has twice `--timeout`, at least 60 seconds, to close the
+  module and end. After that it is ended and the file is a timeout.
 - `--max-crashes-per-file` defaults to `10` in `test` and `auto` isolation; `0` disables it.
 - Resume safety checks include the requested units, pytest arguments, relevant environment,
   and file/module metadata. A changed test file or changed module binary invalidates the old state.
