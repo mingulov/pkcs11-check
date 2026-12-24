@@ -2865,9 +2865,11 @@ def _compare_files(state_file: Path, state: FileRunState, console: Console) -> b
     compared, so a resumed run that has nothing left to do is compared too.
     """
     try:
-        for line in describe_changes(settle_run(state_file, state)):
+        changes = settle_run(state_file, state)
+        for line in describe_changes(changes):
             console.print(escape(line), highlight=False, soft_wrap=True)
-        save_run_state(state_file, state)
+        if changes:  # otherwise a resume with nothing to do leaves the file as it was
+            save_run_state(state_file, state)
     except OSError as exc:
         console.print(f"[red]ERROR:[/red] the files were not compared: {escape(str(exc))}")
         return False
