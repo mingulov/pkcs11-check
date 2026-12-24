@@ -57,10 +57,12 @@ from pkcs11_check.raw.types_std import (
     CKM,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
+    CKM_AES_CFB1,
     CKM_AES_CFB8,
     CKM_AES_CFB64,
     CKM_AES_CFB128,
     CKM_AES_CTR,
+    CKM_AES_CTS,
     CKM_AES_ECB,
     CKM_AES_OFB,
     CKM_SHA256,
@@ -210,6 +212,26 @@ def _with_one_block_at_the_end(
         return start + end, True
 
 
+#: The ciphers in parts that pkcs11-provider offers to OpenSSL (src/cipher.c of 1.3.0). For
+#: another mechanism the note must not say that this client fails.
+_PKCS11_PROVIDER_CIPHERS = frozenset(
+    map(
+        int,
+        (
+            CKM_AES_ECB,
+            CKM_AES_CBC,
+            CKM_AES_CBC_PAD,
+            CKM_AES_OFB,
+            CKM_AES_CFB128,
+            CKM_AES_CFB1,
+            CKM_AES_CFB8,
+            CKM_AES_CTR,
+            CKM_AES_CTS,
+        ),
+    )
+)
+
+
 def test_final_call_with_room_for_one_block(
     p11_module_session: RawSession, mech_multipart_encrypt_entry: MechEntry
 ) -> None:
@@ -277,10 +299,15 @@ def test_final_call_with_room_for_one_block(
         destroy_quietly(rs.raw, rs.sh, key)
         if too_small:
             calls = "; ".join(f"{final} with {held} bytes" for final, held in too_small.items())
+            client = (
+                "OpenSSL with pkcs11-provider"
+                if int(entry.mech_id) in _PKCS11_PROVIDER_CIPHERS
+                else "a client with room for one block only"
+            )
             note(
-                f"Client compatibility, OpenSSL with pkcs11-provider: {name} holds back more than "
-                f"one block ({block} bytes) for the final call ({calls}) and answers "
-                "CKR_BUFFER_TOO_SMALL. This client has room for one block only and fails there. "
+                f"Client compatibility, {client}: {name} holds back more than one block "
+                f"({block} bytes) for the final call ({calls}) and answers CKR_BUFFER_TOO_SMALL. "
+                "A client that has room for one block only and does not try again fails there. "
                 "The standard allows the answer.",
                 ComplianceLevel.EXTENDED,
                 reference="PKCS#11 v3.2 section 5.2",

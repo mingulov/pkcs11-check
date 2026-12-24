@@ -166,6 +166,24 @@ def test_holding_back_is_a_note_and_no_failure(
     assert f"C_EncryptFinal with {lengths} bytes" in note.description
 
 
+def test_the_note_names_a_client_only_for_a_cipher_that_it_uses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tcc, "_PKCS11_PROVIDER_CIPHERS", frozenset())
+    assert cipher_run(monkeypatch, "AES_CTR", holds="all")[1] == "pass"
+    (note,) = compliance.get_notes()
+    assert "Client compatibility, a client with room for one block only: AES_CTR" in (
+        note.description
+    )
+    assert "OpenSSL" not in note.description
+
+
+def test_the_ciphers_of_the_named_client() -> None:
+    assert int(ck.CKM_AES_CTS) in tcc._PKCS11_PROVIDER_CIPHERS
+    for other in (ck.CKM_AES_CFB64, ck.CKM_DES3_CBC_PAD, ck.CKM_CAMELLIA_CBC, ck.CKM_CHACHA20):
+        assert int(other) not in tcc._PKCS11_PROVIDER_CIPHERS
+
+
 @pytest.mark.parametrize(
     ("faults", "reason"),
     [
