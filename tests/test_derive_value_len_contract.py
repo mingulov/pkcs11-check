@@ -7,6 +7,7 @@ pass, one defect must fail, and a module that cannot run the control must not fa
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import io
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -29,9 +30,11 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_HOST_MEMORY,
     CKR_KEY_SIZE_RANGE,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
 from pkcs11_check.testcases._probes import derive_value_len as probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._probes.session import ProbeContext
@@ -83,9 +86,23 @@ class _Module:
     def C_CreateObject(self, _sh: int, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
         if "base_refused" in self.bugs:
             return int(CKR_FUNCTION_FAILED)
+        if self.bugs & {"no_import", "no_secret_key"}:
+            return int(CKR_TEMPLATE_INCONSISTENT)
         length = next(tmpl[i].ulValueLen for i in range(count) if tmpl[i].type == CKA_VALUE)
         self.imported.append(int(length))
         return self._new(length, out)
+
+    def C_GenerateKey(  # noqa: N802
+        self, _sh: int, _mech: Any, tmpl: Any, count: int, out: Any
+    ) -> int:
+        if "no_secret_key" in self.bugs:
+            return int(CKR_MECHANISM_INVALID)
+        size = next(
+            CK_ULONG.from_address(tmpl[i].pValue).value
+            for i in range(count)
+            if tmpl[i].type == CKA_VALUE_LEN
+        )
+        return self._new(size, out)
 
     def C_GenerateKeyPair(self, *args: Any) -> int:  # noqa: N802
         if "base_refused" in self.bugs:
@@ -130,9 +147,12 @@ class _Module:
         return self._new(asked, out)
 
     def C_GetAttributeValue(self, _sh: int, key: int, attr: Any, _count: int) -> int:  # noqa: N802
-        entry = attr._obj
+        entry = attr._obj if hasattr(attr, "_obj") else attr[0]
         length = self.keys[key]
         if entry.type == CKA_VALUE_LEN and "no_value_len" not in self.bugs:
+            entry.ulValueLen = ctypes.sizeof(CK_ULONG)
+            if not entry.pValue:
+                return int(CKR_OK)
             CK_ULONG.from_address(entry.pValue).value = length
             return int(CKR_OK)
         if entry.type == CKA_VALUE and "nothing_readable" not in self.bugs:
@@ -163,7 +183,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, module: _Module, mechanism: str, lengt
                 rc = -11
             except _HangError:
                 rc, err = 124, SUBPROCESS_TIMEOUT_MARKER
-        return ProbeResult(rc, out.getvalue(), err)
+        return ProbeResult(rc, take_generated_key_of_probe(out.getvalue()), err)
 
     monkeypatch.setattr(subject, "run_probe", run_probe)
     config = SimpleNamespace(module="fake", slot=0, pin=None)
@@ -205,6 +225,18 @@ def test_verdicts(
     expected: str,
 ) -> None:
     assert _run(monkeypatch, _Module(*bugs), mechanism, length) == expected
+
+
+@pytest.mark.parametrize("mechanism", subject._MECHANISMS)
+def test_a_module_without_import_derives_from_a_generated_key(
+    monkeypatch: pytest.MonkeyPatch, mechanism: str
+) -> None:
+    module = _Module("no_import")
+    assert _run(monkeypatch, module, mechanism, 1 << 31) == "pass"
+    assert module.huge_seen and module.imported == []
+    assert _run(monkeypatch, _Module("no_import", "truncates"), mechanism, 1 << 31) == "fail"
+    if mechanism != "ECDH1_DERIVE":
+        assert _run(monkeypatch, _Module("no_secret_key"), mechanism, 1 << 31) == "xfail"
 
 
 @pytest.mark.parametrize(

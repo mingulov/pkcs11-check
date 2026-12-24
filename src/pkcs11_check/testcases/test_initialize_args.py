@@ -60,7 +60,9 @@ _SETUP_REFUSAL_RE = re.compile(r"SETUP_XFAIL:C_Initialize refused with 0x([0-9a-
 _RV_MARKER_RE = re.compile(r"RV=0x[0-9a-f]{8,16}")
 
 
-def _run_init_args_probe(p11_config: Any, probe: str, timeout: int = 15) -> tuple[int, str, str]:
+def _run_init_args_probe(
+    p11_config: Any, probe: str, timeout: int | None = None
+) -> tuple[int, str, str]:
     """Run the ``initialize_args`` probe in a subprocess and return (rc, stdout, stderr).
 
     The child (``_probes/initialize_args.py``) loads the module via raw ctypes and calls

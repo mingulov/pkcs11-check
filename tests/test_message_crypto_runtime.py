@@ -579,7 +579,7 @@ def test_registry_blake2_nodes_preserve_effect_exception_and_destroy_key(
         ),
     ],
 )
-def test_registry_blake2_nodes_skip_when_effect_function_is_missing(
+def test_registry_blake2_nodes_report_a_missing_function(
     monkeypatch: pytest.MonkeyPatch,
     method_name: str,
     raw_type: type[object],
@@ -597,13 +597,15 @@ def test_registry_blake2_nodes_skip_when_effect_function_is_missing(
     monkeypatch.setattr(
         test_mech_message,
         "import_secret_key_negotiated",
-        lambda *_args, **_kwargs: pytest.fail("key import should not run before capability skip"),
+        lambda *_args, **_kwargs: pytest.fail("key import before the check of the functions"),
     )
 
-    with pytest.raises(pytest.skip.Exception, match=missing_name):
-        getattr(test_mech_message.TestRegistryMessageBlake2GenericSecret(), method_name)(
-            p11_raw_session=rs, case=case
-        )
+    assert_xfails(
+        getattr(test_mech_message.TestRegistryMessageBlake2GenericSecret(), method_name),
+        p11_raw_session=rs,
+        case=case,
+        match=missing_name,
+    )
 
 
 def test_message_verify_bad_signature_device_error_is_xfail(
@@ -728,25 +730,50 @@ def test_message_encrypt_uses_aes_keygen_xfail_helper(
         test_message_crypto.TestMessageEncryptDecrypt().test_message_encrypt_single(rs)
 
 
-def test_skip_if_message_op_not_implemented_skips_on_fns() -> None:
-    exc = CkrAssertionError("CKR_FUNCTION_NOT_SUPPORTED", int(CKR_FUNCTION_NOT_SUPPORTED))
-    assert_skips(
-        test_message_crypto._skip_if_message_op_not_implemented,
-        exc,
-        "message encrypt",
-        match="message encrypt",
+def _missing(*names: str) -> SimpleNamespace:
+    functions = {name: None for name in test_message_crypto.ALL_MESSAGE_FUNCS if name not in names}
+    return SimpleNamespace(
+        raw=SimpleNamespace(**functions),
+        sh=1,
+        has_mechanism=lambda _name: True,
+        has_mechanism_flag=lambda _mechanism, _flag: True,
     )
 
 
-def test_skip_if_message_op_not_implemented_ignores_other_ckr() -> None:
-    exc = CkrAssertionError("CKR_MECHANISM_INVALID", int(CKR_MECHANISM_INVALID))
-    # Must return quietly so the caller's own xfail_if_known_ckr path runs.
-    test_message_crypto._skip_if_message_op_not_implemented(exc, "message encrypt")
+@pytest.mark.parametrize(
+    ("test", "missing"),
+    [
+        ("test_message_encrypt_single", "C_EncryptMessage"),
+        ("test_message_decrypt_single", "C_DecryptMessage"),
+        ("test_message_encrypt_multipart", "C_EncryptMessageNext"),
+        ("test_message_decrypt_multipart", "C_DecryptMessageBegin"),
+    ],
+)
+def test_a_missing_function_contradicts_the_flag(test: str, missing: str) -> None:
+    run = getattr(test_message_crypto.TestMessageEncryptDecrypt(), test)
+    assert_xfails(run, _missing(missing), match=missing)
+    assert classification.get_records()[-1].reason == "not_operational"
 
 
-def test_message_encrypt_single_fns_is_skip_not_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """C_MessageEncryptInit/C_EncryptMessage are optional v3.0 functions; FNS from
-    message_encrypt() is capability absence, not a deviation (site: line ~262)."""
+def test_a_missing_function_without_the_flag_is_a_skip() -> None:
+    rs = _missing(*test_message_crypto.ALL_MESSAGE_FUNCS)
+    rs.has_mechanism_flag = lambda _mechanism, _flag: False
+    run = test_message_crypto.TestMessageEncryptDecrypt().test_message_encrypt_single
+    assert_skips(run, rs, match="CKF_MESSAGE_ENCRYPT")
+
+
+def test_functions_in_parts_are_not_needed_for_one_message() -> None:
+    """Only CKF_MULTI_MESSAGE promises them."""
+    test_message_crypto._require_message_functions(
+        _missing("C_SignMessageBegin", "C_SignMessageNext"),
+        *test_message_crypto._one_message(test_message_crypto.MESSAGE_SIGN_FUNCS),
+    )
+
+
+def test_a_message_function_that_is_a_stub_contradicts_the_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mechanism sets CKF_MESSAGE_ENCRYPT, so CKR_FUNCTION_NOT_SUPPORTED is no plain absence."""
     rs = SimpleNamespace(
         raw=_MessageEncryptRaw(),
         sh=1,
@@ -766,7 +793,7 @@ def test_message_encrypt_single_fns_is_skip_not_xfail(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(recipes, "message_encrypt", _raise)
 
-    assert_skips(
+    assert_xfails(
         test_message_crypto.TestMessageEncryptDecrypt().test_message_encrypt_single,
         rs,
         match="message encrypt",
@@ -963,3 +990,11 @@ def test_multipart_verify_gate_does_not_require_message_sign_flag() -> None:
         "multipart verify",
     )
     assert calls == [int(CKF_MESSAGE_VERIFY), int(CKF_MULTI_MESSAGE)]
+
+
+@pytest.mark.parametrize("tabled", [True, False])
+def test_only_a_table_with_a_place_for_the_function_breaks_a_promise(tabled: bool) -> None:
+    names = {"C_EncryptMessage"} if tabled else set()
+    rs = SimpleNamespace(raw=SimpleNamespace(selected_function_list_names=lambda: names))
+    with pytest.raises(pytest.xfail.Exception if tabled else pytest.skip.Exception):
+        test_message_crypto._require_message_functions(rs, "C_EncryptMessage")

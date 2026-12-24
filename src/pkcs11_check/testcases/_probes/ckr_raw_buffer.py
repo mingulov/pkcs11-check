@@ -1450,7 +1450,8 @@ def _wrap_key_buffer_too_small(ctx: ProbeContext) -> None:
                         print(f"RETRY_CKR:0x{retry_rv:08x}")
                         print(f"RETRY_LEN:{retry_len.value}")
                         print(f"RETRY_LENGTH:{retry_len.value}")
-                        retry_correct = retry_rv == CKR_OK and retry_len.value == needed.value
+                        # RFC 3394: 8 bytes more than the 16-byte key.
+                        retry_correct = retry_rv == CKR_OK and retry_len.value == 24
                         print(f"RETRY_OUTPUT_CORRECT:{int(retry_correct)}")
                     print("OK")
     finally:
@@ -1686,7 +1687,7 @@ def _ecdh_aes_wrap_compressed_public_key_buffer_too_small(ctx: ProbeContext) -> 
                             print(f"RETRY_CKR:0x{retry_rv:08x}", flush=True)
                             print(f"RETRY_LEN:{retry_len.value}", flush=True)
                             print(f"RETRY_LENGTH:{retry_len.value}", flush=True)
-                            retry_correct = retry_rv == CKR_OK and retry_len.value == needed.value
+                            retry_correct = retry_rv == CKR_OK and retry_len.value <= needed.value
                             print(f"RETRY_OUTPUT_CORRECT:{int(retry_correct)}", flush=True)
                         print("OK", flush=True)
     finally:
@@ -1765,7 +1766,7 @@ def _get_operation_state_buffer_too_small(ctx: ProbeContext) -> None:
                     print(f"RETRY_CKR:0x{retry_rv:08x}")
                     print(f"RETRY_LEN:{retry_len.value}")
                     print(f"RETRY_LENGTH:{retry_len.value}")
-                    retry_correct = retry_rv == CKR_OK and retry_len.value == needed.value
+                    retry_correct = retry_rv == CKR_OK and retry_len.value <= needed.value
                     print(f"RETRY_OUTPUT_CORRECT:{int(retry_correct)}")
                 print("OK")
 

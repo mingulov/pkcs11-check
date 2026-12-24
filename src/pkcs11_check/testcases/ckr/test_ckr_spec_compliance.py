@@ -31,7 +31,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     sign_single,
 )
-from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -64,7 +64,12 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._well_formed import DATA_OBJECT, require_import, skip_if_not_offered
+from pkcs11_check.testcases._well_formed import (
+    DATA_OBJECT,
+    judge_valid_start,
+    require_import,
+    skip_if_not_offered,
+)
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -252,7 +257,7 @@ class TestCKRMechanismCompliance:
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            expect_rv(rv, CKR_OK, operation="C_EncryptInit")
+            judge_valid_start(rs, rv, "C_EncryptInit", CKM_AES_ECB)
             data = (ctypes.c_ubyte * 15)(*([0] * 15))
             out_len = CK_ULONG(32)
             out_buf = (ctypes.c_ubyte * 32)()
@@ -358,7 +363,7 @@ class TestCKRVerifyCompliance:
 
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            expect_rv(rv, CKR_OK, operation="C_VerifyInit")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_RSA_PKCS)
 
             data_buf = (ctypes.c_ubyte * len(data))(*data)
             sig_buf = (ctypes.c_ubyte * len(tampered))(*tampered)

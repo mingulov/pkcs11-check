@@ -17,17 +17,17 @@ from typing import Any, NamedTuple, NoReturn
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
-from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_bytes, mech_simple, template
+from pkcs11_check.raw.pack import attr_bool, mech_bytes, mech_simple, template
 from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     digest_single,
+    gen_secret_key,
     import_secret_key,
     read_attributes,
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -257,22 +257,18 @@ def _import_blake2b_setup_key(
 
 
 def _generate_blake2b_hmac_key(rs: Any, case: _Blake2bKeyedCase) -> int:
-    tmpl = template(
-        attr_ulong(CKA_VALUE_LEN, case.digest_len),
-        attr_bool(CKA_TOKEN, False),
-        attr_bool(CKA_SENSITIVE, False),
-        attr_bool(CKA_EXTRACTABLE, True),
-        attr_bool(CKA_SIGN, True),
-        attr_bool(CKA_VERIFY, True),
-    )
-    handle = CK_OBJECT_HANDLE(0)
-    mech = mech_simple(case.key_gen_mech)
-    rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
+    attrs = {
+        CKA_VALUE_LEN: case.digest_len,
+        CKA_TOKEN: False,
+        CKA_SENSITIVE: False,
+        CKA_EXTRACTABLE: True,
+        CKA_SIGN: True,
+        CKA_VERIFY: True,
+    }
     try:
-        expect_rv(rv, CKR_OK)
+        return gen_secret_key(rs.raw, rs.sh, case.key_gen_mech, attrs)
     except AssertionError as e:
         _xfail_blake2b_reject(e, f"{case.key_gen_name} advertised but keygen failed")
-    return handle.value
 
 
 def _read_attribute(

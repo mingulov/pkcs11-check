@@ -63,7 +63,6 @@ class TestInitializeErrors:
         result = run_probe(
             "ckr_general",
             {"module_path": str(p11_config.module), "probe": "double_initialize"},
-            timeout=15,
             coverage="raw",
         )
         assert_ckr_subprocess_ok(
@@ -79,7 +78,6 @@ class TestInitializeErrors:
         result = run_probe(
             "ckr_general",
             {"module_path": str(p11_config.module), "probe": "finalize_not_initialized"},
-            timeout=15,
             coverage="raw",
         )
         assert_ckr_subprocess_ok(
@@ -95,7 +93,6 @@ class TestInitializeErrors:
         result = run_probe(
             "ckr_general",
             {"module_path": str(p11_config.module), "probe": "get_interface_list"},
-            timeout=15,
             coverage="raw",
         )
         assert_ckr_subprocess_ok(

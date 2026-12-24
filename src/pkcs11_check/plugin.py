@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import faulthandler
 import os
+import signal
 import sys
 import threading
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -62,6 +64,9 @@ from pkcs11_check._plugin_report_attach import (
     _drain_rv_trace as _drain_rv_trace,
 )
 from pkcs11_check._plugin_report_attach import (
+    _expected_failure_traceback_without_parsing as _expected_failure_traceback_without_parsing,
+)
+from pkcs11_check._plugin_report_attach import (
     _is_previous_item_setup_failure as _is_previous_item_setup_failure,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -75,6 +80,9 @@ from pkcs11_check._plugin_report_attach import (
 )
 from pkcs11_check._plugin_report_attach import (
     _park_early_teardown_notes as _park_early_teardown_notes,
+)
+from pkcs11_check._plugin_report_attach import (
+    _record_accepted_writes as _record_accepted_writes,
 )
 from pkcs11_check._plugin_report_attach import (
     _remember_module_session_call_outcome as _remember_module_session_call_outcome,
@@ -99,6 +107,9 @@ from pkcs11_check._plugin_report_attach import (
 )
 from pkcs11_check._plugin_report_attach import (
     _rv_trace_properties_from_report as _rv_trace_properties_from_report,
+)
+from pkcs11_check._plugin_report_attach import (
+    _skip_refused_write as _skip_refused_write,
 )
 from pkcs11_check._plugin_report_attach import (
     _synthetic_unclassified_record as _synthetic_unclassified_record,
@@ -344,6 +355,14 @@ def _on_timeout_expired(item: Any) -> None:
     with _timeout_disarm_lock:
         if getattr(item, "_pkcs11_check_timeout_disarmed", False):
             return
+    try:
+        _explain_timeout(item)
+    finally:
+        # Also after an error: the output can be gone, for example with the runner.
+        os._exit(_TIMEOUT_EXIT_CODE)
+
+
+def _explain_timeout(item: Any) -> None:
     # F-012 evidence: a harness-owned TimeoutExpired record, written before any
     # diagnosis, so the parent can tell a watchdog kill from a provider that
     # merely exited 124. Best-effort -- never let it block the exit.
@@ -374,7 +393,27 @@ def _on_timeout_expired(item: Any) -> None:
         sys.stderr.write(f"(stack dump unavailable: {exc!r})\n")
     sys.stderr.flush()
     sys.stdout.flush()
-    os._exit(_TIMEOUT_EXIT_CODE)
+
+
+def _end_with_runner() -> None:
+    """End this process and those it started when the runner is gone, for example by SIGKILL.
+
+    Nobody would read the results, and a call that hangs would keep the token in use. A thread
+    can do it while the main one is stuck in native code. On Windows a process does not see that
+    its parent ended; there the time limit of the test has to do.
+    """
+    if sys.platform == "win32":
+        return
+    runner = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == runner:
+            time.sleep(1)
+        if os.getpgrp() == os.getpid():
+            os.killpg(0, signal.SIGKILL)
+        os._exit(_TIMEOUT_EXIT_CODE)
+
+    threading.Thread(target=watch, name="pkcs11-check-runner-watch", daemon=True).start()
 
 
 def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
@@ -639,9 +678,16 @@ def pytest_configure(config: pytest.Config) -> None:
     from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
 
     child_progress.begin()
+    if os.environ.get(UNIT_CHILD_ENV):
+        _end_with_runner()
 
-    if profile_user_fixture_enabled(config):
+    if profile_user_fixture_enabled(config) or config.getoption("p11_module", default=None):
+        # Local variables and arguments can be the PIN. The short style shows no arguments;
+        # a full trace would use the long one for all functions, whatever the style is.
         config.option.showlocals = False
+        config.option.fulltrace = False
+        if config.option.tbstyle in ("auto", "long"):
+            config.option.tbstyle = "short"
 
     if config.getoption("p11_profile_disposable_receipt", default=None) is not None:
         from pkcs11_check.core.characterization.disposable_admission import (
@@ -1099,13 +1145,17 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
-    outcome = yield
+    with _expected_failure_traceback_without_parsing(item, call):
+        outcome = yield
     report = outcome.get_result()
     # The pytest11 entry point also sees unrelated projects. Never
     # downgrade their setup or call failures to checker capability gaps.
-    if report.failed and _is_testcase_item(item):
-        _convert_missing_function_to_skip(report, call)
-        _judge_unjudged_refusal(item, report, call)
+    if _is_testcase_item(item):
+        _skip_refused_write(report, call)
+        if report.failed:
+            _convert_missing_function_to_skip(report, call)
+            _judge_unjudged_refusal(item, report, call)
+        _record_accepted_writes(report)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
     _attach_check_evidence_to_report(item, report)

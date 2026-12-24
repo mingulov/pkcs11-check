@@ -66,7 +66,10 @@ from pkcs11_check.core.crash_codes import (
     is_crash_returncode,
 )
 from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
-from pkcs11_check.core.process_observation import build_process_observation
+from pkcs11_check.core.process_observation import (
+    SUBPROCESS_ABRUPT_EXIT_MARKER,
+    build_process_observation,
+)
 from pkcs11_check.core.target_binding import read_token, select_by_uri
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
@@ -90,6 +93,7 @@ COUNTER_PERSISTENCE_REASON = "counter_persistence"
 #: Asks the child to resolve this URI to a slot position; never inherited.
 TARGET_REQUEST_ENV = "PKCS11_CHECK_TARGET_REQUEST"
 TARGET_IDENTIFY_ENV = "PKCS11_CHECK_TARGET_IDENTIFY"
+_UNFINISHED_STATUS = "unfinished"  # The child's manifest until probing has returned.
 
 _SCRUBBED_CHILD_ENV_KEYS = frozenset(
     {
@@ -1185,6 +1189,23 @@ def run_preflight_subprocess(
         _retain("aborted", None, returncode=None, timed_out=False)
         raise
 
+    if not is_crash_returncode(returncode) and _module_ended_process(output_path, returncode):
+        manifest = CapabilityManifest(
+            status="crashed",
+            module_path=str(module),
+            requested_interface=interface,
+            interface_version=None,
+            slot_index=slot,
+            slot_count=None,
+            mechanisms=[],
+            error=f"preflight: the module ended the process (exit code {returncode}) while in use",
+            process_observation=build_process_observation(
+                str(module), "preflight", 0, returncode, stderr=SUBPROCESS_ABRUPT_EXIT_MARKER
+            ),
+        )
+        _retain("crashed", None, returncode=returncode, timed_out=False)
+        return manifest
+
     if returncode == 0 and output_path.exists():
         try:
             manifest = load_manifest(output_path)
@@ -1228,6 +1249,20 @@ def run_preflight_subprocess(
     return manifest
 
 
+def _module_ended_process(output_path: Path, returncode: int | None) -> bool:
+    """Whether the module, not the preflight itself, ended the child.
+
+    ``main`` marks the manifest unfinished before any module code runs and removes
+    it on a fault of its own. A mark that is still there, or a complete manifest
+    followed by a non-zero exit code, is the module ending the process.
+    """
+    try:
+        status = load_manifest(output_path).status
+    except (OSError, ValueError, TypeError):
+        return False
+    return status == _UNFINISHED_STATUS or returncode != 0
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Write a PKCS#11 capability manifest")
     parser.add_argument("--module", required=True)
@@ -1240,30 +1275,42 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     """CLI entry point for the helper subprocess."""
     args = _parse_args()
-    manifest = probe_capabilities(
-        Path(args.module),
-        interface=args.interface,
-        slot=args.slot,
-        target_uri=os.environ.pop(TARGET_REQUEST_ENV, None),
-        identify=os.environ.pop(TARGET_IDENTIFY_ENV, None) is not None,
+    # Fixed before module code runs: a module may change the working directory.
+    output = Path(args.output).absolute()
+    unfinished = CapabilityManifest(
+        status=_UNFINISHED_STATUS,
+        module_path=str(args.module),
+        requested_interface=args.interface,
+        interface_version=None,
+        slot_index=args.slot,
+        slot_count=None,
+        mechanisms=[],
     )
+    save_manifest(output, unfinished)
     try:
-        flush_counters()
-    except CounterPersistenceError as exc:
-        # The census ran but its tail cannot be accounted: fail the manifest
-        # loud (harness reason) rather than certify an undercounted census.
-        manifest = CapabilityManifest(
-            status="error",
-            module_path=str(args.module),
-            requested_interface=args.interface,
-            interface_version=None,
-            slot_index=args.slot,
-            slot_count=None,
-            mechanisms=[],
-            error=f"call-counter persistence failed: {exc}",
-            reason=COUNTER_PERSISTENCE_REASON,
+        manifest = probe_capabilities(
+            Path(args.module),
+            interface=args.interface,
+            slot=args.slot,
+            target_uri=os.environ.pop(TARGET_REQUEST_ENV, None),
+            identify=os.environ.pop(TARGET_IDENTIFY_ENV, None) is not None,
         )
-    save_manifest(Path(args.output), manifest)
+        try:
+            flush_counters()
+        except CounterPersistenceError as exc:
+            # The census ran but its tail cannot be accounted: fail the manifest
+            # loud (harness reason) rather than certify an undercounted census.
+            manifest = replace(
+                unfinished,
+                status="error",
+                error=f"call-counter persistence failed: {exc}",
+                reason=COUNTER_PERSISTENCE_REASON,
+            )
+        save_manifest(output, manifest)
+    except BaseException:
+        # A fault of the preflight itself must not be laid on the module.
+        output.unlink(missing_ok=True)
+        raise
 
 
 if __name__ == "__main__":

@@ -50,12 +50,9 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-# Phase 6 P3: the v3.0 message functions are already gated by the function-list
-# capability check (_skip_unless_message_functions), which only checks hasattr() --
-# it cannot see a stub that returns CKR_FUNCTION_NOT_SUPPORTED at call time,
-# so callers must check that case separately (_skip_if_message_op_not_implemented)
-# before deciding a clean reject is advertised-but-rejecting -> xfail (not skip).
-# A non-CKR error propagates as a real failure.
+# The tests check the mechanism flags first, so a clean refusal, also a stub that answers
+# CKR_FUNCTION_NOT_SUPPORTED, contradicts the flag: xfail, not skip. Any other error stays
+# a failure.
 _MESSAGE_OP_REJECT_RVS = (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
@@ -101,8 +98,6 @@ ALL_MESSAGE_FUNCS = (
     MESSAGE_ENCRYPT_FUNCS + MESSAGE_DECRYPT_FUNCS + MESSAGE_SIGN_FUNCS + MESSAGE_VERIFY_FUNCS
 )
 
-_MESSAGE_UNSUPPORTED_RVS = (CKR_FUNCTION_NOT_SUPPORTED,)
-
 _MESSAGE_ADVERTISED_REJECT_RVS = (
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
@@ -112,10 +107,28 @@ _MESSAGE_ADVERTISED_REJECT_RVS = (
 )
 
 
-def _skip_unless_message_functions(rs: Any, funcs: list[str]) -> None:
-    for name in funcs:
+def _one_message(functions: list[str]) -> list[str]:
+    """Init, the one-call function and Final: what a flag promises without CKF_MULTI_MESSAGE."""
+    return [functions[0], functions[1], functions[-1]]
+
+
+def _require_message_functions(rs: Any, *functions: str) -> None:
+    """Call this after the check of the flags that promise ``functions``.
+
+    A function table too old to have the function proves nothing about the token.
+    """
+    tabled = getattr(rs.raw, "selected_function_list_names", None)
+    for name in functions:
         if not hasattr(rs.raw, name):
-            pytest.skip(f"{name} not available")
+            if callable(tabled) and name not in tabled():
+                pytest.skip(f"the function table of the module is too old for {name}")
+            xfail_as(
+                "not_operational",
+                kind="metadata",
+                label=f"{name} missing",
+                operation=name,
+                summary=f"the mechanism flags promise {name}, but the function list lacks it",
+            )
 
 
 _MESSAGE_FLAG_NAMES = {
@@ -137,23 +150,6 @@ def _require_message_flags(
             pytest.skip(f"{mechanism} does not advertise {name} for {context}")
 
 
-def _skip_if_message_op_not_implemented(exc: AssertionError, context: str) -> None:
-    """Skip when ``message_encrypt`` fails with CKR_FUNCTION_NOT_SUPPORTED.
-
-    C_MessageEncryptInit / C_EncryptMessage are optional v3.0 functions: a module may
-    expose non-null function-table pointers (passing ``_skip_unless_message_functions``,
-    which only checks ``hasattr``) yet stub the call with CKR_FUNCTION_NOT_SUPPORTED --
-    capability absence, not a deviation. Matches ``_handle_message_rv``'s own
-    ``_MESSAGE_UNSUPPORTED_RVS`` skip for the same CKR on the raw per-call sites; must be
-    checked before ``xfail_if_known_ckr(exc, _MESSAGE_OP_REJECT_RVS, ...)``, whose RV set
-    also contains CKR_FUNCTION_NOT_SUPPORTED for the genuine mechanism-level rejects.
-    """
-    from pkcs11_check.raw.rv import CkrAssertionError
-
-    if isinstance(exc, CkrAssertionError) and exc.rv == int(CKR_FUNCTION_NOT_SUPPORTED):
-        pytest.skip(f"{context}: not supported (CKR_FUNCTION_NOT_SUPPORTED)")
-
-
 def _handle_message_rv(rv: int, context: str, *, advertised: bool = False) -> None:
     """Classify a message operation CK_RV without losing provider evidence."""
     if advertised and rv in (CKR_FUNCTION_NOT_SUPPORTED, CKR_MECHANISM_INVALID):
@@ -169,8 +165,6 @@ def _handle_message_rv(rv: int, context: str, *, advertised: bool = False) -> No
                 "(metadata self-contradiction)"
             ),
         )
-    if rv in _MESSAGE_UNSUPPORTED_RVS and not advertised:
-        pytest.skip(f"{context} not supported: {ckr_name(rv)}")
     if rv in _MESSAGE_ADVERTISED_REJECT_RVS or is_standard_ckr(rv) or is_vendor_defined_ckr(rv):
         xfail_as(
             "not_operational",
@@ -422,7 +416,6 @@ class TestMessageEncryptDecrypt:
     def test_message_encrypt_single(self, p11_raw_session: Any) -> None:
         """C_MessageEncryptInit + C_EncryptMessage -- single-shot encrypt."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_ENCRYPT_FUNCS)
         if not rs.has_mechanism("AES_CBC"):
             pytest.skip("CKM_AES_CBC not supported")
         _require_message_flags(
@@ -431,6 +424,7 @@ class TestMessageEncryptDecrypt:
             (int(CKF_MESSAGE_ENCRYPT),),
             "single message encrypt",
         )
+        _require_message_functions(rs, *_one_message(MESSAGE_ENCRYPT_FUNCS))
         key = gen_aes_key_or_xfail(rs, 256, purpose="message encrypt setup")
         plaintext = b"A" * 32
         try:
@@ -449,7 +443,6 @@ class TestMessageEncryptDecrypt:
                     msg_param=iv,
                 )
             except AssertionError as exc:
-                _skip_if_message_op_not_implemented(exc, "message encrypt")
                 xfail_if_known_ckr(
                     exc, _MESSAGE_OP_REJECT_RVS, "advertised message encrypt rejected (CKM_AES_CBC)"
                 )
@@ -461,7 +454,6 @@ class TestMessageEncryptDecrypt:
     def test_message_decrypt_single(self, p11_raw_session: Any) -> None:
         """C_MessageDecryptInit + C_DecryptMessage -- single-shot decrypt."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_DECRYPT_FUNCS)
         if not rs.has_mechanism("AES_CBC"):
             pytest.skip("CKM_AES_CBC not supported")
         _require_message_flags(
@@ -470,6 +462,7 @@ class TestMessageEncryptDecrypt:
             (int(CKF_MESSAGE_ENCRYPT), int(CKF_MESSAGE_DECRYPT)),
             "single message decrypt",
         )
+        _require_message_functions(rs, *_one_message(MESSAGE_DECRYPT_FUNCS))
         key = gen_aes_key_or_xfail(rs, 256, purpose="message decrypt setup")
         plaintext = b"A" * 32
         try:
@@ -483,7 +476,6 @@ class TestMessageEncryptDecrypt:
                     rs.raw, rs.sh, key, CKM_AES_CBC, plaintext, mech_param=cbc_param, msg_param=iv
                 )
             except AssertionError as exc:
-                _skip_if_message_op_not_implemented(exc, "message encrypt")
                 xfail_if_known_ckr(
                     exc, _MESSAGE_OP_REJECT_RVS, "advertised message encrypt rejected (CKM_AES_CBC)"
                 )
@@ -493,7 +485,6 @@ class TestMessageEncryptDecrypt:
                     rs.raw, rs.sh, key, CKM_AES_CBC, ct, mech_param=cbc_param, msg_param=iv
                 )
             except AssertionError as exc:
-                _skip_if_message_op_not_implemented(exc, "message decrypt")
                 xfail_if_known_ckr(
                     exc, _MESSAGE_OP_REJECT_RVS, "advertised message decrypt rejected (CKM_AES_CBC)"
                 )
@@ -511,7 +502,6 @@ class TestMessageEncryptDecrypt:
     def test_message_encrypt_multipart(self, p11_raw_session: Any) -> None:
         """C_MessageEncryptInit + Begin + Next + Final multipart encrypt."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_ENCRYPT_FUNCS)
         if not rs.has_mechanism("AES_CBC"):
             pytest.skip("CKM_AES_CBC not supported")
         _require_message_flags(
@@ -520,6 +510,7 @@ class TestMessageEncryptDecrypt:
             (int(CKF_MESSAGE_ENCRYPT), int(CKF_MULTI_MESSAGE)),
             "multipart message encrypt",
         )
+        _require_message_functions(rs, *MESSAGE_ENCRYPT_FUNCS)
         key = gen_aes_key_or_xfail(rs, 256, purpose="message multipart encrypt setup")
         plaintext = b"A" * 32
         try:
@@ -575,7 +566,6 @@ class TestMessageEncryptDecrypt:
     def test_message_decrypt_multipart(self, p11_raw_session: Any) -> None:
         """C_MessageDecryptInit + Begin + Next + Final multipart decrypt."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_DECRYPT_FUNCS)
         if not rs.has_mechanism("AES_CBC"):
             pytest.skip("CKM_AES_CBC not supported")
         _require_message_flags(
@@ -584,6 +574,7 @@ class TestMessageEncryptDecrypt:
             (int(CKF_MESSAGE_ENCRYPT), int(CKF_MESSAGE_DECRYPT), int(CKF_MULTI_MESSAGE)),
             "multipart message decrypt",
         )
+        _require_message_functions(rs, *MESSAGE_DECRYPT_FUNCS)
         key = gen_aes_key_or_xfail(rs, 256, purpose="message multipart decrypt setup")
         plaintext = b"A" * 32
         try:
@@ -598,7 +589,6 @@ class TestMessageEncryptDecrypt:
                     rs.raw, rs.sh, key, CKM_AES_CBC, plaintext, mech_param=cbc_param, msg_param=iv
                 )
             except AssertionError as exc:
-                _skip_if_message_op_not_implemented(exc, "message encrypt")
                 xfail_if_known_ckr(
                     exc, _MESSAGE_OP_REJECT_RVS, "advertised message encrypt rejected (CKM_AES_CBC)"
                 )
@@ -658,7 +648,6 @@ class TestMessageEncryptDecrypt:
     def test_message_encrypt_decrypt_roundtrip(self, p11_raw_session: Any) -> None:
         """Encrypt with message API, decrypt with standard C_Decrypt API (cross-verification)."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_ENCRYPT_FUNCS)
         if not rs.has_mechanism("AES_CBC"):
             pytest.skip("CKM_AES_CBC not supported")
         _require_message_flags(
@@ -667,6 +656,7 @@ class TestMessageEncryptDecrypt:
             (int(CKF_MESSAGE_ENCRYPT),),
             "message cross-verify",
         )
+        _require_message_functions(rs, *_one_message(MESSAGE_ENCRYPT_FUNCS))
         key = gen_aes_key_or_xfail(rs, 256, purpose="message cross-verify setup")
         plaintext = b"cross-verify test data padding!!"
         try:
@@ -680,7 +670,6 @@ class TestMessageEncryptDecrypt:
                     rs.raw, rs.sh, key, CKM_AES_CBC, plaintext, mech_param=cbc_param, msg_param=iv
                 )
             except AssertionError as exc:
-                _skip_if_message_op_not_implemented(exc, "message encrypt")
                 xfail_if_known_ckr(
                     exc, _MESSAGE_OP_REJECT_RVS, "advertised message encrypt rejected (CKM_AES_CBC)"
                 )
@@ -716,7 +705,6 @@ class TestMessageSignVerify:
     def test_message_sign_single(self, p11_raw_session: Any) -> None:
         """C_MessageSignInit + C_SignMessage -- single-shot sign."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_SIGN_FUNCS)
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("CKM_SHA256_RSA_PKCS not supported")
         _require_message_flags(
@@ -725,6 +713,7 @@ class TestMessageSignVerify:
             (int(CKF_MESSAGE_SIGN),),
             "single message sign",
         )
+        _require_message_functions(rs, *_one_message(MESSAGE_SIGN_FUNCS))
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         data = b"message sign test data"
         try:
@@ -739,7 +728,6 @@ class TestMessageSignVerify:
     def test_message_verify_single(self, p11_raw_session: Any) -> None:
         """C_MessageVerifyInit + C_VerifyMessage -- single-shot verify."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_VERIFY_FUNCS)
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("CKM_SHA256_RSA_PKCS not supported")
         _require_message_flags(
@@ -748,6 +736,7 @@ class TestMessageSignVerify:
             (int(CKF_MESSAGE_VERIFY),),
             "single message verify",
         )
+        _require_message_functions(rs, *_one_message(MESSAGE_VERIFY_FUNCS))
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         data = b"message verify test data"
         try:
@@ -762,7 +751,6 @@ class TestMessageSignVerify:
     def test_message_sign_verify_roundtrip(self, p11_raw_session: Any) -> None:
         """Sign with message API, verify with standard C_Verify API (cross-verification)."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_SIGN_FUNCS)
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("CKM_SHA256_RSA_PKCS not supported")
         _require_message_flags(
@@ -771,6 +759,7 @@ class TestMessageSignVerify:
             (int(CKF_MESSAGE_SIGN),),
             "single message sign cross-verification",
         )
+        _require_message_functions(rs, *_one_message(MESSAGE_SIGN_FUNCS))
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         data = b"cross-verify sign data payload"
         try:
@@ -787,7 +776,6 @@ class TestMessageSignVerify:
     def test_message_sign_multipart(self, p11_raw_session: Any) -> None:
         """C_MessageSignInit + C_SignMessageBegin + C_SignMessageNext + C_MessageSignFinal."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_SIGN_FUNCS)
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("CKM_SHA256_RSA_PKCS not supported")
         _require_message_flags(
@@ -796,6 +784,7 @@ class TestMessageSignVerify:
             (int(CKF_MESSAGE_SIGN), int(CKF_MULTI_MESSAGE)),
             "multipart message sign",
         )
+        _require_message_functions(rs, *MESSAGE_SIGN_FUNCS)
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         try:
             sig = _message_sign_multipart(
@@ -816,7 +805,6 @@ class TestMessageSignVerify:
     def test_message_verify_bad_signature(self, p11_raw_session: Any) -> None:
         """C_VerifyMessage with wrong signature should fail."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_VERIFY_FUNCS)
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("CKM_SHA256_RSA_PKCS not supported")
         _require_message_flags(
@@ -825,6 +813,7 @@ class TestMessageSignVerify:
             (int(CKF_MESSAGE_VERIFY),),
             "single message verify bad signature",
         )
+        _require_message_functions(rs, *_one_message(MESSAGE_VERIFY_FUNCS))
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         data = b"correct data"
         bad_sig = b"\x00" * 256
@@ -841,7 +830,6 @@ class TestMessageSignVerify:
     def test_message_verify_multipart(self, p11_raw_session: Any) -> None:
         """C_MessageVerifyInit + Begin + Next + Final verifies a multipart message."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_VERIFY_FUNCS)
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("CKM_SHA256_RSA_PKCS not supported")
         _require_message_flags(
@@ -850,6 +838,7 @@ class TestMessageSignVerify:
             (int(CKF_MESSAGE_VERIFY), int(CKF_MULTI_MESSAGE)),
             "multipart message verify",
         )
+        _require_message_functions(rs, *MESSAGE_VERIFY_FUNCS)
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         parts = [b"part one ", b"part two ", b"part three"]
         try:
@@ -863,7 +852,6 @@ class TestMessageSignVerify:
     def test_message_verify_multipart_bad_signature(self, p11_raw_session: Any) -> None:
         """A bad multipart signature follows the clean-versus-non-clean policy."""
         rs = p11_raw_session
-        _skip_unless_message_functions(rs, MESSAGE_VERIFY_FUNCS)
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("CKM_SHA256_RSA_PKCS not supported")
         _require_message_flags(
@@ -872,6 +860,7 @@ class TestMessageSignVerify:
             (int(CKF_MESSAGE_VERIFY), int(CKF_MULTI_MESSAGE)),
             "multipart message verify bad signature",
         )
+        _require_message_functions(rs, *MESSAGE_VERIFY_FUNCS)
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         parts = [b"correct data ", b"with multiple parts"]
         try:

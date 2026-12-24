@@ -146,7 +146,6 @@ def _run_destructive(probe: str, *, interface: str) -> tuple[int, str, str]:
             result = run_probe(
                 "ckr_destructive",
                 {"module_path": module, "probe": probe},
-                timeout=15,
                 coverage="session",
                 interface=interface,
             )
@@ -235,7 +234,6 @@ class TestInitPINErrors:
                 result = run_probe(
                     "ckr_destructive",
                     {"module_path": module, "probe": "init_pin_token_not_initialized"},
-                    timeout=15,
                     coverage="session",
                     interface=getattr(p11_config, "interface", "auto"),
                 )

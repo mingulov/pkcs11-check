@@ -80,6 +80,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
 )
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -208,7 +209,7 @@ class TestEncryptState:
         try:
             mech = cipher.packed()
             rv1 = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            expect_rv(rv1, CKR_OK, operation="C_EncryptInit")
+            judge_valid_start(rs, rv1, "C_EncryptInit", cipher.mechanism)
 
             # Second init while operation is active
             mech2 = cipher.packed()
@@ -474,7 +475,7 @@ class TestDigestState:
 
         mech = mech_simple(CKM_SHA256)
         rv1 = rs.raw.C_DigestInit(rs.sh, mech.byref())
-        expect_rv(rv1, CKR_OK, operation="C_DigestInit")
+        judge_valid_start(rs, rv1, "C_DigestInit", CKM_SHA256)
 
         mech2 = mech_simple(CKM_SHA256)
         rv2 = rs.raw.C_DigestInit(rs.sh, mech2.byref())
@@ -550,7 +551,7 @@ class TestMultiPartCrossSession:
         try:
             mech = cipher.packed()
             rv1 = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            expect_rv(rv1, CKR_OK, operation="C_EncryptInit")
+            judge_valid_start(rs, rv1, "C_EncryptInit", cipher.mechanism)
 
             data = b"\x55" * 16
             in_buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
@@ -594,7 +595,7 @@ class TestMultiPartCrossSession:
         try:
             mech = mech_simple(CKM_SHA256)
             rv1 = rs.raw.C_DigestInit(rs.sh, mech.byref())
-            expect_rv(rv1, CKR_OK, operation="C_DigestInit")
+            judge_valid_start(rs, rv1, "C_DigestInit", CKM_SHA256)
 
             data = b"\x66" * 16
             in_buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)

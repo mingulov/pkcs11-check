@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.ciphers import algorithms
 from cryptography.hazmat.primitives.cmac import CMAC
 from cryptography.hazmat.primitives.poly1305 import Poly1305
 
-from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.classification import classify, fail_as, raise_for_record, xfail_as
 from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple
@@ -36,7 +36,6 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
-    expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
@@ -105,6 +104,8 @@ from pkcs11_check.testcases._signature_policy import (
     SIGNATURE_REJECT_RVS,
     xfail_if_op_not_operational,
 )
+from pkcs11_check.testcases._typed_key import typed_key_fault
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_VERIFY, assert_ckr
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -329,6 +330,9 @@ def _import_mac_key(rs: Any, mac: _Mac) -> tuple[int, bytes]:
         except CkrAssertionError as exc:
             if not is_standard_ckr(exc.rv) and not is_vendor_defined_ckr(exc.rv):
                 raise
+            fault = typed_key_fault(exc, key_type)
+            if fault is not None:
+                raise_for_record(fault)
             refusal = exc
     assert refusal is not None
     for key_type in mac.key_types:
@@ -443,7 +447,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            expect_rv(rv, CKR_OK, operation="C_VerifyInit")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_RSA_PKCS)
 
             data_buf = (ctypes.c_ubyte * len(data))(*data)
             sig_buf = (ctypes.c_ubyte * len(tampered))(*tampered)
@@ -483,7 +487,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            expect_rv(rv, CKR_OK, operation="C_VerifyInit")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_RSA_PKCS)
 
             # RSA-2048 signature should be 256 bytes, provide 128
             data_buf = (ctypes.c_ubyte * len(data))(*data)
@@ -511,7 +515,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_ECDSA)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            expect_rv(rv, CKR_OK, operation="C_VerifyInit")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
 
             # P-256 raw ECDSA signature is 64 bytes (two 32-byte scalars), provide 32
             data_buf = (ctypes.c_ubyte * len(data))(*data)
@@ -793,7 +797,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_SHA256_HMAC)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), hmac_key)
-            expect_rv(rv, CKR_OK, operation="C_VerifyInit")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_HMAC)
 
             # SHA-256 HMAC tag is 32 bytes; provide a 16-byte wrong-length tag
             data_buf = (ctypes.c_ubyte * len(data))(*data)
@@ -918,7 +922,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_EDDSA)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            expect_rv(rv, CKR_OK, operation="C_VerifyInit")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_EDDSA)
 
             # Ed25519 signature is 64 bytes; provide a 32-byte wrong-length buffer
             data_buf = (ctypes.c_ubyte * len(data))(*data)

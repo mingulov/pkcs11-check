@@ -24,7 +24,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_WRAPPED_KEY_INVALID,
@@ -55,7 +54,6 @@ _KW_KWP_REJECT_RVS = (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_KEY_HANDLE_INVALID,
-    CKR_GENERAL_ERROR,
 )
 
 
@@ -203,7 +201,6 @@ class TestCorruptedUnwrap:
                 "api": api,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -276,7 +273,6 @@ class TestBitFlipUnwrap:
                 "offset": offset,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

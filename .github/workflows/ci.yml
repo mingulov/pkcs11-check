@@ -7,29 +7,38 @@ on:
     types: [opened]
     branches: [main, dev]
 
+# The free plan gives the account 20 jobs at a time, for all repositories together. This
+# repository takes at most 12: its runs wait in one queue, the three quick jobs of a run
+# come first, and the long ones start only if those pass (tests/test_ci_job_limit.py).
+# `queue: max` keeps waiting runs; by default a new run replaces a waiting one.
+concurrency:
+  group: ci
+  queue: max
+  cancel-in-progress: false
+
 jobs:
-  lint:
+  # The checks of the source share one job. Every step runs, so one run shows them all.
+  static:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - run: uv run ruff check src/ tests/
-      - run: uv run ruff format --check src/ tests/
-
-  typecheck:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v8.1.0
-      - run: uv sync --frozen --extra dev
-      - run: uv run mypy src/
+      - if: "!cancelled()"
+        run: uv run ruff format --check src/ tests/
+      - if: "!cancelled()"
+        run: uv run mypy src/
+      - if: "!cancelled()"
+        run: uv run pytest --strict-markers src/pkcs11_check/testcases/ --collect-only -q --tb=short -o addopts=
 
   meta-tests:
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: ubuntu-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         part: [1, 2]
     # Some guards enumerate git-TRACKED files and skip where that is impossible (sdist
@@ -49,7 +58,7 @@ jobs:
       # Every broad lane runs the whole suite on two processes. A file stays on
       # one process in its own order, and a lost process fails the job instead
       # of being replaced.
-      - run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50 --ci-part=${{ matrix.part }}/2
+      - run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
       # Sentinel-value simulation: rerun the pinned contract files with
       # CK_UNAVAILABLE_INFORMATION collapsed to its 32-bit spelling, as on a
       # 4-byte CK_ULONG host. Value-level logic only -- not LLP64 ABI proof.
@@ -116,10 +125,12 @@ jobs:
     # quietly coercing C -> UTF-8 and hiding the very thing being tested; PYTHONUTF8=0 stops
     # PEP 540 UTF-8 mode doing the same. Verified to reproduce the original failure and to
     # pass once the encodings are explicit.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: ubuntu-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         part: [1, 2]
     env:
@@ -136,15 +147,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite under a non-UTF-8 locale
-        run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50 --ci-part=${{ matrix.part }}/2
-
-  strict-markers:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v8.1.0
-      - run: uv sync --frozen --extra dev
-      - run: uv run pytest --strict-markers src/pkcs11_check/testcases/ --collect-only -q --tb=short -o addopts=
+        run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
 
   smoke-softhsm2:
     runs-on: ubuntu-latest
@@ -189,6 +192,7 @@ jobs:
     # TRIAL: native ARM64 execution against NSS softoken (apt-provided
     # libnss3, no build). Module path resolved dynamically: the arch
     # triplet differs per runner (aarch64 vs x86_64).
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@v6
@@ -235,6 +239,7 @@ jobs:
     # minutes instead of waiting for smoke-windows. Latency leg only, never
     # ABI proof: smoke-windows below remains the sole real-DLL gate and does
     # not depend on this job.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -251,6 +256,7 @@ jobs:
     # the ABI). uv installs the package normally, so the pytest plugin entry point
     # registers and the isolated `test` runner works natively -- unlike the Wine
     # src-only mount. SoftHSM2-for-Windows (disig portable) is the provider.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: windows-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
@@ -270,7 +276,7 @@ jobs:
         # Runs the framework's own meta-tests natively on Windows so portability
         # regressions surface here rather than only in a user's real run (issue #3).
         shell: pwsh
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50 --ci-part=${{ matrix.part }}/2
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
       - name: Install SoftHSM2 for Windows + provision a token
         if: matrix.part == 1
         shell: pwsh
@@ -315,6 +321,7 @@ jobs:
     # macOS (arm64) portability proof: the framework meta-tests plus a real
     # Homebrew SoftHSM2 .dylib functional smoke. macOS is LP64, so the ctypes ABI
     # path matches Linux; this lane exercises the .dylib load + POSIX-on-Darwin code.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -326,7 +333,7 @@ jobs:
       - name: Meta-test suite (macOS)
         env:
           PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
       - name: Install SoftHSM2 + provision a token
         run: |
           brew install softhsm
@@ -380,6 +387,7 @@ jobs:
     # most key imports, so it shows tests that blame a correct but strict token.
     # Runs every test except the Wycheproof and ACVP vector files. TesseraHSM is
     # MIT licensed; it is built from a pinned commit and not published.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -426,11 +434,11 @@ jobs:
           uv run pkcs11-check fetch-data x509-limbo
       - name: Check that the token starts
         run: |
-          bash .github/tessera/with-token.sh "$HOME/tessera-build" \
+          bash .github/tessera/with-tokens.sh "$HOME/tessera-build" 1 \
             uv run pkcs11-check doctor --pin 1234 \
             --module "$HOME/tessera-build/tsra_pkcs11.so"
       - name: Run all tests except the Wycheproof and ACVP files
-        # The token state is in RAM (with-token.sh). The run fails while a known
+        # Four tokens in RAM, each with its own simulator. The run fails while a known
         # finding exists, so the gate judges the review of the known findings.
         env:
           P11TEST_DISABLED_TESTS_FILE: .github/tessera/left-out-tests.txt
@@ -439,7 +447,7 @@ jobs:
           grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
           results="$RUNNER_TEMP/tessera/results.json"
           status=0
-          bash .github/tessera/with-token.sh "$HOME/tessera-build" \
+          bash .github/tessera/with-tokens.sh "$HOME/tessera-build" 4 \
             uv run pkcs11-check test \
             --module "$HOME/tessera-build/tsra_pkcs11.so" \
             --pin 1234 \
@@ -451,12 +459,99 @@ jobs:
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total 7200 --min-passed 2850
 
+  provider-freehsm:
+    # A software token with many mechanisms: FreeHSM (the C variant). The three
+    # parts together run every test, the vector files included, each on four
+    # tokens at once. FreeHSM is Apache-2.0 licensed; it is built from a pinned
+    # commit and not published. ubuntu-26.04 has the OpenSSL 3.5 it needs.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - part: wycheproof
+            marker: "wycheproof"
+            min-total: 67000
+            min-passed: 44000
+          - part: acvp
+            marker: "(acvp or cctv) and not wycheproof"
+            min-total: 39000
+            min-passed: 33000
+          - part: rest
+            marker: "not (wycheproof or acvp or cctv)"
+            min-total: 11700
+            min-passed: 7100
+    env:
+      FREEHSM_COMMIT: 988f61d0d27af31739bd4a118c41ef90fa17265c
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --frozen --extra dev
+      - name: Restore the module build
+        id: build
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/freehsm-build
+          key: freehsm-${{ runner.os }}-${{ runner.arch }}-${{ env.FREEHSM_COMMIT }}-${{ hashFiles('.github/freehsm/build.sh') }}
+      - name: Build the module
+        if: steps.build.outputs.cache-hit != 'true'
+        run: |
+          attempt=0
+          until sudo apt-get update && sudo apt-get install -y build-essential libssl-dev; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 5 ]; then exit 1; fi
+            sleep 30
+          done
+          bash .github/freehsm/build.sh "$HOME/freehsm-build"
+      - name: Save the module build
+        if: steps.build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/freehsm-build
+          key: ${{ steps.build.outputs.cache-primary-key }}
+      - name: Cache the test data
+        uses: actions/cache@v5
+        with:
+          path: ~/.local/share/pkcs11-check/data
+          key: testdata-all-${{ hashFiles('src/pkcs11_check/testcases/data/sources.toml') }}
+      - name: Fetch the pinned test data
+        run: uv run pkcs11-check fetch-data all
+      - name: Run this part of the tests on tokens in RAM
+        env:
+          P11TEST_SO_PIN: "12345678"
+          P11TEST_DISABLED_TESTS_FILE: .github/freehsm/left-out-tests.txt
+        run: |
+          if [ "${{ matrix.part }}" = rest ]; then
+            echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") tests"
+            grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
+          fi
+          results="$RUNNER_TEMP/freehsm/results.json"
+          status=0
+          bash .github/freehsm/with-tokens.sh "$HOME/freehsm-build/libfreehsm.so" 4 \
+            uv run pkcs11-check test \
+            --module "$HOME/freehsm-build/libfreehsm.so" \
+            --pin 1234 \
+            --timeout 180 \
+            --isolation auto \
+            --marker "${{ matrix.marker }}" \
+            --output json --output-file "$results" || status=$?
+          uv run python scripts/check_gate_results.py "$results" \
+            --exit-code "$status" --min-total "${{ matrix.min-total }}" --min-passed "${{ matrix.min-passed }}"
+
   windows-arm64:
     # Native Windows on ARM64, never x64 under emulation: the job reads the CPU type
     # from the headers of Python and of the module. The provider is NSS softoken from
     # the MSYS2 packages. NOT run here: the meta tests that do not depend on the
     # platform (the other jobs run the whole suite; tests/_platform_files.py says which
     # files run), and every functional test outside the encrypt/sign/digest subset.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: windows-11-arm
     timeout-minutes: 20
     env:
@@ -530,7 +625,7 @@ jobs:
         shell: pwsh
         run: |
           $files = uv run python -m tests._platform_files platform
-          uv run pytest $files -q --tb=short --timeout=120 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=100 --junitxml=meta.xml
+          uv run pytest $files -q --tb=short --timeout=120 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 --junitxml=meta.xml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run python scripts/check_run_floor.py meta.xml 5000
 
@@ -541,6 +636,7 @@ jobs:
     # struct and ffi meta tests (tests/_platform_files.py), then the SoftHSM2 smoke
     # run of smoke-softhsm2. NOT run here: the other meta tests and every functional
     # test outside the encrypt/sign/digest subset.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:

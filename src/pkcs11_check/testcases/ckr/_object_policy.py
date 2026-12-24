@@ -240,7 +240,7 @@ from pkcs11_check.testcases._local_verify import (
     rsa_pkcs15_local,
 )
 from pkcs11_check.testcases._x931 import x931_sign_input
-from pkcs11_check.testcases.conftest import skip_unless_create_object_supported
+from pkcs11_check.testcases.conftest import skip_refused, skip_unless_create_object_supported
 
 
 @dataclass(frozen=True)
@@ -6704,8 +6704,11 @@ def _run_rsa_sign_downstream(rs: Any, malformation: str) -> None:
         # F13: only STANDARD refusals skip as inapplicable; undefined fails
         # the metadata contract and vendor takes the visible alternate xfail.
         classify_rv_validity_or_none(rv, label=label, operation="C_CreateObject", kind="policy")
-        pytest.skip(
-            "inapplicable: malformed object correctly refused; downstream row not exercised"
+        skip_refused(
+            int(rv),
+            "inapplicable: malformed object correctly refused; downstream row not exercised",
+            label=label,
+            operation="C_CreateObject",
         )
     try:
         try:
@@ -6950,7 +6953,12 @@ def _run_rsa_sign_wrong_algo(rs: Any, mech_name: str) -> None:
         # F13: only STANDARD refusals skip as inapplicable; undefined fails
         # the metadata contract and vendor takes the visible alternate xfail.
         classify_rv_validity_or_none(rv, label=label, operation="C_CreateObject", kind="policy")
-        pytest.skip("inapplicable: franken object correctly refused; row not exercised")
+        skip_refused(
+            int(rv),
+            "inapplicable: franken object correctly refused; row not exercised",
+            label=label,
+            operation="C_CreateObject",
+        )
     try:
         mech = _wrong_algo_mech_param(entry)
         rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), handle.value))

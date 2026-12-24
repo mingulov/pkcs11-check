@@ -257,6 +257,50 @@ class ResultsComparison:
     """Moved files; one with known cases is compared under its new name."""
     raw: ResultsComparison | None = None
     """The comparison without any mapping, when a file moved."""
+    new_failing_tests: tuple[str, ...] = ()
+    """Tests that fail or crash now and did not before, in files that ran in both."""
+
+
+_FAILING_OUTCOMES = ("failed", "error", "crashed", "timeout")
+
+
+def _failing_tests(data: Mapping[str, Any]) -> dict[str, tuple[set[str], bool]]:
+    """Per file: the names of its failing tests, and whether every failure has a name."""
+    names: dict[str, set[str]] = {}
+    unnamed: Counter[str] = Counter()
+    for unit in data.get("units", []):
+        counts = unit.get("counts")
+        if not isinstance(counts, Mapping):
+            continue  # nothing says how many names there should be
+        file = normalize_target(str(unit.get("target", ""))).partition("::")[0]
+        failing = [
+            normalize_target(str(test.get("nodeid", "")))
+            for test in unit.get("tests") or ()
+            if test.get("outcome") in _FAILING_OUTCOMES
+        ]
+        names.setdefault(file, set()).update(failing)
+        counted = sum(int(counts.get(outcome, 0) or 0) for outcome in _FAILING_OUTCOMES)
+        unnamed[file] += max(0, counted - len(failing))
+    return {file: (found, not unnamed[file]) for file, found in names.items()}
+
+
+def _with_new_failing_tests(
+    comparison: ResultsComparison, base: Mapping[str, Any], curr: Mapping[str, Any]
+) -> ResultsComparison:
+    """Add the tests that began to fail: a file that stays red hides them otherwise."""
+    before = _failing_tests(base)
+    new = tuple(
+        sorted(
+            name
+            for file, (names, _complete) in _failing_tests(curr).items()
+            # A failure without a name may be the one that has a name now.
+            if file in before and before[file][1]
+            for name in names - before[file][0]
+        )
+    )
+    if not new:
+        return comparison
+    return replace(comparison, new_failing_tests=new, has_regressions=True)
 
 
 def compare_results(
@@ -486,6 +530,7 @@ def follow_moved_files(
     only moved. So is a file whose cases cannot be compared: it keeps its old
     name and its raw result.
     """
+    raw = _with_new_failing_tests(raw, baseline[1], current[1])
     moved = shipped_moved_tests()
     # Targets are keyed below testcases/; the ledger names that directory.
     sides = [
@@ -529,7 +574,9 @@ def follow_moved_files(
         }
 
     base_view, curr_view = view(baseline[2]), view(current[2])
-    mapped = compare_results(base_view, baseline[3], curr_view, current[3])
+    mapped = _with_new_failing_tests(
+        compare_results(base_view, baseline[3], curr_view, current[3]), baseline[1], current[1]
+    )
     comparison = replace(
         mapped,
         has_regressions=mapped.has_regressions
@@ -619,6 +666,11 @@ def render_text(
             base_s, _ = cmp.transitions.get(t, ("?", "absent"))
             p(f"  REGRESSION: {t}: {base_s} -> absent")
 
+    if cmp.new_failing_tests:
+        p(f"\nNEW FAILING TESTS ({len(cmp.new_failing_tests)}):")
+        for name in cmp.new_failing_tests:
+            p(f"  REGRESSION: {name}")
+
     if fail_increase:
         p(f"\nFAILURE COUNT INCREASED: {base_fail} -> {curr_fail} ({curr_fail - base_fail:+d})")
 
@@ -667,6 +719,8 @@ def render_text(
             reasons.append(f"{len(cmp.new_failures)} new failure(s)")
         if cmp.lost_coverage:
             reasons.append(f"{len(cmp.lost_coverage)} lost-coverage target(s)")
+        if cmp.new_failing_tests:
+            reasons.append(f"{len(cmp.new_failing_tests)} new failing test(s)")
         if fail_increase:
             reasons.append(f"failures +{curr_fail - base_fail}")
         if crash_increase:
@@ -750,6 +804,8 @@ def render_json(
         ],
         "transitions": transitions,
     }
+    if cmp.new_failing_tests:
+        payload["new_failing_tests"] = list(cmp.new_failing_tests)
     if cmp.raw is not None:
         payload["moved_files"] = [
             {

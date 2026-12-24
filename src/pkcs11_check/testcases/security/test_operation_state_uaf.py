@@ -62,7 +62,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
     CKR_OBJECT_HANDLE_INVALID,
@@ -88,7 +87,6 @@ _COMPLETION_REJECT_RVS = (
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_KEY_HANDLE_INVALID,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
 )
 
 # For the RSA decrypt probe the ciphertext is intentionally invalid (256 zero
@@ -164,7 +162,6 @@ class TestSignOperationStateUAF:
                 "probe": "sign",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -243,7 +240,6 @@ class TestAesEncryptDestroyUAF:
                 "ckm": ckm,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -319,7 +315,6 @@ class TestAesDecryptDestroyUAF:
                 "ckm": ckm,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -386,7 +381,6 @@ class TestDigestOperationStateUAF:
                 "probe": "digest",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -433,7 +427,6 @@ class TestVerifyOperationStateUAF:
                 "probe": "verify",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1120,7 +1113,6 @@ class TestDeriveOperationStateUAF:
                 "probe": "derive",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1179,7 +1171,6 @@ class TestCrossSessionOperationStateUAF:
                 "probe": "cross_session",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1250,7 +1241,6 @@ class TestSignEcdsaOperationStateUAF:
                 "probe": "ecdsa_sign",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1322,7 +1312,6 @@ class TestDecryptRsaOperationStateUAF:
                 "probe": "rsa_decrypt",
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

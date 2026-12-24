@@ -46,16 +46,17 @@ from pkcs11_check.classification import (
     raise_for_record,
     record,
 )
+from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.pack import mech_ulong
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    gen_secret_key,
     read_attributes,
     sign_single,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
-    expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
@@ -125,6 +126,7 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
     require_mechanism_or_skip,
+    skip_without_dual_operations,
     xfail_if_known_ckr,
 )
 
@@ -225,7 +227,7 @@ def _run_gap_probe(
     p11_config: Any,
     probe: str,
     *,
-    timeout: int = 10,
+    timeout: int | None = None,
 ) -> tuple[int, str, str]:
     """Launch the ``remaining_gaps`` probe under the configured session.
 
@@ -387,17 +389,24 @@ def _parse_gap_ckr_marker(
 def _classify_dual_ckr(
     rv: int,
     *,
+    module: Any,
+    slot_index: int | None,
     context: str,
     operation: str,
     recorded: Classification | None = None,
 ) -> None:
-    """CKR_OK passes. CKR_FUNCTION_NOT_SUPPORTED is capability absence (skip) and
+    """CKR_OK passes. CKR_FUNCTION_NOT_SUPPORTED is capability absence (skip, unless
+    the token has CKF_DUAL_CRYPTO_OPERATIONS) and
     CKR_OPERATION_NOT_INITIALIZED is the spec-required answer to this uninitialised
     dual-function call -- neither is a deviation. Any other defined CKR refusal is."""
     if rv in (CKR_OK, CKR_OPERATION_NOT_INITIALIZED):
         return
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
-        pytest.skip(f"{context}: CKR_FUNCTION_NOT_SUPPORTED - dual function not implemented")
+        slots = list(module.get_slots(token_present=True))
+        slot = resolve_slot_id(slots, slot_index)
+        skip_without_dual_operations(
+            module.raw, slot.slot_id, operation, "returned CKR_FUNCTION_NOT_SUPPORTED"
+        )
     if recorded is not None:
         raise_for_record(recorded)
     classify(
@@ -1009,34 +1018,24 @@ class TestOtpKeyAttributes:
 
     def test_otp_key_format_attribute(self, p11_raw_session: Any) -> None:
         """CKA_OTP_FORMAT should be readable on OTP keys if supported."""
-        from pkcs11_check.raw.pack import attr_bool, mech_simple, template
-        from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
         rs = p11_raw_session
         if not rs.has_mechanism("HOTP_KEY_GEN"):
             pytest.skip("CKM_HOTP_KEY_GEN not supported")
-        tmpl = template(
-            attr_bool(CKA_TOKEN, False),
-            attr_bool(CKA_SIGN, True),
-        )
-        mech = mech_simple(CKM_HOTP_KEY_GEN)
-        key = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(
-            rs.sh,
-            mech.byref(),
-            tmpl.ptr,
-            tmpl.count,
-            byref(key),
-        )
         try:
-            expect_rv(rv, CKR_OK, context="CKM_HOTP_KEY_GEN C_GenerateKey")
+            key_h = gen_secret_key(
+                rs.raw,
+                rs.sh,
+                CKM_HOTP_KEY_GEN,
+                {CKA_TOKEN: False, CKA_SIGN: True},
+                context="CKM_HOTP_KEY_GEN C_GenerateKey",
+            )
         except CkrAssertionError as exc:
             xfail_if_known_ckr(
                 exc,
                 _HOTP_KEYGEN_ERROR_CKRS,
                 "CKM_HOTP_KEY_GEN advertised but key generation failed",
             )
-        key_h = key.value
         try:
             for attr_int in (CKA_OTP_FORMAT, CKA_OTP_LENGTH):
                 try:
@@ -1425,7 +1424,7 @@ class TestDualFunctionRemaining:
     indices 56 and 57. Most modules return CKR_FUNCTION_NOT_SUPPORTED.
     """
 
-    def test_sign_encrypt_update_callable(self, p11_config: Any) -> None:
+    def test_sign_encrypt_update_callable(self, p11_config: Any, p11_module: Any) -> None:
         """C_SignEncryptUpdate (index 56) exists and returns a defined CKR code."""
         returncode, stdout, stderr = _run_gap_probe(p11_config, "sign_encrypt_update")
         rv, measurement = _inspect_gap_probe(
@@ -1447,12 +1446,14 @@ class TestDualFunctionRemaining:
             )
         _classify_dual_ckr(
             rv,
+            module=p11_module,
+            slot_index=p11_config.slot,
             context="C_SignEncryptUpdate",
             operation="C_SignEncryptUpdate",
             recorded=measurement,
         )
 
-    def test_decrypt_verify_update_callable(self, p11_config: Any) -> None:
+    def test_decrypt_verify_update_callable(self, p11_config: Any, p11_module: Any) -> None:
         """C_DecryptVerifyUpdate (index 57) exists and returns a defined CKR code."""
         returncode, stdout, stderr = _run_gap_probe(p11_config, "decrypt_verify_update")
         rv, measurement = _inspect_gap_probe(
@@ -1474,6 +1475,8 @@ class TestDualFunctionRemaining:
             )
         _classify_dual_ckr(
             rv,
+            module=p11_module,
+            slot_index=p11_config.slot,
             context="C_DecryptVerifyUpdate",
             operation="C_DecryptVerifyUpdate",
             recorded=measurement,

@@ -32,36 +32,35 @@ def _local_notes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(compliance, "_notes", [])
 
 
-def _require_note(owner: str, tag: str) -> str:
+def _require_note(owner: str, tag: str, version: str = "v2") -> str:
     notes = compliance.get_notes()
     assert len(notes) == 1
     entry = notes[0]
     assert entry.test_id == owner
-    assert entry.reference == f"pkcs11-check:{tag}-v1"
+    assert entry.reference == f"pkcs11-check:{tag}-{version}"
     assert entry.level == compliance.ComplianceLevel.EXTENDED
     return entry.description
 
 
 _THREE = [CKM_SHA512, CKM_RSA_PKCS_KEY_PAIR_GEN, CKM_RSA_PKCS]
-_FIVE = [*_THREE, CKM_AES_GCM, CKM_SHA256]
 
 
 @pytest.mark.parametrize(
     ("inventory", "expected"),
     [
-        ([], (False, False, False, False, False)),
-        (_THREE, (False, False, False, True, False)),
-        (_FIVE, (True, False, True, True, False)),
-        ([*_FIVE, CKM_VENDOR_DEFINED], (True, False, True, True, False)),
-        ([*_THREE, CKM_AES_CBC, CKM_SHA256], (True, False, True, True, True)),
-        ([*_FIVE, CKM_AES_CBC], (True, True, True, True, True)),
-        ([CKM_RSA_AES_KEY_WRAP], (False, False, True, True, False)),
-        (list(range(999)), (True, True, None, None, None)),
-        (list(range(1000)), (False, True, None, None, None)),
+        ([], "fail fail skip skip skip"),
+        (_THREE, "pass pass skip pass skip"),
+        ([CKM_AES_CBC], "pass pass pass skip pass"),
+        ([CKM_AES_GCM], "pass pass pass skip skip"),
+        ([CKM_VENDOR_DEFINED], "pass pass skip skip skip"),
+        ([*_THREE, CKM_AES_CBC, CKM_SHA256], "pass pass pass pass pass"),
+        ([CKM_RSA_AES_KEY_WRAP], "pass pass pass pass skip"),
+        (list(range(999)), "pass pass - - -"),
+        (list(range(1000)), "fail pass - - -"),
     ],
 )
-def test_local_checks_keep_their_own_inventory_contract(
-    monkeypatch: pytest.MonkeyPatch, inventory: list[int], expected: tuple[bool | None, ...]
+def test_inventory_checks_require_no_particular_mechanism(
+    monkeypatch: pytest.MonkeyPatch, inventory: list[int], expected: str
 ) -> None:
     assert CKM_RSA_PKCS_KEY_PAIR_GEN == 0
     session = SimpleNamespace(raw=object(), slot_id=0)
@@ -74,14 +73,19 @@ def test_local_checks_keep_their_own_inventory_contract(
         (slot.TestMechanismDiscovery().test_rsa_mechanism_available, "inventory/rsa-name"),
         (vendor.TestVendorMechanisms().test_aes_mechanism_present, "inventory/aes-subset"),
     ]
-    for (check, tag), passes in zip(checks, expected, strict=True):
-        if passes is None:
+    raises = {
+        "pass": nullcontext(),
+        "fail": pytest.raises(AssertionError),
+        "skip": pytest.raises(pytest.skip.Exception, match="AES|RSA"),
+    }
+    for (check, tag), verdict in zip(checks, expected.split(), strict=True):
+        if verdict == "-":
             continue
         compliance.clear_notes()
-        with nullcontext() if passes else pytest.raises(AssertionError):
+        with raises[verdict]:
             check(session)
         description = _require_note(check.__qualname__, tag)
-        assert description.startswith("Local inventory policy:")
+        assert description.startswith("Inventory:")
         if tag.endswith("-count"):
             assert f"standard={sum(m < CKM_VENDOR_DEFINED for m in inventory)};" in description
 
@@ -143,7 +147,7 @@ def test_digest_smoke_reports_only_recipe_attempts_and_observed_nonempty_outputs
         check(session)
     assert calls == attempted
     names = {CKM_SHA256: "SHA256", CKM_SHA384: "SHA384", CKM_SHA512: "SHA512"}
-    assert _require_note(check.__qualname__, "operations/digest-smoke") == (
+    assert _require_note(check.__qualname__, "operations/digest-smoke", "v1") == (
         f"Digest smoke: attempted={','.join(names[m] for m in attempted) or 'none'}; "
         f"nonempty={','.join(nonempty) or 'none'}"
     )

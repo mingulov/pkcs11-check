@@ -4,8 +4,8 @@ The CCTV ML-DSA benchmark directory contains lists of ASCII message strings
 designed as benchmark signing inputs (not KAT vectors - no expected signatures).
 
 Each test generates an ML-DSA key pair (per parameter set), signs a message
-from the benchmark list, and verifies the resulting signature.  This confirms
-the sign+verify path is internally consistent across all three ML-DSA sizes.
+from the benchmark list, and verifies the resulting signature: on the host, with
+the public key that the token gives, and with C_Verify.
 
 Requires: PKCS#11 v3.2 module with ML_DSA support.
 Modules without ML-DSA support skip all tests.
@@ -43,6 +43,11 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+)
+from pkcs11_check.testcases._local_verify import (
+    fail_own_ml_dsa_verify,
+    read_value_if_given,
+    require_ml_dsa_signature,
 )
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 from pkcs11_check.testcases.data import CCTV_DIR, load_json_cached
@@ -147,8 +152,8 @@ def test_cctv_mldsa_sign_verify(p11_module_session: Any, vec_id: str, vec: dict[
     signature using the same key pair.  No expected signature is compared --
     the benchmark files provide messages only.
 
-    Security property: if sign succeeds and verify rejects the fresh
-    signature, the module has a sign/verify inconsistency (test failure).
+    Security property: a fresh signature verifies on the host, and the module accepts it.
+    If the token does not give the public key, only the module itself can verify.
     """
     rs = p11_module_session
     if not _BENCHMARK_DIR.exists():
@@ -176,10 +181,19 @@ def test_cctv_mldsa_sign_verify(p11_module_session: Any, vec_id: str, vec: dict[
             )
 
         sig = sign_single(rs.raw, rs.sh, priv_key, CKM_ML_DSA, msg)
-        assert len(sig) > 0, f"{vec_id}: sign() returned empty signature"
-
-        verified = verify_single(rs.raw, rs.sh, pub_key, CKM_ML_DSA, msg, sig)
-        assert verified, f"{vec_id}: verify rejected a freshly-signed signature"
+        host_verified = require_ml_dsa_signature(
+            param_set,
+            read_value_if_given(rs, pub_key, label=vec_id),
+            msg,
+            sig,
+            label=vec_id,
+            mechanism="CKM_ML_DSA",
+            key_from="CKA_VALUE",
+        )
+        if not verify_single(rs.raw, rs.sh, pub_key, CKM_ML_DSA, msg, sig):
+            fail_own_ml_dsa_verify(
+                label=vec_id, mechanism="CKM_ML_DSA", host_verified=host_verified
+            )
 
     finally:
         if pub_key:

@@ -1,0 +1,64 @@
+"""CI leaves room for the other repositories of the account.
+
+The free plan runs 20 jobs at a time for the whole account. The workflows that run for a
+push or a pull request share one queue, and no run of them has more than 12 jobs at a time.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml  # type: ignore[import-untyped]
+
+_WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+_MOST_JOBS = 12
+
+
+def _workflow(path: Path) -> dict[str, Any]:
+    # BaseLoader keeps `on` a string instead of the YAML 1.1 boolean True.
+    loaded: dict[str, Any] = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    return loaded
+
+
+_AUTOMATIC = [
+    path.name
+    for path in sorted(_WORKFLOWS.glob("*.yml"))
+    if {"push", "pull_request"} & set(_workflow(path)["on"])
+]
+
+
+def _width(job: dict[str, Any]) -> int:
+    """How many machines the job takes at a time."""
+    strategy = job.get("strategy", {})
+    matrix = strategy.get("matrix")
+    if matrix is None:
+        return 1
+    assert len(matrix) == 1, "count the combinations of a larger matrix here"
+    (values,) = matrix.values()
+    return min(len(values), int(strategy.get("max-parallel", len(values))))
+
+
+def test_both_ordinary_workflows_are_looked_at() -> None:
+    assert _AUTOMATIC == ["ci.yml", "provider-profile-smoke.yml"]
+
+
+@pytest.mark.parametrize("name", _AUTOMATIC)
+def test_runs_wait_in_one_queue_and_none_is_dropped(name: str) -> None:
+    assert _workflow(_WORKFLOWS / name)["concurrency"] == {
+        "group": "ci",
+        "queue": "max",
+        "cancel-in-progress": "false",
+    }
+
+
+@pytest.mark.parametrize("name", _AUTOMATIC)
+def test_a_run_has_few_jobs_at_a_time(name: str) -> None:
+    jobs = _workflow(_WORKFLOWS / name)["jobs"]
+    first = {job for job, body in jobs.items() if "needs" not in body}
+    later = set(jobs) - first
+    # The second stage waits for all of the first one, so the two never overlap.
+    assert all(set(jobs[job]["needs"]) == first for job in later)
+    for stage in (first, later):
+        assert sum(_width(jobs[job]) for job in stage) <= _MOST_JOBS, sorted(stage)
