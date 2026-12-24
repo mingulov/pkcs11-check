@@ -18,16 +18,22 @@ def _clean() -> None:
     classification.clear()
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, name: str, rv: int) -> None:
-    """Run ``name`` on a module that answers the encryption or decryption with ``rv``."""
+def _run(
+    monkeypatch: pytest.MonkeyPatch, name: str, rv: int, decrypt_rv: int | None = None
+) -> None:
+    """Run ``name`` on a module that answers C_EncryptInit and C_DecryptInit so."""
 
-    def operation(*_args: Any, **_kwargs: Any) -> bytes:
-        if rv != ck.CKR_OK:
-            raise CkrAssertionError("refused", rv, "C_DecryptInit")
-        return b"something else"
+    def operation(function: str, answer: int) -> Any:
+        def call(*_args: Any, **_kwargs: Any) -> bytes:
+            if answer != ck.CKR_OK:
+                raise CkrAssertionError("refused", answer, function)
+            return b"something else"
 
-    monkeypatch.setattr(tdr, "encrypt_single", operation)
-    monkeypatch.setattr(tdr, "decrypt_single", operation)
+        return call
+
+    monkeypatch.setattr(tdr, "encrypt_single", operation("C_EncryptInit", rv))
+    second = rv if decrypt_rv is None else decrypt_rv
+    monkeypatch.setattr(tdr, "decrypt_single", operation("C_DecryptInit", second))
     monkeypatch.setattr(tdr, "_create_generic_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(tdr, "destroy_quietly", lambda *_a: None)
     rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
@@ -43,10 +49,28 @@ STAND_IN_TESTS = [
 
 
 @pytest.mark.parametrize("name", STAND_IN_TESTS)
-@pytest.mark.parametrize("rv", [ck.CKR_KEY_TYPE_INCONSISTENT, ck.CKR_KEY_FUNCTION_NOT_PERMITTED])
-def test_a_refused_key_passes(monkeypatch: pytest.MonkeyPatch, name: str, rv: int) -> None:
-    _run(monkeypatch, name, rv)
+def test_a_refused_key_passes(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    _run(monkeypatch, name, ck.CKR_KEY_TYPE_INCONSISTENT)
     assert not classification.get_records()
+
+
+@pytest.mark.parametrize("name", STAND_IN_TESTS)
+def test_a_key_with_the_right_is_not_refused_as_unpermitted(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    with pytest.raises(CkrAssertionError):
+        _run(monkeypatch, name, ck.CKR_KEY_FUNCTION_NOT_PERMITTED)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [ck.CKR_KEY_TYPE_INCONSISTENT, ck.CKR_KEY_FUNCTION_NOT_PERMITTED, ck.CKR_DATA_INVALID],
+)
+def test_a_key_taken_for_encryption_is_not_refused_for_decryption(
+    monkeypatch: pytest.MonkeyPatch, refusal: int
+) -> None:
+    with pytest.raises(CkrAssertionError):
+        _run(monkeypatch, "test_x2ratchet_encrypt_decrypt_roundtrip", ck.CKR_OK, refusal)
 
 
 def test_a_decrypted_stub_fails(monkeypatch: pytest.MonkeyPatch) -> None:

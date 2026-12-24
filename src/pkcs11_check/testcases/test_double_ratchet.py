@@ -73,7 +73,6 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
@@ -103,8 +102,15 @@ _RATCHET_ERROR_RVS = {
 }
 
 # The encryption tests below have no ratchet state and use a GENERIC_SECRET in its place.
-# These answers are the correct refusal of such a key.
-_STAND_IN_KEY_REFUSALS = (CKR_KEY_TYPE_INCONSISTENT, CKR_KEY_FUNCTION_NOT_PERMITTED)
+# This answer is the correct refusal of such a key. CKR_KEY_FUNCTION_NOT_PERMITTED is not:
+# the key has the right, and the standard ranks CKR_KEY_TYPE_INCONSISTENT higher.
+_STAND_IN_KEY_REFUSALS = (CKR_KEY_TYPE_INCONSISTENT,)
+
+
+def _refused_at_start(exc: AssertionError, init: str) -> bool:
+    """Was the stand-in key refused where the module first took it, by ``init``?"""
+    return is_known_error(exc, _STAND_IN_KEY_REFUSALS) and getattr(exc, "operation", None) == init
+
 
 _MONTGOMERY_CURVE_REJECT_RVS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -1095,7 +1101,7 @@ class TestX2RatchetEncrypt:
                 )
             assert len(ciphertext) > 0
         except AssertionError as exc:
-            if is_known_error(exc, _STAND_IN_KEY_REFUSALS):
+            if _refused_at_start(exc, "C_EncryptInit"):
                 return
             if is_known_error(exc, _RATCHET_ERROR_RVS):
                 classify(
@@ -1142,7 +1148,7 @@ class TestX2RatchetEncrypt:
                     ),
                 )
         except AssertionError as exc:
-            if is_known_error(exc, _STAND_IN_KEY_REFUSALS):
+            if _refused_at_start(exc, "C_EncryptInit"):
                 return
             if is_known_error(exc, _RATCHET_ERROR_RVS):
                 classify(
@@ -1185,14 +1191,19 @@ class TestX2RatchetEncrypt:
                 decrypt_single(rs.raw, rs.sh, key, CKM_X2RATCHET_DECRYPT, stub_ciphertext)
             except AssertionError as exc:
                 refused = exc
+            expected = (
+                *_STAND_IN_KEY_REFUSALS,
+                CKR_ENCRYPTED_DATA_INVALID,
+                CKR_ENCRYPTED_DATA_LEN_RANGE,
+                CKR_AEAD_DECRYPT_FAILED,
+            )
+            if refused is not None and not is_known_error(
+                refused, (*expected, *_RATCHET_ERROR_RVS)
+            ):
+                raise refused
             reject_or_classify(
                 refused,
-                (
-                    *_STAND_IN_KEY_REFUSALS,
-                    CKR_ENCRYPTED_DATA_INVALID,
-                    CKR_ENCRYPTED_DATA_LEN_RANGE,
-                    CKR_AEAD_DECRYPT_FAILED,
-                ),
+                expected,
                 label="CKM_X2RATCHET_DECRYPT:stub ciphertext with a generic secret key",
                 kind="crypto",
                 operation="C_Decrypt",
@@ -1241,7 +1252,8 @@ class TestX2RatchetEncrypt:
                 mechanism="CKM_X2RATCHET_DECRYPT",
             )
         except AssertionError as exc:
-            if is_known_error(exc, _STAND_IN_KEY_REFUSALS):
+            # A key taken for encryption must be taken for decryption too.
+            if _refused_at_start(exc, "C_EncryptInit"):
                 return
             if is_known_error(exc, _RATCHET_ERROR_RVS):
                 classify(
