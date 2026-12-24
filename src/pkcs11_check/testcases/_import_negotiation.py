@@ -267,7 +267,7 @@ def _takes_a_new_key(
     """Whether a key like the refused ``base`` is accepted under a new name with a new value.
 
     Only sent if the value, or something that may be in use, can be the reason. None means
-    that nobody knows, because ``base`` is no secret key.
+    that nobody knows: ``base`` is no secret key, or the answer was no clean refusal.
     """
     if not _is_secret_key(base) or not base[CKA_VALUE]:
         return None
@@ -292,10 +292,10 @@ def _refused_kinds(
 
 def _accepts_ordinary_key(
     rs: Any, forms: Sequence[Mapping[Any, Any]], size: int, order: Sequence[int] | None = None
-) -> bool:
+) -> bool | None:
     """Whether an ordinary key of ``size`` bytes is accepted in one of ``forms``.
 
-    An answer that is no clean refusal counts as accepted: nothing may be concluded from it.
+    None if an answer was no clean refusal: nothing may be concluded from it.
     """
     from pkcs11_check.raw.recipes import create_object, destroy_quietly
 
@@ -305,7 +305,7 @@ def _accepts_ordinary_key(
             handle = create_object(rs.raw, rs.sh, attrs)
         except CkrAssertionError as exc:
             if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
-                return True
+                return None
         else:
             destroy_quietly(rs.raw, rs.sh, handle)
             _learn(rs, forms[0], attrs, index)
@@ -418,7 +418,7 @@ def _remember_refusal(
             return
         if (*key, size) in rs.refused_imports:
             continue
-        if _accepts_ordinary_key(rs, variants, size):
+        if _accepts_ordinary_key(rs, variants, size) is not False:
             return
         rs.refused_imports[(*key, size)] = (rv, 1)
     rs.refused_imports[key] = (rv, 1)
@@ -578,7 +578,7 @@ def create_object_negotiated(
         exc.accepted_before = stopped
         if stopped:
             pass  # it stopped working: ask again each time, and let each test say so
-        elif type_key is not None and not takes_new:
+        elif type_key is not None and takes_new is False:
             if given_up:
                 rs.refused_imports.setdefault(sized, (exc.rv, 1))
             else:

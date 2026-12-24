@@ -608,3 +608,15 @@ def test_every_way_to_run_announces_what_the_token_refused(
     written = json.loads((tmp_path / "provisioning.json").read_text(encoding="utf-8"))
     assert written["totals"]["refused_import"] == 3
     assert "The token refused 3 key or object imports" in " ".join(capsys.readouterr().err.split())
+
+
+def test_a_fault_while_a_new_key_is_tried_is_not_hidden(module: Any) -> None:
+    """The refused key has a label, so another one is tried, and then an accepted one again."""
+    code: list[Any] = [None]
+    module(lambda attrs: code[0] if attrs.get(ck.CKA_LABEL) != b"one" else code[0] and refusal)
+    refusal = ck.CKR_ATTRIBUTE_VALUE_INVALID
+    rs = _own()
+    assert negotiation.create_object_negotiated(rs, _key(bytes(range(16)))) > 0
+    code[0] = ck.CKR_DEVICE_ERROR
+    exc = _refused(rs, _key(bytes(range(16)), CKA_LABEL=b"one"))
+    assert exc.rv == ck.CKR_DEVICE_ERROR
