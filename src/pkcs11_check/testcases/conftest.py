@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -59,6 +60,8 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_MEMORY,
     CKR_DEVICE_REMOVED,
     CKR_DOMAIN_PARAMS_INVALID,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -1460,23 +1463,40 @@ def classify_negative_rv(
         C.raise_for_record(record)
 
 
+# Errors of the module itself: none of them says anything about the request.
+_MODULE_FAULT_RVS = (
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
+    CKR_GENERAL_ERROR,
+    CKR_HOST_MEMORY,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
+    CKR_TOKEN_NOT_PRESENT,
+)
+
+# The refusals that a changed AEAD message gets.
+AEAD_CHANGED_DATA_RVS = (
+    CKR_AEAD_DECRYPT_FAILED,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
+)
+
+
+def is_refusal_without_a_reason(rv: int) -> bool:
+    """An undefined code, or an error of the module: no sign that a change was detected."""
+    return rv in _MODULE_FAULT_RVS or not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv))
+
+
 def assert_no_module_fault(rv: int, label: str) -> None:
     """An error that is not about the request is no answer to an invalid one: fail.
 
     CKR_FUNCTION_FAILED is a clean refusal that gives no reason, so it is none of these.
     """
-    faults = (
-        CKR_CRYPTOKI_NOT_INITIALIZED,
-        CKR_DEVICE_ERROR,
-        CKR_DEVICE_MEMORY,
-        CKR_DEVICE_REMOVED,
-        CKR_GENERAL_ERROR,
-        CKR_HOST_MEMORY,
-        CKR_SESSION_CLOSED,
-        CKR_SESSION_HANDLE_INVALID,
-        CKR_TOKEN_NOT_PRESENT,
+    assert rv not in _MODULE_FAULT_RVS, (
+        f"{label}: the module reports a fault of its own: {ckr_name(rv)}"
     )
-    assert rv not in faults, f"{label}: the module reports a fault of its own: {ckr_name(rv)}"
 
 
 def _classify_unexpected_clean_rv(
@@ -1717,6 +1737,8 @@ def classify_discrimination(*, valid_accepted: bool, invalid_outcome: Any, label
             label=label,
             summary=f"{label}: accepted the tampered/forged/confused input (security break)",
         )
+    elif is_refusal_without_a_reason(invalid_outcome.rv):
+        classify_negative_rv(invalid_outcome.rv, (), label=label, kind="crypto")
 
 
 def destroy_returned_handles(rs: Any, *handles: int) -> None:

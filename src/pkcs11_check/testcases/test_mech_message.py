@@ -77,6 +77,7 @@ from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
+    AEAD_CHANGED_DATA_RVS,
     IMPORT_STORAGE_SHAPE_REJECTS,
     assert_correct,
     classify_negative_rv,
@@ -1622,6 +1623,14 @@ class TestMessageEncrypt:
                     actual=rv,
                     summary=f"C_DecryptMessage accepted a message with a changed {change}",
                 )
+            classify_negative_rv(
+                rv,
+                AEAD_CHANGED_DATA_RVS,
+                label=f"C_DecryptMessage with a changed {change}",
+                kind="crypto",
+                operation="C_DecryptMessage",
+                mechanism="CKM_AES_GCM",
+            )
             # A refusal shows nothing unless the unchanged message is taken.
             judge_valid_request(
                 _decrypt_one_message(rs, key, nonce, **valid),

@@ -31,11 +31,12 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
 )
-from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
+    AEAD_CHANGED_DATA_RVS,
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
+    reject_or_classify,
     skip_if_mech_param_unsupported,
 )
 
@@ -251,6 +252,7 @@ class TestAESGCMCrossVerify:
         tampered[-1] ^= 0xFF
 
         try:
+            refused: AssertionError | None = None
             try:
                 decrypt_single(
                     rs.raw,
@@ -260,15 +262,17 @@ class TestAESGCMCrossVerify:
                     bytes(tampered),
                     mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=aad, tag_bits=128),
                 )
-            except AssertionError:
-                _require_valid_gcm(rs, p11_key, crypto_ct, nonce, aad)
-            else:
-                require_rejected(
-                    True,
-                    what="a changed tag",
-                    mechanism="CKM_AES_GCM",
-                    operation="C_Decrypt",
-                )
+            except AssertionError as exc:
+                refused = exc
+            reject_or_classify(
+                refused,
+                AEAD_CHANGED_DATA_RVS,
+                label="AES-GCM decryption of a message with a changed tag",
+                kind="crypto",
+                operation="C_Decrypt",
+                mechanism="CKM_AES_GCM",
+            )
+            _require_valid_gcm(rs, p11_key, crypto_ct, nonce, aad)
         finally:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 
@@ -290,6 +294,7 @@ class TestAESGCMCrossVerify:
         crypto_ct = aesgcm.encrypt(nonce, plaintext, b"correct aad")
 
         try:
+            refused: AssertionError | None = None
             try:
                 decrypt_single(
                     rs.raw,
@@ -299,15 +304,17 @@ class TestAESGCMCrossVerify:
                     crypto_ct,
                     mech_param=mech_gcm(CKM_AES_GCM, nonce, aad=b"wrong aad", tag_bits=128),
                 )
-            except AssertionError:
-                _require_valid_gcm(rs, p11_key, crypto_ct, nonce, b"correct aad")
-            else:
-                require_rejected(
-                    True,
-                    what="a changed AAD",
-                    mechanism="CKM_AES_GCM",
-                    operation="C_Decrypt",
-                )
+            except AssertionError as exc:
+                refused = exc
+            reject_or_classify(
+                refused,
+                AEAD_CHANGED_DATA_RVS,
+                label="AES-GCM decryption of a message with a changed AAD",
+                kind="crypto",
+                operation="C_Decrypt",
+                mechanism="CKM_AES_GCM",
+            )
+            _require_valid_gcm(rs, p11_key, crypto_ct, nonce, b"correct aad")
         finally:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 

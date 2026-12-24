@@ -62,10 +62,9 @@ def test_a_module_that_refuses_everything_does_not_pass(
 
 
 @both
-def test_another_code_counts_if_the_unchanged_message_is_taken(
-    monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    assert _run(monkeypatch, name, [ck.CKR_FUNCTION_FAILED, ck.CKR_OK]) == 2
+def test_another_code_is_noted(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _run(monkeypatch, name, [ck.CKR_FUNCTION_FAILED])
 
 
 @both
@@ -73,7 +72,7 @@ def test_a_key_that_may_not_decrypt_proves_nothing(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     with pytest.raises(pytest.xfail.Exception):
-        _run(monkeypatch, name, [ck.CKR_KEY_FUNCTION_NOT_PERMITTED] * 2)
+        _run(monkeypatch, name, [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_KEY_FUNCTION_NOT_PERMITTED])
     (record,) = classification.get_records()
     assert (record.reason, record.operation) == ("not_operational", "C_DecryptInit")
 
@@ -82,5 +81,5 @@ def test_a_key_that_may_not_decrypt_proves_nothing(
 def test_an_accepted_changed_message_still_fails(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    with pytest.raises(pytest.fail.Exception, match=r"C_Decrypt \(CKM_AES_GCM\) accepted"):
+    with pytest.raises(pytest.fail.Exception, match="accepted invalid"):
         _run(monkeypatch, name, [ck.CKR_OK])

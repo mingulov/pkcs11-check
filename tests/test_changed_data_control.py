@@ -10,6 +10,12 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases import (
+    conftest,
+    test_aead,
+    test_authenticated_wrap,
+    test_mech_message,
+)
 from pkcs11_check.testcases._probes import error_path_kwp
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.security import test_error_path_kwp, test_parameter_validation
@@ -243,3 +249,78 @@ def test_kwp_control_that_cannot_start_says_so(
     out = capsys.readouterr().out
     assert "CONTROL_REFUSED:C_DecryptInit cannot start the control" in out
     assert "refuses the unchanged" not in out
+
+
+_NO_ANSWERS = [0x1234, ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, ck.CKR_HOST_MEMORY]
+
+
+def _outcome(rv: int) -> Any:
+    """Undefined codes fail; an error of the module itself is a noted refusal."""
+    return pytest.fail.Exception if rv == 0x1234 else pytest.xfail.Exception
+
+
+@pytest.mark.parametrize("rv", _NO_ANSWERS)
+@pytest.mark.parametrize("change", ["ciphertext", "tag", "aad"])
+def test_a_changed_message_refused_without_a_reason(
+    monkeypatch: pytest.MonkeyPatch, rv: int, change: str
+) -> None:
+    answers = iter([rv, ck.CKR_OK])
+    for name, value in {
+        "_decrypt_one_message": lambda *_a, **_k: next(answers),
+        "_require_message_functions": lambda *_a: None,
+        "secret_key_with_known_value": lambda *_a, **_k: (7, bytes(32)),
+        "get_mechanism_info": lambda *_a: {"flags": int(ck.CKF_MESSAGE_DECRYPT)},
+        "destroy_quietly": lambda *_a: None,
+    }.items():
+        monkeypatch.setattr(test_mech_message, name, value)
+    rs = SimpleNamespace(raw=None, sh=1, slot_id=0, has_mechanism=lambda _name: True)
+    test = test_mech_message.TestMessageEncrypt
+    with pytest.raises(_outcome(rv)):
+        test().test_message_decrypt_aes_gcm_rejects_changed_input(rs, change)
+
+
+@pytest.mark.parametrize("rv", _NO_ANSWERS)
+@pytest.mark.parametrize("name", ["test_gcm_tampered_tag_rejected", "test_gcm_wrong_aad_rejected"])
+def test_a_changed_gcm_message_refused_without_a_reason(
+    monkeypatch: pytest.MonkeyPatch, rv: int, name: str
+) -> None:
+    def decrypt(*_args: Any, **_kwargs: Any) -> bytes:
+        raise CkrAssertionError("refused", rv, "C_Decrypt")
+
+    monkeypatch.setattr(test_aead, "decrypt_single", decrypt)
+    monkeypatch.setattr(test_aead, "import_secret_key_negotiated", lambda *_a, **_k: 7)
+    monkeypatch.setattr(test_aead, "destroy_quietly", lambda *_a: None)
+    rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    with pytest.raises(_outcome(rv)):
+        getattr(test_aead.TestAESGCMCrossVerify(), name)(rs)
+
+
+@pytest.mark.parametrize("rv", _NO_ANSWERS)
+def test_a_tampered_blob_refused_without_a_reason(rv: int) -> None:
+    refused = CkrAssertionError("refused", rv, "C_UnwrapKey")
+    operable = True
+    with pytest.raises(_outcome(rv)):
+        conftest.classify_discrimination(
+            valid_accepted=operable, invalid_outcome=refused, label="tampered blob"
+        )
+    results: list[classification.Classification] = []
+    test_authenticated_wrap._record_discrimination(
+        valid_accepted=True,
+        valid_value=b"key",
+        invalid_outcome=refused,
+        label="tampered blob",
+        operation="C_UnwrapKeyAuthenticated",
+        mechanism="CKM_AES_GCM",
+        hard_results=results,
+    )
+    assert [record.outcome for record in results] == ["fail" if rv == 0x1234 else "xfail"]
+
+
+@pytest.mark.parametrize("rv", [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_FUNCTION_FAILED])
+def test_a_tampered_blob_refused_with_any_other_code_passes(rv: int) -> None:
+    refused = CkrAssertionError("refused", rv, "C_UnwrapKey")
+    operable = True
+    conftest.classify_discrimination(
+        valid_accepted=operable, invalid_outcome=refused, label="tampered blob"
+    )
+    assert not classification.get_records()

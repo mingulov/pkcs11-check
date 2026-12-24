@@ -110,7 +110,8 @@ def test_a_module_that_refuses_everything_proves_nothing(
     module.refuses_everything = True
     with pytest.raises(pytest.xfail.Exception):
         _run(monkeypatch, "tag", module)
-    assert module.decrypted == 2
+    # A code about the data is excused until the control; another one is noted at once.
+    assert module.decrypted == (2 if refusal == ck.CKR_ENCRYPTED_DATA_INVALID else 1)
 
 
 @pytest.mark.parametrize("change", CHANGES)
