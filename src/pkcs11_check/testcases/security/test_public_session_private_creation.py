@@ -195,6 +195,41 @@ def _cleanup_label(rs: Any, sh: int, label: str) -> None:
     destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, _label_template(label)), label)
 
 
+@contextmanager
+def _search_judged(rs: Any, handle: int, wanted: Mapping[Any, Any]) -> Iterator[None]:
+    """Judge whether a search finds the public object ``handle``, after the test inside.
+
+    The search is made in the user session, before the login is given up. The test uses the
+    handle itself, so a broken search costs it nothing. An object that the module made
+    private is not judged here: who may see it depends on the login.
+    """
+    missed = None
+    if not find_objects(rs.raw, rs.sh, template_from_dict(dict(wanted)), known=(handle,)):
+        if read_attributes(rs.raw, rs.sh, handle, [CKA_PRIVATE]).get(CKA_PRIVATE) is not True:
+            missed = C.record_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label="search for a public object",
+                operation="C_FindObjects",
+                inherit_mechanism=False,
+                summary="C_FindObjects does not find a public token object that the module has "
+                "just created, by its label and type",
+            )
+    try:
+        yield
+    except BaseException as exc:
+        own = getattr(exc, "_pkcs11_check_classification", None)
+        if missed is None or (own is None and not isinstance(exc, pytest.skip.Exception)):
+            raise
+        C.raise_strongest([missed, own] if own is not None else [missed])
+    else:
+        if missed is not None:
+            C.raise_for_record(missed)
+    finally:
+        if missed is not None:  # the cleanup by label will not find it either
+            destroy_quietly(rs.raw, rs.sh, handle)
+
+
 def _read_private_claim(
     rs: Any,
     session: int,
@@ -536,7 +571,7 @@ class TestPublicSessionPrivateCreation:
 
         try:
             # Setup on the logged-in fixture session: derive-capable public secret key.
-            gen_aes_key_or_xfail(
+            base_key = gen_aes_key_or_xfail(
                 rs,
                 256,
                 attrs={
@@ -548,61 +583,55 @@ class TestPublicSessionPrivateCreation:
                 },
                 purpose="public-session HKDF base setup",
             )
-            # Re-fetch the handle so cleanup in finally matches what we use.
-            setup_tmpl = template_from_dict({CKA_LABEL: label, CKA_KEY_TYPE: CKK_AES})
-            setup_handles = find_objects(rs.raw, rs.sh, setup_tmpl)
-            if not setup_handles:
-                pytest.skip("Module refused to create the derive base key for HKDF setup")
-            base_key = setup_handles[0]
-
-            # Establish a genuinely public session.
-            public_sh, pin_bytes = _establish_public_session(rs, p11_config)
-            created = None
-            try:
+            with _search_judged(rs, base_key, {CKA_LABEL: label, CKA_KEY_TYPE: CKK_AES}):
+                # Establish a genuinely public session.
+                public_sh, pin_bytes = _establish_public_session(rs, p11_config)
+                created = None
                 try:
-                    created = derive_key(
-                        rs.raw,
+                    try:
+                        created = derive_key(
+                            rs.raw,
+                            public_sh,
+                            base_key,
+                            CKM_HKDF_DERIVE,
+                            attrs={
+                                CKA_CLASS: CKO_SECRET_KEY,
+                                CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                                CKA_TOKEN: False,
+                                CKA_PRIVATE: True,
+                                CKA_VALUE_LEN: 32,
+                                CKA_LABEL: label,
+                            },
+                            mech_param=mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256),
+                        )
+                    except AssertionError as exc:
+                        reject_or_classify(
+                            exc,
+                            (CKR_USER_NOT_LOGGED_IN,),
+                            label="C_DeriveKey(HKDF) CKA_PRIVATE=True session object in a public "
+                            "(unauthenticated) session",
+                        )
+                        return
+                    claimed, read_record = _read_private_claim(
+                        rs,
                         public_sh,
-                        base_key,
-                        CKM_HKDF_DERIVE,
-                        attrs={
-                            CKA_CLASS: CKO_SECRET_KEY,
-                            CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                            CKA_TOKEN: False,
-                            CKA_PRIVATE: True,
-                            CKA_VALUE_LEN: 32,
-                            CKA_LABEL: label,
-                        },
-                        mech_param=mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256),
+                        created,
+                        label="public-session HKDF CKA_PRIVATE readback",
+                        producer_operation="C_DeriveKey",
+                        producer_mechanism="CKM_HKDF_DERIVE",
                     )
-                except AssertionError as exc:
-                    reject_or_classify(
-                        exc,
-                        (CKR_USER_NOT_LOGGED_IN,),
-                        label="C_DeriveKey(HKDF) CKA_PRIVATE=True session object in a public "
-                        "(unauthenticated) session",
+                    _classify_private_policy(
+                        claimed=claimed,
+                        read_record=read_record,
+                        label="public (unauthenticated) session HKDF-derived a CKA_PRIVATE=True "
+                        "session object (PKCS#11 requires CKR_USER_NOT_LOGGED_IN)",
                     )
-                    return
-                claimed, read_record = _read_private_claim(
-                    rs,
-                    public_sh,
-                    created,
-                    label="public-session HKDF CKA_PRIVATE readback",
-                    producer_operation="C_DeriveKey",
-                    producer_mechanism="CKM_HKDF_DERIVE",
-                )
-                _classify_private_policy(
-                    claimed=claimed,
-                    read_record=read_record,
-                    label="public (unauthenticated) session HKDF-derived a CKA_PRIVATE=True "
-                    "session object (PKCS#11 requires CKR_USER_NOT_LOGGED_IN)",
-                )
-            finally:
-                _login_user_raw(rs.raw, public_sh, pin_bytes)
-                if created is not None:
-                    destroy_quietly(rs.raw, public_sh, created)
-                _cleanup_label(rs, public_sh, label)
-                close_session_quietly(rs.raw, public_sh)
+                finally:
+                    _login_user_raw(rs.raw, public_sh, pin_bytes)
+                    if created is not None:
+                        destroy_quietly(rs.raw, public_sh, created)
+                    _cleanup_label(rs, public_sh, label)
+                    close_session_quietly(rs.raw, public_sh)
         finally:
             _cleanup_label(
                 rs, rs.sh, label
@@ -623,7 +652,7 @@ class TestPublicSessionPrivateCreation:
 
         try:
             # Setup on the logged-in fixture session: public data object.
-            create_object(
+            source = create_object(
                 rs.raw,
                 rs.sh,
                 {
@@ -634,53 +663,48 @@ class TestPublicSessionPrivateCreation:
                     CKA_PRIVATE: False,
                 },
             )
-            setup_tmpl = template_from_dict({CKA_LABEL: label, CKA_CLASS: CKO_DATA})
-            setup_handles = find_objects(rs.raw, rs.sh, setup_tmpl)
-            if not setup_handles:
-                pytest.skip("Module refused to create the source data object for copy setup")
-            source = setup_handles[0]
-
-            # Establish a genuinely public session.
-            public_sh, pin_bytes = _establish_public_session(rs, p11_config)
-            created = None
-            try:
+            with _search_judged(rs, source, {CKA_LABEL: label, CKA_CLASS: CKO_DATA}):
+                # Establish a genuinely public session.
+                public_sh, pin_bytes = _establish_public_session(rs, p11_config)
+                created = None
                 try:
-                    created = copy_object(
-                        rs.raw,
+                    try:
+                        created = copy_object(
+                            rs.raw,
+                            public_sh,
+                            source,
+                            attrs={
+                                CKA_PRIVATE: True,
+                                CKA_LABEL: label,
+                            },
+                        )
+                    except AssertionError as exc:
+                        reject_or_classify(
+                            exc,
+                            (CKR_USER_NOT_LOGGED_IN,),
+                            label="C_CopyObject CKA_PRIVATE=True copy in a public "
+                            "(unauthenticated) session",
+                        )
+                        return
+                    claimed, read_record = _read_private_claim(
+                        rs,
                         public_sh,
-                        source,
-                        attrs={
-                            CKA_PRIVATE: True,
-                            CKA_LABEL: label,
-                        },
+                        created,
+                        label="public-session copy CKA_PRIVATE readback",
+                        producer_operation="C_CopyObject",
                     )
-                except AssertionError as exc:
-                    reject_or_classify(
-                        exc,
-                        (CKR_USER_NOT_LOGGED_IN,),
-                        label="C_CopyObject CKA_PRIVATE=True copy in a public "
-                        "(unauthenticated) session",
+                    _classify_private_policy(
+                        claimed=claimed,
+                        read_record=read_record,
+                        label="public (unauthenticated) session C_CopyObject'd to a "
+                        "CKA_PRIVATE=True copy (PKCS#11 requires CKR_USER_NOT_LOGGED_IN)",
                     )
-                    return
-                claimed, read_record = _read_private_claim(
-                    rs,
-                    public_sh,
-                    created,
-                    label="public-session copy CKA_PRIVATE readback",
-                    producer_operation="C_CopyObject",
-                )
-                _classify_private_policy(
-                    claimed=claimed,
-                    read_record=read_record,
-                    label="public (unauthenticated) session C_CopyObject'd to a "
-                    "CKA_PRIVATE=True copy (PKCS#11 requires CKR_USER_NOT_LOGGED_IN)",
-                )
-            finally:
-                _login_user_raw(rs.raw, public_sh, pin_bytes)
-                if created is not None:
-                    destroy_quietly(rs.raw, public_sh, created)
-                _cleanup_label(rs, public_sh, label)
-                close_session_quietly(rs.raw, public_sh)
+                finally:
+                    _login_user_raw(rs.raw, public_sh, pin_bytes)
+                    if created is not None:
+                        destroy_quietly(rs.raw, public_sh, created)
+                    _cleanup_label(rs, public_sh, label)
+                    close_session_quietly(rs.raw, public_sh)
         finally:
             _cleanup_label(
                 rs, rs.sh, label
