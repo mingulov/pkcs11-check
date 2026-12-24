@@ -33,6 +33,7 @@ from pkcs11_check.raw.bootstrap import (
     login_user,
     open_session,
     resolve_slot_id,
+    usual_flags,
 )
 from pkcs11_check.raw.pack import (
     PackedMechanism,
@@ -62,7 +63,6 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_SESSION_COUNT,
-    CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
@@ -310,14 +310,8 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         if rv != CKR_OK:
             raise RefusedError("C_Initialize", rv)
         slot = resolve_slot_id(get_slot_ids(raw), ctx.slot_id)
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        try:
-            session = _open_first(raw, slot, flags)
-        except RefusedError as error:
-            if error.rv != CKR_TOKEN_WRITE_PROTECTED:
-                raise
-            flags = CKF_SERIAL_SESSION  # enough: all objects are session objects
-            session = _open_first(raw, slot, flags)
+        session = _open_first(raw, slot, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+        flags = usual_flags(slot)  # of that session; all objects are session objects
         if pin:
             # Once, before the threads: a login counts for all sessions of the application.
             try:

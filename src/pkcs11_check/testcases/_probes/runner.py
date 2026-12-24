@@ -84,6 +84,7 @@ from pkcs11_check.core.process_observation import (
     record_process_observation,
 )
 from pkcs11_check.core.subprocess_trace import record_subprocess_rv_trace
+from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
 from pkcs11_check.testcases._probes.params import ProbeParams
@@ -1169,7 +1170,7 @@ def run_probe(
         record_process_observation(observation)
         return ProbeResult(
             returncode=rc,
-            stdout=take_generated_key_of_probe(take_choice_of_probe(out)),
+            stdout=take_from_probe(take_generated_key_of_probe(take_choice_of_probe(out))),
             stderr=err,
             observation=observation,
             cleanup_state=cleanup_state,

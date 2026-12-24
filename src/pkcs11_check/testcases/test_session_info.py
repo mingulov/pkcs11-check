@@ -53,10 +53,10 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = pytest.mark.access
 
 
-def raw_open_session(raw: Any, slot_id: int, flags: int) -> int:
+def raw_open_session(raw: Any, slot_id: int, flags: int, *, exact: bool = False) -> int:
     """Open an extra session required by session-info tests."""
     try:
-        return _raw_open_session(raw, slot_id, flags)
+        return _raw_open_session(raw, slot_id, flags, exact=exact)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
             check_session_count_refusal(raw, slot_id, flags=flags)
@@ -88,7 +88,7 @@ class TestSessionInfo:
         """R/W session reports correct state."""
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = raw_open_session(rs.raw, rs.slot_id, flags, exact=True)
         pin_bytes = get_pin_bytes(p11_config)
         if pin_bytes is not None:
             login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
