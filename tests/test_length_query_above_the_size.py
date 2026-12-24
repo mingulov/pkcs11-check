@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import get_records
 from pkcs11_check.raw.types_std import CK_ULONG, CKR_BUFFER_TOO_SMALL, CKR_OK
 from pkcs11_check.testcases import test_buffers as buffers
 from pkcs11_check.testcases._probes import ckr_raw_buffer as probe
@@ -127,3 +128,6 @@ def test_digest_final(
     else:
         with pytest.raises(verdict):
             run(session)
+    # A length is no return code, so it must not be shown as one.
+    shown = [(r.actual_ckr, r.expected_ckr) for r in get_records() if r.reason != "crash"]
+    assert shown == ([("1000000 bytes", ["32 bytes"])] if query == 1_000_000 else [])
