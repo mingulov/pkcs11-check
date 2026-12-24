@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKM_GENERIC_SECRET_KEY_GEN,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
     CKR_OK,
 )
 from pkcs11_check.testcases import test_attribute_invariants as tai
@@ -901,18 +902,18 @@ def test_ulong_attribute_unavailable_value_with_malformed_length_is_failure() ->
 def test_ulong_attribute_unexpected_read_rv_is_structured_failure() -> None:
     raw, _calls = _raw_ulong_reader(value_rv=0x12345678)
 
-    with pytest.raises(pytest.xfail.Exception):
+    with pytest.raises(pytest.fail.Exception):
         tai._read_ulong_attr_state(raw, 1, 2, CKA_KEY_GEN_MECHANISM)
 
     record = C.get_records()[0]
     assert record.operation == "C_GetAttributeValue"
-    assert record.reason == "not_operational"
+    assert record.reason == "self_contradiction"
     assert record.expected_ckr == ["CKR_OK"]
     assert record.actual_ckr == "0x12345678"
 
 
 def test_ulong_attribute_query_error_is_visible_not_operational_xfail() -> None:
-    raw, _calls = _raw_ulong_reader(query_rv=0x12345678)
+    raw, _calls = _raw_ulong_reader(query_rv=int(CKR_FUNCTION_FAILED))
 
     with pytest.raises(pytest.xfail.Exception):
         tai._read_ulong_attr_state(raw, 1, 2, CKA_KEY_GEN_MECHANISM)
@@ -921,11 +922,11 @@ def test_ulong_attribute_query_error_is_visible_not_operational_xfail() -> None:
     assert record.reason == "not_operational"
     assert record.operation == "C_GetAttributeValue"
     assert record.expected_ckr == ["CKR_OK"]
-    assert record.actual_ckr == "0x12345678"
+    assert record.actual_ckr == "CKR_FUNCTION_FAILED"
 
 
 def test_ulong_attribute_value_error_is_visible_not_operational_xfail() -> None:
-    raw, _calls = _raw_ulong_reader(value_rv=0x12345678)
+    raw, _calls = _raw_ulong_reader(value_rv=int(CKR_FUNCTION_FAILED))
 
     with pytest.raises(pytest.xfail.Exception):
         tai._read_ulong_attr_state(raw, 1, 2, CKA_KEY_GEN_MECHANISM)
@@ -934,7 +935,7 @@ def test_ulong_attribute_value_error_is_visible_not_operational_xfail() -> None:
     assert record.reason == "not_operational"
     assert record.operation == "C_GetAttributeValue"
     assert record.expected_ckr == ["CKR_OK"]
-    assert record.actual_ckr == "0x12345678"
+    assert record.actual_ckr == "CKR_FUNCTION_FAILED"
 
 
 def test_faithful_clean_rejection_keeps_operation_and_mechanism_context(

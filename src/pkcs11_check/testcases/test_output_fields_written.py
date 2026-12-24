@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512,
     CKM_SHA_1,
     CKO_DATA,
+    CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_SESSION_COUNT,
@@ -93,6 +94,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
+    classify_refusal,
     gen_aes_key_or_xfail,
     skip_unless_generate_random_supported,
     xfail_if_known_ckr,
@@ -788,11 +790,12 @@ class TestLengthOutputsWritten:
         key = gen_aes_key_or_xfail(rs, 128)
         try:
             data = (c_ubyte * 5)()
+            ends: list[int] = []
 
             def finish() -> None:
                 # Ends the operation; an unpadded mode refuses the 5 buffered bytes.
                 tail = (c_ubyte * _BUFFER)()
-                rs.raw.C_EncryptFinal(rs.sh, tail, byref(CK_ULONG(_BUFFER)))
+                ends.append(int(rs.raw.C_EncryptFinal(rs.sh, tail, byref(CK_ULONG(_BUFFER)))))
 
             _check_lengths(
                 "C_EncryptUpdate",
@@ -803,6 +806,14 @@ class TestLengthOutputsWritten:
                 finish=finish,
                 empty_output=True,
             )
+            for rv in ends:
+                classify_refusal(
+                    rv,
+                    (CKR_DATA_LEN_RANGE,),
+                    label="C_EncryptFinal after 5 bytes",
+                    allow_ok=True,
+                    operation="C_EncryptFinal",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

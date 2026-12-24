@@ -908,8 +908,8 @@ class TestAccessControl:
                     label="C_GenerateKey handles",
                     operation="C_GenerateKey",
                     mechanism="CKM_AES_KEY_GEN",
-                    actual=len(set(keys)),
-                    expected=len(keys),
+                    actual=f"{len(set(keys))} handles",
+                    expected=f"{len(keys)} handles",
                     summary=f"{len(keys)} live keys share {len(set(keys))} handle(s)",
                 )
 

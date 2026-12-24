@@ -577,8 +577,8 @@ class TestOutputBufferEdgeCases:
                 label="C_DigestFinal length query",
                 operation="C_DigestFinal",
                 mechanism="CKM_SHA256",
-                actual=probe_len.value,
-                expected=32,
+                actual=f"{probe_len.value} bytes",
+                expected="32 bytes",
                 summary=f"C_DigestFinal(NULL) returned {probe_len.value}, far above the 32 "
                 "bytes that the output needs",
             )

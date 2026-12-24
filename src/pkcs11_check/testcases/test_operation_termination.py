@@ -101,6 +101,7 @@ from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -202,12 +203,14 @@ def _assert_verify_terminates(
     raw, sh = rs.raw, rs.sh
     mech = mech_simple(verify_mech)
     accepted: list[Classification] = []
+    codes: list[int] = []
     for name, bad in _bad_sig_variants(good_sig, wrong_value_sig):
         expect_rv(raw.C_VerifyInit(sh, mech.byref(), key), CKR_OK)
         rv = int(raw.C_Verify(sh, to_ubyte_buf(msg), len(msg), to_ubyte_buf(bad), len(bad)))
         if rv == CKR_OK:
             accepted.append(_accepted_signature("C_Verify", name, verify_mech, label))
             continue
+        codes.append(rv)
         rv2 = int(raw.C_VerifyInit(sh, mech.byref(), key))
         if rv2 == CKR_OPERATION_ACTIVE:
             _cancel_operation(
@@ -231,6 +234,14 @@ def _assert_verify_terminates(
             _cancel_operation(raw, sh, int(CKF_VERIFY))
     if accepted:
         raise_for_record(accepted[0])
+    for rv in codes:
+        classify_refusal(
+            rv,
+            label=f"{label}: C_Verify",
+            allow_ok=True,
+            operation="C_Verify",
+            mechanism=ckm_name(verify_mech),
+        )
     # Every probed rejection terminated the operation -> spec-compliant.
 
 
@@ -338,6 +349,7 @@ def _assert_verify_final_terminates(
     raw, sh = rs.raw, rs.sh
     mech = mech_simple(verify_mech)
     accepted: list[Classification] = []
+    codes: list[int] = []
     for name, bad in _bad_sig_variants(good_sig, wrong_value_sig):
         expect_rv(raw.C_VerifyInit(sh, mech.byref(), key), CKR_OK)
         for chunk in chunks:
@@ -346,6 +358,7 @@ def _assert_verify_final_terminates(
         if rv == CKR_OK:
             accepted.append(_accepted_signature("C_VerifyFinal", name, verify_mech, label))
             continue
+        codes.append(rv)
         rv2 = int(raw.C_VerifyInit(sh, mech.byref(), key))
         if rv2 == CKR_OPERATION_ACTIVE:
             _cancel_operation(raw, sh, int(CKF_VERIFY))  # tidy; session closed after the test
@@ -369,6 +382,14 @@ def _assert_verify_final_terminates(
             _cancel_operation(raw, sh, int(CKF_VERIFY))
     if accepted:
         raise_for_record(accepted[0])
+    for rv in codes:
+        classify_refusal(
+            rv,
+            label=f"{label}: C_VerifyFinal",
+            allow_ok=True,
+            operation="C_VerifyFinal",
+            mechanism=ckm_name(verify_mech),
+        )
 
 
 def test_c_verify_final_terminates_after_rejected_signature(p11_raw_session: Any) -> None:
@@ -668,11 +689,13 @@ def _assert_digest_terminates(rs: Any, digest_mech: int, label: str) -> None:
     """
     raw, sh = rs.raw, rs.sh
     mech = mech_simple(digest_mech)
+    codes: list[int] = []
     for name, data in (("empty", b""), ("one-byte", b"\x00"), ("block", b"\x00" * 64)):
         expect_rv(raw.C_DigestInit(sh, mech.byref()), CKR_OK)
         out = (ctypes.c_ubyte * 64)()  # >= any SHA-1/2 digest length, so never BUFFER_TOO_SMALL
         out_len = ctypes.c_ulong(64)
         rv = int(raw.C_Digest(sh, to_ubyte_buf(data), len(data), out, ctypes.byref(out_len)))
+        codes.append(rv)
         rv2 = int(raw.C_DigestInit(sh, mech.byref()))
         if rv2 == CKR_OPERATION_ACTIVE:
             _cancel_operation(raw, sh, int(CKF_DIGEST))
@@ -694,6 +717,14 @@ def _assert_digest_terminates(rs: Any, digest_mech: int, label: str) -> None:
             raw.C_Digest(sh, to_ubyte_buf(data), len(data), out2, ctypes.byref(out2_len))
         else:
             _cancel_operation(raw, sh, int(CKF_DIGEST))
+    for rv in codes:
+        classify_refusal(
+            rv,
+            label=f"{label}: C_Digest",
+            allow_ok=True,
+            operation="C_Digest",
+            mechanism=ckm_name(digest_mech),
+        )
 
 
 def test_c_digest_terminates_after_each_call(p11_raw_session: Any) -> None:

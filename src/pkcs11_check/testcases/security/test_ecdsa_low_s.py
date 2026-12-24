@@ -116,8 +116,8 @@ class TestEcdsaLowSPosture:
                     label="CKM_ECDSA signature length",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
-                    expected=64,
-                    actual=len(sig),
+                    expected="64 bytes",
+                    actual=f"{len(sig)} bytes",
                     summary=(
                         "CKM_ECDSA returned an unexpected P-256 signature length: "
                         f"got {len(sig)}, expected 64"

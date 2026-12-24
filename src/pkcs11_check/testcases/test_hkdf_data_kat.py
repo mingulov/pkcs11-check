@@ -417,7 +417,7 @@ class _DataRun:
                     inherit_mechanism=False,
                     spec_ref=_HKDF_CREATE_REF,
                     expected="non-zero object handle",
-                    actual=base_key,
+                    actual=f"object handle {base_key}",
                     summary="CKM_HKDF_DATA base-key provisioning returned a zero handle",
                     detail=_detail(
                         producer_operation="C_CreateObject",
@@ -570,7 +570,7 @@ class _DataRun:
                     inherit_mechanism=False,
                     spec_ref=_HKDF_DERIVE_REF,
                     expected="non-zero object handle",
-                    actual=derived,
+                    actual=f"object handle {derived}",
                     summary="CKM_HKDF_DATA C_DeriveKey returned a zero handle",
                     detail=_detail(
                         producer_operation="C_DeriveKey",
