@@ -77,6 +77,8 @@ from pkcs11_check.testcases._probes._emit import (
     emit_rv_trace,
     flush_probe_sidecar,
     mark_python_finalized,
+    note_call_begins,
+    note_call_returned,
     note_probe_phase,
     probe_coverage_receipt,
     rv_trace_enabled,
@@ -251,6 +253,22 @@ def _snapshot_legacy_coverage(raw: RawPKCS11) -> _LegacyCoverageSnapshot:
     )
 
 
+def _note_each_call(raw: RawPKCS11) -> None:
+    """Let the parent see when a call began, so that slow calls are not taken for a hang."""
+    call = getattr(raw, "_call", None)
+    if call is None:
+        return
+
+    def noted(name: str, *args: Any) -> Any:
+        note_call_begins()
+        try:
+            return call(name, *args)
+        finally:
+            note_call_returned()
+
+    setattr(raw, "_call", noted)
+
+
 class _ProbeTeardown:
     """Idempotent child teardown: snapshot legacy, close/finalize, write once -- at most once.
 
@@ -411,6 +429,8 @@ def probe_main(
         raw = RawPKCS11.from_lib(params.module_path)
     else:
         raw = RawPKCS11.from_lib(params.module_path, interface=interface)
+
+    _note_each_call(raw)
 
     # Enable RV trace before any C_* calls so initialisation appears in the trace (I7).
     # The atexit handler is registered first; atexit is LIFO so it fires *after* the
