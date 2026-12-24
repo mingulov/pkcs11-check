@@ -62,6 +62,7 @@ def begin() -> None:
         _progress.fd = os.open(raw, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         _progress.path = Path(raw)
         _progress.state = {"nodeid": None, "module_loaded": False, "exit_at": None}
+        _progress.save()  # the file has its space now, also if the disk gets full later
 
 
 def note_test(nodeid: str | None) -> None:

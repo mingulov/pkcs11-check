@@ -2575,15 +2575,18 @@ def _finish_cut_off_run(
     ``returncode`` is of that process, or ``None`` if a signal or Ctrl-C stopped the run.
     """
     planned = facts.get("planned")
+    raised = bool(facts.get("raised"))
     crashed = returncode is not None and is_crash_returncode(returncode)
     if returncode is None:
         what = "was stopped by a signal"
     elif crashed:
         what = f"crashed with {crash_detail_name(returncode)}"
+    elif raised:
+        what = "stopped because of an error in the test run itself"
     else:
         what = f"ended itself with exit code {returncode}"
     log = Path(facts["report_log"]) if "report_log" in facts else None
-    if log is None or planned is not None or facts.get("reported"):
+    if log is None or (planned is not None and not raised) or facts.get("reported"):
         console.print(f"[red]Error:[/red] the test process {what} outside of the tests")
         code = 2 if returncode in {2, 3, 4} else 1
         if returncode is not None and facts.get("reported"):
@@ -2597,24 +2600,25 @@ def _finish_cut_off_run(
         return planned if isinstance(planned, int) and planned else code
 
     # Where pytest-timeout cannot interrupt a test, it ends the process with code 1.
-    hung = returncode == 1 and timeout_exit_was_due(log)
-    settle(log)
-    test = _identify_crash_culprit(log)[0]
+    hung = not raised and returncode == 1 and timeout_exit_was_due(log)
+    if raised:  # the process was not cut off in the test of the progress file
+        with suppress(OSError):
+            progress_file_for(log).unlink(missing_ok=True)
+    else:
+        settle(log)
+    test = None if raised else _identify_crash_culprit(log)[0]
     death: dict[str, Any] | None = None
+    record: dict[str, Any] | None = None
     if returncode is None:
         pass
     elif crashed or hung:
         kind = "timeout" if hung else "crashed"
         code = _TIMEOUT_RETURN_CODE if hung else returncode
         death = _death(test or str(module), kind, code, what)
-    elif _module_terminated_process(
+    elif not raised and _module_terminated_process(
         returncode=returncode, session_exitstatus=None, stdout="", stderr="", jsonl_path=log
     ):
         record = module_exit_record(test or str(module), returncode, f"The test process {what}.")
-        with log.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(record) + "\n")
-    else:
-        _ensure_nonisolated_completion_record(log, returncode=returncode, stdout="", stderr="")
     if hung:
         what = "timed out"
     console.print(
@@ -2630,6 +2634,13 @@ def _finish_cut_off_run(
     temporary = [log, *facts.get("temporary", ())]
     try:
         with run_artifact_guard(*_none_guard_paths(output, output_file, junit_file)):
+            if record is not None:
+                with log.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(record) + "\n")
+            elif returncode is not None and death is None:
+                _ensure_nonisolated_completion_record(
+                    log, returncode=returncode, stdout="", stderr=f"The test process {what}."
+                )
             if output == "json":
                 _EarlierReports(facts["earlier"]).drop()
                 counts = _assemble_json_artifacts_from_jsonl(
@@ -5892,6 +5903,7 @@ def test_command(
     jsonl_fd: int | None = None
     deselect_path: Path | None = None
     earlier_reports = _EarlierReports()
+    in_supervised_pytest = False
     preflight_evidence_path: Path | None = None
     # C1: the --isolation none counters tempdir, owned by this run and
     # removed in cleanup_owned_resources. Isolated runs use a retained
@@ -6032,6 +6044,10 @@ def test_command(
         restore_caller_environment()
         close_manifest_fd()
         close_jsonl_fd()
+        if in_supervised_pytest:  # pytest raised an error: the waiting process needs the files
+            with suppress(Exception):
+                artifact_guard_stack.close()
+            return
         earlier_reports.discard()
         for path in (manifest_path, jsonl_path, deselect_path):
             if path is not None:
@@ -7471,7 +7487,9 @@ def test_command(
         _supervise.hand_off(none_facts)
         if _supervise.is_run():
             os.environ[PROGRESS_ENV] = str(progress_file_for(jsonl_path))
+            in_supervised_pytest = True
         exit_code = pytest.main(args)
+        in_supervised_pytest = False
         os.environ.pop(PROGRESS_ENV, None)
         earlier_reports.put_back()
         if disabled_nodeids:
@@ -7569,7 +7587,8 @@ def test_command(
                 )
             ):
                 _write_incomplete_none_junit(junit_path, detail, int(exit_code))
-        _supervise.hand_off({**none_facts, "reported": True})
+        with suppress(OSError):  # the reports are complete, also if this note is not
+            _supervise.hand_off({**none_facts, "reported": True})
         raw_exit_code = int(exit_code)
         public_exit_code = raw_exit_code if raw_exit_code in {0, 1} else 1
         if raw_exit_code in {2, 3, 4, 5}:
@@ -7619,6 +7638,7 @@ def test_command(
     finally:
         if (
             canonical_selection_path is not None
+            and not in_supervised_pytest  # the waiting process writes results.json
             and selection_manifest_mutated
             and not selection_manifest_committed
         ):

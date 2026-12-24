@@ -25,7 +25,9 @@ from typing import Any
 
 RUN_ENV = "PKCS11_CHECK_SUPERVISED_RUN"
 
-_EXIT, _HANDOFF = "exit", "run.json"
+# The first process makes the empty file ``running``. The run renames it to ``exit-<code>`` when
+# it ends by itself: a new name needs no free space, so a full disk does not look like a crash.
+_RUNNING, _EXIT, _HANDOFF = "running", "exit-", "run.json"
 
 
 class _Role:
@@ -54,7 +56,7 @@ def run_main(app: Callable[[], Any]) -> None:
         raise
     finally:
         with contextlib.suppress(OSError):
-            (folder / _EXIT).write_text(str(code), encoding="utf-8")
+            (folder / _RUNNING).rename(folder / f"{_EXIT}{code}")
 
 
 def can_supervise() -> bool:
@@ -78,9 +80,12 @@ def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
     """Do the command in a second process and return its exit code.
 
     ``finish(facts, returncode)`` reports a run whose process ended early; the code is ``None``
-    when a signal to this process, or Ctrl-C, stopped it.
+    when a signal to this process, or Ctrl-C, stopped it. ``facts["planned"]`` is the exit code
+    that the run chose, or ``None`` if it was cut off, and ``facts["raised"]`` says that an error
+    came out of pytest, for example because the report log could not be written.
     """
     with tempfile.TemporaryDirectory(prefix="pkcs11-check-run-") as raw:
+        Path(raw, _RUNNING).touch()
         # As the interpreter was started: only ``python -m`` puts the current folder first.
         safe = [] if sys.path[0] in ("", os.getcwd()) else ["-P"]
         process = subprocess.Popen(
@@ -92,16 +97,25 @@ def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
         returncode = process.returncode
         # An ordinary exit after Ctrl-C is the answer to it, not a decision of the module.
         stopped = stopped_by is not None or (interrupted and _is_answer_to_interrupt(returncode))
-        exit_file, facts_file = Path(raw, _EXIT), Path(raw, _HANDOFF)
         planned = None
-        with contextlib.suppress(OSError, ValueError):
-            planned = int(exit_file.read_text(encoding="utf-8"))
+        for path in Path(raw).glob(f"{_EXIT}*"):
+            planned = int(path.name.removeprefix(_EXIT))
         facts: dict[str, Any] = {}
         with contextlib.suppress(OSError, ValueError):
-            facts = json.loads(facts_file.read_text(encoding="utf-8"))
-        if stopped_by is None and planned is not None and returncode == planned:
+            facts = json.loads(Path(raw, _HANDOFF).read_text(encoding="utf-8"))
+        # The run removes its report log itself, but leaves it here when pytest raised an error.
+        log = facts.get("report_log")
+        raised = (
+            planned is not None
+            and log is not None
+            and not facts.get("reported")
+            and Path(log).exists()
+        )
+        if stopped_by is None and planned is not None and returncode == planned and not raised:
             return planned
-        code = finish({**facts, "planned": planned}, None if stopped else returncode)
+        code = finish(
+            {**facts, "planned": planned, "raised": raised}, None if stopped else returncode
+        )
     if stopped_by is not None:
         # End as a process without a handler would.
         signal.signal(stopped_by, signal.SIG_DFL)

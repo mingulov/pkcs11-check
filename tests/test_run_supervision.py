@@ -233,6 +233,35 @@ def test_a_report_that_cannot_be_written_does_not_look_complete(
     assert (code, summary["passed"], summary["incomplete"]) == (1, 0, True)
 
 
+# After this the process cannot write to any file, as on a full disk.
+FULL = "import resource; resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))"
+
+
+@posix
+@pytest.mark.parametrize("late", ["", "import atexit; atexit.register(os._exit, 1)"])
+def test_a_full_disk_is_no_finding_against_the_running_test(tmp_path: Path, late: str) -> None:
+    (tmp_path / "conftest.py").write_text(
+        f"def pytest_runtest_setup(item):\n    if item.name == 'test_second':\n        {FULL}\n",
+        encoding="utf-8",
+    )
+    code, payload = _json(tmp_path, f"def test_second(): {late or 'pass'}\n")
+    summary = payload["summary"]
+    assert (code, summary["passed"], summary["failed"], summary["crashed"]) == (1, 1, 0, 0)
+    assert (summary["error"], summary["incomplete"]) == (1, True)
+    assert _leftovers(tmp_path) == []
+
+
+@posix
+@pytest.mark.parametrize("end", ["os._exit(0)", "os._exit(3)", "os.kill(os.getpid(), 11)"])
+def test_the_end_of_the_module_is_a_crash_on_a_full_disk_too(tmp_path: Path, end: str) -> None:
+    code, payload = _json(tmp_path, f"def test_second():\n    {FULL}\n    {end}\n")
+    summary = payload["summary"]
+    assert (code, summary["passed"], summary["error"]) == (1, 1, 0)
+    assert summary["failed"] + summary["crashed"] == 1
+    ((test,),) = [unit["tests"] for unit in payload["units"]]
+    assert test["nodeid"].endswith("::test_second")
+
+
 @posix
 def test_linked_results_stay_linked(tmp_path: Path) -> None:
     (tmp_path / "out").mkdir()
