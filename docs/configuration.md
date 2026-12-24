@@ -162,9 +162,8 @@ absent at the configuration boundary, so every layer agrees:
 Explicit empty still wins over the environment (as absent): `--pin ""`
 with a set `P11TEST_PIN` does not inherit the env value. There is no way
 to log in with a literally empty user PIN; genuine empty-PIN tokens are
-not supported (no test path ever logged in with one). The SO PIN is
-exempt: an explicit empty SO PIN stays the empty credential (an unset SO
-PIN skips the SO tests instead, so the two must not merge).
+not supported (no test path ever logged in with one). The same
+holds for the SO PIN: without one, or with an empty one, the SO tests skip.
 
 ## Environment variables that are not settings
 

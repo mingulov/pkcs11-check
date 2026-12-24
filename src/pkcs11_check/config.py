@@ -115,10 +115,8 @@ class P11TestConfig(BaseSettings):
         at the model boundary keeps every layer (CLI/env/TOML) consistent,
         and explicit empty still wins over env (as absent, never inheriting).
 
-        R1-F6: so_pin is deliberately excluded: its documented fallback
-        (unset SO PIN guesses the user PIN) keys off None, so folding ""
-        would redirect an explicit empty SO credential at the user PIN
-        and spend an SO retry on the wrong credential.
+        so_pin is not normalized here: `resolve_so_pin` treats an empty SO PIN
+        as not configured.
         """
         if v is None:
             return None

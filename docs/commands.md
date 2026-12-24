@@ -268,6 +268,16 @@ from a trusted parent. An older unstamped directory can still be current
 for fetch yet not qualify for transfer. On a miss prepare into a new empty
 directory before planning. Never re-fetch on a worker of an existing plan.
 
+## Other `test` options
+
+| Option | Meaning |
+|---|---|
+| `--ckr-strict` | A return code that differs from the specification is a failure, not a note |
+| `--junit-file PATH` | Also write JUnit XML; needs `--output json` |
+| `--no-collection-cache` | Collect the tests again instead of using the cached collection |
+
+`pkcs11-check fetch-data --checksums` downloads the sources and prints their SHA-256. Every option of a command is listed by its `--help`.
+
 ## Disabled-tests file
 
 A disabled-tests file deselects specific test node-ids from a run - use it to skip
@@ -615,4 +625,4 @@ The framework validates the manifest before execution. Any count mismatch, diges
 
 The `--slot` option is a position in the ordered list of slots with a token, not a numeric slot ID. If this position changes between local preflight and session setup, select the intended token again; the harness does not fall back to another slot. A partial reply does not turn an unwritten array entry into slot zero.
 
-On a successful open, the harness checks that the returned session handle is usable and fully observable. If a byte is indistinguishable from an untouched output byte, the handle remains unconfirmed. Even a legitimate handle can be ambiguous in this way. The harness does not repeat the open, log in or close an ambiguous handle. This conservative result is not proof of a provider defect.
+On a successful open, the harness checks that the module wrote the session handle. A handle that is zero, not written, or written only in part is not used: the harness does not repeat the open, log in or close it. With 32-bit handles a write of two bytes is not told apart from a full one.
