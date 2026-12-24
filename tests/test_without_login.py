@@ -482,6 +482,18 @@ def test_a_refusal_in_a_cleanup_does_not_hide_a_finding(finding: Callable[[], ob
     assert not _skipped(_end(Token(), _after(finding)))
 
 
+@pytest.mark.parametrize("summary", ["key import refused: {}", "not operational ({})"])
+@pytest.mark.parametrize("name", ["CKR_USER_NOT_LOGGED_IN", "CKR_DEVICE_ERROR"])
+def test_a_text_that_ends_with_the_code_is_about_it(summary: str, name: str) -> None:
+    def body(token: Token, sh: int) -> None:
+        try:
+            _create(token, sh)
+        except CkrAssertionError:
+            C.xfail_as("not_operational", label="x", summary=summary.format(name))
+
+    assert _skipped(_end(Token(), body)) is (name == "CKR_USER_NOT_LOGGED_IN")
+
+
 def test_a_finding_that_names_no_code_is_not_about_the_refusal_before_it() -> None:
     """What a module accepted does not become a skip because its next answer was a refusal."""
 
@@ -525,7 +537,7 @@ def _probe_says(token: Token, body: Callable[[Token, int], object], capsys: Any)
     """The output of a probe process that ended with the error of ``body``."""
     without_login.configured(pin=False, telling=True)
     sh = open_session(token.raw, SLOT, READ_WRITE)
-    with pytest.raises(CkrAssertionError) as caught:
+    with pytest.raises(AssertionError) as caught:
         body(token, sh)
     without_login.tell_the_end(caught.value)
     without_login.forget_everything()
@@ -548,8 +560,9 @@ def test_a_probe_tells_its_parent(capsys: pytest.CaptureFixture[str]) -> None:
     assert _skipped(_taken(_probe_says(Token(), _create, capsys)))
 
 
+@pytest.mark.parametrize("bare", [False, True])
 def test_a_probe_process_and_its_parent_agree(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bare: bool
 ) -> None:
     """From the main function of the probe to what the test makes of its output."""
     token = Token()
@@ -561,9 +574,14 @@ def test_a_probe_process_and_its_parent_agree(
     monkeypatch.setattr(session.atexit, "register", lambda *_a, **_k: None)
 
     def ask(_context: Any, _extra: Any) -> None:
-        _create(token, open_session(token.raw, SLOT, READ_WRITE))
+        try:
+            _create(token, open_session(token.raw, SLOT, READ_WRITE))
+        except CkrAssertionError as exc:
+            if bare:
+                raise AssertionError(str(exc)) from None
+            raise
 
-    with pytest.raises(CkrAssertionError):
+    with pytest.raises(AssertionError):
         session.probe_main(ask, level=session.Level.LOAD)
     said = f"text of the module\n{capsys.readouterr().out}"
     without_login.forget_everything()
@@ -591,6 +609,20 @@ def test_a_probe_tells_what_spoils_the_excuse(
 
     said = _probe_says(Token(), body, capsys)
     assert not _skipped(_taken(said + _probe_says(Token(), _create, capsys)))
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+def test_a_probe_that_ends_with_a_bare_assertion(
+    capsys: pytest.CaptureFixture[str], goes_on: bool
+) -> None:
+    def body(token: Token, sh: int) -> None:
+        with pytest.raises(CkrAssertionError):
+            _create(token, sh)
+        if goes_on:
+            open_session(token.raw, SLOT, READ_WRITE)
+        raise AssertionError("C_CreateObject returned CKR_USER_NOT_LOGGED_IN")
+
+    assert _skipped(_taken(_probe_says(Token(), body, capsys))) is not goes_on
 
 
 @pytest.mark.parametrize("line", ["MATCH:0", "GUARD_OVERWRITTEN:32"])

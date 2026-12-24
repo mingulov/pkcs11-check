@@ -564,6 +564,10 @@ def probe_main(
             _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
         _tell_if_alone()
         raise
+    except AssertionError as exc:
+        if without_login.tell_the_end(exc):
+            _tell_if_alone()
+        raise
     finally:
         note_probe_phase("closing")
         # Do teardown in ordinary control flow: exceptions raised by atexit handlers do not

@@ -44,10 +44,10 @@ def _named_by(exc: BaseException) -> End | None:
     reason, code = getattr(record, "reason", None), getattr(record, "actual_ckr", None)
     if record is None or reason in _ABOUT_AN_EFFECT:
         return None
-    # What a probe process reports about its setup is a text that ends with the code.
+    # Some of these verdicts only have a text that ends with the code, maybe in brackets.
     if code is None and reason == "not_operational":
-        said = re.search(r"\bCKR_\w+$", record.summary or "")
-        code = said and said[0]
+        said = re.search(r"\b(CKR_\w+)\)?$", record.summary or "")
+        code = said and said[1]
     if code is None:
         return None
     return End(exc, code, tuple(record.expected_ckr or ()), record.operation)

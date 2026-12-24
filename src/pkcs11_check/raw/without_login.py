@@ -229,9 +229,7 @@ def excuse(exc: BaseException | None) -> str | None:
     """Why the test that ended with ``exc`` is skipped, or None if it is not."""
     if not _state.no_pin or exc is None:
         return None
-    end = ended_with(exc)
-    if end is None and type(exc) is AssertionError and _state.refused_last and CODE in str(exc):
-        end = None if hides_a_finding(exc, CODE) else End(exc, CODE)  # `assert rv == CKR_OK`
+    end = _ended_with(exc)
     if end is None:
         return None
     if (text := getattr(end.error, "_needs_a_login", None)) is not None:
@@ -250,6 +248,13 @@ def excuse(exc: BaseException | None) -> str | None:
     # pytest raises the error of a shared fixture again for its other tests.
     setattr(end.error, "_needs_a_login", text)
     return text
+
+
+def _ended_with(exc: BaseException) -> End | None:
+    end = ended_with(exc)
+    if end is None and type(exc) is AssertionError and _state.refused_last and CODE in str(exc):
+        return None if hides_a_finding(exc, CODE) else End(exc, CODE)  # `assert rv == CKR_OK`
+    return end
 
 
 def _worked_before(error: BaseException) -> bool:
@@ -299,13 +304,15 @@ def _tell(**what: object) -> None:
         tell(LINE, what)
 
 
-def tell_the_end(exc: CkrAssertionError) -> bool:
+def tell_the_end(exc: AssertionError) -> bool:
     """Tell the parent that the probe stopped for want of a login, if it did."""
-    if not _state.telling or exc.rv != CKR_USER_NOT_LOGGED_IN:
+    if not _state.telling or _state.unexplained or not _state.refused:
         return False
-    if _state.unexplained or not _state.refused:
+    end = _ended_with(exc)
+    if end is None or end.code != CODE:
         return False
-    tell(END_LINE, exc.called or exc.operation)
+    named = getattr(exc, "called", None) or getattr(exc, "operation", None)
+    tell(END_LINE, named or _state.refused[-1].function)
     return True
 
 
