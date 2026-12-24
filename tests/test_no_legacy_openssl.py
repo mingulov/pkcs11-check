@@ -45,7 +45,12 @@ def _run(tmp_path: Path, args: list[str], value: str | None = None) -> str:
     if value is not None:
         env[_VARIABLE] = value
     result = subprocess.run(
-        [sys.executable, *args], env=env, cwd=tmp_path, capture_output=True, encoding="utf-8", timeout=120
+        [sys.executable, *args],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
     )
     assert seen.exists(), f"cryptography was not imported:\n{result.stdout}\n{result.stderr}"
     return seen.read_text(encoding="utf-8")
