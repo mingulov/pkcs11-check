@@ -15,6 +15,9 @@ Covers:
 - Attribute value length overflow (ulValueLen = ULONG_MAX)
 - GenerateKeyPair template count overflow
 
+A module has to survive the call and to answer it: with a refusal that fits, or with
+CKR_OK where the call is right as it stands.
+
 Honest-region contract (P11C-0198-010): mappable claimed lengths are backed by
 an honestly mapped region carrying at least that many bytes. Un-mappable
 magnitudes execute as explicitly unbacked (``honest=0``) hostile-caller inputs
@@ -24,6 +27,7 @@ conformance or security findings.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -36,13 +40,32 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_MEMORY,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_HOST_MEMORY,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_SIZE_RANGE,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._probes.arithmetic_overflow import HOSTILE_CALLER_PREFIX
-from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
@@ -54,7 +77,11 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
 )
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    judge_bad_argument,
+    printed_number,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
@@ -156,6 +183,59 @@ def _observe_hostile_caller_robustness(
     )
 
 
+# No memory is an honest answer to a size like that.
+_NO_MEMORY_RVS = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY)
+# The length is a valid one, but the output buffer has 256 bytes.
+_DATA_LENGTH_RVS = (CKR_BUFFER_TOO_SMALL, *_NO_MEMORY_RVS)
+_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID, *_NO_MEMORY_RVS)
+# All attributes after the first are CKA_CLASS without a value.
+_TEMPLATE_RVS = (
+    CKR_ACTION_PROHIBITED,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+    *_NO_MEMORY_RVS,
+)
+# These two calls have more than one bad argument, and any of them may be found first.
+_TEMPLATE_OP_RVS: dict[str, tuple[int, ...]] = {
+    "C_SetAttributeValue": (CKR_OBJECT_HANDLE_INVALID,),
+    "C_UnwrapKey": (
+        CKR_KEY_FUNCTION_NOT_PERMITTED,
+        CKR_MECHANISM_INVALID,
+        CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+        CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+        CKR_WRAPPED_KEY_INVALID,
+        CKR_WRAPPED_KEY_LEN_RANGE,
+    ),
+}
+
+
+def _judge_answer(
+    result: ProbeResult,
+    function: str,
+    expected: Sequence[int],
+    *,
+    context: str,
+    steps: Sequence[tuple[str, str]] = (),
+    may_accept: bool = False,
+) -> None:
+    """Judge how ``function`` answered an impossible size that it could look at safely."""
+    assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+    judge_bad_argument(
+        result.stdout, function, expected, context=context, steps=steps, may_accept=may_accept
+    )
+
+
+def _judge_parameter(result: ProbeResult, function: str, *, context: str) -> None:
+    """Judge an impossible mechanism parameter: by the start, or by ``function`` after it."""
+    started = printed_number(result.stdout, "init_rv") == CKR_OK
+    _judge_answer(
+        result, function if started else f"{function}Init", _PARAMETER_RVS, context=context
+    )
+
+
 # ---------------------------------------------------------------------------
 # TestDataLengthOverflow -- 4 lengths x 2 ops = 8 cases
 # ---------------------------------------------------------------------------
@@ -224,11 +304,8 @@ class TestDataLengthOverflow:
                 test_id="TestDataLengthOverflow.test_data_length_overflow",
             )
             return
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=context,
+        _judge_answer(
+            result, func, _DATA_LENGTH_RVS, context=context, steps=(("init_rv", init_func),)
         )
 
 
@@ -371,12 +448,7 @@ class TestMechanismParamLengthOverflow:
                 test_id="TestMechanismParamLengthOverflow.test_mechanism_param_length_overflow",
             )
             return
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=context,
-        )
+        _judge_parameter(result, "C_Encrypt", context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -426,12 +498,15 @@ class TestGcmTagBitsOverflow:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=f"C_EncryptInit(AES_GCM, ulTagBits={tag_bits:#x})",
-        )
+        context = f"C_EncryptInit(AES_GCM, ulTagBits={tag_bits:#x})"
+        if tag_bits == _ULONG_64BIT_SIGN:
+            # Only the crash counts here: test_ffi_length_boundary.py
+            # TestGcmTagBitsLengthBoundary judges the answer to the same number.
+            assert_subprocess_no_crash(
+                result.returncode, result.stdout, result.stderr, context=context
+            )
+            return
+        _judge_parameter(result, "C_Encrypt", context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -480,11 +555,8 @@ class TestPssSaltLengthOverflow:
             timeout=15,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=f"C_SignInit(SHA256_RSA_PKCS_PSS, sLen={salt_len:#x})",
+        _judge_parameter(
+            result, "C_Sign", context=f"C_SignInit(SHA256_RSA_PKCS_PSS, sLen={salt_len:#x})"
         )
 
 
@@ -559,11 +631,13 @@ class TestTemplateCountOverflow:
                 test_id="TestTemplateCountOverflow.test_template_count_overflow",
             )
             return
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+        _judge_answer(
+            result,
+            op,
+            (*_TEMPLATE_RVS, *_TEMPLATE_OP_RVS.get(op, ())),
             context=context,
+            # The empty value matches no object: a search like any other.
+            may_accept=op == "C_FindObjectsInit",
         )
 
 
@@ -619,11 +693,13 @@ class TestTemplateCountOverflowValidHandles:
                 "test_template_count_overflow_with_valid_object_handle",
             )
             return
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+        _judge_answer(
+            result,
+            op,
+            _TEMPLATE_RVS,
             context=context,
+            # An attribute without a buffer asks for the length.
+            may_accept=op == "C_GetAttributeValue",
         )
 
 
@@ -675,12 +751,7 @@ class TestDeriveTemplateCountOverflowValidBase:
                 "test_derive_key_template_count_overflow_with_valid_base_key",
             )
             return
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=context,
-        )
+        _judge_answer(result, "C_DeriveKey", _TEMPLATE_RVS, context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -743,11 +814,13 @@ class TestKemTemplateCountOverflow:
                 test_id="TestKemTemplateCountOverflow.test_kem_output_template_count_overflow",
             )
             return
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+        _judge_answer(
+            result,
+            op,
+            _TEMPLATE_RVS,
             context=context,
+            # The probe passes no ciphertext buffer, so the call asks for the length.
+            may_accept=op == "C_EncapsulateKey",
         )
 
 
@@ -790,11 +863,16 @@ class TestKeyValueLenOverflow:
             timeout=5,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=f"C_GenerateKey({mech_name}, CKA_VALUE_LEN={_ULONG_MAX:#x})",
+        context = f"C_GenerateKey({mech_name}, CKA_VALUE_LEN={_ULONG_MAX:#x})"
+        if mech_name == "CKM_AES_KEY_GEN":
+            # Only the crash counts here: test_api_boundary.py
+            # TestGenerateAesExtremeKeySize judges the answer to the same request.
+            assert_subprocess_no_crash(
+                result.returncode, result.stdout, result.stderr, context=context
+            )
+            return
+        _judge_answer(
+            result, "C_GenerateKey", (*_TEMPLATE_RVS, CKR_KEY_SIZE_RANGE), context=context
         )
 
 
@@ -845,12 +923,9 @@ class TestAttributeValueLenOverflow:
                 test_id="TestAttributeValueLenOverflow.test_attribute_value_len_overflow",
             )
             return
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=context,
-        )
+        # The object handle is 0, except for C_CreateObject, which has none.
+        no_object = () if op == "C_CreateObject" else (CKR_OBJECT_HANDLE_INVALID,)
+        _judge_answer(result, op, (*_TEMPLATE_RVS, *no_object), context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -912,9 +987,4 @@ class TestGenerateKeyPairCountOverflow:
                 test_id="TestGenerateKeyPairCountOverflow.test_generate_key_pair_count_overflow",
             )
             return
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=context,
-        )
+        _judge_answer(result, "C_GenerateKeyPair", _TEMPLATE_RVS, context=context)

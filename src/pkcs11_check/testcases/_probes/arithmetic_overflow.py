@@ -279,6 +279,18 @@ def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
     return pub.value, priv.value
 
 
+def _finish_with_data(raw: Any, sh: int, function: str) -> int:
+    """Send data to an operation that started with an impossible parameter.
+
+    A module may check the parameter only now, so an accepted start is no answer yet.
+    """
+    print("init_rv=0")
+    data = (ctypes.c_ubyte * 16)()
+    out = (ctypes.c_ubyte * 512)()
+    out_len = CK_ULONG(len(out))
+    return int(getattr(raw, function)(sh, data, len(data), out, ctypes.byref(out_len)))
+
+
 # ---------------------------------------------------------------------------
 # Probe functions
 # ---------------------------------------------------------------------------
@@ -287,7 +299,7 @@ def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
 def _run_data_length_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """C_Encrypt/C_Decrypt with a near-SIZE_MAX ulDataLen after AES-ECB Init.
 
-    Prints ``rv={int}`` unconditionally.
+    Prints ``rv={int}``, or ``init_rv={int}`` if the module refuses to start.
     """
     raw = ctx.raw
     assert ctx.sh is not None
@@ -323,9 +335,9 @@ def _run_data_length_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     flush=True,
                 )
             rv2 = getattr(raw, func)(sh, buf, data_len, out_buf, ctypes.byref(out_len))
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"init_rv={int(rv)}")
     finally:
         if key:
             destroy_quietly(raw, sh, key)
@@ -399,7 +411,7 @@ def _run_gcm_decrypt_update_accumulation(ctx: ProbeContext, _extra: dict[str, An
 def _run_mechanism_param_length_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """C_EncryptInit with ulParameterLen=ULONG_MAX over an honest/hostile parameter buffer.
 
-    Prints ``rv={int}`` unconditionally.
+    Prints ``rv={int}``: the code of the start, or of the data call after ``init_rv=0``.
     """
     raw = ctx.raw
     assert ctx.sh is not None
@@ -434,7 +446,9 @@ def _run_mechanism_param_length_overflow(ctx: ProbeContext, extra: dict[str, Any
                 flush=True,
             )
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
-        print(f"rv={rv}")
+        if rv == CKR_OK and region.honest:
+            rv = _finish_with_data(raw, sh, "C_Encrypt")
+        print(f"rv={int(rv)}")
     finally:
         if key:
             destroy_quietly(raw, sh, key)
@@ -443,7 +457,7 @@ def _run_mechanism_param_length_overflow(ctx: ProbeContext, extra: dict[str, Any
 def _run_gcm_tag_bits_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """AES-GCM C_EncryptInit with extreme ulTagBits values.
 
-    Prints ``rv={int}`` unconditionally.
+    Prints ``rv={int}``: the code of the start, or of the data call after ``init_rv=0``.
     """
     raw = ctx.raw
     assert ctx.sh is not None
@@ -473,7 +487,9 @@ def _run_gcm_tag_bits_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None
         mech.pParameter = ctypes.cast(ctypes.pointer(params), ctypes.c_void_p)
         mech.ulParameterLen = ctypes.sizeof(params)
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
-        print(f"rv={rv}")
+        if rv == CKR_OK:
+            rv = _finish_with_data(raw, sh, "C_Encrypt")
+        print(f"rv={int(rv)}")
     finally:
         if key:
             destroy_quietly(raw, sh, key)
@@ -482,7 +498,7 @@ def _run_gcm_tag_bits_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None
 def _run_pss_salt_length_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """RSA-PSS C_SignInit with extreme sLen values.
 
-    Prints ``rv={int}`` unconditionally.
+    Prints ``rv={int}``: the code of the start, or of the data call after ``init_rv=0``.
     """
     raw = ctx.raw
     assert ctx.sh is not None
@@ -515,7 +531,9 @@ def _run_pss_salt_length_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> N
         mech.pParameter = ctypes.cast(ctypes.pointer(pss_params), ctypes.c_void_p)
         mech.ulParameterLen = ctypes.sizeof(pss_params)
         rv = raw.C_SignInit(sh, ctypes.byref(mech), priv)
-        print(f"rv={rv}")
+        if rv == CKR_OK:
+            rv = _finish_with_data(raw, sh, "C_Sign")
+        print(f"rv={int(rv)}")
     finally:
         if pub:
             destroy_quietly(raw, sh, pub)
@@ -556,7 +574,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 flush=True,
             )
         rv = raw.C_CreateObject(sh, tmpl, count, ctypes.byref(handle))
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
     elif op == "C_GenerateKey":
         mech_gen = CK_MECHANISM()
@@ -580,7 +598,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 flush=True,
             )
         rv = raw.C_GenerateKey(sh, ctypes.byref(mech_gen), tmpl, count, ctypes.byref(key))
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
     elif op == "C_FindObjectsInit":
         attr = CK_ATTRIBUTE()
@@ -599,7 +617,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 flush=True,
             )
         rv = raw.C_FindObjectsInit(sh, tmpl, count)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
     elif op == "C_SetAttributeValue":
         attr = CK_ATTRIBUTE()
@@ -619,7 +637,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 flush=True,
             )
         rv = raw.C_SetAttributeValue(sh, 0, tmpl, count)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
     elif op == "C_UnwrapKey":
         wrap_key = 0
@@ -660,7 +678,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 count,
                 ctypes.byref(out_key),
             )
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
         finally:
             if wrap_key:
                 destroy_quietly(raw, sh, wrap_key)
@@ -703,7 +721,7 @@ def _run_template_count_overflow_valid_handles(ctx: ProbeContext, extra: dict[st
                     flush=True,
                 )
             rv = raw.C_GetAttributeValue(sh, base_object, tmpl, count)
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
         finally:
             destroy_quietly(raw, sh, base_object)
 
@@ -725,7 +743,7 @@ def _run_template_count_overflow_valid_handles(ctx: ProbeContext, extra: dict[st
                     flush=True,
                 )
             rv = raw.C_SetAttributeValue(sh, base_object, tmpl, count)
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
         finally:
             destroy_quietly(raw, sh, base_object)
 
@@ -754,7 +772,7 @@ def _run_template_count_overflow_valid_handles(ctx: ProbeContext, extra: dict[st
                 count,
                 ctypes.byref(copy_object),
             )
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
         finally:
             if copy_object.value:
                 destroy_quietly(raw, sh, copy_object.value)
@@ -846,7 +864,7 @@ def _run_derive_key_template_count_overflow(ctx: ProbeContext, extra: dict[str, 
             count,
             ctypes.byref(derived),
         )
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     finally:
         if derived.value:
             destroy_quietly(raw, sh, derived.value)
@@ -903,7 +921,7 @@ def _run_kem_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -
                 ctypes.byref(ct_len),
                 ctypes.byref(secret),
             )
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
         finally:
             if secret.value:
                 destroy_quietly(raw, sh, secret.value)
@@ -962,7 +980,7 @@ def _run_kem_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -
                 len(ciphertext),
                 ctypes.byref(secret),
             )
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
         finally:
             if secret.value:
                 destroy_quietly(raw, sh, secret.value)
@@ -1017,7 +1035,7 @@ def _run_key_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> Non
         3,
         ctypes.byref(key),
     )
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:
@@ -1053,7 +1071,7 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
             )
         # Object handle 0 -- module may reject handle before reading attr
         rv = raw.C_GetAttributeValue(sh, 0, ctypes.pointer(attr), 1)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
     elif op == "C_SetAttributeValue":
         attr = CK_ATTRIBUTE()
@@ -1066,7 +1084,7 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
                 flush=True,
             )
         rv = raw.C_SetAttributeValue(sh, 0, ctypes.pointer(attr), 1)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
     elif op == "C_CreateObject":
         attr = CK_ATTRIBUTE()
@@ -1080,7 +1098,7 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
             )
         handle = CK_OBJECT_HANDLE(0)
         rv = raw.C_CreateObject(sh, ctypes.pointer(attr), 1, ctypes.byref(handle))
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
     else:
         raise ValueError(f"arithmetic_overflow attribute_value_len_overflow: unknown op {op!r}")
@@ -1142,7 +1160,7 @@ def _run_generate_key_pair_count_overflow(ctx: ProbeContext, extra: dict[str, An
         ctypes.byref(pub_h),
         ctypes.byref(priv_h),
     )
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------

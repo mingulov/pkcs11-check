@@ -1637,7 +1637,7 @@ def test_arithmetic_aes_probe_calls_run_probe_with_correct_params(
 
     def _stub_probe(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
 
     monkeypatch.setattr(test_arithmetic_overflow, "gen_aes_key_or_xfail", lambda *_a, **_k: 1)
     monkeypatch.setattr(test_arithmetic_overflow, "destroy_returned_handles", lambda *_a: None)
@@ -1669,7 +1669,7 @@ def test_arithmetic_pss_probe_calls_run_probe_with_correct_params(
 
     def _stub_probe(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
 
     monkeypatch.setattr(
         test_arithmetic_overflow,
