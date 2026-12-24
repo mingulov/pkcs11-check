@@ -92,23 +92,133 @@ def test_a_pass_that_becomes_xfail_or_skip_is_a_regression(
 
     assert code == 1
     assert report["verdict"] == "regressions"
+    name = "test_digest.py::test_c[x]"
     assert report["no_longer_passing"] == [
         {
-            "target": "test_digest.py::test_c[x]",
+            "target": name if log else "test_digest.py",
             "number": 1,
             "baseline": "passed",
-            "current": outcome,
+            "current": outcome if log else "xfailed or skipped",
         }
     ]
-    assert f"REGRESSION: test_digest.py::test_c[x]: passed -> {outcome}" in text
+    # Without the log nobody knows that this test is no new one.
+    unknown = [] if log else [{"target": name, "current": outcome}]
+    assert report.get("earlier_result_unknown", []) == unknown
+    if log:
+        assert f"REGRESSION: {name}: passed -> {outcome}" in text
+    else:
+        assert (
+            "REGRESSION: test_digest.py: at least 1 test(s), names not known: "
+            "passed -> xfailed or skipped"
+        ) in text
+        assert f"XFAILED OR SKIPPED NOW, EARLIER RESULT NOT KNOWN (1):\n  {name}: " in text
     assert "1 test(s) no longer passing" in text
     assert "NO REGRESSIONS" not in text
     assert ("passed_names_unknown" in report) is not log
-    assert ("has a name:" in text) is not log
+    assert ("report.jsonl of that run" in text) is not log
     # A test that gets better is no regression.
     code, report, text = _compare(curr, base)
     assert code == 0
     assert "RESULT: NO REGRESSIONS\n" in text
+
+
+@pytest.mark.parametrize("skips_named", [True, False], ids=["named-skips", "old-format"])
+def test_a_test_that_was_skipped_before_is_never_called_passed(
+    tmp_path: Path, skips_named: bool
+) -> None:
+    """Only one of eight tests got worse; without the old log only the number is known."""
+    skipped = {f"test_s{number}": "skipped" for number in range(5)}
+    before = {**_ALL_PASS, **skipped}
+    after = {**before, "test_a": "skipped"}
+    curr = _run(tmp_path / "b", {_FILE: after})
+    with_log = _run(tmp_path / "a", {_FILE: before})
+    without = _run(tmp_path / "c", {_FILE: before}, log=False)
+    if not skips_named:  # up to 0.3.5 a results.json had no names of skipped tests
+        for path in (with_log, without):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            del data["units"][0]["_logical_skip_reasons"]
+            path.write_text(json.dumps(data), encoding="utf-8")
+
+    code, report, _ = _compare(with_log, curr)
+    assert code == 1
+    assert [c["target"] for c in report["no_longer_passing"]] == ["test_digest.py::test_a"]
+    assert "earlier_result_unknown" not in report
+
+    code, report, text = _compare(without, curr)
+    assert code == 1
+    assert [(c["target"], c["number"]) for c in report["no_longer_passing"]] == [
+        ("test_digest.py", 1)
+    ]
+    unknown = [change["target"] for change in report["earlier_result_unknown"]]
+    assert unknown == [
+        f"test_digest.py::{name}"
+        for name in (["test_a"] if skips_named else [n for n in after if after[n] == "skipped"])
+    ]
+    assert "REGRESSION: test_digest.py::" not in text
+
+
+def test_a_regression_behind_a_repair_is_counted_without_names(tmp_path: Path) -> None:
+    """As many tests pass as before, but one that is skipped now cannot have been skipped."""
+    before = {**_ALL_PASS, "test_d": "failed"}
+    after = {**_ALL_PASS, "test_a": "skipped", "test_d": "passed"}
+    base = _run(tmp_path / "a", {_FILE: before}, log=False)
+    code, report, _ = _compare(base, _run(tmp_path / "b", {_FILE: after}))
+    assert code == 1
+    assert [(c["target"], c["number"]) for c in report["no_longer_passing"]] == [
+        ("test_digest.py", 1)
+    ]
+
+
+def test_a_pass_that_becomes_an_unexpected_pass_is_not_counted(tmp_path: Path) -> None:
+    """The test that is skipped now was no pass before, and its name says so."""
+    before = {**_ALL_PASS, "test_d": "xpassed"}
+    after = {**_ALL_PASS, "test_a": "xpassed", "test_d": "skipped"}
+    base = _run(tmp_path / "a", {_FILE: before}, log=False)
+    code, report, _ = _compare(base, _run(tmp_path / "b", {_FILE: after}))
+    assert code == 0
+    assert "no_longer_passing" not in report
+
+
+def _crash_in_teardown(path: Path, name: str) -> None:
+    """The runner counts the result of the test and the crash."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    unit = data["units"][0]
+    unit["counts"]["crashed"] += 1
+    unit["status"] = "crashed"
+    unit["tests"].append({"nodeid": f"{_FILE}::{name}", "outcome": "crashed"})
+    data["summary"]["crashed"] += 1
+    data["summary"]["total"] += 1
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("outcome", ["passed", "xfailed", "failed", "skipped"])
+def test_a_crash_in_a_teardown_is_no_second_test(tmp_path: Path, outcome: str) -> None:
+    tests = {**_ALL_PASS, "test_a": outcome}
+    crashed = _run(tmp_path / "a", {_FILE: tests})
+    _crash_in_teardown(crashed, "test_a")
+    clean = _run(tmp_path / "b", {_FILE: tests})
+    for pair in ((crashed, clean), (clean, crashed)):
+        _, report, text = _compare(*pair)
+        assert "missing_tests" not in report
+        assert "no_longer_passing" not in report
+        assert "passed_names_unknown" not in report
+        assert "NO RESULT NOW" not in text
+
+
+def test_a_crash_that_can_count_twice_is_said_when_the_log_is_missing(tmp_path: Path) -> None:
+    crashed = _run(tmp_path / "a", {_FILE: _ALL_PASS}, log=False)
+    _crash_in_teardown(crashed, "test_a")
+    _, report, text = _compare(crashed, _run(tmp_path / "b", {_FILE: _ALL_PASS}))
+    assert report["missing_tests"] == [
+        {
+            "target": "test_digest.py",
+            "number": 1,
+            "baseline": None,
+            "perhaps_counted_twice": 1,
+        }
+    ]
+    assert "1 of them can be a test that counted twice because it crashed" in text
+    assert "RESULT: NO RESULT NOW FOR UP TO 1 test(s) OF THE BASELINE" in text
 
 
 def test_xfailed_tests_are_counted(tmp_path: Path) -> None:
@@ -136,7 +246,8 @@ def test_a_file_that_is_skipped_before_it_starts_is_a_regression(tmp_path: Path)
     base = _run(tmp_path / "c", {_FILE: _ALL_PASS}, log=False)
     code, report, text = _compare(base, curr)
     assert code == 1
-    assert "test_digest.py: 3 test(s), names not known: passed -> xfailed or skipped" in text
+    says = "test_digest.py: at least 3 test(s), names not known: passed -> xfailed or skipped"
+    assert says in text
 
 
 def test_a_skipped_file_stays_skipped_without_names(tmp_path: Path) -> None:

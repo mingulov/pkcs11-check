@@ -26,6 +26,8 @@ _FAILING = ("failed", "error", "crashed", "timeout")
 _WORSE_THAN_PASSED = ("xfailed", "skipped")
 #: The runner gave these up; they have no result.
 _NOT_RUN = "crash_limited"
+#: ``after`` of tests that were only counted.
+NOT_PASSED = "xfailed or skipped"
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,13 @@ class CaseChange:
     before: str
     after: str
     number: int = 1
+    """Of a file: how many tests at least, if ``after`` is :data:`NOT_PASSED`."""
+    perhaps_twice: int = 0
+    """How many of a ``number`` can be one test that the runner counted twice."""
+
+    @property
+    def named(self) -> bool:
+        return "::" in self.name
 
 
 @dataclass(frozen=True)
@@ -43,11 +52,14 @@ class CaseChanges:
     """What the tests say that the status of their files does not."""
 
     no_longer_passing: tuple[CaseChange, ...] = ()
-    """Passed before, xfailed or skipped now. A test that fails now is not listed."""
+    """Passed before, xfailed or skipped now. A test that fails now is not listed.
+
+    A test has a name here only if its earlier result is known.
+    """
     missing: tuple[CaseChange, ...] = ()
     """In the baseline, without a result now, in a file that both runs have."""
     earlier_result_unknown: tuple[CaseChange, ...] = ()
-    """Xfailed or skipped now, and either new or passed before."""
+    """Xfailed or skipped now; the baseline does not tell what they were before."""
     names_unknown: Mapping[str, str] = field(default_factory=dict)
     """Side to the reason why its passed tests have no names."""
 
@@ -146,13 +158,23 @@ class CaseSide:
                 for case, outcome in file.named.items()
                 if outcome in (*_WORSE_THAN_PASSED, "xpassed", "failed")
             )
+            # A test that crashes in its teardown counts with its own result and as a crash.
+            twice = Counter(
+                vote
+                for case, vote in cases.items()
+                if file.named.get(case) in ("crashed", "timeout")
+            )
             if (
                 same
-                and passed == file.counts["passed"]
+                and file.counts["passed"] in (passed, passed + twice["passed"])
                 and all(vote in ("passed", "skipped") for vote in extra.values())
             ):
                 file.named.update(extra)
                 file.passed_named = True
+                once = Counter(file.named.values())
+                for vote, number in twice.items():
+                    more = max(0, file.counts[vote] - once[vote])
+                    file.counts[vote] -= min(number, more)
             else:
                 self.problem = self.problem or (
                     f"{self.log} does not agree with the results of {name}"
@@ -188,7 +210,8 @@ def _compare_file(
     # Only numbers are left. A new test can be xfailed or skipped from the start, and
     # so can one that had another result without a name.
     fewer = max(0, base.total - curr.total)
-    missing = [CaseChange(name, "", "", fewer)] if fewer else []
+    twice = 0 if base.passed_named else min(fewer, base.number("crashed", "timeout"))
+    missing = [CaseChange(name, "", "", fewer, twice)] if fewer else []
     if base.passed_named and not curr.unnamed(*_WORSE_THAN_PASSED, *_FAILING):
         return worse, missing, unknown
     excused = max(0, curr.total - base.total) + base.unnamed(*_WORSE_THAN_PASSED, *_FAILING)
@@ -200,11 +223,11 @@ def _compare_file(
             max(0, curr.number(*group) - base.number(*group)) for group in (_FAILING, ("xpassed",))
         )
     )
-    if unknown and (lost > len(worse) or len(unknown) > excused):
-        worse += [CaseChange(change.name, "passed", change.after) for change in unknown]
-        unknown = []
-    if lost > len(worse):
-        worse.append(CaseChange(name, "passed", "xfailed or skipped", lost - len(worse)))
+    # At least so many of the unknown ones passed, but nobody can say which.
+    candidates = len(unknown) + curr.unnamed(*_WORSE_THAN_PASSED)
+    more = min(max(lost, len(unknown) - excused) - len(worse), candidates)
+    if more > 0:
+        worse.append(CaseChange(name, "passed", NOT_PASSED, more))
     return worse, missing, unknown
 
 

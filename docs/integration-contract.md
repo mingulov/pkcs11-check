@@ -583,15 +583,20 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   test name is left out.
 - `no_longer_passing`: present only when not empty. `[{target, number, baseline, current}]`:
   tests that passed in the baseline and are `xfailed` or `skipped` now, in a file that both
-  runs have. `target` is a test and `number` is 1, or `target` is a file (`all files` when
-  only the totals could be compared) and `number` counts tests whose names are not known;
-  `current` is then `xfailed or skipped`. A test that fails now is in `new_failing_tests`.
+  runs have. `target` is a test only if its earlier result is known; `number` is then 1.
+  Otherwise `target` is a file (`all files` when only the totals could be compared), `number`
+  says how many tests at least, and `current` is `xfailed or skipped`. From the numbers alone,
+  a passed test that was replaced by a new skipped one looks the same. A test that fails now
+  is in `new_failing_tests`.
 - `missing_tests`: present only when not empty. `[{target, number, baseline}]`: tests without
   a result now, in a file that both runs have: renamed, removed or not run. They do not fire
-  the verdict. `baseline` is the earlier outcome, or null when `target` is a file. Lost cases of
-  a moved file are in `moved_files` instead.
+  the verdict. `baseline` is the earlier outcome, or null when `target` is a file. The key
+  `perhaps_counted_twice` is there only when the report log of the baseline is not usable and
+  its crashes may explain so many of the `number`: a crash in a teardown is counted in addition
+  to the result of its test. Lost cases of a moved file are in `moved_files` instead.
 - `earlier_result_unknown`: present only when not empty. `[{target, current}]`: tests that are
-  `xfailed` or `skipped` now and are either new or passed before. They do not fire the verdict.
+  `xfailed` or `skipped` now and whose earlier result the baseline does not tell. They do not
+  fire the verdict by themselves.
 - `passed_names_unknown`: `{baseline, current}` with the reason for each side whose passed
   tests have no names, and absent otherwise. `results.json` only counts them; the names come
   from the `report.jsonl` next to it, if it agrees with the results.

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pkcs11_check.core._compare_cases import (
+    NOT_PASSED,
     CaseChange,
     CaseChanges,
     CaseSide,
@@ -800,10 +801,16 @@ def render_text(
     def list_cases(changes: tuple[CaseChange, ...], label: str = "") -> None:
         shown = changes if verbose else changes[:_SHOWN_CASES]
         for change in shown:
-            if change.number > 1 or not (change.before or change.after):
-                name = f"{change.name}: {change.number} test(s), names not known"
-            else:
+            least = "at least " if change.after == NOT_PASSED else ""
+            if change.named or (change.number == 1 and change.after and not least):
                 name = change.name
+            else:
+                name = f"{change.name}: {least}{change.number} test(s), names not known"
+            if change.perhaps_twice:
+                name += (
+                    f"; {change.perhaps_twice} of them can be a test that counted twice "
+                    "because it crashed"
+                )
             if change.after:
                 p(f"  {label}{name}: {change.before} -> {change.after}")
             else:
@@ -825,7 +832,7 @@ def render_text(
             p(f"  {t}: {cmp.transitions[t][0]} -> absent")
 
     if unclear := cmp.cases.earlier_result_unknown:
-        p(f"\nXFAILED OR SKIPPED NOW, NEW OR PASSED BEFORE ({total(unclear)}):")
+        p(f"\nXFAILED OR SKIPPED NOW, EARLIER RESULT NOT KNOWN ({total(unclear)}):")
         list_cases(unclear)
 
     if fail_increase:
@@ -863,9 +870,11 @@ def render_text(
     if cmp.cases.names_unknown:
         p()
     for side_name, problem in cmp.cases.names_unknown.items():
-        p(f"NOTE: not every passed test of the {side_name} run has a name: {problem}.")
+        p(f"NOTE: the names of the passed tests of the {side_name} run are not known: {problem}.")
     if cmp.cases.names_unknown:
-        p("      A test that another one replaced is then not noticed.")
+        p("      They come from the report.jsonl of that run, next to its results.json. Without")
+        p("      them only numbers are compared. A test that another one replaced is then not")
+        p("      noticed, or counts as no longer passing if the other one does not pass.")
 
     incomplete = [
         (name, side)
@@ -900,8 +909,9 @@ def render_text(
             reasons.append(f"{unknown} moved file(s) with unknown test cases")
         p(f"\nRESULT: REGRESSIONS DETECTED ({', '.join(reasons)})")
     else:
+        up_to = "UP TO " if any(change.perhaps_twice for change in missing) else ""
         gone = [
-            f"{number} {what}"
+            f"{up_to if what == 'test(s)' else ''}{number} {what}"
             for number, what in (
                 (total(missing), "test(s)"),
                 (len(vanished), "failing file(s)"),
@@ -995,7 +1005,13 @@ def render_json(
         ]
     if missing := cmp.cases.missing:
         payload["missing_tests"] = [
-            {"target": c.name, "number": c.number, "baseline": c.before or None} for c in missing
+            {
+                "target": c.name,
+                "number": c.number,
+                "baseline": c.before or None,
+                **({"perhaps_counted_twice": c.perhaps_twice} if c.perhaps_twice else {}),
+            }
+            for c in missing
         ]
     if unclear := cmp.cases.earlier_result_unknown:
         payload["earlier_result_unknown"] = [
