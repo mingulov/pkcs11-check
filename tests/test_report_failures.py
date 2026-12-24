@@ -262,6 +262,35 @@ def test_a_path_that_is_not_utf8_can_be_printed(folder: Path, odd: str) -> None:
     assert "\\udce9/missing.json" in done.stdout + done.stderr
 
 
+@pytest.mark.parametrize("name", ["junit.xml", "quality.json"])
+def test_another_report_that_cannot_be_written(folder: Path, name: str) -> None:
+    (folder / "out" / name / "taken").mkdir(parents=True)
+    done = _run(folder, *RUNS["auto"], "--junit-file", "out/junit.xml")
+    assert done.returncode in (1, 2), done.stderr
+    assert "Traceback" not in done.stderr
+    assert any(
+        line.startswith("Error: ") and f"out/{name}" in line for line in done.stderr.splitlines()
+    ), done.stderr
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs a device that is always full")
+@pytest.mark.parametrize("mode", ["auto", "workers"])
+def test_an_output_that_is_full_does_not_stop_the_tests(folder: Path, mode: str) -> None:
+    argv, env = command(folder, *RUNS[mode])
+    with open("/dev/full", "w") as full:
+        subprocess.run(
+            argv,
+            cwd=folder,
+            env=env,
+            stdout=full,
+            stderr=subprocess.PIPE,
+            timeout=240,
+            check=False,
+        )
+    summary = json.loads((folder / "out" / "results.json").read_text(encoding="utf-8"))["summary"]
+    assert (summary["passed"], summary["total"], summary["incomplete"]) == (2, 2, False)
+
+
 def test_a_circle_of_errors_does_not_stop_the_command_from_ending(folder: Path) -> None:
     """The traceback of a wrong program must end too, whatever raised the error."""
     site = SITE + (
