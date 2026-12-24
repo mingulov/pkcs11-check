@@ -2927,17 +2927,29 @@ def test_qc3c_control_refused_vendor_xfails_nonspec() -> None:
     _assert_xfail_record("nonspec_reject")
 
 
-def test_qc3c_control_empty_wrap_skips_negative() -> None:
-    """F6a: an empty control wrap cannot qualify the wrap path (negative skipped)."""
+def test_qc3c_control_refused_with_a_device_error_xfails() -> None:
+    """An error of the device says nothing about the mechanism: no skip."""
+    fake = _CopyFake(
+        copy_mode="apply",
+        extractable_default=False,
+        wrap_mode="refuse_all",
+        wrap_refuse_rv=int(CKR_DEVICE_ERROR),
+    )
+    assert_xfails(_qc3c, _rs(fake))
+    _assert_xfail_record("not_operational")
+
+
+def test_qc3c_control_empty_wrap_fails() -> None:
+    """A control wrap that is accepted and gives nothing is a wrong result."""
     # Control is an imported (role "create") target after F6a, not generated.
     fake = _CopyFake(copy_mode="apply", extractable_default=False, wrap_empty_for={"create"})
-    assert_skips(_qc3c, _rs(fake), match="unvalidated")
+    _run_must_fail(_qc3c, _rs(fake))
+    _assert_fail_record("wrong_result", "crypto")
 
 
-def test_qc3c_control_mismatch_skips_negative() -> None:
-    """F6b/c repurposed: control KW of unrelated material cannot qualify (skipped)."""
-    # Matches production _QC3C_WRAPPER_VALUE (0x80..0x90); the oracle unwraps
-    # to unrelated (mismatch) and the negative is inapplicable, never passed.
+def test_qc3c_control_mismatch_fails() -> None:
+    """A control wrap that holds another key is a wrong result."""
+    # Matches production _QC3C_WRAPPER_VALUE (0x80..0x90); the oracle unwraps to unrelated.
     _qc3c_kek = bytes(range(0x80, 0x90))
     unrelated = aes_key_wrap(_qc3c_kek, bytes(range(0x01, 0x11)))
     fake = _CopyFake(
@@ -2946,7 +2958,8 @@ def test_qc3c_control_mismatch_skips_negative() -> None:
         wrap_constant_for={"create"},
         wrap_constant_blob=unrelated,
     )
-    assert_skips(_qc3c, _rs(fake), match="unvalidated")
+    _run_must_fail(_qc3c, _rs(fake))
+    _assert_fail_record("wrong_result", "crypto")
 
 
 def test_qc3c_negative_empty_wrap_is_unproved() -> None:

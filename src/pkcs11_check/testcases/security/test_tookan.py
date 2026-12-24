@@ -97,6 +97,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     is_known_error,
     reject_or_classify,
+    skip_refused,
     skip_unless_mechanism,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
@@ -1422,10 +1423,14 @@ class TestExtractableDefaultThroughCopy:
                                 mechanism="CKM_AES_KEY_WRAP",
                                 kind="policy",
                             )
-                            pytest.skip(
+                            skip_refused(
+                                exc.rv,
                                 f"{label}: wrap negative inapplicable; "
                                 "extractable-control wrap failed with "
-                                f"{ckr_name(exc.rv)}"
+                                f"{ckr_name(exc.rv)}",
+                                label=label,
+                                operation="C_WrapKey",
+                                mechanism="CKM_AES_KEY_WRAP",
                             )
                         # F6b: local oracle (no provider use); reference mode deleted.
                         control_result = validate_wrap_chain(
@@ -1435,10 +1440,19 @@ class TestExtractableDefaultThroughCopy:
                             label=label,
                         )
                         if not control_result.validated:
-                            pytest.skip(
-                                f"{label}: wrap negative inapplicable; "
-                                "extractable-control wrap unvalidated "
-                                f"({control_result.evidence.get('stage')})"
+                            # RFC 3394 fixes the output for a known key and wrapping key.
+                            fail_as(
+                                "wrong_result",
+                                kind="crypto",
+                                label=label,
+                                operation="C_WrapKey",
+                                mechanism="CKM_AES_KEY_WRAP",
+                                actual=int(CKR_OK),
+                                summary=(
+                                    f"{label}: the wrap of a known extractable key does not "
+                                    f"hold that key ({control_result.evidence.get('stage')})"
+                                ),
+                                detail=dict(control_result.evidence),
                             )
                         try:
                             blob = wrap_key(rs.raw, rs.sh, wrapper, copy, CKM_AES_KEY_WRAP)
