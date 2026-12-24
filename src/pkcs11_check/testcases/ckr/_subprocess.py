@@ -57,6 +57,13 @@ def parse_setup_refused_payload(payload: str) -> tuple[str, int] | None:
     return setup_op, setup_rv
 
 
+def printed_rv(stdout: str) -> int | None:
+    """The code after ``CKR:`` that a probe printed for the call under test, if it is one."""
+    line = next((line for line in stdout.splitlines() if line.startswith("CKR:")), "")
+    text = line.removeprefix("CKR:").split(":", 1)[0].strip()
+    return int(text, 16) if text.startswith("0x") else None
+
+
 def setup_refused_record(context: str, setup_op: str, setup_rv: int) -> Classification:
     """Build the structured record for a validated setup refusal.
 
