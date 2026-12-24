@@ -111,6 +111,15 @@ def test_x25519_valid_jwk_vectors_unaffected() -> None:
 # --------------------------------------------------------------------------
 
 
+def _signing_session() -> SimpleNamespace:
+    return SimpleNamespace(
+        raw=object(),
+        sh=1,
+        has_mechanism=lambda _name: True,
+        has_mechanism_flag=lambda _mechanism, _flag: True,
+    )
+
+
 def _msign_vec(*, result: str, flags: list[str]) -> dict[str, Any]:
     return {
         "_group": {"privateKey": "ab" * 2560},
@@ -141,7 +150,7 @@ def test_mldsa_sign_invalid_privatekey_nonspec_clean_reject_is_xfail(
     ``pytest.xfail.Exception``, not plain-return.  Reproduced provider-generally
     for the three generic clean error codes.
     """
-    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _n: True)
+    rs = _signing_session()
 
     def _import(*_a: Any, **_k: Any) -> int:
         raise CkrAssertionError(f"Unexpected CK_RV; rv={rv}", rv)
@@ -172,7 +181,7 @@ def test_mldsa_sign_invalid_privatekey_spec_reject_is_clean_pass(
     no xfail, no fail.  (Other spec codes in ``_MLDSA_PRIVATE_IMPORT_REJECT_CKRS``
     behave identically; one representative is sufficient here.)
     """
-    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _n: True)
+    rs = _signing_session()
     rv = CKR_ATTRIBUTE_VALUE_INVALID
 
     def _import(*_a: Any, **_k: Any) -> int:
@@ -200,7 +209,7 @@ def test_mldsa_sign_valid_vector_import_crash_codes_still_propagate(
     vector whose import fails is an operability deviation (xfail at worst), and
     must never be silently swallowed as a pass.
     """
-    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _n: True)
+    rs = _signing_session()
 
     def _import(*_a: Any, **_k: Any) -> int:
         raise CkrAssertionError("Unexpected CK_RV", CKR_DEVICE_ERROR)

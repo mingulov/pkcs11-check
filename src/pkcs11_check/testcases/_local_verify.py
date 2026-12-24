@@ -12,17 +12,19 @@ They are intentionally strict:
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NoReturn
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, mldsa, padding, rsa, utils
 
+from pkcs11_check import compliance
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.recipes import verify_single
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKM, CKP_ML_DSA_44, CKP_ML_DSA_65, CKP_ML_DSA_87
+from pkcs11_check.testcases._capability_claims import _enclosing_test_qualname
 from pkcs11_check.testcases._ec_export import MalformedSignature as MalformedSignature  # re-export
 from pkcs11_check.testcases._ec_export import split_raw_ecdsa
 from pkcs11_check.testcases._signature_policy import (
@@ -232,6 +234,13 @@ _ML_DSA_PUBLIC_KEYS: dict[int, type[_MLDSAPublicKey]] = {
     int(CKP_ML_DSA_87): mldsa.MLDSA87PublicKey,
 }
 
+#: Length of a signature in bytes, FIPS 204 table 2.
+_ML_DSA_SIGNATURE_LENGTHS: dict[int, int] = {
+    int(CKP_ML_DSA_44): 2420,
+    int(CKP_ML_DSA_65): 3309,
+    int(CKP_ML_DSA_87): 4627,
+}
+
 
 def ml_dsa_local(
     parameter_set: int, public_key: bytes, data: bytes, sig: bytes, *, is_mu: bool = False
@@ -252,6 +261,54 @@ def ml_dsa_local(
     except UnsupportedAlgorithm:
         return None
     return True
+
+
+def require_ml_dsa_signature(
+    parameter_set: int,
+    public_key: bytes,
+    data: bytes,
+    sig: bytes,
+    *,
+    is_mu: bool = False,
+    label: str,
+    mechanism: str,
+    source: str | None = None,
+    vector_id: str | None = None,
+) -> bool:
+    """Fail unless *sig* is a signature over *data* that *public_key* verifies.
+
+    Returns False if this host has no ML-DSA. Then only the length was judged, and a note
+    in the report of the test says so.
+    """
+
+    def wrong(summary: str) -> NoReturn:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation="C_Sign",
+            mechanism=mechanism,
+            expected="a signature that the public key verifies",
+            actual=f"{len(sig)} bytes",
+            summary=f"{label}: {summary}",
+            source=source,
+            vector_id=vector_id,
+        )
+
+    length = _ML_DSA_SIGNATURE_LENGTHS[int(parameter_set)]
+    if len(sig) != length:
+        wrong(f"the signature has {len(sig)} bytes, and not the {length} of FIPS 204")
+    verified = ml_dsa_local(parameter_set, public_key, data, sig, is_mu=is_mu)
+    if verified is False:
+        wrong("the signature does not verify with the public key")
+    if verified is None:
+        compliance.note(
+            f"{label}: this host has no ML-DSA to verify the signature: only the length was judged",
+            compliance.ComplianceLevel.STANDARD,
+            reference="FIPS 204, table 2",
+            test_id=_enclosing_test_qualname(),
+        )
+    return verified is True
 
 
 def verify_roundtrip(

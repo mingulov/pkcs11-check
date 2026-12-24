@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, fail_as, set_mechanism, set_params
+from pkcs11_check.classification import classify, set_mechanism, set_params
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     import_pqc_private_key,
@@ -23,6 +23,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_SIGN,
+    CKF_SIGN,
     CKK_ML_DSA,
     CKM_ML_DSA,
     CKM_ML_DSA_EXTERNAL_MU,
@@ -35,9 +36,13 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._local_verify import ml_dsa_local
+from pkcs11_check.testcases._local_verify import require_ml_dsa_signature
 from pkcs11_check.testcases._signature_policy import OP_NOT_OPERATIONAL_RVS
-from pkcs11_check.testcases.conftest import is_known_error, reject_or_classify
+from pkcs11_check.testcases.conftest import (
+    is_known_error,
+    reject_or_classify,
+    skip_unless_mechanism_flag,
+)
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
@@ -70,13 +75,6 @@ _MLDSA_PARAM_LABELS: dict[int, str] = {
     CKP_ML_DSA_44: "44",
     CKP_ML_DSA_65: "65",
     CKP_ML_DSA_87: "87",
-}
-
-#: FIPS 204 table 2.
-_SIGNATURE_LENGTHS: dict[int, int] = {
-    CKP_ML_DSA_44: 2420,
-    CKP_ML_DSA_65: 3309,
-    CKP_ML_DSA_87: 4627,
 }
 
 # Only noseed vectors have raw private keys suitable for CKA_VALUE import.
@@ -113,39 +111,27 @@ def _has_flag(vec: dict[str, Any], flags: frozenset[str]) -> bool:
     return bool(flags.intersection(vec.get("flags", [])))
 
 
+def _require_complete(vec_id: str, vec: dict[str, Any]) -> None:
+    """A row that cannot be signed or checked is an error of the data, and not of a module."""
+    if "msg" not in vec and "mu" not in vec:
+        raise ValueError(f"{vec_id}: the row has neither msg nor mu, so there is nothing to sign")
+    if vec["result"] == "valid" and not vec["_group"].get("publicKey"):
+        raise ValueError(f"{vec_id}: a valid row with no public key: its signature is not checked")
+
+
 def _load_sign_vectors() -> list[tuple[str, dict[str, Any]]]:
     vectors = []
     for filename, parameter_set in _MLDSA_SIGN_FILES:
         for vec in _load(filename):
             vec["_parameter_set"] = parameter_set
             vec["_filename"] = filename
-            vectors.append((f"{filename}:tc{vec['tcId']}-{vec['result']}", vec))
+            vec_id = f"{filename}:tc{vec['tcId']}-{vec['result']}"
+            _require_complete(vec_id, vec)
+            vectors.append((vec_id, vec))
     return vectors
 
 
 _ALL_SIGN_VECTORS = _load_sign_vectors()
-
-
-def _check_signature(
-    vec_id: str, vec: dict[str, Any], mechanism: str, data: bytes, sig: bytes, *, is_mu: bool
-) -> None:
-    public_key = bytes.fromhex(vec["_group"]["publicKey"])
-    verified = ml_dsa_local(vec["_parameter_set"], public_key, data, sig, is_mu=is_mu)
-    if verified is None:  # no ML-DSA on this host: at least the length must be right
-        verified = len(sig) == _SIGNATURE_LENGTHS[vec["_parameter_set"]]
-    if not verified:
-        fail_as(
-            "wrong_result",
-            kind="crypto",
-            label=f"ML_DSA:sign:{vec_id}",
-            operation="C_Sign",
-            mechanism=mechanism,
-            expected="a signature that the public key of the vector verifies",
-            actual=f"{len(sig)} bytes",
-            summary=f"{vec_id}: the signature does not verify with the public key of the vector",
-            source=vec.get("_source"),
-            vector_id=vec.get("_vector_id"),
-        )
 
 
 @pytest.mark.parametrize("vec_id,vec", _ALL_SIGN_VECTORS, ids=[v[0] for v in _ALL_SIGN_VECTORS])
@@ -181,6 +167,7 @@ def test_mldsa_sign(vec_id: str, vec: dict[str, Any], p11_module_session: Any) -
         pytest.skip("No private key in vector")
     if not rs.has_mechanism(mech_name):
         pytest.skip(f"the vector has only mu, and the token does not offer CKM_{mech_name}")
+    skip_unless_mechanism_flag(rs, int(mechanism), int(CKF_SIGN))
 
     try:
         priv = import_pqc_private_key(
@@ -221,7 +208,17 @@ def test_mldsa_sign(vec_id: str, vec: dict[str, Any], p11_module_session: Any) -
     try:
         sig = sign_single(rs.raw, rs.sh, priv, mechanism, data)
         if result == "valid":
-            _check_signature(vec_id, vec, f"CKM_{mech_name}", data, sig, is_mu=is_mu)
+            require_ml_dsa_signature(
+                vec["_parameter_set"],
+                bytes.fromhex(group["publicKey"]),
+                data,
+                sig,
+                is_mu=is_mu,
+                label=f"ML_DSA:sign:{vec_id}",
+                mechanism=f"CKM_{mech_name}",
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
+            )
         elif _has_flag(vec, _MLDSA_INVALID_PRIVATE_KEY_FLAGS):
             # The module imported malformed key material AND produced a
             # signature: lenient key validation. No forgery and no
