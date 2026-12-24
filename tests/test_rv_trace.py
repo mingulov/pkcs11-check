@@ -985,3 +985,138 @@ def test_crash_journal_fork_inherits_fd(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(os, "getpid", lambda: 99999999)
     journal.before("C_Encrypt", None, None, None)
     assert jpath.read_text(encoding="utf-8").count("\n") == 2
+
+
+def test_a_trace_that_is_switched_off_leaves_nothing() -> None:
+    raw = _stub_raw({"C_GetSessionInfo": lambda *a: int(CKR_OK)})
+    raw.enable_rv_trace(maxlen=1)
+    raw.C_GetSessionInfo(1, None)
+    raw.C_GetSessionInfo(1, None)
+    raw.disable_rv_trace()
+    raw.C_GetSessionInfo(1, None)
+    assert not raw.rv_trace_enabled
+    assert (raw.rv_trace, raw.rv_trace_dropped) == ([], 0)
+    raw.enable_rv_trace()
+    raw.C_GetSessionInfo(1, None)
+    assert [entry["i"] for entry in raw.rv_trace] == [0]
+
+
+@pytest.mark.parametrize("wanted", [False, True])
+def test_a_reset_point_follows_the_configuration(wanted: bool) -> None:
+    from pkcs11_check import fixtures
+
+    raw = _stub_raw({"C_GetSessionInfo": lambda *a: int(CKR_OK)})
+    raw.enable_rv_trace()  # a test did this
+    raw.C_GetSessionInfo(1, None)
+    config: Any = SimpleNamespace(rv_trace=wanted, rv_trace_compact=2 if wanted else None)
+    fixtures._apply_rv_trace(raw, config)
+    assert raw.rv_trace_enabled is wanted
+    for _ in range(3):
+        raw.C_GetSessionInfo(1, None)
+    assert len(raw.rv_trace) == (2 if wanted else 0)
+    assert raw.rv_trace_dropped == (1 if wanted else 0)
+
+
+def test_a_reset_point_takes_a_fake_without_a_trace() -> None:
+    from pkcs11_check import fixtures
+
+    config: Any = SimpleNamespace(rv_trace=False, rv_trace_compact=None)
+    fixtures._apply_rv_trace(SimpleNamespace(), config)  # type: ignore[arg-type]
+
+
+_TRACE_CONFTEST = """
+from collections import Counter, defaultdict
+from types import SimpleNamespace
+
+import pytest
+
+from pkcs11_check import fixtures
+from pkcs11_check.raw.api import RawPKCS11
+
+
+@pytest.fixture(scope="session")
+def p11_module():
+    raw = object.__new__(RawPKCS11)
+    raw._funcs = {"C_GetSessionInfo": lambda *a: 0, "C_CloseSession": lambda *a: 0}
+    raw._lib = None
+    raw._call_log = defaultdict(int)
+    raw._call_log_ok = defaultdict(int)
+    raw._used_mechanisms = set()
+    raw._mechanism_counts = Counter()
+    raw._rv_trace = None
+    raw._rv_trace_total = 0
+    return SimpleNamespace(raw=raw)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_session(monkeypatch):
+    monkeypatch.setattr(
+        fixtures, "_open_or_reinit", lambda module, config, **_kwargs: (module.raw, 1, 0, False)
+    )
+"""
+
+_TRACE_TESTS = """
+import pytest
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_switches_it_on(p11_raw_session, fails):
+    p11_raw_session.raw.enable_rv_trace()
+    p11_raw_session.raw.C_GetSessionInfo(1, None)
+    assert not fails
+
+
+def test_b_uses_the_module_only(p11_module):
+    p11_module.raw.C_GetSessionInfo(1, None)
+    assert False
+
+
+def test_c_has_a_session(p11_raw_session):
+    p11_raw_session.raw.C_GetSessionInfo(1, None)
+    p11_raw_session.raw.C_GetSessionInfo(1, None)
+    assert False
+"""
+
+
+@pytest.mark.parametrize(
+    ("option", "in_b", "in_c"),
+    [((), None, None), (("--p11-rv-trace",), 1, 2), (("--p11-rv-trace-compact=1",), 1, 1)],
+)
+def test_the_trace_of_one_test_ends_with_it(
+    tmp_path: Path, option: tuple[str, ...], in_b: int | None, in_c: int | None
+) -> None:
+    folder = tmp_path / "src" / "pkcs11_check" / "testcases"
+    folder.mkdir(parents=True)
+    (folder / "conftest.py").write_text(_TRACE_CONFTEST, encoding="utf-8")
+    test_file = folder / "test_trace_of_one_test.py"
+    test_file.write_text(_TRACE_TESTS, encoding="utf-8")
+    log = tmp_path / "report.jsonl"
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", "-o", "addopts="]
+    command += ["--report-log", str(log), "--p11-module", str(tmp_path / "none.so"), *option]
+    proc = subprocess.run(
+        [*command, str(test_file)],
+        cwd=Path(__file__).resolve().parents[1],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+        encoding="utf-8",
+    )
+    assert "3 failed, 1 passed" in proc.stdout, proc.stdout
+    traces: dict[str, list[list[str]]] = {}
+    for line in log.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        if record.get("$report_type") != "TestReport":
+            continue
+        name = record["nodeid"].split("::")[-1]
+        for key, value in record["user_properties"]:
+            if key == "pkcs11_rv_trace":
+                traces.setdefault(name, []).append([entry["fn"] for entry in value])
+    own = ["C_GetSessionInfo"]
+    assert traces["test_a_switches_it_on[False]"] == [own]  # with the teardown
+    assert own in traces["test_a_switches_it_on[True]"]  # with the failure
+    for name, calls in (("test_b_uses_the_module_only", in_b), ("test_c_has_a_session", in_c)):
+        if calls is None:
+            assert name not in traces
+        else:
+            assert max(len(trace) for trace in traces[name]) >= calls
