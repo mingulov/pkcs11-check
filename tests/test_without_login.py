@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import ctypes
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -554,6 +555,7 @@ def test_a_probe_process_and_its_parent_agree(
     token = Token()
     parameters = SimpleNamespace(module_path="m.so", slot_id=None, extra={})
     monkeypatch.setenv(without_login.NO_PIN_ENV, "1")
+    monkeypatch.setattr(sys, "argv", ["the probe", "its parameters"])
     monkeypatch.setattr(session.ProbeParams, "load", lambda _path: parameters)
     monkeypatch.setattr(session.RawPKCS11, "from_lib", lambda _path, **_options: token.raw)
     monkeypatch.setattr(session.atexit, "register", lambda *_a, **_k: None)
