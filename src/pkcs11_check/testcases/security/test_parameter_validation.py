@@ -90,11 +90,9 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_SIZE_RANGE,
-    CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_SIGNATURE_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -110,7 +108,6 @@ from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
-    is_known_error,
     reject_or_classify,
     xfail_if_known_ckr,
 )
@@ -131,19 +128,8 @@ _WEAK_PARAM_REJECT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-# CKRs that a module may legitimately return when refusing to *generate* a
-# key shape required by a security probe (e.g. some modules rejecting session RSA
-# keys with restrictive attribute policy). The probe targets weak/insecure
-# *operation* parameters, not keygen support; if keygen itself is not
-# operational, the probe is a missing-capability ``skip``, not a ``fail``.
-_KEYGEN_CAPABILITY_REJECT_RVS = (
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_TEMPLATE_INCONSISTENT,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_MECHANISM_INVALID,
-    CKR_KEY_SIZE_RANGE,
-)
+# A refused key pair is not judged in the tests below: the mechanism is listed and the
+# request is valid, so the common rule judges it (see testcases/_unjudged_refusal.py).
 
 # ---------------------------------------------------------------------------
 # GCM tag size validation
@@ -662,18 +648,13 @@ class TestPssSaltLength:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("SHA256_RSA_PKCS_PSS"):
             pytest.skip("SHA256_RSA_PKCS_PSS not supported")
-        try:
-            pub, priv = gen_rsa_keypair(
-                rs.raw,
-                rs.sh,
-                2048,
-                private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
-                public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
-            )
-        except AssertionError as exc:
-            if is_known_error(exc, _KEYGEN_CAPABILITY_REJECT_RVS):
-                pytest.skip(f"RSA keygen for PSS zero-salt probe not operational: {exc}")
-            raise
+        pub, priv = gen_rsa_keypair(
+            rs.raw,
+            rs.sh,
+            2048,
+            private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
+            public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
+        )
         try:
             pss = mech_pss(
                 CKM_SHA256_RSA_PKCS_PSS,
@@ -775,18 +756,13 @@ class TestPssSaltLength:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("SHA256_RSA_PKCS_PSS"):
             pytest.skip("SHA256_RSA_PKCS_PSS not supported")
-        try:
-            pub, priv = gen_rsa_keypair(
-                rs.raw,
-                rs.sh,
-                2048,
-                private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
-                public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
-            )
-        except AssertionError as exc:
-            if is_known_error(exc, _KEYGEN_CAPABILITY_REJECT_RVS):
-                pytest.skip(f"RSA keygen for PSS excessive-salt probe not operational: {exc}")
-            raise
+        pub, priv = gen_rsa_keypair(
+            rs.raw,
+            rs.sh,
+            2048,
+            private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
+            public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
+        )
         try:
             # max sLen = 256 - 32 - 2 = 222 for 2048-bit RSA / SHA-256
             pss = mech_pss(
@@ -1014,17 +990,12 @@ class TestEcPointValidation:
             pytest.skip("ECDH1_DERIVE not supported")
 
         curve_oid = encode_named_curve_parameters("secp256r1")
-        try:
-            pub, priv = gen_ec_keypair(
-                rs.raw,
-                rs.sh,
-                curve_oid,
-                private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
-            )
-        except AssertionError as exc:
-            if is_known_error(exc, _KEYGEN_CAPABILITY_REJECT_RVS):
-                pytest.skip(f"EC keygen for invalid-point probe not operational: {exc}")
-            raise
+        pub, priv = gen_ec_keypair(
+            rs.raw,
+            rs.sh,
+            curve_oid,
+            private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
+        )
         try:
             # Validate the provider's conventional point before selecting the raw
             # form advertised by CKM_ECDH1_DERIVE. The crafted invalid bytes below
@@ -1127,21 +1098,16 @@ class TestEcPointValidation:
         priv = 0
         derived = 0
         try:
-            try:
-                pub, priv = gen_keypair(
-                    rs.raw,
-                    rs.sh,
-                    CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
-                    pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
-                    priv_base=[],
-                    public_attrs={CKA_TOKEN: False},
-                    private_attrs={CKA_SENSITIVE: True, CKA_TOKEN: False, CKA_DERIVE: True},
-                    pub_skip={CKA_EC_PARAMS},
-                )
-            except AssertionError as exc:
-                if is_known_error(exc, _KEYGEN_CAPABILITY_REJECT_RVS):
-                    pytest.skip(f"{curve_name} keygen not operational: {exc}")
-                raise
+            pub, priv = gen_keypair(
+                rs.raw,
+                rs.sh,
+                CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
+                pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
+                priv_base=[],
+                public_attrs={CKA_TOKEN: False},
+                private_attrs={CKA_SENSITIVE: True, CKA_TOKEN: False, CKA_DERIVE: True},
+                pub_skip={CKA_EC_PARAMS},
+            )
 
             reject_exc: CkrAssertionError | None = None
             try:
@@ -1295,18 +1261,13 @@ class TestRsaOaepSha1Mgf:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("RSA_PKCS_OAEP"):
             pytest.skip("RSA_PKCS_OAEP not supported")
-        try:
-            pub, priv = gen_rsa_keypair(
-                rs.raw,
-                rs.sh,
-                2048,
-                public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
-                private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
-            )
-        except AssertionError as exc:
-            if is_known_error(exc, _KEYGEN_CAPABILITY_REJECT_RVS):
-                pytest.skip(f"RSA keygen for OAEP-SHA1 probe not operational: {exc}")
-            raise
+        pub, priv = gen_rsa_keypair(
+            rs.raw,
+            rs.sh,
+            2048,
+            public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
+            private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
+        )
         try:
             oaep = mech_oaep(
                 CKM_RSA_PKCS_OAEP,
@@ -1357,18 +1318,13 @@ class TestRsaPssMd5Hash:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("RSA_PKCS_PSS"):
             pytest.skip("RSA_PKCS_PSS not supported")
-        try:
-            pub, priv = gen_rsa_keypair(
-                rs.raw,
-                rs.sh,
-                2048,
-                private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
-                public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
-            )
-        except AssertionError as exc:
-            if is_known_error(exc, _KEYGEN_CAPABILITY_REJECT_RVS):
-                pytest.skip(f"RSA keygen for PSS probe not operational: {exc}")
-            raise
+        pub, priv = gen_rsa_keypair(
+            rs.raw,
+            rs.sh,
+            2048,
+            private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
+            public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
+        )
         try:
             # MD5 hash with SHA-256 MGF -- intentionally mismatched
             # to specifically test whether MD5 hash is accepted
