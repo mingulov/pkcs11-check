@@ -8,7 +8,9 @@ every vector.
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Callable
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -578,12 +580,28 @@ def test_requests_are_told_apart_and_keys_are_not_kept() -> None:
     assert labels[0] == labels[1] and len(set(labels)) == 3
 
 
-def test_every_way_to_run_announces_what_the_token_refused() -> None:
+@pytest.mark.parametrize("way", ["one process", "resumed, completed", "resumed, pending"])
+def test_every_way_to_run_announces_what_the_token_refused(
+    way: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """Whoever writes provisioning.json also tells the reader of the run about it."""
-    from pkcs11_check.cli import test_cmd
-    from pkcs11_check.core import file_runner
+    from pkcs11_check.cli.test_cmd import _assemble_json_artifacts_from_jsonl
+    from tests import test_file_runner as runs
 
-    for module, ways in ((test_cmd, 1), (file_runner, 2)):
-        text = Path(str(module.__file__)).read_text(encoding="utf-8")
-        assert text.count("provisioning_path.write_text(") == ways
-        assert text.count('announce_provisioning(provisioning_data["totals"])') == ways
+    refusals = {"$report_type": "ProvisioningReport", "by_class": {"secret": {"refused_import": 3}}}
+    records = [*runs._resume_new_unit_records("test_a.py"), refusals]
+    if way == "one process":
+        raw = tmp_path / "raw.jsonl"
+        raw.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+        _assemble_json_artifacts_from_jsonl(raw, str(tmp_path / "results.json"), {})
+    else:
+        shard = runs._resume_shard_setup(tmp_path, monkeypatch, pending=way.endswith("pending"))
+        runs._write_unit_report_record_cache(shard["state_file"], "test_a.py", records)
+        runs._resume_run(shard, StringIO())
+
+    written = json.loads((tmp_path / "provisioning.json").read_text(encoding="utf-8"))
+    assert written["totals"]["refused_import"] == 3
+    assert "The token refused 3 key or object imports" in " ".join(capsys.readouterr().err.split())
