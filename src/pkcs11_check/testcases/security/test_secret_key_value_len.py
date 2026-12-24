@@ -18,10 +18,12 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_KEY_INDIGESTIBLE,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
@@ -60,6 +62,29 @@ def _parse_prefixed_int(output: str, prefix: str) -> int:
         if line.startswith(prefix):
             return int(line.removeprefix(prefix), 0)
     raise AssertionError(f"Missing {prefix!r} line in subprocess output: {output[-300:]}")
+
+
+def _judge_length(
+    stdout: str,
+    context: str,
+    operation: str,
+    *others: int,
+    mechanism: str | None = None,
+    allow_ok: bool = True,
+) -> None:
+    """Judge the answer to a template with an impossible key length.
+
+    A module may accept it and give the key its real length: the probe reads that back.
+    ``others`` are codes that also fit this function.
+    """
+    classify_negative_rv(
+        _parse_prefixed_int(stdout, "TARGET_RV:"),
+        (*_VALUE_LEN_REJECT_RVS, *others),
+        label=context,
+        allow_ok=allow_ok,
+        operation=operation,
+        mechanism=mechanism,
+    )
 
 
 class TestCreateObjectSecretKeyValueLen:
@@ -158,6 +183,7 @@ class TestExistingSecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        _judge_length(result.stdout, context, "C_CopyObject", CKR_ATTRIBUTE_READ_ONLY)
 
     def test_set_secret_key_oversized_value_len_does_not_crash(
         self,
@@ -193,6 +219,7 @@ class TestExistingSecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        _judge_length(result.stdout, context, "C_SetAttributeValue", CKR_ATTRIBUTE_READ_ONLY)
 
 
 class TestDigestKeySecretKeyValueLen:
@@ -236,6 +263,13 @@ class TestDigestKeySecretKeyValueLen:
             result.stdout,
             result.stderr,
             context=context,
+        )
+        _judge_length(
+            result.stdout,
+            context,
+            "C_DigestKey",
+            CKR_KEY_INDIGESTIBLE,
+            mechanism="CKM_SHA256",
         )
 
 
@@ -283,6 +317,7 @@ class TestUnwrapSecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        _judge_length(result.stdout, context, "C_UnwrapKey", mechanism="CKM_AES_ECB")
 
 
 class TestGenerateKeySecretKeyValueLen:
@@ -431,4 +466,11 @@ class TestDeriveKeySecretKeyValueLen:
             result.stdout,
             result.stderr,
             context=context,
+        )
+        _judge_length(
+            result.stdout,
+            context,
+            "C_DeriveKey",
+            mechanism="CKM_HKDF_DERIVE",
+            allow_ok=output_value_len != _ULONG_MAX,
         )

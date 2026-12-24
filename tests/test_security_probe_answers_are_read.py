@@ -13,6 +13,7 @@ from pkcs11_check.testcases._probes import ffi_null_pointer as pin_probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.security import test_ffi_length_boundary as length
 from pkcs11_check.testcases.security import test_ffi_null_pointer as pointer
+from pkcs11_check.testcases.security import test_secret_key_value_len as value_len
 from tests._skip_assert import assert_runs, assert_xfails
 
 NO_SKIP_OR_XFAIL = True
@@ -105,3 +106,64 @@ def test_probe_tells_the_pin_path_after_an_accepted_login(
         "protected_path=0",
         f"rv={int(t.CKR_ARGUMENTS_BAD)}",
     ]
+
+
+def _value_len(case: str) -> None:
+    existing = value_len.TestExistingSecretKeyValueLen()
+    if case == "copy":
+        existing.test_copy_secret_key_with_oversized_value_len_does_not_crash(_CFG)
+    elif case == "set":
+        existing.test_set_secret_key_oversized_value_len_does_not_crash(_CFG)
+    elif case == "digest":
+        digest = value_len.TestDigestKeySecretKeyValueLen()
+        digest.test_digest_key_after_oversized_value_len_import_does_not_crash(_RS, _CFG)
+    elif case == "unwrap":
+        unwrap = value_len.TestUnwrapSecretKeyValueLen()
+        unwrap.test_aes_ecb_unwrap_oversized_value_len_does_not_crash(_RS, _CFG)
+    else:
+        size = 255 * 32 if case == "derive-max" else value_len._ULONG_MAX
+        derive = value_len.TestDeriveKeySecretKeyValueLen()
+        derive.test_hkdf_derive_max_output_value_len_does_not_crash(_RS, _CFG, size)
+
+
+_CASES = ("copy", "set", "digest", "unwrap", "derive-max", "derive-impossible")
+
+
+@pytest.mark.parametrize("case", _CASES)
+def test_impossible_key_length_refused(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    _answer(monkeypatch, value_len, f"TARGET_RV:0x{int(t.CKR_ATTRIBUTE_VALUE_INVALID):08x}\n")
+    assert_runs(_value_len, case)
+    assert classification.get_records() == []
+
+
+@pytest.mark.parametrize("case", ["copy", "set"])
+def test_length_of_a_key_that_exists_is_read_only(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    _answer(monkeypatch, value_len, f"TARGET_RV:0x{int(t.CKR_ATTRIBUTE_READ_ONLY):08x}\n")
+    assert_runs(_value_len, case)
+    assert classification.get_records() == []
+
+
+@pytest.mark.parametrize("case", _CASES)
+def test_impossible_key_length_with_another_answer(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    _answer(monkeypatch, value_len, f"TARGET_RV:0x{int(t.CKR_PIN_EXPIRED):08x}\n")
+    assert_xfails(_value_len, case)
+    for stdout in ("TARGET_RV:0x00001234\n", ""):
+        _answer(monkeypatch, value_len, stdout)
+        with pytest.raises((AssertionError, pytest.fail.Exception)):
+            _value_len(case)
+
+
+@pytest.mark.parametrize("case", _CASES)
+def test_impossible_key_length_accepted(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """A key that can exist passes. No module can give 2**32 - 1 bytes of HKDF output."""
+    _answer(monkeypatch, value_len, "TARGET_RV:0x00000000\n")
+    if case != "derive-impossible":
+        assert_runs(_value_len, case)
+        return
+    with pytest.raises(pytest.fail.Exception):
+        _value_len(case)
+    assert classification.get_records()[-1].reason == "accepted_invalid"
