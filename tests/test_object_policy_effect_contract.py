@@ -3378,6 +3378,40 @@ def test_qc4a_wrap_excluded_completion_locally_proved_still_fails() -> None:
     _assert_cleaned_up(fake)
 
 
+def _refuses_its_own_length(fake: _PolicyFake, function: str, nth: int) -> None:
+    """The ``nth`` output of ``function`` is reported one byte too short and then refused."""
+    real = getattr(fake, function)
+    queries = 0
+
+    def call(*args: Any) -> int:
+        nonlocal queries
+        *_rest, out, out_len = args
+        if out is None:
+            queries += 1
+            rv = int(real(*args))
+            if queries == nth:
+                _fill_ulong(out_len, 15)
+            return rv
+        return int(CKR_BUFFER_TOO_SMALL) if queries == nth else int(real(*args))
+
+    setattr(fake, function, call)
+
+
+@pytest.mark.parametrize("leg", ["included", "excluded"])
+@pytest.mark.parametrize("function", ["C_WrapKey", "C_Encrypt", "C_Decrypt"])
+def test_qc4a_refused_buffer_of_the_reported_length_fails(leg: str, function: str) -> None:
+    """The module said how long the output is, so this is not a function it does not offer."""
+    for nth in (1, 2) if leg == "included" else (1,):
+        C.clear()
+        fake = _PolicyFake()
+        _refuses_its_own_length(fake, function, nth)
+        _run_must_fail(_qc4a_wrap, _rs(fake), leg, "classic")
+        record = _assert_fail_record("self_contradiction", "metadata")
+        assert record.operation == function
+        assert "length that the module reported" in (record.summary or "")
+        _assert_cleaned_up(fake)
+
+
 def test_qc4a_wrap_setup_import_refused_voids() -> None:
     fake = _PolicyFake(create_script=[_FUNCTION_FAILED])
     assert_xfails(_qc4a_wrap, _rs(fake), "included", "classic")
