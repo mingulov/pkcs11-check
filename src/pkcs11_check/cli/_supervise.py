@@ -42,14 +42,14 @@ def run_main(app: Callable[[], Any]) -> None:
     raw = os.environ.pop(RUN_ENV, "")  # not for the processes that the run starts
     if not raw:
         _Role.program = True
-        app()
+        _call(app)
         return
     _Role.folder = folder = Path(raw)
     _end_with_parent()
     _take_one_interrupt()
     code = 1
     try:
-        app()
+        _call(app)
         code = 0
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
@@ -57,6 +57,24 @@ def run_main(app: Callable[[], Any]) -> None:
     finally:
         with contextlib.suppress(OSError):
             (folder / _RUNNING).rename(folder / f"{_EXIT}{code}")
+
+
+def _call(app: Callable[[], Any]) -> None:
+    """Call the program. An error of the operating system ends it with its reason, not a traceback.
+
+    A full disk or a missing permission is nothing that a reader of our code could explain. The
+    notes of the error say what it means for the run.
+    """
+    try:
+        app()
+    except OSError as exc:
+        from rich.console import Console
+
+        console = Console(stderr=True)
+        with contextlib.suppress(OSError):  # it can be this output that is gone
+            for line in (f"Error: {exc}", *getattr(exc, "__notes__", ())):
+                console.print(line, markup=False, highlight=False, soft_wrap=True)
+        raise SystemExit(1) from None
 
 
 def can_supervise() -> bool:
