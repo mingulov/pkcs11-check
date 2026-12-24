@@ -14,8 +14,10 @@ _BROAD_JOBS = {
     "smoke-windows": ("windows-latest", "-v"),
 }
 #: Each file stays whole and in order on one process; a lost process is never replaced.
-#: A test that hangs prints its stack before the 60 s timeout ends its process.
-_PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=50"
+#: A test that hangs prints its stack shortly before its own time limit (tests/_stack_dump.py).
+#: No ``faulthandler_timeout``: its watchdog reads frames without the GIL and can crash a
+#: busy test, which a test with a longer limit of its own is after 50 s.
+_PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0"
 #: Lanes that run the suite in two parts side by side. macOS runners are scarce: one job.
 _IN_PARTS = ("meta-tests", "meta-tests-ascii-locale", "smoke-windows")
 _PART = "--ci-part=${{ matrix.part }}/2"

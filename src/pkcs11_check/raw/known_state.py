@@ -119,6 +119,11 @@ def made_by(handle: int) -> str | None:
     return origin if isinstance(origin, str) else None
 
 
+def made_here(handle: int) -> bool:
+    """Whether a call of this process made the object of ``handle``."""
+    return handle in _key_sessions
+
+
 def forget_key(handle: int) -> None:
     """What was known about the key of ``handle`` is no longer true."""
     key_facts.pop(handle, None)

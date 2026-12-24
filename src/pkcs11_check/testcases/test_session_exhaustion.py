@@ -23,6 +23,7 @@ from pkcs11_check import classification
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.bootstrap import (
     login_user,
+    usual_flags,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -45,7 +46,6 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_PIN_LEN_RANGE,
     CKR_SESSION_COUNT,
-    CKR_TOKEN_WRITE_PROTECTED,
     CKU_USER,
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
@@ -67,7 +67,7 @@ def _open_another(raw: Any, slot_id: int) -> tuple[int, int]:
     try:
         return raw_open_session(raw, slot_id, _READ_WRITE), _READ_WRITE
     except CkrAssertionError as exc:
-        if exc.rv not in (int(CKR_SESSION_COUNT), int(CKR_TOKEN_WRITE_PROTECTED)):
+        if exc.rv != int(CKR_SESSION_COUNT):
             raise
     return raw_open_session(raw, slot_id, _READ_ONLY), _READ_ONLY
 
@@ -876,15 +876,13 @@ class TestAdvertisedSessionLimits:
                     try:
                         handle = raw_open_session(rs.raw, rs.slot_id, flags)
                     except CkrAssertionError as exc:
-                        if exc.rv == int(CKR_TOKEN_WRITE_PROTECTED) and flags == _READ_WRITE:
-                            # Only read-only sessions exist here, so only their limit counts.
-                            flags, read_only_refused = _READ_ONLY, True
-                            policy = policy._replace(max_rw=None)
-                            continue
                         refused_rv = exc.rv
                         break
                     owned.append((handle, "saturation"))
                     own_opens += 1
+                if usual_flags(rs.slot_id) == _READ_ONLY:
+                    # The token is write-protected: only the limit of its read-only sessions counts.
+                    policy, read_only_refused = policy._replace(max_rw=None), True
                 reread, reread_rv = _read_session_policy(rs.raw, rs.slot_id)
                 total_now = reread.ambient_total if reread is not None else None
                 rw_now = reread.ambient_rw if reread is not None else None

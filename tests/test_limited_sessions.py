@@ -215,6 +215,20 @@ def test_the_limit_of_a_write_protected_token_is_judged(monkeypatch: pytest.Monk
         _run(monkeypatch, LimitedToken(4, 0, says=(9, 0), fixture_rw=False), name)
 
 
+def test_only_the_limit_for_read_only_sessions_counts_on_a_write_protected_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    judged: list[dict[str, Any]] = []
+    monkeypatch.setattr(tse, "_judge_session_exhaustion", lambda **seen: judged.append(seen))
+    name = "test_session_limit_matches_advertised_maxima"
+    for _ in range(2):  # found out in the test, and known before
+        token = LimitedToken(4, 0, says=(UNKNOWN, 1), fixture_rw=False)
+        _run(monkeypatch, token, name)
+        assert (judged[-1]["policy"].max_rw, judged[-1]["read_only_refused"]) == (None, True)
+        assert judged[-1]["own_opens"] == 3
+    assert token.opens == 4, "a known write protection costs no further call"
+
+
 def test_limit_with_another_clean_code_is_an_expected_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -28,6 +28,11 @@ from tests._lost_worker_guard import (  # noqa: F401 -- pytest finds these hooks
     pytest_testnodeready_lost_worker,
     pytest_unconfigure_worker_error,
 )
+from tests._stack_dump import (  # noqa: F401 -- pytest finds these hooks by name
+    pytest_configure_stack_dump,
+    pytest_runtest_protocol_stack_dump,
+    pytest_unconfigure_stack_dump,
+)
 from tests._worker_temp import use_own_temp_root
 
 if TYPE_CHECKING:
@@ -109,13 +114,14 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _every_fake_module_is_new() -> None:
     """What one test's fake module accepted says nothing about the next one."""
-    from pkcs11_check.raw import known_state, rv
+    from pkcs11_check.raw import known_state, rv, write_protection
     from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
     from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
     from pkcs11_check.testcases._well_formed import reset_well_formed_cache
 
     known_state.forget_everything()
+    write_protection.forget_everything()
     rv.ever_accepted.clear()
     rv.share_accepted(None)
     reset_import_negotiation_cache()

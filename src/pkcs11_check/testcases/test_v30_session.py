@@ -24,6 +24,7 @@ from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     login_user_with_name,
     logout_quietly,
+    usual_flags,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -54,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
+    CKS_RO_PUBLIC_SESSION,
     CKS_RW_PUBLIC_SESSION,
     CKU_CONTEXT_SPECIFIC,
     CKU_USER,
@@ -666,7 +668,10 @@ class TestLoginLogoutCycle:
                 destroy_quietly(rs.raw, sh2, key)
 
                 logout_after_login(rs, sh2)
-                require_state(rs, sh2, (int(CKS_RW_PUBLIC_SESSION),), label="state after C_Logout")
+                # sh2 is of the kind that this token gives to every test.
+                writes = usual_flags(rs.slot_id) & CKF_RW_SESSION
+                public = CKS_RW_PUBLIC_SESSION if writes else CKS_RO_PUBLIC_SESSION
+                require_state(rs, sh2, (int(public),), label="state after C_Logout")
         finally:
             close_session_quietly(rs.raw, sh2)
 
@@ -783,7 +788,6 @@ def _run_cancel_after_digest_probe(p11_config: Any, *, cancel_flags: int) -> tup
             "cancel_flags": cancel_flags,
         },
         pin=pin_from_config(p11_config),
-        timeout=15,
         coverage="raw",
         interface=getattr(p11_config, "interface", "auto"),
     )

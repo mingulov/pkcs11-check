@@ -573,7 +573,7 @@ def _create_hkdf_data_base_key(rs: RawSession) -> int:
             inherit_mechanism=False,
             spec_ref=_HKDF_CREATE_REF,
             expected="non-zero object handle",
-            actual=handle,
+            actual=f"object handle {handle}",
             summary="CKM_HKDF_DATA base-key provisioning returned a zero handle",
             detail=_hkdf_provenance(
                 producer_operation="C_CreateObject",
@@ -707,7 +707,7 @@ def _derive_hkdf(rs: RawSession, entry: MechEntry) -> None:
                 _HKDF_CREATE_REF if is_data else "PKCS#11 v3.2 · C_GenerateKey · CKM_HKDF_KEY_GEN"
             ),
             expected="non-zero object handle",
-            actual=base_key,
+            actual=f"object handle {base_key}",
             summary=f"{entry.mech_name}: base-key provisioning returned a zero handle",
             detail=_hkdf_provenance(
                 producer_operation="C_CreateObject" if is_data else "C_GenerateKey",
@@ -763,7 +763,7 @@ def _derive_hkdf(rs: RawSession, entry: MechEntry) -> None:
                     inherit_mechanism=False,
                     spec_ref=f"PKCS#11 v3.2 · C_DeriveKey · {entry.mech_name}",
                     expected="non-zero object handle",
-                    actual=derived_key,
+                    actual=f"object handle {derived_key}",
                     summary=f"{entry.mech_name}: CKR_OK returned a zero derived-object handle",
                     detail=_hkdf_provenance(
                         producer_operation="C_DeriveKey",
@@ -963,7 +963,7 @@ def _require_nonzero_base_handle(handle: int, keygen_mech: CKM) -> None:
         operation="C_GenerateKey",
         mechanism=mechanism_name,
         expected="non-zero object handle",
-        actual=handle,
+        actual=f"object handle {handle}",
         summary=f"{mechanism_name}: CKR_OK returned a zero derive base-key handle",
     )
 
@@ -1162,7 +1162,7 @@ def _derive_cipher_encrypt_data(
                 operation="C_DeriveKey",
                 mechanism=entry.mech_name,
                 expected="non-zero object handle",
-                actual=derived_key,
+                actual=f"object handle {derived_key}",
                 summary=f"{entry.mech_name}: CKR_OK returned a zero derived-key handle",
             )
         _check_cipher_derived_value_shape(

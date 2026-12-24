@@ -797,7 +797,7 @@ class TestDecapsulateKeyErrors:
                     label="C_EncapsulateKey:ML-KEM staging ciphertext length",
                     operation="C_EncapsulateKey",
                     mechanism="CKM_ML_KEM",
-                    actual=int(stage_len.value),
+                    actual=f"{stage_len.value} bytes",
                     summary="Staging encapsulate reported an implausible ciphertext length",
                     detail={
                         "handle_after": stage_handle,

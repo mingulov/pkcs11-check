@@ -83,7 +83,7 @@ def _external_tool_interop_enabled() -> bool:
 def _run(
     cmd: list[str],
     env: dict[str, str] | None = None,
-    timeout: int = 30,
+    timeout: int | None = None,
     input_text: str | None = None,
 ) -> tuple[int, str, str]:
     """Run a command with argv isolation, return (exitcode, stdout, stderr)."""
@@ -200,7 +200,6 @@ class TestP11KitProxy:
         result = run_probe(
             "p11kit_proxy_load",
             {"module_path": str(proxy_path)},
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

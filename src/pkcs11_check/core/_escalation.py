@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from rich.console import Console
+from rich.markup import escape
 
 from pkcs11_check.core._crash_classify import (
     _analyze_report_jsonl as _analyze_report_jsonl,
@@ -414,12 +415,13 @@ def _promote_crashing_unit(
 
     if unit_granularity == "file":
         console.print(
-            f"[yellow]Adaptive isolation:[/yellow] {unit} {status}; "
+            f"[yellow]Adaptive isolation:[/yellow] {escape(unit)} {status}; "
             "future auto runs will promote this file to per-test isolation."
         )
     else:
         console.print(
-            f"[yellow]Adaptive isolation:[/yellow] recorded crashing test {unit} after {status}."
+            f"[yellow]Adaptive isolation:[/yellow] recorded crashing test "
+            f"{escape(unit)} after {status}."
         )
 
 
@@ -546,7 +548,7 @@ def _limit_remaining_units_for_file(
     )
     console.print(
         "[yellow]Adaptive isolation:[/yellow] "
-        f"reached the per-file crash limit for {Path(unit.split('::', 1)[0]).name} "
+        f"reached the per-file crash limit for {escape(Path(unit.split('::', 1)[0]).name)} "
         f"({crash_count}/{max_crashes_per_file}); "
         f"skipping {len(limited_units)} remaining test units from that file."
     )
@@ -606,7 +608,8 @@ def _escalate_current_file(
         )
     except ValueError as exc:
         console.print(
-            f"[yellow]Adaptive isolation:[/yellow] failed to collect tests for {unit}: {exc}"
+            f"[yellow]Adaptive isolation:[/yellow] failed to collect tests for "
+            f"{escape(unit)}: {exc}"
         )
         return []
 
@@ -642,7 +645,7 @@ def _escalate_current_file(
     )
     if additions:
         console.print(
-            f"[yellow]Adaptive isolation:[/yellow] escalating {unit} to per-test isolation "
+            f"[yellow]Adaptive isolation:[/yellow] escalating {escape(unit)} to per-test isolation "
             f"for the rest of this run ({len(additions)} units)."
         )
     return additions

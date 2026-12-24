@@ -255,23 +255,27 @@ def test_join_workers_shared_deadline_never_sticks_healthy_siblings(
 def test_join_workers_wall_time_bounded_for_stuck_threads(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Live proof through the real loop: 4 stuck threads cost ~2 slices."""
+    """Live proof through the real loop: 4 stuck threads cost one bound and one grace."""
     monkeypatch.setattr(child_probe, "JOIN_BOUND_SECONDS", 0.2)
     monkeypatch.setattr(child_probe, "REJOIN_GRACE_SECONDS", 0.2)
+    waits: list[float] = []
+
+    class _Counted(threading.Thread):
+        def join(self, timeout: float | None = None) -> None:
+            assert timeout is not None
+            waits.append(timeout)
+            super().join(timeout)
+
     release = threading.Event()  # never set: every thread stays stuck
-    threads = [
-        threading.Thread(target=release.wait, daemon=True, name=f"flive-w{i}") for i in range(4)
-    ]
+    threads = [_Counted(target=release.wait, daemon=True, name=f"flive-w{i}") for i in range(4)]
     for thread in threads:
         thread.start()
-    start = time.monotonic()
     stuck = _join_workers(threads)
-    elapsed = time.monotonic() - start
     assert sorted(stuck) == [f"flive-w{i}" for i in range(4)]
     assert "THREAD_TIMEOUT:" in capsys.readouterr().out
-    # Serial joins need 4 x (0.2 + 0.2) = 1.6 s minimum; a shared deadline
-    # needs ~0.4 s. Either side has 2x+ margin against scheduling jitter.
-    assert elapsed < 1.0
+    # Serial joins ask for 4 x (0.2 + 0.2) = 1.6 s, a shared deadline for 0.4 s at most.
+    # The sum of what was asked for does not depend on how busy the machine is.
+    assert sum(waits) <= 0.4 + 0.01
 
 
 def test_join_workers_healthy_threads_join_without_timeout(
@@ -294,11 +298,16 @@ def test_join_workers_late_join_within_grace_returns_clean(
 ) -> None:
     """Control: a miss on the first pass that joins in grace is not stuck."""
     monkeypatch.setattr(child_probe, "JOIN_BOUND_SECONDS", 0.15)
-    monkeypatch.setattr(child_probe, "REJOIN_GRACE_SECONDS", 2.0)
+    monkeypatch.setattr(child_probe, "REJOIN_GRACE_SECONDS", 20.0)
     release = threading.Event()
-    thread = threading.Thread(
-        target=lambda: release.wait(timeout=0.4), daemon=True, name="flive-w0"
-    )
+    thread = threading.Thread(target=release.wait, daemon=True, name="flive-w0")
+    say = child_probe._say
+
+    def missed(line: str) -> None:
+        say(line)
+        release.set()  # the worker ends after the first pass has missed it, not at a set time
+
+    monkeypatch.setattr(child_probe, "_say", missed)
     thread.start()
     assert _join_workers([thread]) == []
     assert "THREAD_TIMEOUT:flive-w0" in capsys.readouterr().out

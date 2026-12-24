@@ -19,6 +19,7 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check._plugin_state import (
     _TEARDOWN_FINALIZED as _TEARDOWN_FINALIZED,
 )
+from pkcs11_check.core import child_progress
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.cleanup_evidence import (
     KIND_MODULE_FINALIZE,
@@ -90,6 +91,7 @@ def _finalize_on_teardown(config: pytest.Config, raw: Any) -> str | None:
     def _on_alarm(_signum: int, _frame: Any) -> None:
         raise _TeardownFinalizeTimeoutError
 
+    child_progress.note_after_tests()
     # FW2: durable intent BEFORE the native call; the outcome record below
     # is written only after the call returns/raises, so an intent without
     # an outcome proves the process died or hung inside C_Finalize.

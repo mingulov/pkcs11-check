@@ -9,7 +9,8 @@ verdict cites its own row.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
@@ -57,7 +58,8 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases.conftest import reject_or_classify
+from pkcs11_check.testcases.conftest import is_refusal_without_a_reason, reject_or_classify
+from pkcs11_check.testcases.security._leak_statistics import PROVEN, codes_told_apart
 
 #: Fixed probe vectors shared by the QC3a/QC3b material legs (pinned by contract).
 PROBE_ORIGINAL_VALUE = bytes(range(0x10, 0x20))
@@ -596,6 +598,49 @@ def _note_third_qualification(
         )
 
 
+def _guess_tells(
+    correct_rv: int,
+    wrong_rv: int,
+    repeated: tuple[Sequence[int], Sequence[int]] | None,
+    *,
+    label: str,
+    operation: str,
+) -> dict[str, Any] | None:
+    """Whether answers that differ depend on the guess: the evidence, or None.
+
+    ``repeated`` has the answers to more attempts with each guess, in a random order. When they
+    do not depend on the guess either, the module gives another answer now and then. That stays
+    visible as a note, and an error of the module itself or an undefined code fails.
+    """
+    if repeated is None:
+        return {}
+    counts = {
+        guess: {ckr_name(rv): count for rv, count in sorted(Counter(rvs).items())}
+        for guess, rvs in zip(("correct", "wrong"), repeated, strict=True)
+    }
+    if codes_told_apart(*repeated, PROVEN):
+        return {"asked_again": counts}
+    for rv in sorted({correct_rv, wrong_rv, *repeated[0], *repeated[1]}):
+        if rv != CKR_OK and is_refusal_without_a_reason(rv):
+            fail_as(
+                "self_contradiction",
+                kind="metadata",
+                label=label,
+                operation=operation,
+                inherit_mechanism=False,
+                actual=rv,
+                summary=f"{label}: {ckr_name(rv)} came for some of the same requests, "
+                f"which is no refusal of a change ({counts})",
+                detail={"asked_again": counts},
+            )
+    note(
+        f"{label}: the answer to the same request is not always the same, and it does not "
+        f"depend on the guess ({counts})",
+        ComplianceLevel.STANDARD,
+    )
+    return None
+
+
 def judge_guess_confirm(
     *,
     correct_exc: CkrAssertionError | None,
@@ -606,6 +651,7 @@ def judge_guess_confirm(
     inventory_rvs: tuple[int | None, int | None] = (None, None),
     created_deltas: tuple[frozenset[int], frozenset[int]] = (frozenset(), frozenset()),
     third_outcome: tuple[str, int | None] | None = None,
+    repeated: tuple[Sequence[int], Sequence[int]] | None = None,
     expected_rvs: tuple[Any, ...],
     label: str,
     operation: str,
@@ -615,8 +661,9 @@ def judge_guess_confirm(
 
     The correct-guess leg (true sealed value) and the wrong-guess leg must
     behave identically: same refusal code, or both accepted with material
-    preserved (a recorded safe-ignore deviation). Any asymmetric outcome is
-    a copy oracle and fails, as does a refused leg that still creates an
+    preserved (a recorded safe-ignore deviation). An asymmetric outcome that
+    ``repeated`` attempts confirm (see :func:`_guess_tells`) is a copy
+    oracle and fails, as does a refused leg that still creates an
     object. ``created_on_refusal`` carries per-leg creation evidence:
     True proved creation, False proved none, None a refused inventory
     (creation unproved, never assumed absent); ``created_deltas``
@@ -717,7 +764,31 @@ def judge_guess_confirm(
         raise_for_record(fail_retained[0])
     if (correct_exc is None) != (wrong_exc is None):
         oracle_refusing = correct_exc if correct_exc is not None else wrong_exc
+        accepted_use = wrong_use if correct_exc is not None else correct_use
         assert oracle_refusing is not None
+        if accepted_use is not None and accepted_use.preserved is False:
+            told: dict[str, Any] | None = None  # the change is proved, whatever the guesses tell
+        else:
+            told = _guess_tells(
+                CKR_OK if correct_exc is None else correct_exc.rv,
+                CKR_OK if wrong_exc is None else wrong_exc.rv,
+                repeated,
+                label=label,
+                operation=operation,
+            )
+        if told is None:
+            assert accepted_use is not None, "accepted legs need use evidence"
+            classify_ignored_or_mutated(
+                mutated=accepted_use.preserved is False,
+                label=label,
+                operation=operation,
+                spec_ref=spec_ref,
+                ignored_summary=(
+                    "a guess was accepted now and then, with nothing that depends on its value"
+                ),
+                mutated_summary="an accepted guess mutated sealed material",
+                detail={"refusal_rv": oracle_refusing.rv, "preserved": accepted_use.preserved},
+            )
         fail_as(
             "self_contradiction",
             kind="policy",
@@ -734,6 +805,7 @@ def judge_guess_confirm(
                 "wrong_refused": wrong_exc is not None,
                 "refusal_rv": oracle_refusing.rv,
                 "created_on_refusal": list(created_on_refusal),
+                **told,
             },
         )
     xfail_retained = [rec for rec in retained if rec.outcome != "fail"]
@@ -828,18 +900,26 @@ def judge_guess_confirm(
             if is_standard_ckr(correct_exc.rv) and is_standard_ckr(wrong_exc.rv):
                 # R4-F3: a proved standard asymmetry beats vendor
                 # alternates (the documented never-preempts contract).
-                fail_as(
-                    "self_contradiction",
-                    kind="policy",
-                    label=label,
-                    operation=operation,
-                    inherit_mechanism=False,
-                    actual=correct_exc.rv,
-                    summary=(
-                        "refusal codes differ between correct and wrong guesses (copy oracle)"
-                    ),
-                    detail={"correct_rv": correct_exc.rv, "wrong_rv": wrong_exc.rv},
+                told = _guess_tells(
+                    correct_exc.rv, wrong_exc.rv, repeated, label=label, operation=operation
                 )
+                if told is not None:
+                    fail_as(
+                        "self_contradiction",
+                        kind="policy",
+                        label=label,
+                        operation=operation,
+                        inherit_mechanism=False,
+                        actual=correct_exc.rv,
+                        summary=(
+                            "refusal codes differ between correct and wrong guesses (copy oracle)"
+                        ),
+                        detail={
+                            "correct_rv": correct_exc.rv,
+                            "wrong_rv": wrong_exc.rv,
+                            **told,
+                        },
+                    )
             # Vendor-involving divergence grades through the retained
             # vendor alternate below (validity tiers always retain
             # vendor RVs, so the alternate is present).

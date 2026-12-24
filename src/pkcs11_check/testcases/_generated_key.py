@@ -172,8 +172,8 @@ def _report_size(mechanism: int, made: int, size: int) -> None:
         label="generated key size",
         operation="C_GenerateKey",
         mechanism=MECHANISM_NAMES.get(mechanism, f"0x{mechanism:08x}"),
-        expected=size,
-        actual=made,
+        expected=f"{size} bytes",
+        actual=f"{made} bytes",
         summary=f"C_GenerateKey made a key of {made} bytes, but was asked for {size}",
     )
 

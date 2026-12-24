@@ -88,7 +88,11 @@ class LazyGroup(TyperGroup):
         try:
             function = getattr(importlib.import_module(spec.module), spec.function)
             # A Typer app with one command and no callback yields that command itself.
-            single = typer.Typer(add_completion=False, rich_markup_mode=self.rich_markup_mode)
+            single = typer.Typer(
+                add_completion=False,
+                rich_markup_mode=self.rich_markup_mode,
+                pretty_exceptions_show_locals=False,
+            )
             single.command(spec.name, epilog=spec.epilog)(function)
             return get_command(single)
         except Exception as error:

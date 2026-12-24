@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import time
 from ctypes import byref
+from statistics import median
 from typing import Any
 
 import pytest
@@ -415,8 +416,10 @@ class TestPinTimingSideChannel:
         """Time correct vs wrong PIN logins to detect timing side channels.
 
         Measures login latency for correct and incorrect PINs, then compares
-        the mean times. A large difference suggests the module short-circuits
-        on PIN mismatch, leaking whether the PIN length or prefix is correct.
+        the median times, which one pause of the machine does not move. A large
+        difference suggests the module short-circuits on PIN mismatch, leaking
+        whether the PIN length or prefix is correct. The right PIN follows each
+        wrong one, so that the token does not lock.
         """
         from pkcs11_check.raw.bootstrap import logout_quietly
         from pkcs11_check.raw.types_std import CK_UTF8CHAR
@@ -463,21 +466,21 @@ class TestPinTimingSideChannel:
         if not correct_times or not wrong_times:
             return  # Not enough data
 
-        mean_correct = sum(correct_times) / len(correct_times)
-        mean_wrong = sum(wrong_times) / len(wrong_times)
+        usual_correct = median(correct_times)
+        usual_wrong = median(wrong_times)
 
         # Avoid division by zero
-        if mean_correct == 0 and mean_wrong == 0:
+        if usual_correct == 0 and usual_wrong == 0:
             return
 
-        baseline = max(mean_correct, mean_wrong)
-        diff_pct = abs(mean_correct - mean_wrong) / baseline * 100
+        baseline = max(usual_correct, usual_wrong)
+        diff_pct = abs(usual_correct - usual_wrong) / baseline * 100
 
         if diff_pct > _PIN_TIMING_THRESHOLD_PCT:
             note(
-                f"PIN timing variance detected: correct login avg "
-                f"{mean_correct / 1e6:.2f}ms vs wrong PIN avg "
-                f"{mean_wrong / 1e6:.2f}ms ({diff_pct:.1f}% difference)",
+                f"PIN timing variance detected: correct login median "
+                f"{usual_correct / 1e6:.2f}ms vs wrong PIN median "
+                f"{usual_wrong / 1e6:.2f}ms ({diff_pct:.1f}% difference)",
                 ComplianceLevel.VENDOR,
                 reference="Timing side channels can reveal PIN validity; "
                 "constant-time comparison recommended",

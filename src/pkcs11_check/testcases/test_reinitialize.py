@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, raise_for_record, record_as, xfail_as
+from pkcs11_check.raw import write_protection
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
@@ -46,6 +47,8 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_CLOSED,
     CKR_SESSION_HANDLE_INVALID,
+    CKS_RO_PUBLIC_SESSION,
+    CKS_RO_USER_FUNCTIONS,
     CKS_RW_PUBLIC_SESSION,
     CKS_RW_USER_FUNCTIONS,
     CKU_USER,
@@ -111,21 +114,27 @@ def _then_finalize(raw: Any) -> Generator[None]:
 
 
 def _check_session_info(raw: Any, session: int, slot_id: int, *, logged_in: bool) -> None:
-    """Require C_GetSessionInfo to describe the read/write session that was just opened."""
+    """Require C_GetSessionInfo to describe the session that was just opened."""
     info = CK_SESSION_INFO()
     classify_lifecycle_refusal(
         int(raw.C_GetSessionInfo(session, byref(info))), operation="C_GetSessionInfo"
     )
-    flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+    kinds = CKF_SERIAL_SESSION | CKF_RW_SESSION
+    if write_protection.is_known(slot_id):
+        kind, flags = "read-only", int(CKF_SERIAL_SESSION)
+        user, public = CKS_RO_USER_FUNCTIONS, CKS_RO_PUBLIC_SESSION
+    else:
+        kind, flags = "read/write", int(kinds)
+        user, public = CKS_RW_USER_FUNCTIONS, CKS_RW_PUBLIC_SESSION
     # A token that needs no login may report the user state without one.
-    states = {int(CKS_RW_USER_FUNCTIONS)} | (set() if logged_in else {int(CKS_RW_PUBLIC_SESSION)})
-    if info.slotID != slot_id or info.flags & flags != flags or info.state not in states:
+    states = {int(user)} | (set() if logged_in else {int(public)})
+    if info.slotID != slot_id or info.flags & kinds != flags or info.state not in states:
         fail_as(
             "wrong_result",
             label="C_GetSessionInfo",
             operation="C_GetSessionInfo",
             summary=f"C_GetSessionInfo returned slot {info.slotID}, state {info.state}, flags "
-            f"0x{info.flags:x} for a read/write session on slot {slot_id} "
+            f"0x{info.flags:x} for a {kind} session on slot {slot_id} "
             f"({'logged in' if logged_in else 'not logged in'})",
         )
 

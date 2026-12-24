@@ -33,6 +33,7 @@ from pkcs11_check.classification import (
 )
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
+    usual_flags,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -563,6 +564,11 @@ class TestConcurrentSessionLogin:
 # ---------------------------------------------------------------------------
 
 
+def _open_writer(raw: Any, slot_id: int, flags: int) -> int:
+    """For the tests of the read/write session itself: no read-only one instead."""
+    return raw_open_session(raw, slot_id, flags, exact=True)
+
+
 class TestSessionFlags:
     """Verify session flag properties (rw, etc.)."""
 
@@ -570,7 +576,7 @@ class TestSessionFlags:
         """R/W session reports rw=True."""
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = open_in_place(rs, flags, opener=raw_open_session)
+        test_sh = open_in_place(rs, flags, opener=_open_writer)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
             assert is_rw is True
@@ -594,7 +600,7 @@ class TestSessionFlags:
         ro_sh = open_alongside(rs, flags=CKF_SERIAL_SESSION, opener=raw_open_session)
         try:
             with further_or_own_session(
-                rs, held=2, opener=raw_open_session, closer=close_session_quietly
+                rs, held=2, opener=_open_writer, closer=close_session_quietly
             ) as rw_sh:
                 assert bool(get_session_info(rs.raw, rw_sh)["flags"] & CKF_RW_SESSION) is True
 
@@ -605,9 +611,7 @@ class TestSessionFlags:
     def test_multiple_rw_sessions(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Multiple R/W sessions can be opened simultaneously: three, or two."""
         rs = p11_raw_session
-        with several_writers(
-            rs, 3, opener=raw_open_session, closer=close_session_quietly
-        ) as sessions:
+        with several_writers(rs, 3, opener=_open_writer, closer=close_session_quietly) as sessions:
             for sh in sessions:
                 assert bool(get_session_info(rs.raw, sh)["flags"] & CKF_RW_SESSION) is True
 
@@ -1639,7 +1643,6 @@ class TestSessionCloseEffects:
                 "probe": "closed_session",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1945,9 +1948,9 @@ class TestSessionContextManager:
         handle (handle reuse or session ID recycling) contradicts its own C_CloseSession.
         """
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+        flags = usual_flags(rs.slot_id)
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
-        assert bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION) is True
+        assert (get_session_info(rs.raw, test_sh)["flags"] ^ flags) & CKF_RW_SESSION == 0
         close_session_quietly(rs.raw, test_sh)
 
         # Session should be closed - operations should fail

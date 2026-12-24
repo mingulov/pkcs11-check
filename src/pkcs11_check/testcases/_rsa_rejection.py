@@ -23,17 +23,17 @@ Contract summary:
   finding fired.
 - ``clean`` needs a non-empty collection with zero accepted invalid attempts
   plus a correct valid control; an empty collection is incomplete evidence.
-- A first-attempt category-RV difference is a proved crypto oracle only with
-  bounded repeated category-correlated status evidence (past the two
-  earliest-collected samples of each category, some status occurs at least
-  twice in one category and never in the other). A startup transient or an
-  unrepeated flake stays visible unresolved/posture evidence.
+- A status that one category gets more often is a proved crypto oracle only when
+  the second look, with new blocks in a random order, shows it too
+  (``security/_leak_statistics.py``). A status that comes by chance or changes
+  over time stays visible unresolved/posture evidence.
 - Neither posture outcome is a security certificate: timing and
   side-channel safety are outside this model.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
@@ -41,6 +41,11 @@ from typing import Any
 
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import CKR_OK
+from pkcs11_check.testcases.security._leak_statistics import (
+    look_different,
+    proven_codes,
+    questions_left,
+)
 
 #: Short-PS witness padding length: ``PS < 8`` is invalid per PKCS#1 v1.5.
 V15_PS7_LEN = 7
@@ -48,9 +53,6 @@ V15_PS7_LEN = 7
 V15_MIN_PS_LEN = 8
 #: ``CKM_RSA_PKCS`` plaintext maximum is ``k - 11`` (OASIS Table 39).
 V15_PLAINTEXT_OVERHEAD = 11
-#: Earliest-collected first-attempt samples per category excluded from the
-#: persistence analysis (ranked by collection sequence, not supplied order).
-V15_STARTUP_WINDOW_ITERS = 2
 #: Minimum accepted distinct ciphertexts (with non-constant outputs) per
 #: original category for a synthetic-consistent assessment.
 V15_MIN_ACCEPTS_PER_CATEGORY = 2
@@ -92,11 +94,9 @@ class V15SampleObservation:
     """Per-sample evidence: inputs, both attempts, and derived relations.
 
     ``seq`` is the collection-order sequence number assigned by the caller at
-    collection time. Startup-window membership is anchored to it, so the
-    assessment verdict is order-independent; serialization keeps the supplied
-    order. ``seq`` values must be unique within one assessed collection:
-    :func:`assess_v15_samples` rejects tied sequences instead of ranking
-    them by supplied order (which would keep the verdict order-dependent).
+    collection time; it lets a reader of the evidence see a change over time.
+    ``seq`` values must be unique within one assessed collection:
+    :func:`assess_v15_samples` rejects tied sequences.
     """
 
     sample_id: str
@@ -223,19 +223,18 @@ class V15ValidControl:
 class V15Oracle:
     """Category-status assessment over first-attempt RVs.
 
-    ``status`` is ``"persistent"`` (bounded repeated category-correlated
-    status evidence, assessed first), ``"none"`` (equal first-attempt sets
-    with no correlated post-window evidence), or ``"transient"`` (sets differ
-    only within the startup window or through unrepeated statuses: visible
-    unresolved evidence, not a proved oracle).
+    ``status`` is ``"persistent"`` (a category gets a status more often, also in
+    the second look), ``"none"`` (both categories got the same statuses), or
+    ``"transient"`` (they did not, but that is not proved, or the second look is
+    not finished: visible unresolved evidence). ``cat1`` and ``cat2``
+    are the statuses of the first look. ``second_look`` has the number of blocks
+    per status, for each category.
     """
 
     status: str
     cat1: tuple[str, ...]
     cat2: tuple[str, ...]
-    cat1_post_window: tuple[str, ...]
-    cat2_post_window: tuple[str, ...]
-    window_iters: int
+    second_look: dict[str, dict[str, int]]
     correlated: tuple[tuple[str, str], ...]
 
 
@@ -259,43 +258,42 @@ class V15Assessment:
     gates: dict[str, bool]
 
 
-def _assess_oracle(cat1: list[V15SampleObservation], cat2: list[V15SampleObservation]) -> V15Oracle:
-    """Assess the first-attempt category-status distinction, if any.
+def _first_rvs(observations: Sequence[V15SampleObservation]) -> tuple[list[int], list[int]]:
+    """The first-attempt statuses of both categories."""
+    cat1, cat2 = (
+        [int(obs.first.rv) for obs in observations if obs.category == category]
+        for category in ("cat1", "cat2")
+    )
+    return cat1, cat2
 
-    Startup-window membership follows collection sequence (``seq``), so the
-    verdict is order-independent; only the window ranking uses ``seq``.
-    Callers must supply unique ``seq`` values (enforced by
-    :func:`assess_v15_samples`); the stable sort below only preserves
-    determinism and must never resolve a ``seq`` tie.
-    """
-    ranked1 = sorted(cat1, key=lambda obs: obs.seq)
-    ranked2 = sorted(cat2, key=lambda obs: obs.seq)
-    post1 = [obs.first.rv for obs in ranked1[V15_STARTUP_WINDOW_ITERS:]]
-    post2 = [obs.first.rv for obs in ranked2[V15_STARTUP_WINDOW_ITERS:]]
-    full1 = [obs.first.rv for obs in cat1]
-    full2 = [obs.first.rv for obs in cat2]
-    correlated: list[tuple[str, str]] = []
-    for rv in sorted(set(post1) | set(post2)):
-        in_cat1 = post1.count(rv)
-        in_cat2 = post2.count(rv)
-        if in_cat1 >= 2 and in_cat2 == 0:
-            correlated.append((ckr_name(int(rv)), "cat1"))
-        if in_cat2 >= 2 and in_cat1 == 0:
-            correlated.append((ckr_name(int(rv)), "cat2"))
-    if correlated:
+
+def _assess_oracle(
+    first_look: Sequence[V15SampleObservation], second_look: Sequence[V15SampleObservation]
+) -> V15Oracle:
+    """Assess the first-attempt category-status distinction, if any."""
+    cat1, cat2 = _first_rvs(first_look)
+    again = _first_rvs(second_look)
+    proven = proven_codes(*again)
+    decided = not any(questions_left(*again))
+    if proven:
         status = "persistent"
-    elif set(full1) == set(full2):
+    elif not look_different(cat1, cat2) or (decided and set(cat1) == set(cat2)):
         status = "none"
     else:
         status = "transient"
     return V15Oracle(
         status=status,
-        cat1=tuple(sorted({ckr_name(int(rv)) for rv in full1})),
-        cat2=tuple(sorted({ckr_name(int(rv)) for rv in full2})),
-        cat1_post_window=tuple(sorted({ckr_name(int(rv)) for rv in post1})),
-        cat2_post_window=tuple(sorted({ckr_name(int(rv)) for rv in post2})),
-        window_iters=V15_STARTUP_WINDOW_ITERS,
-        correlated=tuple(correlated),
+        cat1=tuple(sorted({ckr_name(rv) for rv in cat1})),
+        cat2=tuple(sorted({ckr_name(rv) for rv in cat2})),
+        second_look={
+            category: {ckr_name(rv): count for rv, count in sorted(Counter(rvs).items())}
+            for category, rvs in zip(("cat1", "cat2"), again, strict=True)
+            if rvs
+        },
+        correlated=tuple(
+            (ckr_name(rv), "cat1" if ones > others else "cat2")
+            for rv, (ones, others) in sorted(proven.items())
+        ),
     )
 
 
@@ -376,42 +374,43 @@ def assess_v15_samples(
     valid_control: V15ValidControl | None,
     *,
     modulus_len: int,
+    second_look: Sequence[V15SampleObservation] = (),
 ) -> V15Assessment:
     """Assess a complete collection: witnesses, oracle, control, posture.
 
-    Order-independent for the verdict (startup-window membership follows
-    collection sequence); input order is preserved in the retained
-    observations for serialized evidence. Fails closed: any hard evidence, a
+    ``second_look`` has the samples taken because the statuses of the first ones
+    differ; without them no distinction is proved. Order-independent for the verdict;
+    input order is preserved in the retained observations for serialized
+    evidence. Fails closed: any hard evidence, a
     non-correct valid control, or any status distinction forces
     ``"unresolved"``; ``"synthetic_consistent"`` additionally needs every
     synthetic gate, and ``"clean"`` needs a non-empty collection with zero
     accepted invalid attempts. Collections with tied ``seq`` values are
-    rejected: ranking ties by supplied order would keep the verdict
-    order-dependent, so ambiguity fails closed instead of assessing.
+    rejected: their evidence does not say what came first.
     """
     collected = tuple(observations)
-    for obs in collected:
+    everything = (*collected, *second_look)
+    for obs in everything:
         if obs.modulus_len != modulus_len:
             raise ValueError(
                 f"mixed modulus lengths in one assessment: {obs.modulus_len} != {modulus_len}"
             )
     seen: set[int] = set()
     dupes: set[int] = set()
-    for obs in collected:
+    for obs in everything:
         if obs.seq in seen:
             dupes.add(obs.seq)
         seen.add(obs.seq)
     if dupes:
         raise ValueError(
             "ambiguous collection sequence numbers in one assessment: "
-            f"duplicate seq {sorted(dupes)}; startup-window membership "
-            "needs unique seqs"
+            f"duplicate seq {sorted(dupes)}"
         )
     witnesses = tuple(obs for obs in collected if obs.witness)
     overlong = tuple(obs for obs in collected if obs.overlong_attempts)
     cat1 = [obs for obs in collected if obs.category == "cat1"]
     cat2 = [obs for obs in collected if obs.category == "cat2"]
-    oracle = _assess_oracle(cat1, cat2)
+    oracle = _assess_oracle(collected, second_look)
     valid_status = "missing" if valid_control is None else valid_control.status
     gates = _synthetic_gates(collected, cat1, cat2)
     hard = bool(witnesses or overlong) or valid_status == "wrong_output"
@@ -529,14 +528,13 @@ def assessment_evidence(
         "semantic_decrypts": sum(
             1 + (1 if obs.repeated is not None else 0) for obs in assessment.observations
         )
-        + (1 if assessment.valid_control is not None else 0),
+        + (1 if assessment.valid_control is not None else 0)
+        + sum(sum(counts.values()) for counts in oracle.second_look.values()),
         "oracle": {
             "status": oracle.status,
             "cat1": list(oracle.cat1),
             "cat2": list(oracle.cat2),
-            "cat1_post_window": list(oracle.cat1_post_window),
-            "cat2_post_window": list(oracle.cat2_post_window),
-            "window_iters": oracle.window_iters,
+            "second_look": oracle.second_look,
             "correlated": [{"rv": rv, "category": category} for rv, category in oracle.correlated],
         },
         "valid": assessment.valid_status,
@@ -558,7 +556,6 @@ __all__ = [
     "V15_OUTPUT_PREFIX_BYTES",
     "V15_PLAINTEXT_OVERHEAD",
     "V15_PS7_LEN",
-    "V15_STARTUP_WINDOW_ITERS",
     "V15_CATEGORIES",
     "V15Assessment",
     "V15Attempt",

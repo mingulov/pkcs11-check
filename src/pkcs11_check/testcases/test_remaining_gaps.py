@@ -227,7 +227,7 @@ def _run_gap_probe(
     p11_config: Any,
     probe: str,
     *,
-    timeout: int = 10,
+    timeout: int | None = None,
 ) -> tuple[int, str, str]:
     """Launch the ``remaining_gaps`` probe under the configured session.
 

@@ -26,6 +26,27 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DEVICE_MEMORY,
+    CKR_HOST_MEMORY,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_SIZE_RANGE,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
+    CKR_OPERATION_CANCEL_FAILED,
+    CKR_OPERATION_NOT_INITIALIZED,
+    CKR_PIN_INCORRECT,
+    CKR_PIN_INVALID,
+    CKR_PIN_LEN_RANGE,
+    CKR_PIN_LOCKED,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_USER_PIN_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -35,9 +56,33 @@ from pkcs11_check.testcases.conftest import (
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
 )
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    judge_bad_argument,
+    judge_null_pin,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
+
+#: The new value for C_SetAttributeValue is one that a module may refuse for itself.
+_OBJECT_RVS = (CKR_OBJECT_HANDLE_INVALID, CKR_ATTRIBUTE_READ_ONLY)
+#: These calls have key handle 0. The tests in ckr/ judge which code fits a bad key handle.
+_MECHANISM_RVS = (
+    CKR_KEY_HANDLE_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+)
+_NULL_MECHANISM_RVS = (*_MECHANISM_RVS, CKR_OPERATION_CANCEL_FAILED, CKR_OPERATION_NOT_INITIALIZED)
+_TEMPLATE_RVS = (
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_MECHANISM_INVALID,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+#: No memory is an honest answer to a key of that size.
+_SIZE_RVS = (*_TEMPLATE_RVS, CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, CKR_KEY_SIZE_RANGE)
 
 # CK_ULONG max for the host ABI (2^64-1 on LP64, 2^32-1 on Win64 LLP64). Used as a
 # literal in subprocess script strings, so it must fit the child's CK_ULONG width.
@@ -80,14 +125,15 @@ class TestSessionHandleBoundary:
                 "handle": handle,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
+        context = f"{func_name}(handle={handle:#x})"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(
             result.stdout,
-            result.stderr,
-            context=f"{func_name}(handle={handle:#x})",
+            func_name,
+            (CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED),
+            context=context,
         )
 
 
@@ -132,15 +178,11 @@ class TestObjectHandleBoundary:
                 "handle": handle,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=f"{func_name}(object_handle={handle:#x})",
-        )
+        context = f"{func_name}(object_handle={handle:#x})"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(result.stdout, func_name, _OBJECT_RVS, context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -151,8 +193,8 @@ class TestObjectHandleBoundary:
 class TestNullMechanismInit:
     """Probe C_*Init functions with NULL mechanism pointer.
 
-    PKCS#11 v3.2: CK_MECHANISM_PTR must not be NULL. The module should
-    return CKR_ARGUMENTS_BAD or CKR_MECHANISM_INVALID -- never crash.
+    Since PKCS#11 v3.0 a NULL mechanism ends an active operation; there is none here. The
+    module may do nothing or refuse the call -- never crash.
     """
 
     _INIT_FUNCTIONS = [
@@ -178,14 +220,13 @@ class TestNullMechanismInit:
                 "func_name": func_name,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=f"{func_name}(mechanism=NULL)",
+        context = f"{func_name}(mechanism=NULL)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        # Since v3.0 a NULL mechanism ends an active operation, so CKR_OK is right.
+        judge_bad_argument(
+            result.stdout, func_name, _NULL_MECHANISM_RVS, context=context, may_accept=True
         )
 
 
@@ -223,15 +264,11 @@ class TestMechanismParamNullWithLength:
                 "func_name": func_name,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=f"{func_name}(pParameter=NULL, ulParameterLen=16)",
-        )
+        context = f"{func_name}(pParameter=NULL, ulParameterLen=16)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(result.stdout, func_name, _MECHANISM_RVS, context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -268,14 +305,12 @@ class TestNullTemplateNonzeroCount:
                 "func_name": func_name,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=f"{func_name}(template=NULL, count=5)",
+        context = f"{func_name}(template=NULL, count=5)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(
+            result.stdout, func_name, (*_TEMPLATE_RVS, *_OBJECT_RVS), context=context
         )
 
 
@@ -311,8 +346,9 @@ class TestZeroLengthData:
         mech_name: str,
     ) -> None:
         rs = p11_raw_session
-        if not rs.has_mechanism(mech_check):
-            pytest.skip(f"CKM_{mech_check} not supported")
+        for name in (mech_check, mech_name.removeprefix("CKM_")):
+            if not rs.has_mechanism(name):
+                pytest.skip(f"CKM_{name} not supported")
 
         if operation in ("encrypt", "decrypt") and "AES" in mech_name:
             setup_key = gen_aes_key_or_xfail(
@@ -331,7 +367,6 @@ class TestZeroLengthData:
                     "mech_name": mech_name,
                 },
                 pin=pin_from_config(p11_config),
-                timeout=15,
                 interface=getattr(p11_config, "interface", "auto"),
             )
         elif operation == "sign" and "RSA" in mech_name:
@@ -350,7 +385,6 @@ class TestZeroLengthData:
                     "which": "zero_length_rsa",
                 },
                 pin=pin_from_config(p11_config),
-                timeout=15,
                 interface=getattr(p11_config, "interface", "auto"),
             )
         elif operation == "sign" and "ECDSA" in mech_name:
@@ -369,17 +403,21 @@ class TestZeroLengthData:
                     "which": "zero_length_ecdsa",
                 },
                 pin=pin_from_config(p11_config),
-                timeout=15,
                 interface=getattr(p11_config, "interface", "auto"),
             )
         else:
             raise ValueError(f"Unhandled: operation={operation}, mech_name={mech_name}")
 
-        assert_subprocess_no_crash(
-            result.returncode,
+        context = f"{operation}(mechanism={mech_name}, data_len=0)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        # Empty data is a valid message for some mechanisms and has a bad length for others.
+        function = f"C_{operation.capitalize()}"
+        judge_bad_argument(
             result.stdout,
-            result.stderr,
-            context=f"{operation}(mechanism={mech_name}, data_len=0)",
+            function,
+            context=context,
+            steps=[("init_rv", f"{function}Init")],
+            may_accept=True,
         )
 
 
@@ -407,14 +445,21 @@ class TestLoginNullPin:
                 "which": "login_null_pin",
             },
             pin=None,  # Don't auto-login -- we're testing C_Login directly
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
+        context = "C_Login(pin=NULL, pin_len=8)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_null_pin(
             result.stdout,
-            result.stderr,
-            context="C_Login(pin=NULL, pin_len=8)",
+            "C_Login",
+            (
+                CKR_PIN_INCORRECT,
+                CKR_PIN_INVALID,
+                CKR_PIN_LEN_RANGE,
+                CKR_PIN_LOCKED,
+                CKR_USER_PIN_NOT_INITIALIZED,
+            ),
+            context=context,
         )
 
 
@@ -441,15 +486,11 @@ class TestGenerateRsaExtremeKeySize:
                 "which": "generate_rsa_extreme",
             },
             pin=pin_from_config(p11_config),
-            timeout=5,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_GenerateKeyPair(CKA_MODULUS_BITS=0xFFFFFFFF)",
-        )
+        context = "C_GenerateKeyPair(CKA_MODULUS_BITS=0xFFFFFFFF)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(result.stdout, "C_GenerateKeyPair", _SIZE_RVS, context=context)
 
 
 class TestGenerateRsaZeroKeySize:
@@ -474,15 +515,11 @@ class TestGenerateRsaZeroKeySize:
                 "which": "generate_rsa_zero",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_GenerateKeyPair(CKA_MODULUS_BITS=0)",
-        )
+        context = "C_GenerateKeyPair(CKA_MODULUS_BITS=0)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(result.stdout, "C_GenerateKeyPair", _SIZE_RVS, context=context)
 
 
 class TestGenerateAesExtremeKeySize:
@@ -508,12 +545,8 @@ class TestGenerateAesExtremeKeySize:
                 "which": "generate_aes_extreme",
             },
             pin=pin_from_config(p11_config),
-            timeout=5,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=f"C_GenerateKey(CKA_VALUE_LEN={_CK_ULONG_MAX:#x})",
-        )
+        context = f"C_GenerateKey(CKA_VALUE_LEN={_CK_ULONG_MAX:#x})"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(result.stdout, "C_GenerateKey", _SIZE_RVS, context=context)

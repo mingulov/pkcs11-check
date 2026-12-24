@@ -471,8 +471,8 @@ def _assert_x942_bytes(
             label=label,
             operation=operation,
             mechanism=mechanism,
-            expected=expected_len,
-            actual=len(value),
+            expected=f"{expected_len} bytes",
+            actual=f"{len(value)} bytes",
             summary=f"{label}: provider returned an unexpected byte length",
         )
     if min_len is not None and len(value) < min_len:
@@ -482,8 +482,8 @@ def _assert_x942_bytes(
             label=label,
             operation=operation,
             mechanism=mechanism,
-            expected=f">={min_len}",
-            actual=len(value),
+            expected=f">={min_len} bytes",
+            actual=f"{len(value)} bytes",
             summary=f"{label}: provider returned too few bytes",
         )
     if require_nonzero and value == b"\x00" * len(value):
