@@ -24,7 +24,7 @@ from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import find_unknown_variables, load_config
 from pkcs11_check.core.doctor_probe import TOKEN_NOT_INITIALIZED, run_login_probe_subprocess
-from pkcs11_check.core.preflight import run_preflight_subprocess
+from pkcs11_check.core.preflight import asking_for_token_flags, run_preflight_subprocess
 from pkcs11_check.core.target_binding import encode_binding
 from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED
 from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
@@ -144,17 +144,16 @@ def doctor_command(
     # Passed only when set, so both probes are called as before without --uri.
     request: dict[str, Any] = {} if target_uri is None else {"target_uri": target_uri}
     pin_value = settings.pin.get_secret_value() if settings.pin is not None else None
-    if not pin_value:
-        request["token_flags"] = True
     try:
-        manifest = run_preflight_subprocess(
-            module,
-            interface=interface,
-            slot=slot,
-            timeout=max(10, min(timeout, 60)),
-            output_path=manifest_path,
-            **request,
-        )
+        with asking_for_token_flags(not pin_value):
+            manifest = run_preflight_subprocess(
+                module,
+                interface=interface,
+                slot=slot,
+                timeout=max(10, min(timeout, 60)),
+                output_path=manifest_path,
+                **request,
+            )
     finally:
         manifest_path.unlink(missing_ok=True)
 

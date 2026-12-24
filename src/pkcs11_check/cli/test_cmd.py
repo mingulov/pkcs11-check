@@ -189,6 +189,7 @@ from pkcs11_check.core.preflight import (
     PREFLIGHT_UNIT,
     CapabilityManifest,
     PreflightCounters,
+    asking_for_token_flags,
     preflight_evidence_path_for_state,
     run_preflight_subprocess,
 )
@@ -3557,22 +3558,21 @@ def _run_planned_shard(
             )
             several_workers = worker_set is not None and worker_set.parallel
             identify: dict[str, Any] = {"identify": True} if several_workers else {}
-            if not pin and not public_profile:
-                identify["token_flags"] = True
             try:
                 # Never load a previous attempt's manifest: remove any
                 # stale file so a probe exiting 0 without writing cannot
                 # dispatch on stale capability evidence (tier-2 B4).
                 manifest_path.unlink(missing_ok=True)
-                manifest = run_preflight_subprocess(
-                    module_resolved,
-                    interface=plan.requested_interface,
-                    slot=plan.slot_selector_value,
-                    timeout=120,
-                    output_path=manifest_path,
-                    counters=census_counters,
-                    **identify,
-                )
+                with asking_for_token_flags(not pin and not public_profile):
+                    manifest = run_preflight_subprocess(
+                        module_resolved,
+                        interface=plan.requested_interface,
+                        slot=plan.slot_selector_value,
+                        timeout=120,
+                        output_path=manifest_path,
+                        counters=census_counters,
+                        **identify,
+                    )
                 # Entries without a reliable answer are part of the identity compared below.
                 preflight_ok = manifest.status == "ok" and not manifest.error
             except Exception:  # noqa: BLE001 - any probe fault is a refusal
@@ -6582,22 +6582,21 @@ def test_command(
                 preflight_evidence_pre_identity = (pre_stat.st_ino, pre_stat.st_dev)
         effective_pin = _merged(pin, settings.pin)
         preflight_options: dict[str, Any] = {}
-        if not effective_pin:
-            preflight_options["token_flags"] = True
         if target_uri is not None:
             preflight_options["target_uri"] = target_uri
         if worker_set is not None and worker_set.parallel:
             preflight_options["identify"] = True
         try:
-            manifest = run_preflight_subprocess(
-                module,
-                interface=interface,
-                slot=slot,
-                timeout=_preflight_timeout_seconds(timeout),
-                output_path=manifest_path,
-                counters=census_counters,
-                **preflight_options,
-            )
+            with asking_for_token_flags(not effective_pin):
+                manifest = run_preflight_subprocess(
+                    module,
+                    interface=interface,
+                    slot=slot,
+                    timeout=_preflight_timeout_seconds(timeout),
+                    output_path=manifest_path,
+                    counters=census_counters,
+                    **preflight_options,
+                )
             if worker_set is not None and worker_set.parallel and manifest.status == "ok":
 
                 def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:

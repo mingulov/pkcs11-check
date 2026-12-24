@@ -353,6 +353,24 @@ def test_the_preflight_reads_the_flags_when_asked(
     assert preflight.load_manifest(path) == manifest
 
 
+def test_only_the_block_asks_for_the_flags(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    asked: list[bool] = []
+
+    def stop(*_args: Any, env: dict[str, str], **_kwargs: Any) -> Any:
+        asked.append(preflight.TOKEN_FLAGS_ENV in env)
+        raise OSError("not started")
+
+    monkeypatch.setenv(preflight.TOKEN_FLAGS_ENV, "1")  # is not passed on
+    monkeypatch.setattr(preflight.subprocess, "Popen", stop)
+    options: Any = {"interface": "auto", "slot": 0, "timeout": 1, "output_path": tmp_path / "m"}
+    for wanted in (True, False):
+        with preflight.asking_for_token_flags(wanted), pytest.raises(OSError, match="not start"):
+            preflight.run_preflight_subprocess(Path("m.so"), **options)
+    with pytest.raises(OSError, match="not started"):
+        preflight.run_preflight_subprocess(Path("m.so"), **options)
+    assert asked == [True, False, False]
+
+
 class _Provider:
     def __init__(self, flags: int | None, answer: str = "ok") -> None:
         self.flags, self.answer = flags, answer
@@ -360,8 +378,8 @@ class _Provider:
         self.logins: list[bytes] = []
         self.runs = 0
 
-    def preflight(self, module: Path, **options: Any) -> CapabilityManifest:
-        ask = options.get("token_flags", False)
+    def preflight(self, module: Path, **_options: Any) -> CapabilityManifest:
+        ask = preflight._token_flags_wanted.get()
         self.asked.append(ask)
         return CapabilityManifest(
             *("ok", str(module), "auto", "3.0", 0, 1, []), token_flags=self.flags if ask else None

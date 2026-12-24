@@ -21,7 +21,9 @@ import os
 import subprocess
 import sys
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -1076,6 +1078,19 @@ def retain_child_snapshot(
 _CLEANUP_WAIT_SECONDS = 5
 
 
+_token_flags_wanted: ContextVar[bool] = ContextVar("token_flags_wanted", default=False)
+
+
+@contextmanager
+def asking_for_token_flags(wanted: bool) -> Iterator[None]:
+    """Let the preflights in this block read the token flags too, which costs one more call."""
+    token = _token_flags_wanted.set(wanted)
+    try:
+        yield
+    finally:
+        _token_flags_wanted.reset(token)
+
+
 def run_preflight_subprocess(
     module: Path,
     *,
@@ -1087,7 +1102,6 @@ def run_preflight_subprocess(
     target_uri: str | None = None,
     target_binding: str | None = None,
     identify: bool = False,
-    token_flags: bool = False,
     environment: Mapping[str, str | None] | None = None,
     on_start: Callable[[subprocess.Popen[bytes]], None] | None = None,
 ) -> CapabilityManifest:
@@ -1096,8 +1110,6 @@ def run_preflight_subprocess(
     ``target_uri`` asks the child to resolve a URI selection; ``target_binding`` makes
     it re-confirm an earlier one. ``identify`` reports the digest of the token at
     ``slot`` too, so that two selections of one token can be recognized.
-
-    ``token_flags`` asks for the flags of the token info, which costs one more call.
 
     ``environment`` changes the child's environment (``None`` removes a variable) and
     ``on_start`` is given the child, for a caller that must be able to end it.
@@ -1134,7 +1146,7 @@ def run_preflight_subprocess(
         env[TARGET_REQUEST_ENV] = target_uri
     if identify:
         env[TARGET_IDENTIFY_ENV] = "1"
-    if token_flags:
+    if _token_flags_wanted.get():
         env[TOKEN_FLAGS_ENV] = "1"
     if discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
