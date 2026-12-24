@@ -29,6 +29,7 @@ from pkcs11_check.core.loader import (
 from pkcs11_check.core.pkcs11_uri import format_pkcs11_uri
 from pkcs11_check.core.target_binding import TokenRead, read_token, without_target_binding
 from pkcs11_check.core.target_selection import CopyableURI, SlotObservation, copyable_uri
+from pkcs11_check.raw.mechanism_info_evidence import MechanismInfoEvidence
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKF_TOKEN_INITIALIZED
 
@@ -265,7 +266,7 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
                         fields = observed.fields
                         if set(fields) != {"min_key_size", "max_key_size", "flags"}:
                             detail = (
-                                "partial or changing output"
+                                _incomplete_info(observed)
                                 if observed.ckrs[-1] == 0
                                 else ckr_name(observed.ckrs[-1])
                             )
@@ -314,6 +315,23 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
         slots=tuple(slots),
         interface_discovery=discovery,
     )
+
+
+def _incomplete_info(observed: MechanismInfoEvidence) -> str:
+    """Say what is wrong with an answer that came with CKR_OK."""
+    names = {
+        "min_key_size": "ulMinKeySize",
+        "max_key_size": "ulMaxKeySize",
+        "flags": "flags",
+    }
+    differ: list[str] = []
+    unset: list[str] = []
+    for key in names.keys() - observed.fields.keys():
+        everywhere = all(key in sample for sample in observed.samples)
+        (differ if everywhere else unset).append(names[key])
+    parts = [f"does not set {', '.join(sorted(unset))}"] if unset else []
+    parts += [f"gives two values for {', '.join(sorted(differ))}"] if differ else []
+    return "C_GetMechanismInfo returns CKR_OK but " + " and ".join(parts)
 
 
 def _isolated_entry(fn: Callable[..., Any], args: tuple[Any, ...], out: Any) -> None:
@@ -393,7 +411,7 @@ def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) ->
 
 def _render_module_info(info: ModuleInfo, *, partial: bool = False) -> None:
     """Render collected module data as rich tables (parent side)."""
-    console.print(f"[bold]Module:[/bold] {info.path}")
+    console.print(f"[bold]Module:[/bold] {escape(info.path)}")
     console.print(f"[bold]Interface:[/bold] v{info.interface_version}")
 
     if info.interfaces:
@@ -465,7 +483,7 @@ def info_command(
 ) -> None:
     """Show PKCS#11 module information: version, slots, mechanisms."""
     if not module.exists():
-        console.print(f"[red]Error:[/red] Module not found: {module}")
+        console.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")
         raise typer.Exit(code=3)
 
     try:
@@ -474,12 +492,12 @@ def info_command(
     except InfoQueryCrashError as exc:
         if exc.prefix is not None:
             _render_module_info(exc.prefix, partial=True)
-        console.print(f"[red]Error:[/red] {exc}")
+        console.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=3) from exc
     except InfoQueryError as exc:
         if exc.prefix is not None:
             _render_module_info(exc.prefix, partial=True)
-        console.print(f"[red]Error loading module:[/red] {exc}")
+        console.print(f"[red]Error loading module:[/red] {escape(str(exc))}")
         raise typer.Exit(code=3) from exc
 
     _render_module_info(info)
@@ -488,4 +506,8 @@ def info_command(
         and info.interface_discovery.status not in ("not_available", "returned")
     ):
         # Partial inventory is shown above but must not pass a gate.
+        console.print(
+            "[yellow]Incomplete:[/yellow] the module did not answer every question, "
+            "see the lines above (exit code 3)."
+        )
         raise typer.Exit(code=3)
