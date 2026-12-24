@@ -475,7 +475,7 @@ uv run pkcs11-check compare-results base.json curr.json --no-fail # report witho
 uv run pkcs11-check compare-results base.json curr.json --output json # machine-readable verdict
 ```
 
-`compare-results` exits 1 when the candidate regresses (new failures, lost coverage of a
+`compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
 previously-exercised target, an increase in the failure or crash/timeout count, or an
 unrecognized unit status). For release sign-off, require complete inputs in addition
 to a clean comparison. In JSON, check that `verdict` is `no-regressions` and that
