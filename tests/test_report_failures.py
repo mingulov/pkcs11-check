@@ -15,10 +15,12 @@ SITE = """
 import os
 from pkcs11_check.core import preflight
 def ready(*args, **kwargs):
+    # A worker's variables are in the environment, or an argument when its token is checked again.
+    token = (kwargs.get("environment") or os.environ).get("DEMO_CONF")
     manifest = preflight.CapabilityManifest(
         status="ok", module_path="dummy.so", requested_interface="auto",
         interface_version="3.2", slot_index=0, slot_count=1, mechanisms=[], selected_slot_id=0,
-        target_identity=os.environ.get("DEMO_CONF") if kwargs.get("identify") else None,
+        target_identity=token if kwargs.get("identify") else None,
     )
     preflight.save_manifest(kwargs["output_path"], manifest)
     return manifest
@@ -70,20 +72,29 @@ def folder(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def command(folder: Path, *args: str) -> tuple[list[str], dict[str, str]]:
+def command(folder: Path, *args: str, place: str = ".") -> tuple[list[str], dict[str, str]]:
+    """The command for the two files, with the module and the results in ``place``."""
     env = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join([str(folder / "site"), os.environ.get("PYTHONPATH", "")]),
         "PYTHONDONTWRITEBYTECODE": "1",
         "COLUMNS": "500",
     }
-    argv = [sys.executable, "-m", "pkcs11_check", "test", "--module", "dummy.so"]
-    argv += ["-o", "json", "--output-file", "out/results.json", *args, "test_a.py", "test_b.py"]
+    argv = [sys.executable, "-m", "pkcs11_check", "test", "--module", f"{place}/dummy.so"]
+    argv += [
+        "-o",
+        "json",
+        "--output-file",
+        f"{place}/out/results.json",
+        *args,
+        "test_a.py",
+        "test_b.py",
+    ]
     return argv, env
 
 
-def _run(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    argv, env = command(folder, *args)
+def _run(folder: Path, *args: str, place: str = ".") -> subprocess.CompletedProcess[str]:
+    argv, env = command(folder, *args, place=place)
     # The limit is the point of these tests: such a run used to go on for ever.
     return subprocess.run(
         argv,
@@ -189,6 +200,66 @@ def test_the_error_names_the_file_that_could_not_be_written(
     with pytest.raises(OSError) as failed:
         _file_replace.write_whole_text(report, "text")
     assert str(failed.value).endswith(f": {str(report)!r}")
+
+
+@pytest.fixture()
+def odd(folder: Path) -> str:
+    """A folder with a byte in its name that is not UTF-8. Python knows it as ``\\udce9``."""
+    name = os.fsdecode(b"caf\xe9")
+    try:
+        (folder / name).mkdir()
+    except OSError:
+        pytest.skip("this file system has only UTF-8 names")
+    (folder / "dummy.so").rename(folder / name / "dummy.so")
+    return name
+
+
+def _tool(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "pkcs11_check", *args],
+        cwd=folder,
+        env=command(folder)[1],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=240,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("mode", RUNS)
+def test_a_path_that_is_not_utf8_loses_no_result(folder: Path, odd: str, mode: str) -> None:
+    (folder / "test_b.py").write_text(
+        f"def test_last(): raise RuntimeError('in ' + {odd!a})\n", encoding="utf-8"
+    )
+    out = folder / odd / "out"
+    args = [*RUNS[mode], "--junit-file", f"{odd}/out/junit.xml"]
+
+    def results() -> dict[str, object]:
+        # Every file is UTF-8, and a reader gets the real text back.
+        assert "\\udce9" in (out / "junit.xml").read_text(encoding="utf-8")
+        assert "\\udce9" in (out / "report.jsonl").read_text(encoding="utf-8")
+        payload = json.loads((out / "results.json").read_text(encoding="utf-8"))
+        assert f"RuntimeError: in {odd}" in json.dumps(payload, ensure_ascii=False)
+        counted = payload["summary"]
+        assert (counted["passed"], counted["failed"], counted["incomplete"]) == (1, 1, False)
+        return dict(payload)
+
+    done = _run(folder, *args, place=odd)
+    assert done.returncode == 1, done.stderr
+    first = results()
+    if mode == "auto":
+        again = _run(folder, *args, "--resume", place=odd)
+        assert again.returncode == 1, again.stderr
+        assert results()["units"] == first["units"]
+        path = f"{odd}/out/results.json"
+        same = _tool(folder, "compare-results", path, path)
+        assert same.returncode == 0, same.stdout + same.stderr
+
+
+def test_a_path_that_is_not_utf8_can_be_printed(folder: Path, odd: str) -> None:
+    done = _tool(folder, "state", f"{odd}/missing.json")
+    assert "UnicodeEncodeError" not in done.stderr
+    assert "\\udce9/missing.json" in done.stdout + done.stderr
 
 
 def test_a_circle_of_errors_does_not_stop_the_command_from_ending(folder: Path) -> None:

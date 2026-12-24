@@ -12,6 +12,7 @@ Only the ``pkcs11-check`` program does this. A caller of the Python functions st
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import signal
@@ -40,6 +41,9 @@ class _Role:
 def run_main(app: Callable[[], Any]) -> None:
     """Call the command line program, and in the run process note its exit code."""
     raw = os.environ.pop(RUN_ENV, "")  # not for the processes that the run starts
+    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.errors == "strict":
+        # A path can contain bytes that are not UTF-8. ``stderr`` is like this by default.
+        sys.stdout.reconfigure(errors="backslashreplace")
     if not raw:
         _Role.program = True
         with _stopped_like_ctrl_c():

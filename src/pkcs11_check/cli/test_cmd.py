@@ -66,7 +66,7 @@ from pkcs11_check.core._counters_durability import (
     sweep_orphans,
     unseal,
 )
-from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
+from pkcs11_check.core._file_replace import UNENCODABLE, replace_when_free, write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _assemble_none_units,
     _scan_none_report_records,
@@ -1881,7 +1881,7 @@ def _stamp_completed_run(
             # and os.chmod is the win32-safe spelling already in use.
             fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
-                handle = os.fdopen(fd, "w", encoding="utf-8")
+                handle = os.fdopen(fd, "w", encoding="utf-8", errors=UNENCODABLE)
             except BaseException:
                 os.close(fd)
                 raise
