@@ -942,14 +942,20 @@ def test_a_detector_failure_reaches_only_the_guard_that_reads_the_file(
 ) -> None:
     """S4 folds constants recursively; S1 and S2 share its parse, not its errors."""
     _use_synthetic_tree(monkeypatch, tmp_path)
-    terms = sys.getrecursionlimit() + 200
-    deep = b"_TOTAL = " + b"+".join([b"1"] * terms) + b"\n"
-    (tmp_path / "scripts" / "generated.py").write_bytes(deep)  # only S2 reads scripts/
+
+    # The failure is injected: how deep a source must be to overflow differs
+    # between interpreters, and the C parser overflows first on some of them.
+    def overflow(node: ast.AST, known: dict[str, int]) -> int | None:
+        raise RecursionError("too deep to fold")
+
+    monkeypatch.setattr(sys.modules[__name__], "_fold_int", overflow)
+    source = b"_TOTAL = 1 + 1\n"
+    (tmp_path / "scripts" / "generated.py").write_bytes(source)  # only S2 reads scripts/
     scans: _WidthScans = {}
     test_s2_no_local_sentinel_recompute(scans)
     test_s4_width_literal_census_is_pinned(scans)
 
-    (tmp_path / "tests" / "test_generated.py").write_bytes(deep)  # all three read it
+    (tmp_path / "tests" / "test_generated.py").write_bytes(source)  # all three read it
     test_s1_sentinel_distinctness_premises_are_gated(scans)
     test_s2_no_local_sentinel_recompute(scans)
     for _ in range(2):

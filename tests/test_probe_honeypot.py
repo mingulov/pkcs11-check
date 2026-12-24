@@ -120,7 +120,12 @@ def test_unrelated_mmap_error_propagates_unchanged(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX mmap only")
 def test_demand_zero_region_carries_pointer_and_mapped_length() -> None:
-    region = honeypot.demand_zero_region(0)
+    try:
+        region = honeypot.demand_zero_region(0)
+    except HoneypotUnavailable as exc:
+        if ctypes.sizeof(ctypes.c_void_p) != 4:
+            raise
+        pytest.skip(f"a 32-bit process may have no free GiB of address space: {exc}")
     assert region.mapped_length in honeypot._HONEYPOT_SIZES
     assert region.honest == 1
     assert region.ptr[0] == 0

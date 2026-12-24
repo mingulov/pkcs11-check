@@ -1492,7 +1492,7 @@ def test_ci_broad_pytest_runs_clear_addopts() -> None:
         if isinstance(step, dict)
     ]
     pytest_runs = [run for run in runs if "pytest" in run]
-    assert len(pytest_runs) == 8, pytest_runs
+    assert len(pytest_runs) == 9, pytest_runs
     for run in pytest_runs:
         assert "-o addopts=" in run, run
 
