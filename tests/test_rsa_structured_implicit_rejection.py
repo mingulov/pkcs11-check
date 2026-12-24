@@ -19,6 +19,7 @@ scripted provider behaviors.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from hashlib import sha256
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_OPERATION_ACTIVE,
 )
+from pkcs11_check.testcases.security import _leak_statistics
 from pkcs11_check.testcases.security import test_padding_oracle as tpo
 
 _K = 256
@@ -233,7 +235,9 @@ def _run_structured(
     )
     # The two categories in turns: a fixed order, so that a test can name one sample.
     monkeypatch.setattr(
-        tpo, "in_random_order", lambda counts: [*counts] * next(iter(counts.values()))
+        _leak_statistics,
+        "in_random_order",
+        lambda counts: [*counts] * next(iter(counts.values())),
     )
     cat1 = iter(_spec_cat1(i) for i in range(_BLOCKS))
     cat2 = iter(_spec_cat2(i) for i in range(_BLOCKS))
@@ -242,7 +246,7 @@ def _run_structured(
     classification.clear()
     compliance.clear_notes()
     tpo.TestRSAPaddingOracle().test_pkcs1v15_bleichenbacher_structured_oracle(
-        SimpleNamespace(raw=raw, sh=1)
+        SimpleNamespace(raw=raw, sh=1), math.inf
     )
 
 
@@ -263,8 +267,8 @@ def test_first_ok_completes_all_categories_repeats_and_control(
     """The first CKR_OK neither fails as bypass nor truncates later evidence.
 
     Pre-fix this reports ``accepted_invalid`` and stops after one decrypt; the
-    single separator-less accept must instead complete all 103 operations and
-    surface as visible unresolved evidence (one sample cannot prove exposure
+    single separator-less accept must instead complete all 103 operations, and
+    the second look, and surface as visible unresolved evidence (one sample cannot prove exposure
     or rejection behavior).
     """
     first_ct = _prefix_ciphertexts()[0]
@@ -282,8 +286,8 @@ def test_first_ok_completes_all_categories_repeats_and_control(
     )
     with pytest.raises(pytest.xfail.Exception, match="unresolved"):
         _run_structured(monkeypatch, raw)
-    assert raw.init_count == 103
-    assert raw.query_ciphertexts == _full_sequence()
+    assert raw.init_count == 503
+    assert raw.query_ciphertexts[:103] == _full_sequence()
     reasons = [r.reason for r in _records()]
     assert reasons == ["honest_deviation"]
     assert _records()[0].detail is not None
@@ -462,7 +466,7 @@ def test_overlong_old_sample_is_wrong_result_and_collection_continues(
     )
     with pytest.raises(Failed, match="malformed|length"):
         _run_structured(monkeypatch, raw)
-    assert raw.init_count == 103
+    assert raw.init_count == 503
     # The posture carrier preserves the completed corpus alongside the fail.
     assert [r.reason for r in _records()] == ["wrong_result", "honest_deviation"]
 
@@ -562,8 +566,8 @@ def test_transient_status_diversity_is_unresolved_not_oracle(
 ) -> None:
     """A startup-transient status blip is not a proved category oracle.
 
-    Only the first cat-1 sample rejects distinctly. That is no reason for a
-    second look, so it stays visible unresolved evidence.
+    Only the first cat-1 sample rejects distinctly, and none in the second look.
+    So it stays visible unresolved evidence.
     """
     transient_ct = _prefix_ciphertexts()[0]
     raw = _V15FakeRaw(
@@ -579,7 +583,7 @@ def test_transient_status_diversity_is_unresolved_not_oracle(
     )
     with pytest.raises(pytest.xfail.Exception, match="unresolved|transient"):
         _run_structured(monkeypatch, raw)
-    assert raw.init_count == 103
+    assert raw.init_count == 503
     assert [r.reason for r in _records()] == ["honest_deviation"]
     record = _records()[0]
     assert record.detail is not None
@@ -1019,39 +1023,38 @@ def _look(cat1_rvs: list[int], cat2_rvs: list[int], *, start: int = 0) -> list[A
 
 def test_assess_oracle_requires_the_distinction_in_the_second_look() -> None:
     """What the first look shows is a reason to ask again, and no proof."""
-    from pkcs11_check.testcases._rsa_rejection import assess_v15_samples, needs_second_look
+    from pkcs11_check.testcases._rsa_rejection import assess_v15_samples
 
     edi = int(CKR_ENCRYPTED_DATA_INVALID)
     odd = int(CKR_DATA_INVALID)
     alike = _look([edi] * 200, [edi] * 200, start=1000)
     apart = _look([edi] * 200, [odd] * 200, start=1000)
 
-    def run(cat1_rvs: list[int], cat2_rvs: list[int], again: list[Any]) -> tuple[bool, str]:
+    def run(cat1_rvs: list[int], cat2_rvs: list[int], again: list[Any]) -> str:
         first = _look(cat1_rvs, cat2_rvs)
         assessment = assess_v15_samples(first, None, modulus_len=256, second_look=again)
-        return needs_second_look(first), assessment.oracle.status
+        return assessment.oracle.status
 
     # Uniform rejection: no signal at all.
-    assert run([edi] * 50, [edi] * 50, []) == (False, "none")
-    # One other status, at the start or later.
-    assert run([odd] + [edi] * 49, [edi] * 50, []) == (False, "transient")
-    assert run([edi] * 30 + [odd] + [edi] * 19, [edi] * 50, []) == (False, "transient")
-    # Every sample of one category, or two of them: new blocks decide.
-    for cat2_rvs in ([odd] * 50, [edi] * 48 + [odd] * 2):
-        assert run([edi] * 50, cat2_rvs, []) == (True, "transient")
-        assert run([edi] * 50, cat2_rvs, alike) == (True, "transient")
-        assert run([edi] * 50, cat2_rvs, apart) == (True, "persistent")
+    assert run([edi] * 50, [edi] * 50, []) == "none"
+    # Every sample of one category, or one of them: new blocks decide.
+    for cat2_rvs in ([odd] * 50, [edi] * 49 + [odd]):
+        assert run([edi] * 50, cat2_rvs, []) == "transient"
+        assert run([edi] * 50, cat2_rvs, alike) == "transient"
+        assert run([edi] * 50, cat2_rvs, apart) == "persistent"
+    # Both categories have both statuses, but not equally often.
+    assert run([edi] * 49 + [odd], [edi] * 48 + [odd] * 2, []) == "transient"
+    assert run([edi] * 49 + [odd], [edi] * 48 + [odd] * 2, alike) == "none"
 
 
 def test_assess_oracle_sees_a_distinction_when_both_categories_have_both_statuses() -> None:
     """G1: the statuses of the categories are the same set, but not equally often."""
-    from pkcs11_check.testcases._rsa_rejection import assess_v15_samples, needs_second_look
+    from pkcs11_check.testcases._rsa_rejection import assess_v15_samples
 
     vuln = int(CKR_ENCRYPTED_DATA_INVALID)
     odd = int(CKR_DEVICE_ERROR)
     first = _look([odd] * 2 + [vuln] * 48, [vuln] * 2 + [odd] * 48)
     again = _look([odd] * 2 + [vuln] * 198, [vuln] * 2 + [odd] * 198, start=1000)
-    assert needs_second_look(first)
     assessment = assess_v15_samples(first, None, modulus_len=256, second_look=again)
     assert assessment.oracle.status == "persistent"
 

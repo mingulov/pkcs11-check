@@ -13,6 +13,7 @@ sample out of the claimed category.
 
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
 from typing import Any
 
@@ -252,7 +253,7 @@ def test_structured_bleichenbacher_distinction_still_fails_oracle(
 
     with pytest.raises(Failed) as excinfo:
         test_padding_oracle.TestRSAPaddingOracle().test_pkcs1v15_bleichenbacher_structured_oracle(
-            SimpleNamespace(raw=object(), sh=1)
+            SimpleNamespace(raw=object(), sh=1), math.inf
         )
 
     assert "Bleichenbacher" in str(excinfo.value)
@@ -280,7 +281,7 @@ def test_structured_manger_distinction_still_fails_oracle(
 
     with pytest.raises(Failed) as excinfo:
         test_padding_oracle.TestRSAPaddingOracle().test_oaep_manger_structured_oracle(
-            SimpleNamespace(raw=object(), sh=1)
+            SimpleNamespace(raw=object(), sh=1), math.inf
         )
 
     assert "Manger" in str(excinfo.value)

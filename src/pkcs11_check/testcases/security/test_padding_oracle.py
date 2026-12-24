@@ -11,6 +11,7 @@ Hardware" (CRYPTO 2012) and Manger (CRYPTO 2001).
 from __future__ import annotations
 
 import ctypes
+import itertools
 import secrets
 import sys
 import time
@@ -73,7 +74,6 @@ from pkcs11_check.testcases._rsa_rejection import (
     assessment_evidence,
     attempt_evidence,
     control_evidence,
-    needs_second_look,
     observe_v15_sample,
     sample_evidence,
 )
@@ -87,16 +87,28 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
-from pkcs11_check.testcases.security._leak_statistics import (
-    CODES_FIRST_LOOK,
-    CODES_SECOND_LOOK,
-    CODES_SUSPICIOUS,
-    PROVEN,
-    codes_told_apart,
-    in_random_order,
-)
+from pkcs11_check.testcases.security import _leak_statistics
+from pkcs11_check.testcases.security._leak_statistics import TwoLooks
 
 pytestmark = pytest.mark.security
+
+#: For the two structured RSA tests, which make up to 1,100 calls.
+_ORACLE_LIMIT = 600
+_SECONDS_TO_ASK = 480.0  # the rest is for the fixtures and for the last call
+
+
+@pytest.fixture
+def ask_until(request: pytest.FixtureRequest) -> float:
+    """When a structured RSA test has to stop asking questions.
+
+    The runner ends the process of a test that it runs alone 60 s after the ``--timeout`` of the
+    run, whatever limit the test has itself.
+    """
+    seconds = _SECONDS_TO_ASK
+    limit = request.config.getoption("timeout", None)
+    if limit and len(request.session.items) == 1:
+        seconds = min(seconds, float(limit))
+    return _leak_statistics.now() + seconds
 
 
 def _abort_decrypt_operation(raw: Any, session: int) -> None:
@@ -244,11 +256,14 @@ def _names(rvs: Iterable[int]) -> dict[str, int]:
     return {ckr_name(rv): count for rv, count in sorted(Counter(rvs).items())}
 
 
-def _record_unsteady_codes(rvs: list[int], *, what: str, mechanism: str) -> Classification | None:
-    """Several codes for bad blocks, and none of them belongs to one kind of block.
+def _record_unsteady_codes(
+    rvs: list[int], *, what: str, mechanism: str, unfinished: str | None
+) -> Classification | None:
+    """Several codes for bad blocks, and none of them is proved to belong to one kind of block.
 
     A caller cannot rely on such a code, so it stays visible. An error of the module itself,
     or an undefined code, is no answer to a bad block: then the returned record is a failure.
+    It is an expected failure when the token was too slow to find out more (``unfinished``).
     """
     codes = _names(rvs)
     if len(codes) < 2:
@@ -267,6 +282,19 @@ def _record_unsteady_codes(rvs: list[int], *, what: str, mechanism: str) -> Clas
                 f"refusal of a bad block ({shown})",
                 detail={"codes": codes},
             )
+    if unfinished is not None:
+        return record_as(
+            "honest_deviation",
+            kind="crypto",
+            label=what,
+            operation="C_Decrypt",
+            mechanism=mechanism,
+            expected="the same code for every bad block",
+            actual=shown,
+            summary=f"{what}: answers differ, not examined further: {unfinished} in the time "
+            f"there was ({shown}). Whether the code tells the kind of the block is open",
+            detail={"codes": codes, "second_look": unfinished},
+        )
     note(
         f"{what}: the code is not always the same, and it does not tell the kind of the block "
         f"({shown}).",
@@ -701,7 +729,7 @@ def _retain_v15_unresolved_posture(
         posture_label = "RSA PKCS#1 v1.5 transient status distinction"
         posture_summary = (
             "RSA PKCS#1 v1.5 first-attempt category statuses differ, but new blocks "
-            "did not show it again or it was too rare to ask again "
+            "do not prove that the status depends on the category "
             f"(cat-1 {assessment.oracle.cat1} vs cat-2 {assessment.oracle.cat2}); "
             "no CKR_OK was observed and no proved category oracle exists — "
             "visible unresolved evidence, no timing/side-channel claim"
@@ -936,8 +964,10 @@ class TestRSAPaddingOracle:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
 
-    @pytest.mark.timeout(600)  # up to 500 calls when there is a second look
-    def test_pkcs1v15_bleichenbacher_structured_oracle(self, p11_raw_session: Any) -> None:
+    @pytest.mark.timeout(_ORACLE_LIMIT)
+    def test_pkcs1v15_bleichenbacher_structured_oracle(
+        self, p11_raw_session: Any, ask_until: float
+    ) -> None:
         """RSA PKCS#1 v1.5 Bleichenbacher 1998 structured-ciphertext oracle.
 
         Bleichenbacher's attack distinguishes ciphertexts whose decryption
@@ -962,8 +992,8 @@ class TestRSAPaddingOracle:
         with deterministic implicit rejection is a visible posture xfail, never
         a security certificate; anything short of either stays a visible
         unresolved xfail. When the return codes of the categories differ, 200
-        new blocks of each decide (``_leak_statistics.py``): only a code that
-        one category gets more often there fails as an oracle.
+        to 500 new blocks of each decide (``_leak_statistics.py``): only a code
+        that one category gets more often there fails as an oracle.
 
         Closes Phase 4.5 GAP-P2 (HIGH).
         """
@@ -996,54 +1026,55 @@ class TestRSAPaddingOracle:
             control_encoded, control_expected = _build_v15_valid_control(k)
             retained: list[Classification] = []
             try:
+                samples: dict[str, int] = {"cat1": 0, "cat2": 0}
+                sequence = itertools.count()
+                found: list[V15SampleObservation] = []
 
-                def collect(counts: dict[str, int], seq: int) -> list[V15SampleObservation]:
-                    """Attempt so many new blocks of each category, numbered from ``seq``."""
-                    found: list[V15SampleObservation] = []
-                    numbers = dict.fromkeys(counts, 0)
-                    for category in in_random_order(counts):
-                        # Cat-1: 00 02 and non-zero bytes through to the end, so the prefix is
-                        # right and there is no separator. Cat-2: B <= m < n, so the top byte is
-                        # nonzero and the encoding cannot begin 00 02 (P11C-0198-015).
-                        if category == "cat1":
-                            encoded = _sample_bleichenbacher_cat1(n, k)
-                        else:
-                            encoded = _sample_bleichenbacher_cat2(n, k)
-                        ciphertext = pow(int.from_bytes(encoded, "big"), e, n).to_bytes(k, "big")
-                        sample_id = f"{category}-{numbers[category]:02d}"
-                        numbers[category] += 1
-                        first = _v15_attempt_or_retain_overrun(
-                            rs.raw,
-                            rs.sh,
-                            priv,
-                            ciphertext,
-                            sample_id=sample_id,
-                            category=category,
-                            attempt_label="first",
-                            encoded=encoded,
-                            retained=retained,
-                        )
-                        if first.rv != CKR_OK:
-                            _abort_decrypt_operation(rs.raw, rs.sh)
-                        obs = observe_v15_sample(
-                            sample_id=sample_id,
-                            category=category,
-                            historical=True,
-                            encoded=encoded,
-                            ciphertext=ciphertext,
-                            first=first,
-                            repeated=None,
-                            would_be_plaintext=None,
-                            modulus_len=k,
-                            seq=seq + len(found),
-                        )
-                        found.append(obs)
-                        _retain_v15_sample_findings(obs, k=k, e=e, n=n, retained=retained)
-                    return found
+                def ask(category: str) -> int:
+                    """Attempt one new block of the category, and keep what was observed."""
+                    # Cat-1: 00 02 and non-zero bytes through to the end, so the prefix is
+                    # right and there is no separator. Cat-2: B <= m < n, so the top byte is
+                    # nonzero and the encoding cannot begin 00 02 (P11C-0198-015).
+                    if category == "cat1":
+                        encoded = _sample_bleichenbacher_cat1(n, k)
+                    else:
+                        encoded = _sample_bleichenbacher_cat2(n, k)
+                    ciphertext = pow(int.from_bytes(encoded, "big"), e, n).to_bytes(k, "big")
+                    sample_id = f"{category}-{samples[category]:02d}"
+                    samples[category] += 1
+                    first = _v15_attempt_or_retain_overrun(
+                        rs.raw,
+                        rs.sh,
+                        priv,
+                        ciphertext,
+                        sample_id=sample_id,
+                        category=category,
+                        attempt_label="first",
+                        encoded=encoded,
+                        retained=retained,
+                    )
+                    if first.rv != CKR_OK:
+                        _abort_decrypt_operation(rs.raw, rs.sh)
+                    obs = observe_v15_sample(
+                        sample_id=sample_id,
+                        category=category,
+                        historical=True,
+                        encoded=encoded,
+                        ciphertext=ciphertext,
+                        first=first,
+                        repeated=None,
+                        would_be_plaintext=None,
+                        modulus_len=k,
+                        seq=next(sequence),
+                    )
+                    found.append(obs)
+                    _retain_v15_sample_findings(obs, k=k, e=e, n=n, retained=retained)
+                    return int(first.rv)
 
-                observations = collect(dict.fromkeys(("cat1", "cat2"), CODES_FIRST_LOOK), 0)
-                witness_seq = len(observations)
-                again: list[V15SampleObservation] = []
+                looks = TwoLooks(("cat1", "cat2"), ask, ask_until)
+                looks.look()
+                observations, found = found, []
+                witness_seq = next(sequence)
 
                 # Known-payload witness plus its exact repeat: new strengthening,
                 # not historical coverage. Membership is asserted like cat-1.
@@ -1186,11 +1217,9 @@ class TestRSAPaddingOracle:
                         )
                     )
 
-                if needs_second_look(observations):
-                    counts = dict.fromkeys(("cat1", "cat2"), CODES_SECOND_LOOK)
-                    again = collect(counts, witness_seq + 1)
+                looks.look_again()
                 assessment = assess_v15_samples(
-                    observations, valid, modulus_len=k, second_look=again
+                    observations, valid, modulus_len=k, second_look=found
                 )
                 evidence = assessment_evidence(
                     assessment, modulus_len=k, public_exponent=e, modulus=n
@@ -1224,13 +1253,10 @@ class TestRSAPaddingOracle:
                     )
                 if assessment.oracle.status != "persistent":
                     unsteady = _record_unsteady_codes(
-                        [
-                            obs.first.rv
-                            for obs in (*observations, *again)
-                            if obs.category in ("cat1", "cat2")
-                        ],
+                        looks.answers,
                         what="RSA PKCS#1 v1.5 decryption of bad blocks",
                         mechanism="CKM_RSA_PKCS",
+                        unfinished=looks.unfinished,
                     )
                     if unsteady is not None:
                         retained.append(unsteady)
@@ -1260,7 +1286,7 @@ class TestRSAPaddingOracle:
                             )
                         )
                     elif assessment.posture == "unresolved":
-                        accepts = sum(1 for obs in (*observations, *again) if obs.any_accepted)
+                        accepts = sum(1 for obs in (*observations, *found) if obs.any_accepted)
                         hard_fails = sum(1 for rec in retained if rec.outcome == "fail")
                         if accepts > 0 or assessment.oracle.status == "transient" or hard_fails > 0:
                             _retain_v15_unresolved_posture(
@@ -1277,8 +1303,8 @@ class TestRSAPaddingOracle:
         finally:
             _destroy_v15_keys_scoped(rs.raw, rs.sh, (pub, priv))
 
-    @pytest.mark.timeout(600)  # up to 500 calls when there is a second look
-    def test_oaep_manger_structured_oracle(self, p11_raw_session: Any) -> None:
+    @pytest.mark.timeout(_ORACLE_LIMIT)
+    def test_oaep_manger_structured_oracle(self, p11_raw_session: Any, ask_until: float) -> None:
         """RSA-OAEP Manger 2001 structured-ciphertext oracle.
 
         Manger's attack distinguishes ciphertexts whose decryption m falls
@@ -1293,8 +1319,8 @@ class TestRSAPaddingOracle:
         - constructing 50 cat-1 ciphertexts (m < B, top byte zero) and
           50 cat-2 ciphertexts (m >= B, top byte non-zero) via raw
           modular exponentiation c = m^e mod n outside PKCS#11,
-        - comparing the return codes per category. When they differ, 200 new
-          ciphertexts of each category decide (``_leak_statistics.py``).
+        - comparing the return codes per category. When they differ, 200 to 500
+          new ciphertexts of each category decide (``_leak_statistics.py``).
 
         Closes Phase 4.5 GAP-P1 (HIGH).
         """
@@ -1317,47 +1343,42 @@ class TestRSAPaddingOracle:
                 mgf=CKG_MGF1_SHA1,
             )
 
-            def look(count: int) -> dict[str, list[int]]:
-                """The codes for so many new ciphertexts of each category."""
-                rvs: dict[str, list[int]] = {"cat1": [], "cat2": []}
-                for category in in_random_order(dict.fromkeys(rvs, count)):
-                    if category == "cat1":
-                        m = _sample_manger_cat1(boundary)
-                    else:
-                        m = _sample_manger_cat2(boundary, n)
-                    try:
-                        result = decrypt_single(
-                            rs.raw,
-                            rs.sh,
-                            priv,
-                            CKM_RSA_PKCS_OAEP,
-                            pow(m, e, n).to_bytes(k, "big"),
-                            mech_param=oaep,
-                        )
-                    except CkrAssertionError as exc:
-                        _abort_decrypt_operation(rs.raw, rs.sh)
-                        rvs[category].append(int(exc.rv))
-                        continue
-                    accepted.setdefault(category, result)
-                    rvs[category].append(int(CKR_OK))
-                    if category == "cat2":
-                        _fail_accepted_encoding(
-                            result,
-                            label="RSA-OAEP invalid cat-2 encoding",
-                            mechanism="CKM_RSA_PKCS_OAEP",
-                        )
-                return rvs
-
             accepted: dict[str, bytes] = {}
-            looks = [look(CODES_FIRST_LOOK)]
-            leak: dict[int, tuple[int, int]] = {}
-            if codes_told_apart(looks[0]["cat1"], looks[0]["cat2"], CODES_SUSPICIOUS):
-                looks.append(look(CODES_SECOND_LOOK))
-                leak = codes_told_apart(looks[1]["cat1"], looks[1]["cat2"], PROVEN)
+
+            def ask(category: str) -> int:
+                """The code for one new ciphertext of the category."""
+                if category == "cat1":
+                    m = _sample_manger_cat1(boundary)
+                else:
+                    m = _sample_manger_cat2(boundary, n)
+                try:
+                    result = decrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        priv,
+                        CKM_RSA_PKCS_OAEP,
+                        pow(m, e, n).to_bytes(k, "big"),
+                        mech_param=oaep,
+                    )
+                except CkrAssertionError as exc:
+                    _abort_decrypt_operation(rs.raw, rs.sh)
+                    return int(exc.rv)
+                if category == "cat2":
+                    _fail_accepted_encoding(
+                        result,
+                        label="RSA-OAEP invalid cat-2 encoding",
+                        mechanism="CKM_RSA_PKCS_OAEP",
+                    )
+                accepted.setdefault(category, result)
+                return int(CKR_OK)
+
+            looks = TwoLooks(("cat1", "cat2"), ask, ask_until)
+            looks.look()
+            looks.look_again()
 
             # Manger leak: one category gets a code more often, also with new ciphertexts.
-            if leak:
-                cat1_errors, cat2_errors = (_names(looks[1][cat]) for cat in ("cat1", "cat2"))
+            if looks.leak:
+                cat1_errors, cat2_errors = (_names(rvs) for rvs in looks.again.values())
                 note(
                     f"RSA-OAEP returns category-distinguishable error codes — "
                     f"cat-1 (m<B, top-byte=0): {cat1_errors}, "
@@ -1391,9 +1412,10 @@ class TestRSAPaddingOracle:
                     mechanism="CKM_RSA_PKCS_OAEP",
                 )
             unsteady = _record_unsteady_codes(
-                [rv for rvs in looks for category in rvs.values() for rv in category],
+                looks.answers,
                 what="RSA-OAEP decryption of bad blocks",
                 mechanism="CKM_RSA_PKCS_OAEP",
+                unfinished=looks.unfinished,
             )
             if unsteady is not None:
                 raise_for_record(unsteady)

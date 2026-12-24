@@ -42,9 +42,9 @@ from typing import Any
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import CKR_OK
 from pkcs11_check.testcases.security._leak_statistics import (
-    CODES_SUSPICIOUS,
-    PROVEN,
-    codes_told_apart,
+    look_different,
+    proven_codes,
+    questions_left,
 )
 
 #: Short-PS witness padding length: ``PS < 8`` is invalid per PKCS#1 v1.5.
@@ -225,9 +225,10 @@ class V15Oracle:
 
     ``status`` is ``"persistent"`` (a category gets a status more often, also in
     the second look), ``"none"`` (both categories got the same statuses), or
-    ``"transient"`` (they did not, but that is not proved: visible unresolved
-    evidence). ``cat1`` and ``cat2`` are the statuses of the first look.
-    ``second_look`` has the number of blocks per status, for each category.
+    ``"transient"`` (they did not, but that is not proved, or the second look is
+    not finished: visible unresolved evidence). ``cat1`` and ``cat2``
+    are the statuses of the first look. ``second_look`` has the number of blocks
+    per status, for each category.
     """
 
     status: str
@@ -266,21 +267,17 @@ def _first_rvs(observations: Sequence[V15SampleObservation]) -> tuple[list[int],
     return cat1, cat2
 
 
-def needs_second_look(observations: Sequence[V15SampleObservation]) -> bool:
-    """Whether the categories differ enough to ask again with new blocks."""
-    return bool(codes_told_apart(*_first_rvs(observations), CODES_SUSPICIOUS))
-
-
 def _assess_oracle(
     first_look: Sequence[V15SampleObservation], second_look: Sequence[V15SampleObservation]
 ) -> V15Oracle:
     """Assess the first-attempt category-status distinction, if any."""
     cat1, cat2 = _first_rvs(first_look)
     again = _first_rvs(second_look)
-    proven = codes_told_apart(*again, PROVEN)
+    proven = proven_codes(*again)
+    decided = not any(questions_left(*again))
     if proven:
         status = "persistent"
-    elif set(cat1) == set(cat2):
+    elif not look_different(cat1, cat2) or (decided and set(cat1) == set(cat2)):
         status = "none"
     else:
         status = "transient"
@@ -381,8 +378,8 @@ def assess_v15_samples(
 ) -> V15Assessment:
     """Assess a complete collection: witnesses, oracle, control, posture.
 
-    ``second_look`` has the samples taken because of :func:`needs_second_look`;
-    without them no distinction is proved. Order-independent for the verdict;
+    ``second_look`` has the samples taken because the statuses of the first ones
+    differ; without them no distinction is proved. Order-independent for the verdict;
     input order is preserved in the retained observations for serialized
     evidence. Fails closed: any hard evidence, a
     non-correct valid control, or any status distinction forces
@@ -569,7 +566,6 @@ __all__ = [
     "assessment_evidence",
     "attempt_evidence",
     "control_evidence",
-    "needs_second_look",
     "observe_v15_sample",
     "output_evidence",
     "sample_evidence",
