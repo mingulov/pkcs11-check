@@ -10,7 +10,7 @@ from collections import Counter
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import IO, Any
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -420,14 +420,15 @@ def test_collect_pytest_nodeids_reports_collection_failure(
         cmd: list[str],
         *,
         check: bool,
-        capture_output: bool,
+        stdout: IO[bytes],
+        stderr: IO[bytes],
         text: bool,
         env: dict[str, str],
         encoding: str | None = None,
         errors: str | None = None,
         cwd: Path | str | None = None,
     ) -> SimpleNamespace:
-        del cmd, check, capture_output, text, env, encoding, errors, cwd
+        del cmd, check, stdout, stderr, text, env, encoding, errors, cwd
         return SimpleNamespace(returncode=4, stdout="", stderr="usage error")
 
     monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
@@ -517,14 +518,15 @@ def test_collect_pytest_nodeids_scrubs_pytest_addopts(
         cmd: list[str],
         *,
         check: bool,
-        capture_output: bool,
+        stdout: IO[bytes],
+        stderr: IO[bytes],
         text: bool,
         env: dict[str, str],
         encoding: str | None = None,
         errors: str | None = None,
         cwd: Path | str | None = None,
     ) -> SimpleNamespace:
-        del check, capture_output, text, encoding, errors, cwd
+        del check, stdout, stderr, text, encoding, errors, cwd
         seen.update(env)
         # Simulate a child that wrote nothing: drop the pre-created
         # (empty) output file so the core takes the missing-manifest path.

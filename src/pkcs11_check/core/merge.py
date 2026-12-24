@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check import provenance as provenance_mod
-from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
+from pkcs11_check.core._file_replace import UNENCODABLE, replace_when_free, write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
@@ -1176,6 +1176,54 @@ def _unusable_summary_reason(summary: Any, units: Any = None) -> str | None:
     return None
 
 
+#: Outcomes that are only ever counted from a test's own record. A failure, a crash, a
+#: timeout or an error can also be counted from the way a process ended.
+_RECORDED_OUTCOMES = ("passed", "skipped", "xfailed", "xpassed")
+
+
+def _test_key(nodeid: str) -> str:
+    """A nodeid without its folders: a log and a summary may spell the path differently."""
+    file, separator, test = nodeid.partition("::")
+    return file.replace("\\", "/").rpartition("/")[2] + separator + test
+
+
+def _unlogged_failures(units: Any, report_path: Path) -> list[str]:
+    """The failed tests that ``results.json`` names and the report log has no report of."""
+    named = {
+        _test_key(str(test["nodeid"])): str(test["nodeid"])
+        for unit in units or ()
+        for test in unit.get("tests") or ()
+        if test.get("outcome") == "failed" and test.get("nodeid")
+    }
+    for record in _stream_records(report_path) if named else ():
+        # A passed record, such as the setup of a test or the collection of a file,
+        # says nothing about a failure.
+        kind = record.get("$report_type")
+        if kind not in ("TestReport", "CollectReport") or record.get("outcome") == "passed":
+            continue
+        if isinstance(nodeid := record.get("nodeid"), str):
+            named.pop(_test_key(nodeid), None)
+    return sorted(named.values())
+
+
+def _lost_records(data: Mapping[str, Any], report_path: Path) -> str | None:
+    """Say which results of a shard the report log has no record of, or ``None``."""
+    summary = data["summary"]
+    with tempfile.TemporaryDirectory() as tmp:
+        logged = postprocess_jsonl_to_unified(report_path, Path(tmp) / "results.json")["summary"]
+    short = [
+        f"{logged.get(key, 0)} {key} tests (results.json counts {summary[key]})"
+        for key in _RECORDED_OUTCOMES
+        if summary.get(key, 0) > logged.get(key, 0)
+    ]
+    if failed := _unlogged_failures(data.get("units"), report_path):
+        more = f" and {len(failed) - 3} more" if len(failed) > 3 else ""
+        short.append(f"none of the failed {', '.join(failed[:3])}{more}")
+    if not short:
+        return None
+    return f"report.jsonl has records for {', '.join(short)}: it is cut or damaged"
+
+
 def _load_shard_payload(
     shard_dir: Path,
     warnings: list[str],
@@ -1347,9 +1395,14 @@ def _load_shard_payload(
                 # F-013: valid results but no report stream — the merged JSONL and
                 # the coverage extracted from it will be short. Say so loudly and
                 # mark the payload incomplete (flows into the merged summary).
+                lost = None
                 if not report_path.exists():
+                    lost = "report.jsonl missing"
+                elif planned_payload is None and not salvaged:  # planned: bytes are hashed
+                    lost = _lost_records(data, report_path)
+                if lost is not None:
                     warnings.append(
-                        f"{shard_dir.name}: report.jsonl missing; merged JSONL, coverage, "
+                        f"{shard_dir.name}: {lost}; merged JSONL, coverage, "
                         "and quality evidence will be short"
                     )
                     summary = data.setdefault("summary", {})
@@ -2511,7 +2564,9 @@ def merge_planned_shard_dirs(
                     staging, plan, project_vector_costs, plan_block, merged.get("summary")
                 )
             (staging / "results.json").write_text(
-                json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+                errors=UNENCODABLE,
             )
             if cases is not None:
                 cases.write(
