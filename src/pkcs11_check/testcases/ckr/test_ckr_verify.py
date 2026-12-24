@@ -340,6 +340,8 @@ def _import_mac_key(rs: Any, mac: _Mac) -> tuple[int, bytes]:
         made = readable_instead(rs, refusal, key_type=key_type, size=len(mac.key), attrs=attrs)
         if made is not None:
             return made
+    if refusal.rv == CKR_FUNCTION_NOT_SUPPORTED:
+        raise refusal
     xfail_as(
         "not_operational",
         label=f"CKM_{mac.name}: key import",
@@ -829,7 +831,6 @@ class TestVerifyErrors:
         rs = p11_raw_session
         name = f"CKM_{mac.name}"
         skip_unless_mechanism_flag(rs, mac.mechanism, int(CKF_VERIFY))
-        skip_unless_create_object_supported(rs)
         key, value = _import_mac_key(rs, mac)
         tag = mac.tag(value, _MAC_DATA)
         lengths = {

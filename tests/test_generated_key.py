@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import ctypes
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -343,3 +345,45 @@ def test_a_module_that_takes_no_key_at_all_keeps_the_verdict_of_the_import() -> 
         gk.secret_key_for_mechanism(session(module), ck.CKM_AES_ECB, ck.CKK_AES, b"i" * 32, {})
     assert compliance.get_notes() == []
     reset_import_negotiation_cache()
+
+
+_GATE = "skip_unless_create_object_supported"
+_ROUTES = frozenset(
+    {
+        "secret_key_or_generate",
+        "secret_key_with_known_value",
+        "secret_key_for_mechanism",
+        "generated_instead",
+        "readable_instead",
+    }
+)
+
+
+def _called(node: ast.AST) -> set[str]:
+    names = {getattr(call, "func", None) for call in ast.walk(node) if isinstance(call, ast.Call)}
+    return {name.id for name in names if isinstance(name, ast.Name)} | {
+        name.attr for name in names if isinstance(name, ast.Attribute)
+    }
+
+
+def test_no_test_is_skipped_before_it_tries_a_generated_key() -> None:
+    """The gate skips on a module without C_CreateObject, so the other route is never taken."""
+    root = Path(gk.__file__).parent
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+        routes = set(_ROUTES)
+        for _ in range(2):  # helpers of the file that take the route
+            routes |= {f.name for f in functions if _called(f) & routes and f.name[:5] != "test_"}
+        for scope in [*functions, *(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef))]:
+            gates = [
+                part
+                for part in (scope.body if isinstance(scope, ast.ClassDef) else [scope])
+                if isinstance(part, ast.FunctionDef)
+                and any(isinstance(step, ast.Expr) and _GATE in _called(step) for step in part.body)
+                and (part is scope or part.decorator_list and part.name[:5] != "test_")
+            ]
+            if gates and _called(scope) & routes:
+                found.append(f"{path.relative_to(root).as_posix()}: {scope.name}")
+    assert not found, "\n".join(found)
