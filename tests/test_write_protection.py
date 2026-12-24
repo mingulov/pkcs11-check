@@ -961,7 +961,7 @@ def test_the_runner_takes_the_lines_out(monkeypatch: pytest.MonkeyPatch, hung_be
     monkeypatch.setattr(runner, "_test_file", "test_a.py")
     monkeypatch.setattr(runner, "_test_timeout", None)
     monkeypatch.setattr(runner, "_hung_files", {"test_a.py"} if hung_before else set())
-    line = write_protection._LINE + json.dumps({"accepted": ["C_CreateObject", False]})
+    line = write_protection.LINE + json.dumps({"accepted": ["C_CreateObject", False]})
     result = run_probe("_echo", {"module_path": "m.so", "marker": f"before\n{line}\nafter"})
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:3] == [

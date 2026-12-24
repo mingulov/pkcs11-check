@@ -555,7 +555,6 @@ def _skip_or_xfail_always_auth_keygen_reject(exc: CkrAssertionError) -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestPublicSessionVisibility:
     """Verify what a public (no-login) session can and cannot see/do."""
 
@@ -2588,7 +2587,6 @@ class TestSOOnROSession:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestPublicSessionRestrictions:
     """Public session operational restrictions."""
 

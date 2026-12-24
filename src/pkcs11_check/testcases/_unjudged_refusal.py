@@ -18,6 +18,7 @@ import pytest
 from pkcs11_check.classification import record_as
 from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.probe_lines import take_only
 from pkcs11_check.raw.rv import (
     ABOUT_OBJECTS,
     Asked,
@@ -40,7 +41,6 @@ from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     RefusedImportError,
 )
-from pkcs11_check.testcases._probes._emit import _RV_TRACE_MARKER
 
 #: Calls that make a key or start an operation with it. Sessions, logins, searches
 #: and attribute reads are not here: every module must serve them. Only a module that has no
@@ -213,7 +213,7 @@ def skip_missing(reason: str, kind: Kind) -> NoReturn:
 
 
 _ANOTHER_PROCESS = object()
-_REFUSED_CALL_MARKER = "REFUSED_CALL:"
+REFUSED_CALL_MARKER = "REFUSED_CALL:"
 
 
 def refused_call_line(exc: CkrAssertionError, offered: bool | None) -> str:
@@ -225,20 +225,13 @@ def refused_call_line(exc: CkrAssertionError, offered: bool | None) -> str:
         "offered": offered,
         "key_made_by": getattr(exc, "key_made_by", None),
     }
-    return _REFUSED_CALL_MARKER + json.dumps(facts)
+    return REFUSED_CALL_MARKER + json.dumps(facts)
 
 
 def refused_call_from(stdout: str) -> CkrAssertionError | None:
-    """Rebuild the refusal that ended a probe process, if that is all it reported.
-
-    Any other line may be an observation of the module that nobody has judged yet.
-    """
-    lines = [line for line in stdout.splitlines() if line.strip()]
-    lines = [line for line in lines if not line.startswith(_RV_TRACE_MARKER)]
-    if len(lines) != 1 or not lines[0].startswith(_REFUSED_CALL_MARKER):
-        return None
+    """Rebuild the refusal that ended a probe process, if that is all it reported."""
+    facts = take_only(REFUSED_CALL_MARKER, stdout)
     try:
-        facts = json.loads(lines[0].removeprefix(_REFUSED_CALL_MARKER))
         function, mechanism, rv = facts["function"], facts["mechanism"], int(facts["rv"])
     except (ValueError, KeyError, TypeError):
         return None

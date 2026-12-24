@@ -30,6 +30,7 @@ from .types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_USER_NOT_LOGGED_IN,
     CKR_VENDOR_DEFINED,
 )
 
@@ -76,6 +77,8 @@ class CkrAssertionError(AssertionError):
     unless_contradicts: tuple[Kind, ...] = ()
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
     same_object: Kind | None = None
+    #: The request in every respect, if it was refused for want of a login.
+    without_login: Kind | None = None
     #: One of `ABOUT_OBJECTS` that the module says it does not have, or `object_kind`.
     missing: Kind | None = None
 
@@ -179,6 +182,11 @@ REFUSAL_RVS = frozenset(
 )
 
 
+def request_digest(kind: Kind) -> str:
+    """The same text for the same ``kind`` in every process."""
+    return hashlib.sha256(json.dumps(kind, default=repr).encode()).hexdigest()[:24]
+
+
 class _RequestLog:
     """Writes what the module accepted, and what a verdict assumed, to the report log.
 
@@ -194,14 +202,9 @@ class _RequestLog:
         self._lock = threading.Lock()
         self._assumed: tuple[str, set[tuple[str, str]]] = ("", set())
 
-    @staticmethod
-    def digest(kind: tuple[object, ...]) -> str:
-        text = json.dumps(kind, default=repr)
-        return hashlib.sha256(text.encode()).hexdigest()[:24]
-
     def add(self, field: str, kind: tuple[object, ...]) -> None:
         test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
-        digest = self.digest(kind)
+        digest = request_digest(kind)
         record = {"$report_type": REQUEST_REPORT, "nodeid": test, field: digest, **self._worker}
         with self._lock:
             if field not in (ACCEPTED, OBJECT_TAKEN):  # those are given once in a process
@@ -269,6 +272,13 @@ def note_object_accepted(kind: Kind) -> None:
     ever_accepted.add(ANY_OBJECT)
     if kind not in ever_accepted:
         _add(kind)
+
+
+def note_kind_accepted(kind: Kind) -> bool:
+    """Note a kind that only its caller knows, see `same_was_accepted`. Whether it is new."""
+    if new := kind not in ever_accepted:
+        _add(kind)
+    return new
 
 
 def _add(kind: tuple[object, ...]) -> None:
@@ -432,6 +442,8 @@ def expect_rv(
                 error.same_object = None if whole is None else _exact(request, details, whole)
             elif not _names_the_object(request) and whole is not None:
                 error.set_contradicts((*request, details, whole))
+        elif rv == CKR_USER_NOT_LOGGED_IN and whole is not None:
+            error.without_login = _exact(request, details, whole)
     raise error
 
 
@@ -452,6 +464,8 @@ __all__ = [
     "is_standard_ckr",
     "last_call",
     "note_accepted",
+    "note_kind_accepted",
+    "request_digest",
     "same_was_accepted",
     "is_undefined_ckr",
     "is_vendor_defined_ckr",

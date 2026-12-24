@@ -127,6 +127,7 @@ from pkcs11_check.testcases._login_state import (
     login_after_logout,
     logout_after_login,
     require_state,
+    skip_if_a_login_is_wanted,
 )
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -257,10 +258,10 @@ def _cleanup_owned_token_object(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestLoginStateTransitions:
     """Verify login state transitions per OASIS spec."""
 
+    @pytest.mark.login_state
     def test_open_session_is_public(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Newly opened session (no login) is in public state.
 
@@ -429,7 +430,6 @@ class TestSOLoginState:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestLoginConflicts:
     """Verify login conflict behaviour per OASIS spec."""
 
@@ -1223,7 +1223,6 @@ def _run_qc9b_cross_token_node(
         _judge_cross_token_trace(trace)
 
 
-@pytest.mark.login_state
 class TestLogoutEffects:
     """Verify that logout makes private objects inaccessible."""
 
@@ -1516,7 +1515,7 @@ class TestLogoutEffects:
     def test_generate_random_works_after_logout(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:
-        """C_GenerateRandom does not require login - works in public state."""
+        """C_GenerateRandom works in public state, unless the token wants a login for it."""
         pin_bytes = get_pin_bytes(p11_config)
         if pin_bytes is None:
             pytest.skip("No PIN configured")
@@ -1527,8 +1526,11 @@ class TestLogoutEffects:
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             _logout(rs.raw, test_sh)
-            # Random generation should work without login
-            rand = generate_random(rs.raw, test_sh, 4)
+            try:
+                rand = generate_random(rs.raw, test_sh, 4)
+            except CkrAssertionError as exc:
+                skip_if_a_login_is_wanted(rs, exc)
+                raise
             assert len(rand) == 4  # 32 bits = 4 bytes
         finally:
             close_session_quietly(rs.raw, test_sh)
@@ -1810,7 +1812,6 @@ class TestROvsRWSessionState:
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
-    @pytest.mark.login_state
     def test_ro_session_can_digest(self, p11_raw_session: Any, p11_config: Any) -> None:
         """R/O session can perform digest (no key needed)."""
         rs = p11_raw_session
@@ -1994,7 +1995,6 @@ class TestSessionContextManager:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestLoginTypeSpecificity:
     """Verify that different login types result in appropriate state."""
 
@@ -2022,7 +2022,7 @@ class TestLoginTypeSpecificity:
             close_session_quietly(rs.raw, test_sh)
 
     def test_generate_random_without_login(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """C_GenerateRandom works in public state (no login required)."""
+        """C_GenerateRandom works in public state, unless the token wants a login for it."""
         rs = p11_raw_session
         skip_unless_generate_random_supported(rs, length=16)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
@@ -2034,7 +2034,7 @@ class TestLoginTypeSpecificity:
             close_session_quietly(rs.raw, test_sh)
 
     def test_digest_without_login(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """C_Digest works in public state (no login required)."""
+        """C_Digest works in public state, unless the token wants a login for it."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256")
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION

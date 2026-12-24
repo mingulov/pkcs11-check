@@ -50,7 +50,7 @@ from pkcs11_check.core.cleanup_evidence import (
     record_cleanup_outcome,
 )
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
-from pkcs11_check.raw import without_login, write_protection
+from pkcs11_check.raw import probe_lines, without_login, write_protection
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
@@ -384,7 +384,19 @@ def _emit_refused_call(raw: RawPKCS11, slot_id: int | None, exc: CkrAssertionErr
             offered = exc.mechanism in {int(m) for m in get_mechanism_list(raw, slot_id)}
         except CkrAssertionError:
             offered = None
-    print(refused_call_line(exc, offered), flush=True)
+    print(f"\n{refused_call_line(exc, offered)}", flush=True)
+
+
+def _tell_if_alone() -> None:
+    from pkcs11_check.testcases._block_cipher import CHOICE_PREFIX
+    from pkcs11_check.testcases._generated_key import PROBE_PREFIX, SIZE_PREFIX
+    from pkcs11_check.testcases._unjudged_refusal import REFUSED_CALL_MARKER
+
+    probe_lines.tell_if_alone(
+        *(CHOICE_PREFIX, PROBE_PREFIX, SIZE_PREFIX, REFUSED_CALL_MARKER),
+        *(write_protection.LINE, write_protection.END_LINE),
+        *(without_login.LINE, without_login.END_LINE),
+    )
 
 
 def _report_refused_start(function: str, exc: CkrAssertionError) -> None:
@@ -434,6 +446,7 @@ def probe_main(
     # a fail-closed spawn refusal still finalizes (Python-level death, not
     # a module termination).
     note_own_probe_spawn()
+    probe_lines.listen()
     write_protection.tell_parent()
     without_login.configured(pin=without_login.NO_PIN_ENV not in os.environ, telling=True)
     params = ProbeParams.load(sys.argv[1])
@@ -549,6 +562,7 @@ def probe_main(
     except CkrAssertionError as exc:
         if not write_protection.tell_the_end(exc) and not without_login.tell_the_end(exc):
             _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
+        _tell_if_alone()
         raise
     finally:
         note_probe_phase("closing")

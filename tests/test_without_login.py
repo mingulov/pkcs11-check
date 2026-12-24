@@ -6,6 +6,7 @@ verdict: a fault, a wrong use of the code, and every refusal while a PIN is conf
 
 from __future__ import annotations
 
+import ast
 import ctypes
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check import testcases
 from pkcs11_check.cli import doctor_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.config import P11TestConfig
@@ -22,10 +24,12 @@ from pkcs11_check.core import preflight
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw import known_state, without_login
+from pkcs11_check.raw import rv as raw_rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.recipes import create_object
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, last_call
+from pkcs11_check.testcases._login_state import skip_if_a_login_is_wanted
 from pkcs11_check.testcases._probes import runner
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases.conftest import classify_negative_rv
@@ -67,6 +71,7 @@ class Token(_Token):
         super().__init__(writer=OK, write=refusal, session_object=refusal)
         self.refusal, self.flags = refusal, flags
         self.login = OK
+        self.digests, self.signature = refusal, OK
 
     def C_GetTokenInfo(self, slot: int, info: Any) -> int:  # noqa: N802
         self.calls.append(("C_GetTokenInfo", 0))
@@ -84,6 +89,15 @@ class Token(_Token):
 
     def C_FindObjectsInit(self, *_args: Any) -> int:  # noqa: N802
         return self.refusal
+
+    def C_DigestInit(self, *_args: Any) -> int:  # noqa: N802
+        return self.digests
+
+    def C_SignInit(self, *_args: Any) -> int:  # noqa: N802
+        return OK
+
+    def C_Sign(self, *_args: Any) -> int:  # noqa: N802
+        return self.signature
 
     def asked(self) -> int:
         return [name for name, _ in self.calls].count("C_GetTokenInfo")
@@ -191,6 +205,54 @@ def test_a_test_about_the_login_state_keeps_its_verdict() -> None:
     assert _end(Token(), marks=("login_state",)).outcome == "failed"
 
 
+def test_only_tests_about_the_login_state_are_marked_so() -> None:
+    """Without a PIN they are never skipped, so none may need what a token may refuse then.
+
+    That is a lot: the standard lists this code even for digests and random numbers.
+    """
+    folder = Path(testcases.__file__).parent
+    marked = set()
+    for path in folder.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "mark.login_state" in text:
+            for part in ast.walk(ast.parse(text)):
+                marks = getattr(part, "decorator_list", [])
+                if any("login_state" in ast.dump(mark) for mark in marks):
+                    marked.add(f"{path.relative_to(folder).as_posix()}::{part.name}")
+            assert text.count("mark.login_state") == sum(
+                name.startswith(path.relative_to(folder).as_posix()) for name in marked
+            ), f"{path.name}: a mark for the whole module"
+    assert marked == {
+        "ckr/test_ckr_session.py::TestLogoutErrors",
+        "test_access.py::test_public_session_no_private_keys",
+        "test_session_state_machine.py::TestLogoutWithoutLogin",
+        "test_session_state_machine.py::test_open_session_is_public",
+    }
+
+
+@pytest.mark.parametrize(
+    ("function", "code", "flags", "skipped"),
+    [
+        ("C_GenerateRandom", NOT_LOGGED_IN, NEEDS_LOGIN, True),
+        ("C_GenerateRandom", NOT_LOGGED_IN, int(ck.CKF_TOKEN_INITIALIZED), False),
+        ("C_GenerateRandom", int(ck.CKR_DEVICE_ERROR), NEEDS_LOGIN, False),
+        ("C_FindObjectsInit", NOT_LOGGED_IN, NEEDS_LOGIN, False),
+    ],
+)
+def test_after_a_logout_the_token_may_want_a_login_again(
+    function: str, code: int, flags: int, skipped: bool
+) -> None:
+    """With a PIN such a test logs out itself and asks for something."""
+    session = SimpleNamespace(raw=Token(flags=flags).raw, slot_id=SLOT)
+    with pytest.raises(CkrAssertionError) as caught:
+        expect_rv(code, ck.CKR_OK, operation=function)
+    if skipped:
+        with pytest.raises(pytest.skip.Exception, match=f"wants a login for {function}"):
+            skip_if_a_login_is_wanted(session, caught.value)
+    else:
+        skip_if_a_login_is_wanted(session, caught.value)
+
+
 def test_a_verdict_that_wanted_this_code_is_about_something_else() -> None:
     def body(token: Token, sh: int) -> None:
         rv = token.raw.C_CreateObject(sh, (ck.CK_ATTRIBUTE * 0)(), 0, ctypes.byref(ck.CK_ULONG()))
@@ -285,28 +347,231 @@ def test_the_last_call_of_the_test_is_still_known() -> None:
     assert last_call.seen is not None and last_call.seen[0].function == "C_CreateObject"
 
 
+# -- a module that did the same thing before ----------------------------------------------
+
+
+def _start_digest(token: Token, sh: int, mechanism: int = int(ck.CKM_SHA256)) -> None:
+    asked = ctypes.byref(ck.CK_MECHANISM(mechanism, None, 0))
+    expect_rv(token.raw.C_DigestInit(sh, asked), ck.CKR_OK)
+
+
+def _sign(token: Token, sh: int) -> None:
+    asked = ctypes.byref(ck.CK_MECHANISM(int(ck.CKM_SHA256_HMAC), None, 0))
+    expect_rv(token.raw.C_SignInit(sh, asked, 1), ck.CKR_OK)
+    size = ctypes.byref(ck.CK_ULONG(32))
+    data = (ck.CK_BYTE * 3)()
+    expect_rv(token.raw.C_Sign(sh, data, 3, (ck.CK_BYTE * 32)(), size), ck.CKR_OK)
+
+
+def _next_test() -> None:
+    _run(lambda: None, "teardown", _marked())
+
+
+def test_what_worked_without_a_login_is_refused_later() -> None:
+    token = Token()
+    assert _skipped(_end(token, _start_digest))
+    _next_test()
+    token.digests = OK
+    assert _end(token, _start_digest).outcome == "passed"
+    _next_test()
+    token.digests = NOT_LOGGED_IN
+    assert _end(token, _start_digest).outcome == "failed"
+    _next_test()
+    other = _end(token, lambda t, sh: _start_digest(t, sh, int(ck.CKM_SHA384)))
+    assert _skipped(other)
+
+
+def test_an_operation_that_worked_is_refused_after_its_start() -> None:
+    token = Token()
+    token.signature = NOT_LOGGED_IN
+    assert _skipped(_end(token, _sign))
+    _next_test()
+    token.signature = OK
+    assert _end(token, _sign).outcome == "passed"
+    _next_test()
+    token.signature = NOT_LOGGED_IN
+    assert _end(token, _sign).outcome == "failed"
+
+
+def test_the_same_template_worked_before() -> None:
+    """A token may take public objects without a login and want one for private ones."""
+    token = Token()
+    private = {**_data(False), ck.CKA_PRIVATE: True}
+    token.session_object = OK
+    assert _end(token).outcome == "passed"
+    _next_test()
+    token.session_object = NOT_LOGGED_IN
+    assert _skipped(_end(token, lambda t, sh: create_object(t.raw, sh, private)))
+    _next_test()
+    assert _end(token).outcome == "failed"
+
+
+def test_what_worked_with_a_login_says_nothing_about_a_session_without_one() -> None:
+    def logged_in(token: Token, sh: int) -> None:
+        token.raw.C_Login(sh, ck.CKU_SO, None, 0)
+        _start_digest(token, sh)
+        token.raw.C_Logout(sh)
+
+    token = Token()
+    token.digests = OK
+    assert _end(token, logged_in).outcome == "passed"
+    _next_test()
+    token.digests = NOT_LOGGED_IN
+    assert _skipped(_end(token, _start_digest))
+
+
+def test_another_process_can_find_out_that_it_worked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Files and workers have a process each; the notes are compared at the end of the run."""
+    notes: list[tuple[str, tuple[Any, ...]]] = []
+    monkeypatch.setattr(raw_rv, "note_request", lambda kind, *what: notes.append((kind, what)))
+    token = Token()
+    token.digests = OK
+    _end(token, _start_digest)
+    accepted = {kind for field, kinds in notes if field == raw_rv.ACCEPTED for kind in kinds}
+    _next_test()
+    notes.clear()
+    raw_rv.ever_accepted.clear()  # the other process
+    token.digests = NOT_LOGGED_IN
+    assert _skipped(_end(token, _start_digest))
+    assumed = {kind for field, kinds in notes if field == raw_rv.ASSUMED_NEW for kind in kinds}
+    assert assumed & accepted
+
+
+# -- a finding is not lost with the refusal -----------------------------------------------
+
+
+def _after(finding: Callable[[], object]) -> Callable[[Token, int], None]:
+    """A test whose cleanup is refused while ``finding`` is on its way."""
+
+    def body(token: Token, sh: int) -> None:
+        try:
+            finding()
+        finally:
+            _create(token, sh)
+
+    return body
+
+
+def _wrong_data() -> None:
+    raise AssertionError("wrong data")
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [
+        _wrong_data,
+        lambda: C.fail_as("wrong_result", kind="crypto", label="x", summary="wrong bytes"),
+        lambda: C.xfail_as("accepted_invalid", kind="crypto", label="x", summary="took it"),
+        lambda: expect_rv(int(ck.CKR_DEVICE_ERROR), ck.CKR_OK),
+    ],
+    ids=["assertion", "wrong result", "accepted", "fault"],
+)
+def test_a_refusal_in_a_cleanup_does_not_hide_a_finding(finding: Callable[[], object]) -> None:
+    assert not _skipped(_end(Token(), _after(finding)))
+
+
+def test_a_finding_that_names_no_code_is_not_about_the_refusal_before_it() -> None:
+    """What a module accepted does not become a skip because its next answer was a refusal."""
+
+    def body(token: Token, sh: int) -> None:
+        try:
+            _create(token, sh)
+        except CkrAssertionError:
+            C.xfail_as("accepted_invalid", kind="crypto", label="x", summary="took generator 0")
+
+    assert not _skipped(_end(Token(), body))
+
+
+def test_a_missing_function_in_a_cleanup_does_not_hide_a_finding() -> None:
+    def missing(_token: Token, _sh: int) -> None:
+        try:
+            _wrong_data()
+        finally:
+            raise AttributeError("C_SeedRandom not available in this module")
+
+    assert _end(Token(), missing).outcome == "failed"
+
+
+# -- measurements -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("folder", ["characterization", "characterization_disposable"])
+def test_a_profile_keeps_what_it_measured(folder: str) -> None:
+    """That a public session gets no answer is the result."""
+    without_login.configured(pin=False)
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    item = _marked()
+    item.nodeid = f"src/pkcs11_check/testcases/{folder}/probe_x.py::t"
+    assert _run(lambda: _start_digest(token, sh), "call", item).outcome == "failed"
+
+
 # -- probe processes ----------------------------------------------------------------------
 
 
-def test_a_probe_tells_its_parent(capsys: pytest.CaptureFixture[str]) -> None:
+def _probe_says(token: Token, body: Callable[[Token, int], object], capsys: Any) -> str:
+    """The output of a probe process that ended with the error of ``body``."""
     without_login.configured(pin=False, telling=True)
-    token = Token()
     sh = open_session(token.raw, SLOT, READ_WRITE)
     with pytest.raises(CkrAssertionError) as caught:
-        _create(token, sh)
-    assert without_login.tell_the_end(caught.value)
-    said = capsys.readouterr().out
-
+        body(token, sh)
+    without_login.tell_the_end(caught.value)
     without_login.forget_everything()
+    raw_rv.ever_accepted.clear()
     without_login.configured(pin=False)
-    refusal = without_login.refusal_from(without_login.take_from_probe(said))
-    assert refusal is not None
+    return str(capsys.readouterr().out)
+
+
+def _taken(said: str) -> Any:
+    """The report of a test that ran a probe with this output."""
 
     def body() -> None:
-        assert refusal is not None
-        raise refusal
+        refusal = without_login.refusal_from(without_login.take_from_probe(said))
+        raise refusal or AssertionError("the probe failed")
 
-    assert _skipped(_run(body, "call", _marked()))
+    return _run(body, "call", _marked())
+
+
+def test_a_probe_tells_its_parent(capsys: pytest.CaptureFixture[str]) -> None:
+    assert _skipped(_taken(_probe_says(Token(), _create, capsys)))
+
+
+@pytest.mark.parametrize("kind", ["login", "wrong function"])
+def test_a_probe_tells_what_spoils_the_excuse(
+    capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    def body(token: Token, sh: int) -> None:
+        if kind == "login":
+            token.raw.C_Login(sh, ck.CKU_SO, None, 0)
+            token.raw.C_Logout(sh)
+        else:
+            token.raw.C_FindObjectsInit(sh, None, 0)
+        _create(token, sh)
+
+    said = _probe_says(Token(), body, capsys)
+    assert not _skipped(_taken(said + _probe_says(Token(), _create, capsys)))
+
+
+@pytest.mark.parametrize("line", ["MATCH:0", "GUARD_OVERWRITTEN:32"])
+def test_what_a_probe_observed_besides_the_refusal_is_not_dropped(
+    capsys: pytest.CaptureFixture[str], line: str
+) -> None:
+    said = _probe_says(Token(), _create, capsys)
+    assert not _skipped(_taken(f"{line}\n{said}"))
+    without_login.forget_everything()
+    without_login.configured(pin=False)
+    assert not _skipped(_taken(said + said))
+
+
+def test_a_probe_tells_what_worked(capsys: pytest.CaptureFixture[str]) -> None:
+    def body(token: Token, sh: int) -> None:
+        token.digests = OK
+        _start_digest(token, sh)
+        _create(token, sh)
+
+    _taken(_probe_says(Token(), body, capsys))
+    _next_test()
+    assert _end(Token(), _start_digest).outcome == "failed"
 
 
 @pytest.mark.parametrize("pin", [False, True])

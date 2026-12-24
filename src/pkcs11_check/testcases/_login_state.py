@@ -18,7 +18,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.bootstrap import login_user
-from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_SESSION_INFO,
     CK_TOKEN_INFO,
@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKU_SO,
     CKU_USER,
 )
+from pkcs11_check.raw.without_login import MAY_NEED_A_LOGIN
 from pkcs11_check.testcases.conftest import assert_no_module_fault, classify_negative_rv
 
 USER_STATES = (int(CKS_RO_USER_FUNCTIONS), int(CKS_RW_USER_FUNCTIONS))
@@ -53,6 +54,19 @@ def _token_flags(rs: Any) -> int | None:
 def login_required(rs: Any) -> bool:
     flags = _token_flags(rs)
     return flags is None or bool(flags & CKF_LOGIN_REQUIRED)  # unreadable allows nothing
+
+
+def skip_if_a_login_is_wanted(rs: Any, exc: CkrAssertionError) -> None:
+    """Skip if the token wants a login for what a test asked for after a logout.
+
+    The standard leaves that to the token (CKF_LOGIN_REQUIRED), and lists the code even for
+    digests and random numbers.
+    """
+    function = exc.called or exc.operation
+    if exc.rv != CKR_USER_NOT_LOGGED_IN or function not in MAY_NEED_A_LOGIN:
+        return
+    if (_token_flags(rs) or 0) & CKF_LOGIN_REQUIRED:
+        pytest.skip(f"the token wants a login for {function}")
 
 
 def skip_at_pin_reader(rs: Any) -> None:
