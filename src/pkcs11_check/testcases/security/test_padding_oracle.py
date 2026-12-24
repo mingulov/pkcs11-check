@@ -1821,6 +1821,7 @@ class TestTimingBasic:
                         label="AES-CBC-PAD valid decrypt",
                         operation="C_Decrypt",
                         mechanism="CKM_AES_CBC_PAD",
+                        actual=rv,
                         summary=f"Valid CBC-PAD decrypt failed unexpectedly "
                         f"({ckr_name(rv)}) — timing comparison invalid",
                     )
@@ -1869,6 +1870,7 @@ class TestTimingBasic:
                         operation="C_Decrypt",
                         mechanism="CKM_AES_CBC_PAD",
                         expected=invalid_path_codes,
+                        actual=rv,
                         summary=f"Unexpected non-padding error on "
                         f"guaranteed-invalid CBC-PAD decrypt: {ckr_name(rv)} — "
                         f"timing comparison invalid",

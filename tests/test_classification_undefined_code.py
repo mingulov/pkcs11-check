@@ -14,6 +14,8 @@ from _pytest.outcomes import Failed, XFailed
 from pkcs11_check import classification as C
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import CKR_DEVICE_ERROR, CKR_GENERAL_ERROR, CKR_OK
+from pkcs11_check.testcases import test_dual_function, test_sign_recover
+from pkcs11_check.testcases.security import test_ffi_length_boundary as boundary
 
 UNDEFINED = 0x1234
 VENDOR = 0x80000010
@@ -92,3 +94,35 @@ def test_a_defined_refusal_adds_nothing_to_a_record_without_a_code() -> None:
         rec = C.record_as("not_operational", label="AES")
 
     assert (rec.outcome, rec.actual_ckr) == ("xfail", None)
+
+
+@pytest.mark.parametrize("module", [test_dual_function, test_sign_recover])
+def test_a_code_that_a_probe_reports_is_judged_the_same(module: Any) -> None:
+    records = module._ckr_records("CKR:C_SignInit:0x1234\nCKR:C_SignInit:0x70\n", "probe")[0]
+
+    assert [(r.outcome, r.reason) for r in records] == [
+        ("fail", "self_contradiction"),
+        ("xfail", "not_operational"),
+    ]
+
+
+@pytest.mark.parametrize("codes", ["INIT_RV:4660", "INIT_RV:0\nQUERY_RV:4660"])
+def test_a_refused_step_of_an_update_probe(codes: str) -> None:
+    with pytest.raises(Failed, match="undefined CK_RV"):
+        boundary.TestUpdateOutputGuard._classify_update_guard(codes, "C_EncryptUpdate", "Encrypt")
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        "INIT_RV:4660",
+        "INIT_RV:0\nUPDATE_RV:4660",
+        "INIT_RV:0\nUPDATE_RV:0\nQUERY_RV:4660",
+        "INIT_RV:0\nUPDATE_RV:0\nQUERY_RV:0\nCONTINUATION_RV:4660",
+    ],
+)
+def test_a_refused_step_of_a_continuation_probe(codes: str) -> None:
+    with pytest.raises(Failed, match="undefined CK_RV"):
+        boundary.TestContinueAfterNullOutputQuery._classify_continuation(
+            codes, "C_EncryptFinal", has_update_step=True
+        )

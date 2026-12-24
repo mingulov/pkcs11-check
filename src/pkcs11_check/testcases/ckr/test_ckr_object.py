@@ -532,6 +532,7 @@ class TestGetAttributeErrors:
                 "honest_deviation",
                 kind="lifecycle",
                 label="C_GetAttributeValue via a destroyed object handle (use-after-destroy)",
+                actual=destroy_rv,
                 summary=(
                     f"C_DestroyObject returned {ckr_name(destroy_rv)}; destruction not established"
                 ),
