@@ -253,6 +253,26 @@ def test_a_file_that_hangs_in_every_setup_is_split_into_its_tests(
     assert len(hangs) <= 3, hangs
 
 
+@pytest.mark.parametrize("first", ["", "def test_first(): die(-11)\n"])
+def test_the_only_test_left_hangs_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    if first and sys.platform == "win32":
+        pytest.skip("POSIX signals")
+    monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_a, **_k: 5)
+    hang = "@pytest.fixture\ndef hang():\n    import time; time.sleep(100)\n"
+    payload = _run(tmp_path, 0, f"{first}{hang}def test_hangs(hang): pass\n")
+    timed_out = [
+        test["nodeid"].rpartition("::")[2]
+        for unit in payload["units"]
+        for test in unit.get("tests", [])
+        if test["outcome"] == "timeout"
+    ]
+    assert timed_out == ["test_hangs"]
+    assert payload["summary"]["timeout"] == 1
+    assert payload["summary"]["crashed"] == bool(first)
+
+
 @pytest.mark.parametrize("died", ["crashed", "timeout"])
 def test_one_entry_has_the_output_of_both_runs(died: str) -> None:
     (entry,) = culprit_entries(

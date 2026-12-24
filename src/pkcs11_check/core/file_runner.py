@@ -3727,6 +3727,11 @@ def _run_isolated_pytest_units_impl(
             known_tests[unit] = [t for t in tests if t not in disabled] if tests else None
         return known_tests[unit]
 
+    def several_left(unit: str, finished: set[str]) -> bool:
+        """Whether more than one test of a file is without a result, as far as known."""
+        tests = tests_of(unit, collect=True)
+        return tests is None or len(set(tests) - {name_in_file(t) for t in finished}) > 1
+
     def ended_early(result: FileRunResult) -> bool:
         """Whether the test process may have left tests without a final result."""
         if result.status in {"crashed", "timeout"}:
@@ -4272,10 +4277,11 @@ def _run_isolated_pytest_units_impl(
                                     culprit, completed = None, []
                                     iter_detail = None
 
-                                if _file_limit_ran_out(iter_status, to_iter_jsonl):
-                                    culprit = None  # split the file instead
-
                                 to_deselect.update(completed)
+                                if _file_limit_ran_out(iter_status, to_iter_jsonl) and several_left(
+                                    unit, to_deselect
+                                ):
+                                    culprit = None  # split the file instead
 
                                 # Merge partial results
                                 if iter_detail is not None:
@@ -4918,10 +4924,11 @@ def _run_isolated_pytest_units_impl(
                                     culprit, completed = None, []
                                     iter_detail = None
 
-                                if _file_limit_ran_out(iter_status, iter_jsonl_path):
-                                    culprit = None  # split the file instead
-
                                 deselect_set.update(completed)
+                                if _file_limit_ran_out(
+                                    iter_status, iter_jsonl_path
+                                ) and several_left(unit, deselect_set):
+                                    culprit = None  # split the file instead
 
                                 # Merge partial results
                                 if iter_detail is not None:
