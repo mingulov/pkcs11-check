@@ -76,8 +76,8 @@ class TestGenerateRandomErrors:
                     "wrong_result",
                     kind="crypto",
                     label="C_GenerateRandom large request output length",
-                    actual=len(bytes(buf)),
-                    expected=size,
+                    actual=f"{len(bytes(buf))} bytes",
+                    expected=f"{size} bytes",
                     summary="C_GenerateRandom returned CKR_OK but short buffer",
                 )
         else:
