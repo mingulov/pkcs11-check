@@ -2906,6 +2906,7 @@ class TestUpdateOutputGuard:
             classify(
                 "not_operational",
                 label=f"{op} guard probe",
+                actual=init_rv,
                 summary=f"C_{side}Init returned {ckr_name(init_rv)}",
             )
         query_rv = _parse_prefixed_int(stdout, "QUERY_RV:")
@@ -2913,6 +2914,7 @@ class TestUpdateOutputGuard:
             classify(
                 "not_operational",
                 label=f"{op} guard probe",
+                actual=query_rv,
                 summary=f"{op} size query returned {ckr_name(query_rv)}",
             )
         final_rv = _parse_prefixed_int(stdout, "FINAL_RV:")
@@ -3093,6 +3095,7 @@ class TestContinueAfterNullOutputQuery:
             classify(
                 "not_operational",
                 label=f"{op} continuation probe",
+                actual=init_rv,
                 summary=f"Init returned {ckr_name(init_rv)}",
             )
         if has_update_step:
@@ -3101,6 +3104,7 @@ class TestContinueAfterNullOutputQuery:
                 classify(
                     "not_operational",
                     label=f"{op} continuation probe",
+                    actual=update_rv,
                     summary=f"Update returned {ckr_name(update_rv)}",
                 )
         query_rv = _parse_prefixed_int(stdout, "QUERY_RV:")
@@ -3108,6 +3112,7 @@ class TestContinueAfterNullOutputQuery:
             classify(
                 "not_operational",
                 label=f"{op} continuation probe",
+                actual=query_rv,
                 summary=f"NULL-output size query returned {ckr_name(query_rv)}",
             )
         continuation_rv = _parse_prefixed_int(stdout, "CONTINUATION_RV:")
@@ -3128,6 +3133,7 @@ class TestContinueAfterNullOutputQuery:
         classify(
             "honest_deviation",
             label=f"{op} continuation after NULL-output size query",
+            actual=continuation_rv,
             summary=f"{op} continuation returned {ckr_name(continuation_rv)}",
         )
 
@@ -3197,6 +3203,7 @@ class TestSingleShotOutputGuard:
             classify(
                 "not_operational",
                 label=f"{op} single-shot guard probe",
+                actual=init_rv,
                 summary=f"C_{side}Init returned {ckr_name(init_rv)}",
             )
         target_rv = _parse_prefixed_int(stdout, "TARGET_RV:")

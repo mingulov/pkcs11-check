@@ -64,6 +64,7 @@ from pkcs11_check.testcases.ckr._ckr_spec import CKR_WRAP, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import make_bool_attr_overlong
 from pkcs11_check.testcases.ckr._object_policy import _find_all
 from pkcs11_check.testcases.conftest import (
+    assert_no_module_fault,
     classify_negative_rv,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
@@ -747,9 +748,10 @@ class TestWrapKeyErrors:
                 CKR_KEY_TYPE_INCONSISTENT,
                 CKR_KEY_FUNCTION_NOT_PERMITTED,
             )
-            assert rv in accepted, (
-                f"Unexpected CK_RV 0x{rv:08x} on type-inconsistent wrap key; "
-                f"expected one of {[hex(c) for c in accepted]}"
+            label = "C_WrapKey:wrapping-key-type-inconsistent"
+            assert_no_module_fault(rv, label)
+            classify_negative_rv(
+                rv, accepted, label=label, operation="C_WrapKey", mechanism="CKM_AES_KEY_WRAP"
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, wrap_key)

@@ -92,6 +92,7 @@ from pkcs11_check.testcases.ckr._malformed_attrs import (
 )
 from pkcs11_check.testcases.conftest import (
     assert_correct,
+    assert_no_module_fault,
     classify_lifecycle_effect,
     classify_negative_rv,
     classify_policy_enforcement,
@@ -133,7 +134,10 @@ class TestCreateObjectErrors:
                 actual=rv,
                 summary="Should have rejected template without CKA_CLASS",
             )
-        assert rv in TEMPLATE_ERRORS, f"Unexpected CKR {ckr_name(rv)}"
+        assert_no_module_fault(rv, "C_CreateObject:missing-class")
+        classify_negative_rv(
+            rv, TEMPLATE_ERRORS, label="C_CreateObject:missing-class", operation="C_CreateObject"
+        )
         require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_invalid_class_value(self, p11_raw_session: Any) -> None:
@@ -155,7 +159,13 @@ class TestCreateObjectErrors:
                 actual=rv,
                 summary="Should have rejected invalid CKA_CLASS value",
             )
-        assert rv in TEMPLATE_ERRORS, f"Unexpected CKR {ckr_name(rv)}"
+        assert_no_module_fault(rv, "C_CreateObject:invalid-class-value")
+        classify_negative_rv(
+            rv,
+            TEMPLATE_ERRORS,
+            label="C_CreateObject:invalid-class-value",
+            operation="C_CreateObject",
+        )
         require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_conflicting_class_keytype(self, p11_raw_session: Any) -> None:
@@ -173,7 +183,13 @@ class TestCreateObjectErrors:
             # Some modules ignore KEY_TYPE on DATA - acceptable
             destroy_quietly(rs.raw, rs.sh, handle.value)
         else:
-            assert rv in TEMPLATE_ERRORS, f"Unexpected CKR {ckr_name(rv)}"
+            assert_no_module_fault(rv, "C_CreateObject:conflicting-class-key-type")
+            classify_negative_rv(
+                rv,
+                TEMPLATE_ERRORS,
+                label="C_CreateObject:conflicting-class-key-type",
+                operation="C_CreateObject",
+            )
             require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_token_bool_overlong_length(self, p11_raw_session: Any) -> None:
@@ -516,6 +532,7 @@ class TestGetAttributeErrors:
                 "honest_deviation",
                 kind="lifecycle",
                 label="C_GetAttributeValue via a destroyed object handle (use-after-destroy)",
+                actual=destroy_rv,
                 summary=(
                     f"C_DestroyObject returned {ckr_name(destroy_rv)}; destruction not established"
                 ),
