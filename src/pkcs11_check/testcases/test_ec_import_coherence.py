@@ -25,10 +25,10 @@ from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKA_VERIFY
 from pkcs11_check.testcases.conftest import (
-    classify_refusal,
     ec_public_key_binding_defect,
     import_ec_public_key_negotiated,
     is_known_error,
+    skip_refused,
     skip_unless_create_object_supported,
 )
 from pkcs11_check.testcases.wycheproof.test_wycheproof_ecdsa import (
@@ -74,10 +74,12 @@ def test_ec_public_key_import_is_coherent(p11_module_session: Any, curve: str) -
         )
     except CkrAssertionError as exc:
         if is_known_error(exc, _CURVE_UNSUPPORTED_CKRS + _EC_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
-            classify_refusal(
-                exc.rv, label=f"import of a {curve} public key", operation="C_CreateObject"
+            skip_refused(
+                exc.rv,
+                f"Module cleanly rejects {curve} import: {exc}",
+                label=f"import of a {curve} public key",
+                operation="C_CreateObject",
             )
-            pytest.skip(f"Module cleanly rejects {curve} import: {exc}")
         raise
 
     try:

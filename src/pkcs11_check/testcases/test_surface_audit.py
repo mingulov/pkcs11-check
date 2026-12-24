@@ -52,7 +52,6 @@ from pkcs11_check.testcases._well_formed import (
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
-    HMAC_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
     reject_or_classify,
@@ -549,7 +548,7 @@ class TestMechanismLimitProbing:
         except CkrAssertionError as exc:
             reject_or_classify(
                 exc,
-                TEMPLATE_ERRORS + HMAC_OP_RUNTIME_REJECT_RVS,
+                TEMPLATE_ERRORS + KEY_SIZE_ERRORS,
                 label="SHA256_HMAC 1-byte key",
             )
             if exc.operation == "C_CreateObject":

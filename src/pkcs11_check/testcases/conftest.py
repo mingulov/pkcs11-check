@@ -1219,6 +1219,7 @@ def skip_if_token_write_protected(raw: Any, slot_id: int) -> None:
     info = CK_TOKEN_INFO()
     rv = raw.C_GetTokenInfo(slot_id, byref(info))
     if rv != CKR_OK:
+        classify_refusal(rv, label="C_GetTokenInfo of the token", operation="C_GetTokenInfo")
         return  # Can't determine, let the test try
     if info.flags & CKF_WRITE_PROTECTED:
         pytest.skip("Token is write-protected -- cannot create token objects")
@@ -1528,6 +1529,32 @@ def classify_refusal(
             operation=operation,
             mechanism=mechanism,
         )
+
+
+def skip_refused(
+    rv: int, reason: str, *, label: str, operation: str, mechanism: str | None = None
+) -> NoReturn:
+    """Skip because a request that a token may refuse was refused, or the test cannot go on.
+
+    That needs a code that can be about the request. An undefined code is a failure, and an
+    error of the module itself is an expected failure: neither shows a missing feature.
+    """
+    from pkcs11_check import classification as C
+
+    if rv != CKR_OK and is_refusal_without_a_reason(rv):
+        defined = is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
+        C.classify(
+            "not_operational" if defined else "self_contradiction",
+            kind=None if defined else "metadata",
+            label=label,
+            operation=operation,
+            mechanism=mechanism,
+            inherit_mechanism=mechanism is not None,
+            actual=rv,
+            summary=f"{label}: {operation} returned {ckr_name(rv)}, which is no refusal of "
+            "the request",
+        )
+    pytest.skip(reason)
 
 
 def assert_no_module_fault(rv: int, label: str) -> None:

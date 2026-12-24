@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CK_ULONG, CKR_OK
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.conftest import classify_negative_rv, classify_refusal
 
 pytestmark = pytest.mark.security
 
@@ -48,5 +48,8 @@ def test_find_objects_init_zero_count_no_crash(p11_raw_session: Any) -> None:
     if rv == CKR_OK:
         rs.raw.C_FindObjectsFinal(rs.sh)
     # Reaching here without a crash is the assertion; allow any clean rv.
+    classify_refusal(
+        rv, label="C_FindObjectsInit(ulCount=0)", allow_ok=True, operation="C_FindObjectsInit"
+    )
     if rv != CKR_OK:
         classify_negative_rv(rv, (), label="C_FindObjectsInit(ulCount=0)", allow_ok=True)

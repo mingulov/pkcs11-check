@@ -96,6 +96,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     is_known_error,
     reject_or_classify,
+    skip_refused,
     skip_unless_mechanism,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
@@ -691,19 +692,18 @@ class TestWrapExtraction:
                         raise
                     if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
                         # An error of the module says nothing about the key.
-                        classify_refusal(
-                            rv,
-                            label="wrap-then-decrypt: C_Encrypt of the reference plaintext",
-                            operation="C_Encrypt",
-                            mechanism="CKM_AES_CBC",
-                        )
+
                         # T cannot CBC-encrypt the reference plaintext, so the
                         # recovered-material verification cannot be performed: the
                         # oracle is not evaluable, a genuine capability/operability
                         # gap rather than a security result.
-                        pytest.skip(
+                        skip_refused(
+                            rv,
                             "Target key cannot AES-CBC-encrypt the reference plaintext "
-                            f"({ckr_name(rv)}); extraction oracle not verifiable"
+                            f"({ckr_name(rv)}); extraction oracle not verifiable",
+                            label="wrap-then-decrypt: C_Encrypt of the reference plaintext",
+                            operation="C_Encrypt",
+                            mechanism="CKM_AES_CBC",
                         )
                     raise
 

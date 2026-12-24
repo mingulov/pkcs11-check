@@ -120,9 +120,9 @@ from pkcs11_check.testcases._well_formed import AES_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
-    classify_refusal,
     gen_aes_key_or_xfail,
     negative_rv_record,
+    skip_refused,
     skip_unless_mechanism_flag,
 )
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
@@ -150,8 +150,12 @@ _TEMPLATE_ATTR_SETUP_REJECT_RVS = (
 def _skip_if_template_is_refused(rv: int, attribute: str, operation: str) -> None:
     """Skip when the token takes no such template. An error of the module is a finding."""
     if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
-        classify_refusal(rv, label=f"{operation} with {attribute}", operation=operation)
-        pytest.skip(f"{attribute} not supported by {operation}: {ckr_name(rv)}")
+        skip_refused(
+            rv,
+            f"{attribute} not supported by {operation}: {ckr_name(rv)}",
+            label=f"{operation} with {attribute}",
+            operation=operation,
+        )
 
 
 _UNWRAP_TEMPLATE_ENFORCEMENT_RVS = (

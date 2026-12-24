@@ -130,6 +130,7 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     import_rsa_private_key_negotiated,
     import_secret_key_negotiated,
+    skip_refused,
     skip_unless_create_object_supported,
     skip_unless_mechanism,
     unwrap_key_for_mechanism_roundtrip,
@@ -1428,8 +1429,11 @@ def _copy_unchanged_control_or_skip(
             operation="C_CopyObject",
             kind="policy",
         )
-        pytest.skip(
-            f"{label}: empty-template copy refused ({ckr_name(exc.rv)}); verdict would be vacuous"
+        skip_refused(
+            exc.rv,
+            f"{label}: empty-template copy refused ({ckr_name(exc.rv)}); verdict would be vacuous",
+            label=f"{label}: unchanged control",
+            operation="C_CopyObject",
         )
     if before is None:
         # R4-F1: no baseline, no adoption -- an accepted control naming
