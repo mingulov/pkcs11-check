@@ -224,7 +224,7 @@ def test_a_weak_key_before_does_not_hide_a_module_that_stops(
 
     Without a common folder no object is sent again, as on another token.
     """
-    monkeypatch.delenv(COUNTERS_DIR_ENV)
+    monkeypatch.setenv(COUNTERS_DIR_ENV, "")
     first = _FIRST.format(takes="True", value="range(32)")
     later = """
     def takes(value): return False

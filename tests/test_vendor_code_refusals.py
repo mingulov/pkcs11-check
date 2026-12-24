@@ -17,7 +17,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ever_accepted
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _key_pairs as key_pairs
 from pkcs11_check.testcases import _signature_policy as signatures
@@ -425,7 +425,9 @@ def test_a_vendor_code_counts_where_a_general_refusal_does(
 def test_a_vendor_code_after_the_same_request_was_accepted_stays_a_failure() -> None:
     for rv in (_FAILED, VENDOR):
         exc = _error(rv, "C_Encrypt")
-        exc.wanted_ok = exc.contradicts = True
+        exc.wanted_ok = True
+        ever_accepted.add(("C_Encrypt",))
+        exc.set_contradicts(("C_Encrypt",))
         with pytest.raises(pytest.fail.Exception, match="accepted the same request earlier"):
             try:
                 raise exc
