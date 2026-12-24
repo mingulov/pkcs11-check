@@ -25,6 +25,7 @@ from pkcs11_check.core import file_runner
 from pkcs11_check.core import request_history as history
 from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
 from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.merge import merge_shard_dirs
 from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker
 from pkcs11_check.raw import recipes, rv
 from pkcs11_check.raw import types_std as ck
@@ -264,9 +265,11 @@ def test_a_resumed_run_says_the_same(tmp_path: Path, units: list[str]) -> None:
 
 
 @pytest.mark.parametrize("plain", [False, True], ids=["isolated", "one-process"])
-def test_merged_shards_say_the_same(tmp_path: Path, units: list[str], plain: bool) -> None:
+def test_merged_shards_say_the_same(
+    tmp_path: Path, units: list[str], plain: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Each file was a run of its own. The order of the shards does not matter."""
-    reports, payloads = [], {}
+    reports = []
     for number, unit in reversed(list(enumerate(units))):
         out = tmp_path / f"shard{number}"
         if plain and number != 2:  # one process does not survive a crash
@@ -283,24 +286,12 @@ def test_merged_shards_say_the_same(tmp_path: Path, units: list[str], plain: boo
         else:
             assert _run(out, [unit])[0] == (1 if number in (0, 1, 2) else 0)
         reports.append(out / "report.jsonl")
-        payloads[reports[-1]] = _load(out / "results.json")
     before = [path.read_bytes() for path in reports]
-    folder = tmp_path / "settled"
-    folder.mkdir()
-    settled, changes = history.settle_shards(reports, payloads, folder)
-    assert [path.read_bytes() for path in reports] == before, "the shards stay as they are"
-    assert len(changes) == 5 and all(change.fails for change in changes)
-
-    merged: dict[str, Any] = {"units": [], "summary": {}}
-    for payload in payloads.values():
-        merged["units"] = payload["units"] + merged["units"]
-        for key, value in payload["summary"].items():
-            merged["summary"][key] = merged["summary"].get(key, 0) + value
     out = tmp_path / "merged"
-    out.mkdir()
-    (out / "results.json").write_text(json.dumps(merged), encoding="utf-8")
-    (out / "report.jsonl").write_bytes(b"".join(path.read_bytes() for path in settled))
+    merge_shard_dirs([path.parent for path in reports], out)
+    assert [path.read_bytes() for path in reports] == before, "the shards stay as they are"
     _check_reports(out)
+    assert capsys.readouterr().err.count(": the module accepted the same request") == 5
 
 
 def _record(outcome: str, when: str = "call", **more: Any) -> dict[str, Any]:

@@ -196,7 +196,7 @@ def _rewrite(log: Path, target: Path, changes: _Changes) -> list[tuple[str, Chan
             replace_when_free(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
-    return done
+    return list(dict.fromkeys(done))  # a test that was run again has more than one report
 
 
 def settle_run(state_file: Path, state: FileRunState) -> list[Change]:

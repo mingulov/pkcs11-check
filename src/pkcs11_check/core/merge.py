@@ -79,6 +79,7 @@ from pkcs11_check.core.report_log import (
     parse_report_log_line as _parse_report_log_line,
 )
 from pkcs11_check.core.report_log import user_property_names as _user_property_names
+from pkcs11_check.core.request_history import describe_changes, settle_shards
 from pkcs11_check.core.run_metrics import (
     MERGE_FAILURE_OUTCOMES,
     RESULT_OUTCOME_KEYS,
@@ -1636,6 +1637,12 @@ def _merge_shard_bundle(
         (d if planned_payloads is None else planned_payloads[d][2]) / "report.jsonl"
         for d in shard_dirs
     ]
+    # No shard knows what a module accepted in another one, so they are compared here.
+    settled = tempfile.TemporaryDirectory()
+    by_report = {d / "report.jsonl": each for d, each in zip(coverage_dirs, payloads, strict=True)}
+    report_paths, changes = settle_shards(report_paths, by_report, Path(settled.name))
+    for line in describe_changes(changes):
+        print(f"[merge] {line}", file=sys.stderr)
     merged_report = output_dir / "report.jsonl"
     # Classification observability is read from these per-shard raw sources -- each one
     # declared separately (not the single concatenated `merged_report`) for two reasons:
@@ -1737,6 +1744,7 @@ def _merge_shard_bundle(
         report_log_records=records,
         quality_report_evidence=quality_report_evidence,
     )
+    settled.cleanup()
     return merged
 
 
