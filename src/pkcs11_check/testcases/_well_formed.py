@@ -300,6 +300,8 @@ def _same_start_was_accepted(rv: int) -> bool:
     # The module may dislike an IV, for example because it was used before.
     of_the_data = asked.has_data and _may_be_about_the_parameter(rv)
     judged = rv in _NO_REASON or is_refusal(rv)
+    if asked.function.startswith("C_Generate"):  # the call does not show its templates
+        return False
     return judged and bool(asked.whole) and not of_the_data and same_was_accepted(tuple(asked))
 
 
@@ -340,14 +342,28 @@ def fail_if_start_contradicts(
 _STARTS_WITH_A_KEY = ("C_EncryptInit", "C_DecryptInit", "C_SignInit", "C_VerifyInit")
 
 
-def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
+def judge_valid_start(
+    rs: Any,
+    rv: int,
+    function: str,
+    mechanism: int,
+    *,
+    templates: tuple[Mapping[Any, Any] | None, ...] = (),
+) -> None:
     """Return if ``function`` accepted a valid request, else end the test with a verdict.
 
     Only a token that does not offer the operation gets a skip. A defined code is an
     expected failure, and a failure if the module accepted the same request before. An
     undefined one is a failure, and so is the statement that the valid key does not exist.
+
+    The generation of a key is the same request only with the same ``templates``. Without
+    them it is compared with nothing.
     """
+    state = session_state(rs.sh) if templates and isinstance(rs.sh, int) else None
+    generation = ("accepted", function, int(mechanism), describe_request(*templates), state)
     if rv == CKR_OK:
+        if state:
+            _add(generation)
         return
     name = ckm_name(int(mechanism))
     label = f"{function}({name}) with valid input"
@@ -363,7 +379,8 @@ def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
             summary=f"{label} returned the undefined code {ckr_name(rv)}",
         )
     if function in _STARTS_WITH_A_KEY or rv != CKR_OBJECT_HANDLE_INVALID:
-        fail_if_start_contradicts(rv, function, name, label=label)
+        made = state is not None and same_was_accepted(generation)
+        fail_if_start_contradicts(rv, function, name, label=label, worked=made)
     if rv not in _FAULTS and rv != CKR_GENERAL_ERROR:
         skip_if_not_offered(rs, rv, mechanism)
         listed = name.removeprefix("CKM_")
