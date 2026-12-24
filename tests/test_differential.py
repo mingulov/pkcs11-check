@@ -1057,6 +1057,15 @@ def test_differential_rejects_malformed_report_log(tmp_path) -> None:
         (
             [
                 {"$report_type": "SessionStart"},
+                {"$report_type": "ProcessCutOff", "nodeid": "t.py::a[b]", "module_loaded": True},
+                {"$report_type": "SessionStart"},
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ],
+            "ended early (crash, kill or timeout) during t.py::a[b]",
+        ),
+        (
+            [
+                {"$report_type": "SessionStart"},
                 {"$report_type": "SessionFinish", "exitstatus": 0},
                 {"$report_type": "SessionFinish", "exitstatus": 0},
             ],
