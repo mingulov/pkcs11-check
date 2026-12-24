@@ -137,8 +137,21 @@ def test_traceback_is_the_one_pytest_writes(pytester: pytest.Pytester) -> None:
 
 
 @pytest.mark.parametrize("asked", [("--tb=long",), ("--tb=short", "--full-trace"), ()])
-def test_longer_forms_are_left_to_pytest(pytester: pytest.Pytester, asked: tuple[str, ...]) -> None:
-    parsed, _ = _run(pytester, _EXPECTED_FAILURES, *asked)
+def test_a_longer_form_is_shortened_and_parses_nothing(
+    pytester: pytest.Pytester, asked: tuple[str, ...]
+) -> None:
+    """With a module only the short form is written: the others can show the PIN."""
+    parsed, reports = _run(pytester, _EXPECTED_FAILURES, *asked)
+    _, short = _run(pytester, _EXPECTED_FAILURES, "--tb=short")
+
+    assert parsed == 0
+    assert [r["longrepr"] for r in reports] == [r["longrepr"] for r in short]
+
+
+@pytest.mark.parametrize("option", ['tbstyle = "long"', "fulltrace = True"])
+def test_a_longer_form_is_left_to_pytest(pytester: pytest.Pytester, option: str) -> None:
+    longer = f"\n\ndef pytest_collection_finish(session):\n    session.config.option.{option}\n"
+    parsed, _ = _run(pytester, _EXPECTED_FAILURES, "--tb=short", conftest=longer)
 
     assert parsed > 0
 
