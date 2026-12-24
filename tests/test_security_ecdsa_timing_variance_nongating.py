@@ -78,3 +78,17 @@ def test_ecdsa_timing_variance_high_cv_is_xfail_not_fail(monkeypatch: Any) -> No
     monkeypatch.setattr("time.perf_counter", _ScriptedPerfCounter(elapsed))
     with pytest.raises(pytest.xfail.Exception):
         tcr.TestECDSATimingBasic().test_ecdsa_timing_variance(rs)
+
+
+@pytest.mark.parametrize("pauses", [1, 5])
+def test_ecdsa_a_few_pauses_of_the_machine_are_no_variance(monkeypatch: Any, pauses: int) -> None:
+    """The host stops for 1 s in one call: that says nothing about the module."""
+    rs = _stub_session(monkeypatch)
+    elapsed = [1e-4] * 100
+    for n in range(pauses):
+        elapsed[17 * n + 3] += 1.0
+    monkeypatch.setattr("time.perf_counter", _ScriptedPerfCounter(elapsed))
+    try:
+        tcr.TestECDSATimingBasic().test_ecdsa_timing_variance(rs)
+    except pytest.xfail.Exception as exc:
+        pytest.fail(f"blamed the module: {exc}")

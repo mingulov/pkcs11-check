@@ -14,7 +14,8 @@ import ctypes
 import secrets
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from statistics import median
 from typing import Any
 
 import pytest
@@ -143,10 +144,10 @@ def _timed_decrypt(
     return (elapsed, int(rv))
 
 
-# Absolute mean-gap a timing difference must clear before it is reported, on top of the
+# Absolute gap of the medians a timing difference must clear before it is reported, on top of the
 # ratio threshold. These probes explicitly detect only GROSS oracles (see the test
 # docstrings: think 100ms vs 5ms, not Lucky13's sub-microsecond signal). Once the
-# measurement window covers the module call alone, the means land in the microseconds,
+# measurement window covers the module call alone, the medians land in the microseconds,
 # where a bare ratio test turns ordinary scheduler jitter into a 3x-plus "oracle": real
 # SoftHSM2 2.7.0 samples of 2us vs 10us give 5.7x. Requiring a millisecond of absolute
 # separation keeps every gross oracle in range (a 95ms gap clears it trivially) while
@@ -156,20 +157,35 @@ _MIN_TIMING_GAP_S = 0.001
 
 
 def _timing_ratio(valid: list[float], invalid: list[float]) -> float | None:
-    """Slower/faster mean ratio, or None when the comparison is not meaningful.
+    """Slower/faster ratio of the medians, or None when the comparison is not meaningful.
 
     Returns None for empty or non-positive samples, and for gaps below
-    ``_MIN_TIMING_GAP_S`` -- a ratio computed on microsecond means is noise, not signal.
+    ``_MIN_TIMING_GAP_S`` -- a ratio computed on microsecond medians is noise, not signal.
+    The median, because one pause of the machine, the network or the token would decide
+    the mean.
     """
     if not valid or not invalid:
         return None
-    valid_avg = sum(valid) / len(valid)
-    invalid_avg = sum(invalid) / len(invalid)
-    if valid_avg <= 0 or invalid_avg <= 0:
+    usual = median(valid), median(invalid)
+    if min(usual) <= 0 or abs(usual[1] - usual[0]) < _MIN_TIMING_GAP_S:
         return None
-    if abs(invalid_avg - valid_avg) < _MIN_TIMING_GAP_S:
-        return None
-    return max(valid_avg, invalid_avg) / min(valid_avg, invalid_avg)
+    return max(usual) / min(usual)
+
+
+def _time_in_turns(
+    valid: Callable[[], float], invalid: Callable[[], float], *, pairs: int = 50
+) -> tuple[list[float], list[float]]:
+    """The times of both kinds, measured in pairs with a random order inside each.
+
+    So a machine that is slow for a while slows both kinds. The first pair starts with the
+    valid one: what a module that refuses everything is told must not depend on chance.
+    """
+    times: tuple[list[float], list[float]] = ([], [])
+    for number in range(pairs):
+        first = secrets.randbelow(2) if number else 0
+        for kind in (first, 1 - first):
+            times[kind].append((valid, invalid)[kind]())
+    return times
 
 
 def _decrypt_result_or_error(
@@ -1685,9 +1701,9 @@ class TestTimingBasic:
     def test_rsa_decrypt_timing_sanity(self, p11_raw_session: Any) -> None:
         """RSA decrypt: characterize valid vs random-ciphertext latency.
 
-        We measure wall-clock time for 50 valid and 50 invalid decryptions.
-        A gross gap (>3x with ≥1ms absolute separation) is a serialized
-        latency diagnostic, not a named timing oracle: exploitability and
+        We measure wall-clock time for 50 valid and 50 invalid decryptions, in turns,
+        and compare the medians. A gross gap (>3x with ≥1ms absolute separation) is a
+        serialized latency diagnostic, not a named timing oracle: exploitability and
         any key/plaintext recovery are not established by this probe.
         """
         rs = p11_raw_session
@@ -1724,25 +1740,31 @@ class TestTimingBasic:
             # Both legs measure the module's C_Decrypt alone (see _timed_decrypt):
             # timing the recipe wrapper would charge the failure path for harness
             # session recovery and manufacture an oracle finding.
-            valid_times = [
-                _timed_decrypt(rs.raw, rs.sh, priv, CKM_RSA_PKCS, valid_ct)[0] for _ in range(50)
-            ]
-            invalid_times = []
+            bad_cts = []
             for _ in range(50):
                 bad_ct, _ = input_random_bytes(rs.raw, rs.sh, 256, context=rs)
-                invalid_times.append(_timed_decrypt(rs.raw, rs.sh, priv, CKM_RSA_PKCS, bad_ct)[0])
+                # Below any modulus of 2048 bits: a module may refuse a larger number at
+                # once, and that quick answer says nothing about the padding.
+                bad_cts.append(bytes([bad_ct[0] & 0x7F]) + bad_ct[1:])
+
+            def decrypt_time(ciphertext: bytes) -> float:
+                return _timed_decrypt(rs.raw, rs.sh, priv, CKM_RSA_PKCS, ciphertext)[0]
+
+            valid_times, invalid_times = _time_in_turns(
+                lambda: decrypt_time(valid_ct), lambda: decrypt_time(bad_cts.pop())
+            )
 
             ratio = _timing_ratio(valid_times, invalid_times)
             if ratio is not None:
-                valid_avg = sum(valid_times) / len(valid_times)
-                invalid_avg = sum(invalid_times) / len(invalid_times)
+                valid_usual = median(valid_times)
+                invalid_usual = median(invalid_times)
                 if ratio > 3.0:
                     from pkcs11_check.compliance import ComplianceLevel, note
 
                     note(
                         f"RSA decrypt valid-vs-random-ciphertext latency ratio "
-                        f"{ratio:.1f}x (valid={valid_avg * 1000:.2f}ms, "
-                        f"invalid={invalid_avg * 1000:.2f}ms); gross latency "
+                        f"{ratio:.1f}x (median valid={valid_usual * 1000:.2f}ms, "
+                        f"invalid={invalid_usual * 1000:.2f}ms); gross latency "
                         f"asymmetry is a hardening diagnostic only — "
                         f"exploitability and any key/plaintext recovery are "
                         f"not established.",
@@ -1804,8 +1826,8 @@ class TestTimingBasic:
             # Both legs time the module's C_Decrypt alone (see _timed_decrypt): timing the
             # recipe wrapper would charge the rejection path for harness session recovery
             # and manufacture a Lucky13 finding out of teardown cost.
-            valid_times: list[float] = []
-            for _ in range(50):
+
+            def valid_time() -> float:
                 elapsed, rv = _timed_decrypt(
                     rs.raw,
                     rs.sh,
@@ -1824,7 +1846,7 @@ class TestTimingBasic:
                         summary=f"Valid CBC-PAD decrypt failed unexpectedly "
                         f"({ckr_name(rv)}) — timing comparison invalid",
                     )
-                valid_times.append(elapsed)
+                return elapsed
 
             # Invalid decrypts: a CONTROLLED guaranteed-invalid corpus. Flipping
             # the last byte of the penultimate ciphertext block flips the
@@ -1834,13 +1856,13 @@ class TestTimingBasic:
             # timed, and only expected rejections enter the timing comparison.
             # A CKR_OK acceptance is emitted separately as FAIL
             # accepted_invalid; unrelated CKRs stay adverse.
-            invalid_times: list[float] = []
             invalid_path_codes = (
                 "CKR_ENCRYPTED_DATA_INVALID",
                 "CKR_DATA_INVALID",
                 "CKR_DATA_LEN_RANGE",
             )
-            for _ in range(50):
+
+            def invalid_time() -> float:
                 bad_ct = _invalidate_cbc_padding_byte(valid_ct)
                 elapsed, rv = _timed_decrypt(
                     rs.raw,
@@ -1873,20 +1895,21 @@ class TestTimingBasic:
                         f"guaranteed-invalid CBC-PAD decrypt: {ckr_name(rv)} — "
                         f"timing comparison invalid",
                     )
-                invalid_times.append(elapsed)
+                return elapsed
 
+            valid_times, invalid_times = _time_in_turns(valid_time, invalid_time)
             ratio = _timing_ratio(valid_times, invalid_times)
             if ratio is not None:
-                valid_avg = sum(valid_times) / len(valid_times)
-                invalid_avg = sum(invalid_times) / len(invalid_times)
+                valid_usual = median(valid_times)
+                invalid_usual = median(invalid_times)
                 if ratio > 3.0:
                     from pkcs11_check.compliance import ComplianceLevel, note
 
                     note(
                         f"AES-CBC-PAD valid-vs-controlled-invalid decrypt "
                         f"latency ratio {ratio:.1f}x "
-                        f"(valid={valid_avg * 1000:.2f}ms, "
-                        f"invalid={invalid_avg * 1000:.2f}ms); gross latency "
+                        f"(median valid={valid_usual * 1000:.2f}ms, "
+                        f"invalid={invalid_usual * 1000:.2f}ms); gross latency "
                         f"asymmetry is a hardening diagnostic only — "
                         f"exploitability is not established.",
                         ComplianceLevel.EXTENDED,

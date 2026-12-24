@@ -952,7 +952,9 @@ class TestECDSATimingBasic:
     ) -> None:
         """ECDSA P-256 signing should have low timing variance.
 
-        The verdict depends on the machine: load alone can cross the threshold.
+        The five slowest signatures are left out, because a pause of the machine, the
+        network or the token would decide the result. The verdict still depends on the
+        machine: heavy load, which slows more of them, can cross the threshold.
         """
         import time
 
@@ -983,6 +985,8 @@ class TestECDSATimingBasic:
 
             import statistics
 
+            left_out = 5
+            times = sorted(times)[:-left_out]
             mean_t = statistics.mean(times)
             stdev_t = statistics.stdev(times)
             cv = stdev_t / mean_t if mean_t > 0 else 0
@@ -998,7 +1002,8 @@ class TestECDSATimingBasic:
 
                 note(
                     f"ECDSA P-256 100-sample timing CV={cv:.3f} "
-                    f"(mean={mean_t * 1000:.2f}ms, stdev={stdev_t * 1000:.2f}ms) "
+                    f"(mean={mean_t * 1000:.2f}ms, stdev={stdev_t * 1000:.2f}ms, "
+                    f"without the {left_out} slowest) "
                     "-- review with a full Minerva-style multi-thousand-sample "
                     "analysis to confirm or rule out a timing leak",
                     ComplianceLevel.NOT_RECOMMENDED,
@@ -1014,7 +1019,12 @@ class TestECDSATimingBasic:
                     mechanism="CKM_ECDSA",
                     summary=f"ECDSA timing CV={cv:.3f} -- informational, varies with machine "
                     "load; needs deeper Minerva analysis to confirm a leak",
-                    detail={"channel": "timing", "cv": round(cv, 3), "samples": 100},
+                    detail={
+                        "channel": "timing",
+                        "cv": round(cv, 3),
+                        "samples": 100,
+                        "left_out": left_out,
+                    },
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
