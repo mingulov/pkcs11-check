@@ -119,6 +119,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
@@ -642,15 +643,7 @@ class TestTemplateConstraintAttributes:
                     label="CKM_AES_KEY_WRAP:C_WrapKey (matching template)",
                 )
 
-            denied_len = c_ulong(0)
-            rv = rs.raw.C_WrapKey(
-                rs.sh,
-                wrap_mech.byref(),
-                wrapping_key.value,
-                denied_target,
-                None,
-                byref(denied_len),
-            )
+            rv = wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key.value, denied_target)
             if rv == CKR_OK:
                 classify_policy_enforcement(
                     claimed=claimed,

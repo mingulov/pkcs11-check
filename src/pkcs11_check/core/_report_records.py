@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pkcs11_check.core._file_replace import replace_when_free
+from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
 from pkcs11_check.core._run_units import (
     _DETAIL_COUNT_KEYS as _DETAIL_COUNT_KEYS,
 )
@@ -1666,7 +1666,7 @@ def write_quality_json_report(
         quality_report_evidence=quality_report_evidence,
         owner_aliases=owner_aliases,
     )
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_whole_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
 def write_report_jsonl(jsonl_paths: list[Path], output_path: Path) -> None:

@@ -81,6 +81,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS_PSS,
     CKM_SHA_1,
     CKO_SECRET_KEY,
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DATA_LEN_RANGE,
@@ -285,7 +286,9 @@ class TestGcmTagSize:
 # ---------------------------------------------------------------------------
 
 # CKRs that a conformant module returns when GCM tag verification fails.
+# v3.2 names CKR_AEAD_DECRYPT_FAILED for this in the message functions.
 _GCM_TAG_VERIFY_REJECT_RVS = (
+    CKR_AEAD_DECRYPT_FAILED,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
