@@ -81,6 +81,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKU_USER,
 )
+from pkcs11_check.testcases._probes.ffi_null_pointer import tell_pin_path
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 # CK_ULONG max for the host ABI (2^64-1 on LP64, 2^32-1 on Win64 LLP64).
@@ -426,6 +427,7 @@ def _run_login_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
 
     rv = ctx.raw.C_Login(sh, int(CKU_USER), None, 8)
     print(f"rv={rv}")
+    tell_pin_path(ctx, rv)
 
 
 # ---------------------------------------------------------------------------

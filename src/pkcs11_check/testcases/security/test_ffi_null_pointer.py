@@ -3,6 +3,8 @@
 All tests run in subprocess for crash safety. Each test passes a NULL pointer
 where a data buffer is expected with a non-zero length claim, verifying the
 module rejects the mismatch cleanly (CKR error) rather than crashing (SIGSEGV).
+The child reports the return code and the parent judges it: CKR_OK is a failure, except
+where the standard gives NULL a meaning (a length query, a PIN entered at the token).
 
 A NULL data pointer paired with a non-zero length is a classic FFI hazard
 (CWE-476): the module must validate the (pointer, length) pair before forming
@@ -24,7 +26,31 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.types_std import CKA_UNWRAP
+from pkcs11_check.raw.types_std import (
+    CKA_UNWRAP,
+    CKR_AEAD_DECRYPT_FAILED,
+    CKR_ARGUMENTS_BAD,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_PIN_INCORRECT,
+    CKR_PIN_INVALID,
+    CKR_PIN_LEN_RANGE,
+    CKR_PIN_LOCKED,
+    CKR_RANDOM_SEED_NOT_SUPPORTED,
+    CKR_SAVED_STATE_INVALID,
+    CKR_SESSION_EXISTS,
+    CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+    CKR_USER_NOT_LOGGED_IN,
+    CKR_USER_PIN_NOT_INITIALIZED,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
+)
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import NO_SO_PIN, resolve_so_pin
@@ -34,9 +60,46 @@ from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
     gen_aes_key_or_xfail,
 )
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    judge_bad_argument,
+    judge_length_query,
+    judge_null_pin,
+    printed_number,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
+
+_SIGNATURE_RVS = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
+#: The PIN calls run without a login and with a wrong PIN, so other refusals fit too.
+_PIN_RVS = (
+    CKR_PIN_INCORRECT,
+    CKR_PIN_INVALID,
+    CKR_PIN_LEN_RANGE,
+    CKR_PIN_LOCKED,
+    CKR_SESSION_EXISTS,
+    CKR_USER_NOT_LOGGED_IN,
+    CKR_USER_PIN_NOT_INITIALIZED,
+)
+#: The template and the mechanism of these calls are no better than the NULL pointer.
+_UNWRAP_RVS = (
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
+)
+
+
+def _skip_if_init_needs_a_parameter(stdout: str, function: str) -> None:
+    """The probe gives none, and the standard does not say that a token must accept that."""
+    rv = printed_number(stdout, "init_rv")
+    if rv in (CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID):
+        pytest.skip(f"{function} needs a mechanism parameter, so the message call was not tried")
 
 
 def _preflight_aes_key(
@@ -136,11 +199,14 @@ class TestNullDataUpdate:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
+        context = f"{update_func}(data=NULL, data_len=32)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(
             result.stdout,
-            result.stderr,
-            context=f"{update_func}(data=NULL, data_len=32)",
+            update_func,
+            _SIGNATURE_RVS if operation == "verify" else (),
+            context=context,
+            steps=[("init_rv", init_func)],
         )
 
 
@@ -218,11 +284,14 @@ class TestNullOutputFinal:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
+        context = f"{final_func}(output=NULL, length_query)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        stem = final_func.removesuffix("Final")
+        judge_length_query(
             result.stdout,
-            result.stderr,
-            context=f"{final_func}(output=NULL, length_query)",
+            final_func,
+            context=context,
+            steps=[("init_rv", f"{stem}Init"), ("update_rv", f"{stem}Update")],
         )
 
 
@@ -257,11 +326,11 @@ class TestNullRandomBuffer:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_SeedRandom(data=NULL, data_len=32)",
+        context = "C_SeedRandom(data=NULL, data_len=32)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        require_generator(request, _target_rv(result.stdout), "C_SeedRandom")
+        judge_bad_argument(
+            result.stdout, "C_SeedRandom", (CKR_RANDOM_SEED_NOT_SUPPORTED,), context=context
         )
         require_generator(request, _target_rv(result.stdout), "C_SeedRandom")
 
@@ -281,12 +350,10 @@ class TestNullRandomBuffer:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_GenerateRandom(buf=NULL, buf_len=32)",
-        )
+        context = "C_GenerateRandom(buf=NULL, buf_len=32)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        require_generator(request, _target_rv(result.stdout))
+        judge_bad_argument(result.stdout, "C_GenerateRandom", context=context)
         require_generator(request, _target_rv(result.stdout))
 
 
@@ -332,12 +399,9 @@ class TestNullPinBuffer:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_InitPIN(pin=NULL, pin_len=8)",
-        )
+        context = "C_InitPIN(pin=NULL, pin_len=8)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_null_pin(result.stdout, "C_InitPIN", _PIN_RVS, context=context)
 
     def test_set_pin_null_old_pin(self, p11_config: Any) -> None:
         result = run_probe(
@@ -351,12 +415,9 @@ class TestNullPinBuffer:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_SetPIN(old_pin=NULL, old_pin_len=8)",
-        )
+        context = "C_SetPIN(old_pin=NULL, old_pin_len=8)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_null_pin(result.stdout, "C_SetPIN", _PIN_RVS, context=context)
 
     def test_set_pin_null_new_pin(self, p11_config: Any) -> None:
         result = run_probe(
@@ -370,12 +431,9 @@ class TestNullPinBuffer:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_SetPIN(new_pin=NULL, new_pin_len=8)",
-        )
+        context = "C_SetPIN(new_pin=NULL, new_pin_len=8)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_null_pin(result.stdout, "C_SetPIN", _PIN_RVS, context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -405,11 +463,10 @@ class TestNullOperationState:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_SetOperationState(state=NULL, state_len=32)",
+        context = "C_SetOperationState(state=NULL, state_len=32)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(
+            result.stdout, "C_SetOperationState", (CKR_SAVED_STATE_INVALID,), context=context
         )
 
 
@@ -448,12 +505,9 @@ class TestNullWrapUnwrap:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_UnwrapKey(wrapped=NULL, wrapped_len=32)",
-        )
+        context = "C_UnwrapKey(wrapped=NULL, wrapped_len=32)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(result.stdout, "C_UnwrapKey", _UNWRAP_RVS, context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -489,11 +543,10 @@ class TestHmacGeneralNullParam:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context=("C_SignInit(CKM_SHA256_HMAC_GENERAL, pParameter=NULL, ulParameterLen=8)"),
+        context = "C_SignInit(CKM_SHA256_HMAC_GENERAL, pParameter=NULL, ulParameterLen=8)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(
+            result.stdout, "C_SignInit", (CKR_MECHANISM_PARAM_INVALID,), context=context
         )
 
 
@@ -579,11 +632,14 @@ class TestNullDataOneShot:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
+        context = f"{func_name}(data=NULL, data_len=32)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(
             result.stdout,
-            result.stderr,
-            context=f"{func_name}(data=NULL, data_len=32)",
+            func_name,
+            _SIGNATURE_RVS if operation == "verify" else (),
+            context=context,
+            steps=[("init_rv", f"{func_name}Init")],
         )
 
 
@@ -629,11 +685,15 @@ class TestNullMessageApi:
         )
         if "not_supported" in result.stdout:
             pytest.skip("C_MessageEncryptInit not available")
-        assert_subprocess_no_crash(
-            result.returncode,
+        context = "C_EncryptMessage(plaintext=NULL, plaintext_len=32)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        _skip_if_init_needs_a_parameter(result.stdout, "C_MessageEncryptInit")
+        judge_bad_argument(
             result.stdout,
-            result.stderr,
-            context="C_EncryptMessage(plaintext=NULL, plaintext_len=32)",
+            "C_EncryptMessage",
+            (CKR_MECHANISM_PARAM_INVALID,),
+            context=context,
+            steps=[("init_rv", "C_MessageEncryptInit")],
         )
 
     def test_decrypt_message_null_ciphertext(
@@ -661,11 +721,15 @@ class TestNullMessageApi:
         )
         if "not_supported" in result.stdout:
             pytest.skip("C_MessageDecryptInit not available")
-        assert_subprocess_no_crash(
-            result.returncode,
+        context = "C_DecryptMessage(ciphertext=NULL, ciphertext_len=32)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        _skip_if_init_needs_a_parameter(result.stdout, "C_MessageDecryptInit")
+        judge_bad_argument(
             result.stdout,
-            result.stderr,
-            context="C_DecryptMessage(ciphertext=NULL, ciphertext_len=32)",
+            "C_DecryptMessage",
+            (CKR_MECHANISM_PARAM_INVALID, CKR_AEAD_DECRYPT_FAILED),
+            context=context,
+            steps=[("init_rv", "C_MessageDecryptInit")],
         )
 
 
@@ -708,12 +772,9 @@ class TestNullKemApi:
         )
         if "not_supported" in result.stdout:
             pytest.skip("C_DecapsulateKey not available")
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_DecapsulateKey(ciphertext=NULL, ciphertext_len=32)",
-        )
+        context = "C_DecapsulateKey(ciphertext=NULL, ciphertext_len=32)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(result.stdout, "C_DecapsulateKey", _UNWRAP_RVS, context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -751,12 +812,9 @@ class TestNullInitToken:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_InitToken(pin=NULL, pin_len=8, label=valid)",
-        )
+        context = "C_InitToken(pin=NULL, pin_len=8, label=valid)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_null_pin(result.stdout, "C_InitToken", _PIN_RVS, context=context)
 
     def test_init_token_null_label(self, p11_config: Any) -> None:
         _need_so_pin(p11_config)
@@ -771,9 +829,6 @@ class TestNullInitToken:
             timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
-            context="C_InitToken(pin=valid, pin_len=4, label=NULL)",
-        )
+        context = "C_InitToken(pin=valid, pin_len=4, label=NULL)"
+        assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        judge_bad_argument(result.stdout, "C_InitToken", _PIN_RVS, context=context)

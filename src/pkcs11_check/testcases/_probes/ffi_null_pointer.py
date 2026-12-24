@@ -68,6 +68,7 @@ from pkcs11_check.raw.types_std import (
     CK_GCM_MESSAGE_PARAMS,
     CK_MECHANISM,
     CK_OBJECT_HANDLE,
+    CK_TOKEN_INFO,
     CK_ULONG,
     CK_UTF8CHAR_PTR,
     CKA_CLASS,
@@ -77,6 +78,7 @@ from pkcs11_check.raw.types_std import (
     CKA_UNWRAP,
     CKA_VALUE_LEN,
     CKA_VERIFY,
+    CKF_PROTECTED_AUTHENTICATION_PATH,
     CKG_GENERATE,
     CKK_AES,
     CKK_GENERIC_SECRET,
@@ -92,6 +94,19 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+
+
+def tell_pin_path(ctx: ProbeContext, rv: int) -> None:
+    """After a PIN call accepted a NULL PIN: tell the parent if the token asks for PINs itself.
+
+    With a protected authentication path a NULL PIN is the documented request.
+    """
+    if rv != CKR_OK or ctx.slot_id is None:
+        return
+    info = CK_TOKEN_INFO()
+    if ctx.raw.C_GetTokenInfo(ctx.slot_id, ctypes.byref(info)) == CKR_OK:
+        print(f"protected_path={int(bool(info.flags & CKF_PROTECTED_AUTHENTICATION_PATH))}")
+
 
 # ---------------------------------------------------------------------------
 # NULL data pointer in multi-part Update operations
@@ -397,6 +412,7 @@ def _run_init_pin_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     print(f"so_login_rv={rv_login}")
     rv = raw.C_InitPIN(sh, None, 8)
     print(f"rv={rv}")
+    tell_pin_path(ctx, rv)
 
 
 def _run_set_pin_null_old_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -416,6 +432,7 @@ def _run_set_pin_null_old_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None
         4,
     )
     print(f"rv={rv}")
+    tell_pin_path(ctx, rv)
 
 
 def _run_set_pin_null_new_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -435,6 +452,7 @@ def _run_set_pin_null_new_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None
         8,
     )
     print(f"rv={rv}")
+    tell_pin_path(ctx, rv)
 
 
 def _run_set_operation_state_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -814,6 +832,7 @@ def _run_init_token_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.cast(ctypes.pointer(label_buf), CK_UTF8CHAR_PTR),
     )
     print(f"rv={rv}")
+    tell_pin_path(ctx, rv)
 
 
 def _run_init_token_null_label(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
