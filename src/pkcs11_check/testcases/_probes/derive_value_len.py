@@ -57,6 +57,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
 from pkcs11_check.testcases._probes._emit import emit_provider_finding
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
@@ -113,17 +114,19 @@ def _setup(ctx: ProbeContext, which: str, handles: list[int]) -> tuple[Any, int]
         return mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point), priv
 
     def secret(value: bytes) -> int:
-        handle = import_secret_key(
+        attrs = {
+            CKA_DERIVE: True,
+            CKA_TOKEN: False,
+            CKA_SENSITIVE: False,
+            CKA_EXTRACTABLE: True,
+        }
+        handle = probe_secret_key_or_generate(
             raw,
             sh,
-            CKK_GENERIC_SECRET,
-            value,
-            attrs={
-                CKA_DERIVE: True,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-                CKA_EXTRACTABLE: True,
-            },
+            lambda: import_secret_key(raw, sh, CKK_GENERIC_SECRET, value, attrs=attrs),
+            key_type=CKK_GENERIC_SECRET,
+            size=len(value),
+            attrs=attrs,
         )
         handles.append(handle)
         return handle

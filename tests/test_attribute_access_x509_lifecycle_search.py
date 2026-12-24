@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKR_GENERAL_ERROR,
 )
+from pkcs11_check.testcases import _search_match
 from pkcs11_check.testcases.x509 import test_lifecycle as x509_test_lifecycle
 from pkcs11_check.testcases.x509 import test_limbo_import as x509_test_limbo_import
 from pkcs11_check.testcases.x509 import test_limbo_stress as x509_test_limbo_stress
@@ -421,20 +422,17 @@ def _patch_search_common(
 ) -> None:
     monkeypatch.setattr(x509_test_search, "skip_unless_cert_storage", lambda *a: None)
     monkeypatch.setattr(x509_test_search, "pem_to_der", lambda *a, **k: b"der-bytes")
-    monkeypatch.setattr(x509_test_search, "import_cert_object", lambda *a, **k: handle)
-    monkeypatch.setattr(
-        x509_test_search, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h)
-    )
+    made = iter((handle, handle + 1))
+    monkeypatch.setattr(x509_test_search, "import_cert_object", lambda *a, **k: next(made))
+    monkeypatch.setattr(_search_match, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     monkeypatch.setattr(x509_test_search, "read_attributes", _make_read_attributes(read_values))
 
-    def _find_objects(
-        _raw: Any, _sh: Any, tmpl: Any, *, target_handles: tuple[int, ...]
-    ) -> list[int]:
-        assert target_handles == (handle,)
+    def _find_objects(_raw: Any, _sh: Any, tmpl: Any, *, known: tuple[int, ...]) -> list[int]:
+        assert known[0] == handle
         find_calls.append(tmpl)
         return [handle]
 
-    monkeypatch.setattr(x509_test_search, "find_object_witnesses", _find_objects)
+    monkeypatch.setattr(_search_match, "find_objects", _find_objects)
 
 
 def test_search_subject_missing_is_honest_deviation_and_other_searches_continue(
@@ -460,7 +458,7 @@ def test_search_subject_missing_is_honest_deviation_and_other_searches_continue(
         tc, _session(), None, "3.0"
     )
 
-    assert destroyed == [handle]
+    assert destroyed == [handle, handle + 1]
     # issuer-only and serial-only searches ran; subject-only and subject+serial did not.
     assert len(find_calls) == 2
     records = C.get_records()
@@ -490,7 +488,7 @@ def test_search_issuer_missing_and_other_searches_continue(
         tc, _session(), None, "3.0"
     )
 
-    assert destroyed == [handle]
+    assert destroyed == [handle, handle + 1]
     # subject-only, serial-only, and subject+serial combined searches all ran.
     assert len(find_calls) == 3
     records = C.get_records()
@@ -521,7 +519,7 @@ def test_search_serial_missing_and_subject_search_continues(
         tc, _session(), None, "3.0"
     )
 
-    assert destroyed == [handle]
+    assert destroyed == [handle, handle + 1]
     # subject-only and issuer-only searches ran; serial-only and subject+serial did not.
     assert len(find_calls) == 2
     records = C.get_records()
@@ -554,6 +552,6 @@ def test_search_all_present_runs_all_four_searches(monkeypatch: pytest.MonkeyPat
         tc, _session(), None, "3.0"
     )
 
-    assert destroyed == [handle]
+    assert destroyed == [handle, handle + 1]
     assert len(find_calls) == 4
     assert C.get_records() == []

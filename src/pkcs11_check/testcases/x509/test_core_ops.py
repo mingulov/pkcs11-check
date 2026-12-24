@@ -492,7 +492,7 @@ class TestV30CertAttributes:
         p11_interface_version: str,
         ca_cert_der: bytes,
     ) -> None:
-        """Test CKA_{attr_name} on cert import."""
+        """An optional attribute of a certificate is stored, or the template is refused."""
         rs = p11_raw_session
         cert = x509.load_der_x509_certificate(ca_cert_der)
 
@@ -526,7 +526,6 @@ class TestV30CertAttributes:
 
         try:
             h = create_object(rs.raw, rs.sh, tmpl)
-            destroy_quietly(rs.raw, rs.sh, h)
         except AssertionError as exc:
             if not is_known_error(exc, {CKR_ATTRIBUTE_VALUE_INVALID, CKR_ATTRIBUTE_TYPE_INVALID}):
                 raise
@@ -540,3 +539,23 @@ class TestV30CertAttributes:
                     f"template including CKA_{attr_name}: {exc}"
                 ),
             )
+        try:
+            label = f"CKA_{attr_name} of a certificate that was created with it"
+            told = attr_or_record(
+                read_attributes(rs.raw, rs.sh, h, [attr_id]),
+                attr_id,
+                label=label,
+                reason="not_operational",
+                inherit_mechanism=False,
+            )
+            if told is not MISSING_ATTRIBUTE:
+                assert_correct(
+                    actual=told,
+                    expected=attr_val,
+                    label=label,
+                    operation="C_GetAttributeValue",
+                    inherit_mechanism=False,
+                    kind="metadata",
+                )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, h)

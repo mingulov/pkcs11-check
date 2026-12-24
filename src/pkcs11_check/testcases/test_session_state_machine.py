@@ -191,6 +191,11 @@ def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
         )
 
 
+def _logout(raw: Any, sh: int) -> None:
+    """Log out, for a test of what follows: an ignored refusal would leave the user logged in."""
+    expect_rv(raw.C_Logout(sh), CKR_OK, operation="C_Logout")
+
+
 def _login_user_raw(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
     """Login as USER, tolerating already-logged-in at token level."""
     if pin_bytes is None:
@@ -1252,7 +1257,9 @@ class TestLogoutEffects:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
-        label = "pub-logout-test"
+        label = f"pub-logout-{uuid.uuid4().hex[:12]}"
+        wanted = template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label})
+        created = False
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             _create_state_data_object(
@@ -1266,36 +1273,23 @@ class TestLogoutEffects:
                     CKA_PRIVATE: False,
                 },
             )
-
-            rs.raw.C_Logout(test_sh)
-
-            tmpl = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            found = find_objects(rs.raw, test_sh, tmpl)
-            # Public objects should still be visible
-            if len(found) == 0:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    "CKA_PRIVATE=False object not visible after logout",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec: public objects visible in public state",
+            created = True
+            _logout(rs.raw, test_sh)
+            if not find_objects(rs.raw, test_sh, wanted):
+                fail_as(
+                    "wrong_result",
+                    kind="lifecycle",
+                    label="public token object after C_Logout",
+                    operation="C_FindObjects",
+                    inherit_mechanism=False,
+                    expected="the object with CKA_PRIVATE=FALSE",
+                    actual="no object",
+                    summary="a token object with CKA_PRIVATE=FALSE is not found after C_Logout",
                 )
-
-            # Cleanup: re-login to destroy
-            _login_user_raw(rs.raw, test_sh, pin_bytes)
-            tmpl2 = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, tmpl2), label)
         finally:
+            if created:  # it needs the user again
+                _login_user_raw(rs.raw, test_sh, pin_bytes)
+                destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, wanted), label)
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
@@ -1536,7 +1530,7 @@ class TestLogoutEffects:
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            rs.raw.C_Logout(test_sh)
+            _logout(rs.raw, test_sh)
             # Random generation should work without login
             rand = generate_random(rs.raw, test_sh, 4)
             assert len(rand) == 4  # 32 bits = 4 bytes

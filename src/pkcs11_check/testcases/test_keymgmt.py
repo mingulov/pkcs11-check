@@ -555,6 +555,7 @@ class TestKeyWrapUnwrap:
                     CKA_EXTRACTABLE: True,
                     CKA_SENSITIVE: False,
                 },
+                preserve_policy_attrs=True,
             ),
             key_type=CKK_AES,
             value=key_bytes,
