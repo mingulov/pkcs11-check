@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check import provenance as provenance_mod
-from pkcs11_check.core._file_replace import replace_when_free
+from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
@@ -1634,7 +1634,7 @@ def _merge_shard_bundle(
     call_counters = _merge_call_counter_blocks(shard_blocks)
     coverage_path = output_dir / "coverage.json"
     if coverage:
-        coverage_path.write_text(json.dumps(coverage, indent=2) + "\n", encoding="utf-8")
+        write_whole_text(coverage_path, json.dumps(coverage, indent=2) + "\n")
     else:
         # Retire a stale sidecar when this generation has no coverage: a
         # reused output directory must answer "unavailable", never the
@@ -1670,8 +1670,8 @@ def _merge_shard_bundle(
         testcases_root=testcases_root,
         shard_dirs=coverage_dirs,
     )
-    (output_dir / "results.json").write_text(
-        json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    write_whole_text(
+        output_dir / "results.json", json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
     )
 
     records = (

@@ -1847,7 +1847,7 @@ class TestMessageEncrypt:
     def test_generated_iv_is_never_used_twice(
         self, p11_module_session: RawSession, case: generated_iv.AeadCase, generator: CKG
     ) -> None:
-        """No generated IV repeats under one key, also not in a new operation or session."""
+        """No generated IV repeats under one key, in one operation, a new one or a new session."""
         _check_generated_ivs(p11_module_session, case, generator)
 
     @pytest.mark.needs_function("C_MessageEncryptInit")
