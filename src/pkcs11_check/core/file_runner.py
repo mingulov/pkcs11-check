@@ -4264,6 +4264,7 @@ def _run_isolated_pytest_units_impl(
                         # The first timeout counts for the crash limit too.
                         to_crash_count = crashes_of_other_units() + 1
                         to_deaths_alone = crashes_of_other_units()
+                        to_past_limit = False
                         all_confirmation_completion_verified = True
 
                         try:
@@ -4487,7 +4488,7 @@ def _run_isolated_pytest_units_impl(
                                     0 < max_crashes_per_file <= to_crash_count
                                 ):
                                     if run_rest_alone(unit, to_deselect, to_deaths_alone):
-                                        escalate = True
+                                        escalate = to_past_limit = True
                                         break
                                     stop_at_crash_limit(
                                         to_crash_count,
@@ -4751,7 +4752,8 @@ def _run_isolated_pytest_units_impl(
                                 FileRunResult(
                                     target=unit,
                                     status="escalated",
-                                    returncode=_TIMEOUT_RETURN_CODE,
+                                    # Past the limit every death is named already.
+                                    returncode=1 if to_past_limit else _TIMEOUT_RETURN_CODE,
                                     duration_s=duration_s,
                                     completion_verified=all_confirmation_completion_verified,
                                 ),
@@ -4906,6 +4908,7 @@ def _run_isolated_pytest_units_impl(
                         deselect_set: set[str] = set(unit_disabled_nodeids)
                         crash_count = crashes_of_other_units()
                         deaths_alone = crash_count
+                        past_limit = False
                         accumulated_detail: dict[str, Any] | None = None
                         total_retry_dur = 0.0
                         iter_jsonl_path: Path | None = crash_jsonl_path
@@ -5105,7 +5108,7 @@ def _run_isolated_pytest_units_impl(
                                         and crash_count >= max_crashes_per_file
                                     ):
                                         if run_rest_alone(unit, deselect_set, deaths_alone):
-                                            escalate = True
+                                            escalate = past_limit = True
                                             break
                                         stop_at_crash_limit(
                                             crash_count,
@@ -5377,7 +5380,8 @@ def _run_isolated_pytest_units_impl(
                                 FileRunResult(
                                     target=unit,
                                     status="escalated",
-                                    returncode=returncode,
+                                    # Past the limit every crash is named already.
+                                    returncode=1 if past_limit else returncode,
                                     duration_s=duration_s,
                                 ),
                             )

@@ -691,8 +691,10 @@ def test_a_crash_that_no_test_does_alone_does_not_end_the_file(
     assert _run(tmp_path, str(path), timeout=3 if hang == 0 else 30, max_crashes_per_file=2) == 1
     summary = _summary(tmp_path)
     assert summary.get("crash_limited", 0) == 0 and _not_run(tmp_path) == []
+    # Each death is one finding: the file does not get one more entry of its own.
     died = summary["crashed"] + summary.get("timeout", 0)
     assert died == 2 and summary["passed"] == (6 if hang == 0 else 7)
+    assert summary["total"] == died + summary["passed"]
     assert len(_named(tmp_path, "crashed")) == (1 if hang == 0 else 2)
 
 
