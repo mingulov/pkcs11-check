@@ -23,6 +23,16 @@ OS_WORDS = frozenset(
     {"crash", "encoding", "path", "paths", "shard", "subprocess", "worker", "workers"}
 )
 _WORDS = {"layout": LAYOUT_WORDS, "platform": LAYOUT_WORDS | OS_WORDS}
+#: Rules over the text of the whole source tree. They find the same on every platform, and
+#: a 32-bit Python needs minutes for them (parsing takes five times as long), so the
+#: 32-bit job leaves them to the others.
+SOURCE_SCANS = frozenset(
+    {
+        "tests/test_no_implicit_text_encoding.py",
+        "tests/test_no_literal_width_ulong_params.py",
+        "tests/test_platform_width_guard.py",
+    }
+)
 
 
 def platform_files(selection: str) -> list[str]:
@@ -33,7 +43,8 @@ def platform_files(selection: str) -> list[str]:
         for path in _TESTS.glob("test_*.py")
         if words.intersection(path.stem.split("_"))
     }
-    return sorted(named.union(contracts))
+    left_out = SOURCE_SCANS if selection == "layout" else frozenset()
+    return sorted(named.union(contracts) - left_out)
 
 
 if __name__ == "__main__":
