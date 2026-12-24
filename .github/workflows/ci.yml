@@ -462,6 +462,11 @@ jobs:
         run: |
           uv run pkcs11-check fetch-data cctv
           uv run pkcs11-check fetch-data x509-limbo
+      - name: Check that the token starts
+        run: |
+          bash .github/tessera/with-tokens.sh "$HOME/tessera-build" 1 \
+            uv run pkcs11-check doctor --pin 1234 \
+            --module "$HOME/tessera-build/tsra_pkcs11.so"
       - name: Run all tests except the Wycheproof and ACVP files
         # Four tokens in RAM, each with its own simulator. The run fails while a known
         # finding exists, so the gate judges the review of the known findings.

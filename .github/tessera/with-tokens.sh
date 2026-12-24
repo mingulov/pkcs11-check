@@ -2,7 +2,7 @@
 # Start TesseraHSM software simulators, then run a pkcs11-check command on them.
 # Usage: with-tokens.sh BUILD_DIR COUNT COMMAND...
 # Adds --worker-config and --workers COUNT to the command. Every worker gets its
-# own simulator.
+# own simulator. With COUNT 1 the command runs as it is, for commands without workers.
 set -euo pipefail
 
 build="$(cd "$1" && pwd)"
@@ -55,4 +55,9 @@ env = { TSRA_DDI_ARGS = "transport=sock;sock=$endpoint", TSRA_PKCS11_OBK_PATH = 
 TOML
 done
 
-"$@" --worker-config "$workers" --workers "$count"
+if ((count == 1)); then
+    env "TSRA_DDI_ARGS=transport=sock;sock=$endpoint" \
+        "TSRA_PKCS11_OBK_PATH=$ram/token1/owner-backup-key.bin" "$@"
+else
+    "$@" --worker-config "$workers" --workers "$count"
+fi
