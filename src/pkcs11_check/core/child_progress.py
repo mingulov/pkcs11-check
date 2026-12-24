@@ -103,8 +103,8 @@ def end() -> None:
     if _progress.fd is None or _progress.path is None:
         return
     keep = _progress.state.get("after_tests") and os.environ.get("PKCS11_CHECK_UNIT_CHILD")
-    if keep:
-        _progress.save(ended=True)
+    # Also in a file that is deleted next: Windows refuses that while the parent looks into it.
+    _progress.save(ended=True)
     with contextlib.suppress(OSError):
         os.close(_progress.fd)
     if not keep:
