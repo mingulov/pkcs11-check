@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKM_SHA256,
@@ -297,4 +298,25 @@ def test_an_ended_operation(code: int, outcome: Any) -> None:
         lambda: termination._assert_digest_terminates(
             _token("C_Digest", code), int(CKM_SHA256), "SHA256"
         )
+    )
+
+
+@pytest.mark.parametrize(
+    ("sizes", "offers", "outcome"),
+    [((1024, 3072), True, XFAILS), ((512, 1024), True, SKIPS), ((1024, 3072), False, SKIPS)],
+)
+def test_a_refused_size_of_dsa_parameters(
+    monkeypatch: pytest.MonkeyPatch, sizes: tuple[int, int], offers: bool, outcome: Any
+) -> None:
+    """CKR_KEY_SIZE_RANGE for a size that C_GetMechanismInfo offers is a contradiction."""
+    low, high = sizes
+    monkeypatch.setattr(
+        recipes,
+        "get_mechanism_info",
+        lambda *_a: {"min_key_size": low, "max_key_size": high, "flags": 0},
+    )
+    token = _token("C_GenerateKey", int(CKR_KEY_SIZE_RANGE), offers=offers)
+    token.has_mechanism = lambda name: offers or name == "DSA_SHA256"
+    assert _outcome(lambda: test_sign.TestDSASignature().test_dsa_generate_and_sign(token)) is (
+        outcome
     )
