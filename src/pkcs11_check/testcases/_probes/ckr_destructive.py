@@ -27,9 +27,9 @@ Output protocol (byte-identical to the legacy child, for the parent
   ``CKR:0x{rv:08x}``   -- return value of the destructive op under test
   ``OK``               -- probe reached its expected point
   ``NO_SLOTS``         -- uninitialized-token probe found no present slot (parent skips)
+  ``SETUP_REFUSED:{function}:0x{rv:08x}`` -- a call before it was refused; nothing follows
 
-A wrong/failed setup ``assert`` trips (non-zero exit) -> the parent reports a child failure;
-a crash (returncode < 0) is a provider crash finding.
+A crash (returncode < 0) is a provider crash finding.
 
 Required ``extra`` keys:
   ``"probe"`` -- one of the dispatch keys above.
@@ -53,23 +53,44 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 
+class _RefusedError(Exception):
+    """A call before the one under test was refused, and the line for the parent is printed."""
+
+
+def _require_ok(function: str, rv: int) -> None:
+    if rv != CKR_OK:
+        print(f"SETUP_REFUSED:{function}:0x{rv:08x}")
+        raise _RefusedError(function)
+
+
+def _slots(ctx: ProbeContext) -> list[int]:
+    sc = ctypes.c_ulong(0)
+    _require_ok("C_GetSlotList", ctx.raw.C_GetSlotList(1, None, ctypes.byref(sc)))
+    if sc.value == 0:
+        return []
+    sl = (ctypes.c_ulong * sc.value)()
+    _require_ok("C_GetSlotList", ctx.raw.C_GetSlotList(1, sl, ctypes.byref(sc)))
+    return [int(slot) for slot in sl[: sc.value]]
+
+
 def _discover_slot(ctx: ProbeContext) -> int:
     """Discover the first present slot (mirrors the legacy _run_destructive preamble)."""
-    sc = ctypes.c_ulong(0)
-    ctx.raw.C_GetSlotList(1, None, ctypes.byref(sc))
-    sl = (ctypes.c_ulong * sc.value)()
-    ctx.raw.C_GetSlotList(1, sl, ctypes.byref(sc))
-    return int(sl[0])
+    return _slots(ctx)[0]
+
+
+def _open_session(ctx: ProbeContext, slot: int) -> int:
+    sess = ctypes.c_ulong(0)
+    rv = ctx.raw.C_OpenSession(
+        slot, CKF_SERIAL_SESSION | CKF_RW_SESSION, None, CK_NOTIFY(), ctypes.byref(sess)
+    )
+    _require_ok("C_OpenSession", rv)
+    return sess.value
 
 
 def _init_token_session_exists(ctx: ProbeContext) -> None:
     slot = _discover_slot(ctx)
     # Open a session first
-    sess = ctypes.c_ulong(0)
-    rv = ctx.raw.C_OpenSession(
-        slot, CKF_SERIAL_SESSION | CKF_RW_SESSION, None, CK_NOTIFY(), ctypes.byref(sess)
-    )
-    assert rv == CKR_OK, f"OpenSession: 0x{rv:08x}"
+    _open_session(ctx, slot)
 
     # Try InitToken with session open
     so_pin = b"87654321"
@@ -94,12 +115,7 @@ def _init_token_wrong_so_pin(ctx: ProbeContext) -> None:
 
 def _set_pin_wrong_old(ctx: ProbeContext) -> None:
     slot = _discover_slot(ctx)
-    sess = ctypes.c_ulong(0)
-    rv = ctx.raw.C_OpenSession(
-        slot, CKF_SERIAL_SESSION | CKF_RW_SESSION, None, CK_NOTIFY(), ctypes.byref(sess)
-    )
-    assert rv == CKR_OK
-    sh = sess.value
+    sh = _open_session(ctx, slot)
     # Login with correct PIN first
     pin = b"1234"
     ctx.raw.C_Login(sh, 1, (ctypes.c_ubyte * 4)(*pin), 4)
@@ -114,12 +130,7 @@ def _set_pin_wrong_old(ctx: ProbeContext) -> None:
 
 def _init_pin_not_logged_in(ctx: ProbeContext) -> None:
     slot = _discover_slot(ctx)
-    sess = ctypes.c_ulong(0)
-    rv = ctx.raw.C_OpenSession(
-        slot, CKF_SERIAL_SESSION | CKF_RW_SESSION, None, CK_NOTIFY(), ctypes.byref(sess)
-    )
-    assert rv == CKR_OK
-    sh = sess.value
+    sh = _open_session(ctx, slot)
     # Don't login - try InitPIN
     new_pin = b"9999"
     rv = ctx.raw.C_InitPIN(sh, (ctypes.c_ubyte * 4)(*new_pin), 4)
@@ -129,16 +140,11 @@ def _init_pin_not_logged_in(ctx: ProbeContext) -> None:
 
 def _init_pin_short_pin(ctx: ProbeContext) -> None:
     slot = _discover_slot(ctx)
-    sess = ctypes.c_ulong(0)
-    rv = ctx.raw.C_OpenSession(
-        slot, CKF_SERIAL_SESSION | CKF_RW_SESSION, None, CK_NOTIFY(), ctypes.byref(sess)
-    )
-    assert rv == CKR_OK
-    sh = sess.value
+    sh = _open_session(ctx, slot)
     # Login as SO
     so_pin = b"87654321"
     rv = ctx.raw.C_Login(sh, 0, (ctypes.c_ubyte * len(so_pin))(*so_pin), len(so_pin))
-    assert rv == CKR_OK, f"SO login failed: 0x{rv:08x}"
+    _require_ok("C_Login", rv)
     # Try InitPIN with a 1-byte PIN
     short_pin = b"X"
     rv = ctx.raw.C_InitPIN(sh, (ctypes.c_ubyte * 1)(*short_pin), 1)
@@ -150,25 +156,11 @@ def _init_pin_short_pin(ctx: ProbeContext) -> None:
 def _init_pin_token_not_initialized(ctx: ProbeContext) -> None:
     # C_Initialize already done by probe_main (Level.INIT). Discover a slot on the
     # uninitialized token, then attempt C_InitPIN without prior InitToken/SO login.
-    sc = ctypes.c_ulong(0)
-    rv = ctx.raw.C_GetSlotList(1, None, ctypes.byref(sc))
-    if rv != CKR_OK:
-        print(f"CKR:0x{rv:08x}")
-        return
-    sl = (ctypes.c_ulong * sc.value)()
-    ctx.raw.C_GetSlotList(1, sl, ctypes.byref(sc))
-    if sc.value == 0:
+    slots = _slots(ctx)
+    if not slots:
         print("NO_SLOTS")
         return
-    slot = sl[0]
-    sess = ctypes.c_ulong(0)
-    rv = ctx.raw.C_OpenSession(
-        slot, CKF_SERIAL_SESSION | CKF_RW_SESSION, None, CK_NOTIFY(), ctypes.byref(sess)
-    )
-    if rv != CKR_OK:
-        print(f"CKR:0x{rv:08x}")
-        return
-    sh = sess.value
+    sh = _open_session(ctx, slots[0])
     new_pin = b"1234"
     rv = ctx.raw.C_InitPIN(sh, (ctypes.c_ubyte * 4)(*new_pin), 4)
     print(f"CKR:0x{rv:08x}")
@@ -191,7 +183,10 @@ def _run(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         handler = _PROBES[probe]
     except KeyError:
         raise ValueError(f"unknown probe {probe!r}") from None
-    handler(ctx)
+    try:
+        handler(ctx)
+    except _RefusedError:
+        return
 
 
 if __name__ == "__main__":

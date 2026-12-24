@@ -24,11 +24,11 @@ from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     record_process_observation,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import CKR_OK, CKR_OPERATION_ACTIVE
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
-from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
+from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok, printed_rv
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
@@ -50,6 +50,13 @@ def _extract_child_ckr(out: str) -> tuple[int | None, bool]:
     return None, False
 
 
+def _judge_first_code(out: str, label: str) -> None:
+    """Fail for a code that neither the standard nor the vendor range defines."""
+    rv = printed_rv(out)
+    if rv is not None and is_undefined_ckr(rv):
+        classify_negative_rv(rv, (CKR_OPERATION_ACTIVE,), label=label)
+
+
 def _classify_state_ckr(out: str, *, label: str) -> None:
     """Parent-side tolerant 3-way classifier over a child's ``CKR:0x...`` line.
 
@@ -62,8 +69,9 @@ def _classify_state_ckr(out: str, *, label: str) -> None:
 
     If the child reported the first init itself failed (``...:first_init_failed``),
     there is no state-conflict result to classify; the probe simply passes
-    (it proved no crash).
+    (it proved no crash), unless its code is not a CK_RV at all.
     """
+    _judge_first_code(out, label)
     rv, first_init_failed = _extract_child_ckr(out)
     if first_init_failed:
         return
@@ -86,8 +94,8 @@ def _classify_state_ckr(out: str, *, label: str) -> None:
 def _record_cross_operation_ckr(out: str) -> None:
     """Retain the cross-operation probe's child CKR as a durable observation.
 
-    F-003: this probe is a crash-survival probe -- any clean outcome passes
-    and this function never changes the verdict. But the observed second-init
+    F-003: this probe is a crash-survival probe -- any defined code passes.
+    An undefined one is judged by the caller. But the observed second-init
     CKR is useful evidence, so keep it on the call report (via the process
     observations channel) instead of dropping it. Nothing is recorded when
     there is no state-conflict outcome (missing line or first-init failure).
@@ -140,10 +148,12 @@ class TestOperationActive:
         F-14: cross-type Inits do not conflict (dual-function operations need
         digest+encrypt simultaneously active), so no CKR is asserted here --
         the probe only survives the pair and retains the observed child CKR.
+        A value that is no CK_RV is a failure all the same.
         """
         rc, out, err = _run_probe(p11_config, "encrypt_then_sign_init")
         _assert_probe_completed(rc, out, err)
         _record_cross_operation_ckr(out)
+        _judge_first_code(out, "C_SignInit during an active encryption")
 
     def test_double_digest_init(self, p11_config: Any) -> None:
         """Double C_DigestInit -> CKR_OPERATION_ACTIVE."""

@@ -10,20 +10,31 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_ULONG,
+    CKM_SHA256,
     CKR_ARGUMENTS_BAD,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_RANDOM_NO_RNG,
 )
-from pkcs11_check.testcases._probes import ckr_general, ckr_universal
+from pkcs11_check.testcases._probes import (
+    ckr_destructive,
+    ckr_general,
+    ckr_raw_state,
+    ckr_universal,
+)
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.ckr import (
+    test_ckr_destructive,
     test_ckr_general,
     test_ckr_null_params,
+    test_ckr_raw_state,
     test_ckr_universal,
 )
 
@@ -229,3 +240,74 @@ def test_slot_list_after_finalize(
 
     test = test_ckr_universal.TestUniversalRealTriggers()
     assert _verdict(lambda: test.test_cryptoki_not_initialized_via_subprocess(CONFIG)) == verdict
+
+
+@pytest.mark.parametrize(
+    ("probe", "printed", "verdict"),
+    [
+        ("encrypt_then_sign_init", "0x00000000", "pass"),
+        ("encrypt_then_sign_init", f"0x{int(CKR_GENERAL_ERROR):08x}", "pass"),
+        ("encrypt_then_sign_init", f"0x{VENDOR:08x}", "pass"),
+        ("encrypt_then_sign_init", f"0x{UNDEFINED:08x}", "fail"),
+        ("double_sign_init", f"0x{int(CKR_GENERAL_ERROR):08x}:first_init_failed", "pass"),
+        ("double_sign_init", f"0x{UNDEFINED:08x}:first_init_failed", "fail"),
+    ],
+)
+def test_undefined_code_of_a_start_beside_another_one(
+    monkeypatch: pytest.MonkeyPatch, probe: str, printed: str, verdict: str
+) -> None:
+    _prints(monkeypatch, test_ckr_raw_state, f"CKR:{printed}\nOK\n")
+
+    test = getattr(test_ckr_raw_state.TestOperationActive(), f"test_{probe}")
+    assert _verdict(lambda: test(CONFIG)) == verdict
+
+
+def test_refused_first_digest_is_reported_with_its_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The common rule judges this error; a bare assertion would hide the function and code."""
+    monkeypatch.setattr(ckr_raw_state, "get_mechanism_list", lambda *_args: [int(CKM_SHA256)])
+    raw = SimpleNamespace(C_DigestInit=lambda *_args: int(CKR_MECHANISM_INVALID))
+
+    with pytest.raises(CkrAssertionError) as refused:
+        ckr_raw_state._double_digest_init(
+            SimpleNamespace(raw=raw, sh=1, slot_id=0),  # type: ignore[arg-type]
+            1,
+        )
+
+    assert refused.value.rv == CKR_MECHANISM_INVALID
+    assert refused.value.wanted_ok
+
+
+def _one_slot(_present: int, slots: Any, count: Any) -> int:
+    count._obj.value = 1
+    if slots is not None:
+        slots[0] = CK_ULONG(7)
+    return int(CKR_OK)
+
+
+@pytest.mark.parametrize("refused", ["C_GetSlotList", "C_OpenSession", "C_Login"])
+@pytest.mark.parametrize(("rv", "verdict"), [(int(CKR_GENERAL_ERROR), "xfail"), (0x1234, "fail")])
+def test_refused_preparation_of_a_destructive_test(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    refused: str,
+    rv: int,
+    verdict: str,
+) -> None:
+    calls: dict[str, Any] = {
+        "C_GetSlotList": _one_slot,
+        "C_OpenSession": lambda *_args: 0,
+        "C_Login": lambda *_args: 0,
+    }
+    calls[refused] = lambda *_args: rv
+    ckr_destructive._run(
+        SimpleNamespace(raw=SimpleNamespace(**calls)),  # type: ignore[arg-type]
+        {"probe": "init_pin_short_pin"},
+    )
+    printed = capsys.readouterr().out
+    monkeypatch.setattr(
+        test_ckr_destructive, "_run_destructive", lambda *_args, **_kwargs: (0, printed, "")
+    )
+
+    test = test_ckr_destructive.TestInitPINErrors().test_init_pin_short_pin
+    assert _verdict(lambda: test(CONFIG)) == verdict
+    assert classification.get_records()[-1].operation == refused

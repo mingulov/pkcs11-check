@@ -51,6 +51,7 @@ from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._shellcmd import shell_invocation
+from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.test_so_pin import (
     _assess_provision_journey,
@@ -162,8 +163,7 @@ class TestInitTokenErrors:
         rc, out, err = _run_destructive(
             "init_token_session_exists", interface=getattr(p11_config, "interface", "auto")
         )
-        assert rc == 0, f"Crash: {err[-300:]}"
-        assert "OK" in out
+        assert_ckr_subprocess_ok(rc, out, err, context="C_InitToken with an open session")
         _classify_destructive_ckr(
             out, (CKR_SESSION_EXISTS,), label="C_InitToken with an open session"
         )
@@ -173,8 +173,7 @@ class TestInitTokenErrors:
         rc, out, err = _run_destructive(
             "init_token_wrong_so_pin", interface=getattr(p11_config, "interface", "auto")
         )
-        assert rc == 0, f"Crash: {err[-300:]}"
-        assert "OK" in out
+        assert_ckr_subprocess_ok(rc, out, err, context="C_InitToken with a wrong SO PIN")
         _classify_destructive_ckr(
             out, (CKR_PIN_INCORRECT,), label="C_InitToken with a wrong SO PIN"
         )
@@ -188,8 +187,7 @@ class TestSetPINErrors:
         rc, out, err = _run_destructive(
             "set_pin_wrong_old", interface=getattr(p11_config, "interface", "auto")
         )
-        assert rc == 0, f"Crash: {err[-300:]}"
-        assert "OK" in out
+        assert_ckr_subprocess_ok(rc, out, err, context="C_SetPIN with a wrong old PIN")
         _classify_destructive_ckr(out, (CKR_PIN_INCORRECT,), label="C_SetPIN with a wrong old PIN")
 
 
@@ -201,8 +199,7 @@ class TestInitPINErrors:
         rc, out, err = _run_destructive(
             "init_pin_not_logged_in", interface=getattr(p11_config, "interface", "auto")
         )
-        assert rc == 0, f"Crash: {err[-300:]}"
-        assert "OK" in out
+        assert_ckr_subprocess_ok(rc, out, err, context="C_InitPIN without SO login")
         _classify_destructive_ckr(
             out, (CKR_USER_NOT_LOGGED_IN,), label="C_InitPIN without SO login"
         )
@@ -212,8 +209,7 @@ class TestInitPINErrors:
         rc, out, err = _run_destructive(
             "init_pin_short_pin", interface=getattr(p11_config, "interface", "auto")
         )
-        assert rc == 0, f"Crash: {err[-300:]}"
-        assert "OK" in out
+        assert_ckr_subprocess_ok(rc, out, err, context="C_InitPIN with a 1-byte PIN")
         _classify_destructive_ckr(
             out,
             (CKR_PIN_TOO_WEAK, CKR_PIN_LEN_RANGE, CKR_PIN_INCORRECT, CKR_ARGUMENTS_BAD),
@@ -246,11 +242,14 @@ class TestInitPINErrors:
         finally:
             shutil.rmtree(token_dir, ignore_errors=True)
 
-        if result.returncode != 0:
-            raise AssertionError(f"Crash: {result.stderr[-300:]}")
-        if "NO_SLOTS" in result.stdout:
+        if result.returncode == 0 and "NO_SLOTS" in result.stdout.splitlines():
             pytest.skip("No slots available on uninitialized token")
-        assert "OK" in result.stdout
+        assert_ckr_subprocess_ok(
+            result.returncode,
+            result.stdout,
+            result.stderr,
+            context="C_InitPIN on an uninitialized token",
+        )
         _classify_destructive_ckr(
             result.stdout,
             (CKR_TOKEN_NOT_INITIALIZED, CKR_USER_NOT_LOGGED_IN),
