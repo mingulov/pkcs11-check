@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Generator
 from types import SimpleNamespace
 from typing import Any
@@ -9,8 +10,14 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.raw.types_std import CKA_VALUE
-from pkcs11_check.testcases import test_aes_kdf
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKA_VALUE,
+    CKA_VALUE_LEN,
+    CKM_AES_CBC_ENCRYPT_DATA,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+)
+from pkcs11_check.testcases import _generated_key, test_aes_kdf
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 
 
@@ -106,7 +113,7 @@ def test_ecb_missing_derived_value_records_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     destroyed: list[int] = []
-    monkeypatch.setattr(test_aes_kdf, "_create_base_key", lambda *_a, **_k: 11)
+    monkeypatch.setattr(test_aes_kdf, "_create_known_base_key", lambda *_a, **_k: (11, None))
     monkeypatch.setattr(test_aes_kdf, "derive_key", lambda *_a, **_k: 12)
     monkeypatch.setattr(test_aes_kdf, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(
@@ -130,7 +137,7 @@ def test_cbc_missing_derived_value_records_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     destroyed: list[int] = []
-    monkeypatch.setattr(test_aes_kdf, "_create_base_key", lambda *_a, **_k: 21)
+    monkeypatch.setattr(test_aes_kdf, "_create_known_base_key", lambda *_a, **_k: (21, None))
     monkeypatch.setattr(test_aes_kdf, "derive_key", lambda *_a, **_k: 22)
     monkeypatch.setattr(test_aes_kdf, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(
@@ -198,7 +205,7 @@ def test_present_false_like_derived_value_is_not_missing(
     monkeypatch: pytest.MonkeyPatch,
     value: Any,
 ) -> None:
-    monkeypatch.setattr(test_aes_kdf, "_create_base_key", lambda *_a, **_k: 50)
+    monkeypatch.setattr(test_aes_kdf, "_create_known_base_key", lambda *_a, **_k: (50, None))
     monkeypatch.setattr(test_aes_kdf, "derive_key", lambda *_a, **_k: 51)
     monkeypatch.setattr(test_aes_kdf, "read_attributes", lambda *_a, **_k: {CKA_VALUE: value})
     monkeypatch.setattr(test_aes_kdf, "destroy_quietly", lambda *_a: None)
@@ -240,7 +247,7 @@ def test_reader_exception_propagates_and_still_cleans_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     destroyed: list[int] = []
-    monkeypatch.setattr(test_aes_kdf, "_create_base_key", lambda *_a, **_k: 70)
+    monkeypatch.setattr(test_aes_kdf, "_create_known_base_key", lambda *_a, **_k: (70, None))
     monkeypatch.setattr(test_aes_kdf, "derive_key", lambda *_a, **_k: 71)
 
     def _read(*_args: Any, **_kwargs: Any) -> dict[int, Any]:
@@ -270,7 +277,7 @@ def test_all_zero_derived_value_remains_a_hard_crypto_failure(
     classified ``wrong_result``/``crypto`` finding (a crypto-correctness break) while still
     failing -- same direction/strength, now with a real finding instead of "unclassified".
     """
-    monkeypatch.setattr(test_aes_kdf, "_create_base_key", lambda *_a, **_k: 80)
+    monkeypatch.setattr(test_aes_kdf, "_create_known_base_key", lambda *_a, **_k: (80, None))
     monkeypatch.setattr(test_aes_kdf, "derive_key", lambda *_a, **_k: 81)
     monkeypatch.setattr(
         test_aes_kdf,
@@ -506,7 +513,7 @@ def test_cbc_all_zero_derived_key_is_classified_crypto_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Mutation: same all-zero defect on the CBC leg (a second, separate bare assert site)."""
-    monkeypatch.setattr(test_aes_kdf, "_create_base_key", lambda *_a, **_k: 100)
+    monkeypatch.setattr(test_aes_kdf, "_create_known_base_key", lambda *_a, **_k: (100, None))
     monkeypatch.setattr(test_aes_kdf, "derive_key", lambda *_a, **_k: 101)
     monkeypatch.setattr(
         test_aes_kdf, "read_attributes", lambda *_a, **_k: {CKA_VALUE: b"\x00" * 16}
@@ -534,7 +541,7 @@ def test_nonzero_derived_key_is_not_flagged_zero(
     test_class: type[Any],
 ) -> None:
     """Control: a normal non-zero derived key must not trip the all-zero check."""
-    monkeypatch.setattr(test_aes_kdf, "_create_base_key", lambda *_a, **_k: 110)
+    monkeypatch.setattr(test_aes_kdf, "_create_known_base_key", lambda *_a, **_k: (110, None))
     monkeypatch.setattr(test_aes_kdf, "derive_key", lambda *_a, **_k: 111)
     monkeypatch.setattr(
         test_aes_kdf, "read_attributes", lambda *_a, **_k: {CKA_VALUE: b"\x01" * 16}
@@ -544,3 +551,95 @@ def test_nonzero_derived_key_is_not_flagged_zero(
     test_class().test_derive_basic(_session())
 
     assert C.get_records() == []
+
+
+_CASES = [
+    (name, test)
+    for name in ("TestAESECBEncryptData", "TestAESCBCEncryptData")
+    for test in ("test_derive_basic", "test_derive_32_byte_data")
+]
+
+
+def _derive_with(
+    monkeypatch: pytest.MonkeyPatch, case: tuple[str, str], *, flip: int, readable: bool = True
+) -> list[int]:
+    """Run one test on a module that calculates the key right, or with ``flip`` in a byte."""
+    base = bytes(range(32))
+    values: dict[int, bytes] = {}
+    alive: list[int] = [1]
+
+    def derive(_raw: Any, _sh: int, _base: int, mechanism: int, **asked: Any) -> int:
+        params = asked["mech_param"].params
+        data = ctypes.string_at(params.pData, asked["attrs"][CKA_VALUE_LEN])
+        iv = bytes(params.iv) if mechanism == CKM_AES_CBC_ENCRYPT_DATA else None
+        value = bytearray(test_aes_kdf._aes(base, data, iv))
+        value[-1] ^= flip
+        handle = 10 + len(values)
+        values[handle] = bytes(value)
+        alive.append(handle)
+        return handle
+
+    class Cipher:
+        def encrypt(self, _rs: Any, key: int, data: bytes) -> bytes:
+            return test_aes_kdf._aes(values[key], data)
+
+    monkeypatch.setattr(test_aes_kdf, "_create_known_base_key", lambda *_a: (1, base))
+    monkeypatch.setattr(test_aes_kdf, "derive_key", derive)
+    monkeypatch.setattr(test_aes_kdf, "block_cipher_or_skip", lambda *_a: Cipher())
+    monkeypatch.setattr(
+        test_aes_kdf,
+        "read_attributes",
+        lambda _raw, _sh, key, _attrs: {CKA_VALUE: values[key]} if readable else {},
+    )
+    monkeypatch.setattr(test_aes_kdf, "destroy_quietly", lambda _r, _s, key: alive.remove(key))
+    name, test = case
+    try:
+        getattr(getattr(test_aes_kdf, name)(), test)(_session())
+    finally:
+        assert alive == []
+    return list(values)
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("case", _CASES)
+def test_a_wrong_derived_key_is_found(
+    monkeypatch: pytest.MonkeyPatch, case: tuple[str, str], readable: bool
+) -> None:
+    with pytest.raises(pytest.fail.Exception, match="does not match known answer"):
+        _derive_with(monkeypatch, case, flip=1, readable=readable)
+    record = C.get_records()[-1]
+    assert (record.reason, record.kind, record.operation) == (
+        "wrong_result",
+        "crypto",
+        "C_DeriveKey",
+    )
+
+
+@pytest.mark.parametrize("case", _CASES)
+def test_a_right_derived_key_passes_with_one_derivation(
+    monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]
+) -> None:
+    assert len(_derive_with(monkeypatch, case, flip=0)) == 1
+    assert C.get_records() == []
+
+
+@pytest.mark.parametrize("case", _CASES)
+def test_a_right_key_that_cannot_be_read_is_compared_by_use(
+    monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]
+) -> None:
+    assert len(_derive_with(monkeypatch, case, flip=0, readable=False)) == 2
+    assert [record.reason for record in C.get_records()] == ["not_operational"]
+
+
+@pytest.mark.parametrize("told", [b"\x07" * 32, None])
+def test_the_base_key_may_be_generated(monkeypatch: pytest.MonkeyPatch, told: bytes | None) -> None:
+    def refuse(*_a: Any, **_k: Any) -> int:
+        rv = int(CKR_ATTRIBUTE_VALUE_INVALID)
+        raise CkrAssertionError("refused", rv, operation="C_CreateObject")
+
+    monkeypatch.setattr(test_aes_kdf, "import_secret_key_negotiated", refuse)
+    readable = None if told is None else (5, told)
+    monkeypatch.setattr(_generated_key, "readable_instead", lambda *_a, **_k: readable)
+    monkeypatch.setattr(test_aes_kdf, "generated_instead", lambda *_a, **_k: 6)
+    expected = (6, None) if told is None else (5, told)
+    assert test_aes_kdf._create_known_base_key(_session()) == expected

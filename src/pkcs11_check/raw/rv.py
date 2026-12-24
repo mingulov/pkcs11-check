@@ -106,7 +106,8 @@ _ABOUT_THE_MECHANISM = frozenset({int(CKR_MECHANISM_INVALID), int(CKR_FUNCTION_N
 
 #: Codes that say "I do not do this". Device, memory and general errors, invalid handles,
 #: and verdicts about data or signatures say something else. So does
-#: CKR_KEY_FUNCTION_NOT_PERMITTED: the module made that key for this use.
+#: CKR_KEY_FUNCTION_NOT_PERMITTED: the module made that key for this use. The judge of
+#: refusals (testcases/_unjudged_refusal.py) excuses it only while it is the only answer.
 REFUSAL_RVS = frozenset(
     int(code)
     for code in (

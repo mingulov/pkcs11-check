@@ -11,6 +11,9 @@ exit, never judges the no-op.
 Verdicts report finalize_rv, thread outcomes, termination, phases: WHAT
 happened, never WHY. Crash/hang outranks every other row.
 
+A slow token gets less work, and a token without room for the keys does the rest of it:
+neither is a wrong result, and the time limit is left for a real hang.
+
 Runs by default: the workers only make temporary session keys, in a child
 process, so even a crash leaves nothing on the token.
 """
@@ -31,6 +34,7 @@ from pkcs11_check.raw.rv import is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
@@ -480,6 +484,22 @@ def _lookup_finalize_rv_kind(rv: int) -> str:
     return "undefined"
 
 
+_LESS_WORK = {
+    ":no-time": "the token is slow, so the threads left out {} of their steps",
+    f":0x{int(CKR_DEVICE_MEMORY):08x}": (
+        "the token had no room for {} of the keys of the threads (CKR_DEVICE_MEMORY)"
+    ),
+}
+
+
+def note_less_work(records: ChildRecords, *, context: str) -> None:
+    """Note why the threads did less than planned, so that a pass says what it covers."""
+    for ending, text in _LESS_WORK.items():
+        count = sum(line.endswith(ending) for line in records.stimulus_skipped)
+        if count:
+            note(f"{context}: {text.format(count)}", ComplianceLevel.STANDARD)
+
+
 #: A worker that the module refused a session, and one that stopped because of that.
 _NO_SESSION = f":open_session:0x{int(CKR_SESSION_COUNT):08x}"
 _STOPPED_BY_ANOTHER = ":BrokenBarrierError"
@@ -571,6 +591,7 @@ def _verdict_from_result(
         observation=result.observation,
         records=records,
     )
+    note_less_work(records, context=context)
     decision = decide_finalize_outcome(
         records, workers=workers, join_first=join_first, throwaway=throwaway, context=context
     )

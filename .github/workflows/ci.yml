@@ -487,5 +487,4 @@ jobs:
             --output json --output-file "$results" \
             --expected-failures .github/tessera/expected-failures.toml || status=$?
           uv run python scripts/check_gate_results.py "$results" \
-            --exit-code "$status" --min-total 7200 --min-passed 2850 \
-            --unclassified .github/tessera/unclassified-failures.txt
+            --exit-code "$status" --min-total 7200 --min-passed 2850

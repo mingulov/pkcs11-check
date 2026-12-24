@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import pytest
 
-from pkcs11_check import classification
+from pkcs11_check import classification, compliance
 from pkcs11_check.testcases.test_finalize_live_threads import (
     ChildRecords,
     OutcomeDecision,
     check_child_completed,
     decide_finalize_outcome,
+    note_less_work,
     parse_child_records,
 )
 
@@ -531,3 +532,17 @@ def test_finalize_harness_destroy_failure_is_harness_error() -> None:
         assert record.outcome == "fail"
     finally:
         classification.clear()
+
+
+def test_a_slow_or_full_token_passes_and_the_notes_say_what_ran() -> None:
+    less = "STIMULUS_SKIPPED:aes:0x00000031\nSTIMULUS_SKIPPED:rsa:no-time\n"
+    stdout = _CLEAN_PREFIX.replace("WORKER_DONE:0\n", less * 2 + "WORKER_DONE:0\n", 1)
+    compliance.clear_notes()
+    note_less_work(_records(stdout), context=CTX)
+    texts = [item.description for item in compliance.get_notes()]
+    assert len(texts) == 2
+    assert "left out 2 of their steps" in texts[0]
+    assert "no room for 2 of the keys" in texts[1]
+    compliance.clear_notes()
+    note_less_work(_records(_CLEAN_PREFIX), context=CTX)
+    assert compliance.get_notes() == []

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.pack import mech_string_data
@@ -19,23 +20,32 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     read_attributes,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DERIVE,
+    CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_CBC_ENCRYPT_DATA,
     CKM_AES_ECB_ENCRYPT_DATA,
     CKO_SECRET_KEY,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._generated_key import secret_key_or_generate
-from pkcs11_check.testcases.conftest import import_secret_key_negotiated
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._generated_key import (
+    generated_instead,
+    secret_key_or_generate,
+    secret_key_with_known_value,
+)
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases.conftest import assert_correct, import_secret_key_negotiated
 
 pytestmark = pytest.mark.keymgmt
 
@@ -240,12 +250,16 @@ def _mech_cbc_encrypt_data(iv: bytes, data: bytes) -> Any:
     return result
 
 
+_BASE_ATTRS = {CKA_DERIVE: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
+
+
 def _create_base_key(rs: Any, key_bytes: bytes = _BASE_KEY_BYTES) -> int:
     """Create an AES base key suitable for derivation.
 
-    No test compares with its value, so a generated key does where the import is refused.
+    For tests that do not compare with its value: a generated key does where the import
+    is refused.
     """
-    attrs = {CKA_DERIVE: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
+    attrs = _BASE_ATTRS
     return secret_key_or_generate(
         rs,
         lambda: import_secret_key_negotiated(rs, CKK_AES, key_bytes, attrs=attrs),
@@ -253,6 +267,97 @@ def _create_base_key(rs: Any, key_bytes: bytes = _BASE_KEY_BYTES) -> int:
         size=len(key_bytes),
         attrs=attrs,
     )
+
+
+def _create_known_base_key(rs: Any) -> tuple[int, bytes | None]:
+    """A base key and its value, or None for it if the module neither takes nor tells one."""
+    size = len(_BASE_KEY_BYTES)
+    try:
+        return secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key_negotiated(rs, CKK_AES, _BASE_KEY_BYTES, attrs=_BASE_ATTRS),
+            key_type=CKK_AES,
+            value=_BASE_KEY_BYTES,
+            attrs=_BASE_ATTRS,
+        )
+    except CkrAssertionError as exc:
+        key = generated_instead(rs, exc, key_type=CKK_AES, size=size, attrs=_BASE_ATTRS)
+        if key is None:
+            raise
+        return key, None
+
+
+def _aes(key: bytes, data: bytes, iv: bytes | None = None) -> bytes:
+    """Our own AES-ECB, or AES-CBC with an IV, of whole blocks."""
+    mode = modes.ECB() if iv is None else modes.CBC(iv)  # nosec B305
+    encryptor = Cipher(algorithms.AES(key), mode).encryptor()
+    return encryptor.update(data) + encryptor.finalize()
+
+
+def _encrypts_like(rs: Any, derived: int, expected: bytes, *, mechanism: str) -> None:
+    """Compare a derived key that cannot be read by what it encrypts."""
+    try:
+        ours = block_cipher_or_skip(rs, int(CKF_ENCRYPT))
+        block = ours.encrypt(rs, derived, _ALT_DATA_16)
+    except pytest.skip.Exception:
+        return  # no way to use the key; the unreadable value is already on record
+    except CkrAssertionError as exc:
+        if is_clean_refusal(exc):
+            return
+        raise
+    assert_correct(
+        actual=block,
+        expected=_aes(expected, _ALT_DATA_16),  # one block: ECB and CBC with a zero IV agree
+        label=f"{mechanism}:encryption with the derived key",
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+    )
+
+
+def _derive_and_compare(rs: Any, mechanism: int, data: bytes, iv: bytes | None, what: str) -> None:
+    """Derive a key as long as ``data`` and compare it with our own calculation."""
+    name = "CKM_AES_ECB_ENCRYPT_DATA" if iv is None else "CKM_AES_CBC_ENCRYPT_DATA"
+    label = f"{name}:{what} CKA_VALUE"
+    param = mech_string_data(mechanism, data) if iv is None else _mech_cbc_encrypt_data(iv, data)
+    attrs = {**_DERIVE_ATTRS, CKA_VALUE_LEN: len(data)}
+    base_key, base_value = _create_known_base_key(rs)
+    expected = None if base_value is None else _aes(base_value, data, iv)
+    derived = usable = 0
+    try:
+        derived = derive_key(rs.raw, rs.sh, base_key, mechanism, attrs=attrs, mech_param=param)
+        okm = _read_derived_value(rs, derived, label=label)
+        if okm is MISSING_ATTRIBUTE:
+            if expected is None:
+                return
+            wanted = {**attrs, CKA_ENCRYPT: True}
+            try:
+                usable = derive_key(
+                    rs.raw, rs.sh, base_key, mechanism, attrs=wanted, mech_param=param
+                )
+            except CkrAssertionError as exc:
+                if is_clean_refusal(exc):
+                    return
+                raise
+            _encrypts_like(rs, usable, expected, mechanism=name)
+            return
+        _check_derived_value(
+            okm, leg="derived", label=label, mechanism=name, expected_length=len(data)
+        )
+        zero_record = _derived_value_zero_record(okm, leg="derived", label=label, mechanism=name)
+        if zero_record is not None:
+            C.raise_for_record(zero_record)
+        if expected is not None:
+            assert_correct(
+                actual=okm,
+                expected=expected,
+                label=label,
+                operation="C_DeriveKey",
+                mechanism=name,
+            )
+    finally:
+        for key in (usable, derived, base_key):
+            if key:
+                destroy_quietly(rs.raw, rs.sh, key)
 
 
 _DERIVE_ATTRS: dict[int, Any] = {
@@ -264,62 +369,16 @@ _DERIVE_ATTRS: dict[int, Any] = {
     CKA_VALUE_LEN: 16,
 }
 
-_DERIVE_ATTRS_32: dict[int, Any] = {
-    CKA_CLASS: CKO_SECRET_KEY,
-    CKA_KEY_TYPE: CKK_AES,
-    CKA_SENSITIVE: False,
-    CKA_EXTRACTABLE: True,
-    CKA_TOKEN: False,
-    CKA_VALUE_LEN: 32,
-}
-
 
 class TestAESECBEncryptData:
     """CKM_AES_ECB_ENCRYPT_DATA - derive keys by AES-ECB encrypting data."""
 
     def test_derive_basic(self, p11_raw_session: Any) -> None:
-        """Derive an AES key via ECB encryption and verify it is non-empty."""
+        """The derived key is the AES-ECB encryption of the data."""
         rs = p11_raw_session
         if not rs.has_mechanism("AES_ECB_ENCRYPT_DATA"):
             pytest.skip("CKM_AES_ECB_ENCRYPT_DATA not supported")
-
-        base_key = _create_base_key(rs)
-        try:
-            derived = derive_key(
-                rs.raw,
-                rs.sh,
-                base_key,
-                CKM_AES_ECB_ENCRYPT_DATA,
-                attrs=_DERIVE_ATTRS,
-                mech_param=mech_string_data(CKM_AES_ECB_ENCRYPT_DATA, _DATA_16),
-            )
-            try:
-                okm = _read_derived_value(
-                    rs,
-                    derived,
-                    label="CKM_AES_ECB_ENCRYPT_DATA:derived CKA_VALUE",
-                )
-                if okm is MISSING_ATTRIBUTE:
-                    return
-                _check_derived_value(
-                    okm,
-                    leg="derived",
-                    label="CKM_AES_ECB_ENCRYPT_DATA:derived CKA_VALUE",
-                    mechanism="CKM_AES_ECB_ENCRYPT_DATA",
-                    expected_length=16,
-                )
-                zero_record = _derived_value_zero_record(
-                    okm,
-                    leg="derived",
-                    label="CKM_AES_ECB_ENCRYPT_DATA:derived CKA_VALUE",
-                    mechanism="CKM_AES_ECB_ENCRYPT_DATA",
-                )
-                if zero_record is not None:
-                    C.raise_for_record(zero_record)
-            finally:
-                destroy_quietly(rs.raw, rs.sh, derived)
-        finally:
-            destroy_quietly(rs.raw, rs.sh, base_key)
+        _derive_and_compare(rs, CKM_AES_ECB_ENCRYPT_DATA, _DATA_16, None, "derived")
 
     def test_derive_deterministic(self, p11_raw_session: Any) -> None:
         """Same base key + same data produces the same derived key."""
@@ -438,84 +497,18 @@ class TestAESECBEncryptData:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_ECB_ENCRYPT_DATA"):
             pytest.skip("CKM_AES_ECB_ENCRYPT_DATA not supported")
-
-        base_key = _create_base_key(rs)
-        try:
-            derived = derive_key(
-                rs.raw,
-                rs.sh,
-                base_key,
-                CKM_AES_ECB_ENCRYPT_DATA,
-                attrs=_DERIVE_ATTRS_32,
-                mech_param=mech_string_data(CKM_AES_ECB_ENCRYPT_DATA, _DATA_32),
-            )
-            try:
-                okm = _read_derived_value(
-                    rs,
-                    derived,
-                    label="CKM_AES_ECB_ENCRYPT_DATA:32-byte derived CKA_VALUE",
-                )
-                if okm is MISSING_ATTRIBUTE:
-                    return
-                _check_derived_value(
-                    okm,
-                    leg="derived",
-                    label="CKM_AES_ECB_ENCRYPT_DATA:32-byte derived CKA_VALUE",
-                    mechanism="CKM_AES_ECB_ENCRYPT_DATA",
-                    expected_length=32,
-                )
-            finally:
-                destroy_quietly(rs.raw, rs.sh, derived)
-        finally:
-            destroy_quietly(rs.raw, rs.sh, base_key)
+        _derive_and_compare(rs, CKM_AES_ECB_ENCRYPT_DATA, _DATA_32, None, "32-byte derived")
 
 
 class TestAESCBCEncryptData:
     """CKM_AES_CBC_ENCRYPT_DATA - derive keys by AES-CBC encrypting data."""
 
     def test_derive_basic(self, p11_raw_session: Any) -> None:
-        """Derive an AES key via CBC encryption and verify it is non-empty."""
+        """The derived key is the AES-CBC encryption of the data."""
         rs = p11_raw_session
         if not rs.has_mechanism("AES_CBC_ENCRYPT_DATA"):
             pytest.skip("CKM_AES_CBC_ENCRYPT_DATA not supported")
-
-        base_key = _create_base_key(rs)
-        try:
-            derived = derive_key(
-                rs.raw,
-                rs.sh,
-                base_key,
-                CKM_AES_CBC_ENCRYPT_DATA,
-                attrs=_DERIVE_ATTRS,
-                mech_param=_mech_cbc_encrypt_data(_IV, _DATA_16),
-            )
-            try:
-                okm = _read_derived_value(
-                    rs,
-                    derived,
-                    label="CKM_AES_CBC_ENCRYPT_DATA:derived CKA_VALUE",
-                )
-                if okm is MISSING_ATTRIBUTE:
-                    return
-                _check_derived_value(
-                    okm,
-                    leg="derived",
-                    label="CKM_AES_CBC_ENCRYPT_DATA:derived CKA_VALUE",
-                    mechanism="CKM_AES_CBC_ENCRYPT_DATA",
-                    expected_length=16,
-                )
-                zero_record = _derived_value_zero_record(
-                    okm,
-                    leg="derived",
-                    label="CKM_AES_CBC_ENCRYPT_DATA:derived CKA_VALUE",
-                    mechanism="CKM_AES_CBC_ENCRYPT_DATA",
-                )
-                if zero_record is not None:
-                    C.raise_for_record(zero_record)
-            finally:
-                destroy_quietly(rs.raw, rs.sh, derived)
-        finally:
-            destroy_quietly(rs.raw, rs.sh, base_key)
+        _derive_and_compare(rs, CKM_AES_CBC_ENCRYPT_DATA, _DATA_16, _IV, "derived")
 
     def test_derive_deterministic(self, p11_raw_session: Any) -> None:
         """Same base key + same IV + same data produces the same derived key."""
@@ -692,33 +685,4 @@ class TestAESCBCEncryptData:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_CBC_ENCRYPT_DATA"):
             pytest.skip("CKM_AES_CBC_ENCRYPT_DATA not supported")
-
-        base_key = _create_base_key(rs)
-        try:
-            derived = derive_key(
-                rs.raw,
-                rs.sh,
-                base_key,
-                CKM_AES_CBC_ENCRYPT_DATA,
-                attrs=_DERIVE_ATTRS_32,
-                mech_param=_mech_cbc_encrypt_data(_IV, _DATA_32),
-            )
-            try:
-                okm = _read_derived_value(
-                    rs,
-                    derived,
-                    label="CKM_AES_CBC_ENCRYPT_DATA:32-byte derived CKA_VALUE",
-                )
-                if okm is MISSING_ATTRIBUTE:
-                    return
-                _check_derived_value(
-                    okm,
-                    leg="derived",
-                    label="CKM_AES_CBC_ENCRYPT_DATA:32-byte derived CKA_VALUE",
-                    mechanism="CKM_AES_CBC_ENCRYPT_DATA",
-                    expected_length=32,
-                )
-            finally:
-                destroy_quietly(rs.raw, rs.sh, derived)
-        finally:
-            destroy_quietly(rs.raw, rs.sh, base_key)
+        _derive_and_compare(rs, CKM_AES_CBC_ENCRYPT_DATA, _DATA_32, _IV, "32-byte derived")

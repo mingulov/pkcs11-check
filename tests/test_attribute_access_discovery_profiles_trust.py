@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKP_BASELINE_PROVIDER,
     CKP_EXTENDED_PROVIDER,
 )
+from pkcs11_check.testcases import _many_objects
 from pkcs11_check.testcases import test_concurrent_sessions as concurrent
 from pkcs11_check.testcases import test_duplicate_labels as duplicate
 from pkcs11_check.testcases import test_mechanism_objects as mechanisms
@@ -328,7 +329,7 @@ def test_find_many_objects_continues_past_one_missing_label(
         "read_attributes",
         lambda _raw, _sh, handle, _attrs: attrs_by_handle[handle],
     )
-    monkeypatch.setattr(search, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
+    monkeypatch.setattr(_many_objects, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
     search.TestObjectSearch().test_find_many_objects(_session())
 
@@ -367,7 +368,7 @@ def test_find_many_objects_omission_on_a_real_bulk_object_disables_completeness_
         "read_attributes",
         lambda _raw, _sh, handle, _attrs: attrs_by_handle[handle],
     )
-    monkeypatch.setattr(search, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
+    monkeypatch.setattr(_many_objects, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
     # Must not raise -- neither a bare AssertionError nor any other exception.
     search.TestObjectSearch().test_find_many_objects(_session())

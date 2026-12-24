@@ -39,7 +39,8 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import fail_as
+from pkcs11_check.classification import Classification, fail_as, raise_for_record, record_as
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
@@ -96,6 +97,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
@@ -168,6 +170,20 @@ def _bad_sig_variants(good_sig: bytes, wrong_value_sig: bytes) -> list[tuple[str
     ]
 
 
+def _accepted_signature(function: str, variant: str, mechanism: int, label: str) -> Classification:
+    """Record a verification that said CKR_OK to a signature that is not valid."""
+    return record_as(
+        "accepted_invalid",
+        kind="crypto",
+        label=f"{label}: {function}({variant})",
+        operation=function,
+        mechanism=ckm_name(mechanism),
+        expected=CKR_SIGNATURE_INVALID,
+        actual=CKR_OK,
+        summary=f"{label}: {function} accepted a wrong signature ({variant})",
+    )
+
+
 def _assert_verify_terminates(
     rs: Any,
     key: int,
@@ -180,17 +196,18 @@ def _assert_verify_terminates(
     """For each rejected-signature variant, assert C_Verify terminated the op.
 
     Fails on the FIRST variant that leaves the operation active (one offending
-    malformation is enough to surface the spec violation).
+    malformation is enough to surface the spec violation). A variant that is accepted
+    fails too, after the others were tried.
     """
     raw, sh = rs.raw, rs.sh
     mech = mech_simple(verify_mech)
-    probed = 0
+    accepted: list[Classification] = []
     for name, bad in _bad_sig_variants(good_sig, wrong_value_sig):
         expect_rv(raw.C_VerifyInit(sh, mech.byref(), key), CKR_OK)
         rv = int(raw.C_Verify(sh, to_ubyte_buf(msg), len(msg), to_ubyte_buf(bad), len(bad)))
         if rv == CKR_OK:
-            continue  # variant unexpectedly verified; op terminated, try the next one
-        probed += 1
+            accepted.append(_accepted_signature("C_Verify", name, verify_mech, label))
+            continue
         rv2 = int(raw.C_VerifyInit(sh, mech.byref(), key))
         if rv2 == CKR_OPERATION_ACTIVE:
             _cancel_operation(
@@ -212,8 +229,8 @@ def _assert_verify_terminates(
             raw.C_Verify(sh, to_ubyte_buf(msg), len(msg), to_ubyte_buf(bad), len(bad))
         else:
             _cancel_operation(raw, sh, int(CKF_VERIFY))
-    if probed == 0:
-        pytest.skip(f"{label}: no malformed signature produced a rejection to probe")
+    if accepted:
+        raise_for_record(accepted[0])
     # Every probed rejection terminated the operation -> spec-compliant.
 
 
@@ -292,7 +309,8 @@ def test_c_verify_terminates_after_rejected_dsa_signature(p11_raw_session: Any) 
     try:
         good_sig = _dsa_probe_signature()
         wrong = good_sig[:-1] + bytes([good_sig[-1] ^ 1])
-        _assert_verify_terminates(rs, pub, mechanism, msg, good_sig, wrong, "DSA")
+        with use_of_imported_key("DSA public key"):
+            _assert_verify_terminates(rs, pub, mechanism, msg, good_sig, wrong, "DSA")
     except CkrAssertionError as exc:
         xfail_if_known_ckr(
             exc, _DSA_RUNTIME_REJECT_RVS, "DSA: advertised verification is not operational"
@@ -315,19 +333,19 @@ def _assert_verify_final_terminates(
 
     For each rejected-signature variant, C_VerifyInit + C_VerifyUpdate(chunks) +
     C_VerifyFinal(bad) must leave NO active operation. Fails on the first variant
-    that leaves the verify operation active.
+    that leaves the verify operation active, and also if a variant is accepted.
     """
     raw, sh = rs.raw, rs.sh
     mech = mech_simple(verify_mech)
-    probed = 0
+    accepted: list[Classification] = []
     for name, bad in _bad_sig_variants(good_sig, wrong_value_sig):
         expect_rv(raw.C_VerifyInit(sh, mech.byref(), key), CKR_OK)
         for chunk in chunks:
             expect_rv(raw.C_VerifyUpdate(sh, to_ubyte_buf(chunk), len(chunk)), CKR_OK)
         rv = int(raw.C_VerifyFinal(sh, to_ubyte_buf(bad), len(bad)))
         if rv == CKR_OK:
-            continue  # variant unexpectedly verified; op terminated, try the next one
-        probed += 1
+            accepted.append(_accepted_signature("C_VerifyFinal", name, verify_mech, label))
+            continue
         rv2 = int(raw.C_VerifyInit(sh, mech.byref(), key))
         if rv2 == CKR_OPERATION_ACTIVE:
             _cancel_operation(raw, sh, int(CKF_VERIFY))  # tidy; session closed after the test
@@ -349,8 +367,8 @@ def _assert_verify_final_terminates(
             raw.C_VerifyFinal(sh, to_ubyte_buf(bad), len(bad))
         else:
             _cancel_operation(raw, sh, int(CKF_VERIFY))
-    if probed == 0:
-        pytest.skip(f"{label}: no malformed signature produced a rejection to probe")
+    if accepted:
+        raise_for_record(accepted[0])
 
 
 def test_c_verify_final_terminates_after_rejected_signature(p11_raw_session: Any) -> None:

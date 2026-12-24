@@ -16,6 +16,11 @@ from cryptography.x509.oid import NameOID
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_ISSUER,
+    CKA_LABEL,
+    CKA_SERIAL_NUMBER,
+    CKA_SUBJECT,
+    CKA_VALUE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
@@ -74,69 +79,95 @@ def test_cert_object_fallback_requires_typed_exact_ckr(
         assert calls == 1
 
 
-def test_cert_raw_fallback_requires_typed_exact_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
-    errors: list[BaseException] = [
-        AssertionError("harness bug mentioning CKR_TEMPLATE_INCOMPLETE"),
-        CkrAssertionError("misleading CKR_TEMPLATE_INCOMPLETE text", 0x12345678),
-    ]
-    for error in errors:
-        monkeypatch.setattr(
-            x509_helpers,
-            "create_object",
-            lambda *_a, _error=error, **_k: (_ for _ in ()).throw(_error),
-        )
-        with pytest.raises(type(error)) as caught:
-            x509_helpers.import_cert_raw(object(), 1, b"der")
-        assert caught.value is error
-
-
-@pytest.mark.parametrize(
-    ("helper", "rv"),
-    [
-        ("object", CKR_ATTRIBUTE_VALUE_INVALID),
-        ("raw", CKR_TEMPLATE_INCOMPLETE),
-    ],
-)
-def test_cert_fallback_accepts_typed_exact_ckr(
-    monkeypatch: pytest.MonkeyPatch, helper: str, rv: int
-) -> None:
+def test_cert_object_fallback_accepts_typed_exact_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
 
     def create(*_args: Any, **_kwargs: Any) -> int:
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise CkrAssertionError("expected compatibility refusal", int(rv))
+            raise CkrAssertionError(
+                "expected compatibility refusal", int(CKR_ATTRIBUTE_VALUE_INVALID)
+            )
         return 7
 
     monkeypatch.setattr(x509_helpers, "create_object", create)
-    if helper == "object":
-        monkeypatch.setattr(x509_helpers, "_build_cert_template", lambda *_a, **_k: {})
-        assert x509_helpers.import_cert_object(object(), 1, b"der", "3.0") == 7
-    else:
-
-        class _Dumpable:
-            def dump(self) -> bytes:
-                return b"der"
-
-        class _TbsCertificate:
-            def __getitem__(self, _name: str) -> _Dumpable:
-                return _Dumpable()
-
-        class _Certificate:
-            subject = issuer = _Dumpable()
-
-            def __getitem__(self, _name: str) -> _TbsCertificate:
-                return _TbsCertificate()
-
-        class _Asn1Cert:
-            @staticmethod
-            def load(_der: bytes) -> _Certificate:
-                return _Certificate()
-
-        monkeypatch.setattr("asn1crypto.x509.Certificate", _Asn1Cert)
-        assert x509_helpers.import_cert_raw(object(), 1, b"der") == (7, True)
+    monkeypatch.setattr(x509_helpers, "_build_cert_template", lambda *_a, **_k: {})
+    assert x509_helpers.import_cert_object(object(), 1, b"der", "3.0") == 7
     assert calls == 2
+
+
+class _CertStore:
+    """A module that stores certificates. ``plain`` and ``odd`` say what it answers to a
+    template without CKA_SUBJECT, ``full`` what it answers to a complete one (0: takes it).
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, plain: int, odd: int, full: int) -> None:
+        self.answers = plain, odd, full
+        self.sent: list[dict[int, Any]] = []
+        self.plain = x509_helpers._canonical_self_signed_cert_der()
+        self.raw, self.sh, self.slot_id = object(), 1, 0
+        monkeypatch.setattr(x509_helpers, "create_object", self.create)
+        monkeypatch.setattr(x509_helpers, "destroy_quietly", lambda *_a: None)
+        x509_helpers._PARSES_SUBJECT.clear()
+
+    def create(self, _raw: Any, _sh: int, template: dict[int, Any]) -> int:
+        plain, odd, full = self.answers
+        if template[CKA_VALUE] != self.plain:
+            self.sent.append(template)
+        rv = full if CKA_SUBJECT in template else plain
+        if CKA_SUBJECT not in template and template[CKA_VALUE] != self.plain:
+            rv = odd
+        if rv:
+            raise CkrAssertionError("refused", rv)
+        return 7
+
+
+_INCOMPLETE = int(CKR_TEMPLATE_INCOMPLETE)
+
+
+@pytest.mark.parametrize("code", [_INCOMPLETE, 0x80000105, int(CKR_ATTRIBUTE_VALUE_INVALID)])
+def test_a_module_that_needs_the_subject_gets_the_complete_template_once(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    store = _CertStore(monkeypatch, plain=code, odd=code, full=0)
+    der = _sample_cert_der()
+    assert x509_helpers.import_cert_raw(store, der, {CKA_LABEL: "one"}) == 7
+    (template,) = store.sent
+    parsed = x509.load_der_x509_certificate(der)
+    assert template[CKA_VALUE] == der
+    assert template[CKA_SUBJECT] == parsed.subject.public_bytes()
+    assert template[CKA_ISSUER] == parsed.issuer.public_bytes()
+    assert template[CKA_SERIAL_NUMBER] in der
+    assert template[CKA_LABEL] == "one"
+
+
+def test_a_module_that_takes_only_the_value_is_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _CertStore(monkeypatch, plain=0, odd=0, full=int(CKR_ATTRIBUTE_TYPE_INVALID))
+    assert x509_helpers.import_cert_raw(store, _sample_cert_der()) == 7
+    assert len(store.sent) == 1
+
+
+def test_a_fault_of_the_parser_of_the_module_is_not_covered_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The module takes a plain certificate, and its own parser fails on an odd one."""
+    store = _CertStore(monkeypatch, plain=0, odd=0x30, full=0)
+    with pytest.raises(CkrAssertionError) as caught:
+        x509_helpers.import_cert_raw(store, _sample_cert_der())
+    assert caught.value.rv == 0x30
+    assert len(store.sent) == 1
+
+
+@pytest.mark.parametrize(("plain", "calls"), [(_INCOMPLETE, 1), (0, 2)])
+def test_a_refused_complete_template_is_the_last_try(
+    monkeypatch: pytest.MonkeyPatch, plain: int, calls: int
+) -> None:
+    store = _CertStore(monkeypatch, plain=plain, odd=_INCOMPLETE, full=0x12)
+    with pytest.raises(CkrAssertionError) as caught:
+        x509_helpers.import_cert_raw(store, _sample_cert_der())
+    assert caught.value.rv == 0x12
+    assert len(store.sent) == calls
 
 
 def test_attribute_parity_does_not_swallow_python_read_errors(
