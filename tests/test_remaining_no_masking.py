@@ -119,11 +119,12 @@ def test_first_ecdsa_binding_defect_fails_then_cached_vectors_skip(
     monkeypatch.setattr(mod, "ec_public_key_binding_defect", lambda *_a: "silently rebound")
     monkeypatch.setattr(mod, "destroy_quietly", lambda *_a: None)
 
+    session, other_module = _ecdsa_session(), _ecdsa_session()
     with pytest.raises(pytest.fail.Exception, match="self-contradiction"):
-        mod.test_ecdsa_wycheproof(_ecdsa_session(), "tc1", _ecdsa_vec())
-    assert_skips(
-        mod.test_ecdsa_wycheproof, _ecdsa_session(), "tc2", _ecdsa_vec(), match="already reported"
-    )
+        mod.test_ecdsa_wycheproof(session, "tc1", _ecdsa_vec())
+    assert_skips(mod.test_ecdsa_wycheproof, session, "tc2", _ecdsa_vec(), match="already reported")
+    with pytest.raises(pytest.fail.Exception, match="self-contradiction"):
+        mod.test_ecdsa_wycheproof(other_module, "tc3", _ecdsa_vec())
 
 
 _NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}

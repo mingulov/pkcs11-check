@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
+from tests._plain_cli_runner import PlainCliRunner
 
 _FILE = "src/pkcs11_check/testcases/test_rng.py"
 
@@ -32,11 +32,11 @@ def test_a_failure_that_moves_is_a_regression(tmp_path: Path, outcome: str) -> N
     base = _results(tmp_path / "base.json", "test_a", outcome=outcome)
     curr = _results(tmp_path / "curr.json", "test_b", outcome=outcome)
 
-    result = CliRunner().invoke(app, ["compare-results", base, curr, "--output", "json"])
+    result = PlainCliRunner().invoke(app, ["compare-results", base, curr, "--output", "json"])
 
     assert result.exit_code == 1, result.output
     assert json.loads(result.output)["new_failing_tests"] == ["test_rng.py::test_b"]
-    text = CliRunner().invoke(app, ["compare-results", base, curr]).output
+    text = PlainCliRunner().invoke(app, ["compare-results", base, curr]).output
     assert "REGRESSION: test_rng.py::test_b" in text
     assert "1 new failing test(s)" in text
 
@@ -52,7 +52,7 @@ def test_nothing_new_is_reported_when_it_may_be_the_same_failure(
     base = _results(tmp_path / "base.json", *before)
     curr = _results(tmp_path / "curr.json", "test_a")
 
-    result = CliRunner().invoke(app, ["compare-results", base, curr, "--output", "json"])
+    result = PlainCliRunner().invoke(app, ["compare-results", base, curr, "--output", "json"])
 
     assert result.exit_code == 0, result.output
     assert "new_failing_tests" not in json.loads(result.output)

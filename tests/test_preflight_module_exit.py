@@ -7,13 +7,13 @@ import os
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core import loader
 from pkcs11_check.core._durability_io import counters_run_dir_for_state
 from pkcs11_check.core.preflight import run_preflight_subprocess
+from tests._plain_cli_runner import PlainCliRunner
 
 _HOOK = """
 import atexit, ctypes, os
@@ -97,7 +97,7 @@ def test_test_command_reports_a_module_that_exits_while_loaded(
     if output == "json":
         arguments += ["--output-file", "results.json"]
 
-    result = CliRunner().invoke(app, arguments)
+    result = PlainCliRunner().invoke(app, arguments)
 
     assert result.exit_code == 1, result.output
     assert "ended the process (exit code 0)" in " ".join(result.output.split())
@@ -117,7 +117,7 @@ def test_a_module_that_changes_directory_leaves_relative_paths_usable(
     manifest = run_preflight_subprocess(
         module, interface="auto", slot=0, timeout=60, output_path=Path("manifest.json")
     )
-    result = CliRunner().invoke(app, ["test", "-m", str(module), "--output", "text"])
+    result = PlainCliRunner().invoke(app, ["test", "-m", str(module), "--output", "text"])
 
     # The answer is about the module, not about a file that the harness cannot find.
     assert manifest.reason == "module_unloadable", manifest.error
