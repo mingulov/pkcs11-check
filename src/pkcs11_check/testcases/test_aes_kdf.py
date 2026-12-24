@@ -289,7 +289,7 @@ def _create_known_base_key(rs: Any) -> tuple[int, bytes | None]:
 
 def _aes(key: bytes, data: bytes, iv: bytes | None = None) -> bytes:
     """Our own AES-ECB, or AES-CBC with an IV, of whole blocks."""
-    mode = modes.ECB() if iv is None else modes.CBC(iv)  # noqa: S305
+    mode = modes.ECB() if iv is None else modes.CBC(iv)  # nosec B305
     encryptor = Cipher(algorithms.AES(key), mode).encryptor()
     return encryptor.update(data) + encryptor.finalize()
 
