@@ -7,29 +7,38 @@ on:
     types: [opened]
     branches: [main, dev]
 
+# The free plan gives the account 20 jobs at a time, for all repositories together. This
+# repository takes at most 12: its runs wait in one queue, the three quick jobs of a run
+# come first, and the long ones start only if those pass (tests/test_ci_job_limit.py).
+# `queue: max` keeps waiting runs; by default a new run replaces a waiting one.
+concurrency:
+  group: ci
+  queue: max
+  cancel-in-progress: false
+
 jobs:
-  lint:
+  # The checks of the source share one job. Every step runs, so one run shows them all.
+  static:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - run: uv run ruff check src/ tests/
-      - run: uv run ruff format --check src/ tests/
-
-  typecheck:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v8.1.0
-      - run: uv sync --frozen --extra dev
-      - run: uv run mypy src/
+      - if: "!cancelled()"
+        run: uv run ruff format --check src/ tests/
+      - if: "!cancelled()"
+        run: uv run mypy src/
+      - if: "!cancelled()"
+        run: uv run pytest --strict-markers src/pkcs11_check/testcases/ --collect-only -q --tb=short -o addopts=
 
   meta-tests:
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: ubuntu-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         part: [1, 2]
     # Some guards enumerate git-TRACKED files and skip where that is impossible (sdist
@@ -116,10 +125,12 @@ jobs:
     # quietly coercing C -> UTF-8 and hiding the very thing being tested; PYTHONUTF8=0 stops
     # PEP 540 UTF-8 mode doing the same. Verified to reproduce the original failure and to
     # pass once the encodings are explicit.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: ubuntu-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         part: [1, 2]
     env:
@@ -137,14 +148,6 @@ jobs:
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite under a non-UTF-8 locale
         run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
-
-  strict-markers:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v8.1.0
-      - run: uv sync --frozen --extra dev
-      - run: uv run pytest --strict-markers src/pkcs11_check/testcases/ --collect-only -q --tb=short -o addopts=
 
   smoke-softhsm2:
     runs-on: ubuntu-latest
@@ -189,6 +192,7 @@ jobs:
     # TRIAL: native ARM64 execution against NSS softoken (apt-provided
     # libnss3, no build). Module path resolved dynamically: the arch
     # triplet differs per runner (aarch64 vs x86_64).
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@v6
@@ -235,6 +239,7 @@ jobs:
     # minutes instead of waiting for smoke-windows. Latency leg only, never
     # ABI proof: smoke-windows below remains the sole real-DLL gate and does
     # not depend on this job.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -251,6 +256,7 @@ jobs:
     # the ABI). uv installs the package normally, so the pytest plugin entry point
     # registers and the isolated `test` runner works natively -- unlike the Wine
     # src-only mount. SoftHSM2-for-Windows (disig portable) is the provider.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: windows-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
@@ -315,6 +321,7 @@ jobs:
     # macOS (arm64) portability proof: the framework meta-tests plus a real
     # Homebrew SoftHSM2 .dylib functional smoke. macOS is LP64, so the ctypes ABI
     # path matches Linux; this lane exercises the .dylib load + POSIX-on-Darwin code.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
@@ -380,6 +387,7 @@ jobs:
     # most key imports, so it shows tests that blame a correct but strict token.
     # Runs every test except the Wycheproof and ACVP vector files. TesseraHSM is
     # MIT licensed; it is built from a pinned commit and not published.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -456,12 +464,14 @@ jobs:
     # parts together run every test, the vector files included, each on four
     # tokens at once. FreeHSM is Apache-2.0 licensed; it is built from a pinned
     # commit and not published. ubuntu-26.04 has the OpenSSL 3.5 it needs.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     permissions:
       contents: read
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - part: wycheproof
@@ -541,6 +551,7 @@ jobs:
     # the MSYS2 packages. NOT run here: the meta tests that do not depend on the
     # platform (the other jobs run the whole suite; tests/_platform_files.py says which
     # files run), and every functional test outside the encrypt/sign/digest subset.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: windows-11-arm
     timeout-minutes: 20
     env:
@@ -625,6 +636,7 @@ jobs:
     # struct and ffi meta tests (tests/_platform_files.py), then the SoftHSM2 smoke
     # run of smoke-softhsm2. NOT run here: the other meta tests and every functional
     # test outside the encrypt/sign/digest subset.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
