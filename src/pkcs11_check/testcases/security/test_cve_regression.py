@@ -950,7 +950,10 @@ class TestECDSATimingBasic:
         self,
         p11_raw_session: Any,
     ) -> None:
-        """ECDSA P-256 signing should have low timing variance."""
+        """ECDSA P-256 signing should have low timing variance.
+
+        The verdict depends on the machine: load alone can cross the threshold.
+        """
         import time
 
         rs = p11_raw_session
@@ -1009,8 +1012,8 @@ class TestECDSATimingBasic:
                     label="ECDSA timing variance (Minerva sanity)",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
-                    summary=f"ECDSA timing CV={cv:.3f} -- informational, needs deeper "
-                    "Minerva analysis to confirm leak",
+                    summary=f"ECDSA timing CV={cv:.3f} -- informational, varies with machine "
+                    "load; needs deeper Minerva analysis to confirm a leak",
                     detail={"channel": "timing", "cv": round(cv, 3), "samples": 100},
                 )
         finally:
