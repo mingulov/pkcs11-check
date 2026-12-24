@@ -17,6 +17,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB,
     CKM_ECDSA,
     CKM_RSA_PKCS_OAEP,
+    CKM_SHA256_HMAC,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_REMOVED,
     CKR_GENERAL_ERROR,
@@ -330,3 +331,91 @@ def test_other_import_that_worked_before(monkeypatch: pytest.MonkeyPatch, rv: in
         assert _judged(test) == "fail"
         _is_the_contradiction()
         assert with_another_key is None or _judged(with_another_key) == "xfail"
+
+
+MAC_ANSWERS = [*FAULTS, int(CKR_MECHANISM_INVALID), int(CKR_OBJECT_HANDLE_INVALID)]
+
+
+@pytest.mark.parametrize("rv", MAC_ANSWERS)
+def test_mac_start_that_worked_for_the_correct_tag(rv: int) -> None:
+    """The start for the next tag asks for the same thing, with the same key."""
+    mac = next(mac for mac in test_ckr_verify._MACS if mac.name == "SHA256_HMAC")
+    token = _Token()
+    starts: list[int] = []
+
+    def start(*_args: Any) -> int:
+        starts.append(1)
+        return int(CKR_OK) if len(starts) == 1 else rv
+
+    token.raw.C_VerifyInit = start
+    token.raw.C_Verify = lambda *_args: int(CKR_OK)
+    test = test_ckr_verify.TestVerifyErrors().test_mac_with_another_length
+
+    assert _judged(lambda: test(token, False, mac, False)) == "fail"
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("self_contradiction", "C_VerifyInit")
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_mac_start_that_worked_in_another_test(rv: int) -> None:
+    def judge(answer: int) -> str:
+        _start("C_VerifyInit", CKM_SHA256_HMAC, answer)
+        return _judged(
+            lambda: test_ckr_verify._judge_control(
+                answer, label="tag", operation="C_VerifyInit", mechanism="CKM_SHA256_HMAC"
+            )
+        )
+
+    assert judge(rv) == "xfail", "the first answer"
+    assert judge(int(CKR_OK)) == "pass"
+    assert judge(rv) == "fail"
+    _is_the_contradiction()
+
+
+def test_verify_start_does_not_know_the_new_key() -> None:
+    token = _Token()
+    token.raw.C_VerifyInit = lambda *_args: int(CKR_OBJECT_HANDLE_INVALID)
+    mechanism = SimpleNamespace(byref=lambda: None)
+    assert (
+        _judged(
+            lambda: test_ckr_verify._verify_init_or_classify(token, mechanism, 1, label="control")
+        )
+        == "fail"
+    )
+
+
+@pytest.mark.parametrize("rv", FAULTS)
+def test_ecdsa_signature_that_was_made_before(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    token = _Token()
+    answer = rv
+
+    def sign(*_args: Any) -> bytes:
+        raw_rv.expect_rv(answer, CKR_OK, operation="C_SignInit")
+        return b""
+
+    monkeypatch.setattr(test_ckr_verify, "import_ec_private_key_negotiated", lambda *_a, **_k: 1)
+    monkeypatch.setattr(test_ckr_verify, "gen_ec_keypair_or_xfail", lambda *_args: (1, 2))
+    monkeypatch.setattr(test_ckr_verify, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(test_ckr_verify, "sign_single", sign)
+    verify = test_ckr_verify.TestVerifyErrors()
+    for test in (
+        lambda: verify.test_ecdsa_fixed_vector_sign_returns_exact_width(token),
+        lambda: verify.test_ecdsa_overlong_zero_padded_halves(token, False, 1),
+    ):
+        answer = rv
+        assert _judged(test) == "xfail", "the first answer"
+        monkeypatch.setattr(
+            test_ckr_verify, "sign_single", lambda *_args: test_ckr_verify._QC5A_SIG_FULL
+        )
+        monkeypatch.setattr(
+            test_ckr_verify,
+            "assert_exact_dss_width_or_classify",
+            lambda *_a, **_k: pytest.skip("made"),
+        )
+        monkeypatch.setattr(
+            test_ckr_verify, "parse_raw_dss_or_classify", lambda *_a, **_k: pytest.skip("made")
+        )
+        assert _judged(test) == "skip"
+        monkeypatch.setattr(test_ckr_verify, "sign_single", sign)
+        assert _judged(test) == "fail"
+        _is_the_contradiction()

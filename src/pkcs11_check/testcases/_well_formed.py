@@ -303,20 +303,38 @@ def _same_start_was_accepted(rv: int) -> bool:
     return judged and bool(asked.whole) and not of_the_data and _is_accepted_kind(tuple(asked))
 
 
-def fail_if_start_was_accepted(rv: int, function: str, mechanism: int, *, label: str) -> None:
-    """Fail if the start that just returned ``rv`` worked before with the same kind of key."""
-    if _same_start_was_accepted(rv):
-        fail_as(
-            "self_contradiction",
-            kind="lifecycle",
-            label=label,
-            operation=function,
-            mechanism=ckm_name(int(mechanism)),
-            expected=CKR_OK,
-            actual=rv,
-            summary=f"{label} was refused with {refusal_name(rv)}; the module accepted the same "
-            "request earlier in this run",
+def fail_if_start_contradicts(
+    rv: int, function: str, mechanism: str, *, label: str, worked: bool = False
+) -> None:
+    """Fail if the start that just returned ``rv`` contradicts an earlier answer.
+
+    The module accepted the same request before, or it returned the handle of the key that
+    it now does not know. ``worked`` says that the caller itself saw the start succeed with
+    the same key.
+    """
+    known = worked and (rv in _NO_REASON or is_refusal(rv))
+    if known or _same_start_was_accepted(rv):
+        summary = (
+            f"{label} was refused with {refusal_name(rv)}; the module accepted the same "
+            "request earlier in this run"
         )
+    elif rv == CKR_OBJECT_HANDLE_INVALID:
+        summary = (
+            f"{label} returned {ckr_name(rv)} for the handle of a key that the module "
+            "returned before"
+        )
+    else:
+        return
+    fail_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label=label,
+        operation=function,
+        mechanism=mechanism,
+        expected=CKR_OK,
+        actual=rv,
+        summary=summary,
+    )
 
 
 _STARTS_WITH_A_KEY = ("C_EncryptInit", "C_DecryptInit", "C_SignInit", "C_VerifyInit")
@@ -344,19 +362,8 @@ def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
             actual=rv,
             summary=f"{label} returned the undefined code {ckr_name(rv)}",
         )
-    fail_if_start_was_accepted(rv, function, mechanism, label=label)
-    if rv == CKR_OBJECT_HANDLE_INVALID and function in _STARTS_WITH_A_KEY:
-        fail_as(
-            "self_contradiction",
-            kind="lifecycle",
-            label=label,
-            operation=function,
-            mechanism=name,
-            expected=CKR_OK,
-            actual=rv,
-            summary=f"{label} returned {ckr_name(rv)} for the handle of a key that the module "
-            "returned before",
-        )
+    if function in _STARTS_WITH_A_KEY or rv != CKR_OBJECT_HANDLE_INVALID:
+        fail_if_start_contradicts(rv, function, name, label=label)
     if rv not in _FAULTS and rv != CKR_GENERAL_ERROR:
         skip_if_not_offered(rs, rv, mechanism)
         listed = name.removeprefix("CKM_")
