@@ -121,6 +121,7 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
+    is_refusal_without_a_reason,
     negative_rv_record,
     skip_refused,
     skip_unless_mechanism_flag,
@@ -954,6 +955,14 @@ class TestUnwrapTemplateRepeatedAttributes:
             # the caller to repeat the attributes of the template, others may refuse that.
             rv, unprotected = unwrap()
             if rv != CKR_OK:
+                if is_refusal_without_a_reason(rv):
+                    negative_rv_record(
+                        rv,
+                        (CKR_TEMPLATE_INCONSISTENT,),
+                        label="CKA_UNWRAP_TEMPLATE without a conflict",
+                        operation="C_UnwrapKey",
+                        mechanism=mechanism,
+                    )
                 rv, unprotected = unwrap(*sealed)
             if rv != CKR_OK:
                 C.xfail_as(

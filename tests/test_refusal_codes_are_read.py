@@ -9,6 +9,8 @@ import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKM_SHA256,
+    CKM_SHA256_RSA_PKCS,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
@@ -17,12 +19,15 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases import (
     test_mech_negative,
     test_mech_state,
     test_mechanism_fuzz,
+    test_operation_termination,
     test_protocol_edge_cases,
     test_rsa_oaep,
     test_sign,
@@ -227,3 +232,69 @@ def test_a_limit_is_no_error(
 
         monkeypatch.setattr(test_protocol_edge_cases, recipe, refuse)
         assert _outcome(lambda: test(_token("", 0))) is outcome
+
+
+_FUZZ_PARAMETERS = test_mechanism_fuzz.TestAESParameterFuzz()
+
+
+@pytest.mark.parametrize(
+    ("test", "function"),
+    [
+        (lambda rs: _FUZZ_PARAMETERS.test_aes_cbc_bad_iv(rs, b"x"), "C_EncryptInit"),
+        (_FUZZ_PARAMETERS.test_aes_ecb_with_param_should_fail_or_ignore, "C_EncryptInit"),
+        (
+            lambda rs: test_mechanism_fuzz.TestDigestParameterFuzz().test_sha256_with_param(
+                rs, b"x"
+            ),
+            "C_DigestInit",
+        ),
+        (
+            test_mechanism_fuzz.TestSignParameterFuzz().test_rsa_pkcs_sign_with_random_param,
+            "C_SignInit",
+        ),
+        (
+            lambda rs: (
+                test_mechanism_fuzz.TestKeyGenParameterFuzz().test_aes_keygen_with_random_param(
+                    rs, b"x"
+                )
+            ),
+            "C_GenerateKey",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [(UNDEFINED, FAILS), (CKR_DEVICE_ERROR, XFAILS), (CKR_MECHANISM_PARAM_INVALID, None)],
+)
+def test_a_bad_parameter(
+    monkeypatch: pytest.MonkeyPatch, test: Any, function: str, code: int, outcome: Any
+) -> None:
+    """The good request works, so only the code of the bad one is in question."""
+    monkeypatch.setattr(test_mechanism_fuzz, "require_mechanism", lambda *_a: None)
+    assert _outcome(lambda: test(_token(function, code))) is outcome
+
+
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [(UNDEFINED, FAILS), (CKR_DEVICE_ERROR, XFAILS), (CKR_SIGNATURE_INVALID, None)],
+)
+def test_an_ended_operation(code: int, outcome: Any) -> None:
+    """The operation ended as it must, but the code that ended it counts too."""
+    termination = test_operation_termination
+    good, wrong = b"g" * 256, b"w" * 256
+    mechanism = int(CKM_SHA256_RSA_PKCS)
+    assert outcome is _outcome(
+        lambda: termination._assert_verify_terminates(
+            _token("C_Verify", code), 1, mechanism, b"m", good, wrong, "RSA"
+        )
+    )
+    assert outcome is _outcome(
+        lambda: termination._assert_verify_final_terminates(
+            _token("C_VerifyFinal", code), 1, mechanism, [b"m"], good, wrong, "RSA"
+        )
+    )
+    assert outcome is _outcome(
+        lambda: termination._assert_digest_terminates(
+            _token("C_Digest", code), int(CKM_SHA256), "SHA256"
+        )
+    )

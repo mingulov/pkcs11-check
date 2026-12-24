@@ -132,6 +132,7 @@ from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
+    classify_refusal,
     create_object_negotiated,
     is_known_error,
     skip_unless_create_object_supported,
@@ -2116,6 +2117,7 @@ class TestDSAPublicCopyObservations:
             classify_rv_validity_or_none(
                 exc.rv, label=f"{leg} copy", operation="C_Sign", mechanism="CKM_DSA"
             )
+            classify_refusal(exc.rv, label=f"{leg} copy", operation="C_Sign", mechanism="CKM_DSA")
             note(
                 f"{leg} DSA public copy: baseline sign refused with "
                 f"{ckr_name(exc.rv)}; copy not attempted",
@@ -2127,6 +2129,7 @@ class TestDSAPublicCopyObservations:
             copy = copy_object(rs.raw, rs.sh, pub, template)
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(exc.rv, label=f"{leg} copy", operation="C_CopyObject")
+            classify_refusal(exc.rv, label=f"{leg} copy", operation="C_CopyObject")
             note(
                 f"{leg} DSA public copy refused with {ckr_name(exc.rv)} (no material to compare)",
                 ComplianceLevel.STANDARD,
@@ -2138,6 +2141,11 @@ class TestDSAPublicCopyObservations:
                 attrs = read_attributes(rs.raw, rs.sh, copy, [CKA_VALUE])
             except CkrAssertionError as exc:
                 classify_rv_validity_or_none(
+                    exc.rv,
+                    label=f"{leg} copy readback",
+                    operation="C_GetAttributeValue",
+                )
+                classify_refusal(
                     exc.rv,
                     label=f"{leg} copy readback",
                     operation="C_GetAttributeValue",
@@ -2162,6 +2170,12 @@ class TestDSAPublicCopyObservations:
                 verified = verify_single(rs.raw, rs.sh, copy, CKM_DSA, _QC6B_DIGEST, sig)
             except CkrAssertionError as exc:
                 classify_rv_validity_or_none(
+                    exc.rv,
+                    label=f"{leg} copy use observation",
+                    operation="C_Verify",
+                    mechanism="CKM_DSA",
+                )
+                classify_refusal(
                     exc.rv,
                     label=f"{leg} copy use observation",
                     operation="C_Verify",

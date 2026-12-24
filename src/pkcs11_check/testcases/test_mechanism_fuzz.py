@@ -79,6 +79,13 @@ class TestAESParameterFuzz:
                 CKM_AES_CBC,
                 lambda: rs.raw.C_EncryptInit(rs.sh, good.byref(), key_h),
             )
+            classify_refusal(
+                rv,
+                label="C_EncryptInit with a bad parameter",
+                allow_ok=True,
+                operation="C_EncryptInit",
+                mechanism="CKM_AES_CBC",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -113,6 +120,13 @@ class TestAESParameterFuzz:
                 "C_EncryptInit",
                 CKM_AES_ECB,
                 lambda: rs.raw.C_EncryptInit(rs.sh, good.byref(), key_h),
+            )
+            classify_refusal(
+                rv,
+                label="C_EncryptInit with a bad parameter",
+                allow_ok=True,
+                operation="C_EncryptInit",
+                mechanism="CKM_AES_ECB",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
@@ -154,6 +168,13 @@ class TestDigestParameterFuzz:
             CKM_SHA256,
             lambda: rs.raw.C_DigestInit(rs.sh, good.byref()),
         )
+        classify_refusal(
+            rv,
+            label="C_DigestInit with a bad parameter",
+            allow_ok=True,
+            operation="C_DigestInit",
+            mechanism="CKM_SHA256",
+        )
 
 
 class TestSignParameterFuzz:
@@ -189,6 +210,13 @@ class TestSignParameterFuzz:
                 "C_SignInit",
                 CKM_SHA256_RSA_PKCS,
                 lambda: rs.raw.C_SignInit(rs.sh, good.byref(), priv_h),
+            )
+            classify_refusal(
+                rv,
+                label="C_SignInit with a bad parameter",
+                allow_ok=True,
+                operation="C_SignInit",
+                mechanism="CKM_SHA256_RSA_PKCS",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_h)
@@ -240,6 +268,13 @@ class TestKeyGenParameterFuzz:
             return int(code)
 
         require_mechanism(rs, rv, "C_GenerateKey", CKM_AES_KEY_GEN, generate)
+        classify_refusal(
+            rv,
+            label="C_GenerateKey with a bad parameter",
+            allow_ok=True,
+            operation="C_GenerateKey",
+            mechanism="CKM_AES_KEY_GEN",
+        )
 
 
 class TestEncryptDataFuzz:
