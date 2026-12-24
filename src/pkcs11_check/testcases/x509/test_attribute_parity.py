@@ -15,7 +15,9 @@ from pkcs11_check.testcases.x509.conftest import (
     CertImportAttempt,
     classify_positive_ckr,
     import_cert_object,
+    judge_refused_failure_cert,
     pem_to_der,
+    portable_label,
     verify_attribute_parity,
 )
 
@@ -64,23 +66,30 @@ def test_limbo_attribute_parity(
                 rs.sh,
                 der,
                 interface_version=p11_interface_version,
-                extra_attrs={CKA_LABEL: tc["id"], CKA_TOKEN: False},
+                extra_attrs={CKA_LABEL: portable_label(tc["id"]), CKA_TOKEN: False},
                 attempts=attempts,
             )
         except CkrAssertionError as exc:
             row["status"] = "import-refused"
-            if tc["expected_result"] == "SUCCESS":
-                summary = f"module rejected a cert Limbo considers valid: {tc['id']}"
-                if mismatches:
-                    # Do not replace an already observed failure with a later xfail.
-                    incomplete.append(f"{summary}: CK_RV {exc.rv:#x}")
-                    break
-                classify_positive_ckr(
-                    exc,
-                    label=f"X509:import valid Limbo certificate {tc['id']}",
-                    summary=summary,
-                )
-            continue
+            valid = tc["expected_result"] == "SUCCESS"
+            summary = f"module rejected a cert Limbo considers valid: {tc['id']}"
+            try:
+                if not valid:
+                    summary = f"module did not judge a cert Limbo expects to fail: {tc['id']}"
+                    judge_refused_failure_cert(exc, tc["id"])
+                    continue
+                if not mismatches:
+                    classify_positive_ckr(
+                        exc,
+                        label=f"X509:import valid Limbo certificate {tc['id']}",
+                        summary=summary,
+                    )
+            except CkrAssertionError:
+                if not mismatches:
+                    raise
+            # Do not replace an already observed failure with a later one or an xfail.
+            incomplete.append(f"{summary}: CK_RV {exc.rv:#x}")
+            break
 
         try:
             supplied = attempts[-1]["supplied"]

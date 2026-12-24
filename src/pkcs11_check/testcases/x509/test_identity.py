@@ -39,7 +39,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases.conftest import is_known_refusal
-from pkcs11_check.testcases.x509.conftest import import_cert_object, pem_to_der
+from pkcs11_check.testcases.x509.conftest import import_cert_object, pem_to_der, portable_label
 
 pytestmark = [pytest.mark.cert, pytest.mark.keymgmt, pytest.mark.object]
 
@@ -92,7 +92,7 @@ def test_limbo_identity_closeness(
                     interface_version=p11_interface_version,
                     extra_attrs={
                         CKA_ID: cid,
-                        CKA_LABEL: f"Cert {tc['id']}",
+                        CKA_LABEL: portable_label(f"Cert {tc['id']}"),
                         CKA_TOKEN: False,
                     },
                 )
@@ -110,7 +110,7 @@ def test_limbo_identity_closeness(
                 CKA_CLASS: CKO_PRIVATE_KEY,
                 CKA_VALUE: key_der,
                 CKA_ID: cid,
-                CKA_LABEL: f"Key {tc['id']}",
+                CKA_LABEL: portable_label(f"Key {tc['id']}"),
                 CKA_TOKEN: False,
                 CKA_SIGN: True,
                 CKA_EXTRACTABLE: False,
