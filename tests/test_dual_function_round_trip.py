@@ -142,3 +142,21 @@ def test_one_operation_at_a_time_is_allowed_unless_the_token_says_otherwise(
 def test_a_refused_first_operation_is_not_about_two_of_them(test: Any, first: str) -> None:
     with pytest.raises(pytest.xfail.Exception, match=first):
         run(test, Module(refuses={first: int(CKR_OPERATION_ACTIVE)}, flag=False))
+
+
+@pytest.mark.parametrize("code", [0x30, 0x05, 0x12345])
+@pytest.mark.parametrize(
+    ("test", "called"),
+    [(SIGN, "C_SignInit"), (SIGN, "C_EncryptInit"), (SIGN, "C_SignEncryptUpdate")]
+    + [(VERIFY, "C_DecryptVerifyUpdate"), (VERIFY, "C_DecryptFinal"), (VERIFY, "C_VerifyFinal")],
+)
+@pytest.mark.parametrize("flag", [True, False])
+def test_a_fault_or_an_undefined_code_fails(test: Any, called: str, code: int, flag: bool) -> None:
+    with pytest.raises((AssertionError, pytest.fail.Exception)) as caught:
+        run(test, Module(refuses={called: code}, flag=flag))
+    assert called in str(caught.value)
+
+
+def test_a_clean_refusal_by_the_vendor_is_expected() -> None:
+    with pytest.raises(pytest.xfail.Exception, match="not operational"):
+        run(SIGN, Module(refuses={"C_SignEncryptUpdate": 0x80000001}))

@@ -36,7 +36,7 @@ from pkcs11_check.classification import (
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, sign_single, to_ubyte_buf
-from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.rv import ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CKA_SIGN,
@@ -59,6 +59,7 @@ from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.conftest import (
     assert_correct,
+    assert_no_module_fault,
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
 )
@@ -437,6 +438,17 @@ _TEXT = b"Sign and encrypt" + b"or decrypt+check"
 
 
 def _not_operational(function: str, called: str, rv: int) -> NoReturn:
+    """A clean refusal is an expected failure; a fault or an undefined code is none."""
+    assert_no_module_fault(rv, f"{function}: {called}")
+    if not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label=function,
+            operation=called,
+            actual=rv,
+            summary=f"{function}: {called} returned the undefined code {rv:#x}",
+        )
     xfail_as(
         "not_operational",
         kind="crypto",
