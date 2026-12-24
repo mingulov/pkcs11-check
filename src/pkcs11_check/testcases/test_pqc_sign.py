@@ -49,7 +49,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
-    read_ml_dsa_public_key,
+    read_value_if_given,
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected
@@ -267,7 +267,7 @@ class TestMLDSASignVerify:
                 raise
             host_verified = require_ml_dsa_signature(
                 CKP_ML_DSA_65,
-                read_ml_dsa_public_key(rs, pub),
+                read_value_if_given(rs, pub),
                 _PLAINTEXT,
                 sig,
                 label="ML_DSA:sign",

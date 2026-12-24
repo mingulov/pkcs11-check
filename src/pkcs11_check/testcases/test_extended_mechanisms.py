@@ -75,7 +75,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
-    read_ml_dsa_public_key,
+    read_value_if_given,
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected
@@ -663,7 +663,7 @@ def _external_mu_sign_verify_roundtrip(rs: Any) -> None:
 
         host_verified = require_ml_dsa_signature(
             CKP_ML_DSA_65,
-            read_ml_dsa_public_key(rs, pub_key),
+            read_value_if_given(rs, pub_key),
             _EXTERNAL_MU_SAMPLE,
             signature,
             is_mu=True,

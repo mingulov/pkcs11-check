@@ -55,7 +55,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
     ml_dsa_public_key_length,
-    read_ml_dsa_public_key,
+    read_value_if_given,
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
@@ -201,7 +201,7 @@ class TestMlDsaKeyGen:
                 sig = sign_single(rs.raw, rs.sh, priv_key, mech, test_msg)
             except AssertionError as exc:
                 _xfail_if_mldsa_runtime_reject(exc, f"{vec_id}: keygen roundtrip sign")
-            public_key = read_ml_dsa_public_key(rs, pub_key)
+            public_key = read_value_if_given(rs, pub_key)
             host_verified = require_ml_dsa_signature(
                 vec["parameter_set"],
                 public_key,

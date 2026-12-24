@@ -35,6 +35,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 
 from pkcs11_check.classification import classify, fail_as, get_records, raise_for_record, xfail_as
 from pkcs11_check.raw.recipes import (
@@ -65,6 +66,8 @@ from pkcs11_check.testcases._attribute_values import (
     delivery_unproved,
     refusal_for,
 )
+from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
+from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.acvp.rsa.base_loader import load_keygen_vectors
@@ -171,6 +174,24 @@ def _require_rsa_keygen_attribute(
     )
 
 
+def _require_signature_of_the_key(
+    rs: Any, pub_key: int, data: bytes, sig: bytes, label: str
+) -> None:
+    """The public key that the token gives must verify the signature, on the host too."""
+    public_key = read_rsa_public_key_or_xfail(rs, pub_key, label=label)
+    if not rsa_pkcs15_local(public_key, data, sig, hashes.SHA256()):
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation="C_Sign",
+            mechanism="CKM_SHA256_RSA_PKCS",
+            summary=(
+                f"{label}: the signature does not verify with the public key that the token gives"
+            ),
+        )
+
+
 class TestRsaKeyGen:
     """RSA key generation tests using ACVP vectors."""
 
@@ -211,6 +232,7 @@ class TestRsaKeyGen:
             assert verify_single(rs.raw, rs.sh, pub_key, CKM_SHA256_RSA_PKCS, test_msg, sig), (
                 f"{vec_id}: Sign/verify roundtrip failed"
             )
+            _require_signature_of_the_key(rs, pub_key, test_msg, sig, f"{vec_id}: generated key")
 
         except AssertionError as exc:
             if is_known_error(exc, _RSA_KEYGEN_CAPABILITY_CKRS):
@@ -499,6 +521,9 @@ class TestRsaKeyGenBySize:
             sig = sign_single(rs.raw, rs.sh, priv_key, CKM_SHA256_RSA_PKCS, test_msg)
             assert verify_single(rs.raw, rs.sh, pub_key, CKM_SHA256_RSA_PKCS, test_msg, sig), (
                 f"RSA {bits}-bit sign/verify failed"
+            )
+            _require_signature_of_the_key(
+                rs, pub_key, test_msg, sig, f"RSA {bits}-bit generated key"
             )
 
         except AssertionError as exc:

@@ -46,7 +46,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
-    read_ml_dsa_public_key,
+    read_value_if_given,
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
@@ -183,7 +183,7 @@ def test_cctv_mldsa_sign_verify(p11_module_session: Any, vec_id: str, vec: dict[
         sig = sign_single(rs.raw, rs.sh, priv_key, CKM_ML_DSA, msg)
         host_verified = require_ml_dsa_signature(
             param_set,
-            read_ml_dsa_public_key(rs, pub_key),
+            read_value_if_given(rs, pub_key),
             msg,
             sig,
             label=vec_id,

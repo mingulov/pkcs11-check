@@ -280,8 +280,8 @@ def ml_dsa_public_key_length(parameter_set: int) -> int:
     return _ML_DSA_PUBLIC_KEY_LENGTHS[int(parameter_set)]
 
 
-def read_ml_dsa_public_key(rs: Any, handle: int) -> bytes | None:
-    """CKA_VALUE of a public key in the token, or None if the module does not give it."""
+def read_value_if_given(rs: Any, handle: int) -> bytes | None:
+    """CKA_VALUE of an object in the token, or None if the module does not give it."""
     try:
         attrs = read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE])
     except CkrAssertionError as exc:
@@ -290,7 +290,7 @@ def read_ml_dsa_public_key(rs: Any, handle: int) -> bytes | None:
         return None
     if CKA_VALUE in attrs.unproved_delivery:
         return None
-    return attrs.get(CKA_VALUE) or None
+    return attrs.get(CKA_VALUE)
 
 
 def require_ml_dsa_signature(
