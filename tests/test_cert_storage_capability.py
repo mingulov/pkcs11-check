@@ -79,6 +79,21 @@ def test_skip_gate_records_general_error_as_not_operational(monkeypatch):
     assert recs and recs[-1]["reason"] == "not_operational", recs
 
 
+def test_a_vendor_code_for_every_certificate_is_no_skip(monkeypatch):
+    rs, attempts = _fake_module(monkeypatch, accept_on=None, raise_rv=0x80000001)
+    tried = []
+    for _ in range(2):  # the second test has the answer from the first
+        with pytest.raises(pytest.xfail.Exception, match="0x80000001"):
+            x509conftest.skip_unless_cert_storage(rs)
+        tried.append(attempts[0])
+    assert tried[0] == tried[1]
+
+
+def test_a_vendor_code_for_one_certificate_is_no_reason_to_stop(monkeypatch):
+    rs, _ = _fake_module(monkeypatch, accept_on=1, raise_rv=0x80000001)
+    x509conftest.skip_unless_cert_storage(rs)
+
+
 def test_skip_helper_skips_when_unsupported(monkeypatch):
     rs, _ = _fake_module(monkeypatch, accept_on=None, raise_rv=int(CKR_KEY_HANDLE_INVALID))
     assert_skips(x509conftest.skip_unless_cert_storage, rs)

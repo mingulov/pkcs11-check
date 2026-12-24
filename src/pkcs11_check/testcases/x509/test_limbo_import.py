@@ -4,8 +4,8 @@ Tests certificate storage behavior of PKCS#11 modules against the x509-limbo
 corpus.
 
 Key design principle: certificates are imported in their REAL, unmodified state.
-`import_cert_raw` sends the DER in `CKA_VALUE`, with the subject, issuer and serial
-number copied from it byte by byte, as `C_CreateObject` requires a subject.
+`import_cert_raw` sends the DER in `CKA_VALUE`. A module that parses it takes that alone;
+the others also get the subject, issuer and serial number, copied from it byte by byte.
 """
 
 from __future__ import annotations
@@ -139,8 +139,7 @@ class TestLimboCertImport:
         h = None
         try:
             h = import_cert_raw(
-                rs.raw,
-                rs.sh,
+                rs,
                 der,
                 extra_attrs={
                     CKA_LABEL: _portable_label(tc["id"]),
@@ -224,8 +223,7 @@ class TestLimboCertImport:
             try:
                 try:
                     h = import_cert_raw(
-                        rs.raw,
-                        rs.sh,
+                        rs,
                         der,
                         extra_attrs={
                             CKA_LABEL: label,
@@ -243,8 +241,7 @@ class TestLimboCertImport:
                         },
                     ):
                         h = import_cert_raw(
-                            rs.raw,
-                            rs.sh,
+                            rs,
                             der,
                             extra_attrs={
                                 CKA_LABEL: label,
@@ -290,8 +287,7 @@ def test_import_limbo_failure_cert_raw(
     h = None
     try:
         h = import_cert_raw(
-            rs.raw,
-            rs.sh,
+            rs,
             der,
             extra_attrs={
                 CKA_LABEL: _portable_label(tc["id"]),
