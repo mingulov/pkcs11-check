@@ -442,7 +442,8 @@ def test_public_private_missing_readback_is_still_claimed_as_policy_breach(
     monkeypatch.setattr(tal, "require_operational_aes_keygen", lambda *_a, **_k: None)
     monkeypatch.setattr(tal, "gen_aes_key", lambda *_a, **_k: 9)
     monkeypatch.setattr(tal, "read_attributes", lambda *_a, **_k: _GetForbiddenMapping())
-    monkeypatch.setattr(tal, "destroy_quietly", lambda *_a, **_k: None)
+    destroyed: list[int] = []
+    monkeypatch.setattr(tal, "destroy_quietly", lambda *a: destroyed.append(a[2]))
     monkeypatch.setattr(tal, "raw_open_session", lambda *_a, **_k: 4)
     monkeypatch.setattr(tal, "close_session_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(tal, "_login_user_raw", lambda *_a, **_k: None)
@@ -453,6 +454,7 @@ def test_public_private_missing_readback_is_still_claimed_as_policy_breach(
             session, config
         )
     assert not isinstance(exc_info.value, XFailed)
+    assert destroyed == [9]
 
     records = classification.get_records()
     assert records[0].label == (

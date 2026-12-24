@@ -196,6 +196,24 @@ def test_positive_label_initial_bad_readback_does_not_skip_setter_or_cleanup(
     assert all(record.operation is not None for record in records)
 
 
+@pytest.mark.parametrize("found", [None, []], ids=["no-search", "not-found"])
+def test_positive_label_needs_no_search(
+    monkeypatch: pytest.MonkeyPatch, found: list[int] | None
+) -> None:
+    """A module without a search is no finding here, but one that does not find the key is."""
+    session, _, _ = _positive_label_setup(
+        monkeypatch, ({CKA_LABEL: "before"}, {CKA_LABEL: "after"})
+    )
+    monkeypatch.setattr(tsa, "find_objects_if_offered", lambda *_a, **_k: found)
+    test = tsa.TestSetAttributePositive().test_change_label
+    if found is None:
+        test(session)
+        assert classification.get_records() == []
+    else:
+        with pytest.raises(Failed):
+            test(session)
+
+
 def test_positive_label_post_semantic_mismatch_is_setter_finding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

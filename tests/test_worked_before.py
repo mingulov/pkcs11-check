@@ -19,6 +19,7 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases import (
     _eddsa_public_key,
     _generated_key,
+    test_access_levels,
     test_crossverify,
     test_data_objects,
     test_object_visibility,
@@ -161,8 +162,9 @@ def _cross(rs: Any) -> None:
     test_crossverify.TestHMACCrossVerify().test_hmac_sha256(rs)
 
 
+@pytest.mark.parametrize("code", [ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_FUNCTION_NOT_SUPPORTED])
 @pytest.mark.parametrize("run", [_wrap, _verify, _cross], ids=["wrap", "verify", "crossverify"])
-def test_the_key_that_it_took_before_is_a_finding(run: Callable[[Any], None]) -> None:
+def test_the_key_that_it_took_before_is_a_finding(run: Callable[[Any], None], code: int) -> None:
     """The first form of the key worked before. The refusal of the second must not hide that."""
 
     class Module(_Module):
@@ -173,7 +175,7 @@ def test_the_key_that_it_took_before_is_a_finding(run: Callable[[Any], None]) ->
             if operation == "C_CreateObject" and not self.refuses:
                 self.taken.append(attributes)
             elif operation == "C_GenerateKey" or self.refuses:
-                return NO
+                return int(code)
             return super().add(attributes, out, operation)
 
         def __getattr__(self, name: str) -> Any:
@@ -186,9 +188,18 @@ def test_the_key_that_it_took_before_is_a_finding(run: Callable[[Any], None]) ->
         run(rs)
     assert rs.raw.taken
     rs.raw.refuses = True
-    with pytest.raises(rv.CkrAssertionError) as refused:
+    with pytest.raises(BaseException) as refused:  # noqa: B017  # also a skip
         run(rs)
-    assert refused.value.accepted_before
+    assert isinstance(refused.value, rv.CkrAssertionError) and refused.value.accepted_before
+
+
+def test_a_generated_key_stands_in_for_a_missing_import() -> None:
+    class Module(_Module):
+        C_WrapKey = staticmethod(lambda *_a: int(ck.CKR_WRAPPING_KEY_TYPE_INCONSISTENT))
+
+    rs = session(Module(C_CreateObject=0))
+    _wrap(rs)
+    assert not rs.raw.objects and len(rs.raw.destroyed) == 2
 
 
 def test_an_edwards_key_that_it_took_before_is_a_finding(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -252,6 +263,16 @@ def test_data_is_removed_with_or_without_a_search(searches: bool) -> None:
     mine = recipes.create_object(session(module).raw, 1, _data("mine"))
     test_object_visibility._remove_data(module, 1, "mine", mine)
     assert set(module.objects) == {other}
+
+
+def test_the_token_object_of_a_public_session_is_removed(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _Module()
+    module.C_Logout = lambda _sh: int(ck.CKR_OK)  # type: ignore[attr-defined]
+    monkeypatch.setattr(test_access_levels, "open_in_place", lambda *_a, **_k: 7)
+    monkeypatch.setattr(test_access_levels, "close_session_quietly", lambda *_a: None)
+    test = test_access_levels.TestPublicSessionRestrictions()
+    test.test_public_can_create_non_private_data(session(module), SimpleNamespace(pin="1234"))
+    assert not module.objects and len(module.destroyed) == 1
 
 
 def test_destroy_object_reports_a_refusal() -> None:
