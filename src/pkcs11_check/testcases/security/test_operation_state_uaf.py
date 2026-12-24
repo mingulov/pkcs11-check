@@ -75,7 +75,7 @@ from pkcs11_check.testcases._subprocess_result import (
     assert_subprocess_completed,
 )
 from pkcs11_check.testcases.conftest import classify_negative_rv
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
+from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash, judge_refused_setup
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
@@ -753,8 +753,10 @@ def _check_direct_handle_probe(
         timed_out=SUBPROCESS_TIMEOUT_MARKER in stderr,
         stderr=stderr,
     )
-    interrupted = str(termination["kind"]) in {"signal", "exception", "timeout"}
+    interrupted = str(termination["kind"]) in {"signal", "external-kill", "exception", "timeout"}
     normal_completion = rc == 0 and not interrupted
+    if normal_completion:
+        judge_refused_setup(stdout, context=context)
     errors: list[str] = []
     marker_order: list[str] = []
     marker_validity: list[bool] = []

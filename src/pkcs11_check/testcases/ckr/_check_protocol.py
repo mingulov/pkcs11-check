@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases.ckr._subprocess import parse_setup_refused_payload
 
 _SETUP_RE = re.compile(
     r"^(C_Initialize|C_GetSlotList|C_OpenSession|C_Login) rejected with "
@@ -77,6 +78,7 @@ def check_protocol(
     protocol_error: str | None = None
     terminal: str | None = None
     terminal_seen = False
+    undefined_start = False
     explicit_harness = any(
         line.startswith("HARNESS_ERROR:") for stream in (out, err) for line in stream.splitlines()
     )
@@ -107,6 +109,14 @@ def check_protocol(
             if not payload:
                 protocol_error = protocol_error or "malformed_setup"
             setup.append(payload)
+        elif line.startswith("SETUP_REFUSED:"):
+            # The child ended with an error, because a call at its start answered no CK_RV.
+            refused = parse_setup_refused_payload(line.removeprefix("SETUP_REFUSED:"))
+            if refused is None or _is_defined_ckr(refused[1]):
+                protocol_error = protocol_error or "invalid_setup_marker"
+            else:
+                undefined_start = True
+                setup.append(f"{refused[0]} rejected with 0x{refused[1]:08x}")
         elif line.startswith("SKIP:"):
             if terminal_seen:
                 protocol_error = protocol_error or "marker_after_terminal"
@@ -177,7 +187,7 @@ def check_protocol(
         and terminal is None
     )
     interrupted_after_prefix = prefix_is_valid and (
-        explicit_harness or termination_kind in {"signal", "exception", "timeout"}
+        explicit_harness or termination_kind in {"signal", "external-kill", "exception", "timeout"}
     )
     if results and len(results) > len(expected_phases):
         protocol_error = protocol_error or "wrong_result_cardinality"
@@ -309,7 +319,7 @@ def check_protocol(
     # results; among semantic results an accepted-invalid or wrong-result
     # preempts discovery order.
     termination, explicit_harness_seen = assert_subprocess_completed(
-        rc, out, err, context=func, already_attributed=protocol_error is not None
+        rc, out, err, context=func, already_attributed=protocol_error is not None or undefined_start
     )
     if explicit_harness_seen:
         return

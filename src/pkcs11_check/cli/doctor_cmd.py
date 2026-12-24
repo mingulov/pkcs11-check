@@ -113,7 +113,7 @@ def doctor_command(
 ) -> None:
     """Diagnose a PKCS#11 module setup and print the next step for any problem."""
     target_uri = canonical_uri(ctx, uri) if uri is not None else None
-    console.print(f"[bold]pkcs11-check doctor[/bold] — {module}\n")
+    console.print(f"[bold]pkcs11-check doctor[/bold] — {escape(str(module))}\n")
     ok = True
 
     # 1. Module file present.
@@ -144,10 +144,12 @@ def doctor_command(
     if manifest.status == "crashed":
         ok = False
         _line(_BAD, "module load / probe", manifest.error or "crashed")
-        console.print(
-            "\n  The module crashed while probing — that is itself a finding "
-            "(an unstable module). Report it / try a different build."
-        )
+        observation = manifest.process_observation or {}
+        if (observation.get("termination") or {}).get("kind") != "external-kill":
+            console.print(
+                "\n  The module crashed while probing — that is itself a finding "
+                "(an unstable module). Report it / try a different build."
+            )
         raise typer.Exit(code=1)
     if manifest.status == "timeout":
         ok = False
@@ -172,6 +174,8 @@ def doctor_command(
             )
         elif "OSError" in err or "too short" in err or "cannot open" in err.lower():
             _line(_SKIP, "hint", "Not a loadable PKCS#11 library (wrong path or arch).")
+        elif (call := re.search(r"\bC_[A-Z]\w+", err)) and call[0] != "C_Initialize":
+            _line(_SKIP, "hint", f"{call[0]} failed — no test can run without this call.")
         else:
             _line(
                 _SKIP,
@@ -194,6 +198,18 @@ def doctor_command(
         )
     _line(_OK, "slot index", f"{slot} {chosen} ({manifest.slot_count} token-present slot(s))")
     _line(_OK, "mechanisms advertised", f"{len(manifest.mechanisms)}")
+
+    refused = [name for name, info in manifest.mechanism_info.items() if "error" in info]
+    if refused:
+        every = len(refused) == len(manifest.mechanism_info)
+        ok = not every
+        _line(
+            _BAD if every else _WARN,
+            "mechanism info",
+            f"C_GetMechanismInfo gives no complete answer for {len(refused)} of "
+            f"{len(manifest.mechanism_info)} mechanisms, first {refused[0]} "
+            "(`pkcs11-check info` shows each)",
+        )
 
     # 3. Vector data, per source (informational). Bundled KATs need no
     # fetch; each optional corpus is observed on its own -- one missing
@@ -274,6 +290,11 @@ def doctor_command(
             "`pkcs11-check test ...` runs in read-only sessions. Tests that need token objects, "
             "a read/write session, a PIN change or C_InitToken will be skipped; "
             "use a writable token for them."
+        )
+    elif ok and refused:
+        console.print(
+            "[yellow]The module works, but not every mechanism can be described[/yellow], see the "
+            "item marked ! above. You can run `pkcs11-check test ...`."
         )
     elif ok:
         console.print("[green]All checks passed.[/green] You can run `pkcs11-check test ...`.")

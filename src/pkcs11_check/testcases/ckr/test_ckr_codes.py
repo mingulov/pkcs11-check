@@ -14,10 +14,11 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
+from pkcs11_check.raw.recipes import destroy_object, destroy_quietly, read_attributes
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKA_LABEL,
     CKA_SENSITIVE,
     CKA_VALUE,
@@ -149,7 +150,8 @@ class TestCKRAttributeErrors:
             tmpl[0].ulValueLen = 0
             rv = rs.raw.C_GetAttributeValue(rs.sh, key, tmpl, 1)
             # Module should reject nonsense attribute type
-            assert rv != CKR_OK or tmpl[0].ulValueLen == 0xFFFFFFFF
+            unavailable = CK_ULONG(CK_UNAVAILABLE_INFORMATION).value
+            assert rv != CKR_OK or tmpl[0].ulValueLen == unavailable
             classify_refusal(
                 rv,
                 (CKR_ATTRIBUTE_TYPE_INVALID,),
@@ -171,7 +173,7 @@ class TestCKRObjectErrors:
         """Using a destroyed object's handle -> CKR_OBJECT_HANDLE_INVALID."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(rs, 256)
-        rs.raw.C_DestroyObject(rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
         # Negative op on a destroyed handle. Issue C_GetAttributeValue *directly*
         # (not via read_attributes, which would re-raise the correct
         # CKR_OBJECT_HANDLE_INVALID rejection as a setup error). Sizing call only.

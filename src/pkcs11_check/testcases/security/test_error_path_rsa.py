@@ -830,7 +830,7 @@ def _check_protocol(
             stderr=stderr,
         )
         termination_kind = str(termination["kind"])
-    interrupted = termination_kind in {"signal", "exception", "timeout"}
+    interrupted = termination_kind in {"signal", "external-kill", "exception", "timeout"}
     attr_state_for_transition = attrs[0].get("state") if len(attrs) == 1 else None
     if (
         requires_attribute

@@ -112,7 +112,10 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
-from pkcs11_check.testcases.security.conftest import handle_child_provider_finding
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    handle_child_provider_finding,
+)
 from pkcs11_check.testcases.test_session_state_machine import (
     _assert_explicit_lifetime_attrs,
     _assert_old_private_handle_invalid,
@@ -1276,8 +1279,8 @@ class TestDecryptCrashRegression:
             mechanism="CKM_RSA_PKCS",
         ):
             return
-        assert rc == 0, f"RSA encrypt/decrypt crashed (rc={rc}): {err}"
-        assert "OK:" in out or "ERROR:" in out
+        assert_subprocess_no_crash(rc, out, err, context="RSA encrypt/decrypt roundtrip")
+        assert "OK:" in out, f"the probe did not finish the roundtrip: {out[-300:]}"
 
 
 class TestMutexDeadlockRegression:

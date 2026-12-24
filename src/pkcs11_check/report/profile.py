@@ -47,6 +47,7 @@ _EXECUTION_LIMIT_LABELS = {
     "profile_budget": "budget",
     "profile_authentication": "authentication",
 }
+_LOST_OUTCOMES = ("crashed", "timeout", "crash_limited", "child_crash", "child_timeout")
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _WINDOWS_DRIVE_PREFIX = re.compile(r"[A-Za-z]:")
 
@@ -223,7 +224,10 @@ def _admission_summary(view: dict[str, Any]) -> Iterator[str]:
 
 def _completion_diagnostics(diagnostic: dict[str, Any]) -> Iterator[str]:
     """A results companion is diagnostic; it cannot bind or promote the raw phases."""
-    if diagnostic["reported_summary"].get("incomplete") is True:
+    reported = diagnostic["reported_summary"]
+    if lost := [f"{key}={reported[key]}" for key in _LOST_OUTCOMES if reported.get(key)]:
+        yield f"Native results summary reports {', '.join(lost)} (binding unverified)."
+    if reported.get("incomplete") is True:
         yield "Native results summary reports incomplete (binding unverified)."
     if "execution_limit" in diagnostic:
         limit = diagnostic["execution_limit"]
@@ -232,6 +236,18 @@ def _completion_diagnostics(diagnostic: dict[str, Any]) -> Iterator[str]:
             f"Profile {kind} diagnostic (binding unverified): "
             f"{limit['unstarted_units']} execution unit(s) reported unstarted."
         )
+
+
+def _ended_early_lines(view: dict[str, Any]) -> Iterator[str]:
+    """Name the tests whose process did not live to report a result."""
+    ended = view["source"]["ended_early"]
+    if not ended:
+        return
+    yield f"{len(ended)} test process(es) ended early, by a crash, a kill or a timeout:"
+    for item in ended:
+        node = item["node"]
+        name = "no test was running" if node is None else json.dumps(testcases_tail(node))
+        yield f"  {name}{' (timeout)' if item['timeout'] else ''}"
 
 
 def _discovery_lines(view: dict[str, Any], *, compact: bool) -> Iterator[str]:
@@ -311,6 +327,8 @@ def _render_text(
     if compact:
         for label, view in profiles.items():
             if view is not None:
+                for line in _ended_early_lines(view):
+                    print(f"{label}  {line}")
                 for line in _discovery_lines(view, compact=not metadata_details):
                     print(f"{label}  {line}")
                 for line in _field_lines(view, compact=not metadata_details):
@@ -332,6 +350,8 @@ def _render_text(
             print("Native report unavailable; behavior unknown.")
             continue
         print(*format_profile(view), sep="\n")
+        for line in _ended_early_lines(view):
+            print(line)
         for line in _discovery_lines(view, compact=not metadata_details):
             print(line)
         for line in _field_lines(view, compact=not metadata_details):

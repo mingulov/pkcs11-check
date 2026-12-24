@@ -534,6 +534,15 @@ def test_finalize_harness_destroy_failure_is_harness_error() -> None:
         classification.clear()
 
 
+def test_work_left_out_for_a_missing_function_is_noted() -> None:
+    less = "STIMULUS_SKIPPED:aes:0x00000054\nWORKER_DONE:0\n"
+    compliance.clear_notes()
+    note_less_work(_records(_CLEAN_PREFIX.replace("WORKER_DONE:0\n", less, 1)), context=CTX)
+    (only,) = compliance.get_notes()
+    assert "CKR_FUNCTION_NOT_SUPPORTED" in only.description
+    compliance.clear_notes()
+
+
 def test_a_slow_or_full_token_passes_and_the_notes_say_what_ran() -> None:
     less = "STIMULUS_SKIPPED:aes:0x00000031\nSTIMULUS_SKIPPED:rsa:no-time\n"
     stdout = _CLEAN_PREFIX.replace("WORKER_DONE:0\n", less * 2 + "WORKER_DONE:0\n", 1)

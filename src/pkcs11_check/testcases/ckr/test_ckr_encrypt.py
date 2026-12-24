@@ -37,7 +37,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases._well_formed import judge_valid_start, remembered_request
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_ENCRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
     CIPHER_INIT_RUNTIME_REJECT_RVS,
@@ -234,7 +234,8 @@ class TestEncryptDataErrors:
             # a length verdict with no data staged yet -- propagates as a
             # loud failure, forcing length adjudication to the oracle below.
             try:
-                expect_rv(rv, CKR_OK)
+                with remembered_request(rs.sh, "C_EncryptInit", "AES-CTR", "largest counter"):
+                    expect_rv(rv, CKR_OK)
             except AssertionError as exc:
                 xfail_if_known_ckr(
                     exc,

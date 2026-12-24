@@ -50,7 +50,7 @@ from pkcs11_check.testcases.conftest import (
     is_known_refusal,
     keygen_key_size_supported,
 )
-from pkcs11_check.testcases.x509.conftest import import_cert_object, pem_to_der
+from pkcs11_check.testcases.x509.conftest import import_cert_object, pem_to_der, portable_label
 
 pytestmark = [pytest.mark.cert, pytest.mark.keymgmt, pytest.mark.object]
 
@@ -220,7 +220,7 @@ def _refusal_of_identity(
                 rs.sh,
                 identity.cert_der,
                 interface_version=interface_version,
-                extra_attrs={**linked, CKA_LABEL: f"Cert {case}"},
+                extra_attrs={**linked, CKA_LABEL: portable_label(f"Cert {case}")},
             )
         )
         step = "Private-key import"
@@ -230,7 +230,7 @@ def _refusal_of_identity(
                 identity.key,
                 {
                     **linked,
-                    CKA_LABEL: f"Key {case}",
+                    CKA_LABEL: portable_label(f"Key {case}"),
                     CKA_SIGN: True,
                     CKA_EXTRACTABLE: False,
                     CKA_SENSITIVE: True,

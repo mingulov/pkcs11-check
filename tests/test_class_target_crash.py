@@ -27,7 +27,7 @@ from pkcs11_check.core._unit_discovery import (
     discover_auto_isolation_units,
     discover_pytest_units,
 )
-from pkcs11_check.core._unit_tests import session_cut_off
+from pkcs11_check.core._unit_tests import DeathCount, session_cut_off
 from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.file_runner import run_isolated_pytest_units
 from tests._child_crash import CRASH
@@ -655,10 +655,10 @@ def test_the_crashes_of_a_file_are_counted_in_one_pass() -> None:
     )
     state.process_observations = processes
     results.append(FileRunResult("test_b.py::test_0", "crashed", -6, 1.0))  # another file
-    assert _count_test_level_crashes_for_file(state, file_key) == 5
+    assert _count_test_level_crashes_for_file(state, file_key) == DeathCount(own=5)
     assert processes.passes == 1
     state.results = results[5:]  # no crash: nothing to look up
-    assert _count_test_level_crashes_for_file(state, file_key) == 0
+    assert _count_test_level_crashes_for_file(state, file_key) == DeathCount()
     assert processes.passes == 1
 
 

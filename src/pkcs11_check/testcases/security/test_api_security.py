@@ -9,9 +9,11 @@ Tests are marked @security - results are security findings, not correctness fail
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import byref
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from cryptography.exceptions import InvalidSignature
@@ -28,6 +30,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
 )
@@ -51,6 +54,7 @@ from pkcs11_check.raw.recipes import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKA,
     CKA_ALLOWED_MECHANISMS,
     CKA_ALWAYS_AUTHENTICATE,
     CKA_CLASS,
@@ -84,6 +88,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_NOT_WRAPPABLE,
@@ -142,6 +147,7 @@ from pkcs11_check.testcases.conftest import (
     get_pin_bytes,
     is_known_error,
     require_operational_aes_keygen,
+    skip_refused,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.test_always_authenticate import _context_specific_login
@@ -656,6 +662,38 @@ class TestSensitiveExtraction:
             destroy_quietly(rs.raw, rs.sh, priv_h)
 
 
+def _judge_accepted_change(rs: Any, key: int, attribute: CKA, forbidden: bool) -> None:
+    """Judge C_SetAttributeValue that accepted the ``forbidden`` value of a protective attribute.
+
+    CKR_OK alone does not show that the attribute changed, so it is read back.
+    """
+    label = f"{attribute}={forbidden} via C_SetAttributeValue"
+    attrs = read_qc3_attributes(rs, key, [attribute], label=label, premise=False)
+    value = attrs.get(attribute)
+    if value is forbidden:
+        fail_as(
+            "self_contradiction",
+            kind="policy",
+            label=label,
+            operation="C_SetAttributeValue",
+            summary=f"SECURITY: {attribute} changed from {not forbidden} to {forbidden}",
+        )
+    seen = f"it could not be checked whether {attribute} changed (no valid value read back)"
+    if isinstance(value, bool):
+        seen = f"{attribute} did not change: it still reads back {value}"
+    xfail_as(
+        "honest_deviation",
+        kind="policy",
+        label=label,
+        operation="C_SetAttributeValue",
+        inherit_mechanism=False,
+        actual=CKR_OK,
+        expected=_ATTR_POLICY_REJECT_RVS,
+        summary=f"C_SetAttributeValue answered CKR_OK to the forbidden {attribute}={forbidden}; "
+        f"{seen}",
+    )
+
+
 class TestAttributeEscalation:
     """Verify attributes cannot be escalated after creation."""
 
@@ -669,15 +707,10 @@ class TestAttributeEscalation:
         try:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_EXTRACTABLE: True})
-                classify(
-                    "self_contradiction",
-                    kind="policy",
-                    label="CKA_EXTRACTABLE escalation via C_SetAttributeValue",
-                    operation="C_SetAttributeValue",
-                    summary="SECURITY: CKA_EXTRACTABLE escalated from False to True",
-                )
             except AssertionError as exc:
                 _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                return
+            _judge_accepted_change(rs, key_h, CKA_EXTRACTABLE, True)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -691,15 +724,10 @@ class TestAttributeEscalation:
         try:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_SENSITIVE: False})
-                classify(
-                    "self_contradiction",
-                    kind="policy",
-                    label="CKA_SENSITIVE downgrade via C_SetAttributeValue",
-                    operation="C_SetAttributeValue",
-                    summary="SECURITY: CKA_SENSITIVE downgraded from True to False",
-                )
             except AssertionError as exc:
                 _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                return
+            _judge_accepted_change(rs, key_h, CKA_SENSITIVE, False)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -941,16 +969,16 @@ _WRAP_ECB_NOTE = (
     "fashion (NIST SP 800-57 Part 1 §5.3.5 / PKCS#11 v3.2 key-wrapping guidance)"
 )
 
-_WRAP_STRENGTH_RUNTIME_SKIP_RVS = (
-    CKR_ACTION_PROHIBITED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
-    CKR_KEY_NOT_WRAPPABLE,
-    CKR_KEY_UNEXTRACTABLE,
-    CKR_MECHANISM_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-)
+
+def _skip_wrap_note(exc: CkrAssertionError, step: str, function: str, mechanism: str) -> NoReturn:
+    """A module may refuse each step of the wrap-strength notes; then there is nothing to note."""
+    skip_refused(
+        exc.rv,
+        f"nothing to note: {step} was refused with {ckr_name(exc.rv)}",
+        label=f"AES wrap strength: {step}",
+        operation=function,
+        mechanism=mechanism,
+    )
 
 
 class TestWrapStrengthDowngrade:
@@ -967,7 +995,7 @@ class TestWrapStrengthDowngrade:
         """Note when an AES-256 key can be wrapped by an AES-128 key.
 
         A module that rejects or cannot set up the combination is equally fine:
-        the test exits cleanly at the first impediment.  Only a completed wrap
+        the test is skipped at the first refusal.  Only a completed wrap
         (CKR_OK from C_WrapKey) records the note — the note is about posture, not
         a security failure.
         """
@@ -999,10 +1027,8 @@ class TestWrapStrengthDowngrade:
                     128,
                     attrs={CKA_WRAP: True, CKA_ENCRYPT: False, CKA_DECRYPT: False},
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the AES-128 wrapping key", "C_GenerateKey", "CKM_AES_KEY_GEN")
 
             try:
                 target_h = _raw_gen_aes_key(
@@ -1011,10 +1037,8 @@ class TestWrapStrengthDowngrade:
                     256,
                     attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the AES-256 target key", "C_GenerateKey", "CKM_AES_KEY_GEN")
 
             try:
                 wrap_key(
@@ -1025,10 +1049,8 @@ class TestWrapStrengthDowngrade:
                     wrap.mechanism,
                     mech_param=wrap.mech_param(),
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the wrap itself", "C_WrapKey", ckm_name(wrap.mechanism))
 
             note(
                 _WRAP_DOWNGRADE_NOTE,
@@ -1047,7 +1069,7 @@ class TestWrapStrengthDowngrade:
 
         AES-ECB wrap is deterministic and provides no IV-based diversification:
         the same key always produces the same wrapped blob.  A module that
-        rejects or cannot set up the combination is equally fine.
+        rejects or cannot set up the combination is equally fine: a skip.
         """
         from pkcs11_check.compliance import ComplianceLevel, note
 
@@ -1068,10 +1090,8 @@ class TestWrapStrengthDowngrade:
                     128,
                     attrs={CKA_WRAP: True, CKA_ENCRYPT: False, CKA_DECRYPT: False},
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the AES-128 wrapping key", "C_GenerateKey", "CKM_AES_KEY_GEN")
 
             try:
                 target_h = _raw_gen_aes_key(
@@ -1080,17 +1100,13 @@ class TestWrapStrengthDowngrade:
                     256,
                     attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the AES-256 target key", "C_GenerateKey", "CKM_AES_KEY_GEN")
 
             try:
                 wrap_key(rs.raw, rs.sh, wrap_h, target_h, CKM_AES_ECB)
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the wrap itself", "C_WrapKey", "CKM_AES_ECB")
 
             note(
                 _WRAP_ECB_NOTE,
@@ -1510,16 +1526,49 @@ def _table_route(rs: Any, probe: str) -> _TableRoute:
     return _ECB_ROUTE
 
 
+@contextmanager
+def _sized_by_the_module(function: str, mechanism: str) -> Iterator[None]:
+    """Fail when ``function`` finds a buffer too small that has the length it asked for.
+
+    The callers take every other code as a refusal of the use. This one is no refusal: the
+    module contradicts its own answer to the length query.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if exc.rv != CKR_BUFFER_TOO_SMALL or exc.operation != function:
+            raise
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label=f"{function}({mechanism}) output length",
+            operation=function,
+            mechanism=mechanism,
+            actual=exc.rv,
+            summary=f"{function}({mechanism}) answers CKR_BUFFER_TOO_SMALL although the test asks "
+            "for the output length first and then passes a buffer of that length",
+        )
+
+
 def _encrypt_block(rs: Any, handle: int, cipher: BlockCipher) -> bytes:
     """Encrypt the probe plaintext with *cipher*."""
-    return encrypt_single(
-        rs.raw,
-        rs.sh,
-        handle,
-        cipher.mechanism,
-        PROBE_PLAINTEXT,
-        mech_param=cipher.packed() if cipher.iv else None,
-    )
+    with _sized_by_the_module("C_Encrypt", f"CKM_{cipher.name}"):
+        return encrypt_single(
+            rs.raw,
+            rs.sh,
+            handle,
+            cipher.mechanism,
+            PROBE_PLAINTEXT,
+            mech_param=cipher.packed() if cipher.iv else None,
+        )
+
+
+def _wrap_probe(rs: Any, wrapper: int, target: int, wrap: WrapMechanism) -> bytes:
+    """Wrap the probe key with *wrap*."""
+    with _sized_by_the_module("C_WrapKey", f"CKM_{wrap.name}"):
+        return wrap_key(
+            rs.raw, rs.sh, wrapper, target, wrap.mechanism, mech_param=wrap.mech_param()
+        )
 
 
 def _check_cipher_output_or_fail(
@@ -2166,9 +2215,7 @@ def _check_set_sealing_premise(
                 ),
             )
         try:
-            blob = wrap_key(
-                rs.raw, rs.sh, wrapper, src, wrap.mechanism, mech_param=wrap.mech_param()
-            )
+            blob = _wrap_probe(rs, wrapper, src, wrap)
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
@@ -3047,9 +3094,7 @@ def _verify_extractable_accept(
             spec_ref=spec_ref,
         )
     try:
-        blob = wrap_key(
-            rs.raw, rs.sh, wrapper, target, wrap.mechanism, mech_param=wrap.mech_param()
-        )
+        blob = _wrap_probe(rs, wrapper, target, wrap)
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
             exc.rv, label=label, operation="C_WrapKey", mechanism=f"CKM_{wrap.name}", kind="policy"

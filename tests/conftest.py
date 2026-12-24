@@ -132,6 +132,9 @@ def _every_fake_module_is_new() -> None:
     v30 = sys.modules.get("pkcs11_check.testcases.test_v30_session")
     if v30 is not None:
         v30._EMPTY_NAME_REFUSED = None
+    chains = sys.modules.get("pkcs11_check.testcases.acvp.aes.base_runner_simple")
+    if chains is not None:
+        chains.reset_multipart_faults()
 
 
 @pytest.fixture(autouse=True)
@@ -357,6 +360,17 @@ def pytest_terminal_summary(
         "release evidence; see docs/releasing.md.",
         yellow=True,
     )
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item: pytest.Item) -> Any:
+    """Fail a meta-test that ends as "xfailed" without an xfail marker: it has checked nothing."""
+    report = yield
+    if report.skipped and hasattr(report, "wasxfail") and not item.get_closest_marker("xfail"):
+        report.outcome = "failed"
+        report.longrepr = f"unexpected xfail, catch and compare it: {report.wasxfail}"
+        del report.wasxfail
+    return report
 
 
 # Taken here, because some tests replace pytest.skip.

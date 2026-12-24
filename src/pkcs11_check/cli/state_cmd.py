@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import NoReturn
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
+from pkcs11_check.core._json_input import read_json_object
 from pkcs11_check.core.file_runner import (
     load_isolation_policy,
     load_run_state,
@@ -19,22 +21,21 @@ from pkcs11_check.core.file_runner import (
 console = Console()
 
 
-def _load_json(path: Path) -> dict[str, Any]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        msg = f"Unsupported state file structure: {path}"
-        raise ValueError(msg)
-    return raw
+def _fail(reason: str) -> NoReturn:
+    console.print(f"[red]Error:[/red] {escape(reason)}", soft_wrap=True)
+    raise typer.Exit(code=2)
 
 
 def _render_state_file(path: Path) -> None:
-    state = load_run_state(path)
+    try:
+        state = load_run_state(path)
+        counts = state_results_by_status(path)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        _fail(f"damaged state file {path}: {type(exc).__name__}: {exc}")
     if state is None:
-        console.print(f"[red]Error:[/red] State file not found: {path}")
-        raise typer.Exit(code=2)
+        _fail(f"State file not found: {path}")
 
-    counts = state_results_by_status(path)
-    console.print(f"[bold]State File:[/bold] {path}")
+    console.print(f"[bold]State File:[/bold] {escape(str(path))}")
     console.print(f"[bold]Units:[/bold] {len(state.units)}")
     console.print(f"[bold]Results:[/bold] {len(state.results)}")
     console.print(f"[bold]Fingerprint:[/bold] {state.fingerprint}")
@@ -53,13 +54,16 @@ def _render_state_file(path: Path) -> None:
         details.add_column("Status")
         details.add_column("Seconds", justify="right")
         for result in interesting:
-            details.add_row(result.target, result.status, f"{result.duration_s:.1f}")
+            details.add_row(escape(result.target), result.status, f"{result.duration_s:.1f}")
         console.print(details)
 
 
 def _render_policy_file(path: Path) -> None:
-    policies = load_isolation_policy(path)
-    console.print(f"[bold]Policy File:[/bold] {path}")
+    try:
+        policies = load_isolation_policy(path)
+    except (TypeError, ValueError) as exc:
+        _fail(f"damaged policy file {path}: {exc}")
+    console.print(f"[bold]Policy File:[/bold] {escape(str(path))}")
     console.print(f"[bold]Backends:[/bold] {len(policies)}")
 
     table = Table(title="Backend Policies")
@@ -81,18 +85,16 @@ def state_command(
 ) -> None:
     """Inspect isolated runner state and adaptive policy files."""
     if not path.exists():
-        console.print(f"[red]Error:[/red] File not found: {path}")
-        raise typer.Exit(code=2)
-
+        _fail(f"File not found: {path}")
+    if output not in ("rich", "json"):
+        _fail(f"Unsupported output format: {output}")
+    try:
+        data = read_json_object(path)
+    except ValueError as exc:
+        _fail(str(exc))
     if output == "json":
-        console.print_json(path.read_text(encoding="utf-8"))
+        console.print_json(json.dumps(data))
         return
-
-    if output != "rich":
-        console.print(f"[red]Error:[/red] Unsupported output format: {output}")
-        raise typer.Exit(code=2)
-
-    data = _load_json(path)
     if "results" in data and "units" in data:
         _render_state_file(path)
         return
@@ -100,5 +102,4 @@ def state_command(
         _render_policy_file(path)
         return
 
-    console.print(f"[red]Error:[/red] Unrecognized file type: {path}")
-    raise typer.Exit(code=2)
+    _fail(f"Unrecognized file type: {path}")

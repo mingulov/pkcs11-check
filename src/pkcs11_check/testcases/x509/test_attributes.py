@@ -35,8 +35,10 @@ from pkcs11_check.testcases.conftest import (
 from pkcs11_check.testcases.x509.conftest import (
     classify_positive_ckr,
     import_cert_object,
+    judge_refused_failure_cert,
     load_limbo_testcases,
     pem_to_der,
+    portable_label,
     skip_unless_cert_storage,
 )
 
@@ -100,7 +102,7 @@ class TestCertificateAttributes:
         if not der:
             pytest.skip("Failed to decode peer certificate")
 
-        label = f"attr-test-{tc['id']}"
+        label = portable_label(f"attr-test-{tc['id']}")
 
         try:
             h = import_cert_object(
@@ -122,6 +124,7 @@ class TestCertificateAttributes:
                     label=f"X509:import valid Limbo certificate {tc['id']}",
                     summary=f"module cleanly rejected a cert Limbo considers valid: {tc['id']}",
                 )
+            judge_refused_failure_cert(exc, tc["id"])
             return
 
         try:
@@ -135,7 +138,7 @@ class TestCertificateAttributes:
                 kind="metadata",
                 inherit_mechanism=False,
             )
-            if val is not MISSING_ATTRIBUTE and val != b"Hello world!":
+            if val is not MISSING_ATTRIBUTE:
                 assert_correct(
                     actual=val,
                     expected=der,

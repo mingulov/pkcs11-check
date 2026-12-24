@@ -112,7 +112,7 @@ from pkcs11_check.core._jsonl_extract import (
     announce_provisioning as announce_provisioning,
 )
 from pkcs11_check.core._jsonl_extract import (
-    announce_write_protection as announce_write_protection,
+    announce_run_limits as announce_run_limits,
 )
 from pkcs11_check.core._jsonl_extract import (
     extract_call_counters_from_jsonl as extract_call_counters_from_jsonl,
@@ -456,8 +456,13 @@ from pkcs11_check.core._unit_discovery import (
 )
 from pkcs11_check.core._unit_tests import (
     UNCOLLECTED,
+    DeathCount,
     WithoutResult,
+    crash_returncode,
     culprit_entries,
+    death_words,
+    how_it_died,
+    kill_note,
     name_in_file,
     remember_dead_tests,
     restore_deaths,
@@ -3095,7 +3100,7 @@ def _exit_code_for_no_pending_units(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
-    announce_write_protection(merged_details.values())
+    announce_run_limits(merged_details.values())
     _print_tests_without_result(console, without_result, isolation_hint=isolation_hint)
     reports_incomplete = reports_incomplete or without_result.total > 0
     if reports_incomplete and resume_exit_code == 0 and report_config is None:
@@ -3405,7 +3410,7 @@ def _write_final_reports(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
-    announce_write_protection(merged_details.values())
+    announce_run_limits(merged_details.values())
     return merged_details, reports_incomplete or without_result.total > 0
 
 
@@ -3816,14 +3821,14 @@ def _run_isolated_pytest_units_impl(
             state, state_file, result.target, result.returncode
         )
 
-    def run_rest_alone(unit: str, finished: set[str], deaths_alone: int) -> bool:
+    def run_rest_alone(unit: str, finished: set[str], deaths_alone: DeathCount) -> bool:
         """Whether a file at its crash limit goes on with one process for each test.
 
         A crash that a test does not do alone comes from what the process did before, so the
         tests that did not run yet can still have a result. The limit is for the tests that
         die on their own.
         """
-        if deaths_alone >= max_crashes_per_file:
+        if deaths_alone.reached(max_crashes_per_file):
             return False
         tests = tests_of(unit, collect=True) or ()
         return bool(set(tests) - {name_in_file(t) for t in finished})
@@ -3947,7 +3952,7 @@ def _run_isolated_pytest_units_impl(
                 save_run_state(state_file, state)
 
         def stop_at_crash_limit(
-            crash_count: int,
+            crash_count: DeathCount,
             detail: dict[str, Any] | None,
             left_out: set[str],
             *,
@@ -3967,7 +3972,10 @@ def _run_isolated_pytest_units_impl(
                     returncode=returncode,
                     duration_s=duration_s,
                     completion_verified=verified,
-                    stderr=f"per-file crash limit reached after {crash_count} confirmed crashes",
+                    stderr=(
+                        "per-file crash limit reached after "
+                        f"{crash_count.text(max_crashes_per_file)}"
+                    ),
                 ),
             )
             unit_path = unit.partition("::")[0]
@@ -4011,14 +4019,14 @@ def _run_isolated_pytest_units_impl(
             save_run_state(state_file, state)
             console.print(
                 "[yellow]Adaptive isolation:[/yellow] reached the per-file crash limit for "
-                f"{escape(Path(unit).name)} ({crash_count}/{max_crashes_per_file}); "
+                f"{escape(Path(unit).name)} ({crash_count.progress(max_crashes_per_file)}); "
                 "moving to the next unit."
             )
 
-        def crashes_of_other_units() -> int:
+        def crashes_of_other_units() -> DeathCount:
             """Count the crashes of the file's other class, function and test units."""
             if "::" not in unit:
-                return 0
+                return DeathCount()
             return _count_test_level_crashes_for_file(state, _unit_file_key(unit), except_unit=unit)
 
         while (
@@ -4334,7 +4342,8 @@ def _run_isolated_pytest_units_impl(
                             or f"exit code {returncode}"
                         )
                         # The first timeout counts for the crash limit too.
-                        to_crash_count = crashes_of_other_units() + 1
+                        to_crash_count = crashes_of_other_units()
+                        to_crash_count.add(killed=False)
                         to_deaths_alone = crashes_of_other_units()
                         to_past_limit = False
                         all_confirmation_completion_verified = True
@@ -4502,6 +4511,7 @@ def _run_isolated_pytest_units_impl(
                                         alone=confirm_status,
                                         detail=_confirm_detail,
                                         verified=confirm_completion_verified,
+                                        died_with=iter_returncode,
                                         returncode=confirm_rc,
                                         stdout=confirm_out,
                                         stderr=confirm_err,
@@ -4512,17 +4522,22 @@ def _run_isolated_pytest_units_impl(
                                     if not confirm_completion_verified:
                                         to_accum_detail["incomplete"] = True
                                         to_accum_detail["harness_error"] = True
+                                    alone = how_it_died(confirm_status, confirm_rc)
                                     if "crashed" in (iter_status, confirm_status):
-                                        confirmed_crash_returncode = (
-                                            confirm_rc
-                                            if confirm_status == "crashed"
-                                            else iter_returncode
+                                        confirmed_crash_returncode = crash_returncode(
+                                            confirm_rc if confirm_status == "crashed" else None,
+                                            iter_returncode if iter_status == "crashed" else None,
+                                            confirmed_crash_returncode,
                                         )
                                     to_deselect.add(culprit)
-                                    to_deaths_alone += confirm_status in {"crashed", "timeout"}
+                                    if confirm_status in {"crashed", "timeout"}:
+                                        to_deaths_alone.add(killed=alone == "killed")
                                 elif iter_status == "crashed":
                                     # No test was running, as in the final C_Finalize.
-                                    confirmed_crash_returncode = iter_returncode
+                                    confirmed_crash_returncode = crash_returncode(
+                                        iter_returncode, confirmed_crash_returncode
+                                    )
+                                    verb, _, cause = death_words(iter_status, iter_returncode)
                                     to_accum_detail = _merge_special_entries_into_detail(
                                         to_accum_detail,
                                         [
@@ -4532,8 +4547,8 @@ def _run_isolated_pytest_units_impl(
                                                 "evidence_type": "provider",
                                                 "returncode": iter_returncode,
                                                 "longrepr": (
-                                                    "The test process crashed while no test was "
-                                                    f"running. Detail: {to_crash_output}"
+                                                    f"The test process {verb} while no test was "
+                                                    f"running{cause}. Detail: {to_crash_output}"
                                                 ),
                                             }
                                         ],
@@ -4556,8 +4571,8 @@ def _run_isolated_pytest_units_impl(
                                             }
                                         ],
                                     )
-                                if iter_status == "crashed" and (
-                                    0 < max_crashes_per_file <= to_crash_count
+                                if iter_status == "crashed" and to_crash_count.reached(
+                                    max_crashes_per_file
                                 ):
                                     if run_rest_alone(unit, to_deselect, to_deaths_alone):
                                         escalate = to_past_limit = True
@@ -4708,6 +4723,7 @@ def _run_isolated_pytest_units_impl(
                                             else retry_rc
                                         )
 
+                                    final_died = how_it_died(final_status, final_returncode)
                                     keep = (
                                         final_status != "passed"
                                         or not retry_completion_verified
@@ -4752,7 +4768,7 @@ def _run_isolated_pytest_units_impl(
                                         exit_code = 1
                                     elif final_status not in {"passed", "empty"}:
                                         console.print(
-                                            f"[red]RETRY {final_status.upper()}[/red] "
+                                            f"[red]RETRY {final_died.upper()}[/red] "
                                             f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(to_deselect)} deselected)"
@@ -4770,14 +4786,15 @@ def _run_isolated_pytest_units_impl(
 
                                 # Retry also timed out or crashed - loop
                                 retry_count += 1
-                                to_crash_count += 1
+                                retry_died = how_it_died(retry_status, retry_rc)
+                                to_crash_count.add(killed=retry_died == "killed")
                                 to_crash_output = (
                                     retry_err.strip()
                                     or retry_out.strip()
                                     or f"exit code {retry_rc}"
                                 )
                                 console.print(
-                                    f"[red]RETRY {retry_status.upper()}[/red] {escape(unit)} "
+                                    f"[red]RETRY {retry_died.upper()}[/red] {escape(unit)} "
                                     f"(attempt {retry_count}/{_MAX_TIMEOUT_RETRIES})"
                                 )
                                 to_iter_jsonl = retry_jsonl_path
@@ -4957,9 +4974,11 @@ def _run_isolated_pytest_units_impl(
                     index += 1
                     continue
 
+                died = how_it_died(status, returncode)
                 if status == "crashed":
+                    # A kill from outside says nothing about how this file runs next time.
                     _promote_crashing_unit(
-                        policy_file,
+                        policy_file if died == "crashed" else None,
                         pytest_args,
                         env,
                         unit,
@@ -4979,7 +4998,8 @@ def _run_isolated_pytest_units_impl(
                         # conditions are met.
                         deselect_set: set[str] = set(unit_disabled_nodeids)
                         crash_count = crashes_of_other_units()
-                        deaths_alone = crash_count
+                        deaths_alone = crashes_of_other_units()
+                        unit_returncode = returncode
                         past_limit = False
                         accumulated_detail: dict[str, Any] | None = None
                         total_retry_dur = 0.0
@@ -5162,6 +5182,7 @@ def _run_isolated_pytest_units_impl(
                                         alone=confirm_status,
                                         detail=_confirm_detail,
                                         verified=confirm_completion_verified,
+                                        died_with=iter_returncode,
                                         returncode=confirm_rc,
                                         stdout=confirm_out,
                                         stderr=confirm_err,
@@ -5172,13 +5193,20 @@ def _run_isolated_pytest_units_impl(
                                     if not confirm_completion_verified:
                                         accumulated_detail["incomplete"] = True
                                         accumulated_detail["harness_error"] = True
+                                    in_file = how_it_died(iter_status, iter_returncode)
+                                    alone = how_it_died(confirm_status, confirm_rc)
+                                    if confirm_status == "crashed":
+                                        unit_returncode = crash_returncode(
+                                            unit_returncode, confirm_rc
+                                        )
                                     deselect_set.add(culprit)
-                                    crash_count += 1
-                                    deaths_alone += confirm_status in {"crashed", "timeout"}
-                                    if (
-                                        max_crashes_per_file > 0
-                                        and crash_count >= max_crashes_per_file
-                                    ):
+                                    crash_count.add(
+                                        killed=in_file == "killed"
+                                        and alone not in {"crashed", "timeout"}
+                                    )
+                                    if confirm_status in {"crashed", "timeout"}:
+                                        deaths_alone.add(killed=alone == "killed")
+                                    if crash_count.reached(max_crashes_per_file):
                                         if run_rest_alone(unit, deselect_set, deaths_alone):
                                             escalate = past_limit = True
                                             break
@@ -5186,7 +5214,7 @@ def _run_isolated_pytest_units_impl(
                                             crash_count,
                                             accumulated_detail,
                                             deselect_set,
-                                            returncode=returncode,
+                                            returncode=unit_returncode,
                                             duration_s=duration_s + total_retry_dur,
                                             verified=all_confirmation_completion_verified,
                                         )
@@ -5209,20 +5237,19 @@ def _run_isolated_pytest_units_impl(
                                     # C_Finalize. The retry leaves out every
                                     # finished test and can pass, so record
                                     # the crash or hang for the file itself.
-                                    timed_out = iter_status == "timeout"
+                                    verb, _, cause = death_words(iter_status, iter_returncode)
                                     accumulated_detail = _merge_special_entries_into_detail(
                                         accumulated_detail,
                                         [
                                             {
                                                 "nodeid": unit,
-                                                "outcome": ("timeout" if timed_out else "crashed"),
+                                                "outcome": iter_status,
                                                 "evidence_type": "provider",
                                                 "returncode": iter_returncode,
                                                 "longrepr": (
-                                                    "The test process "
-                                                    f"{'timed out' if timed_out else 'crashed'} "
+                                                    f"The test process {verb} "
                                                     "while no test was running, for example in "
-                                                    "the final C_Finalize. "
+                                                    f"the final C_Finalize{cause}. "
                                                     f"Detail: {iter_crash_output}"
                                                 ),
                                             }
@@ -5334,8 +5361,9 @@ def _run_isolated_pytest_units_impl(
                                     if final_status == "timeout":
                                         final_returncode = _TIMEOUT_RETURN_CODE
                                     elif final_status == "crashed":
-                                        final_returncode = returncode
+                                        final_returncode = unit_returncode
 
+                                    final_died = how_it_died(final_status, final_returncode)
                                     keep = (
                                         final_status != "passed"
                                         or not retry_completion_verified
@@ -5388,7 +5416,7 @@ def _run_isolated_pytest_units_impl(
                                         )
                                     else:
                                         console.print(
-                                            f"[red]RETRY {final_status.upper()}[/red] "
+                                            f"[red]RETRY {final_died.upper()}[/red] "
                                             f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(deselect_set)} deselected)"
@@ -5399,9 +5427,13 @@ def _run_isolated_pytest_units_impl(
                                     break  # exit deselect loop, continue
 
                                 # Retry also crashed - loop with new JSONL
+                                if retry_status == "crashed":
+                                    unit_returncode = crash_returncode(unit_returncode, retry_rc)
+                                killed = how_it_died(retry_status, retry_rc) == "killed"
                                 console.print(
-                                    f"[red]RETRY CRASHED[/red] "
-                                    f"{escape(unit)} (iteration {crash_count + 1})"
+                                    f"[red]RETRY {'KILLED' if killed else 'CRASHED'}[/red] "
+                                    f"{escape(unit)} "
+                                    f"(iteration {crash_count.own + crash_count.killed + 1})"
                                 )
                                 iter_jsonl_path = retry_jsonl_path
                                 iter_crash_output = (
@@ -5453,14 +5485,17 @@ def _run_isolated_pytest_units_impl(
                                     target=unit,
                                     status="escalated",
                                     # Past the limit every crash is named already.
-                                    returncode=1 if past_limit else returncode,
+                                    returncode=1 if past_limit else unit_returncode,
                                     duration_s=duration_s,
                                 ),
                             )
                             save_run_state(state_file, state)
                             pending_units.extend(escalated_units)
                             exit_code = 1
-                            console.print(f"[red]CRASHED[/red] {escape(unit)} ({duration_s:.1f}s)")
+                            console.print(
+                                f"[red]{died.upper()}[/red] {escape(unit)} ({duration_s:.1f}s)"
+                                f"{kill_note(returncode)}"
+                            )
                             index += 1
                             continue
 
@@ -5472,7 +5507,10 @@ def _run_isolated_pytest_units_impl(
                 ):
                     limit_rest_of_file()
                 exit_code = 1
-                console.print(f"[red]{status.upper()}[/red] {escape(unit)} ({duration_s:.1f}s)")
+                console.print(
+                    f"[red]{died.upper()}[/red] {escape(unit)} ({duration_s:.1f}s)"
+                    f"{kill_note(returncode)}"
+                )
                 if stop_on_failure:
                     console.print(
                         f"[yellow]Stopped[/yellow] at {escape(unit)}. Resume with "

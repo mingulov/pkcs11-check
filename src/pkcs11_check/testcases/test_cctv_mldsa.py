@@ -49,6 +49,7 @@ from pkcs11_check.testcases._local_verify import (
     read_value_if_given,
     require_ml_dsa_signature,
 )
+from pkcs11_check.testcases._well_formed import remembered_request
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 from pkcs11_check.testcases.data import CCTV_DIR, load_json_cached
 
@@ -172,7 +173,8 @@ def test_cctv_mldsa_sign_verify(p11_module_session: Any, vec_id: str, vec: dict[
     priv_key = 0
     try:
         try:
-            pub_key, priv_key = _gen_mldsa_keypair(rs, param_set)
+            with remembered_request(rs.sh, int(CKM_ML_DSA_KEY_PAIR_GEN), param_set):
+                pub_key, priv_key = _gen_mldsa_keypair(rs, param_set)
         except AssertionError as e:
             xfail_if_known_ckr(
                 e,

@@ -26,7 +26,7 @@ import pytest
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode, is_external_kill
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.rv import ckr_name
@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_RANDOM_NO_RNG,
+    CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -68,6 +69,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
 )
+from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._well_formed import require_generator
 from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
@@ -79,7 +81,12 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
 )
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    judge_refused_setup,
+    printed_number,
+    require_accepted,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
@@ -201,8 +208,12 @@ def _observe_hostile_caller_robustness(
     demand-zero mapping can back. Whatever the provider did -- crash, hang,
     reject, or accept -- the caller owns the fault, so the outcome is an
     ``EXTENDED`` compliance note, never a conformance or security finding.
-    The only loud path is a Python-traceback child exit, which is a probe bug.
+    The loud paths are a Python-traceback child exit, which is a probe bug, and a
+    child that something else killed, because its observation is missing.
     """
+    if is_external_kill(rc):
+        # Something else ended the child, so nothing was observed: no note, a missing result.
+        assert_subprocess_completed(rc, stdout, stderr, context=label_op)
     if is_crash_returncode(rc):
         note(
             f"hostile-caller robustness observation (non-normative): {label_op} "
@@ -364,6 +375,8 @@ def _classify_unhonorable_length_outcome(
                 label=label_op,
                 summary=line.removeprefix(SETUP_XFAIL_PREFIX).strip(),
             )
+
+    judge_refused_setup(stdout, context=label_op)
 
     # rc == 0: parse TARGET_RV.
     rv = _parse_prefixed_int(stdout, "TARGET_RV:")
@@ -1733,6 +1746,23 @@ class TestMlDsaExplicitEmptyContext:
             context=("C_Verify(ML-DSA, pContext non-NULL, ulContextLen=0)"),
         )
         # audit-ok(2026-06-19): positive op -- empty context is RFC 8032 default; CKR_OK is correct.
+        rv, function = printed_number(stdout, "init_rv"), "C_VerifyInit"
+        if rv == CKR_OK:
+            rv, function = printed_number(stdout, "verify_rv"), "C_Verify"
+        assert rv is not None, f"the probe did not report the answer of {function}"
+        label = f"{function}(ML-DSA, empty context by a non-NULL pointer)"
+        if rv in (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE):
+            classify(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation=function,
+                mechanism="CKM_ML_DSA",
+                expected=CKR_OK,
+                actual=rv,
+                summary=f"{label}: the module's own signature is rejected ({ckr_name(rv)})",
+            )
+        require_accepted(rv, function, context=label)
 
 
 # ---------------------------------------------------------------------------

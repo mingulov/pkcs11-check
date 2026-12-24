@@ -27,6 +27,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.pack import attr_bytes, template
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_object,
     destroy_quietly,
     find_objects,
     read_attributes,
@@ -131,7 +132,7 @@ class TestConcurrentSessions:
             assert len(found) >= 1
 
             # Destroy in s1
-            destroy_quietly(rs.raw, rs.sh, key)
+            destroy_object(rs.raw, rs.sh, key)
 
             # Should be gone in s2
             tmpl2 = template(attr_bytes(CKA_LABEL, label))
@@ -204,7 +205,7 @@ class TestConcurrentObjectCreation:
                 128,
                 attrs={CKA_TOKEN: True, CKA_LABEL: label},
             )
-            destroy_quietly(rs.raw, rs.sh, key)
+            destroy_object(rs.raw, rs.sh, key)
 
         # Verify none leaked
         for label in labels:

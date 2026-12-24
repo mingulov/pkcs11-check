@@ -9,7 +9,9 @@ from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
+from pkcs11_check.core._json_input import read_json_object
 from pkcs11_check.core.quality_audit import compare_mechanism_coverage_states
 
 console = Console()
@@ -77,6 +79,7 @@ def compare_results_command(
         follow_moved_files,
         project_results,
         project_side_info,
+        read_results,
         render_json,
         render_text,
     )
@@ -90,12 +93,21 @@ def compare_results_command(
         if not path.exists():
             if output == "json":
                 _die_json(2, f"{path} not found")
-            console.print(f"[red]Error:[/red] {path} not found")
+            console.print(f"[red]Error:[/red] {escape(str(path))} not found", soft_wrap=True)
             raise typer.Exit(code=2)
+
+    def refuse(exc: ValueError) -> NoReturn:
+        if output == "json":
+            _die_json(2, exc)
+        console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from exc
+
     try:
         # One read for each file: an input can be a pipe.
-        base_data = json.loads(baseline.read_text(encoding="utf-8"))
-        curr_data = json.loads(current.read_text(encoding="utf-8"))
+        base_data, curr_data = read_results(baseline), read_results(current)
+    except ValueError as exc:
+        refuse(exc)
+    try:
         base_map, base_summary = project_results(base_data)
         curr_map, curr_summary = project_results(curr_data)
         comparison, base_map, curr_map = follow_moved_files(
@@ -124,21 +136,12 @@ def compare_results_command(
                     curr_side=project_side_info(curr_data),
                 ),
                 markup=False,
+                soft_wrap=True,
             )
-    except json.JSONDecodeError as exc:
-        if output == "json":
-            _die_json(2, f"invalid results JSON: {exc}")
-        console.print(f"[red]Error:[/red] invalid results JSON: {exc}")
-        raise typer.Exit(code=2) from exc
     except MovedTestsError as exc:
-        if output == "json":
-            _die_json(2, exc)
-        console.print(f"[red]Error:[/red] {exc}")
-        raise typer.Exit(code=2) from exc
+        refuse(exc)
     except Exception as exc:
-        # Structurally-invalid-but-parseable payloads: text mode re-raises the
-        # original fault so bytes + channel + code stay identical to before;
-        # JSON mode carries the adopted envelope with the preserved exit 1.
+        # A fault of this command, not of its input.
         if output == "json":
             _die_json(1, str(exc))
         raise
@@ -147,19 +150,19 @@ def compare_results_command(
         raise typer.Exit(code=1)
 
 
+def _input_error(reason: str) -> NoReturn:
+    console.print(f"[red]Error:[/red] {escape(reason)}", soft_wrap=True)
+    raise typer.Exit(code=2)
+
+
 def _load_coverage_payload(path: Path) -> tuple[Path, Mapping[str, Any]]:
     coverage_path = path / "coverage.json" if path.is_dir() else path
     if not coverage_path.exists():
-        console.print(f"[red]Error:[/red] coverage artifact not found: {coverage_path}")
-        raise typer.Exit(code=2)
+        _input_error(f"coverage artifact not found: {coverage_path}")
     try:
-        payload = json.loads(coverage_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        console.print(f"[red]Error:[/red] invalid JSON in {coverage_path}: {exc}")
-        raise typer.Exit(code=2) from exc
-    if not isinstance(payload, Mapping):
-        console.print(f"[red]Error:[/red] coverage artifact is not a JSON object: {coverage_path}")
-        raise typer.Exit(code=2)
+        payload = read_json_object(coverage_path)
+    except ValueError as exc:
+        _input_error(str(exc))
 
     embedded = payload.get("coverage")
     if isinstance(embedded, Mapping):
@@ -167,11 +170,17 @@ def _load_coverage_payload(path: Path) -> tuple[Path, Mapping[str, Any]]:
     if isinstance(payload.get("mechanism_coverage"), Mapping):
         return coverage_path, payload
 
-    console.print(f"[red]Error:[/red] no mechanism_coverage found in {coverage_path}")
-    raise typer.Exit(code=2)
+    _input_error(f"no mechanism_coverage found in {coverage_path}")
 
 
 def _print_summary(comparison: Mapping[str, Any]) -> None:
+    gaps = comparison.get("incomplete")
+    for side, gap in gaps.items() if isinstance(gaps, Mapping) else ():
+        console.print(
+            f"INCOMPLETE: {side} coverage: {gap}. What these processes called is not known.",
+            markup=False,
+            soft_wrap=True,
+        )
     lost_by_state = comparison.get("lost_by_state")
     if not isinstance(lost_by_state, Mapping) or not lost_by_state:
         console.print("[green]No mechanism coverage state loss[/green]")

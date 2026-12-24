@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKM_SHA256,
@@ -24,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases import (
+    test_crossverify,
     test_mech_negative,
     test_mech_state,
     test_mechanism_fuzz,
@@ -33,7 +35,12 @@ from pkcs11_check.testcases import (
     test_sign,
 )
 from pkcs11_check.testcases._well_formed import judge_valid_start
-from pkcs11_check.testcases.ckr import test_ckr_codes, test_ckr_decrypt, test_ckr_encrypt
+from pkcs11_check.testcases.ckr import (
+    test_ckr_codes,
+    test_ckr_decrypt,
+    test_ckr_encrypt,
+    test_ckr_verify,
+)
 from pkcs11_check.testcases.conftest import classify_refusal
 
 FAILS, XFAILS, SKIPS = pytest.fail.Exception, pytest.xfail.Exception, pytest.skip.Exception
@@ -298,3 +305,60 @@ def test_an_ended_operation(code: int, outcome: Any) -> None:
             _token("C_Digest", code), int(CKM_SHA256), "SHA256"
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("sizes", "offers", "outcome"),
+    [((1024, 3072), True, XFAILS), ((512, 1024), True, SKIPS), ((1024, 3072), False, SKIPS)],
+)
+def test_a_refused_size_of_dsa_parameters(
+    monkeypatch: pytest.MonkeyPatch, sizes: tuple[int, int], offers: bool, outcome: Any
+) -> None:
+    """CKR_KEY_SIZE_RANGE for a size that C_GetMechanismInfo offers is a contradiction."""
+    low, high = sizes
+    monkeypatch.setattr(
+        recipes,
+        "get_mechanism_info",
+        lambda *_a: {"min_key_size": low, "max_key_size": high, "flags": 0},
+    )
+    token = _token("C_GenerateKey", int(CKR_KEY_SIZE_RANGE), offers=offers)
+    token.has_mechanism = lambda name: offers or name == "DSA_SHA256"
+    assert _outcome(lambda: test_sign.TestDSASignature().test_dsa_generate_and_sign(token)) is (
+        outcome
+    )
+
+
+@pytest.mark.parametrize("place", ["sha256", "sha1", "wrong length"])
+@pytest.mark.parametrize(
+    ("sizes", "judged"),
+    [((16, 64), True), ((128, 512), True), ((1, 8), False), ((0, 0), False)],
+    ids=["bytes", "bits", "outside", "untold"],
+)
+def test_a_refused_size_of_an_hmac_key(
+    monkeypatch: pytest.MonkeyPatch, place: str, sizes: tuple[int, int], judged: bool
+) -> None:
+    """CKR_KEY_SIZE_RANGE is a skip only for a size that C_GetMechanismInfo does not offer."""
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        exc = CkrAssertionError("refused", int(CKR_KEY_SIZE_RANGE), "C_CreateObject")
+        exc.wanted_ok = True
+        raise exc
+
+    low, high = sizes
+    info = {"min_key_size": low, "max_key_size": high, "flags": 0}
+    monkeypatch.setattr(recipes, "get_mechanism_info", lambda *_a: info)
+    monkeypatch.setattr(test_crossverify, "import_secret_key", refuse)
+    monkeypatch.setattr(test_crossverify, "secret_key_for_mechanism", refuse)
+    monkeypatch.setattr(test_crossverify, "readable_instead", lambda *_a, **_k: None)
+    monkeypatch.setattr(test_ckr_verify, "import_secret_key", refuse)
+    monkeypatch.setattr(test_ckr_verify, "generated_instead", lambda *_a, **_k: None)
+    token = _token("C_CreateObject", int(CKR_KEY_SIZE_RANGE))
+    hmac = test_crossverify.TestHMACCrossVerify()
+    run = {
+        "sha256": lambda: hmac.test_hmac_sha256(token),
+        "sha1": lambda: hmac.test_hmac_sha1(token),
+        "wrong length": lambda: test_ckr_verify.TestVerifyErrors().test_hmac_signature_wrong_length(
+            token, False
+        ),
+    }[place]
+    assert _outcome(run) is (XFAILS if judged else SKIPS)

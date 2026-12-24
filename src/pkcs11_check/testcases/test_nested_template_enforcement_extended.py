@@ -41,7 +41,13 @@ from pkcs11_check.raw.pack import (
     mech_simple,
     template,
 )
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, to_ubyte_buf, wrap_key
+from pkcs11_check.raw.recipes import (
+    destroy_quietly,
+    function_is_missing,
+    read_attributes,
+    to_ubyte_buf,
+    wrap_key,
+)
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -1039,7 +1045,11 @@ class TestDeeplyNestedTemplates:
         if not after:
             classify("probe_incomplete", label=f"{context}: the probe did not finish")
         rv = int(after[0].removeprefix("AFTER_RV:"), 0)
-        if rv != CKR_OK:
+        begun = [line for line in result.stdout.splitlines() if ":Init:" in line]
+        never_searched = all(
+            line.endswith(f":0x{CKR_FUNCTION_NOT_SUPPORTED:08x}") for line in begun
+        )
+        if rv != CKR_OK and not (never_searched and function_is_missing(rv, "C_FindObjectsInit")):
             classify(
                 "self_contradiction",
                 kind="lifecycle",

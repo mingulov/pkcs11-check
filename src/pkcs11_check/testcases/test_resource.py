@@ -14,6 +14,7 @@ import pytest
 from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
+    destroy_object,
     destroy_quietly,
     digest_single,
     find_objects,
@@ -189,7 +190,7 @@ class TestUseAfterDestroy:
         rs = p11_raw_session
         cipher = block_cipher_or_skip(rs)
         key = _aes_resource_key(rs)
-        destroy_quietly(rs.raw, rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
         # Raw C_EncryptInit with destroyed handle should return error CKR
         with pytest.raises(CkrAssertionError) as refused:
             cipher.encrypt(rs, key, b"0123456789abcdef")
@@ -200,7 +201,7 @@ class TestUseAfterDestroy:
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
         pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
-        destroy_quietly(rs.raw, rs.sh, priv)
+        destroy_object(rs.raw, rs.sh, priv)
         with pytest.raises(CkrAssertionError) as refused:
             sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"data")
         _check_destroyed_key_code(refused.value, "C_SignInit")
@@ -230,7 +231,7 @@ class TestUseAfterDestroy:
 
         rs = p11_raw_session
         key = _aes_resource_key(rs, attrs={CKA_LABEL: "destroy-attr"})
-        destroy_quietly(rs.raw, rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
         with pytest.raises(CkrAssertionError) as refused:
             read_attributes(rs.raw, rs.sh, key, [CKA_LABEL])
         _check_destroyed_key_code(refused.value, "C_GetAttributeValue")
@@ -291,4 +292,6 @@ class TestBulkOperations:
             rs.sh,
             template_from_dict({CKA_LABEL: "bulk100-000"}),
         )
+        if found:  # the module may have no C_DestroyObject, which says so here
+            destroy_object(rs.raw, rs.sh, found[0])
         assert len(found) == 0

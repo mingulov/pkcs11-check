@@ -53,7 +53,7 @@ from pkcs11_check.raw.recipes import (
     gen_ec_keypair,
     gen_rsa_keypair,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_AES_CTR_PARAMS,
     CK_AES_GCM_PARAMS,
@@ -95,6 +95,7 @@ from pkcs11_check.testcases._ec_export import (
 )
 from pkcs11_check.testcases._further_session import open_in_probe
 from pkcs11_check.testcases._generated_key import probe_generated_instead
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -203,7 +204,7 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             attrs={CKA_TOKEN: False, CKA_SIGN: True},
         )
         if generated is None:
-            print(f"SETUP_XFAIL:HMAC key import rejected: {ckr_name(rv)}")
+            emit_setup_xfail("C_CreateObject", rv, "HMAC key import rejected")
             cleanup()
             raise SystemExit(0)
         key = CK_OBJECT_HANDLE(generated)
@@ -215,7 +216,7 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.ulParameterLen = 0
     rv = raw.C_SignInit(sh, ctypes.byref(mech), key.value)
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:C_SignInit(CKM_SHA256_HMAC) failed: {ckr_name(rv)}")
+        emit_setup_xfail("C_SignInit", rv, "C_SignInit(CKM_SHA256_HMAC) failed")
         raw.C_DestroyObject(sh, key.value)
         cleanup()
         raise SystemExit(0)
@@ -292,7 +293,7 @@ def _aes_uaf(ctx: ProbeContext, extra: dict[str, Any], op: str, *, with_oracle: 
     _setup_aes_mech(mech, ckm_val, keepalive)
     rv = c_op_init(sh, ctypes.byref(mech), aes_key)
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:C_{op}Init({ckm_name}) failed: {ckr_name(rv)}")
+        emit_setup_xfail(f"C_{op}Init", rv, f"C_{op}Init({ckm_name}) failed")
         raw.C_DestroyObject(sh, aes_key)
         cleanup()
         raise SystemExit(0)
@@ -366,7 +367,7 @@ def _run_digest(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             attrs={CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True},
         )
         if generated is None:
-            print(f"SETUP_XFAIL:key import rejected: {ckr_name(rv)}")
+            emit_setup_xfail("C_CreateObject", rv, "key import rejected")
             cleanup()
             raise SystemExit(0)
         key = CK_OBJECT_HANDLE(generated)
@@ -384,7 +385,7 @@ def _run_digest(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.ulParameterLen = 0
     rv = raw.C_DigestInit(sh, ctypes.byref(mech))
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:C_DigestInit(CKM_SHA256) failed: {ckr_name(rv)}")
+        emit_setup_xfail("C_DigestInit", rv, "C_DigestInit(CKM_SHA256) failed")
         raw.C_DestroyObject(sh, key.value)
         cleanup()
         raise SystemExit(0)
@@ -448,7 +449,7 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             attrs={CKA_TOKEN: False, CKA_VERIFY: True},
         )
         if generated is None:
-            print(f"SETUP_XFAIL:HMAC verify key import rejected: {ckr_name(rv)}")
+            emit_setup_xfail("C_CreateObject", rv, "HMAC verify key import rejected")
             cleanup()
             raise SystemExit(0)
         key = CK_OBJECT_HANDLE(generated)
@@ -460,7 +461,7 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.ulParameterLen = 0
     rv = raw.C_VerifyInit(sh, ctypes.byref(mech), key.value)
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:C_VerifyInit(CKM_SHA256_HMAC) failed: {ckr_name(rv)}")
+        emit_setup_xfail("C_VerifyInit", rv, "C_VerifyInit(CKM_SHA256_HMAC) failed")
         raw.C_DestroyObject(sh, key.value)
         cleanup()
         raise SystemExit(0)
@@ -537,8 +538,8 @@ def _run_derive(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             public_attrs={CKA_DERIVE: False, CKA_TOKEN: False},
             private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
         )
-    except AssertionError as exc:
-        print(f"SETUP_XFAIL:EC keypair generation rejected: {exc}")
+    except CkrAssertionError as exc:
+        emit_setup_xfail("C_GenerateKeyPair", exc.rv, "EC keypair generation rejected")
         cleanup()
         raise SystemExit(0) from None
 
@@ -550,8 +551,8 @@ def _run_derive(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             public_attrs={CKA_DERIVE: False, CKA_TOKEN: False},
             private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
         )
-    except AssertionError as exc:
-        print(f"SETUP_XFAIL:EC keypair (peer) generation rejected: {exc}")
+    except CkrAssertionError as exc:
+        emit_setup_xfail("C_GenerateKeyPair", exc.rv, "EC keypair (peer) generation rejected")
         raw.C_DestroyObject(sh, pub_a_h)
         raw.C_DestroyObject(sh, priv_a_h)
         cleanup()
@@ -705,7 +706,7 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             attrs={CKA_TOKEN: True, CKA_SIGN: True},
         )
         if generated is None:
-            print(f"SETUP_XFAIL:TOKEN HMAC key creation not operational: {ckr_name(rv)}")
+            emit_setup_xfail("C_CreateObject", rv, "TOKEN HMAC key creation not operational")
             cleanup()
             raise SystemExit(0)
         token_key = CK_OBJECT_HANDLE(generated)
@@ -714,7 +715,7 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     try:
         further = open_in_probe(raw, slot_id)
     except CkrAssertionError as exc:
-        print(f"SETUP_XFAIL:C_OpenSession(session B) failed: {ckr_name(exc.rv)}")
+        emit_setup_xfail("C_OpenSession", exc.rv, "C_OpenSession(session B) failed")
         raw.C_DestroyObject(sh, token_key.value)
         cleanup()
         raise SystemExit(0) from None
@@ -734,7 +735,7 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.ulParameterLen = 0
     rv = raw.C_SignInit(signer, ctypes.byref(mech), token_key.value)
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:C_SignInit(CKM_SHA256_HMAC) in session A failed: {ckr_name(rv)}")
+        emit_setup_xfail("C_SignInit", rv, "C_SignInit(CKM_SHA256_HMAC) in session A failed")
         raw.C_DestroyObject(sh, token_key.value)
         raw.C_CloseSession(sh_b)
         cleanup()
@@ -773,7 +774,8 @@ def _run_closed_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         owner = further[0]
         key = gen_aes_key(raw, owner, attrs={CKA_TOKEN: False})
     except CkrAssertionError as exc:
-        print(f"SETUP_XFAIL:session key in a second session: {ckr_name(exc.rv)}")
+        function = exc.operation or "C_GenerateKey"
+        emit_setup_xfail(function, exc.rv, "session key in a second session")
         return
 
     cipher = probe_block_cipher(ctx)
@@ -794,11 +796,11 @@ def _run_closed_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
 
     for operation, rv in use_key():
         if rv != CKR_OK:
-            print(f"SETUP_XFAIL:{operation} from another session before the close: {ckr_name(rv)}")
+            emit_setup_xfail(operation, rv, f"{operation} from another session before the close")
             return
     rv = raw.C_CloseSession(owner)
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:C_CloseSession of the owner session: {ckr_name(rv)}")
+        emit_setup_xfail("C_CloseSession", rv, "C_CloseSession of the owner session")
         return
     # Create nothing from here on: a new object could take over the old handle.
     for operation, rv in use_key():
@@ -840,7 +842,7 @@ def _run_ecdsa_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.ulParameterLen = 0
     rv = raw.C_SignInit(sh, ctypes.byref(mech), priv_h)
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:C_SignInit(CKM_ECDSA) failed: {ckr_name(rv)}")
+        emit_setup_xfail("C_SignInit", rv, "C_SignInit(CKM_ECDSA) failed")
         raw.C_DestroyObject(sh, priv_h)
         cleanup()
         raise SystemExit(0)
@@ -889,7 +891,7 @@ def _run_rsa_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.ulParameterLen = 0
     rv = raw.C_DecryptInit(sh, ctypes.byref(mech), priv_h)
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:C_DecryptInit(CKM_RSA_PKCS) failed: {ckr_name(rv)}")
+        emit_setup_xfail("C_DecryptInit", rv, "C_DecryptInit(CKM_RSA_PKCS) failed")
         raw.C_DestroyObject(sh, priv_h)
         cleanup()
         raise SystemExit(0)

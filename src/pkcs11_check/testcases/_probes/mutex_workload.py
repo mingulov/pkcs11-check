@@ -10,6 +10,7 @@ The work is bounded by count and by time.
 
 Output protocol:
   SETUP_XFAIL:<reason>   -- no usable slot
+  SETUP_REFUSED:C_GetSlotList:<code> -- the slot list was refused
   NO_MECHANISM           -- the slot does not list CKM_SHA256
   REPORT:{json}          -- return values, wrong digests, overlapping calls, mutex violations,
                             observations and call counts
@@ -370,7 +371,7 @@ def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             try:
                 slots = get_slot_ids(raw)
             except CkrAssertionError as exc:
-                print(f"SETUP_XFAIL:C_GetSlotList rejected with {ckr_name(exc.rv)}")
+                print(f"SETUP_REFUSED:C_GetSlotList:0x{exc.rv:08x}")
                 return
             if not slots:
                 print("SETUP_XFAIL:no slot with a present token")

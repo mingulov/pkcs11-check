@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._local_verify import ecdsa_der_local, ecdsa_local
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_ec_private_key
+from pkcs11_check.testcases._well_formed import remembered_request
 from pkcs11_check.testcases.conftest import (
     import_ec_public_key_negotiated,
     is_known_error,
@@ -179,13 +180,14 @@ def test_rfc6979_ecdsa_verify(p11_raw_session: Any) -> None:
     pub_key = 0
     try:
         try:
-            pub_key = import_ec_public_key_negotiated(
-                rs,
-                ec_params=_EC_PARAMS,
-                ec_point=_EC_POINT_DER,
-                attrs={CKA_VERIFY: True},
-                purpose="CCTV RFC6979 P-256 public key import",
-            )
+            with remembered_request(rs.sh, "import", _EC_POINT_DER.hex()):
+                pub_key = import_ec_public_key_negotiated(
+                    rs,
+                    ec_params=_EC_PARAMS,
+                    ec_point=_EC_POINT_DER,
+                    attrs={CKA_VERIFY: True},
+                    purpose="CCTV RFC6979 P-256 public key import",
+                )
         except AssertionError as e:
             _skip_or_xfail_cctv_ec_import_reject(e, "P-256 public-key")
 
@@ -269,15 +271,16 @@ def test_rfc6979_ecdsa_sign_deterministic(p11_raw_session: Any, p11_config: Any)
     try:
         try:
             # Routes through provision_ec_private_key (create or unwrap depending on module).
-            priv_key = provision_ec_private_key(
-                rs,
-                p11_config,
-                ec_params=_EC_PARAMS,
-                value=_PRIV_D,
-                key_type=CKK_EC,
-                attrs={CKA_SIGN: True},
-                label="cctv RFC6979 ECDSA KAT",
-            )
+            with remembered_request(rs.sh, "import", "private", _EC_POINT_DER.hex()):
+                priv_key = provision_ec_private_key(
+                    rs,
+                    p11_config,
+                    ec_params=_EC_PARAMS,
+                    value=_PRIV_D,
+                    key_type=CKK_EC,
+                    attrs={CKA_SIGN: True},
+                    label="cctv RFC6979 ECDSA KAT",
+                )
         except AssertionError as e:
             _skip_or_xfail_cctv_ec_import_reject(e, "P-256 private-key")
 

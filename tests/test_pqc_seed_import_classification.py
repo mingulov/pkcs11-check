@@ -152,7 +152,8 @@ class _Module:
         return int(CKR_FUNCTION_FAILED if self.signer is None else CKR_OK)
 
     def C_Sign(self, _sh: int, _data: Any, _size: int, out: Any, size: Any) -> int:
-        return self._output(out, size, bytes([self.signer]) * 8)
+        size_now = 7 if self.behaviour == "short output" else 8
+        return self._output(out, size, bytes([self.signer]) * size_now)
 
     def C_VerifyInit(self, _sh: int, _mechanism: Any, key: int) -> int:
         self.verifier = self.objects[key]["owner"]
@@ -176,7 +177,7 @@ class _Module:
         if out is None:
             size._obj.value = 4
             return int(CKR_BUFFER_TOO_SMALL)
-        self._output(out, size, bytes([owner]) * 4)
+        self._output(out, size, bytes([owner]) * (3 if self.behaviour == "short output" else 4))
         return self._new(handle, value=bytes([owner]) * 32)
 
     def C_DecapsulateKey(
@@ -191,7 +192,7 @@ class _Module:
         handle: Any,
     ) -> int:
         owner = self.objects[key]["owner"]
-        if owner is None:
+        if owner is None or self.behaviour == "short output":
             return int(CKR_FUNCTION_FAILED)
         shared = bytes([owner]) * 32 if ciphertext[0] == owner else b"\x00" * 32
         return self._new(handle, value=shared)
@@ -209,6 +210,9 @@ def _run(
     monkeypatch.setattr(
         subject, "_KEY_PAIRS", {param_set: (1, _keys(family, "A"), _keys(family, "B"))}
     )
+
+    size = 4 if family == "ML-KEM" else 8
+    monkeypatch.setattr(probe_module, "_OUTPUT_BYTES", {(family, 1): size})
 
     def run_probe(name: str, params: dict[str, Any], **_kwargs: Any) -> ProbeResult:
         assert name == "pqc_import"
@@ -280,6 +284,19 @@ def test_each_fault_is_reported(
     assert record.reason == reason
     assert record.operation == "C_CreateObject"
     assert record.mechanism == f"CKM_{family.replace('-', '_')}"
+
+
+@pytest.mark.parametrize(
+    ("family", "function"), [("ML-KEM", "C_EncapsulateKey"), ("ML-DSA", "C_Sign")]
+)
+def test_a_control_output_of_a_wrong_length_fails(
+    monkeypatch: pytest.MonkeyPatch, family: str, function: str
+) -> None:
+    with pytest.raises(_FAIL):
+        _run(monkeypatch, family, "pair-mismatch", "short output")
+    record = classification.get_records()[-1]
+    assert (record.reason, record.kind) == ("wrong_result", "crypto")
+    assert record.operation == function
 
 
 @_FAMILIES

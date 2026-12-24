@@ -679,9 +679,14 @@ def test_a_failed_first_pair_does_not_hold_the_others() -> None:
 
 
 def _run_worker(
-    monkeypatch: pytest.MonkeyPatch, call: str, code: int, pace: child_probe.Pace | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    call: str,
+    code: int | None,
+    pace: child_probe.Pace | None = None,
 ) -> list[str]:
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        if code is None:
+            return 5, 6
         raise CkrAssertionError("refused", int(code))
 
     monkeypatch.setattr(child_probe, call, refuse)
@@ -717,6 +722,35 @@ def test_no_room_for_a_key_is_no_failure(
     assert _run_worker(monkeypatch, call, int(CKR_DEVICE_MEMORY)) == []
     lines = capsys.readouterr().out.splitlines()
     assert lines == [f"STIMULUS_SKIPPED:{name}:0x00000031", "WORKER_DONE:0"]
+
+
+@_KEY_CALLS
+def test_a_module_that_generates_no_keys_does_the_rest(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], call: str, name: str
+) -> None:
+    assert _run_worker(monkeypatch, call, int(CKR_FUNCTION_NOT_SUPPORTED)) == []
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [f"STIMULUS_SKIPPED:{name}:0x00000054", "WORKER_DONE:0"]
+
+
+@pytest.mark.parametrize(
+    ("codes", "lines"),
+    [
+        ([CKR_FUNCTION_NOT_SUPPORTED], ["STIMULUS_SKIPPED:destroy:0x00000054", "WORKER_DONE:0"]),
+        ([CKR_OK, CKR_FUNCTION_NOT_SUPPORTED], ["CLEANUP_FAILED:destroy:0x00000054"]),
+    ],
+    ids=["never", "worked-before"],
+)
+def test_keys_that_cannot_be_destroyed_end_with_their_session(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    codes: list[int],
+    lines: list[str],
+) -> None:
+    left = list(codes)
+    monkeypatch.setattr(child_probe, "destroy_quietly", lambda *_a: int(left.pop(0)))
+    _run_worker(monkeypatch, "gen_rsa_keypair", None)
+    assert capsys.readouterr().out.splitlines() == lines and left == []
 
 
 @_KEY_CALLS

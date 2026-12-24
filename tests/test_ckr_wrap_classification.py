@@ -15,7 +15,7 @@ import pytest
 from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check import classification
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_SENSITIVE,
@@ -300,8 +300,9 @@ def test_stale_wrap_oracle_cleans_owned_handles_on_initial_destroy_error(
 ) -> None:
     fake = _WrapKeyFake(destroy_rv=int(CKR_GENERAL_ERROR))
 
-    with pytest.raises(AssertionError, match="CKR=0x00000005"):
+    with pytest.raises(CkrAssertionError) as caught:
         _run_stale_wrap_oracle(monkeypatch, fake)
+    assert caught.value.rv == CKR_GENERAL_ERROR
 
     assert fake.destroy_calls == [(7, 41)]
     assert sorted(fake.quiet_destroy_calls) == [(7, 41), (7, 42)]

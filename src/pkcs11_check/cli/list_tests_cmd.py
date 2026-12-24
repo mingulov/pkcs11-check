@@ -11,6 +11,7 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
 from pkcs11_check.cli._selection import (
@@ -134,10 +135,10 @@ def list_tests_command(
             include_disabled=include_disabled,
         )
     except ValueError as exc:
-        _err.print(f"[red]Error:[/red] {exc}")
+        _err.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     except FileNotFoundError as exc:
-        _err.print(f"[red]Error:[/red] {exc}")
+        _err.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
     _emit_nodeids(nodeids)
     selection = match or marker or category or "all"

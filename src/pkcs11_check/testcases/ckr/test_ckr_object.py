@@ -37,7 +37,7 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     read_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -74,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_READ_ONLY,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_TYPE_INCONSISTENT,
@@ -725,7 +726,7 @@ class TestFindObjectsErrors:
         rs = p11_raw_session
         tmpl = template(attr_bytes(CKA_LABEL, b"nonexistent_ckr_label_xyz"))
         rv = rs.raw.C_FindObjectsInit(rs.sh, tmpl.ptr, tmpl.count)
-        assert rv == CKR_OK, f"C_FindObjectsInit failed: {ckr_name(rv)}"
+        expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
         handles = (CK_OBJECT_HANDLE * 10)()
         count = CK_ULONG(0)
         rv = rs.raw.C_FindObjects(rs.sh, handles, 10, byref(count))
@@ -745,7 +746,7 @@ class TestFindObjectsErrors:
             rs.sh,
             {
                 CKA_CLASS: CKO_DATA,
-                CKA_LABEL: "ckr-find-null-template-zero-count",
+                CKA_LABEL: "ckr-find-null-template",
                 CKA_VALUE: b"test",
                 CKA_TOKEN: False,
             },
@@ -835,7 +836,7 @@ class TestFindObjectsErrors:
         try:
             search = template(attr_bytes(CKA_LABEL, b"ckr-find-test"))
             rv = rs.raw.C_FindObjectsInit(rs.sh, search.ptr, search.count)
-            assert rv == CKR_OK
+            expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
             handles = (CK_OBJECT_HANDLE * 10)()
             count = CK_ULONG(0)
             rv = rs.raw.C_FindObjects(rs.sh, handles, 10, byref(count))
@@ -860,6 +861,8 @@ class TestDestroyObjectErrors:
         tag = b"ckr-double-destroy"
         key = gen_aes_key_or_xfail(rs, 128, attrs={CKA_LABEL: tag})
         first_rv = rs.raw.C_DestroyObject(rs.sh, key)
+        if first_rv == CKR_FUNCTION_NOT_SUPPORTED:
+            expect_rv(first_rv, CKR_OK, operation="C_DestroyObject")
         find_tmpl = template(attr_bytes(CKA_LABEL, tag))
         survivors = find_objects(rs.raw, rs.sh, find_tmpl)
         classify_lifecycle_effect(

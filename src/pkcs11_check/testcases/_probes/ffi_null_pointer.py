@@ -410,6 +410,7 @@ def _run_init_pin_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     sh = ctx.sh
     rv_login = raw.C_Login(sh, CKU_SO, None, 0)
     print(f"so_login_rv={int(rv_login)}")
+    tell_pin_path(ctx, rv_login)
     rv = raw.C_InitPIN(sh, None, 8)
     print(f"rv={int(rv)}")
     tell_pin_path(ctx, rv)

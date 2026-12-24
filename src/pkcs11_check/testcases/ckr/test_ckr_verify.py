@@ -83,6 +83,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
@@ -105,7 +106,11 @@ from pkcs11_check.testcases._signature_policy import (
     xfail_if_op_not_operational,
 )
 from pkcs11_check.testcases._typed_key import typed_key_fault
-from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases._well_formed import (
+    fail_if_start_contradicts,
+    judge_valid_start,
+    remembered_request,
+)
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_VERIFY, assert_ckr
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -120,6 +125,7 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
+    xfail_if_offered_size_refused,
 )
 
 pytestmark = pytest.mark.access
@@ -172,6 +178,7 @@ def _verify_init_or_classify(rs: Any, mech: Any, pub: int, *, label: str) -> Non
     rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
     if rv == CKR_OK:
         return
+    fail_if_start_contradicts(rv, "C_VerifyInit", "CKM_ECDSA", label=label)
     if rv in OP_NOT_OPERATIONAL_RVS:
         xfail_as(
             "not_operational",
@@ -238,6 +245,8 @@ def _judge_control(rv: int, *, label: str, operation: str, mechanism: str) -> No
                 f"that must verify ({ckr_name(rv)})"
             ),
         )
+    if operation == "C_VerifyInit":
+        fail_if_start_contradicts(rv, operation, mechanism, label=label)
     if rv in OP_NOT_OPERATIONAL_RVS:
         xfail_as(
             "not_operational",
@@ -339,6 +348,8 @@ def _import_mac_key(rs: Any, mac: _Mac) -> tuple[int, bytes]:
         made = readable_instead(rs, refusal, key_type=key_type, size=len(mac.key), attrs=attrs)
         if made is not None:
             return made
+    if refusal.rv == CKR_FUNCTION_NOT_SUPPORTED:
+        raise refusal
     xfail_as(
         "not_operational",
         label=f"CKM_{mac.name}: key import",
@@ -553,7 +564,8 @@ class TestVerifyErrors:
         try:
             digest = hashlib.sha256(b"QC5a overlong-half stimulus").digest()
             try:
-                sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
+                with remembered_request(rs.sh, "sign", int(CKM_ECDSA), curve_oid.hex()):
+                    sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
             except CkrAssertionError as exc:
                 # A clean refusal produces no output -> not_operational xfail
                 # (original RV preserved); it demonstrates no wrong signature.
@@ -612,13 +624,14 @@ class TestVerifyErrors:
         ec_params = encode_named_curve_parameters("secp256r1")
         point = b"\x04" + _QC5A_QX.to_bytes(32, "big") + _QC5A_QY.to_bytes(32, "big")
         try:
-            pub = import_ec_public_key_negotiated(
-                rs,
-                ec_params=ec_params,
-                ec_point=bytes([0x04, len(point)]) + point,
-                attrs={CKA_VERIFY: True},
-                purpose="QC5a fixed P-256 vector",
-            )
+            with remembered_request(rs.sh, "import", point.hex()):
+                pub = import_ec_public_key_negotiated(
+                    rs,
+                    ec_params=ec_params,
+                    ec_point=bytes([0x04, len(point)]) + point,
+                    attrs={CKA_VERIFY: True},
+                    purpose="QC5a fixed P-256 vector",
+                )
         except AssertionError as exc:
             if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
                 pytest.skip(f"Module cleanly rejects P-256 import: {exc}")
@@ -695,13 +708,14 @@ class TestVerifyErrors:
         skip_unless_create_object_supported(rs)
         ec_params = encode_named_curve_parameters("secp256r1")
         try:
-            priv = import_ec_private_key_negotiated(
-                rs,
-                ec_params=ec_params,
-                value=_QC5A_D,
-                attrs={CKA_SIGN: True},
-                purpose="QC5a fixed P-256 vector",
-            )
+            with remembered_request(rs.sh, "import", "private", _QC5A_D.hex()):
+                priv = import_ec_private_key_negotiated(
+                    rs,
+                    ec_params=ec_params,
+                    value=_QC5A_D,
+                    attrs={CKA_SIGN: True},
+                    purpose="QC5a fixed P-256 vector",
+                )
         except AssertionError as exc:
             if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
                 pytest.skip(f"Module cleanly rejects P-256 import: {exc}")
@@ -713,7 +727,8 @@ class TestVerifyErrors:
             raise
         try:
             try:
-                sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, _QC5A_DIGEST)
+                with remembered_request(rs.sh, "sign", int(CKM_ECDSA), _QC5A_D.hex()):
+                    sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, _QC5A_DIGEST)
             except CkrAssertionError as exc:
                 # A clean refusal produces no output -> not_operational xfail
                 # (original RV preserved); it demonstrates no wrong signature.
@@ -780,7 +795,12 @@ class TestVerifyErrors:
             except AssertionError as exc:
                 if is_known_error(
                     exc,
-                    {CKR_MECHANISM_INVALID, CKR_KEY_SIZE_RANGE, CKR_TEMPLATE_INCONSISTENT},
+                    {
+                        CKR_FUNCTION_NOT_SUPPORTED,
+                        CKR_MECHANISM_INVALID,
+                        CKR_KEY_SIZE_RANGE,
+                        CKR_TEMPLATE_INCONSISTENT,
+                    },
                 ):
                     refusal = exc
                     continue
@@ -791,6 +811,7 @@ class TestVerifyErrors:
             )
             hmac_key = generated or 0
         if hmac_key == 0:
+            xfail_if_offered_size_refused(rs, refusal, "SHA256_HMAC", len(key_bytes))
             pytest.skip("Cannot create HMAC key for SHA256_HMAC verify")
         try:
             data = b"CKR compliance test data"
@@ -823,7 +844,6 @@ class TestVerifyErrors:
         rs = p11_raw_session
         name = f"CKM_{mac.name}"
         skip_unless_mechanism_flag(rs, mac.mechanism, int(CKF_VERIFY))
-        skip_unless_create_object_supported(rs)
         key, value = _import_mac_key(rs, mac)
         tag = mac.tag(value, _MAC_DATA)
         lengths = {
@@ -900,6 +920,13 @@ class TestVerifyErrors:
             answers.items(), key=lambda item: (known(item[1][1]), "Init" in item[1][0])
         ):
             if known(rv) and operation not in ("C_Verify", "C_VerifyFinal"):
+                fail_if_start_contradicts(
+                    rv,
+                    operation,
+                    name,
+                    label=f"{name}: {operation} for the tag {shown}",
+                    worked=True,  # with the correct tag
+                )
                 xfail_as(
                     "not_operational",
                     label=f"{name}: tag of a wrong length",

@@ -13,7 +13,11 @@ import pytest
 from _pytest.outcomes import XFailed
 
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKR_ATTRIBUTE_VALUE_INVALID
+from pkcs11_check.raw.types_std import (
+    CKA_TRUSTED,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+)
 from pkcs11_check.testcases.x509 import test_limbo_import as tli
 
 
@@ -44,3 +48,23 @@ def test_valid_cert_clean_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None
 def test_non_ckr_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="harness bug"):
         _run(monkeypatch, ValueError("harness bug"))
+
+
+@pytest.mark.parametrize("rv", [int(CKR_ATTRIBUTE_READ_ONLY), 0x80000010])
+def test_a_refused_trusted_flag_is_left_out(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    """A vendor code may mean the flag too, so the certificate is tried without it."""
+    trusted = []
+
+    def _import(_rs: Any, _der: bytes, *, extra_attrs: dict[Any, Any]) -> int:
+        trusted.append(CKA_TRUSTED in extra_attrs)
+        if trusted[-1]:
+            raise CkrAssertionError("refused", rv)
+        return 5
+
+    monkeypatch.setattr(tli, "pem_to_der", lambda _pem: b"der")
+    monkeypatch.setattr(tli, "import_cert_raw", _import)
+    monkeypatch.setattr(tli, "destroy_quietly", lambda *_a, **_k: None)
+    monkeypatch.setattr(tli, "skip_unless_cert_storage", lambda _rs: None)
+    tc = {"id": "tc-valid", "trusted_certs": ["pem"]}
+    tli.TestLimboCertImport().test_import_trusted_certs(tc, _RawSession(), object())
+    assert trusted == [True, False]

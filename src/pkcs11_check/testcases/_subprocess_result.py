@@ -7,7 +7,11 @@ import re
 import pytest
 
 from pkcs11_check.classification import Classification, classify, fail_as, record
-from pkcs11_check.core.crash_codes import crash_detail_name
+from pkcs11_check.core.crash_codes import (
+    crash_detail_name,
+    external_kill_cause,
+    external_kill_text,
+)
 from pkcs11_check.core.process_observation import termination_from_returncode
 from pkcs11_check.core.subprocess_trace import (
     RV_TRACE_MARKER,
@@ -177,6 +181,34 @@ def _probe_phase(stderr: str) -> str | None:
     return None
 
 
+_KILLED_DURING = {
+    "setup": " before the call under test was made (loading, C_Initialize, session or login)",
+    "call": " while the call under test was running",
+    "closing": " after the calls of the probe had returned, while it was closing",
+}
+
+
+def _report_killed_from_outside(
+    rc: int, *, stdout: str, stderr: str, context: str, detail: dict[str, object]
+) -> None:
+    """Fail because something else ended the child: no fault of a module sends this signal.
+
+    The result is missing. The text says only what is known, and how far the probe got.
+    """
+    during = _KILLED_DURING.get(_probe_phase(stderr) or "", " at an unknown point")
+    fail_as(
+        "probe_incomplete",
+        label=context,
+        summary=(
+            f"{context}: the probe process was {external_kill_text(rc)}{during}, so its result "
+            f"is missing; {external_kill_cause(rc)}\n"
+            f"stdout: {_format_subprocess_stream(stdout)}\n"
+            f"stderr: {_format_subprocess_stream(stderr)}"
+        ),
+        detail=detail,
+    )
+
+
 def _probe_limit_note(stderr: str) -> str:
     """Why the runner gave a probe less than the common limit, as a suffix for the headline."""
     for line in reversed(stderr.splitlines()):
@@ -303,8 +335,9 @@ def assert_subprocess_completed(
     child exited non-zero (e.g. it parsed a malformed marker and recorded its own
     ``harness_error``). The unresolved-attribution fallback is then suppressed so the
     caller's own, better-informed record stands alone. Crash, hang, and explicit
-    ``HARNESS_ERROR:`` dispositions are unaffected -- a crash still outranks everything,
-    which is why callers invoke this before acting on their own protocol findings.
+    ``HARNESS_ERROR:`` dispositions and a kill from outside are unaffected -- a crash
+    still outranks everything, which is why callers invoke this before acting on their own
+    protocol findings.
 
     Pass ``observation`` (``ProbeResult.observation``) when the caller has it: the
     runner-built termination then governs instead of a re-derivation from stderr text,
@@ -337,6 +370,14 @@ def assert_subprocess_completed(
             stderr=stderr,
             context=context,
             classification_detail={"probe_incomplete": True, "termination": termination},
+        )
+    if termination_kind == "external-kill":
+        _report_killed_from_outside(
+            rc,
+            stdout=stdout,
+            stderr=stderr,
+            context=context,
+            detail={"probe_incomplete": True, "termination": termination},
         )
     if (
         termination_kind == "timeout"

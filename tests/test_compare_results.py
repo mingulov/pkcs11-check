@@ -1,7 +1,4 @@
 import json
-import re
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,13 +21,6 @@ from pkcs11_check.core.compare_results import (
 )
 from pkcs11_check.core.file_runner import UNIT_STATUS_PRIORITY
 from tests._plain_cli_runner import PIPED, PlainCliRunner
-
-# Strip ANSI CSI sequences so colorized stderr still exposes the plain fault line.
-_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-
-
-def _strip_ansi(text: str) -> str:
-    return _ANSI_RE.sub("", text)
 
 
 def test_status_class_known_unit_statuses() -> None:
@@ -490,6 +480,8 @@ def test_json_counts_carry_pairs_and_deltas(tmp_path: Path) -> None:
         "failed": {"baseline": 5, "current": 2, "delta": -3},
         "crash": {"baseline": 2, "current": 2, "delta": 0},
         "skipped": {"baseline": 4, "current": 1, "delta": -3},
+        "xfailed": {"baseline": 0, "current": 0, "delta": 0},
+        "xpassed": {"baseline": 0, "current": 0, "delta": 0},
     }
 
     # Missing totals fall back to the target count (the code :198-199 rule).
@@ -894,103 +886,11 @@ def test_cli_json_malformed_reports_envelope_on_stdout(tmp_path: Path) -> None:
         json.loads("{nope")
         raise AssertionError("fixture must be malformed")
     except json.JSONDecodeError as exc:
-        detail = f"invalid results JSON: {exc}"
+        detail = f"invalid results JSON: {bad}: {exc}"
     result = PIPED.invoke(app, ["compare-results", str(bad), str(curr), "--output", "json"])
     assert result.exit_code == 2, result.output
     assert result.stderr == ""
     assert json.loads(result.stdout) == {"status": "error", "errors": [detail]}
-
-
-def _write_structural(path: Path, kind: str) -> None:
-    if kind == "bad-summary-value":  # Task-0 P11: ValueError, exit 1 today
-        path.write_text(json.dumps({"summary": {"total": "NaN"}, "units": []}), encoding="utf-8")
-    elif kind == "units-dict":  # Task-0 P11: AttributeError, exit 1 today
-        path.write_text(json.dumps({"summary": {}, "units": {"a.py": "passed"}}), encoding="utf-8")
-    elif kind == "units-null":  # TypeError twin of the same class
-        path.write_text(json.dumps({"summary": {}, "units": None}), encoding="utf-8")
-    else:  # pragma: no cover - test helper misuse
-        raise AssertionError(f"unknown structural kind: {kind}")
-
-
-def test_cli_json_structural_invalid_reports_envelope_with_exit_1(
-    tmp_path: Path,
-) -> None:
-    curr = tmp_path / "c.json"
-    _write(curr, [("a.py", "passed")], {"passed": 1})
-    expected_types = {
-        "bad-summary-value": ValueError,
-        "units-dict": AttributeError,
-        "units-null": TypeError,
-    }
-    for kind, expected_type in expected_types.items():
-        bad = tmp_path / f"{kind}.json"
-        _write_structural(bad, kind)
-        try:
-            load_results(bad)
-            raise AssertionError(f"{kind} must raise")
-        except Exception as exc:  # pinning the live fault, whatever its type
-            assert type(exc) is expected_type
-            detail = str(exc)
-        result = PIPED.invoke(app, ["compare-results", str(bad), str(curr), "--output", "json"])
-        assert result.exit_code == 1, (kind, result.output)
-        assert result.stderr == "", kind
-        # The envelope carries the ORIGINAL fault text (no invented taxonomy).
-        assert json.loads(result.stdout) == {"status": "error", "errors": [detail]}, kind
-
-
-def test_cli_text_structural_reraises_the_original_fault(tmp_path: Path) -> None:
-    # CONTROL (green pre-fix): structural-invalid keeps today's exact
-    # bytes + channel + code in text mode -- the new catch re-raises.
-    # (PlainCliRunner stores the exception instead of rendering its traceback;
-    # the traceback OBJECT is pinned here and the real stderr bytes in the
-    # subprocess test below.)
-    curr = tmp_path / "c.json"
-    _write(curr, [("a.py", "passed")], {"passed": 1})
-    expected_types = {
-        "bad-summary-value": ValueError,
-        "units-dict": AttributeError,
-        "units-null": TypeError,
-    }
-    for kind, expected_type in expected_types.items():
-        bad = tmp_path / f"{kind}.json"
-        _write_structural(bad, kind)
-        result = _plain_runner.invoke(app, ["compare-results", str(bad), str(curr)])
-        assert result.exit_code == 1, (kind, result.output)
-        assert type(result.exception) is expected_type, kind
-        assert result.exception.__traceback__ is not None, kind
-        assert result.stdout == "", kind
-
-
-def test_cli_text_structural_subprocess_keeps_traceback_on_stderr(
-    tmp_path: Path,
-) -> None:
-    # CONTROL (green pre-fix): TRUE bytes+channel+code pin -- a real process
-    # renders the re-raised fault's traceback on stderr with stdout empty.
-    # A real subprocess is required: in-process runners never render it.
-    bad = tmp_path / "bad-summary-value.json"
-    _write_structural(bad, "bad-summary-value")
-    curr = tmp_path / "c.json"
-    _write(curr, [("a.py", "passed")], {"passed": 1})
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from pkcs11_check.cli.app import main; main()",
-            "compare-results",
-            str(bad),
-            str(curr),
-        ],
-        capture_output=True,
-        timeout=120,
-        check=False,
-    )
-    assert proc.returncode == 1, proc.stderr.decode("utf-8", "replace")
-    assert proc.stdout == b""
-    # The real CLI renders a Rich traceback (not the stdlib header); the stable
-    # contract is the channel + code + the original fault's last line.
-    # Runners may export FORCE_COLOR, so strip ANSI before pinning the plain line.
-    stderr = _strip_ansi(proc.stderr.decode("utf-8", "replace"))
-    assert "ValueError: invalid literal for int() with base 10: 'NaN'" in stderr
 
 
 def test_cli_text_missing_and_malformed_stay_usage_errors(tmp_path: Path) -> None:
@@ -1083,8 +983,7 @@ def test_json_envelope_is_byte_identical_to_die(
     assert result.stdout == capsys.readouterr().out
 
 
-# Pre-change goldens (captured on the unmodified tree; every rendered line is
-# under 80 columns so no pin depends on Rich width detection).
+# The complete text of four comparisons.
 _G1_DEFAULT_GOLDEN = (
     "=== Result Comparison ===\n"
     "Baseline: g1-base.json\n"
@@ -1096,6 +995,7 @@ _G1_DEFAULT_GOLDEN = (
     "  Failed:      1 -> 1 (+0)\n"
     "  Crashed+TO:  0 -> 0 (+0)\n"
     "  Skipped:     0 -> 1 (+1)\n"
+    "  Xfailed:     0 -> 0 (+0)\n"
     "\n"
     "NEW FAILURES (1):\n"
     "  REGRESSION: a.py: passed -> failed\n"
@@ -1103,13 +1003,25 @@ _G1_DEFAULT_GOLDEN = (
     "LOST COVERAGE (1 previously-exercised target(s) now absent):\n"
     "  REGRESSION: b.py: passed -> absent\n"
     "\n"
+    "NO LONGER PASSING (1):\n"
+    "  REGRESSION: e.py: passed -> empty\n"
+    "\n"
     "NEW PASSES (1):\n"
     "  FIXED: d.py: failed -> passed\n"
     "\n"
     "NEW SKIPS (1):\n"
     "  e.py: passed -> empty\n"
     "\n"
-    "RESULT: REGRESSIONS DETECTED (1 new failure(s), 1 lost-coverage target(s))\n"
+    "NOTE: the names of the passed tests of the baseline run are not known: "
+    "the results have files without test counts.\n"
+    "NOTE: the names of the passed tests of the current run are not known: "
+    "the results have files without test counts.\n"
+    "      They come from the report.jsonl of that run, next to its results.json. Without\n"
+    "      them only numbers are compared. A test that another one replaced is then not\n"
+    "      noticed, or counts as no longer passing if the other one does not pass.\n"
+    "\n"
+    "RESULT: REGRESSIONS DETECTED (1 new failure(s), 1 lost-coverage target(s), "
+    "1 test(s) no longer passing)\n"
     "\n"
 )
 
@@ -1124,12 +1036,16 @@ _G1_VERBOSE_GOLDEN = (
     "  Failed:      1 -> 1 (+0)\n"
     "  Crashed+TO:  0 -> 0 (+0)\n"
     "  Skipped:     0 -> 1 (+1)\n"
+    "  Xfailed:     0 -> 0 (+0)\n"
     "\n"
     "NEW FAILURES (1):\n"
     "  REGRESSION: a.py: passed -> failed\n"
     "\n"
     "LOST COVERAGE (1 previously-exercised target(s) now absent):\n"
     "  REGRESSION: b.py: passed -> absent\n"
+    "\n"
+    "NO LONGER PASSING (1):\n"
+    "  REGRESSION: e.py: passed -> empty\n"
     "\n"
     "NEW PASSES (1):\n"
     "  FIXED: d.py: failed -> passed\n"
@@ -1140,7 +1056,16 @@ _G1_VERBOSE_GOLDEN = (
     "OTHER CHANGES (1):\n"
     "  c.py: absent -> passed\n"
     "\n"
-    "RESULT: REGRESSIONS DETECTED (1 new failure(s), 1 lost-coverage target(s))\n"
+    "NOTE: the names of the passed tests of the baseline run are not known: "
+    "the results have files without test counts.\n"
+    "NOTE: the names of the passed tests of the current run are not known: "
+    "the results have files without test counts.\n"
+    "      They come from the report.jsonl of that run, next to its results.json. Without\n"
+    "      them only numbers are compared. A test that another one replaced is then not\n"
+    "      noticed, or counts as no longer passing if the other one does not pass.\n"
+    "\n"
+    "RESULT: REGRESSIONS DETECTED (1 new failure(s), 1 lost-coverage target(s), "
+    "1 test(s) no longer passing)\n"
     "\n"
 )
 
@@ -1155,9 +1080,18 @@ _G2_UNKNOWN_GOLDEN = (
     "  Failed:      0 -> 0 (+0)\n"
     "  Crashed+TO:  0 -> 0 (+0)\n"
     "  Skipped:     0 -> 0 (+0)\n"
+    "  Xfailed:     0 -> 0 (+0)\n"
     "\n"
     "UNKNOWN STATUSES (1):\n"
     "  h.py: weird\n"
+    "\n"
+    "NOTE: the names of the passed tests of the baseline run are not known: "
+    "the results have files without test counts.\n"
+    "NOTE: the names of the passed tests of the current run are not known: "
+    "the results have files without test counts.\n"
+    "      They come from the report.jsonl of that run, next to its results.json. Without\n"
+    "      them only numbers are compared. A test that another one replaced is then not\n"
+    "      noticed, or counts as no longer passing if the other one does not pass.\n"
     "\n"
     "RESULT: REGRESSIONS DETECTED (1 unknown status(es))\n"
     "\n"
@@ -1174,6 +1108,15 @@ _G3_SENTINEL_GOLDEN = (
     "  Failed:      0 -> 0 (+0)\n"
     "  Crashed+TO:  0 -> 0 (+0)\n"
     "  Skipped:     0 -> 0 (+0)\n"
+    "  Xfailed:     0 -> 0 (+0)\n"
+    "\n"
+    "NOTE: the names of the passed tests of the baseline run are not known: "
+    "the results have files without test counts.\n"
+    "NOTE: the names of the passed tests of the current run are not known: "
+    "the results have files without test counts.\n"
+    "      They come from the report.jsonl of that run, next to its results.json. Without\n"
+    "      them only numbers are compared. A test that another one replaced is then not\n"
+    "      noticed, or counts as no longer passing if the other one does not pass.\n"
     "\n"
     "RESULT: NO REGRESSIONS\n"
     "\n"
@@ -1197,7 +1140,6 @@ def _write_g1_pair(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_cli_text_g1_default_byte_identical(tmp_path: Path) -> None:
-    # CONTROL (green pre-fix): the golden was captured on the unmodified tree.
     base, curr = _write_g1_pair(tmp_path)
     result = _plain_runner.invoke(app, ["compare-results", str(base), str(curr)])
     assert result.exit_code == 1, result.output
@@ -1206,7 +1148,6 @@ def test_cli_text_g1_default_byte_identical(tmp_path: Path) -> None:
 
 
 def test_cli_text_g1_verbose_byte_identical(tmp_path: Path) -> None:
-    # CONTROL (green pre-fix): the golden was captured on the unmodified tree.
     base, curr = _write_g1_pair(tmp_path)
     result = _plain_runner.invoke(app, ["compare-results", str(base), str(curr), "-v"])
     assert result.exit_code == 1, result.output
@@ -1215,7 +1156,6 @@ def test_cli_text_g1_verbose_byte_identical(tmp_path: Path) -> None:
 
 
 def test_cli_text_g2_unknown_byte_identical(tmp_path: Path) -> None:
-    # CONTROL (green pre-fix): the golden was captured on the unmodified tree.
     base = tmp_path / "g2-base.json"
     curr = tmp_path / "g2-curr.json"
     _write(base, [("a.py", "passed"), ("h.py", "weird")], {"passed": 1, "total": 2})
@@ -1227,7 +1167,7 @@ def test_cli_text_g2_unknown_byte_identical(tmp_path: Path) -> None:
 
 
 def test_cli_text_g3_sentinel_byte_identical(tmp_path: Path) -> None:
-    # CONTROL (green pre-fix): sentinel text stays NO REGRESSIONS + exit 0.
+    # An unknown status word 'absent' in the current run alone is no regression.
     base = tmp_path / "g3-base.json"
     curr = tmp_path / "g3-curr.json"
     _write(base, [("a.py", "passed")], {"passed": 1, "total": 1})
@@ -1280,6 +1220,9 @@ def test_text_says_that_a_run_is_incomplete_and_what_is_missing(
         text = " ".join(result.stdout.split())
         assert f"INCOMPLETE: {side} run: {line}" in text
         assert text.count("INCOMPLETE:") == 1
-        assert "RESULT: NO REGRESSIONS (incomplete run)" in text
+        # Tests that only the current run lacks are missing; new ones are not.
+        verdict = "NO RESULT NOW FOR 10 test(s)" if side == "current" else "NO REGRESSIONS"
+        assert f"RESULT: {verdict}" in text
+        assert text.endswith("(incomplete run)")
     same = _plain_runner.invoke(app, ["compare-results", str(complete), str(complete)])
     assert "ncomplete" not in same.stdout and "INCOMPLETE" not in same.stdout

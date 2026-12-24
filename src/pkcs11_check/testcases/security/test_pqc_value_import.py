@@ -156,6 +156,15 @@ def _judge(
         "operation": "C_CreateObject",
         "mechanism": mechanism,
     }
+    if "wrong_output" in facts:
+        function, size = facts["wrong_output"]
+        classify(
+            "wrong_result",
+            kind="crypto",
+            summary=f"{label}: {function} with a right key gave {size} bytes, "
+            f"not the length of {param_set}",
+            **{**where, "operation": function},
+        )
     failed_rv = facts.get("control_failed_rv")
     if failed_rv is not None:
         if "control_rv" not in facts:

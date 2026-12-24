@@ -49,7 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKM_CHACHA20_KEY_GEN,
     CKR_OK,
 )
-from pkcs11_check.testcases._probes._emit import cleanup_guard, emit_harness_error
+from pkcs11_check.testcases._probes._emit import cleanup_guard, emit_harness_error, emit_setup_xfail
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases.conftest import AES_KEYGEN_RUNTIME_REJECT_RVS
 from pkcs11_check.testcases.security._boundary_values import OVERSIZE_WRITE_LEN, PROBE_OFFSET
@@ -170,7 +170,7 @@ def _run_oracle(
     """
     init_rv = getattr(raw, init_fn)(sh, ctypes.byref(mech), key)
     if init_rv != CKR_OK:
-        print(f"SETUP_XFAIL:{init_fn} not operational: {ckr_name(init_rv)}")
+        emit_setup_xfail(init_fn, init_rv, f"{init_fn} not operational")
         raise _SetupXfailError()
 
     # Oversize demand-zero input + output buffers.  For 1:1 stream ciphers the

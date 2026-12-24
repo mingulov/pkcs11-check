@@ -22,13 +22,16 @@ def unit_journal_slug(unit: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", unit) or "unit"
 
 
-def summarize_crash_journals(journal_dir: Path) -> list[dict[str, Any]]:
-    """One entry per journal that ended mid-call (a crash/kill), newest call kept.
+def summarize_crash_journals(
+    journal_dir: Path, unreadable: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """One entry per journal that ended mid-call (a crash, hang or kill), newest call kept.
 
     A journal whose calls all completed (every ``call`` has a matching ``ret``)
     is a clean run and is skipped. For a crashed one, the unmatched trailing
     ``call`` is the crash payload; we return it plus the journal's name and path
     (so the caller can show a relative link). Sorted by filename for stable output.
+    ``unreadable`` gets the name of each journal that could not be read, with the reason.
     """
     out: list[dict[str, Any]] = []
     if not journal_dir.is_dir():
@@ -36,7 +39,9 @@ def summarize_crash_journals(journal_dir: Path) -> list[dict[str, Any]]:
     for path in sorted(journal_dir.glob("*.jsonl")):
         try:
             _completed, last_incomplete = read_crash_journal(path)
-        except OSError:
+        except (OSError, ValueError, AttributeError, RecursionError) as exc:
+            if unreadable is not None:
+                unreadable.append(f"{path.name}: {exc}")
             continue
         if last_incomplete is None:
             continue  # journal completed cleanly -- no crash recorded here

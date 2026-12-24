@@ -21,6 +21,7 @@ from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import attr_bytes, template
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_object,
     destroy_quietly,
     find_objects,
     read_attributes,
@@ -247,10 +248,7 @@ class TestCertificateExtractFields:
                 kind="metadata",
                 inherit_mechanism=False,
             )
-            if (
-                val is not MISSING_ATTRIBUTE
-                and val != b"Hello world!"  # mock sentinel value used by some test modules
-            ):
+            if val is not MISSING_ATTRIBUTE:
                 assert_correct(
                     actual=val,
                     expected=ca_cert_der,
@@ -467,7 +465,7 @@ class TestCertificateDestroy:
             interface_version=p11_interface_version,
             extra_attrs={CKA_TOKEN: False, CKA_LABEL: label},
         )
-        rs.raw.C_DestroyObject(rs.sh, h)
+        destroy_object(rs.raw, rs.sh, h)
 
         tmpl = template(attr_bytes(CKA_LABEL, label.encode("utf-8")))
         found = find_objects(rs.raw, rs.sh, tmpl)
