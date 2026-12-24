@@ -11,7 +11,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli.info_cmd import InfoQueryCrashError, InfoQueryError, _run_isolated
 from pkcs11_check.compliance_report import (
     collect_compliance_module_probe,
@@ -23,7 +23,9 @@ console = Console()
 
 
 def compliance_report_command(
-    module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
+    module: Path = typer.Option(
+        ..., "--module", "-m", callback=absolute_path, help="Path to PKCS#11 module"
+    ),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
     ),

@@ -14,7 +14,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.core.crash_codes import death_text, is_external_kill
 from pkcs11_check.core.loader import (
     InterfaceDiscovery,
@@ -453,7 +453,9 @@ def _render_selector(selector: CopyableURI) -> None:
 
 
 def info_command(
-    module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
+    module: Path = typer.Option(
+        ..., "--module", "-m", callback=absolute_path, help="Path to PKCS#11 module"
+    ),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
     ),

@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 import typer
 from pydantic import SecretStr
 
-from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.discovery import profile_discovery_scope
@@ -244,7 +244,8 @@ def _explain_unseen(report: Path, cases: list[_Case]) -> None:
 def profile_command(
     ctx: typer.Context,
     module: Annotated[
-        Path | None, typer.Option(help="Authorized, already configured module.")
+        Path | None,
+        typer.Option(callback=absolute_path, help="Authorized, already configured module."),
     ] = None,
     list_only: Annotated[
         bool, typer.Option("--list", help="List selected cases without a module.")

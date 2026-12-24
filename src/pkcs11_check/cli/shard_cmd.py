@@ -24,7 +24,7 @@ import typer
 from rich.console import Console
 
 from pkcs11_check import __version__ as _package_version
-from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
+from pkcs11_check.cli._choices import InterfaceChoice, absolute_path, slow_selection_conflict
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import (
     _build_list_selection_args,
@@ -158,7 +158,11 @@ def shard_units_command(
     skip_slow: bool = typer.Option(False, "--skip-slow", help="Exclude slow tests"),
     only_slow: bool = typer.Option(False, "--only-slow", help="Only slow tests"),
     module: Path | None = typer.Option(
-        None, "--module", "-m", help="As in list-tests, collect mechanism-driven variants too."
+        None,
+        "--module",
+        "-m",
+        callback=absolute_path,
+        help="As in list-tests, collect mechanism-driven variants too.",
     ),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
@@ -824,7 +828,9 @@ def plan_shards_command(
     ignore_disabled_tests: bool = typer.Option(
         False, "--ignore-disabled-tests", help="Do not apply the disabled baseline"
     ),
-    module: Path = typer.Option(..., "--module", help="PKCS#11 module under test"),
+    module: Path = typer.Option(
+        ..., "--module", callback=absolute_path, help="PKCS#11 module under test"
+    ),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
     ),

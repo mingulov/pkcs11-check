@@ -12,7 +12,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
-from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
+from pkcs11_check.cli._choices import InterfaceChoice, absolute_path, slow_selection_conflict
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
     _build_list_selection_args,
@@ -99,7 +99,11 @@ def list_tests_command(
     skip_slow: bool = typer.Option(False, "--skip-slow", help="Exclude slow tests"),
     only_slow: bool = typer.Option(False, "--only-slow", help="Only slow tests"),
     module: Path | None = typer.Option(
-        None, "--module", "-m", help="Optional module: enumerate mechanism-driven variants too"
+        None,
+        "--module",
+        "-m",
+        callback=absolute_path,
+        help="Optional module: enumerate mechanism-driven variants too",
     ),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"

@@ -8,6 +8,7 @@ import os
 import sys
 from collections import Counter, defaultdict, deque
 from ctypes import byref, c_void_p, cast
+from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core._jsonl_append import JsonlAppender
@@ -760,6 +761,9 @@ class RawPKCS11:
         if interface not in _SUPPORTED_INTERFACES:
             msg = f"Unknown interface {interface!r}; must be one of {_SUPPORTED_INTERFACES}"
             raise ValueError(msg)
+        # The system loader searches its own folders for a bare file name and may find
+        # another module there, which would then get the PIN.
+        lib_path = str(Path(lib_path).absolute())
         self.library_path = lib_path
         directory = _windows_dll_directory(lib_path)
         if directory is not None and sys.platform == "win32":

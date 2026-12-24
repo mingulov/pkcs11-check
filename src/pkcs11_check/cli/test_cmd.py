@@ -27,7 +27,7 @@ from rich.table import Table
 
 from pkcs11_check import provenance as provenance_mod
 from pkcs11_check.cli import _supervise
-from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
+from pkcs11_check.cli._choices import InterfaceChoice, absolute_path, slow_selection_conflict
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
@@ -5116,7 +5116,9 @@ def _run_planned_shard(
 
 def test_command(
     ctx: typer.Context,
-    module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
+    module: Path = typer.Option(
+        ..., "--module", "-m", callback=absolute_path, help="Path to PKCS#11 module"
+    ),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
     ),
