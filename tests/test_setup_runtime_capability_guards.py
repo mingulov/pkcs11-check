@@ -2904,7 +2904,9 @@ def test_surface_audit_xfail_when_advertised_aes_keygen_rejects_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
-    monkeypatch.setattr(test_surface_audit, "get_mechanism_info", lambda *_a, **_k: {})
+    monkeypatch.setattr(
+        test_surface_audit, "get_mechanism_info", lambda *_a, **_k: {"max_key_size": 32}
+    )
     rs = SimpleNamespace(
         raw=object(),
         sh=1,

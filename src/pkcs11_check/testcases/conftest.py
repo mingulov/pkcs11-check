@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
@@ -25,6 +26,7 @@ from pkcs11_check.raw.rv import (
     ckr_name,
     expect_rv,
     is_standard_ckr,
+    is_undefined_ckr,
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
@@ -564,6 +566,70 @@ def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = No
     finally:
         if key:
             destroy_quietly(rs.raw, rs.sh, key)
+
+
+def has_function(rs: Any, function: str) -> bool:
+    """Whether the function table of the module has ``function``."""
+    names = getattr(rs.raw, "available_function_names", None)
+    return not callable(names) or function in names()
+
+
+def skip_without_function(rs: Any, function: str, mechanism: Any = None, flag: int = 0) -> NoReturn:
+    """Skip because ``function`` is not implemented, unless the token offers it.
+
+    ``flag`` is the CKF_ flag of C_GetMechanismInfo that promises ``function`` for
+    ``mechanism``. A token that sets it contradicts itself. Only a function table too old to
+    have the function at all proves nothing about the token.
+    """
+    from pkcs11_check import classification as C
+    from pkcs11_check.raw.api import ckm_name
+
+    tabled = getattr(rs.raw, "selected_function_list_names", None)
+    too_old = callable(tabled) and function not in tabled() and not has_function(rs, function)
+    if flag and not too_old and rs.has_mechanism_flag(mechanism, int(flag)):
+        name = ckm_name(int(mechanism))
+        C.xfail_as(
+            "not_operational",
+            label=f"{function} with {name}",
+            operation=function,
+            mechanism=name,
+            summary=f"{function} is not implemented, but C_GetMechanismInfo offers it for {name}",
+        )
+    pytest.skip(f"{function} not supported by this module")
+
+
+def skip_without_dual_operations(raw: Any, slot_id: int, function: str, why: str) -> None:
+    """Skip after ``function`` was refused, unless the token has CKF_DUAL_CRYPTO_OPERATIONS.
+
+    A session need not do two operations at once; a token that does says so with this flag.
+    """
+    from ctypes import byref
+
+    from pkcs11_check.raw.types_std import CK_TOKEN_INFO, CKF_DUAL_CRYPTO_OPERATIONS
+
+    info = CK_TOKEN_INFO()
+    expect_rv(raw.C_GetTokenInfo(slot_id, byref(info)), CKR_OK, operation="C_GetTokenInfo")
+    if not info.flags & CKF_DUAL_CRYPTO_OPERATIONS:
+        pytest.skip(
+            f"{function} {why}: the token does not do two operations at once, and has no "
+            "CKF_DUAL_CRYPTO_OPERATIONS"
+        )
+
+
+@contextmanager
+def skip_if_not_implemented(
+    rs: Any = None, function: str = "", mechanism: Any = None, flag: int = 0
+) -> Iterator[None]:
+    """Skip if a recipe finds that the module does not have an optional function.
+
+    With ``function`` and its ``flag`` see :func:`skip_without_function`.
+    """
+    try:
+        yield
+    except NotImplementedError as exc:
+        if function:
+            skip_without_function(rs, function, mechanism, flag)
+        pytest.skip(str(exc))
 
 
 def require_mechanism_or_skip(session: Any, name: str) -> None:
@@ -1221,6 +1287,7 @@ def skip_if_token_write_protected(raw: Any, slot_id: int) -> None:
     info = CK_TOKEN_INFO()
     rv = raw.C_GetTokenInfo(slot_id, byref(info))
     if rv != CKR_OK:
+        classify_refusal(rv, label="C_GetTokenInfo of the token", operation="C_GetTokenInfo")
         return  # Can't determine, let the test try
     if info.flags & CKF_WRITE_PROTECTED:
         pytest.skip("Token is write-protected -- cannot create token objects")
@@ -1475,6 +1542,10 @@ def classify_negative_rv(
         C.raise_for_record(record)
 
 
+#: A length query "may somewhat exceed" the size of the output "but should not exceed it by a
+#: large amount" (PKCS#11 v3.2 section 5.2). The standard gives no number; this is ours.
+MAX_QUERY_EXCESS = 1024
+
 # Errors of the module itself: none of them says anything about the request.
 _MODULE_FAULT_RVS = (
     CKR_CRYPTOKI_NOT_INITIALIZED,
@@ -1498,7 +1569,59 @@ AEAD_CHANGED_DATA_RVS = (
 
 def is_refusal_without_a_reason(rv: int) -> bool:
     """An undefined code, or an error of the module: no sign that a change was detected."""
-    return rv in _MODULE_FAULT_RVS or not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv))
+    return rv in _MODULE_FAULT_RVS or is_undefined_ckr(rv)
+
+
+def classify_refusal(
+    rv: int,
+    expected_rvs: tuple[Any, ...] | set[Any] | frozenset[Any] = (),
+    *,
+    label: str,
+    allow_ok: bool = False,
+    kind: str | None = None,
+    operation: str | None = None,
+    mechanism: str | None = None,
+) -> None:
+    """Judge a call that had to be refused, where the exact code is not the question.
+
+    Every defined code that can be about the request passes. ``CKR_OK``, an undefined code
+    and an error of the module itself go to :func:`classify_negative_rv`.
+    """
+    if rv == CKR_OK or is_refusal_without_a_reason(rv):
+        classify_negative_rv(
+            rv,
+            expected_rvs,
+            label=label,
+            allow_ok=allow_ok,
+            kind=kind,
+            operation=operation,
+            mechanism=mechanism,
+        )
+
+
+def skip_refused(
+    rv: int, reason: str, *, label: str, operation: str, mechanism: str | None = None
+) -> NoReturn:
+    """Skip because a request that a token may refuse was refused, or the test cannot go on.
+
+    That needs a code that can be about the request. An undefined code is a failure, and an
+    error of the module itself is an expected failure: neither shows a missing feature.
+    """
+    from pkcs11_check import classification as C
+
+    if rv != CKR_OK and is_refusal_without_a_reason(rv):
+        # The collector turns an undefined code into a failure.
+        C.classify(
+            "not_operational",
+            label=label,
+            operation=operation,
+            mechanism=mechanism,
+            inherit_mechanism=mechanism is not None,
+            actual=rv,
+            summary=f"{label}: {operation} returned {ckr_name(rv)}, which is no refusal of "
+            "the request",
+        )
+    pytest.skip(reason)
 
 
 def assert_no_module_fault(rv: int, label: str) -> None:

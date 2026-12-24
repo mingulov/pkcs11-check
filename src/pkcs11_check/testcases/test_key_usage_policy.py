@@ -90,6 +90,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
     assert_correct,
+    classify_refusal,
     gen_rsa_keypair_or_xfail,
     import_secret_key_negotiated,
     require_operational_aes_keygen,
@@ -234,12 +235,16 @@ def _raw_rsa_sign(rs: Any, key: int, mech: Any, data: bytes, size: int) -> bytes
 
     A key accepted by C_SignInit and then refused by C_Sign is noted.
     """
-    if rs.raw.C_SignInit(rs.sh, mech.byref(), key) != CKR_OK:
+    label = "a raw RSA signature with the sign-only key"
+    rv = rs.raw.C_SignInit(rs.sh, mech.byref(), key)
+    if rv != CKR_OK:
+        classify_refusal(rv, label=label, operation="C_SignInit", mechanism="CKM_RSA_X_509")
         return None
     block = to_ubyte_buf(data)
     out, length = (ctypes.c_ubyte * size)(), CK_ULONG(size)
     rv = rs.raw.C_Sign(rs.sh, block, len(data), out, byref(length))
     if rv != CKR_OK:
+        classify_refusal(rv, label=label, operation="C_Sign", mechanism="CKM_RSA_X_509")
         compliance.note(
             "C_SignInit(CKM_RSA_X_509) accepted the sign-only key and C_Sign then refused "
             f"with {ckr_name(rv)}",

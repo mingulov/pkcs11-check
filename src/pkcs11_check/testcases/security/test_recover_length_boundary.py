@@ -10,13 +10,16 @@ from pkcs11_check import compliance
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel
 from pkcs11_check.raw.types_std import (
+    CKF_SIGN_RECOVER,
+    CKF_VERIFY_RECOVER,
+    CKM_RSA_X_509,
     CKR_BUFFER_TOO_SMALL,
     CKR_DATA_LEN_RANGE,
     CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.conftest import classify_negative_rv, skip_without_function
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
@@ -49,15 +52,17 @@ def _parse_output_value(output: str, prefix: str) -> int:
     raise AssertionError(f"Missing {prefix!r} line in subprocess output: {output[-300:]}")
 
 
-def _skip_if_recover_init_not_supported(stdout: str) -> None:
+def _skip_if_recover_init_not_supported(rs: Any, stdout: str, flag: int) -> None:
     """Skip when the child probe hit CKR_FUNCTION_NOT_SUPPORTED at C_SignRecoverInit /
-    C_VerifyRecoverInit (see _probes/recover_length.py -- capability absence, not a
-    deviation) before racing into assert_subprocess_no_crash, which only recognizes
+    C_VerifyRecoverInit (see _probes/recover_length.py -- capability absence unless
+    the token sets the flag) before racing into assert_subprocess_no_crash, which only recognizes
     SETUP_XFAIL and would otherwise treat the missing CKR: line as a harness error.
     """
     for line in stdout.splitlines():
         if line.startswith("SKIP:"):
-            pytest.skip(line.removeprefix("SKIP:").strip())
+            verify = flag == CKF_VERIFY_RECOVER
+            function = "C_VerifyRecoverInit" if verify else "C_SignRecoverInit"
+            skip_without_function(rs, function, CKM_RSA_X_509, flag)
 
 
 class TestRecoverInputLengthBoundary:
@@ -90,7 +95,7 @@ class TestRecoverInputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(result.stdout)
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_SIGN_RECOVER)
         assert_subprocess_no_crash(
             result.returncode,
             result.stdout,
@@ -131,7 +136,7 @@ class TestRecoverInputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(result.stdout)
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
         assert_subprocess_no_crash(
             result.returncode,
             result.stdout,
@@ -182,7 +187,7 @@ class TestRecoverOutputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(result.stdout)
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
         assert_subprocess_no_crash(
             result.returncode,
             result.stdout,
@@ -223,7 +228,7 @@ class TestRecoverOutputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(result.stdout)
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
         if handle_child_provider_finding(
             result.returncode,
             result.stdout,
@@ -300,7 +305,7 @@ class TestRecoverOutputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(result.stdout)
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_SIGN_RECOVER)
         if handle_child_provider_finding(
             result.returncode,
             result.stdout,

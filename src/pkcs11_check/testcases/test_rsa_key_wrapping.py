@@ -23,7 +23,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.recipes import (
     wrap_key as wrap_key_recipe,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -55,6 +55,7 @@ from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_policy_enforcement,
+    classify_refusal,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     reject_or_classify,
@@ -771,16 +772,12 @@ class TestSensitiveExtractableWrap:
             try:
                 wrap_key_recipe(rs.raw, rs.sh, wrapping_key, target, CKM_AES_KEY_WRAP)
             except CkrAssertionError as exc:
-                if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
-                    reject_or_classify(
-                        exc,
-                        (),
-                        label=(
-                            "C_WrapKey refusal for CKA_SENSITIVE=True, "
-                            "CKA_EXTRACTABLE=True via CKM_AES_KEY_WRAP"
-                        ),
-                        kind="policy",
-                    )
+                classify_refusal(
+                    exc.rv,
+                    label="C_WrapKey of a key with CKA_SENSITIVE=True, CKA_EXTRACTABLE=True",
+                    operation="C_WrapKey",
+                    mechanism="CKM_AES_KEY_WRAP",
+                )
                 # Module refused to wrap a sensitive-but-extractable key.
                 # This is overly restrictive but not a security violation --
                 # note only for a typed standard/vendor clean refusal.

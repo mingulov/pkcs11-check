@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases.conftest import is_refusal_without_a_reason, skip_refused
 
 _KEY_TYPES = {"generic_secret": CKK_GENERIC_SECRET, "aes": CKK_AES}
 _AES_MECHANISMS = (
@@ -165,6 +166,12 @@ def _answer(rs: Any, key_type: int, length: int | None) -> int:
     return rv
 
 
+def _skip_if_refused_anyway(label: str, reason: str, *codes: int) -> None:
+    """Skip, but an error of the module among ``codes`` is reported."""
+    worst = next(filter(is_refusal_without_a_reason, codes), codes[0])
+    skip_refused(worst, reason, label=label, operation="C_CreateObject")
+
+
 def _judge_refusal(label: str, rv: int, allowed: frozenset[int]) -> None:
     """The only difference to an accepted template is the length, so the code must fit."""
     if rv not in allowed:
@@ -229,8 +236,11 @@ def test_create_with_the_true_value_len(p11_raw_session: Any, name: str) -> None
         _judge_key(_read_and_destroy(rs, handle, label), label)
         note(f"{label} was accepted", ComplianceLevel.NOT_RECOMMENDED, _REF)
         return
-    if _answer(rs, key_type, None) != CKR_OK:
-        pytest.skip("the module refuses this key without CKA_VALUE_LEN too")
+    other = _answer(rs, key_type, None)
+    if other != CKR_OK:
+        _skip_if_refused_anyway(
+            label, "the module refuses this key without CKA_VALUE_LEN too", rv, other
+        )
     _judge_refusal(label, rv, _REFUSES_LENGTH)
 
 
@@ -252,6 +262,9 @@ def test_create_with_a_false_value_len(p11_raw_session: Any, name: str) -> None:
             summary=f"{label} was accepted; the wrong length was ignored",
             **_COMMON,
         )
-    if CKR_OK not in (_answer(rs, key_type, None), _answer(rs, key_type, len(_VALUE))):
-        pytest.skip("the module refuses this key without a false length too")
+    others = (_answer(rs, key_type, None), _answer(rs, key_type, len(_VALUE)))
+    if CKR_OK not in others:
+        _skip_if_refused_anyway(
+            label, "the module refuses this key without a false length too", rv, *others
+        )
     _judge_refusal(label, rv, _REFUSES_FALSE_LENGTH)

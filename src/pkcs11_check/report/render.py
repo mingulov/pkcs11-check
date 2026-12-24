@@ -27,6 +27,7 @@ from typing import Any
 from pkcs11_check.classification import HARNESS_REASONS
 from pkcs11_check.core.report_log import F11_CONTRACT_VERSION
 from pkcs11_check.provenance import data_commit
+from pkcs11_check.raw.rv import is_vendor_defined_ckr
 from pkcs11_check.report import health
 from pkcs11_check.report.capability import in_range_counts, render_capability_gaps
 from pkcs11_check.report.sanitize import sanitize_line, summarize_crash, truncate_ckr_list
@@ -367,14 +368,32 @@ def _sanctioned_line(sanctioned_groups: list[dict[str, Any]], total: int) -> str
     return f"- compliance: {total} sanctioned refusals (by observed code: {breakdown})"
 
 
+def _vendor_code_line(groups: list[dict[str, Any]]) -> str | None:
+    """How often each function answered with which vendor-defined code."""
+    seen: Counter[tuple[str, str]] = Counter()
+    for group in groups:
+        code = str(group.get("actual_ckr") or "")
+        if re.fullmatch(r"0x[0-9a-f]{8,16}", code) and is_vendor_defined_ckr(int(code, 16)):
+            seen[str(group.get("operation") or "unrecorded function"), code] += int(
+                group.get("count", 0)
+            )
+    if not seen:
+        return None
+    listed = ", ".join(f"{function} {code} x{n}" for (function, code), n in sorted(seen.items()))
+    return f"- vendor codes, meaning unknown to this framework: {listed}"
+
+
 def _appendix(groups: list[dict[str, Any]]) -> list[str]:
-    """``## appendix``: sanctioned-refusal compliance + migration backlog."""
+    """``## appendix``: sanctioned refusals, vendor codes and the migration backlog."""
     lines: list[str] = []
     sanctioned_groups = [g for g in groups if g.get("reason") == "sanctioned_refusal"]
     sanctioned = sum(int(g.get("count", 0)) for g in sanctioned_groups)
     unclassified = sum(int(g.get("count", 0)) for g in groups if g.get("reason") == "unclassified")
     if sanctioned:
         lines.append(_sanctioned_line(sanctioned_groups, sanctioned))
+    vendor_codes = _vendor_code_line(groups)
+    if vendor_codes is not None:
+        lines.append(vendor_codes)
     if unclassified:
         lines.append(
             f"- migration backlog: {unclassified} unclassified fail/xfail (framework debt)"

@@ -54,6 +54,7 @@ from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
     is_known_error,
+    skip_refused,
     xfail_if_known_ckr,
 )
 
@@ -247,8 +248,13 @@ class TestMLDSAKeyGeneration:
         except CkrAssertionError as exc:
             if not is_known_error(exc, _PQC_KEYGEN_REJECT_RVS):
                 raise
-            pytest.skip(f"Module does not support CKA_PARAMETER_SET={param_set:#x}")
-            raise  # unreachable
+            skip_refused(
+                exc.rv,
+                f"Module does not support CKA_PARAMETER_SET={param_set:#x}",
+                label=f"ML_DSA key pair with CKA_PARAMETER_SET={param_set:#x}",
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_ML_DSA_KEY_PAIR_GEN",
+            )
         try:
             assert pub != 0 and priv != 0
             _sign_or_xfail(rs, priv, CKM_ML_DSA)
@@ -526,8 +532,13 @@ class TestSLHDSAKeyGeneration:
         except CkrAssertionError as exc:
             if not is_known_error(exc, _PQC_KEYGEN_REJECT_RVS):
                 raise
-            pytest.skip(f"Module does not support CKA_PARAMETER_SET={param_set:#x}")
-            raise  # unreachable
+            skip_refused(
+                exc.rv,
+                f"Module does not support CKA_PARAMETER_SET={param_set:#x}",
+                label=f"SLH_DSA key pair with CKA_PARAMETER_SET={param_set:#x}",
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_SLH_DSA_KEY_PAIR_GEN",
+            )
         try:
             assert pub != 0 and priv != 0
             _sign_or_xfail(rs, priv, CKM_SLH_DSA)

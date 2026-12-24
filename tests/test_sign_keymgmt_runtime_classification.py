@@ -10,6 +10,8 @@ import pytest
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_VALUE,
+    CKF_SIGN_RECOVER,
+    CKF_VERIFY_RECOVER,
     CKM_SHA384_RSA_PKCS,
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
@@ -194,14 +196,16 @@ def test_sign_recover_missing_result_is_incomplete(
         ),
     ],
 )
+@pytest.mark.parametrize("flags", [0, int(CKF_SIGN_RECOVER | CKF_VERIFY_RECOVER)])
 def test_sign_recover_function_not_supported_is_skip_not_deviation(
     monkeypatch: pytest.MonkeyPatch,
     method_name: str,
     probe_name: str,
     stdout: str,
+    flags: int,
 ) -> None:
     """A clean CKR_FUNCTION_NOT_SUPPORTED at C_SignRecoverInit/C_VerifyRecoverInit is
-    capability absence (skip), never a `not_operational` deviation record.
+    capability absence (skip), unless the token sets the flag that promises the function.
 
     ``pytest.raises(pytest.skip.Exception, ...)`` would let an uncaught
     ``pytest.xfail()``/``pytest.fail()`` (both distinct ``OutcomeException``
@@ -218,13 +222,20 @@ def test_sign_recover_function_not_supported_is_skip_not_deviation(
 
     from pkcs11_check.classification import get_records
 
+    monkeypatch.setattr(test_sign_recover, "get_mechanism_info", lambda *_a: {"flags": flags})
+    module = SimpleNamespace(
+        raw=SimpleNamespace(), get_slots=lambda **_k: [SimpleNamespace(slot_id=0)]
+    )
+    run = getattr(test_sign_recover.TestSignRecover(), method_name)
+    if flags:
+        with pytest.raises(pytest.xfail.Exception, match="is not implemented, but"):
+            run(config, module)
+        assert [record.reason for record in get_records()] == ["not_operational"]
+        return
     try:
-        getattr(test_sign_recover.TestSignRecover(), method_name)(
-            config,
-            SimpleNamespace(get_slots=lambda **_k: []),
-        )
+        run(config, module)
     except pytest.skip.Exception as exc:
-        assert "CKR_FUNCTION_NOT_SUPPORTED" in str(exc)
+        assert "not supported" in str(exc)
     except (pytest.xfail.Exception, pytest.fail.Exception) as exc:
         pytest.fail(f"{method_name}: clean CKR_FUNCTION_NOT_SUPPORTED must skip, not: {exc!r}")
     else:

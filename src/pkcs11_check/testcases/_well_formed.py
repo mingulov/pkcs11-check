@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import xfail_as
+from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import create_object, describe_request, destroy_quietly
@@ -42,6 +42,13 @@ from pkcs11_check.raw.types_std import (
     CKA_PUBLIC_EXPONENT,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_DECRYPT,
+    CKF_DIGEST,
+    CKF_ENCRYPT,
+    CKF_GENERATE,
+    CKF_GENERATE_KEY_PAIR,
+    CKF_SIGN,
+    CKF_VERIFY,
     CKK_AES,
     CKK_EC,
     CKK_RSA,
@@ -233,6 +240,55 @@ def skip_if_not_offered(rs: Any, rv: int, mechanism: int) -> None:
         name.removeprefix("CKM_")
     ):
         pytest.skip(f"{name} not supported, so its refusal shows nothing")
+
+
+#: The flag of C_GetMechanismInfo that offers the operation which a function starts.
+_INIT_FLAGS = {
+    "C_EncryptInit": CKF_ENCRYPT,
+    "C_DecryptInit": CKF_DECRYPT,
+    "C_DigestInit": CKF_DIGEST,
+    "C_SignInit": CKF_SIGN,
+    "C_VerifyInit": CKF_VERIFY,
+    "C_GenerateKey": CKF_GENERATE,
+    "C_GenerateKeyPair": CKF_GENERATE_KEY_PAIR,
+}
+
+
+def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
+    """Return if ``function`` accepted a valid request, else end the test with a verdict.
+
+    Only a token that does not offer the operation gets a skip. A defined code is an
+    expected failure, and an undefined one is a failure.
+    """
+    if rv == CKR_OK:
+        return
+    name = ckm_name(int(mechanism))
+    label = f"{function}({name}) with valid input"
+    if not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label=label,
+            operation=function,
+            mechanism=name,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{label} returned the undefined code {ckr_name(rv)}",
+        )
+    if rv not in _FAULTS and rv != CKR_GENERAL_ERROR:
+        skip_if_not_offered(rs, rv, mechanism)
+        listed = name.removeprefix("CKM_")
+        if not (rs.has_mechanism(listed) and rs.has_mechanism_flag(listed, _INIT_FLAGS[function])):
+            pytest.skip(f"the token does not offer {function} for {name}")
+    xfail_as(
+        "not_operational",
+        label=label,
+        operation=function,
+        mechanism=name,
+        expected=CKR_OK,
+        actual=rv,
+        summary=f"{label} was refused with {ckr_name(rv)}, so the test did not run",
+    )
 
 
 def require_mechanism(

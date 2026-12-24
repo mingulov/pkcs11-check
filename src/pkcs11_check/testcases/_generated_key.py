@@ -27,7 +27,7 @@ from pkcs11_check.raw.recipes import (
     pack_attrs,
     told_attribute,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_ALLOWED_MECHANISMS,
@@ -113,7 +113,7 @@ def import_refused(exc: BaseException) -> bool:
 
 def _note(rv: int) -> None:
     text = (
-        f"C_CreateObject refused a key that this test only needs ({ckr_name(rv)}): "
+        f"C_CreateObject refused a key that this test only needs ({refusal_name(rv)}): "
         "it used a generated key of the same type, size and attributes instead"
     )
     _note_once(text)
@@ -314,7 +314,7 @@ def secret_key_for_mechanism(
         else:
             if refused is not None:
                 _note_once(
-                    f"C_CreateObject refused CKA_ALLOWED_MECHANISMS ({ckr_name(refused.rv)}): "
+                    f"C_CreateObject refused CKA_ALLOWED_MECHANISMS ({refusal_name(refused.rv)}): "
                     "the test does not need the list and used a key without it"
                 )
             return key, value
