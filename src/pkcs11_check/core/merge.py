@@ -1176,6 +1176,25 @@ def _unusable_summary_reason(summary: Any, units: Any = None) -> str | None:
     return None
 
 
+#: Outcomes that are only ever counted from a test's own record. A crash, a timeout
+#: or an error can also be counted from the way a process ended.
+_RECORDED_OUTCOMES = ("passed", "failed", "skipped", "xfailed", "xpassed")
+
+
+def _lost_records(summary: Mapping[str, Any], report_path: Path) -> str | None:
+    """Say which counted tests the report log has no record of, or ``None``."""
+    with tempfile.TemporaryDirectory() as tmp:
+        logged = postprocess_jsonl_to_unified(report_path, Path(tmp) / "results.json")["summary"]
+    short = [
+        f"{logged.get(key, 0)} {key} tests (results.json counts {summary[key]})"
+        for key in _RECORDED_OUTCOMES
+        if summary.get(key, 0) > logged.get(key, 0)
+    ]
+    if not short:
+        return None
+    return f"report.jsonl has records for {', '.join(short)}: it is cut or damaged"
+
+
 def _load_shard_payload(
     shard_dir: Path,
     warnings: list[str],
@@ -1347,9 +1366,14 @@ def _load_shard_payload(
                 # F-013: valid results but no report stream — the merged JSONL and
                 # the coverage extracted from it will be short. Say so loudly and
                 # mark the payload incomplete (flows into the merged summary).
+                lost = None
                 if not report_path.exists():
+                    lost = "report.jsonl missing"
+                elif planned_payload is None and not salvaged:  # planned: bytes are hashed
+                    lost = _lost_records(data["summary"], report_path)
+                if lost is not None:
                     warnings.append(
-                        f"{shard_dir.name}: report.jsonl missing; merged JSONL, coverage, "
+                        f"{shard_dir.name}: {lost}; merged JSONL, coverage, "
                         "and quality evidence will be short"
                     )
                     summary = data.setdefault("summary", {})

@@ -760,3 +760,37 @@ def test_sidecar_recovery_refuses_to_overwrite_a_conflicting_batch_id() -> None:
         overwrite=True,
     )
     assert [u["selection_batch_id"] for u in same] == ["a" * 64, "a" * 64]
+
+
+@pytest.mark.parametrize("kept", [0, 1], ids=["empty", "cut-between-records"])
+def test_a_report_log_that_lost_records_is_named_and_not_a_complete_merge(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kept: int
+) -> None:
+    s0 = _make_shard(
+        tmp_path, "shard-0", results=True, jsonl=[_call("test_ok.py::test_a", "passed")][:kept]
+    )
+    report = json.loads((s0 / "results.json").read_text(encoding="utf-8"))
+    report["summary"].update(passed=2, total=2)
+    (s0 / "results.json").write_text(json.dumps(report), encoding="utf-8")
+
+    merged = merge_shard_dirs([s0], tmp_path / "out")
+
+    assert merged["summary"]["incomplete"] is True
+    assert merged["summary"]["passed"] == 2  # the counts of the shard stay
+    assert f"shard-0: report.jsonl has records for {kept} passed tests" in capsys.readouterr().err
+
+
+def test_outcomes_that_need_no_report_record_do_not_make_a_shard_incomplete(
+    tmp_path: Path,
+) -> None:
+    # A crash or an error can be counted from the end of a process, with no record.
+    s0 = _make_shard(
+        tmp_path, "shard-0", results=True, jsonl=[_call("test_ok.py::test_a", "passed")]
+    )
+    report = json.loads((s0 / "results.json").read_text(encoding="utf-8"))
+    report["summary"].update(crashed=1, error=1, total=3)
+    (s0 / "results.json").write_text(json.dumps(report), encoding="utf-8")
+
+    merged = merge_shard_dirs([s0], tmp_path / "out")
+
+    assert merged["summary"]["incomplete"] is False
