@@ -44,7 +44,11 @@ def _full_tag(monkeypatch: pytest.MonkeyPatch, answers: list[int]) -> int:
 def test_full_tag_refusal_is_followed_by_the_unchanged_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert _full_tag(monkeypatch, [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_OK]) == 2
+    try:
+        asked = _full_tag(monkeypatch, [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_OK])
+    except pytest.xfail.Exception as outcome:  # would only mark this meta-test xfail
+        pytest.fail(f"a correct module was not passed: {outcome}")
+    assert asked == 2
 
 
 def test_full_tag_module_that_refuses_everything_does_not_pass(
@@ -153,3 +157,89 @@ def test_full_tag_undefined_code_fails_even_if_every_decryption_gets_it(
 ) -> None:
     with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
         _full_tag(monkeypatch, [0x1234, 0x1234])
+
+
+class _StrictBuffers:
+    """A v2.40 module that wants room for the whole input, and has no C_SessionCancel.
+
+    CKR_BUFFER_TOO_SMALL keeps the decryption active, as the standard says.
+    """
+
+    def __init__(self, unchanged: bytes) -> None:
+        self.unchanged = unchanged
+        self.active = False
+        self.answers: list[int] = []
+
+    def C_DecryptInit(self, *_args: Any) -> int:  # noqa: N802
+        if self.active:
+            return int(ck.CKR_OPERATION_ACTIVE)
+        self.active = True
+        return int(ck.CKR_OK)
+
+    def C_Decrypt(self, _sh: Any, data: Any, size: int, _out: Any, out_len: Any) -> int:  # noqa: N802
+        if not self.active:
+            return int(ck.CKR_OPERATION_NOT_INITIALIZED)
+        room = out_len._obj
+        if room.value < size:
+            room.value = size
+            rv = ck.CKR_BUFFER_TOO_SMALL
+        else:
+            self.active = False
+            same = bytes(data) == self.unchanged
+            rv = ck.CKR_OK if same else ck.CKR_ENCRYPTED_DATA_INVALID
+        self.answers.append(int(rv))
+        return int(rv)
+
+
+def test_kwp_control_on_a_module_with_strict_buffers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _StrictBuffers(bytes(24))
+    monkeypatch.setattr(error_path_kwp, "gen_aes_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(error_path_kwp, "wrap_key_recipe", lambda *_a, **_k: bytes(24))
+    monkeypatch.setattr(error_path_kwp, "destroy_quietly", lambda *_a: None)
+    error_path_kwp._run_corrupted_unwrap(
+        SimpleNamespace(raw=module, sh=1),  # type: ignore[arg-type]
+        {"ckm_name": "CKM_AES_KEY_WRAP_KWP", "api": "decrypt", "corruption": "aiv"},
+    )
+    out = capsys.readouterr().out
+    assert f"decrypt_rv={int(ck.CKR_ENCRYPTED_DATA_INVALID)}\n" in out
+    assert "CONTROL_REFUSED" not in out
+    assert module.answers[-1] == ck.CKR_OK
+    assert not module.active
+
+
+def test_full_tag_control_on_a_module_with_strict_buffers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _StrictBuffers(bytes(48))
+    monkeypatch.setattr(test_parameter_validation, "encrypt_single", lambda *_a, **_k: bytes(48))
+    monkeypatch.setattr(test_parameter_validation, "gen_aes_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(test_parameter_validation, "destroy_quietly", lambda *_a: None)
+    rs = SimpleNamespace(raw=module, sh=1, has_mechanism=lambda _name: True)
+    probe = test_parameter_validation.TestGcmFullTagEnforcedOnVerify()
+    try:
+        probe.test_gcm_full_tag_enforced_on_verify(rs)
+    except pytest.xfail.Exception as outcome:  # would only mark this meta-test xfail
+        pytest.fail(f"a correct module was not passed: {outcome}")
+    assert module.answers == [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_OK]
+    assert not classification.get_records()
+
+
+def test_kwp_control_that_cannot_start_says_so(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _StrictBuffers(bytes(24))
+    monkeypatch.setattr(
+        module, "C_Decrypt", lambda *_a: int(ck.CKR_ENCRYPTED_DATA_INVALID)
+    )  # the refused decryption stays active for ever
+    monkeypatch.setattr(error_path_kwp, "gen_aes_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(error_path_kwp, "wrap_key_recipe", lambda *_a, **_k: bytes(24))
+    monkeypatch.setattr(error_path_kwp, "destroy_quietly", lambda *_a: None)
+    error_path_kwp._run_corrupted_unwrap(
+        SimpleNamespace(raw=module, sh=1),  # type: ignore[arg-type]
+        {"ckm_name": "CKM_AES_KEY_WRAP_KWP", "api": "decrypt", "corruption": "aiv"},
+    )
+    out = capsys.readouterr().out
+    assert "CONTROL_REFUSED:C_DecryptInit cannot start the control" in out
+    assert "refuses the unchanged" not in out

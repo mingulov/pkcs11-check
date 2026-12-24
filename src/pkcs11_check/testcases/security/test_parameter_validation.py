@@ -338,7 +338,8 @@ class TestGcmFullTagEnforcedOnVerify:
                     CKM_AES_GCM,
                     tampered,
                     mech_param=mech_dec,
-                    output_size_hint=len(pt),
+                    output_size_hint=len(ct) + 16,
+                    retry_on_buffer_too_small=True,
                 )
             except AssertionError as exc:
                 rv_on_reject = getattr(exc, "rv", None)
@@ -374,7 +375,8 @@ class TestGcmFullTagEnforcedOnVerify:
                         CKM_AES_GCM,
                         ct,
                         mech_param=mech_gcm(CKM_AES_GCM, iv, tag_bits=128),
-                        output_size_hint=len(pt),
+                        output_size_hint=len(ct) + 16,
+                        retry_on_buffer_too_small=True,
                     )
                 except CkrAssertionError as exc:
                     rv, function = exc.rv, exc.operation or function
