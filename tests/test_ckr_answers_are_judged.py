@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_RANDOM_NO_RNG,
 )
+from pkcs11_check.testcases import test_protocol_edge_cases
 from pkcs11_check.testcases._probes import (
     ckr_destructive,
     ckr_fault_inject,
@@ -38,6 +39,7 @@ from pkcs11_check.testcases._probes import (
     ckr_raw_buffer,
     ckr_raw_state,
     ckr_universal,
+    protocol_edge_cases,
     session,
 )
 from pkcs11_check.testcases._probes.runner import ProbeResult
@@ -115,6 +117,37 @@ def test_second_initialize(
 
     test = test_ckr_general.TestInitializeErrors().test_double_initialize
     assert _verdict(lambda: test(CONFIG)) == verdict
+
+
+@pytest.mark.parametrize(
+    ("answers", "verdict"),
+    [
+        ((0, int(CKR_CRYPTOKI_ALREADY_INITIALIZED)), "pass"),
+        ((0, int(CKR_OK)), "xfail"),
+        ((0, int(CKR_GENERAL_ERROR)), "xfail"),
+        ((0, VENDOR), "xfail"),
+        ((0, UNDEFINED), "fail"),
+        ((int(CKR_GENERAL_ERROR),), "xfail"),
+        ((UNDEFINED,), "fail"),
+    ],
+)
+def test_second_initialize_of_the_edge_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answers: tuple[int, ...],
+    verdict: str,
+) -> None:
+    module = _Answers(*answers)
+    raw = SimpleNamespace(
+        C_Initialize=lambda _args: module("C_Initialize"),
+        C_Finalize=lambda _reserved: module("C_Finalize"),
+    )
+    protocol_edge_cases._double_initialize(SimpleNamespace(raw=raw), {})  # type: ignore[arg-type]
+    _prints(monkeypatch, test_protocol_edge_cases, capsys.readouterr().out)
+
+    test = test_protocol_edge_cases.TestSpecAmbiguousCalls().test_double_initialize
+    assert _verdict(lambda: test(CONFIG)) == verdict
+    assert module.calls.count("C_Initialize") == len(answers)
 
 
 @pytest.mark.parametrize(

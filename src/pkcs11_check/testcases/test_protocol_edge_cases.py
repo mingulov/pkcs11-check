@@ -34,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CRYPTOKI_ALREADY_INITIALIZED,
     CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_HOST_MEMORY,
@@ -41,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok, judge_repeated_call
 from pkcs11_check.testcases.conftest import classify_refusal, reject_or_classify
 
 pytestmark = pytest.mark.security
@@ -142,7 +144,7 @@ class TestSpecAmbiguousCalls:
     """DoS via spec-ambiguous calls (task 7.16)."""
 
     def test_double_initialize(self, p11_config: Any) -> None:
-        """C_Initialize called twice - must return OK or ALREADY_INITIALIZED."""
+        """C_Initialize called twice -> CKR_CRYPTOKI_ALREADY_INITIALIZED."""
         result = run_probe(
             "protocol_edge_cases",
             {
@@ -153,8 +155,12 @@ class TestSpecAmbiguousCalls:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        assert result.returncode == 0, f"Double init crashed: {result.stderr}"
-        assert "OK:" in result.stdout
+        assert_ckr_subprocess_ok(
+            result.returncode, result.stdout, result.stderr, context="a second C_Initialize"
+        )
+        judge_repeated_call(
+            result, "C_Initialize", CKR_CRYPTOKI_ALREADY_INITIALIZED, "a second C_Initialize"
+        )
 
     def test_get_function_list_always_works(
         self,

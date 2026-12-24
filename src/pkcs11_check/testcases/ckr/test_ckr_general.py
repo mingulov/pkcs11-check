@@ -12,47 +12,20 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.types_std import (
-    CKR,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_OK,
 )
-from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
-from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok, printed_rv
-from pkcs11_check.testcases.conftest import classify_lifecycle_refusal, classify_negative_rv
+from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases.ckr._subprocess import (
+    assert_ckr_subprocess_ok,
+    judge_repeated_call,
+    required_rv,
+)
+from pkcs11_check.testcases.conftest import classify_lifecycle_refusal
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
-
-
-def _printed(result: ProbeResult, function: str) -> int:
-    rv = printed_rv(result.stdout)
-    assert rv is not None, f"{function}: unexpected output: {result.stdout}"
-    return rv
-
-
-def _judge(result: ProbeResult, function: str, expected: CKR, what: str) -> None:
-    """Judge the code of ``what``, for which the standard has the code ``expected``.
-
-    Versions 2.40, 3.1 and 3.2 say the same: the code "means that the library has already been
-    initialized", or not yet, and it is in the list of ``function``. No version says that the
-    call must fail, and CKR_OK breaks no promise here. So it is a deviation, as in
-    test_reinitialize.py, and an undefined code is a failure.
-    """
-    rv = _printed(result, function)
-    if rv == CKR_OK:
-        xfail_as(
-            "honest_deviation",
-            kind="lifecycle",
-            label=what,
-            operation=function,
-            expected=expected,
-            actual=rv,
-            summary=f"{what} in a row returned CKR_OK; expected {expected!s}",
-        )
-    classify_negative_rv(rv, (expected,), label=what, kind="lifecycle", operation=function)
 
 
 class TestInitializeErrors:
@@ -71,7 +44,9 @@ class TestInitializeErrors:
             result.stderr,
             context="C_Initialize double initialize",
         )
-        _judge(result, "C_Initialize", CKR_CRYPTOKI_ALREADY_INITIALIZED, "a second C_Initialize")
+        judge_repeated_call(
+            result, "C_Initialize", CKR_CRYPTOKI_ALREADY_INITIALIZED, "a second C_Initialize"
+        )
 
     def test_finalize_not_initialized(self, p11_config: Any) -> None:
         """C_Finalize without C_Initialize -> CKR_CRYPTOKI_NOT_INITIALIZED."""
@@ -86,7 +61,9 @@ class TestInitializeErrors:
             result.stderr,
             context="C_Finalize after C_Finalize",
         )
-        _judge(result, "C_Finalize", CKR_CRYPTOKI_NOT_INITIALIZED, "a second C_Finalize")
+        judge_repeated_call(
+            result, "C_Finalize", CKR_CRYPTOKI_NOT_INITIALIZED, "a second C_Finalize"
+        )
 
     def test_get_interface_list(self, p11_config: Any) -> None:
         """C_GetInterfaceList - should work or return FUNCTION_NOT_SUPPORTED."""
@@ -103,6 +80,6 @@ class TestInitializeErrors:
         )
         if "CKR:NO_METHOD" in result.stdout.splitlines():
             return  # a v2.40 module does not have it
-        rv = _printed(result, "C_GetInterfaceList")
+        rv = required_rv(result, "C_GetInterfaceList")
         if rv != CKR_FUNCTION_NOT_SUPPORTED:
             classify_lifecycle_refusal(rv, operation="C_GetInterfaceList")
