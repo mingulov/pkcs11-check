@@ -60,7 +60,11 @@ from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
-from pkcs11_check.testcases.conftest import assert_correct, classify_negative_rv
+from pkcs11_check.testcases.conftest import (
+    assert_correct,
+    classify_negative_rv,
+    skip_if_not_implemented,
+)
 
 pytestmark = pytest.mark.full
 
@@ -562,7 +566,8 @@ class TestSignRecoverRecipes:
         pub, priv = self._gen_recover_key(rs)
         try:
             data = b"\x00" + b"\xff" * 254
-            sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
+            with skip_if_not_implemented():
+                sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             assert isinstance(sig, bytes)
             assert len(sig) == 256
         finally:
@@ -579,8 +584,10 @@ class TestSignRecoverRecipes:
         pub, priv = self._gen_recover_key(rs)
         try:
             data = b"\x00" + b"\xff" * 254
-            sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
-            valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
+            with skip_if_not_implemented():
+                sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
+            with skip_if_not_implemented():
+                valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
             assert valid is True
             # Raw RSA (CKM_RSA_X_509) VerifyRecover returns sig^e mod n, i.e. the signed
             # value AS AN INTEGER. Compare as integers so a benign leading-zero / length
@@ -618,7 +625,8 @@ class TestSignRecoverRecipes:
         pub, priv = self._gen_recover_key(rs)
         try:
             bad_sig = b"\x00" * 255
-            valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, bad_sig)
+            with skip_if_not_implemented():
+                valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, bad_sig)
             if valid is True or recovered != b"":
                 classify(
                     "honest_deviation",
