@@ -52,6 +52,8 @@ sessions: dict[int, tuple[int, bool]] = {}
 
 #: The user who is logged in, by slot.
 logins: dict[int, int] = {}
+#: The slot that the run tests. Its number says nothing: each token of a run has another one.
+tested_slot: int | None = None
 
 #: The use that each function needs of its keys. A key without it may be refused with any code.
 NEEDED_USE: dict[str, tuple[int, ...]] = {
@@ -105,11 +107,14 @@ def whole_key(handle: int) -> object:
 
 
 def session_state(session: int) -> tuple[int, bool, int | None] | None:
-    """Slot, read-write flag and user of ``session``, or None if it was not seen to open."""
+    """Slot, read-write flag and user of ``session``, or None if it was not seen to open.
+
+    The slot is -1 for the one that the run tests.
+    """
     if session not in sessions:
         return None
     slot, writable = sessions[session]
-    return slot, writable, logins.get(slot)
+    return -1 if slot == tested_slot else slot, writable, logins.get(slot)
 
 
 def made_by(handle: int) -> str | None:

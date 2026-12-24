@@ -5,9 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 import threading
-from pathlib import Path
+from collections.abc import Callable
 from typing import NamedTuple
 
 from . import metadata_std
@@ -37,6 +36,8 @@ from .types_std import (
 _RV_NAMES = dict(metadata_std.RV_NAMES)
 _VENDOR_DEFINED_RV_START = int(CKR_VENDOR_DEFINED)
 
+type Kind = tuple[object, ...]
+
 
 class CkrAssertionError(AssertionError):
     """AssertionError raised by ``expect_rv`` carrying the offending CKR int.
@@ -56,17 +57,52 @@ class CkrAssertionError(AssertionError):
     mechanism: int | None = None
     #: The caller asked for CKR_OK: a valid request, not a check that something is refused.
     wanted_ok: bool = False
-    #: The module accepted the same kind of request earlier (see ``ever_accepted``), or
-    #: there is not enough known about the request to rule that out.
-    accepted_before: bool = False
-    #: The module accepted exactly this request earlier in the run, as far as it matters
-    #: to a module, and now says that it does not offer it.
-    contradicts: bool = False
+    #: Kinds of requests that this process did not see accepted. If an earlier file did,
+    #: `accepted_before` and `contradicts` would be true.
+    unless_before: tuple[Kind, ...] = ()
+    unless_contradicts: tuple[Kind, ...] = ()
+    #: The object of a refused C_CreateObject with all its values, and the state of the session.
+    same_object: Kind | None = None
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
         super().__init__(message)
         self.rv = rv
         self.operation = operation
+        self._accepted_before = self._contradicts = False
+
+    @property
+    def accepted_before(self) -> bool:
+        """The module accepted the same kind of request earlier (see ``ever_accepted``), or
+        there is not enough known about the request to rule that out.
+
+        Whoever reads False relies on it, so it is noted: an earlier file may have had the
+        request accepted. `seen_accepted` is the same without a note.
+        """
+        if not self._accepted_before:
+            note_request(ASSUMED_NEW, *self.unless_before)
+        return self._accepted_before
+
+    @accepted_before.setter
+    def accepted_before(self, value: bool) -> None:
+        self._accepted_before = value
+
+    @property
+    def seen_accepted(self) -> bool:
+        return self._accepted_before
+
+    @property
+    def contradicts(self) -> bool:
+        """The module accepted exactly this request earlier in the run, as far as it matters
+        to a module, and now says that it does not offer it. To read it is to rely on it."""
+        if not self._contradicts:
+            note_request(ASSUMED_NEW, *self.unless_contradicts)
+        return self._contradicts
+
+    def set_contradicts(self, kind: Kind) -> None:
+        """Compare with the accepted requests that were the same as ``kind`` in every respect."""
+        self._contradicts = kind in ever_accepted
+        self.unless_contradicts = () if self._contradicts else (kind,)
+        self._accepted_before = self._accepted_before or self._contradicts
 
 
 class Asked(NamedTuple):
@@ -128,93 +164,63 @@ REFUSAL_RVS = frozenset(
 )
 
 
-def _only_for_us(path: str, flags: int) -> int:
-    return os.open(path, flags, 0o600)
+class _RequestLog:
+    """Writes what the module accepted, and what a verdict assumed, to the report log.
 
-
-class _RunMemory:
-    """Requests that the module accepted in any process of this run, in one shared file.
-
-    Every test file runs in its own process, and a module may stop working between two of
-    them. Each new kind of request is added as one short line when it is accepted. The file
-    is read only when a refusal has to be judged. Every worker has files of its own, because
-    it has a token of its own.
+    Every test file runs in its own process, and with several workers on its own token. So a
+    process does not know what an earlier file of the run had accepted. A verdict that rests
+    on "nobody had this accepted before" is noted here, and `core.request_history` checks it
+    at the end, in the order of the files.
     """
 
-    def __init__(self, folder: Path, worker: str) -> None:
-        name = hashlib.sha256(worker.encode()).hexdigest()[:8] if worker else "run"
-        self._path = folder / f"accepted-requests-{name}.txt"
-        self._objects = folder / f"accepted-objects-{name}.jsonl"
-        self._seen: set[str] = set()
-        self._read = 0
+    def __init__(self, write: Callable[[dict[str, str]], object], worker: str) -> None:
+        self._write = write
+        self._worker = {"worker": worker} if worker else {}
         self._lock = threading.Lock()
-        self._warned = False
+        self._assumed: tuple[str, set[tuple[str, str]]] = ("", set())
 
     @staticmethod
-    def _line(kind: tuple[object, ...]) -> str:
+    def digest(kind: tuple[object, ...]) -> str:
         text = json.dumps(kind, default=repr)
         return hashlib.sha256(text.encode()).hexdigest()[:24]
 
-    def _append(self, path: Path, line: str) -> None:
-        try:
-            with open(path, "ab", buffering=0, opener=_only_for_us) as file:
-                file.write(line.encode() + b"\n")
-        except OSError as exc:
-            # Never an exception: the module did nothing wrong.
-            if not self._warned:
-                print(f"pkcs11-check: accepted requests are not shared: {exc}", file=sys.stderr)
-            self._warned = True
-
-    def add(self, kind: tuple[object, ...]) -> None:
-        self._append(self._path, self._line(kind))
-
-    def has(self, kind: tuple[object, ...]) -> bool:
+    def add(self, field: str, kind: tuple[object, ...]) -> None:
+        test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
+        digest = self.digest(kind)
+        record = {"$report_type": REQUEST_REPORT, "nodeid": test, field: digest, **self._worker}
         with self._lock:
-            try:
-                with open(self._path, "rb") as file:
-                    file.seek(self._read)
-                    new = file.read()
-            except OSError:
-                new = b""
-            whole = new[: new.rfind(b"\n") + 1]  # another process may be writing the last line
-            self._read += len(whole)
-            self._seen.update(whole.decode("ascii", "replace").split())
-            return self._line(kind) in self._seen
-
-    def add_object(self, entry: str) -> None:
-        self._append(self._objects, entry)
-
-    def objects(self) -> list[str]:
-        try:
-            data = self._objects.read_bytes()
-        except OSError:
-            return []
-        return data[: data.rfind(b"\n") + 1].decode("utf-8", "replace").splitlines()
+            if field not in (ACCEPTED, OBJECT_TAKEN):  # those are given once in a process
+                if self._assumed[0] != test:
+                    self._assumed = (test, set())
+                if (field, digest) in self._assumed[1]:
+                    return
+                self._assumed[1].add((field, digest))
+            self._write(record)
 
 
-_run_memory: _RunMemory | None = None
+#: The record of `_RequestLog`, and its fields.
+REQUEST_REPORT = "RequestReport"
+ACCEPTED = "accepted"
+#: A verdict assumes that no earlier file had this request accepted.
+ASSUMED_NEW = "assumed_new"
+#: An object of this class, key type and set of attributes was accepted, or refused.
+OBJECT_TAKEN = "object_taken"
+OBJECT_REFUSED = "object_refused"
+
+_request_log: _RequestLog | None = None
 
 
-def share_accepted(folder: Path | None, worker: str = "") -> None:
-    """Share what the module accepts with the other processes of ``worker`` in ``folder``."""
-    global _run_memory
-    _run_memory = None if folder is None else _RunMemory(folder, worker)
+def share_requests(write: Callable[[dict[str, str]], object] | None, worker: str = "") -> None:
+    """Give what the later files of the run need to ``write``, one record at a time."""
+    global _request_log
+    _request_log = None if write is None else _RequestLog(write, worker)
 
 
-def share_object(entry: str) -> None:
-    """Keep a line that describes an accepted object for the later processes of the run."""
-    if _run_memory is not None:
-        _run_memory.add_object(entry)
-
-
-def run_objects() -> list[str]:
-    """What `share_object` was given in this run so far."""
-    return [] if _run_memory is None else _run_memory.objects()
-
-
-def objects_are_shared() -> bool:
-    """Whether `share_object` keeps anything."""
-    return _run_memory is not None
+def note_request(field: str, *kinds: tuple[object, ...]) -> None:
+    """Add ``kinds`` to the report log of this process, if it has one."""
+    if _request_log is not None:
+        for kind in kinds:
+            _request_log.add(field, kind)
 
 
 def _is_operation(asked: Asked) -> bool:
@@ -225,10 +231,6 @@ def _is_operation(asked: Asked) -> bool:
     return asked.mechanism is not None and (
         asked.function.endswith("Init") or asked.function == "C_WrapKey"
     )
-
-
-def _is_accepted_kind(kind: tuple[object, ...]) -> bool:
-    return kind in ever_accepted or (_run_memory is not None and _run_memory.has(kind))
 
 
 def _names_the_object(request: tuple[object, ...]) -> bool:
@@ -244,8 +246,7 @@ def _names_the_object(request: tuple[object, ...]) -> bool:
 
 def _add(kind: tuple[object, ...]) -> None:
     ever_accepted.add(kind)
-    if _run_memory is not None:
-        _run_memory.add(kind)
+    note_request(ACCEPTED, kind)
 
 
 def note_accepted(asked: Asked) -> None:
@@ -260,8 +261,8 @@ def note_accepted(asked: Asked) -> None:
     if _is_operation(asked) and all(is_known_key(facts) for facts in asked.keys):
         if asked[:4] not in ever_accepted:
             _add(asked[:4])
-        if asked.whole and _run_memory is not None:
-            _run_memory.add(kind)
+        if asked.whole:
+            note_request(ACCEPTED, kind)
     ever_accepted.add(asked[:4])
 
 
@@ -282,13 +283,25 @@ def was_accepted(asked: Asked, rv: int) -> bool:
     """Whether the module accepted a request of the kind that it refused with ``rv``.
 
     What is not known, such as the template of a call without a recipe, counts as equal:
-    the refusal is then not excused.
+    the refusal is then not excused. False is what this process knows, and is noted as such.
     """
+    accepted, unless = _accepted_unless(asked, rv)
+    note_request(ASSUMED_NEW, *unless)
+    return accepted
+
+
+def _accepted_unless(asked: Asked, rv: int) -> tuple[bool, tuple[Kind, ...]]:
+    """The answer of `was_accepted`, and the kinds of which one would turn False into True."""
+    kind: Kind | None = None
     if int(rv) in _ABOUT_THE_MECHANISM:
-        return not asked.forbidden and _is_accepted_kind(asked[:2])
-    if not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
-        return True
-    return is_refusal(rv) and _is_operation(asked) and _is_accepted_kind(asked[:4])
+        kind = None if asked.forbidden else asked[:2]
+    elif not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
+        return True, ()
+    elif is_refusal(rv) and _is_operation(asked):
+        kind = asked[:4]
+    if kind is None or kind in ever_accepted:
+        return kind is not None, ()
+    return False, (kind,)
 
 
 def ckr_name(rv: int) -> str:
@@ -318,6 +331,12 @@ def is_undefined_ckr(rv: int) -> bool:
     return not is_standard_ckr(rv) and not is_vendor_defined_ckr(rv)
 
 
+def _exact(request: Kind, details: Kind, whole: Kind) -> Kind:
+    """``request`` in every respect. The details of an object are all of it already."""
+    known = request[:1] if details and request[0] == "C_CreateObject" else request
+    return (*known, details, whole)
+
+
 def expect_rv(
     rv: int,
     *allowed: CKR,
@@ -343,7 +362,7 @@ def expect_rv(
         whole = seen[0].whole or None  # None: something is not known, so nothing is the same
     if rv in allowed:
         if request is not None and rv == CKR_OK:
-            kinds = {request} if whole is None else {request, (*request, details, whole)}
+            kinds = {request} if whole is None else {request, _exact(request, details, whole)}
             for kind in kinds - ever_accepted:
                 _add(kind)
         return rv
@@ -356,21 +375,24 @@ def expect_rv(
     last_call.seen = None
     if seen is not None and seen[1] == int(rv):
         error.called, error.mechanism = seen[0][:2]
-        error.accepted_before = was_accepted(seen[0], rv)
+        error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
         if request is None and is_refusal(rv) and _is_operation(seen[0]):
             # The module may dislike an IV, for example because it was used before.
             of_the_data = seen[0].has_data and _may_be_about_the_parameter(rv)
             if seen[0].whole and not of_the_data:
-                error.contradicts = _is_accepted_kind(tuple(seen[0]))
+                error.set_contradicts(tuple(seen[0]))
     if request is not None:
-        gone = int(rv) in _ABOUT_THE_MECHANISM and error.accepted_before
-        same = is_refusal(rv) and _is_accepted_kind(request)
-        error.accepted_before = gone or same
-        # A refused import may be about a duplicate: its negotiation finds out.
-        named = request[0] == "C_CreateObject" or _names_the_object(request)
-        if same and not named and whole is not None:
-            error.contradicts = _is_accepted_kind((*request, details, whole))
-    error.accepted_before = error.accepted_before or error.contradicts
+        if int(rv) not in _ABOUT_THE_MECHANISM:
+            error.accepted_before, error.unless_before = False, ()
+        if is_refusal(rv):
+            if request in ever_accepted:
+                error.accepted_before = True
+            error.unless_before = (*error.unless_before, request)
+            # A refused import may be about a duplicate: its negotiation finds out.
+            if request[0] == "C_CreateObject":
+                error.same_object = None if whole is None else _exact(request, details, whole)
+            elif not _names_the_object(request) and whole is not None:
+                error.set_contradicts((*request, details, whole))
     raise error
 
 
@@ -378,10 +400,8 @@ __all__ = [
     "CkrAssertionError",
     "Asked",
     "REFUSAL_RVS",
-    "share_accepted",
-    "share_object",
-    "run_objects",
-    "objects_are_shared",
+    "share_requests",
+    "note_request",
     "ckr_name",
     "ever_accepted",
     "expect_rv",

@@ -122,7 +122,7 @@ def _every_fake_module_is_new() -> None:
 
     known_state.forget_everything()
     rv.ever_accepted.clear()
-    rv.share_accepted(None)
+    rv.share_requests(None)
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()

@@ -11,6 +11,7 @@ from ctypes import byref
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
+from . import known_state
 from .api import _PTR_SIZE, RawPKCS11, function_list_header_size
 from .metadata_std import FUNCTION_INDICES
 from .rv import expect_rv
@@ -198,6 +199,8 @@ def resolve_slot_id[T](slots: Sequence[T], slot_index: int | None) -> T:
     selected = slots[idx]
     if selected is None:
         raise UnconfirmedSlotListError(f"slot index {idx} was not confirmed; reselect the token")
+    if isinstance(selected, int):
+        known_state.tested_slot = selected
     return selected
 
 

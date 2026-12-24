@@ -1,0 +1,385 @@
+"""A module that contradicts itself between two files, however the files were run.
+
+The files run in real test processes with the real runner. ``ask`` stands in for the module:
+it gives an answer to a request, and a refusal is judged like in any test case.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+import textwrap
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from pkcs11_check.core import file_runner
+from pkcs11_check.core import request_history as history
+from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
+from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker
+from pkcs11_check.raw import recipes, rv
+from pkcs11_check.raw import types_std as ck
+from tests._child_crash import CRASH
+
+pytestmark = [pytest.mark.timeout(300), pytest.mark.independent_tests]
+
+_ASK = """
+import os, time, pytest
+from pathlib import Path
+from pkcs11_check.classification import xfail_as
+from pkcs11_check.raw import rv
+from pkcs11_check.raw import types_std as ck
+
+def ask(code, kind, end=None):
+    try:
+        rv.expect_rv(int(code), ck.CKR_OK, operation="C_Thing", request=("C_Thing", kind))
+    except rv.CkrAssertionError as exc:
+        if end is not None and not exc.accepted_before:
+            return end()
+        xfail_as("not_operational", label="a thing", operation="C_Thing", expected=ck.CKR_OK,
+                 actual=exc.rv, summary="a thing is refused")
+NO = ck.CKR_KEY_SIZE_RANGE
+DONE = Path(__file__).with_name("done")
+"""
+_FILES = {
+    # With several workers this file is the last one in time, and still the first one of the run.
+    "test_a.py": f"""
+        def test_accepted():
+            until = time.monotonic() + 15
+            while {WORKER_ENV!r} in os.environ and not DONE.exists() and time.monotonic() < until:
+                time.sleep(0.05)
+            for kind in range(4): ask(ck.CKR_OK, kind)
+        def test_refused_within_the_file(): ask(NO, 0)
+        """,
+    "test_b.py": """
+        def test_xfail(): ask(NO, 0)
+        def test_skip(): ask(NO, 1, lambda: pytest.skip("not offered"))
+        def test_pass(): ask(NO, 2, lambda: None)
+        def test_other(): ask(NO, 77)
+        def test_plain(): pass
+        def test_failed_already():
+            ask(NO, 3, lambda: None)
+            assert False, "another finding"
+        """,
+    "test_c.py": f"""
+        def test_accepted(): ask(ck.CKR_OK, 40)
+        def test_dies(): {CRASH}
+        def test_after(): pass
+        """,
+    "test_d.py": """
+        @pytest.fixture
+        def thing(): ask(NO, 40)
+        def test_one(thing): pass
+        def test_two(thing): pass
+        def test_last(): DONE.touch()
+        """,
+}
+#: What a run has to say about these tests, whichever process was first.
+_EXPECTED = {
+    "test_a.py::test_accepted": "passed",
+    "test_a.py::test_refused_within_the_file": "failed",
+    "test_b.py::test_xfail": "failed",
+    "test_b.py::test_skip": "failed",
+    "test_b.py::test_pass": "failed",
+    "test_b.py::test_other": "xfailed",
+    "test_b.py::test_plain": "passed",
+    "test_b.py::test_failed_already": "failed",
+    "test_c.py::test_accepted": "passed",
+    "test_c.py::test_dies": "crashed",
+    "test_c.py::test_after": "passed",
+    "test_d.py::test_one": "error",  # as for every other failure in a fixture
+    "test_d.py::test_two": "error",
+    "test_d.py::test_last": "passed",
+}
+_ARGS = ["-q", "--p11-module=none.so", "-p", "no:cacheprovider"]
+
+
+@pytest.fixture(name="units")
+def _units(tmp_path: Path) -> list[str]:
+    folder = tmp_path / "suite"
+    folder.mkdir()
+    for name, body in _FILES.items():
+        (folder / name).write_text(_ASK + textwrap.dedent(body), encoding="utf-8")
+    return [str(folder / name) for name in _FILES]
+
+
+def _run(out: Path, units: list[str], workers: int = 0, **more: Any) -> tuple[int, str]:
+    out.mkdir(exist_ok=True)
+    (Path(units[0]).parent / "done").unlink(missing_ok=True)
+    shown = io.StringIO()
+    given: dict[str, Any] = {
+        "report_config": IsolatedReportConfig("json", out / "results.json", out / "report.jsonl"),
+        "resume": False,
+        "granularity": "mixed",
+        "max_crashes_per_file": 2,
+    }
+    code = file_runner.run_isolated_pytest_units(
+        list(units),
+        _ARGS,
+        timeout=60,
+        state_file=out / "state.json",
+        policy_file=None,
+        stop_on_failure=False,
+        console=Console(file=shown, width=10_000),
+        workers=[
+            RunWorker(id=f"w{n}", pytest_args=tuple(_ARGS), env={WORKER_ENV: f"w{n}"})
+            for n in range(workers)
+        ],
+        **(given | more),
+    )
+    return code, shown.getvalue()
+
+
+def _load(path: Path) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return loaded
+
+
+def _verdicts(results: dict[str, Any], report: Path) -> dict[str, str]:
+    """The result of every test: from the details, or from the report if it passed."""
+    found = {}
+    for line in report.read_text(encoding="utf-8").splitlines():
+        record = json.loads(line)
+        if record["$report_type"] == "TestReport" and record["when"] == "call":
+            found[_short(record["nodeid"])] = record["outcome"]
+    for unit in results["units"]:
+        for test in unit.get("tests", ()):
+            found[_short(test["nodeid"])] = test["outcome"]
+    return found
+
+
+def _short(nodeid: str) -> str:
+    return nodeid.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _check_reports(out: Path) -> dict[str, Any]:
+    results = _load(out / "results.json")
+    assert _verdicts(results, out / "report.jsonl") == _EXPECTED
+    counts = {key: value for key, value in results["summary"].items() if value}
+    assert counts["failed"] == 5 and counts["error"] == 2
+    assert counts["xfailed"] == 1 and counts["crashed"] == 1
+    assert counts["passed"] == 5 and counts["total"] == 14 and "skipped" not in counts
+    by_file = {_short(unit["target"]): unit for unit in results["units"]}
+    assert [by_file[name]["status"] for name in _FILES] == ["failed", "failed", "crashed", "failed"]
+    assert "skip_reasons" not in by_file["test_b.py"]
+    (told,) = [
+        test for test in by_file["test_b.py"]["tests"] if test["nodeid"].endswith("test_xfail")
+    ]
+    assert "accepted the same request" in told["longrepr"] and "wasxfail" not in told
+    assert "test_a.py::test_accepted" in told["longrepr"]
+    return results
+
+
+@pytest.mark.parametrize("workers", [0, 2, 3])
+def test_the_files_are_compared_in_their_order(
+    tmp_path: Path, units: list[str], workers: int
+) -> None:
+    out = tmp_path / "out"
+    code, shown = _run(out, units, workers)
+    assert code == 1
+    results = _check_reports(out)
+    lines = [line for line in shown.splitlines() if ": the module accepted the same" in line]
+    assert len(lines) == 5, shown
+    assert all("test_a.py::test_accepted" in line for line in lines[:3])
+    assert all("test_c.py::test_accepted" in line for line in lines[3:])
+    if not workers:
+        assert "on the token of worker" not in shown
+    (unit,) = [unit for unit in results["units"] if unit["target"] == units[1]]
+    assert "3 more failed" in unit["stdout"]
+
+
+def test_junit_quality_and_the_exit_code_say_the_same(tmp_path: Path, units: list[str]) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    # A file without another failure, so that only the comparison can make it fail.
+    Path(units[1]).write_text(
+        _ASK + "def test_no(): ask(NO, 0)\ndef test_ok(): pass\n", encoding="utf-8"
+    )
+    config = IsolatedReportConfig(
+        "json", out / "results.json", out / "report.jsonl", junit_path=out / "tests.xml"
+    )
+    assert _run(out, units[:2], report_config=config)[0] == 1
+    cases = {str(case.get("name")): case for case in _cases(out / "tests.xml")}
+    assert cases["test_no"].find("failure") is not None
+    quality = _load(out / "quality.json")["summary"]
+    assert (quality["failed"], quality["xfailed"], quality["passed"]) == (2, 0, 2)
+    # What the files are compared with is a hash of a request, and only the report log has it.
+    log = (out / "report.jsonl").read_text(encoding="utf-8")
+    notes = [json.loads(line) for line in log.splitlines() if rv.REQUEST_REPORT in line]
+    kinds = {note[name] for note in notes for name in (rv.ACCEPTED, rv.ASSUMED_NEW) if name in note}
+    assert kinds
+    for name in ("results.json", "quality.json", "tests.xml"):
+        assert not [kind for kind in kinds if kind in (out / name).read_text(encoding="utf-8")]
+
+    config = IsolatedReportConfig("junit", out / "files.xml", out / "report.jsonl")
+    assert _run(out, units[:2], report_config=config)[0] == 1
+    assert [case.find("failure") is not None for case in _cases(out / "files.xml")] == [True] * 2
+
+    # Nothing but the exit code and the console says it without a report.
+    code, shown = _run(out, units[:2], report_config=None)
+    assert code == 1 and shown.count(": the module accepted the same request") == 1
+
+
+def _cases(path: Path) -> list[ET.Element]:
+    return list(ET.parse(path).iter("testcase"))  # noqa: S314  # written by the runner
+
+
+def test_only_a_contradiction_fails_the_run(tmp_path: Path, units: list[str]) -> None:
+    """The first file is clean here, and nothing else in the run fails."""
+    Path(units[0]).write_text(_ASK + "def test_yes(): ask(ck.CKR_OK, 0)\n", encoding="utf-8")
+    Path(units[1]).write_text(_ASK + "def test_no(): ask(NO, 0)\n", encoding="utf-8")
+    for name, order, code in (("one", units[:2], 1), ("other", units[1::-1], 0)):
+        assert _run(tmp_path / name, order)[0] == code, order
+        assert _run(tmp_path / f"{name}-w", order, 2)[0] == code, order
+
+
+def test_a_resumed_run_says_the_same(tmp_path: Path, units: list[str]) -> None:
+    out = tmp_path / "out"
+    _run(out, units[:2])
+    state = _load(out / "state.json")
+    whole = tmp_path / "whole"
+    _run(whole, units)
+    # As if the run had ended after two files, which were compared already. The second time it
+    # ended before the state was saved, so the state still has what the processes returned.
+    complete = _load(whole / "state.json")
+    kept = [result for result in complete["results"] if result["target"] in units[:2]]
+    assert [each["status"] for each in kept] == [each["status"] for each in state["results"]]
+    for saved in (kept, [kept[0], kept[1] | {"status": "passed", "returncode": 0}]):
+        text = json.dumps(complete | {"results": saved})
+        (whole / "state.json").write_text(text, encoding="utf-8")
+        code, shown = _run(whole, units, resume=True)
+        assert code == 1 and shown.count(": the module accepted the same request") == 5
+        results = _check_reports(whole)
+        (unit,) = [unit for unit in results["units"] if unit["target"] == units[1]]
+        assert unit["stdout"].count("3 more failed") == 1
+
+
+@pytest.mark.parametrize("plain", [False, True], ids=["isolated", "one-process"])
+def test_merged_shards_say_the_same(tmp_path: Path, units: list[str], plain: bool) -> None:
+    """Each file was a run of its own. The order of the shards does not matter."""
+    reports, payloads = [], {}
+    for number, unit in reversed(list(enumerate(units))):
+        out = tmp_path / f"shard{number}"
+        if plain and number != 2:  # one process does not survive a crash
+            out.mkdir()
+            log = out / "report.jsonl"
+            subprocess.run(
+                [sys.executable, "-m", "pytest", *_ARGS, f"--report-log={log}", unit],
+                cwd=tmp_path,
+                capture_output=True,
+                check=False,
+                timeout=240,
+            )
+            postprocess_jsonl_to_unified(log, out / "results.json")
+        else:
+            assert _run(out, [unit])[0] == (1 if number in (0, 1, 2) else 0)
+        reports.append(out / "report.jsonl")
+        payloads[reports[-1]] = _load(out / "results.json")
+    before = [path.read_bytes() for path in reports]
+    folder = tmp_path / "settled"
+    folder.mkdir()
+    settled, changes = history.settle_shards(reports, payloads, folder)
+    assert [path.read_bytes() for path in reports] == before, "the shards stay as they are"
+    assert len(changes) == 5 and all(change.fails for change in changes)
+
+    merged: dict[str, Any] = {"units": [], "summary": {}}
+    for payload in payloads.values():
+        merged["units"] = payload["units"] + merged["units"]
+        for key, value in payload["summary"].items():
+            merged["summary"][key] = merged["summary"].get(key, 0) + value
+    out = tmp_path / "merged"
+    out.mkdir()
+    (out / "results.json").write_text(json.dumps(merged), encoding="utf-8")
+    (out / "report.jsonl").write_bytes(b"".join(path.read_bytes() for path in settled))
+    _check_reports(out)
+
+
+def _record(outcome: str, when: str = "call", **more: Any) -> dict[str, Any]:
+    return {"$report_type": "TestReport", "nodeid": "t", "outcome": outcome, "when": when, **more}
+
+
+NOTE = history.Change("t", "test_a.py::test_one", fails=False)
+
+
+@pytest.mark.parametrize(
+    ("record", "shown"),
+    [
+        (_record("skipped", wasxfail="reason: no", longrepr="_pytest.outcomes.XFailed: no"), True),
+        (_record("skipped", "setup", longrepr=["test_t.py", 3, "Skipped: no"]), True),
+        (_record("passed"), False),
+        (_record("failed", longrepr="no"), False),
+    ],
+)
+def test_a_similar_object_is_only_mentioned(record: dict[str, Any], shown: bool) -> None:
+    before = json.loads(json.dumps(record))
+    for _ in range(2):  # it is written once, also if the run is resumed
+        assert history._change_record(record, NOTE) is shown
+        assert record["outcome"] == before["outcome"]
+        assert (record != before) is shown
+        assert json.dumps(record).count("took a similar object") == (
+            0 if not shown else 1 + ("wasxfail" in record)
+        )
+
+
+def test_many_changes_are_counted_and_not_listed() -> None:
+    lines = list(history.describe_changes([replace(NOTE, fails=True)] * 25 + [NOTE]))
+    assert len(lines) == 22 and "5 more" in lines[20]
+    assert lines[21].startswith("NOTE t: the token took a similar object")
+
+
+def test_a_large_run_is_compared_quickly(tmp_path: Path) -> None:
+    """Only the lines with notes are parsed, and what is kept is one entry for each kind."""
+    line = json.dumps(_record("passed", user_properties=["x" * 900])).encode() + b"\n"
+    logs = []
+    for number in range(20):
+        logs.append(tmp_path / f"{number}.jsonl")
+        note = {"$report_type": rv.REQUEST_REPORT, "nodeid": "t", rv.ACCEPTED: f"kind{number}"}
+        logs[-1].write_bytes(line * 5000 + json.dumps(note).encode() + b"\n")
+    start = time.monotonic()
+    assert not history._compare(process for log in logs for process in history._processes(log))
+    assert time.monotonic() - start < 20
+
+
+def _kinds_of_object(attrs: dict[Any, Any]) -> set[str]:
+    """What is noted when the module accepts an object with ``attrs``."""
+    raw: Any = SimpleNamespace(C_CreateObject=lambda *_args: int(ck.CKR_OK))
+    notes: list[dict[str, str]] = []
+    rv.ever_accepted.clear()
+    rv.share_requests(notes.append)
+    recipes.create_object(raw, 1, attrs)
+    return {note[rv.ACCEPTED] for note in notes if rv.ACCEPTED in note}
+
+
+def test_one_object_has_one_hash_however_it_is_written() -> None:
+    value = bytes(range(16))
+    usual = {
+        ck.CKA_CLASS: ck.CKO_SECRET_KEY,
+        ck.CKA_KEY_TYPE: ck.CKK_AES,
+        ck.CKA_TOKEN: False,
+        ck.CKA_LABEL: "a name",
+        ck.CKA_VALUE: value,
+        ck.CKA_ALLOWED_MECHANISMS: [ck.CKM_AES_CBC],
+    }
+    written = {
+        int(ck.CKA_ALLOWED_MECHANISMS): (int(ck.CKM_AES_CBC),),
+        int(ck.CKA_VALUE): bytearray(value),
+        int(ck.CKA_LABEL): b"a name",
+        int(ck.CKA_TOKEN): False,
+        int(ck.CKA_KEY_TYPE): int(ck.CKK_AES),
+        int(ck.CKA_CLASS): int(ck.CKO_SECRET_KEY),
+    }
+    assert len(_kinds_of_object(usual) & _kinds_of_object(written)) == 2
+    # 0 and False are the same byte for the module; only the hash of the whole object knows.
+    assert _kinds_of_object(usual) & _kinds_of_object(usual | {ck.CKA_TOKEN: 0})
+    for other in ({ck.CKA_VALUE: value[::-1]}, {ck.CKA_LABEL: "other"}):
+        assert len(_kinds_of_object(usual) & _kinds_of_object(usual | other)) == 1
+    assert not _kinds_of_object(usual) & _kinds_of_object(usual | {ck.CKA_TOKEN: True})

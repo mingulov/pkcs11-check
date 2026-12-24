@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import ctypes
-import datetime
 import itertools
+import json
 import os
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,12 +17,15 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.core import request_history as history
+from pkcs11_check.core.provider_workers import WORKER_ENV
 from pkcs11_check.raw import known_state, recipes, rv, shared_objects
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.pack import mech_bytes, mech_simple, mech_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_oaep, mech_pss
 from pkcs11_check.testcases import _import_negotiation as negotiation
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 
 AES = (int(ck.CKK_AES), None, None, 256, None, True)
 RSA = (int(ck.CKK_RSA), None, None, 2048, 65537, True)
@@ -35,8 +38,11 @@ def _clean() -> Iterator[None]:
     C.clear()
 
 
-def _another_process(folder: Path | None) -> None:
-    """Forget everything that a new process does not know, and use the folder of the run."""
+_names = itertools.count()
+
+
+def _another_process(folder: Path | None, worker: str = "") -> None:
+    """Forget everything that a new process does not know, and start its report log."""
     rv.ever_accepted.clear()
     known_state.forget_everything()
     known_state.session_opened(1, 0, True)
@@ -44,7 +50,37 @@ def _another_process(folder: Path | None) -> None:
     rv.last_call.seen = None
     negotiation.reset_import_negotiation_cache()
     shared_objects.forget_told_objects()
-    rv.share_accepted(folder)
+    if folder is None:
+        rv.share_requests(None)
+        return
+    log = folder / f"{next(_names):06}.jsonl"
+
+    def write(record: dict[str, str]) -> None:
+        with log.open("a", encoding="utf-8") as file:
+            file.write(json.dumps(record) + "\n")
+
+    rv.share_requests(write, worker)
+
+
+def _in_the_run(folder: Path, judge: Callable[[], bool]) -> history.Change | bool:
+    """What ``judge`` says here, or the change that the end of the run makes to it."""
+    name = f"test_x.py::test_{next(_names)}"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("PYTEST_CURRENT_TEST", f"{name} (call)")
+        if judge():
+            return True
+    logs = sorted(folder.glob("*.jsonl"))
+    found = history._compare(process for log in logs for process in history._processes(log))
+    changes = [each for of_log in found.values() for each in of_log.values()]
+    return next((each for each in changes if each.nodeid == name and each.fails), False)
+
+
+def _contradicts(folder: Path, exc: Any) -> history.Change | bool:
+    return _in_the_run(folder, lambda: exc.contradicts)
+
+
+def _accepted_before(folder: Path, exc: Any) -> history.Change | bool:
+    return _in_the_run(folder, lambda: exc.accepted_before)
 
 
 def _raw() -> RawPKCS11:
@@ -88,11 +124,11 @@ def test_a_module_that_breaks_between_two_files_is_found(tmp_path: Path, code: i
     assert _init(ck.CKR_OK, mech_simple(ck.CKM_AES_ECB)) is None
     assert _generate(ck.CKR_OK) is None
     _another_process(tmp_path)
-    assert _init(code, mech_simple(ck.CKM_AES_ECB)).contradicts
-    assert _generate(code).contradicts
+    assert _contradicts(tmp_path, _init(code, mech_simple(ck.CKM_AES_ECB)))
+    assert _contradicts(tmp_path, _generate(code))
 
 
-def test_nothing_is_shared_without_a_run_folder(tmp_path: Path) -> None:
+def test_nothing_is_shared_without_a_report_log(tmp_path: Path) -> None:
     _another_process(None)
     _init(ck.CKR_OK, mech_simple(ck.CKM_AES_ECB))
     _another_process(None)
@@ -107,8 +143,8 @@ def test_an_answer_about_something_else_is_no_contradiction(tmp_path: Path, code
     _another_process(tmp_path)
     _init(ck.CKR_OK, mech_simple(ck.CKM_AES_ECB))
     _generate(ck.CKR_OK)
-    assert not _init(code, mech_simple(ck.CKM_AES_ECB)).contradicts
-    assert not _generate(code).contradicts
+    assert not _contradicts(tmp_path, _init(code, mech_simple(ck.CKM_AES_ECB)))
+    assert not _contradicts(tmp_path, _generate(code))
 
 
 def _oaep(hash_mech: Any, mgf: Any) -> Any:
@@ -155,17 +191,19 @@ def test_a_limit_of_the_module_is_no_contradiction(
 ) -> None:
     _another_process(tmp_path)
     assert _init(ck.CKR_OK, accepted, facts) is None
-    assert not _init(ck.CKR_MECHANISM_PARAM_INVALID, refused, other).contradicts
+    assert not _contradicts(tmp_path, _init(ck.CKR_MECHANISM_PARAM_INVALID, refused, other))
     _another_process(tmp_path)
-    assert not _init(ck.CKR_MECHANISM_PARAM_INVALID, refused, other).contradicts
+    assert not _contradicts(tmp_path, _init(ck.CKR_MECHANISM_PARAM_INVALID, refused, other))
     if facts is not None:
-        assert _init(ck.CKR_MECHANISM_PARAM_INVALID, accepted, facts).contradicts
+        assert _contradicts(tmp_path, _init(ck.CKR_MECHANISM_PARAM_INVALID, accepted, facts))
 
 
 def test_another_iv_is_the_same_request(tmp_path: Path) -> None:
     _another_process(tmp_path)
     _init(ck.CKR_OK, mech_bytes(ck.CKM_AES_CBC, bytes(range(16))))
-    assert _init(ck.CKR_ARGUMENTS_BAD, mech_bytes(ck.CKM_AES_CBC, b"i" * 16)).contradicts
+    assert _contradicts(
+        tmp_path, _init(ck.CKR_ARGUMENTS_BAD, mech_bytes(ck.CKM_AES_CBC, b"i" * 16))
+    )
 
 
 def _derive(code: int, info: bytes, wrapped: bytes | None = None) -> Any:
@@ -191,15 +229,17 @@ def test_derive_and_unwrap_are_compared_with_all_their_data(tmp_path: Path) -> N
     assert _derive(ck.CKR_OK, b"label one") is None
     assert _derive(ck.CKR_OK, b"label one", bytes(24)) is None
     for _ in range(2):
-        assert _derive(code, b"label one").contradicts
-        assert _derive(code, b"label one", bytes(24)).contradicts
+        assert _contradicts(tmp_path, _derive(code, b"label one"))
+        assert _contradicts(tmp_path, _derive(code, b"label one", bytes(24)))
         for exc in (
             _derive(code, b"label two"),
             _derive(code, b"label two", bytes(24)),
             _derive(code, b"label one", bytes(40)),
         ):
-            assert not exc.contradicts
-            assert exc.accepted_before, "without a test that judges it, it is not excused"
+            assert not _contradicts(tmp_path, exc)
+            assert _accepted_before(tmp_path, exc), (
+                "without a test that judges it, it is not excused"
+            )
         _another_process(tmp_path)
 
 
@@ -213,7 +253,9 @@ def test_a_name_that_may_be_taken_is_no_contradiction(tmp_path: Path) -> None:
     _another_process(tmp_path)
     for name in ("CKA_LABEL", "CKA_ID"):
         assert _generate(ck.CKR_OK, **{name: b"one"}) is None
-        assert not _generate(ck.CKR_ATTRIBUTE_VALUE_INVALID, **{name: b"one"}).contradicts
+        assert not _contradicts(
+            tmp_path, _generate(ck.CKR_ATTRIBUTE_VALUE_INVALID, **{name: b"one"})
+        )
 
 
 def test_no_key_value_is_written(tmp_path: Path) -> None:
@@ -223,20 +265,21 @@ def test_no_key_value_is_written(tmp_path: Path) -> None:
     recipes.create_object(
         raw, 1, {ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_AES, ck.CKA_VALUE: value}
     )
-    (requests,) = tmp_path.glob("accepted-requests-*")
-    assert {len(line) for line in requests.read_bytes().split()} == {24}
-    for file in tmp_path.iterdir():
-        assert value.hex().encode() not in file.read_bytes()
+    (log,) = tmp_path.iterdir()
+    notes = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    kinds = [note.get(rv.ACCEPTED) or note.get(rv.OBJECT_TAKEN) for note in notes]
+    assert kinds and {len(kind) for kind in kinds} == {24}
+    assert value.hex() not in log.read_text(encoding="utf-8")
 
 
-def test_a_half_written_line_of_another_process_is_read_later(tmp_path: Path) -> None:
-    writer, reader = rv._RunMemory(tmp_path, ""), rv._RunMemory(tmp_path, "")
-    line = writer._line(("kind",)).encode()
-    (writer._path).write_bytes(line[:10])
-    assert not reader.has(("kind",))
-    with open(writer._path, "ab") as file:
-        file.write(line[10:] + b"\n")
-    assert reader.has(("kind",))
+def test_a_line_that_a_killed_process_left_half_written_is_ignored(tmp_path: Path) -> None:
+    _another_process(tmp_path)
+    _init(ck.CKR_OK, ECB)
+    (log,) = tmp_path.iterdir()
+    lines = log.read_bytes().splitlines(keepends=True)
+    log.write_bytes(b"".join(lines) + lines[-1][:-10])
+    _another_process(tmp_path)
+    assert _contradicts(tmp_path, _init(ck.CKR_KEY_SIZE_RANGE, ECB))
 
 
 def test_no_helper_can_excuse_a_contradiction(tmp_path: Path) -> None:
@@ -290,28 +333,26 @@ def test_no_token_objects_here_keeps_the_refusal_of_the_session_object(
     assert caught_other.value.rv == code
 
 
-def test_a_run_with_a_module_uses_the_folder_of_the_run(tmp_path: Path) -> None:
-    from pkcs11_check.core._durability_io import COUNTERS_DIR_ENV
-
-    (tmp_path / "conftest.py").write_text(
-        "import pytest\n"
-        "def pytest_collection_finish(session):\n"
-        "    from pkcs11_check.raw import rv\n"
-        "    print('SHARED', rv._run_memory is not None)\n",
+def test_a_run_with_a_module_writes_to_its_report_log(tmp_path: Path) -> None:
+    (tmp_path / "test_nothing.py").write_text(
+        "from pkcs11_check.raw import rv\n"
+        "def test_x(): rv.note_request(rv.ACCEPTED, ('a kind',))\n",
         encoding="utf-8",
     )
-    (tmp_path / "test_nothing.py").write_text("def test_x(): pass\n", encoding="utf-8")
-    for extra, shared in ((["--p11-module=none.so"], "True"), ([], "False")):
+    for extra, shared in ((["--p11-module=none.so"], True), ([], False)):
         done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-s", "-q", "--collect-only", *extra, "."],
+            [sys.executable, "-m", "pytest", "-q", "--report-log=log.jsonl", *extra, "."],
             cwd=tmp_path,
-            env={**os.environ, COUNTERS_DIR_ENV: str(tmp_path / "run")},
+            env={**os.environ, WORKER_ENV: "a"},
             capture_output=True,
-            text=True,
             encoding="utf-8",
-            timeout=120,
+            timeout=240,
         )
-        assert f"SHARED {shared}" in done.stdout, done.stdout + done.stderr
+        records = map(json.loads, (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines())
+        notes = [each for each in records if each["$report_type"] == rv.REQUEST_REPORT]
+        assert [(each["nodeid"], each["worker"]) for each in notes] == (
+            [("test_nothing.py::test_x", "a")] if shared else []
+        ), done.stdout + done.stderr
 
 
 def _wrap(code: int, target: Any) -> Any:
@@ -332,22 +373,21 @@ def test_wrapping_that_stops_between_two_files_is_found(tmp_path: Path) -> None:
     _another_process(tmp_path)
     assert _wrap(ck.CKR_OK, aes128) is None
     _another_process(tmp_path)
-    assert _wrap(ck.CKR_TEMPLATE_INCONSISTENT, aes128).contradicts
-    assert not _wrap(ck.CKR_TEMPLATE_INCONSISTENT, AES).contradicts
-    assert not _wrap(ck.CKR_TEMPLATE_INCONSISTENT, None).contradicts
+    assert _contradicts(tmp_path, _wrap(ck.CKR_TEMPLATE_INCONSISTENT, aes128))
+    assert not _contradicts(tmp_path, _wrap(ck.CKR_TEMPLATE_INCONSISTENT, AES))
+    assert not _contradicts(tmp_path, _wrap(ck.CKR_TEMPLATE_INCONSISTENT, None))
 
 
-def test_every_worker_remembers_its_own_token_only(tmp_path: Path) -> None:
-    ecb = mech_simple(ck.CKM_AES_ECB)
-    _another_process(None)
-    rv.share_accepted(tmp_path, "token-1")
-    _init(ck.CKR_OK, ecb)
-    _another_process(None)
-    rv.share_accepted(tmp_path, "token-2")
-    assert not _init(ck.CKR_KEY_SIZE_RANGE, ecb).contradicts
-    _another_process(None)
-    rv.share_accepted(tmp_path, "token-1")
-    assert _init(ck.CKR_KEY_SIZE_RANGE, ecb).contradicts
+def test_a_token_of_another_worker_is_named(tmp_path: Path) -> None:
+    for here, there in (("token-1", "token-1"), ("token-1", "token-2")):
+        folder = tmp_path / there
+        folder.mkdir()
+        _another_process(folder, there)
+        _init(ck.CKR_OK, ECB)
+        _another_process(folder, here)
+        change = _contradicts(folder, _init(ck.CKR_KEY_SIZE_RANGE, ECB))
+        assert isinstance(change, history.Change)
+        assert ("on the token of worker token-2" in change.text) is (here != there)
 
 
 def _derive_from(code: int, base: Any) -> Any:
@@ -426,24 +466,14 @@ def test_the_places_of_new_handles_are_those_of_the_standard() -> None:
     assert found == api._NEW_HANDLE_ARGS
 
 
-def test_readers_in_threads_miss_nothing(tmp_path: Path) -> None:
+def test_threads_write_whole_lines(tmp_path: Path) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
     _another_process(tmp_path)
-    assert (memory := rv._run_memory) is not None
-    for round_ in range(100):
-        memory.add(("kind", round_))
-        with ThreadPoolExecutor(8) as pool:
-            assert all(pool.map(lambda _i, r=round_: memory.has(("kind", r)), range(8)))
-
-
-def test_a_folder_that_cannot_be_written_is_no_error_of_the_module(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _another_process(tmp_path / "missing")
-    assert _init(ck.CKR_OK, mech_simple(ck.CKM_AES_ECB)) is None
-    assert _generate(ck.CKR_OK) is None
-    assert capsys.readouterr().err.count("not shared") == 1
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda number: rv.note_request(rv.ACCEPTED, ("kind", number)), range(400)))
+    (log,) = tmp_path.iterdir()
+    assert len({json.loads(line)["accepted"] for line in log.read_text().splitlines()}) == 400
 
 
 class _Importer:
@@ -464,73 +494,150 @@ class _Importer:
         return int(ck.CKR_OK)
 
 
-def _import(raw: _Importer, value: bytes, **more: Any) -> int:
-    attrs = {
+def _negotiated(value: bytes, **more: Any) -> dict[Any, Any]:
+    return {
         ck.CKA_CLASS: ck.CKO_SECRET_KEY,
         ck.CKA_KEY_TYPE: ck.CKK_AES,
         ck.CKA_TOKEN: False,
         ck.CKA_VALUE: value,
         **{getattr(ck, name): given for name, given in more.items()},
     }
-    return negotiation.create_object_negotiated(SimpleNamespace(raw=raw, sh=1), attrs)
+
+
+def _import(raw: _Importer, value: bytes, **more: Any) -> int:
+    session = SimpleNamespace(raw=raw, sh=1)
+    return negotiation.create_object_negotiated(session, _negotiated(value, **more))
+
+
+def _refused_import(folder: Path, module: _Importer, value: bytes, **more: Any) -> Any:
+    """Whether a refused import is a failure, once the whole run is known."""
+
+    def judge() -> bool:
+        with pytest.raises(negotiation.RefusedImportError) as caught:
+            _import(module, value, **more)
+        return not is_clean_refusal(caught.value)
+
+    return _in_the_run(folder, judge)
+
+
+ORDINARY = bytes(range(16))
 
 
 def test_imports_that_stop_between_two_files_are_found(tmp_path: Path) -> None:
-    key = bytes(range(16))
     _another_process(tmp_path)
-    _import(_Importer(), key)
-    assert key.hex() not in "".join(rv.run_objects())
+    _import(_Importer(), ORDINARY)
     _another_process(tmp_path)
-    with pytest.raises(pytest.fail.Exception, match="now also refuses"):
-        _import(_Importer(broken=True), bytes(range(32)), CKA_ENCRYPT=True)
+    broken = _Importer(broken=True)
+    other_key = bytes(range(1, 17))
+    assert _refused_import(tmp_path, broken, other_key)
+    # Every later test is about the same refusal, also when it is not sent any more.
+    assert _refused_import(tmp_path, broken, other_key)
+    assert not _refused_import(tmp_path, broken, bytes(range(32)))
+
+
+def test_a_remembered_refusal_rests_on_the_same_facts(tmp_path: Path) -> None:
+    _another_process(tmp_path)
+    _import(_Importer(), ORDINARY)
+    _another_process(tmp_path)
+    module = _Importer(broken=True)
+    session = SimpleNamespace(raw=module, sh=1, reopen=print, refused_imports={})
+    attrs = {ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_AES, ck.CKA_TOKEN: False}
+    sent = []
+
+    def judge() -> bool:
+        with pytest.raises(negotiation.RefusedImportError) as caught:
+            negotiation.create_object_negotiated(session, {**attrs, ck.CKA_VALUE: ORDINARY})
+        sent.append(caught.value.remembered)
+        return not is_clean_refusal(caught.value)
+
+    assert all(_in_the_run(tmp_path, judge) for _ in range(4))
+    assert True in sent
 
 
 def test_a_module_that_refuses_only_some_imports_is_not_blamed(tmp_path: Path) -> None:
     _another_process(tmp_path)
-    _import(_Importer(most=16), bytes(range(16)))
+    _import(_Importer(most=16), ORDINARY)
     _another_process(tmp_path)
-    with pytest.raises(negotiation.RefusedImportError):
-        _import(_Importer(most=16), bytes(range(32)))
+    assert not _refused_import(tmp_path, _Importer(most=16), bytes(range(32)))
+
+
+def test_a_refused_value_is_no_contradiction(tmp_path: Path) -> None:
+    """A weak key may be refused although an ordinary one of its size was taken."""
+    _another_process(tmp_path)
+    _import(_Importer(), ORDINARY)
+    _another_process(tmp_path)
+    assert not _refused_import(tmp_path, _Importer(broken=True), bytes(16))
+    # The very same key was taken before, so its value is no reason.
+    _another_process(tmp_path)
+    _import(_Importer(), bytes(16))
+    _another_process(tmp_path)
+    assert _refused_import(tmp_path, _Importer(broken=True), bytes(16))
+
+
+def test_a_refused_random_key_is_compared_by_its_kind(tmp_path: Path) -> None:
+    """Its value is new in every run, so the very same object never comes again."""
+    _another_process(tmp_path)
+    recipes.import_secret_key(_Importer(), 1, ck.CKK_AES, os.urandom(32))  # type: ignore[arg-type]
+    _another_process(tmp_path)
+
+    def judge() -> bool:
+        with pytest.raises(rv.CkrAssertionError) as caught:
+            module: Any = _Importer(broken=True)
+            recipes.import_secret_key(module, 1, ck.CKK_AES, os.urandom(32))
+        return not is_clean_refusal(caught.value)
+
+    assert _in_the_run(tmp_path, judge)
+    # A weak key may be refused for its value: that stays excused, and the result says that
+    # the token took a similar object.
+    _another_process(tmp_path)
+    recipes.create_object(_Importer(), 1, _negotiated(os.urandom(16)))  # type: ignore[arg-type]
+    _another_process(tmp_path)
+    assert not _refused_import(tmp_path, _Importer(broken=True), bytes(16))
+    assert _last_change(tmp_path).text.startswith("the token took a similar object")
+
+
+def _last_change(folder: Path) -> history.Change:
+    logs = sorted(folder.glob("*.jsonl"))
+    found = history._compare(process for log in logs for process in history._processes(log))
+    return [change for of_log in found.values() for change in of_log.values()][-1]
+
+
+@pytest.mark.parametrize("key_class", [ck.CKO_DATA, ck.CKO_PUBLIC_KEY, ck.CKO_CERTIFICATE])
+def test_a_public_object_is_compared_with_its_value(tmp_path: Path, key_class: Any) -> None:
+    """The result only mentions a similar object: the module may dislike this one."""
+    one, other = b"a" * 9 + bytes(range(40)), b"b" * 9 + bytes(range(40))
+    _another_process(tmp_path)
+    _import(_Importer(), one, CKA_CLASS=key_class)
+    _another_process(tmp_path)
+    broken = _Importer(broken=True)
+    assert _refused_import(tmp_path, broken, one, CKA_CLASS=key_class)
+    assert not _refused_import(tmp_path, broken, other, CKA_CLASS=key_class)
+    last = _last_change(tmp_path)
+    assert not last.fails and "took a similar object" in last.text
+    # A token object may exist already, so that its refusal proves nothing.
+    _another_process(tmp_path)
+    _import(_Importer(), one, CKA_CLASS=key_class, CKA_TOKEN=True)
+    _another_process(tmp_path)
+    assert not _refused_import(tmp_path, broken, one, CKA_CLASS=key_class, CKA_TOKEN=True)
 
 
 def test_another_login_state_proves_nothing(tmp_path: Path) -> None:
     _another_process(tmp_path)
-    _import(_Importer(), bytes(range(16)))
+    _import(_Importer(), ORDINARY)
+    direct = {ck.CKA_CLASS: ck.CKO_DATA, ck.CKA_TOKEN: False, ck.CKA_VALUE: b"some data"}
+    recipes.create_object(_Importer(), 1, direct)  # type: ignore[arg-type]
     _another_process(tmp_path)
     known_state.logged_in(1, None)
-    with pytest.raises(negotiation.RefusedImportError):
-        _import(_Importer(broken=True), bytes(range(32)))
+    broken = _Importer(broken=True)
+    assert not _refused_import(tmp_path, broken, b"some data", CKA_CLASS=ck.CKO_DATA)
 
 
 def test_a_direct_import_counts_for_a_negotiated_one(tmp_path: Path) -> None:
     _another_process(tmp_path)
-    recipes.import_secret_key(_Importer(), 1, ck.CKK_AES, bytes(range(16)))  # type: ignore[arg-type]
+    more: Any = {ck.CKA_TOKEN: False}
+    recipes.import_secret_key(_Importer(), 1, ck.CKK_AES, ORDINARY, more)  # type: ignore[arg-type]
     _another_process(tmp_path)
-    with pytest.raises(pytest.fail.Exception, match="now also refuses"):
-        _import(_Importer(broken=True), bytes(range(32)))
-
-
-@pytest.mark.parametrize("key_class", [ck.CKO_DATA, ck.CKO_PUBLIC_KEY])
-def test_an_object_that_this_process_has_may_be_a_duplicate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key_class: Any
-) -> None:
-    """Another process told about it first, and then this one made an equal object."""
-    _another_process(tmp_path)
-    data = {
-        ck.CKA_CLASS: key_class,
-        ck.CKA_KEY_TYPE: ck.CKK_EC,
-        ck.CKA_TOKEN: False,
-        ck.CKA_LABEL: "a name",
-        ck.CKA_START_DATE: datetime.date(2026, 1, 2),
-        ck.CKA_ALLOWED_MECHANISMS: [ck.CKM_ECDSA],
-        ck.CKA_VALUE: b"some data",
-    }
-    recipes.create_object(_Importer(), 1, data)
-    assert shared_objects.find_object(1, data) is None
-    monkeypatch.setattr(os, "getpid", lambda: -1)
-    assert shared_objects.find_object(1, data) is None
-    _another_process(tmp_path)
-    assert shared_objects.find_object(1, data) is not None
+    assert _refused_import(tmp_path, _Importer(broken=True), bytes(range(1, 17)))
 
 
 def test_a_refused_iv_contradicts_nothing() -> None:
@@ -572,33 +679,13 @@ def test_sessions_may_close_while_other_threads_make_keys() -> None:
             maker.join()
 
 
-def test_a_process_tells_about_a_few_sizes_only(tmp_path: Path) -> None:
+def test_a_similar_object_is_noted_once(tmp_path: Path) -> None:
     _another_process(tmp_path)
     module: Any = _Importer()
     for size in range(16, 64):
         recipes.import_secret_key(module, 1, ck.CKK_GENERIC_SECRET, bytes(range(size)))
-    assert len(rv.run_objects()) == shared_objects._MOST_SIZES
-
-
-def test_an_object_is_sent_again_as_it_was(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Whatever a template may hold: numbers, bytes, text, dates and lists of mechanisms."""
-    _another_process(tmp_path)
-    module: Any = _Importer()
-    sent = {
-        ck.CKA_CLASS: ck.CKO_PUBLIC_KEY,
-        ck.CKA_KEY_TYPE: ck.CKK_RSA,
-        ck.CKA_TOKEN: False,
-        ck.CKA_LABEL: "a name",
-        ck.CKA_VALUE: b"\x00\xff" * 20,
-        ck.CKA_START_DATE: datetime.date(2026, 1, 2),
-        ck.CKA_ALLOWED_MECHANISMS: [int(ck.CKM_RSA_PKCS)],
-    }
-    recipes.create_object(module, 1, sent)
-    _another_process(tmp_path)
-    monkeypatch.setattr(os, "getpid", lambda: -1)
-    found = shared_objects.find_object(1, sent)
-    assert found == {**sent, ck.CKA_START_DATE: "20260102"}
-    recipes.pack_attrs(found)
+    (log,) = tmp_path.iterdir()
+    assert log.read_text(encoding="utf-8").count(rv.OBJECT_TAKEN) == 1
 
 
 def _made(**attrs: Any) -> int:
@@ -701,11 +788,11 @@ def test_another_session_state_contradicts_nothing(tmp_path: Path, change: str) 
         if process is not None:
             _another_process(process)
         enter(change)
-        assert not generate(ck.CKR_TEMPLATE_INCONSISTENT).contradicts
-        assert not _init(ck.CKR_KEY_TYPE_INCONSISTENT, ECB).contradicts
+        assert not _contradicts(tmp_path, generate(ck.CKR_TEMPLATE_INCONSISTENT))
+        assert not _contradicts(tmp_path, _init(ck.CKR_KEY_TYPE_INCONSISTENT, ECB))
         enter("as before")
-        assert generate(ck.CKR_TEMPLATE_INCONSISTENT).contradicts
-        assert _init(ck.CKR_KEY_TYPE_INCONSISTENT, ECB).contradicts
+        assert _contradicts(tmp_path, generate(ck.CKR_TEMPLATE_INCONSISTENT))
+        assert _contradicts(tmp_path, _init(ck.CKR_KEY_TYPE_INCONSISTENT, ECB))
 
 
 def test_the_call_layer_follows_sessions_and_logins() -> None:
@@ -750,8 +837,8 @@ def test_a_mechanism_that_disappears_between_two_files_is_not_excused(
     assert _derive_from(ck.CKR_OK, AES) is None
     _another_process(tmp_path)
     aes128 = (*AES[:3], 128, *AES[4:])
-    assert _derive_from(code, aes128).accepted_before
-    assert not _derive_from(ck.CKR_KEY_SIZE_RANGE, aes128).accepted_before
+    assert _accepted_before(tmp_path, _derive_from(code, aes128))
+    assert not _accepted_before(tmp_path, _derive_from(ck.CKR_KEY_SIZE_RANGE, aes128))
 
 
 def test_no_secret_is_written_down(tmp_path: Path) -> None:
@@ -767,8 +854,7 @@ def test_no_secret_is_written_down(tmp_path: Path) -> None:
         attrs = {ck.CKA_CLASS: key_class, ck.CKA_KEY_TYPE: ck.CKK_RSA, ck.CKA_VALUE: b"x"}
         recipes.create_object(raw, 1, {**attrs, attr: secret})
     written = b"".join(path.read_bytes() for path in tmp_path.iterdir())
-    assert len(rv.run_objects()) == 1
-    assert secret[:8].hex().encode() not in written and secret[:8] not in written
+    assert written and secret[:8].hex().encode() not in written and secret[:8] not in written
 
 
 def test_changed_attributes_end_what_is_known_about_a_key() -> None:

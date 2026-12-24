@@ -28,6 +28,7 @@ from .known_state import KeyRules, key_facts, key_for, key_rules, made_by
 from .metadata_std import MECHANISM_NAMES
 from .pack import (
     PackedMechanism,
+    TemplateArg,
     attr_bytes,
     attr_ulong,
     mech_simple,
@@ -39,11 +40,12 @@ from .rv import (
     CkrAssertionError,
     ckr_name,
     expect_rv,
+    is_refusal,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
 from .same_object import read_or_none, with_known_handles
-from .shared_objects import looks_random, note_object
+from .shared_objects import looks_random, note_object, note_refused_object
 from .struct_evidence import observe_written_members
 from .types_std import (
     CK_ATTRIBUTE,
@@ -699,6 +701,19 @@ def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]
     )
 
 
+def _exactly(sent: TemplateArg) -> tuple[object, ...]:
+    """The whole of ``sent`` as the module gets it, whatever the order or Python type was.
+
+    It is a hash because it goes to the report log, where the later files of the run are
+    compared with it, and ``sent`` may hold a secret: also the wrapping key of the user.
+    """
+    values = sorted(
+        (int(each.type), ctypes.string_at(each.pValue, each.ulValueLen) if each.ulValueLen else b"")
+        for each in sent.array
+    )
+    return (hashlib.sha256(repr(values).encode()).hexdigest(),)
+
+
 def _plain(value: Any) -> object:
     """``value`` as a number or bytes, however it was written; None for anything else."""
     if isinstance(value, bytes):
@@ -956,7 +971,9 @@ def import_secret_key(
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
     sent = {**(attrs or {}), CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
     asked = ("C_CreateObject", describe_request(sent))
-    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    if is_refusal(rv):
+        note_refused_object(session, sent)
+    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked, details=_exactly(tmpl))
     _note_key("C_CreateObject", handle.value, sent)
     note_object(session, sent)
 
@@ -1226,7 +1243,9 @@ def create_object(
     handle = CK_OBJECT_HANDLE(0)
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
     asked = ("C_CreateObject", describe_request(attrs))
-    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked)
+    if is_refusal(rv):
+        note_refused_object(session, attrs)
+    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked, details=_exactly(tmpl))
     _note_key("C_CreateObject", handle.value, attrs)
     note_object(session, attrs)
     return handle.value

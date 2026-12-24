@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import os
 import signal
@@ -692,11 +693,17 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(str(exc)) from exc
 
     if config.getoption("p11_module", default=None):
-        from pkcs11_check.core._durability_io import durability_dir
         from pkcs11_check.core.provider_workers import WORKER_ENV
-        from pkcs11_check.raw.rv import share_accepted
+        from pkcs11_check.raw.rv import share_requests
 
-        share_accepted(durability_dir(), os.environ.get(WORKER_ENV, ""))
+        def write(record: dict[str, str]) -> None:
+            # The plugin of the report log may be configured after this one, and closed before
+            # the last call. The module did nothing wrong if the log cannot be written.
+            if (log := getattr(config, "_report_log_plugin", None)) is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    log._write_json_data(record)
+
+        share_requests(write, os.environ.get(WORKER_ENV, ""))
 
     for marker in MARKER_DEFINITIONS:
         config.addinivalue_line("markers", f"{marker.name}: {marker.description}")

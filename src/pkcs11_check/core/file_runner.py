@@ -500,6 +500,7 @@ from pkcs11_check.core.recovery import (
     run_recover_cmd,
 )
 from pkcs11_check.core.report_log import QualityReportEvidence, iter_report_log_records
+from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
 from pkcs11_check.provenance import mixed_data_sets, note_data_used
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
@@ -5465,6 +5466,14 @@ def _run_isolated_pytest_units_impl(
         _print_tests_without_result(
             console, left, isolation_hint=granularity == "file" and not stop_on_failure
         )
+        # Only now all files are done: a refusal may contradict what another file saw accepted.
+        try:
+            for line in describe_changes(settle_run(state_file, state)):
+                console.print(escape(line), highlight=False, soft_wrap=True)
+            save_run_state(state_file, state)
+        except OSError as exc:
+            exit_code = max(exit_code, 1)
+            console.print(f"[red]ERROR:[/red] the files were not compared: {escape(str(exc))}")
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,

@@ -9,7 +9,7 @@ import pytest
 
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw import recipes
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import ASSUMED_NEW, CkrAssertionError, expect_rv, share_requests
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_DERIVE,
@@ -132,6 +132,17 @@ def test_every_test_that_got_the_narrower_pair_says_so(module: _Module) -> None:
     compliance.clear_notes()  # the next test
     gen_rsa_keypair(None, 1, 2048, KeyUse.SIGN)
     assert len(compliance.get_notes()) == 1
+
+
+def test_every_test_with_the_narrower_pair_rests_on_the_refusal(module: _Module) -> None:
+    """If an earlier file had the usual template accepted, each of these tests is wrong."""
+    seen = []
+    for _ in range(3):
+        notes: list[dict[str, str]] = []
+        share_requests(notes.append)
+        gen_rsa_keypair(None, 1, 2048, KeyUse.SIGN)
+        seen.append({note[ASSUMED_NEW] for note in notes if ASSUMED_NEW in note})
+    assert seen[0] and seen[0] == seen[1] == seen[2]
 
 
 def test_ec_derive_gives_up_signing(module: _Module) -> None:
