@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
 
 from pkcs11_check.classification import record_as
@@ -104,8 +105,7 @@ def note_uses_in_probe(path: str) -> None:
     crashed leaves none, so what it did before is not known.
     """
     try:
-        with open(path, encoding="utf-8") as file:
-            report = json.load(file)
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return
     rows = report.get("call_counters") if isinstance(report, dict) else None
