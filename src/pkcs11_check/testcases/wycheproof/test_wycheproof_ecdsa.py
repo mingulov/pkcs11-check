@@ -14,6 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 from pkcs11_check.classification import classify, set_params
+from pkcs11_check.fixtures import discovery_epoch_for
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -65,11 +66,11 @@ _UNSUPPORTED_CURVES: set[tuple[Any, str]] = set()
 
 
 def _curve_scope(rs: Any) -> Any:
-    """Discovery epoch for *rs*, with a stable fallback for bare fakes."""
+    """Discovery epoch for *rs*, also for a bare fake that has none itself."""
     epoch = getattr(rs, "discovery_epoch", None)
     if epoch is not None:
         return epoch
-    return (id(getattr(rs, "raw", None)), getattr(rs, "slot_id", None), 0)
+    return discovery_epoch_for(getattr(rs, "raw", None), getattr(rs, "slot_id", 0))
 
 
 # Per-(epoch, curve) effect-check result: None = curve binding verified coherent;

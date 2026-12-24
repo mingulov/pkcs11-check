@@ -73,6 +73,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._rsa_rejection import (
     V15Attempt,
     assess_v15_samples,
@@ -865,20 +866,17 @@ class TestKeyLifecycle:
         """Generate many keys in sequence without issues."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "AES_KEY_GEN")
-        keys: list[int] = []
-        try:
-            for i in range(10):
-                key = _gen_aes_key_or_xfail(
-                    rs,
-                    bits=128,
-                    attrs={CKA_LABEL: f"bulk-{i}".encode()},
-                    purpose="bulk-key-generation check",
-                )
-                keys.append(key)
-            assert len(keys) == 10
-        finally:
-            for k in keys:
-                destroy_quietly(rs.raw, rs.sh, k)
+
+        def make(index: int) -> int:
+            return _gen_aes_key_or_xfail(
+                rs,
+                bits=128,
+                attrs={CKA_LABEL: f"bulk-{index}".encode()},
+                purpose="bulk-key-generation check",
+            )
+
+        with many_objects(rs, 10, make) as keys:
+            assert all(keys)
 
     def test_key_attribute_access(self, p11_raw_session: Any) -> None:
         """Key attributes should be readable."""
@@ -995,17 +993,9 @@ class TestSessionEdgeCases:
     def test_concurrent_keypair_generation(self, p11_raw_session: Any) -> None:
         """Generate multiple keypairs in sequence."""
         rs = p11_raw_session
-        pairs: list[tuple[int, int]] = []
-        try:
-            for _ in range(3):
-                pub, priv = _gen_rsa_keypair_or_xfail(
-                    rs,
-                    purpose="concurrent-keypair-generation check",
-                )
-                pairs.append((pub, priv))
-                assert pub is not None
-                assert priv is not None
-        finally:
-            for pub, priv in pairs:
-                destroy_quietly(rs.raw, rs.sh, pub)
-                destroy_quietly(rs.raw, rs.sh, priv)
+
+        def make(_index: int) -> tuple[int, int]:
+            return _gen_rsa_keypair_or_xfail(rs, purpose="concurrent-keypair-generation check")
+
+        with many_objects(rs, 3, make, "key pairs") as pairs:
+            assert all(pub and priv for pub, priv in pairs)

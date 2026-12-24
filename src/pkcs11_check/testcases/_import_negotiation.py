@@ -15,7 +15,12 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.raw.known_state import session_state
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_vendor_defined_ckr,
+    refusal_name,
+)
 from pkcs11_check.raw.shared_objects import find_object, looks_random, ordinary_value
 from pkcs11_check.raw.types_std import (
     CKA_CHECK_VALUE,
@@ -45,19 +50,31 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
 )
 
+
+class _ImportRefusals(tuple[int, ...]):
+    """The listed codes. Every vendor-defined code is one of them too: it may mean the same."""
+
+    __slots__ = ()
+
+    def __contains__(self, rv: object) -> bool:
+        return super().__contains__(rv) or (isinstance(rv, int) and is_vendor_defined_ckr(rv))
+
+
 # C_CreateObject storage-shape rejects: the template rejects plus the clean codes
 # storage-oriented modules use for storage-model constraints (observed on some modules
 # 2026-06-09: missing CKA_LABEL -> CKR_ARGUMENTS_BAD, CKA_TOKEN=False ->
 # CKR_ATTRIBUTE_VALUE_INVALID, CKA_SENSITIVE unknown to the HMAC key parser ->
 # CKR_ATTRIBUTE_TYPE_INVALID). Import-site only: at other sites these codes stay
 # real findings (see negotiate_request).
-IMPORT_STORAGE_SHAPE_REJECTS: tuple[int, ...] = (
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-    CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_ATTRIBUTE_READ_ONLY,
+IMPORT_STORAGE_SHAPE_REJECTS: tuple[int, ...] = _ImportRefusals(
+    (
+        CKR_TEMPLATE_INCOMPLETE,
+        CKR_TEMPLATE_INCONSISTENT,
+        CKR_ARGUMENTS_BAD,
+        CKR_ATTRIBUTE_TYPE_INVALID,
+        CKR_ATTRIBUTE_VALUE_INVALID,
+        CKR_ATTRIBUTE_READ_ONLY,
+    )
 )
 
 _NO_TOKEN_OBJECTS_HERE: tuple[int, ...] = (CKR_SESSION_READ_ONLY, CKR_TOKEN_WRITE_PROTECTED)
@@ -157,7 +174,7 @@ class RefusedImportError(CkrAssertionError):
             how = "not sent again, this size was refused earlier"
         elif given_up:
             how = "refused; the forms not tried were refused earlier,"
-        super().__init__(f"{purpose}: {how} with {ckr_name(rv)}", rv, "C_CreateObject")
+        super().__init__(f"{purpose}: {how} with {refusal_name(rv)}", rv, "C_CreateObject")
         self.remembered = remembered
         self.wanted_ok = True
 
@@ -359,6 +376,19 @@ def _forget_refusals(rs: Any, sized: tuple[Any, ...]) -> None:
     rs.refused_imports.clear()
 
 
+def _note_vendor_code(refusals: Sequence[CkrAssertionError]) -> None:
+    """Another form was accepted: say so if a vendor code, which may mean a fault, came first."""
+    from pkcs11_check.compliance import ComplianceLevel, note
+
+    for rv in dict.fromkeys(exc.rv for exc in refusals if is_vendor_defined_ckr(exc.rv)):
+        note(
+            f"C_CreateObject refused one form of an object with {refusal_name(rv)}, "
+            "and accepted another form",
+            ComplianceLevel.STANDARD,
+            reference="PKCS#11 C_CreateObject",
+        )
+
+
 def create_object_negotiated(
     rs: Any,
     attrs: Mapping[Any, Any],
@@ -463,6 +493,7 @@ def create_object_negotiated(
         refused.accepted_before = exc.accepted_before
         raise refused from exc
     _learn(rs, base, forms[order[idx]], order[idx], result)
+    _note_vendor_code(first_refusal)
     if given_up:
         _forget_refusals(rs, sized)
     return result

@@ -50,6 +50,8 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKF_DECAPSULATE,
+    CKF_ENCAPSULATE,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKK_ML_KEM,
@@ -81,7 +83,9 @@ from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_negative_rv,
+    has_function,
     reject_or_classify,
+    skip_without_function,
     xfail_if_known_ckr,
 )
 
@@ -383,10 +387,10 @@ def _encapsulate_ml_kem_or_xfail(
     attrs: dict[int, Any],
     operation: str,
 ) -> tuple[int, bytes]:
+    if not has_function(rs, "C_EncapsulateKey"):
+        skip_without_function(rs, "C_EncapsulateKey", CKM_ML_KEM, CKF_ENCAPSULATE)
     try:
         return encapsulate_key(rs.raw, rs.sh, public_key, CKM_ML_KEM, attrs=attrs)
-    except (NotImplementedError, AttributeError):
-        pytest.skip("encapsulate_key not available")
     except CkrAssertionError as exc:
         _xfail_kem_operation_reject(exc, operation)
 
@@ -398,10 +402,10 @@ def _decapsulate_ml_kem_or_xfail(
     attrs: dict[int, Any],
     operation: str,
 ) -> int:
+    if not has_function(rs, "C_DecapsulateKey"):
+        skip_without_function(rs, "C_DecapsulateKey", CKM_ML_KEM, CKF_DECAPSULATE)
     try:
         return decapsulate_key(rs.raw, rs.sh, private_key, CKM_ML_KEM, ciphertext, attrs=attrs)
-    except (NotImplementedError, AttributeError):
-        pytest.skip("decapsulate_key not available")
     except CkrAssertionError as exc:
         _xfail_kem_operation_reject(exc, operation)
 

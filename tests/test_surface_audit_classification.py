@@ -78,7 +78,7 @@ def test_advertised_digest_plain_assertion_propagates(monkeypatch: pytest.Monkey
 
 
 def test_advertised_encrypt_refusal_is_not_operational(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(surface, "get_mechanism_info", lambda *_a, **_k: {})
+    monkeypatch.setattr(surface, "get_mechanism_info", lambda *_a, **_k: {"max_key_size": 32})
     monkeypatch.setattr(surface, "gen_aes_key_or_xfail", lambda *_a, **_k: 7)
     monkeypatch.setattr(
         surface,

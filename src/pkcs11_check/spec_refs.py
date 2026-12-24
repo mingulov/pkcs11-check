@@ -5,9 +5,9 @@ from __future__ import annotations
 
 _VERSION = "PKCS#11 v3.2"
 
-# (function, mechanism) -> precise section. ONLY add entries you can confirm against the local
-# v3.2 mirror at /home/user/src/m/other/pkcs11/. Leaving this small is fine — the coarse
-# fallback covers everything else. DO NOT invent section numbers.
+# (function, mechanism) -> precise section. ONLY add entries you can confirm in the text of
+# PKCS#11 v3.2. Leaving this small is fine — the coarse fallback covers everything else.
+# DO NOT invent section numbers.
 _PRECISE: dict[tuple[str | None, str | None], str] = {}
 
 

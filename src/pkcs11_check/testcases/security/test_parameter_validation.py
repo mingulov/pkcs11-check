@@ -109,6 +109,7 @@ from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     is_known_error,
     reject_or_classify,
@@ -954,7 +955,16 @@ class TestRsaExponent:
 
         # e=3: valid-but-weak low exponent -- posture choice, not a break.
         if reject_exc is not None:
-            return  # Module rejected the low exponent -- acceptable
+            # A refusal of the low exponent is acceptable, an error of the module is none.
+            if not isinstance(reject_exc, CkrAssertionError):
+                raise reject_exc
+            classify_refusal(
+                reject_exc.rv,
+                label=f"RSA keygen with the low exponent e={exponent}",
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+            )
+            return
         try:
             note(
                 f"Module accepts RSA keygen with public exponent e={exponent}",

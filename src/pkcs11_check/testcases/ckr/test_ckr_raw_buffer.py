@@ -44,13 +44,14 @@ from pkcs11_check.testcases.ckr._subprocess import (
     setup_refused_record,
 )
 from pkcs11_check.testcases.conftest import (
+    MAX_QUERY_EXCESS,
     skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
 )
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 
-CountMode = Literal["none", "exact", "range"]
+CountMode = Literal["none", "exact", "range", "query"]
 
 _EC_SETUP_PREFIX = "EC_SETUP:"
 _EC_CLEANUP_PREFIX = "EC_CLEANUP:"
@@ -790,6 +791,27 @@ def _collect_buffer_measurement(
                     f"{expected_returned}"
                 ),
             )
+    elif schema.count_mode == "query" and count_is_observable:
+        # The query may name more than the output needs; with a buffer the length is exact.
+        if initial is not None and returned is not None and returned > initial:
+            add(
+                "self_contradiction",
+                kind="metadata",
+                summary=(
+                    f"{context}: the length query returned {initial}, "
+                    f"but the output needs {returned}"
+                ),
+            )
+        elif initial is not None and returned is not None:
+            if initial - returned > MAX_QUERY_EXCESS:
+                add(
+                    "honest_deviation",
+                    kind="metadata",
+                    summary=(
+                        f"{context}: the length query returned {initial}, far above the "
+                        f"{returned} bytes that the output needs"
+                    ),
+                )
     elif schema.count_mode == "range" and count_is_observable and returned is not None:
         lower = schema.count_min if schema.count_min is not None else schema.expected_count
         upper = schema.count_max
@@ -1664,7 +1686,8 @@ class TestByteOutputBufferTooSmallGuards:
             err,
             context="C_WrapKey undersized output buffer guard",
             require_initial_count=True,
-            count_mode="exact",
+            count_mode="query",
+            retry_length_reference="RETURNED_COUNT",
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
         )
@@ -1693,7 +1716,8 @@ class TestByteOutputBufferTooSmallGuards:
             context="ECDH-AES C_WrapKey compressed public key undersized output buffer guard",
             probe=_EC_PROBE,
             require_initial_count=True,
-            count_mode="exact",
+            count_mode="query",
+            retry_length_reference="RETURNED_COUNT",
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
         )
@@ -1708,7 +1732,8 @@ class TestByteOutputBufferTooSmallGuards:
             context="C_GetOperationState undersized output buffer guard",
             probe="get_operation_state_buffer_too_small",
             require_initial_count=True,
-            count_mode="exact",
+            count_mode="query",
+            retry_length_reference="RETURNED_COUNT",
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
         )
