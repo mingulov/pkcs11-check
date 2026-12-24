@@ -661,6 +661,12 @@ _NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
 _KEY_KIND = (CKA_KEY_TYPE, CKA_EC_PARAMS, CKA_PARAMETER_SET)
 
 
+#: Lengths in bytes that a module may allow for a label or an ID at most. Names between the
+#: same two limits are the same request: with the exact length, hardly two tests would ask for
+#: the same, and a module that contradicts itself would not be noticed.
+_USUAL_NAME_LIMITS = (0, 20, 32, 64)
+
+
 def _describe_value(attr: int, given: Any, is_key: bool) -> object:
     """``given`` in one form, however it was written: a name of a number is that number."""
     if isinstance(given, ctypes.Structure | ctypes.Array | bytearray):
@@ -671,7 +677,7 @@ def _describe_value(attr: int, given: Any, is_key: bool) -> object:
         given = given.strftime("%Y%m%d").encode()
     if isinstance(given, bytes):
         if attr in _NAMES:
-            return ("named", len(given))  # a module may limit the length
+            return ("named", sum(len(given) > most for most in _USUAL_NAME_LIMITS))
         if is_key and attr in _KEY_NUMBERS and looks_random(given):
             return len(given)
         # Never the bytes themselves: they may be a key.
