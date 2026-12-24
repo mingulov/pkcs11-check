@@ -1,0 +1,91 @@
+"""The 32-bit and Windows ARM64 jobs run what they claim, and cannot pass when short of it."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _job(name: str) -> dict[str, Any]:
+    import yaml
+
+    text = (_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    job: dict[str, Any] = yaml.safe_load(text)["jobs"][name]
+    return job
+
+
+@pytest.mark.parametrize("name", ["linux-32bit", "windows-arm64"])
+def test_one_job_that_may_not_fail_silently(name: str) -> None:
+    job = _job(name)
+    assert "strategy" not in job and "if" not in job and not job.get("continue-on-error")
+    assert job["timeout-minutes"] <= 25
+    assert not any(s.get("continue-on-error") or "if" in s for s in job["steps"])
+
+
+def test_windows_arm64_checks_the_cpu_the_findings_and_the_counts() -> None:
+    runs = "\n".join(step.get("run", "") for step in _job("windows-arm64")["steps"])
+    for required in (
+        "check_native_arch.py windows-arm64 $env:P11_MODULE",
+        "check_smoke_results.py smoke\\results.json",
+        "check_run_floor.py smoke\\results.json",
+        "tests._platform_files platform",
+        "check_run_floor.py meta.xml",
+    ):
+        assert required in runs
+
+
+def _run_text(job: str, needle: str) -> str:
+    (step,) = [s for s in _job(job)["steps"] if needle in s.get("run", "")]
+    return str(step["run"])
+
+
+def test_both_arm64_smoke_lanes_deselect_the_same_tests() -> None:
+    lists = (
+        ".github/nss-smoke/arm64-deselected.txt",
+        ".github/nss-smoke/eddsa-deselected.txt",
+    )
+    linux = _run_text("smoke-nss-arm64", "pkcs11-check test")
+    windows = _run_text("windows-arm64", "pkcs11-check test")
+    assert f"cp {lists[0]} " in linux and f"cat {lists[1]} >> " in linux
+    assert f"Get-Content {', '.join(lists)}" in windows
+    for listing in lists:
+        for line in (_ROOT / listing).read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#"):
+                file, _, node = line.partition("::")
+                assert node and (_ROOT / file).is_file(), line
+
+
+def _selection(command: str) -> list[str]:
+    return [
+        re.search(rf'{option} ("[^"]*"|\S+)', command)[1]  # type: ignore[index]
+        for option in ("--timeout", "--isolation", "--marker", "--match")
+    ]
+
+
+def test_the_new_smoke_runs_select_what_the_existing_ones_select() -> None:
+    script = (_ROOT / "scripts/ci_linux32.sh").read_text(encoding="utf-8")
+    assert _selection(script[script.index("-m pkcs11_check test") :]) == _selection(
+        _run_text("smoke-softhsm2", "pkcs11-check test")
+    )
+    assert _selection(_run_text("windows-arm64", "pkcs11-check test")) == _selection(
+        _run_text("smoke-nss-arm64", "pkcs11-check test")
+    )
+
+
+def test_linux_32bit_checks_the_word_size_the_findings_and_the_counts() -> None:
+    assert "--platform linux/386" in _run_text("linux-32bit", "ci_linux32.sh")
+    script = (_ROOT / "scripts/ci_linux32.sh").read_text(encoding="utf-8")
+    assert script.startswith("#!/usr/bin/env bash\n") and "set -euo pipefail" in script
+    for required in (
+        "check_native_arch.py i386",
+        "tests._platform_files layout",
+        'check_run_floor.py "$meta"',
+        'check_smoke_results.py "$smoke"',
+        'check_run_floor.py "$smoke"',
+    ):
+        assert required in script
