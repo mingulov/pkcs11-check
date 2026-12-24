@@ -52,7 +52,10 @@ Mode summary:
 - `--isolation test`: one subprocess per collected pytest test nodeid
 - `--isolation none`: fastest path, all tests run in one process. It is not crash-safe: a crash or
   an exit of the module ends the run. The command waits for that process, so the crash is still
-  reported, the run is incomplete, and the exit code is not `0`.
+  reported, the run is incomplete, and the exit code is not `0`. It does not stop a module that
+  hangs: on Linux and macOS the per-test `--timeout` cannot interrupt a call that stays inside it,
+  and no limit applies while the module is closed or unloaded, so the run may not end. Set your own
+  time limit around the command, or use another isolation mode.
 
 An explicit `path::node` target remains that exact node unit in `auto`, even if collection finds
 the module-level `subprocess` marker. After a crash or timeout in a class or function target with
