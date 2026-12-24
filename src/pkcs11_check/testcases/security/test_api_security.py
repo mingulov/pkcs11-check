@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from ctypes import byref
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from cryptography.exceptions import InvalidSignature
@@ -30,6 +30,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
 )
@@ -146,6 +147,7 @@ from pkcs11_check.testcases.conftest import (
     get_pin_bytes,
     is_known_error,
     require_operational_aes_keygen,
+    skip_refused,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.test_always_authenticate import _context_specific_login
@@ -967,16 +969,16 @@ _WRAP_ECB_NOTE = (
     "fashion (NIST SP 800-57 Part 1 §5.3.5 / PKCS#11 v3.2 key-wrapping guidance)"
 )
 
-_WRAP_STRENGTH_RUNTIME_SKIP_RVS = (
-    CKR_ACTION_PROHIBITED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
-    CKR_KEY_NOT_WRAPPABLE,
-    CKR_KEY_UNEXTRACTABLE,
-    CKR_MECHANISM_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-)
+
+def _skip_wrap_note(exc: CkrAssertionError, step: str, function: str, mechanism: str) -> NoReturn:
+    """A module may refuse each step of the wrap-strength notes; then there is nothing to note."""
+    skip_refused(
+        exc.rv,
+        f"nothing to note: {step} was refused with {ckr_name(exc.rv)}",
+        label=f"AES wrap strength: {step}",
+        operation=function,
+        mechanism=mechanism,
+    )
 
 
 class TestWrapStrengthDowngrade:
@@ -993,7 +995,7 @@ class TestWrapStrengthDowngrade:
         """Note when an AES-256 key can be wrapped by an AES-128 key.
 
         A module that rejects or cannot set up the combination is equally fine:
-        the test exits cleanly at the first impediment.  Only a completed wrap
+        the test is skipped at the first refusal.  Only a completed wrap
         (CKR_OK from C_WrapKey) records the note — the note is about posture, not
         a security failure.
         """
@@ -1025,10 +1027,8 @@ class TestWrapStrengthDowngrade:
                     128,
                     attrs={CKA_WRAP: True, CKA_ENCRYPT: False, CKA_DECRYPT: False},
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the AES-128 wrapping key", "C_GenerateKey", "CKM_AES_KEY_GEN")
 
             try:
                 target_h = _raw_gen_aes_key(
@@ -1037,10 +1037,8 @@ class TestWrapStrengthDowngrade:
                     256,
                     attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the AES-256 target key", "C_GenerateKey", "CKM_AES_KEY_GEN")
 
             try:
                 wrap_key(
@@ -1051,10 +1049,8 @@ class TestWrapStrengthDowngrade:
                     wrap.mechanism,
                     mech_param=wrap.mech_param(),
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the wrap itself", "C_WrapKey", ckm_name(wrap.mechanism))
 
             note(
                 _WRAP_DOWNGRADE_NOTE,
@@ -1073,7 +1069,7 @@ class TestWrapStrengthDowngrade:
 
         AES-ECB wrap is deterministic and provides no IV-based diversification:
         the same key always produces the same wrapped blob.  A module that
-        rejects or cannot set up the combination is equally fine.
+        rejects or cannot set up the combination is equally fine: a skip.
         """
         from pkcs11_check.compliance import ComplianceLevel, note
 
@@ -1094,10 +1090,8 @@ class TestWrapStrengthDowngrade:
                     128,
                     attrs={CKA_WRAP: True, CKA_ENCRYPT: False, CKA_DECRYPT: False},
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the AES-128 wrapping key", "C_GenerateKey", "CKM_AES_KEY_GEN")
 
             try:
                 target_h = _raw_gen_aes_key(
@@ -1106,17 +1100,13 @@ class TestWrapStrengthDowngrade:
                     256,
                     attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
                 )
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the AES-256 target key", "C_GenerateKey", "CKM_AES_KEY_GEN")
 
             try:
                 wrap_key(rs.raw, rs.sh, wrap_h, target_h, CKM_AES_ECB)
-            except AssertionError as exc:
-                if is_known_error(exc, _WRAP_STRENGTH_RUNTIME_SKIP_RVS):
-                    return
-                raise
+            except CkrAssertionError as exc:
+                _skip_wrap_note(exc, "the wrap itself", "C_WrapKey", "CKM_AES_ECB")
 
             note(
                 _WRAP_ECB_NOTE,
