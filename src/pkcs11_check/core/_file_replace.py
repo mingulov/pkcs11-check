@@ -37,8 +37,19 @@ def write_whole_text(path: Path, text: str) -> None:
     """``Path.write_text``, but a text that does not fit on the disk leaves the old file.
 
     A link, a file with a second name and a device are written directly: they must stay what
-    they are.
+    they are. An error names ``path``: a full disk names no file at all, and nobody knows the
+    temporary one.
     """
+    try:
+        _write_whole_text(path, text)
+    except OSError as exc:
+        if exc.errno is not None:  # else the name would replace the text
+            del exc.filename2
+            exc.filename = str(path)
+        raise
+
+
+def _write_whole_text(path: Path, text: str) -> None:
     try:
         old = path.lstat()
     except FileNotFoundError:

@@ -66,7 +66,7 @@ from pkcs11_check.core._counters_durability import (
     sweep_orphans,
     unseal,
 )
-from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
+from pkcs11_check.core._file_replace import UNENCODABLE, replace_when_free, write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _assemble_none_units,
     _scan_none_report_records,
@@ -1881,7 +1881,7 @@ def _stamp_completed_run(
             # and os.chmod is the win32-safe spelling already in use.
             fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
-                handle = os.fdopen(fd, "w", encoding="utf-8")
+                handle = os.fdopen(fd, "w", encoding="utf-8", errors=UNENCODABLE)
             except BaseException:
                 os.close(fd)
                 raise
@@ -2338,6 +2338,23 @@ def _persist_collection_failure(
             )
             write_junit_from_results_payload(junit_output, payload)
     return prior_refused
+
+
+def _where_the_results_are(
+    state_file: Path, report_config: IsolatedReportConfig | None, *, resumable: bool
+) -> str:
+    """What to tell a user whose run stopped at an error of the operating system."""
+    from pkcs11_check.core._report_records import _report_record_cache_dir
+
+    records = _report_record_cache_dir(state_file)
+    reports = "" if report_config is None else f" ({report_config.output_path})"
+    text = (
+        f"The reports of this run{reports} are missing or not complete. The results of the "
+        f"finished test files are in {state_file} and {records}."
+    )
+    if resumable:
+        text += " When the cause is gone, the same command with --resume continues from there."
+    return text
 
 
 def _none_guard_paths(output: str, output_file: str | None, junit_file: str | None) -> list[Path]:
@@ -6118,8 +6135,8 @@ def test_command(
         if guard_paths:
             try:
                 artifact_guard_stack.enter_context(run_artifact_guard(*guard_paths))
-            except RunArtifactsLockedError as exc:
-                console.print(f"[red]Error:[/red] {exc}")
+            except (RunArtifactsLockedError, OSError) as exc:
+                console.print(f"[red]Error:[/red] {escape(str(exc))}")
                 raise typer.Exit(code=2) from exc
 
         # C1: the CLI allocates a run-owned counters dir on every
@@ -7266,14 +7283,20 @@ def test_command(
                         **runner_kwargs,
                     )
                 except PublicationError as exc:
+                    where_results = _where_the_results_are(
+                        state_file, report_config, resumable=worker_set is None
+                    )
                     # The runner rolled the publication back (evidence
                     # on the carrier: arm + restored identities); the
                     # manifest stays uncommitted (the outer finally
                     # restores) -- the committed flag stands exactly as
                     # the callback left it and is NEVER re-derived here.
                     # The ORIGINAL fault re-raises so per-site routing
-                    # is preserved exactly (X-ROUT).
-                    raise exc.fault
+                    # is preserved exactly (X-ROUT). It is the cause of
+                    # `exc`: with `exc` as its context, the two would
+                    # refer to each other in a circle.
+                    exc.fault.add_note(where_results)
+                    raise exc.fault from None
                 if review is not None and not selection_manifest_committed:
                     # No durable summary from this invocation: never annotate a prior run.
                     raise typer.Exit(review.exit_code(exit_code))
@@ -7382,10 +7405,20 @@ def test_command(
                             console,
                         )
                 console.print(f"[red]Error:[/red] {exc}")
+                for note in getattr(exc, "__notes__", ()):
+                    console.print(escape(note), soft_wrap=True)
                 collection_exit_code = 2
                 if resume and not collection_refused:
                     collection_exit_code = _resume_exit_code(state_file, collection_exit_code)
                 raise typer.Exit(code=collection_exit_code) from exc
+            except OSError as exc:
+                if not collection_phase and not hasattr(exc, "__notes__"):
+                    exc.add_note(
+                        _where_the_results_are(
+                            state_file, report_config, resumable=worker_set is None
+                        )
+                    )
+                raise
             _warn_baseline_zero_match()
             if review is not None:
                 exit_code = review.exit_code(exit_code)

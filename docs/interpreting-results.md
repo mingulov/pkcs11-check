@@ -73,19 +73,18 @@ check (`reference_bytes`, `length`, `same_output` or `presence`) and its `status
 the outcome. No property means unknown, not unchecked. `pkcs11-check-report checks` reads it;
 see [commands.md](commands.md).
 
-## Inventory smoke is a local policy, not a profile verdict
+## Inventory smoke is information, not a profile verdict
 
-Five existing inventory tests retain their IDs and predicates. Their
-`extended` notes use a `pkcs11-check:inventory/` reference. Read the
-suffix to identify the policy, even on a passing row:
+PKCS#11 requires no particular mechanism and no number of them. Five inventory tests
+note what the token lists. Their `extended` notes use a `pkcs11-check:inventory/`
+reference:
 
-- `surface-count-v1` requires 5 to 999 standard-range entries.
-  `vendor-count-v1` requires at least 6. Both count entries below
-  `CKM_VENDOR_DEFINED`, including mechanism ID zero.
-- `aes-name-v1` and `rsa-name-v1` search known mechanism names. The same
-  `RSA_AES_KEY_WRAP` entry matches both. `aes-subset-v1` instead looks for
-  AES key generation, ECB or CBC. An AES-GCM entry passes the AES name
-  check but does not satisfy this subset.
+- `surface-count-v2` and `vendor-count-v2` count the entries below and above
+  `CKM_VENDOR_DEFINED`, including mechanism ID zero. They fail only for an empty list, and
+  the first one for 1000 or more standard-range entries.
+- `aes-name-v2` and `rsa-name-v2` search known mechanism names. The same
+  `RSA_AES_KEY_WRAP` entry matches both. `aes-subset-v2` instead looks for
+  AES key generation, ECB or CBC. No match is a skip.
 
 These are deliberately different smoke checks, not a claim about whether
 a token conforms to a profile or can encrypt, sign or generate keys.
