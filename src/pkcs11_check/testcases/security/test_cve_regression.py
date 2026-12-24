@@ -1115,8 +1115,8 @@ class TestBoundaryLengthCrypto:
                         "wrong_result",
                         kind="crypto",
                         label="RSA-2048 PKCS#1 encrypt output length",
-                        actual=len(ct),
-                        expected=256,
+                        actual=f"{len(ct)} bytes",
+                        expected="256 bytes",
                         summary="RSA-2048 ciphertext is not 256 bytes",
                     )
 

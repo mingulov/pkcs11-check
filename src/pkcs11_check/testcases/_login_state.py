@@ -79,8 +79,8 @@ def require_state(rs: Any, sh: int, states: tuple[int, ...], *, label: str) -> N
             operation="C_GetSessionInfo",
             mechanism=None,
             inherit_mechanism=False,
-            expected=list(states),
-            actual=int(info.state),
+            expected=f"session state {' or '.join(str(int(state)) for state in states)}",
+            actual=f"session state {int(info.state)}",
             summary=f"{label}: the session state reads {int(info.state)}",
         )
 

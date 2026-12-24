@@ -26,7 +26,6 @@ from pkcs11_check.raw.types_std import (
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -53,7 +52,6 @@ _GENRAND_REJECT_RVSS = (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
 )
 
 # CKRs that constitute a conformant rejection for C_SeedRandom.
@@ -62,7 +60,6 @@ _SEEDRAND_REJECT_RVSS = (
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
 

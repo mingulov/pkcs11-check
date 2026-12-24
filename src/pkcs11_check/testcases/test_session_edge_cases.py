@@ -61,6 +61,7 @@ from pkcs11_check.testcases._further_session import check_session_count_refusal,
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     get_pin_bytes,
 )
@@ -1368,6 +1369,13 @@ class TestSessionEdgeRegressions:
             ):
                 from pkcs11_check.compliance import ComplianceLevel, note
 
+                classify_refusal(
+                    rv,
+                    (CKR_MECHANISM_INVALID,),
+                    label="C_WrapKey with a digest mechanism",
+                    operation="C_WrapKey",
+                    mechanism="CKM_SHA256",
+                )
                 note(
                     f"C_WrapKey with bad mechanism returned {ckr_name(rv)} "
                     "instead of CKR_MECHANISM_INVALID",

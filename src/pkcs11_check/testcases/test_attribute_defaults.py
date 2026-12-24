@@ -85,6 +85,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     is_known_error,
+    is_refusal_without_a_reason,
     skip_if_data_objects_unsupported,
 )
 
@@ -954,8 +955,20 @@ class TestOmittedUsageFlagDefaults:
                         ),
                     )
                 )
-            elif is_standard_ckr(rv) or is_vendor_defined_ckr(rv):
+            elif not is_refusal_without_a_reason(rv):
                 pass  # Clean refusal: the False claim is honored.
+            elif is_standard_ckr(rv):
+                records.append(
+                    C.record_as(
+                        "nonspec_reject",
+                        label="CKA_DERIVE=False derive refusal",
+                        operation="C_DeriveKey",
+                        inherit_mechanism=False,
+                        actual=rv,
+                        detail=judge_detail,
+                        summary=f"derive returned {ckr_name(rv)}, an error of the module itself",
+                    )
+                )
             else:
                 records.append(
                     C.record_as(

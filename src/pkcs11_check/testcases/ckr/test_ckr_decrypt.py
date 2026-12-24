@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DECRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
@@ -146,8 +147,7 @@ class TestDecryptDataErrors:
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_DecryptInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_DecryptInit", CKM_AES_ECB)
             data = (ctypes.c_ubyte * size)(*([0xBB] * size))
             out_len = CK_ULONG(size + 16)
             out_buf = (ctypes.c_ubyte * (size + 16))()
@@ -174,8 +174,7 @@ class TestDecryptDataErrors:
             exp = CKR_DECRYPT["encrypted_data_invalid"]
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_DecryptInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_DecryptInit", CKM_AES_ECB)
             data = (ctypes.c_ubyte * 16)(*([0xCC] * 16))
             out_len = CK_ULONG(16)
             out_buf = (ctypes.c_ubyte * 16)()
@@ -196,8 +195,7 @@ class TestDecryptDataErrors:
             exp = CKR_DECRYPT["rsa_ciphertext_wrong_length"]
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), priv)
-            if rv != CKR_OK:
-                pytest.skip(f"C_DecryptInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_DecryptInit", CKM_RSA_PKCS)
             # RSA-2048 expects 256-byte ciphertext, provide 128
             data = (ctypes.c_ubyte * 128)(*([0] * 128))
             out_len = CK_ULONG(256)
@@ -220,8 +218,7 @@ class TestDecryptDataErrors:
         try:
             mech = mech_bytes(CKM_AES_CBC_PAD, b"\x00" * 16)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_DecryptInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_DecryptInit", CKM_AES_CBC_PAD)
             # Garbage 16 bytes - will have invalid PKCS#7 padding
             data = (ctypes.c_ubyte * 16)(*([0xDD] * 16))
             out_len = CK_ULONG(16)

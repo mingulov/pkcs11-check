@@ -52,12 +52,20 @@ def _leave_late():
     os._exit(1)
 
 
+def _leave_busy():
+    end = time.monotonic() + 4.5
+    while time.monotonic() < end:
+        sum(range(100))
+
+
 def pytest_configure(config):
     config.pluginmanager.register(_Fault())
     if LOSE == "exit":
         atexit.register(os.abort)
     if LOSE == "slow-exit":
         atexit.register(_leave_late)
+    if LOSE == "busy-exit":
+        atexit.register(_leave_busy)
 """
 
 _CASES = """\
@@ -106,15 +114,16 @@ def _run(root: Path, lose: str) -> tuple[int, str]:
         ("unconfigure-raises", pytest.ExitCode.TESTS_FAILED),
         ("exit", pytest.ExitCode.TESTS_FAILED),
         ("slow-exit", pytest.ExitCode.TESTS_FAILED),
+        ("busy-exit", 0),  # busy past the stack dump, but ends well
     ],
 )
 def test_lost_worker_fails_the_run(lose: str, expected: int, tmp_path: Path) -> None:
     code, text = _run(tmp_path, lose)
     assert code == expected, text
-    assert ("lost test worker" in text) is (lose != "nothing"), text
+    assert ("lost test worker" in text) is (lose not in {"nothing", "busy-exit"}), text
     if lose == "test":
         assert "test_second.py::test_second[1]" in text
-    if lose not in {"nothing", "test"}:
+    if lose not in {"nothing", "test", "busy-exit"}:
         assert "8 passed" in text and "gw1" in text
     if lose == "slow-exit":
         assert "exit status 1" in text and "_leave_late" in text

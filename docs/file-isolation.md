@@ -73,6 +73,10 @@ something else alone, `isolation_outcome` in the JSON report says what, for exam
 total can be higher than the number of tests. A resumed run reports the same results as the first one.
 Once an escalated file reaches the configured per-file crash budget, the runner
 marks the remaining test units from that file as `crash_limited` and moves on.
+The budget is for tests that also die when they run alone. A file that reaches it with fewer such
+tests has a module that dies because of what the process did before (for example on its n-th
+call), so the runner runs the remaining tests one process each instead of leaving them out. The
+crashes stay in the report.
 
 ## Resume The Saved Plan
 

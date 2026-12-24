@@ -125,11 +125,13 @@ from pkcs11_check.testcases._generated_key import (
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
+    classify_refusal,
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     import_rsa_private_key_negotiated,
     import_secret_key_negotiated,
+    skip_refused,
     skip_unless_create_object_supported,
     skip_unless_mechanism,
     unwrap_key_for_mechanism_roundtrip,
@@ -1509,8 +1511,11 @@ def _copy_unchanged_control_or_skip(
             operation="C_CopyObject",
             kind="policy",
         )
-        pytest.skip(
-            f"{label}: empty-template copy refused ({ckr_name(exc.rv)}); verdict would be vacuous"
+        skip_refused(
+            exc.rv,
+            f"{label}: empty-template copy refused ({ckr_name(exc.rv)}); verdict would be vacuous",
+            label=f"{label}: unchanged control",
+            operation="C_CopyObject",
         )
     if before is None:
         # R4-F1: no baseline, no adoption -- an accepted control naming
@@ -2042,6 +2047,12 @@ class TestCopyForbiddenMutation:
                     operation="C_Encrypt",
                     mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
                 )
+                classify_refusal(
+                    exc.rv,
+                    label="unchanged-value copy",
+                    operation="C_Encrypt",
+                    mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
+                )
                 note(
                     "unchanged-value copy: baseline use refused with "
                     f"{ckr_name(exc.rv)}; copy not attempted",
@@ -2055,6 +2066,7 @@ class TestCopyForbiddenMutation:
                 classify_rv_validity_or_none(
                     exc.rv, label="unchanged-value copy", operation="C_CopyObject"
                 )
+                classify_refusal(exc.rv, label="unchanged-value copy", operation="C_CopyObject")
                 note(
                     "unchanged-value copy refused with "
                     f"{ckr_name(exc.rv)} (no material to compare)",
@@ -2067,6 +2079,12 @@ class TestCopyForbiddenMutation:
                     observed_ct = block_cipher_or_skip(rs).encrypt(rs, copy, PROBE_PLAINTEXT)
                 except CkrAssertionError as exc:
                     classify_rv_validity_or_none(
+                        exc.rv,
+                        label="copy use observation",
+                        operation="C_Encrypt",
+                        mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
+                    )
+                    classify_refusal(
                         exc.rv,
                         label="copy use observation",
                         operation="C_Encrypt",
@@ -2100,6 +2118,12 @@ class TestCopyForbiddenMutation:
                     operation="C_Encrypt",
                     mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
                 )
+                classify_refusal(
+                    exc.rv,
+                    label="empty-template copy",
+                    operation="C_Encrypt",
+                    mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
+                )
                 note(
                     "empty-template copy: baseline use refused with "
                     f"{ckr_name(exc.rv)}; copy not attempted",
@@ -2113,6 +2137,7 @@ class TestCopyForbiddenMutation:
                 classify_rv_validity_or_none(
                     exc.rv, label="empty-template copy", operation="C_CopyObject"
                 )
+                classify_refusal(exc.rv, label="empty-template copy", operation="C_CopyObject")
                 note(
                     f"empty-template copy refused with {ckr_name(exc.rv)} (no material to compare)",
                     ComplianceLevel.STANDARD,
@@ -2124,6 +2149,12 @@ class TestCopyForbiddenMutation:
                     observed_ct = block_cipher_or_skip(rs).encrypt(rs, copy, PROBE_PLAINTEXT)
                 except CkrAssertionError as exc:
                     classify_rv_validity_or_none(
+                        exc.rv,
+                        label="copy use observation",
+                        operation="C_Encrypt",
+                        mechanism=f"CKM_{block_cipher_or_skip(rs).name}",
+                    )
+                    classify_refusal(
                         exc.rv,
                         label="copy use observation",
                         operation="C_Encrypt",
