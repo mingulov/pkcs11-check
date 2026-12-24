@@ -171,6 +171,15 @@ def test_an_iv_that_the_module_may_dislike(code: int) -> None:
 
 
 @_every
+def test_other_parameters_are_another_request(code: int) -> None:
+    """A module may take one salt length and refuse the next."""
+    rv.note_accepted(Asked("C_SignInit", 1, (("RSA", 2048),), (16, (32,)), ("key", "session")))
+    other = Asked("C_SignInit", 1, (("RSA", 2048),), (16, (20,)), ("key", "session"))
+    assert not rv.was_accepted(other, code)
+    assert rv.was_accepted(other._replace(params=(16, (32,))), code)
+
+
+@_every
 def test_a_probe_hands_it_to_the_same_rule(code: int) -> None:
     exc = _error(_Module(), code, "C_SignInit")
     told = refused_call_from(refused_call_line(exc, None))

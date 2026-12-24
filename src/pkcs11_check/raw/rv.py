@@ -360,7 +360,9 @@ def _accepted_unless(asked: Asked, rv: int) -> tuple[bool, tuple[Kind, ...]]:
     kind: Kind | None = None
     if int(rv) in _ABOUT_THE_MECHANISM:
         kind = None if asked.forbidden else asked[:2]
-    elif not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
+    elif (
+        not (_may_be_about_the_parameter(rv) or gives_no_reason(rv)) and asked[:3] in ever_accepted
+    ):
         return True, ()
     elif may_contradict(rv) and _is_operation(asked):
         kind = asked[:4]
