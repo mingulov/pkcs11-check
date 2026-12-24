@@ -32,6 +32,9 @@ weaker guarantee; `n/a` = not applicable.
   byte order. The external provider matrix now includes full emulated s390x (big-endian LP64),
   armhf, and i386 lanes. That evidence is diagnostic rather than a support certification: s390x
   is not a framework CI lane, and the latest full s390x provider runs were incomplete.
+- pkcs11-check sets `CRYPTOGRAPHY_OPENSSL_NO_LEGACY=1`, unless you set the variable, so that a
+  `cryptography` built against the system OpenSSL does not load the legacy provider into the
+  library that your module may share, which would change what the module offers.
 - The GitHub Actions `macos-latest` runner is arm64 (Apple Silicon). arm64 macOS is still
   LP64, so `CK_ULONG` is 8 bytes and the ctypes ABI path is the same as Linux; the lane
   additionally exercises the `.dylib` load path with a real Homebrew SoftHSM2 module.
