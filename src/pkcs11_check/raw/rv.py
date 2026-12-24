@@ -265,6 +265,19 @@ def note_accepted(asked: Asked) -> None:
     ever_accepted.add(asked[:4])
 
 
+def is_refusal(rv: int) -> bool:
+    """Whether ``rv`` can say "I do not do this": one of `REFUSAL_RVS`, or a vendor code.
+
+    Only the vendor knows what a code of its own means. It is taken for a refusal, and
+    never for more: it excuses nothing that a standard refusal would not excuse.
+    """
+    return int(rv) in REFUSAL_RVS or is_vendor_defined_ckr(rv)
+
+
+def _may_be_about_the_parameter(rv: int) -> bool:
+    return int(rv) == int(CKR_MECHANISM_PARAM_INVALID) or is_vendor_defined_ckr(rv)
+
+
 def was_accepted(asked: Asked, rv: int) -> bool:
     """Whether the module accepted a request of the kind that it refused with ``rv``.
 
@@ -273,14 +286,21 @@ def was_accepted(asked: Asked, rv: int) -> bool:
     """
     if int(rv) in _ABOUT_THE_MECHANISM:
         return not asked.forbidden and _is_accepted_kind(asked[:2])
-    if int(rv) != int(CKR_MECHANISM_PARAM_INVALID) and asked[:3] in ever_accepted:
+    if not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
         return True
-    return int(rv) in REFUSAL_RVS and _is_operation(asked) and _is_accepted_kind(asked[:4])
+    return is_refusal(rv) and _is_operation(asked) and _is_accepted_kind(asked[:4])
 
 
 def ckr_name(rv: int) -> str:
     """Return a symbolic CKR_* name for a CK_RV integer when known."""
     return lookup_symbol_name("rvs", rv) or _RV_NAMES.get(rv, f"0x{rv:08x}")
+
+
+def refusal_name(rv: int) -> str:
+    """`ckr_name`, or for a vendor-defined code a text that says that it is one."""
+    if is_vendor_defined_ckr(rv):
+        return f"vendor code 0x{int(rv):08x}, meaning unknown to this framework"
+    return ckr_name(rv)
 
 
 def is_standard_ckr(rv: int) -> bool:
@@ -291,6 +311,11 @@ def is_standard_ckr(rv: int) -> bool:
 def is_vendor_defined_ckr(rv: int) -> bool:
     """Return True for CK_RV values in the vendor-defined range."""
     return int(rv) >= _VENDOR_DEFINED_RV_START
+
+
+def is_undefined_ckr(rv: int) -> bool:
+    """Return True for a value that neither the standard nor the vendor range defines."""
+    return not is_standard_ckr(rv) and not is_vendor_defined_ckr(rv)
 
 
 def expect_rv(
@@ -332,14 +357,14 @@ def expect_rv(
     if seen is not None and seen[1] == int(rv):
         error.called, error.mechanism = seen[0][:2]
         error.accepted_before = was_accepted(seen[0], rv)
-        if request is None and int(rv) in REFUSAL_RVS and _is_operation(seen[0]):
+        if request is None and is_refusal(rv) and _is_operation(seen[0]):
             # The module may dislike an IV, for example because it was used before.
-            of_the_data = seen[0].has_data and int(rv) == int(CKR_MECHANISM_PARAM_INVALID)
+            of_the_data = seen[0].has_data and _may_be_about_the_parameter(rv)
             if seen[0].whole and not of_the_data:
                 error.contradicts = _is_accepted_kind(tuple(seen[0]))
     if request is not None:
         gone = int(rv) in _ABOUT_THE_MECHANISM and error.accepted_before
-        same = int(rv) in REFUSAL_RVS and _is_accepted_kind(request)
+        same = is_refusal(rv) and _is_accepted_kind(request)
         error.accepted_before = gone or same
         # A refused import may be about a duplicate: its negotiation finds out.
         named = request[0] == "C_CreateObject" or _names_the_object(request)
@@ -360,9 +385,12 @@ __all__ = [
     "ckr_name",
     "ever_accepted",
     "expect_rv",
+    "is_refusal",
     "is_standard_ckr",
     "last_call",
     "note_accepted",
+    "is_undefined_ckr",
     "is_vendor_defined_ckr",
+    "refusal_name",
     "was_accepted",
 ]

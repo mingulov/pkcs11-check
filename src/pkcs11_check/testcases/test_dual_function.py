@@ -36,7 +36,13 @@ from pkcs11_check.classification import (
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, sign_single, to_ubyte_buf
-from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    ckr_name,
+    is_standard_ckr,
+    is_undefined_ckr,
+    is_vendor_defined_ckr,
+    refusal_name,
+)
 from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
@@ -145,18 +151,24 @@ def _ckr_records(stdout: str, context: str) -> tuple[list[Classification], bool]
             continue
         if rv == 0:
             continue
-        outcome, severity = derive_verdict("not_operational", "crypto")
+        if is_undefined_ckr(rv):
+            reason, kind = "self_contradiction", "metadata"
+            what = f"returned the undefined CK_RV {ckr_name(rv)}"
+        else:
+            reason, kind = "not_operational", "crypto"
+            what = f"is not operational ({refusal_name(rv)})"
+        outcome, severity = derive_verdict(reason, kind)
         operation = parts[1].strip()
         records.append(
             Classification(
-                reason="not_operational",
+                reason=reason,
                 outcome=outcome,
                 severity=severity,
-                kind="crypto",
+                kind=kind,
                 label=context,
                 operation=operation,
                 actual_ckr=ckr_name(rv),
-                summary=f"{context}: {operation} is not operational ({ckr_name(rv)})",
+                summary=f"{context}: {operation} {what}",
                 detail={"protocol_marker": "CKR", "operation": operation},
             )
         )

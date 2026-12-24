@@ -58,6 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -423,6 +424,7 @@ class TestMalformedECPoint:
                     compliance.ComplianceLevel.STANDARD,
                 )
                 return
+            classify_rv_validity_or_none(verified, label=f"{label}: verify", operation="C_Verify")
             xfail_as(
                 "honest_deviation",
                 kind="crypto",
