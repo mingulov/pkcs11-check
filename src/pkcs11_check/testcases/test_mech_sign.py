@@ -60,7 +60,10 @@ from pkcs11_check.testcases._provisioning import (
     provision_ec_private_key,
     provision_rsa_private_key,
 )
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    require_rejected,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_rsa_public_key_negotiated,
@@ -375,9 +378,10 @@ class TestMechSignRoundtrip:
                 if signature_rejected_or_xfail(exc, entry.mech_name) is False:
                     return
                 raise
-            assert not ok, (
-                f"{entry.mech_name}: verify should have failed for tampered data "
-                f"but returned True (sig={sig.hex()!r})"
+            require_rejected(
+                ok,
+                what="a signature over changed data",
+                mechanism=f"CKM_{entry.mech_name}",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, sign_key)
