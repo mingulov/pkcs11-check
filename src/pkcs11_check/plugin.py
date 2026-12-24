@@ -62,6 +62,9 @@ from pkcs11_check._plugin_report_attach import (
     _drain_rv_trace as _drain_rv_trace,
 )
 from pkcs11_check._plugin_report_attach import (
+    _expected_failure_traceback_without_parsing as _expected_failure_traceback_without_parsing,
+)
+from pkcs11_check._plugin_report_attach import (
     _is_previous_item_setup_failure as _is_previous_item_setup_failure,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -1099,7 +1102,8 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
-    outcome = yield
+    with _expected_failure_traceback_without_parsing(item, call):
+        outcome = yield
     report = outcome.get_result()
     # The pytest11 entry point also sees unrelated projects. Never
     # downgrade their setup or call failures to checker capability gaps.
