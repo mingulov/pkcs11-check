@@ -46,17 +46,18 @@ def _finish_accepted_update(
     print(f"FINISH_RV:0x{rv:08x}", flush=True)
     if rv != CKR_OK:
         return
+    joined = written + bytes(rest)[: rest_len.value]
+    print(f"JOINED_LEN:{len(written) + rest_len.value}", flush=True)
     whole = (ctypes.c_ubyte * 64)()
     whole_len = CK_ULONG(64)
     rv = getattr(raw, f"C_{side}Init")(sh, mech.byref(), key)
-    if rv == CKR_OK:
-        rv = getattr(raw, f"C_{side}")(sh, source, 16, whole, ctypes.byref(whole_len))
+    print(f"NEXT_INIT_RV:0x{rv:08x}", flush=True)
+    if rv != CKR_OK:
+        return
+    rv = getattr(raw, f"C_{side}")(sh, source, 16, whole, ctypes.byref(whole_len))
     print(f"ONE_STEP_RV:0x{rv:08x}", flush=True)
     if rv == CKR_OK:
-        joined = written + bytes(rest)[: rest_len.value]
-        print(f"JOINED_LEN:{len(joined)}", flush=True)
-        print(f"WHOLE_LEN:{whole_len.value}", flush=True)
-        same = joined == bytes(whole)[: whole_len.value] and rest_len.value <= 64
+        same = joined == bytes(whole)[: whole_len.value]
         print(f"OUTPUT_SAME:{int(same)}", flush=True)
 
 

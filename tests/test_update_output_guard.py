@@ -13,6 +13,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
+    CKR_OPERATION_ACTIVE,
 )
 from pkcs11_check.testcases._probes import _ffi_length_state_guards as guards
 from pkcs11_check.testcases.security import test_ffi_length_boundary
@@ -27,12 +28,16 @@ class _Module:
         self.finals = 0
 
     def _init(self, _sh: int, _mech: Any, _key: int) -> int:
+        if self.finals and "active" in self.mode:
+            return CKR_OPERATION_ACTIVE
         self.kept = b""
         return CKR_OK
 
     def _one_step(self, _sh: int, data: Any, size: int, out: Any, out_len: Any) -> int:
         if self.finals and self.mode == "one-step-refused":
             return CKR_FUNCTION_NOT_SUPPORTED
+        if self.finals and self.mode == "one-step-error":
+            return CKR_DEVICE_ERROR
         for i in range(size):
             out[i] = data[i] ^ 0xA5
         out_len._obj.value = size
@@ -53,7 +58,7 @@ class _Module:
         ctypes.memmove(out, result, 17 if self.mode == "overflow" else given)
         length.value = 16 if self.mode == "long-length" else given
         self.kept = result[given:]
-        if self.mode in ("lost", "one-byte-lost"):
+        if "lost" in self.mode:
             self.kept = b""
         elif self.mode == "wrong":
             self.kept = bytes(16)
@@ -107,9 +112,12 @@ def test_correct_module_passes(
 @pytest.mark.parametrize(
     ("mode", "message"),
     [
-        ("lost", "data is lost or wrong"),
-        ("one-byte-lost", "data is lost or wrong"),
-        ("wrong", "data is lost or wrong"),
+        ("lost", "gave out 0 bytes for a block of 16: data is lost"),
+        ("one-byte-lost", "gave out 1 bytes for a block of 16: data is lost"),
+        ("lost-active", "data is lost"),
+        ("active", "then the same C_.*Init as before returned CKR_OPERATION_ACTIVE"),
+        ("one-step-error", "reports a fault of its own"),
+        ("wrong", "is not the one-step result"),
         ("long-length", "reported 16 bytes in a 1-byte buffer"),
         ("final-refused", "the output is lost"),
         ("overflow", "wrote past the requested output length"),
@@ -122,7 +130,7 @@ def test_faulty_module_fails(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    with pytest.raises(pytest.fail.Exception, match=message):
+    with pytest.raises((AssertionError, pytest.fail.Exception), match=message):
         _judge(mode, side, monkeypatch, capsys)
 
 

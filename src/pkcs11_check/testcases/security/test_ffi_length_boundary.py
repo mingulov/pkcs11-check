@@ -70,6 +70,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
 )
 from pkcs11_check.testcases._well_formed import require_generator
 from pkcs11_check.testcases.conftest import (
+    assert_no_module_fault,
     classify_negative_rv,
     destroy_returned_handles,
     gen_aes_key_or_xfail,
@@ -2940,8 +2941,32 @@ class TestUpdateOutputGuard:
                 summary=f"{op} took the data with CKR_OK and gave out {length} bytes, but "
                 f"C_{side}Final returned {ckr_name(finish_rv)}: the output is lost",
             )
+        joined = _parse_prefixed_int(stdout, "JOINED_LEN:")
+        if joined != 16:  # one block, and no padding
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation=op,
+                actual=joined,
+                expected=16,
+                summary=f"{op} returned CKR_OK for a 1-byte buffer, but together with "
+                f"C_{side}Final it gave out {joined} bytes for a block of 16: data is lost",
+            )
+        next_init_rv = _parse_prefixed_int(stdout, "NEXT_INIT_RV:")
+        if next_init_rv != CKR_OK:
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation=f"C_{side}Init",
+                actual=next_init_rv,
+                summary=f"C_{side}Final returned CKR_OK, but then the same C_{side}Init as "
+                f"before returned {ckr_name(next_init_rv)}",
+            )
         one_step_rv = _parse_prefixed_int(stdout, "ONE_STEP_RV:")
         if one_step_rv != CKR_OK:
+            assert_no_module_fault(one_step_rv, f"C_{side} after {op}")
             xfail_as(
                 "not_operational",
                 label=label,
@@ -2955,10 +2980,8 @@ class TestUpdateOutputGuard:
                 kind="crypto",
                 label=label,
                 operation=op,
-                actual=_parse_prefixed_int(stdout, "JOINED_LEN:"),
-                expected=_parse_prefixed_int(stdout, "WHOLE_LEN:"),
                 summary=f"{op} returned CKR_OK for a 1-byte buffer, but its output together "
-                f"with C_{side}Final is not the one-step result: data is lost or wrong",
+                f"with C_{side}Final is not the one-step result",
             )
 
 
