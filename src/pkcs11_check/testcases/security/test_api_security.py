@@ -9,6 +9,8 @@ Tests are marked @security - results are security findings, not correctness fail
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import byref
 from dataclasses import dataclass
 from typing import Any
@@ -85,6 +87,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_NOT_WRAPPABLE,
@@ -1526,16 +1529,49 @@ def _table_route(rs: Any, probe: str) -> _TableRoute:
     return _ECB_ROUTE
 
 
+@contextmanager
+def _sized_by_the_module(function: str, mechanism: str) -> Iterator[None]:
+    """Fail when ``function`` finds a buffer too small that has the length it asked for.
+
+    The callers take every other code as a refusal of the use. This one is no refusal: the
+    module contradicts its own answer to the length query.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if exc.rv != CKR_BUFFER_TOO_SMALL or exc.operation != function:
+            raise
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label=f"{function}({mechanism}) output length",
+            operation=function,
+            mechanism=mechanism,
+            actual=exc.rv,
+            summary=f"{function}({mechanism}) answers CKR_BUFFER_TOO_SMALL although the test asks "
+            "for the output length first and then passes a buffer of that length",
+        )
+
+
 def _encrypt_block(rs: Any, handle: int, cipher: BlockCipher) -> bytes:
     """Encrypt the probe plaintext with *cipher*."""
-    return encrypt_single(
-        rs.raw,
-        rs.sh,
-        handle,
-        cipher.mechanism,
-        PROBE_PLAINTEXT,
-        mech_param=cipher.packed() if cipher.iv else None,
-    )
+    with _sized_by_the_module("C_Encrypt", f"CKM_{cipher.name}"):
+        return encrypt_single(
+            rs.raw,
+            rs.sh,
+            handle,
+            cipher.mechanism,
+            PROBE_PLAINTEXT,
+            mech_param=cipher.packed() if cipher.iv else None,
+        )
+
+
+def _wrap_probe(rs: Any, wrapper: int, target: int, wrap: WrapMechanism) -> bytes:
+    """Wrap the probe key with *wrap*."""
+    with _sized_by_the_module("C_WrapKey", f"CKM_{wrap.name}"):
+        return wrap_key(
+            rs.raw, rs.sh, wrapper, target, wrap.mechanism, mech_param=wrap.mech_param()
+        )
 
 
 def _check_cipher_output_or_fail(
@@ -2179,9 +2215,7 @@ def _check_set_sealing_premise(
                 ),
             )
         try:
-            blob = wrap_key(
-                rs.raw, rs.sh, wrapper, src, wrap.mechanism, mech_param=wrap.mech_param()
-            )
+            blob = _wrap_probe(rs, wrapper, src, wrap)
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
@@ -3060,9 +3094,7 @@ def _verify_extractable_accept(
             spec_ref=spec_ref,
         )
     try:
-        blob = wrap_key(
-            rs.raw, rs.sh, wrapper, target, wrap.mechanism, mech_param=wrap.mech_param()
-        )
+        blob = _wrap_probe(rs, wrapper, target, wrap)
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
             exc.rv, label=label, operation="C_WrapKey", mechanism=f"CKM_{wrap.name}", kind="policy"
