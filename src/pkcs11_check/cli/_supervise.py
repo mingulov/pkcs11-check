@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +42,8 @@ def run_main(app: Callable[[], Any]) -> None:
     raw = os.environ.pop(RUN_ENV, "")  # not for the processes that the run starts
     if not raw:
         _Role.program = True
-        _call(app)
+        with _stopped_like_ctrl_c():
+            _call(app)
         return
     _Role.folder = folder = Path(raw)
     _end_with_parent()
@@ -75,6 +76,35 @@ def _call(app: Callable[[], Any]) -> None:
             for line in (f"Error: {exc}", *getattr(exc, "__notes__", ())):
                 console.print(line, markup=False, highlight=False, soft_wrap=True)
         raise SystemExit(1) from None
+
+
+@contextlib.contextmanager
+def _stopped_like_ctrl_c() -> Iterator[None]:
+    """Let SIGTERM and SIGHUP stop the command in the same orderly way as Ctrl-C.
+
+    They would end only this process, and a test process that hangs in the module would stay.
+    Afterwards the command ends by that signal, as a process without a handler does.
+    """
+    received: list[int] = []
+
+    def stop(number: int, _frame: Any) -> None:
+        if not received:
+            received.append(number)
+            raise KeyboardInterrupt
+
+    for name in () if sys.platform == "win32" else ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name)
+        if signal.getsignal(number) == signal.SIG_DFL:  # ``nohup`` ignores SIGHUP
+            signal.signal(number, stop)
+    try:
+        yield
+    finally:
+        if received:
+            for stream in (sys.stdout, sys.stderr):
+                with contextlib.suppress(OSError, ValueError):
+                    stream.flush()
+            signal.signal(received[0], signal.SIG_DFL)
+            os.kill(os.getpid(), received[0])
 
 
 def can_supervise() -> bool:
