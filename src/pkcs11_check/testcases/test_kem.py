@@ -83,6 +83,7 @@ from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_negative_rv,
+    classify_refusal,
     has_function,
     reject_or_classify,
     skip_without_function,
@@ -270,7 +271,6 @@ def _check_bytes_attribute(
     label: str,
     mechanism: str,
     kind: str = "crypto",
-    allowed_lengths: tuple[int, ...] = (),
 ) -> C.Classification | None:
     """Return one structured mismatch for a present byte-valued output."""
     if value is MISSING_ATTRIBUTE:
@@ -285,24 +285,10 @@ def _check_bytes_attribute(
         )
     if len(value) == expected_len:
         return None
-    if len(value) in allowed_lengths:
-        return C.record_as(
-            "honest_deviation",
-            kind="metadata",
-            label=label,
-            operation="C_GetAttributeValue",
-            mechanism=mechanism,
-            summary=(
-                f"{label}: requested {expected_len} bytes, got {len(value)} bytes; "
-                f"permitted lengths are {expected_len} and {allowed_lengths}"
-            ),
-            detail={"attribute": {"expected": repr(expected_len), "actual": repr(len(value))}},
-        )
-        return None
     return _record_attribute_mismatch(
         label=label,
-        expected=repr(f"{expected_len}-byte bytes"),
-        actual=repr(value),
+        expected=f"{expected_len} bytes",
+        actual=f"{len(value)} bytes",
         kind=kind,
         mechanism=mechanism,
     )
@@ -408,6 +394,30 @@ def _decapsulate_ml_kem_or_xfail(
         return decapsulate_key(rs.raw, rs.sh, private_key, CKM_ML_KEM, ciphertext, attrs=attrs)
     except CkrAssertionError as exc:
         _xfail_kem_operation_reject(exc, operation)
+
+
+def _encapsulate_aes_key(rs: Any, public_key: int, attrs: dict[int, Any]) -> tuple[int, bytes]:
+    """Encapsulate to an AES key; a key handle of 0 means that a shorter key was refused.
+
+    PKCS#11 v3.2 section 6.68.5 makes the result of ML-KEM, 32 bytes, the CKA_VALUE of the new
+    key. Unlike the ECDH sections it says nothing about shortening it, and by section 5.18.8 a
+    template that cannot be supported fails. So only a 32-byte key has to work.
+    """
+    length = attrs[CKA_VALUE_LEN]
+    if length == _ML_KEM_SHARED_SECRET_BYTES:
+        return _encapsulate_ml_kem_or_xfail(rs, public_key, attrs, "AES encapsulate")
+    if not has_function(rs, "C_EncapsulateKey"):
+        skip_without_function(rs, "C_EncapsulateKey", CKM_ML_KEM, CKF_ENCAPSULATE)
+    try:
+        return encapsulate_key(rs.raw, rs.sh, public_key, CKM_ML_KEM, attrs=attrs)
+    except CkrAssertionError as exc:
+        classify_refusal(
+            exc.rv,
+            label=f"CKM_ML_KEM:C_EncapsulateKey to a {length}-byte AES key",
+            operation="C_EncapsulateKey",
+            mechanism="CKM_ML_KEM",
+        )
+        return 0, b""
 
 
 class TestMLKEMKeyGeneration:
@@ -1002,26 +1012,18 @@ class TestMLKEMKeyDerivation:
     """ML-KEM encapsulation producing specific key types (AES-128, AES-256)."""
 
     def test_encapsulate_produces_aes128_key(self, p11_module_session: Any) -> None:
-        """encapsulate_key with key_type=AES and VALUE_LEN=16 produces AES-128."""
+        """C_EncapsulateKey to AES with CKA_VALUE_LEN 16 gives AES-128 or is refused."""
         rs = p11_module_session
         _skip_if_no_ml_kem(rs)
         pub, priv = _generate_ml_kem_keypair(rs)
         aes_handle = 0
         hard_results: list[C.Classification] = []
         try:
-            aes_attrs: dict[int, Any] = {
-                CKA_KEY_TYPE: CKK_AES,
-                CKA_VALUE_LEN: 16,
-                CKA_SENSITIVE: False,
-                CKA_EXTRACTABLE: True,
-                CKA_TOKEN: False,
-            }
-            aes_handle, ct = _encapsulate_ml_kem_or_xfail(
-                rs,
-                pub,
-                aes_attrs,
-                "AES-128 encapsulate",
-            )
+            # With CKA_CLASS: without it a refusal could be about the incomplete template.
+            aes_attrs = _encap_attrs(value_len=16) | {CKA_TOKEN: False}
+            aes_handle, ct = _encapsulate_aes_key(rs, pub, aes_attrs)
+            if not aes_handle:
+                return
             if not isinstance(ct, bytes) or not ct:
                 hard_results.append(
                     _record_output_mismatch(
@@ -1061,21 +1063,9 @@ class TestMLKEMKeyDerivation:
                 expected_len=16,
                 label="CKM_ML_KEM:encapsulated AES-128 key CKA_VALUE readback",
                 mechanism="CKM_ML_KEM",
-                allowed_lengths=(32,),
             )
             if mismatch is not None:
                 hard_results.append(mismatch)
-            if value is not MISSING_ATTRIBUTE and isinstance(value, bytes) and len(value) != 16:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    f"ML-KEM encapsulate with CKA_VALUE_LEN=16 produced {len(value)}-byte key "
-                    "instead of 16-byte AES-128. Module ignores CKA_VALUE_LEN for "
-                    "KEM-derived keys "
-                    "-- the ML-KEM shared secret is always 32 bytes per FIPS 203.",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 v3.2 Sec.5.18.9; FIPS 203",
-                )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1091,13 +1081,8 @@ class TestMLKEMKeyDerivation:
         aes_handle = 0
         hard_results: list[C.Classification] = []
         try:
-            aes_attrs: dict[int, Any] = {
-                CKA_KEY_TYPE: CKK_AES,
-                CKA_VALUE_LEN: 32,
-                CKA_SENSITIVE: False,
-                CKA_EXTRACTABLE: True,
-                CKA_TOKEN: False,
-            }
+            # With CKA_CLASS: without it a refusal could be about the incomplete template.
+            aes_attrs = _encap_attrs(value_len=32) | {CKA_TOKEN: False}
             aes_handle, ct = _encapsulate_ml_kem_or_xfail(
                 rs,
                 pub,
@@ -1214,7 +1199,7 @@ class TestMLKEMDecapsulation:
 
     @pytest.mark.parametrize("aes_len", [16, 24, 32])
     def test_decapsulate_aes_key_sizes(self, p11_module_session: Any, aes_len: int) -> None:
-        """Decapsulate to AES keys of different sizes (128, 192, 256 bits)."""
+        """Both sides give the same AES key of the asked size; 128 and 192 bits may be refused."""
         rs = p11_module_session
         _skip_if_no_ml_kem(rs)
         pub, priv = _generate_ml_kem_keypair(rs)
@@ -1223,12 +1208,9 @@ class TestMLKEMDecapsulation:
         try:
             # Encapsulate
             attrs = _encap_attrs(CKK_AES, value_len=aes_len)
-            encap_handle, ct = _encapsulate_ml_kem_or_xfail(
-                rs,
-                pub,
-                attrs,
-                "AES encapsulate",
-            )
+            encap_handle, ct = _encapsulate_aes_key(rs, pub, attrs)
+            if not encap_handle:
+                return
             # Decapsulate specifying minimal template
             decap_handle = _decapsulate_ml_kem_or_xfail(
                 rs,
@@ -1256,13 +1238,11 @@ class TestMLKEMDecapsulation:
                 label="CKM_ML_KEM:decapsulated AES CKA_VALUE readback",
                 mechanism="CKM_ML_KEM",
             )
-            allowed_lengths = (32,) if aes_len != 32 else ()
             mismatch = _check_bytes_attribute(
                 enc_val,
                 expected_len=aes_len,
                 label="CKM_ML_KEM:encapsulated AES CKA_VALUE readback",
                 mechanism="CKM_ML_KEM",
-                allowed_lengths=allowed_lengths,
             )
             if mismatch is not None:
                 hard_results.append(mismatch)
@@ -1271,7 +1251,6 @@ class TestMLKEMDecapsulation:
                 expected_len=aes_len,
                 label="CKM_ML_KEM:decapsulated AES CKA_VALUE readback",
                 mechanism="CKM_ML_KEM",
-                allowed_lengths=allowed_lengths,
             )
             if mismatch is not None:
                 hard_results.append(mismatch)

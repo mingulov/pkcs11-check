@@ -992,7 +992,7 @@ def _gen_des_base_key(rs: RawSession, des3: bool) -> int:
 
 
 def _derive_des_ecb(rs: RawSession, entry: MechEntry, des3: bool) -> None:
-    """DES[3]_ECB_ENCRYPT_DATA: derive by encrypting an 8-byte block with a DES[3] base key."""
+    """DES[3]_ECB_ENCRYPT_DATA: derive a 16-byte key by encrypting two DES blocks."""
     mech_id = entry.mech_id
     keygen_name = "DES3_KEY_GEN" if des3 else "DES_KEY_GEN"
     if not rs.has_mechanism(keygen_name):
@@ -1000,11 +1000,8 @@ def _derive_des_ecb(rs: RawSession, entry: MechEntry, des3: bool) -> None:
     base_key = _gen_des_base_key(rs, des3=des3)
     derived_key: int = 0
     try:
-        # CK_KEY_DERIVATION_STRING_DATA: 8 bytes (one DES block)
-        data_param = mech_string_data(
-            CKM(mech_id),
-            b"derive08",  # 8 bytes
-        )
+        # As long as the key: a module has to refuse data that is too short for it.
+        data_param = mech_string_data(CKM(mech_id), b"derive__test__01")
         derived_key = derive_key(
             rs.raw,
             rs.sh,
@@ -1386,7 +1383,7 @@ class TestMechDerive:
         - HKDF_DATA: CK_HKDF_PARAMS, generic-secret base key and CKO_DATA output
         - ECDH1/cofactor: CK_ECDH1_DERIVE_PARAMS from peer public key
         - AES_ECB_ENCRYPT_DATA: 16-byte block data string param, AES base key
-        - DES_ECB_ENCRYPT_DATA / DES3_ECB_ENCRYPT_DATA: 8-byte block string param, DES/DES3 base key
+        - DES_ECB_ENCRYPT_DATA / DES3_ECB_ENCRYPT_DATA: 16-byte data string param, DES[3] base key
         - CONCATENATE_BASE_AND_DATA / CONCATENATE_DATA_AND_BASE / XOR_BASE_AND_DATA:
           CK_KEY_DERIVATION_STRING_DATA param
         - EXTRACT_KEY_FROM_KEY: CK_ULONG bit position param

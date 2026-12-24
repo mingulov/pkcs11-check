@@ -77,6 +77,7 @@ from pkcs11_check.testcases._attribute_values import (
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_use import use_of_imported_key
+from pkcs11_check.testcases._public_value import judge_ec_value, judge_rsa_value
 from pkcs11_check.testcases._rsa_export import rsa_public_key_from_attrs_or_xfail
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -910,17 +911,14 @@ def _qc7_scalar_point_binding_record(
     return None
 
 
-def _qc7_is_der_public_key(blob: bytes) -> bool:
-    try:
-        from cryptography.hazmat.primitives.serialization import load_der_public_key
+def _qc7_check_public_value_absent(
+    rs: Any, pub: int, *, family: str, label: str
+) -> list[C.Classification]:
+    """A public key without a standard CKA_VALUE refuses it, or shows public data in it.
 
-        load_der_public_key(blob)
-    except Exception:
-        return False
-    return True
-
-
-def _qc7_check_public_value_absent(rs: Any, pub: int, *, label: str) -> list[C.Classification]:
+    Neither the key tables nor another sentence of the standard forbids the attribute, so
+    public data of this key is a deviation. Private data or another key is a failure.
+    """
     status, value, records = _qc7_read_single(
         rs,
         pub,
@@ -930,22 +928,7 @@ def _qc7_check_public_value_absent(rs: Any, pub: int, *, label: str) -> list[C.C
         pass_on_absence=True,
     )
     if status == "present":
-        value_len = len(value) if isinstance(value, (bytes, bytearray)) else None
-        records.append(
-            _qc7_record_wrong_value(
-                CKA_VALUE,
-                label=label,
-                producer_operation="C_GenerateKeyPair",
-                summary=(
-                    f"{label}: public key exposes CKA_VALUE ({value_len} bytes) although "
-                    "its key table has no standard CKA_VALUE"
-                ),
-                value_len=value_len,
-                is_der_spki=(
-                    _qc7_is_der_public_key(bytes(value)) if isinstance(value, bytes) else False
-                ),
-            )
-        )
+        records.extend(_qc7_judge_shown_value(rs, pub, value, family=family, label=label))
     elif status in ("sensitive", "missing"):
         records.append(
             C.record_as(
@@ -957,6 +940,90 @@ def _qc7_check_public_value_absent(rs: Any, pub: int, *, label: str) -> list[C.C
                 actual=int(CKR_ATTRIBUTE_SENSITIVE) if status == "sensitive" else None,
                 detail=_qc7_detail(CKA_VALUE, producer_operation="C_GenerateKeyPair"),
                 summary=f"{label}: absent CKA_VALUE reported as {status}, not TYPE_INVALID",
+            )
+        )
+    return records
+
+
+def _qc7_judge_shown_value(
+    rs: Any, pub: int, value: Any, *, family: str, label: str
+) -> list[C.Classification]:
+    """Judge a CKA_VALUE that the table of the key does not have. The value is never shown."""
+    if not isinstance(value, bytes):
+        return [
+            _qc7_record_wrong_value(
+                CKA_VALUE,
+                label=label,
+                producer_operation="C_GenerateKeyPair",
+                summary=f"{label}: CKA_VALUE is no byte string",
+            )
+        ]
+    records: list[C.Classification] = []
+    public: list[bytes | None] = []
+    for attr in (CKA_MODULUS, CKA_PUBLIC_EXPONENT) if family == "rsa" else (CKA_EC_POINT,):
+        _status, data, read = _qc7_read_single(
+            rs,
+            pub,
+            attr,
+            label=f"{label}: {ATTR_NAMES[attr]}",
+            producer_operation="C_GenerateKeyPair",
+        )
+        records.extend(read)
+        public.append(data if isinstance(data, bytes) else None)
+    content = (
+        judge_rsa_value(value, public[0], public[1])
+        if family == "rsa"
+        else judge_ec_value(family, value, public[0])
+    )
+    shown = f"{label}: public key shows CKA_VALUE ({len(value)} bytes)"
+    if content == "private":
+        records.append(
+            C.record_as(
+                "self_contradiction",
+                kind="policy",
+                label=label,
+                operation="C_GetAttributeValue",
+                inherit_mechanism=False,
+                detail=_qc7_detail(
+                    CKA_VALUE,
+                    producer_operation="C_GenerateKeyPair",
+                    value_len=len(value),
+                    content=content,
+                ),
+                summary=f"{shown} and it holds data of a private key",
+            )
+        )
+    elif content == "other":
+        records.append(
+            _qc7_record_wrong_value(
+                CKA_VALUE,
+                label=label,
+                producer_operation="C_GenerateKeyPair",
+                summary=f"{shown} and it is another public key than the rest of the object",
+                value_len=len(value),
+                content=content,
+            )
+        )
+    else:
+        what = (
+            "it is public data of this key"
+            if content == "public"
+            else "what it holds could not be decided"
+        )
+        records.append(
+            C.record_as(
+                "honest_deviation",
+                kind="metadata",
+                label=label,
+                operation="C_GetAttributeValue",
+                inherit_mechanism=False,
+                detail=_qc7_detail(
+                    CKA_VALUE,
+                    producer_operation="C_GenerateKeyPair",
+                    value_len=len(value),
+                    content=content,
+                ),
+                summary=f"{shown}, which its key table does not have; {what}",
             )
         )
     return records
@@ -1331,7 +1398,7 @@ class TestAttributeValueEncodings:
 
     @pytest.mark.parametrize("family", ["rsa", "ec", "edwards", "montgomery"])
     def test_public_value_absent(self, p11_raw_session: Any, family: str) -> None:
-        """Public tables without CKA_VALUE must refuse it, never serve SPKI."""
+        """A public key whose table has no CKA_VALUE refuses it, or shows only public data."""
         rs = p11_raw_session
         if family == "rsa":
             pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
@@ -1343,7 +1410,7 @@ class TestAttributeValueEncodings:
             pub, priv = _gen_montgomery_pair_or_xfail(rs)
         try:
             records = _qc7_check_public_value_absent(
-                rs, pub, label=f"CKA_VALUE absent on {family} public key"
+                rs, pub, family=family, label=f"CKA_VALUE absent on {family} public key"
             )
             C.raise_strongest(records)
         finally:

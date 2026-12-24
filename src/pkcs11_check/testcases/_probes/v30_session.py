@@ -1,12 +1,17 @@
-"""Probe: C_SessionCancel with caller-chosen flags after a DigestInit (fw#125).
+"""Probe: C_SessionCancel with caller-chosen flags during a digest (fw#125).
 
-Single child body ported verbatim from the legacy ``test_v30_session.py``
-cancel-after-digest inline script.  It exercises the v3.0
-``C_SessionCancel`` function through a manually v3.0-negotiated ``RawPKCS11`` session:
-start a ``CKM_SHA256`` digest (``C_DigestInit``), call ``C_SessionCancel`` with the
-``cancel_flags`` extra (CKF_DIGEST cancels the digest; 0 must leave it active
-per v3.0 Sec. 5.6.5), then attempt a fresh ``C_DigestInit`` and report both
-return codes via the CANCEL:/REDIGEST: markers.
+It exercises the v3.0 ``C_SessionCancel`` function through a manually v3.0-negotiated
+``RawPKCS11`` session.  A ``CKM_SHA256`` digest gets its first data, then comes
+``C_SessionCancel`` with the ``cancel_flags`` extra, and then the probe looks at the effect:
+
+- without CKF_DIGEST the digest must go on: ``C_DigestUpdate`` with more data and
+  ``C_DigestFinal`` give the hash of all the data;
+- with CKF_DIGEST the digest must be gone: ``C_DigestUpdate`` is refused, and a new digest
+  gives the hash of the new data only.
+
+A second ``C_DigestInit`` alone proves neither: a module may let it replace an active digest.
+When the last digest goes wrong, the same calls without a cancel, on another session, show
+whether the cancel has anything to do with it.
 
 Runs through ``probe_main_raw`` (the raw ctypes CDLL path): ``probe_main_raw`` loads the
 module and calls ``C_GetFunctionList`` (giving ``ctx.lib`` + ``ctx.func_list``).  The probe
@@ -21,14 +26,18 @@ The PIN travels ONLY via the ``_P11CHECK_PIN`` env var (Invariant I3): the probe
 session and, when the env var is set, logs in as ``CKU_USER`` -- exactly as the legacy
 child did (which already read the PIN from the env, never embedding it in the script).
 
-Output protocol (byte-identical to the legacy child, for the parent classifier):
+Output protocol, one marker a line; ``<rv>`` is ``OK`` or ``0x{rv:08x}``:
   ``SKIP:C_DigestInit=0x{rv:08x}``  -- module rejected the initial DigestInit (capability gap)
+  ``BEFORE:<rv>``                   -- the first C_DigestUpdate failed; no cancel was tried
   ``CANCEL:NOT_AVAILABLE``          -- C_SessionCancel absent from the negotiated function list
-  ``CANCEL:OK``                     -- C_SessionCancel returned CKR_OK
   ``CANCEL:NOT_SUPPORTED``          -- C_SessionCancel returned CKR_FUNCTION_NOT_SUPPORTED
-  ``CANCEL:0x{rv:08x}``             -- C_SessionCancel returned some other (non-conformant) CKR
-  ``REDIGEST:OK``                   -- session accepted a fresh DigestInit after cancel
-  ``REDIGEST:0x{rv:08x}``           -- session rejected the post-cancel DigestInit
+  ``CANCEL:<rv>``                   -- C_SessionCancel returned this code
+  ``UPDATE:<rv>``                   -- C_DigestUpdate right after the cancel
+  ``REDIGEST:<rv>``                 -- the new C_DigestInit (only with CKF_DIGEST)
+  ``MORE:<rv>``                     -- C_DigestUpdate of the new digest (only with CKF_DIGEST)
+  ``FINAL:<rv>``                    -- the end of the last digest
+  ``RESULT:RIGHT`` / ``WRONG``      -- its value compared with hashlib
+  ``CONTROL:RIGHT`` / ``WRONG``     -- the same digest without a cancel, after a failure
 
 Required ``extra`` keys:
   ``"probe"``       -- must be ``"cancel_after_digest_init"``.
@@ -40,6 +49,7 @@ Launch with ``coverage="raw"`` and ``pin=pin_from_config(p11_config)``.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 from ctypes import POINTER, byref, c_ubyte, c_ulong, c_void_p, pointer
 from typing import Any
@@ -52,6 +62,7 @@ from pkcs11_check.raw.types_std import (
     CK_INTERFACE_PTR_PTR,
     CK_MECHANISM,
     CK_VERSION,
+    CKF_DIGEST,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKM_SHA256,
@@ -161,8 +172,41 @@ def _teardown(raw: RawPKCS11, session_handle: int) -> None:
         pass
 
 
+_BEFORE = b"data before the cancel, "
+_AFTER = b"data after it"
+
+
+def _say(tag: str, rv: int) -> int:
+    print(f"{tag}:OK" if rv == CKR_OK else f"{tag}:0x{rv:08x}")
+    return rv
+
+
+def _update(raw: RawPKCS11, sh: int, data: bytes) -> int:
+    return int(raw.C_DigestUpdate(sh, (c_ubyte * len(data))(*data), len(data)))
+
+
+def _final(raw: RawPKCS11, sh: int) -> tuple[int, bytes]:
+    out, out_len = (c_ubyte * 64)(), c_ulong(64)
+    rv = int(raw.C_DigestFinal(sh, out, byref(out_len)))
+    return rv, bytes(out[: min(out_len.value, 64)])
+
+
+def _open(raw: RawPKCS11, slot: int) -> int:
+    return open_session(raw, slot, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+
+
+def _digest_is_right(raw: RawPKCS11, sh: int, parts: tuple[bytes, ...]) -> bool:
+    """The control: the same digest in the same parts, on a session without a cancel."""
+    mech = CK_MECHANISM(CKM_SHA256, None, 0)
+    if raw.C_DigestInit(sh, pointer(mech)) != CKR_OK:
+        return False
+    if any(_update(raw, sh, part) != CKR_OK for part in parts):
+        return False
+    return _final(raw, sh) == (CKR_OK, hashlib.sha256(b"".join(parts)).digest())
+
+
 def _cancel_after_digest_init(ctx: RawCtypesContext, extra: dict[str, Any]) -> None:
-    """Digest -> SessionCancel -> re-Digest sequence; prints the CANCEL/REDIGEST markers."""
+    """Cancel during a digest and look at the effect; prints the markers of the protocol."""
     slot_index = extra["slot_index"]
     cancel_flags = int(extra.get("cancel_flags", 0))
     raw = _negotiate_v30(ctx)
@@ -177,7 +221,8 @@ def _cancel_after_digest_init(ctx: RawCtypesContext, extra: dict[str, Any]) -> N
     assert len(slot_ids) > slot_index, (
         f"slot index {slot_index} unavailable; found {len(slot_ids)} slots"
     )
-    sh = open_session(raw, slot_ids[slot_index], CKF_SERIAL_SESSION | CKF_RW_SESSION)
+    slot = slot_ids[slot_index]
+    sh = _open(raw, slot)
 
     _pin = os.environ.get("_P11CHECK_PIN")
     if _pin:
@@ -196,6 +241,12 @@ def _cancel_after_digest_init(ctx: RawCtypesContext, extra: dict[str, Any]) -> N
         _teardown(raw, sh)
         return
 
+    rv = _update(raw, sh, _BEFORE)
+    if rv != CKR_OK:
+        _say("BEFORE", rv)
+        _teardown(raw, sh)
+        return
+
     # Attempt C_SessionCancel via RawPKCS11.
     try:
         rv_cancel = raw.C_SessionCancel(sh, cancel_flags)
@@ -204,22 +255,38 @@ def _cancel_after_digest_init(ctx: RawCtypesContext, extra: dict[str, Any]) -> N
         _teardown(raw, sh)
         return
 
-    if rv_cancel == CKR_OK:
-        print("CANCEL:OK")
-    elif rv_cancel == CKR_FUNCTION_NOT_SUPPORTED:
+    if rv_cancel == CKR_FUNCTION_NOT_SUPPORTED:
         print("CANCEL:NOT_SUPPORTED")
-    else:
-        print(f"CANCEL:0x{rv_cancel:08x}")
+        _teardown(raw, sh)
+        return
+    if _say("CANCEL", rv_cancel) != CKR_OK:
         _teardown(raw, sh)
         return
 
-    # Session should accept a new DigestInit after cancel.
-    rv2 = raw.C_DigestInit(sh, pointer(mech))
-    if rv2 == CKR_OK:
-        print("REDIGEST:OK")
-    else:
-        print(f"REDIGEST:0x{rv2:08x}")
-
+    # Right after the cancel, before anything else could end or replace the digest.
+    updated = _say("UPDATE", _update(raw, sh, _AFTER))
+    parts: tuple[bytes, ...] = (_BEFORE, _AFTER)
+    going_on = updated == CKR_OK
+    if cancel_flags & CKF_DIGEST:
+        parts = (_AFTER,)
+        if going_on:
+            _teardown(raw, sh)  # the digest is still there: nothing more to learn
+            return
+        going_on = _say("REDIGEST", raw.C_DigestInit(sh, pointer(mech))) == CKR_OK
+        if not going_on:
+            _teardown(raw, sh)
+            return
+        going_on = _say("MORE", _update(raw, sh, _AFTER)) == CKR_OK
+    right = False
+    if going_on:
+        rv, digest = _final(raw, sh)
+        _say("FINAL", rv)
+        right = rv == CKR_OK and digest == hashlib.sha256(b"".join(parts)).digest()
+    print("RESULT:RIGHT" if right else "RESULT:WRONG")
+    if not right:
+        raw.C_CloseSession(sh)  # first: a token may have room for one session only
+        sh = _open(raw, slot)
+        print("CONTROL:RIGHT" if _digest_is_right(raw, sh, parts) else "CONTROL:WRONG")
     _teardown(raw, sh)
 
 
