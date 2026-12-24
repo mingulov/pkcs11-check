@@ -103,7 +103,7 @@ def _run(
     conftest: str = "",
 ) -> tuple[int, list[dict[str, Any]]]:
     pytester.makeconftest(_COUNTING_CONFTEST + conftest)
-    pytester.mkdir(directory)
+    (pytester.path / directory).mkdir(exist_ok=True)
     (pytester.path / directory / "test_stub.py").write_text(source, encoding="utf-8")
     log = pytester.path / "report.jsonl"
     pytester.runpytest_subprocess(
@@ -128,8 +128,6 @@ def test_expected_failure_parses_no_source(
 
 def test_traceback_is_the_one_pytest_writes(pytester: pytest.Pytester) -> None:
     _, ours = _run(pytester, _EXPECTED_FAILURES, "--tb=short")
-    (pytester.path / "testcases" / "test_stub.py").unlink()
-    (pytester.path / "testcases").rmdir()
     parsed, theirs = _run(
         pytester, _EXPECTED_FAILURES, "--tb=short", conftest=_WITHOUT_THE_SHORTCUT
     )
