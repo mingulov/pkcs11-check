@@ -601,6 +601,52 @@ def _token_offers(item: pytest.Item, mechanism: int) -> bool | None:
     return None
 
 
+def _judge_writes(report: Any, call: pytest.CallInfo[Any]) -> None:
+    """Judge what a write-protected token did with the writes of a test.
+
+    A test that ended at a refused write is skipped with the common reason, whatever it made
+    of the refusal itself.
+    A write that such a token accepted is a finding, also in a test that would have passed.
+    """
+    from pkcs11_check import classification
+    from pkcs11_check.raw import write_protection
+
+    if getattr(report, "when", None) not in ("setup", "call"):
+        write_protection.end_of_test()
+        return
+    if not write_protection.is_known():
+        return
+    exc = getattr(getattr(call, "excinfo", None), "value", None)
+    if report.outcome != "passed" and (text := write_protection.excuse(exc)) is not None:
+        own = getattr(exc, "_pkcs11_check_classification", None)
+        classification.drop_records([] if own is None else [own])
+        report.outcome = "skipped"
+        report.__dict__.pop("wasxfail", None)
+        lineno = item_location[1] if (item_location := getattr(report, "location", None)) else 0
+        report.longrepr = (
+            str(getattr(report, "fspath", "")),
+            (lineno or 0) + 1,
+            f"Skipped: {text}",
+        )
+    if report.outcome == "failed":
+        return
+    for function, contradicts in write_protection.take_accepted():
+        what = (
+            "opened a read/write session of a token that refused it as write-protected before"
+            if contradicts
+            else "changed a write-protected token in a read-only session"
+        )
+        classification.record_as(
+            "self_contradiction" if contradicts else "accepted_invalid",
+            kind="lifecycle",
+            label=f"{function} on a write-protected token",
+            operation=function,
+            inherit_mechanism=False,
+            actual="CKR_OK",
+            summary=f"{function} {what}",
+        )
+
+
 def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:
     """Give the common verdict to a clean refusal that no test judged.
 

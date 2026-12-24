@@ -17,6 +17,7 @@ from pkcs11_check.raw.types_std import (
     CKA_PRIVATE,
     CKA_TOKEN,
     CKF_RW_SESSION,
+    CKR_DEVICE_ERROR,
     CKR_OK,
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_ALREADY_LOGGED_IN,
@@ -65,6 +66,10 @@ class Token(LimitedToken):
             return int(CKR_SESSION_HANDLE_INVALID)
         if not self.logged_in:
             return int(CKR_USER_NOT_LOGGED_IN)
+        if self.fault == "logout-refused":
+            return int(CKR_DEVICE_ERROR)
+        if self.fault == "logout-hides-public-objects":
+            self.objects = {}
         self.logged_in = self.fault == "logout-does-nothing"
         return OK
 
@@ -270,6 +275,8 @@ def test_one_session_at_a_time_is_enough(
 LOGOUT_ONE = (machine.TestLoginStateTransitions, "test_logout_returns_to_public")
 LOGOUT_ALL = (machine.TestConcurrentSessionLogin, "test_logout_affects_all_sessions")
 CLOSED = (machine.TestSessionContextManager, "test_open_close_session_works")
+PUBLIC = (machine.TestLogoutEffects, "test_public_object_remains_after_logout")
+RANDOM = (machine.TestLogoutEffects, "test_generate_random_works_after_logout")
 DESTROYS = (machine.TestSessionCloseEffects, "test_close_session_destroys_its_session_objects")
 
 
@@ -281,8 +288,20 @@ DESTROYS = (machine.TestSessionCloseEffects, "test_close_session_destroys_its_se
         ("logout-does-nothing", ONE_WRITER, LOGOUT_ALL),
         ("closed-handle", ONE, CLOSED),
         ("objects-survive", ONE, DESTROYS),
+        ("logout-hides-public-objects", ONE, PUBLIC),
+        ("logout-refused", ONE, PUBLIC),
+        ("logout-refused", ONE, RANDOM),
     ],
-    ids=["logout-one", "logout-two", "logout-one-writer", "closed-handle-one", "objects-one"],
+    ids=[
+        "logout-one",
+        "logout-two",
+        "logout-one-writer",
+        "closed-handle-one",
+        "objects-one",
+        "public-object",
+        "public-refused",
+        "random-refused",
+    ],
 )
 def test_a_fault_is_still_reported(
     monkeypatch: pytest.MonkeyPatch,
@@ -290,6 +309,7 @@ def test_a_fault_is_still_reported(
     limits: tuple[int | None, int | None],
     test: tuple[type, str],
 ) -> None:
+    monkeypatch.setattr(machine, "skip_unless_generate_random_supported", lambda *_a, **_k: None)
     with pytest.raises((AssertionError, pytest.fail.Exception)):
         _run(monkeypatch, Token(*limits, fault=fault), *test)
 

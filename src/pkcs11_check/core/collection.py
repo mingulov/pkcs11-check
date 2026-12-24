@@ -21,6 +21,7 @@ from typing import Any, TypeGuard
 import pytest
 
 from pkcs11_check.core.cache_paths import secure_cache_dir
+from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.collection_errors import collection_failure_message
 from pkcs11_check.core.nodeids import (
     AmbiguousCollectionError,
@@ -1581,24 +1582,29 @@ def _run_collection_helper(
             "--output",
             str(output_path),
         ]
-        completed = subprocess.run(
-            cmd,
-            check=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            # F18: a stray provider byte must not lose the collection result.
-            errors="replace",
-            env=dict(env if env is not None else os.environ),
-            cwd=cwd,
-        )
+        # Output goes to files: a process that the module leaves behind would
+        # keep a pipe open, and this wait has no time limit.
+        with child_output() as files:
+            completed = subprocess.run(
+                cmd,
+                check=False,
+                stdout=files.stdout,
+                stderr=files.stderr,
+                text=True,
+                encoding="utf-8",
+                # F18: a stray provider byte must not lose the collection result.
+                errors="replace",
+                env=dict(env if env is not None else os.environ),
+                cwd=cwd,
+            )
+            stdout, stderr = files.decoded((completed.stdout, completed.stderr))
 
         if completed.returncode not in {0, 5}:
             raise ValueError(
                 collection_failure_message(
                     returncode=completed.returncode,
-                    stdout=completed.stdout,
-                    stderr=completed.stderr,
+                    stdout=stdout,
+                    stderr=stderr,
                     targets=targets,
                     pytest_args=pytest_args,
                 )

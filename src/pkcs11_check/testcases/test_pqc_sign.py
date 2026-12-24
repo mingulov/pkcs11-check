@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_sign_context
 from pkcs11_check.raw.recipes import (
@@ -113,6 +114,18 @@ def _generate_slh_dsa_keypair(rs: Any, param_set: int | None = None) -> tuple[in
         },
         pub_skip={CKA_PARAMETER_SET},
     )
+
+
+def _sign_or_xfail(rs: Any, private_key: int, mechanism: int) -> bytes:
+    try:
+        return sign_single(rs.raw, rs.sh, private_key, mechanism, _PLAINTEXT)
+    except CkrAssertionError as exc:
+        xfail_if_known_ckr(
+            exc,
+            _PQC_SIGN_REJECT_RVS,
+            f"Advertised {ckm_name(mechanism)} sign operation is not operational",
+        )
+        raise
 
 
 class TestMLDSAKeyGeneration:
@@ -224,7 +237,10 @@ class TestMLDSAKeyGeneration:
         ids=["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"],
     )
     def test_ml_dsa_keypair_parameter_set(self, p11_raw_session: Any, param_set: int) -> None:
-        """Generate ML-DSA key with explicit parameter set."""
+        """A key with an explicit parameter set has this set, and its signatures their length.
+
+        `KeyStrength` compares both, here and in every test that makes such a key.
+        """
         rs = p11_raw_session
         _skip_if_no(rs, "ML_DSA")
         try:
@@ -241,6 +257,7 @@ class TestMLDSAKeyGeneration:
             )
         try:
             assert pub != 0 and priv != 0
+            _sign_or_xfail(rs, priv, CKM_ML_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -504,7 +521,10 @@ class TestSLHDSAKeyGeneration:
         ids=["SHA2_128S", "SHA2_128F", "SHA2_256F"],
     )
     def test_slh_dsa_keypair_parameter_set(self, p11_raw_session: Any, param_set: int) -> None:
-        """Generate SLH-DSA key with explicit parameter set."""
+        """A key with an explicit parameter set has this set, and its signatures their length.
+
+        `KeyStrength` compares both, here and in every test that makes such a key.
+        """
         rs = p11_raw_session
         _skip_if_no(rs, "SLH_DSA")
         try:
@@ -521,6 +541,7 @@ class TestSLHDSAKeyGeneration:
             )
         try:
             assert pub != 0 and priv != 0
+            _sign_or_xfail(rs, priv, CKM_SLH_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

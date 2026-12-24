@@ -11,22 +11,20 @@ platforms.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from ctypes import byref
 from typing import Any
 
 import pytest
 
 from pkcs11_check.classification import classify
-from pkcs11_check.raw.pack import mech_bytes, mech_simple
+from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
+    gen_secret_key,
     input_random_bytes,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
@@ -34,7 +32,6 @@ from pkcs11_check.raw.types_std import (
     CKM_TWOFISH_CBC,
     CKM_TWOFISH_CBC_PAD,
     CKM_TWOFISH_KEY_GEN,
-    CKR_OK,
 )
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -50,18 +47,7 @@ _TWO_BLOCKS = b"sixteen bytes!!\x01" * 2  # exactly 32 bytes
 
 def _tf_key(raw: Any, sh: int, bits: int, attrs: Mapping[Any, Any]) -> int:
     """Generate a Twofish session key of the given bit length."""
-    from pkcs11_check.raw.pack import attr_ulong
-    from pkcs11_check.raw.pack import template as mk_template
-    from pkcs11_check.raw.recipes import pack_attrs
-
-    packed = [attr_ulong(CKA_VALUE_LEN, bits // 8)]
-    packed.extend(pack_attrs(attrs))
-    tmpl = mk_template(*packed)
-    mech = mech_simple(CKM_TWOFISH_KEY_GEN)
-    key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
-    return key.value
+    return gen_secret_key(raw, sh, CKM_TWOFISH_KEY_GEN, {CKA_VALUE_LEN: bits // 8, **attrs})
 
 
 def _encrypt_or_xfail(

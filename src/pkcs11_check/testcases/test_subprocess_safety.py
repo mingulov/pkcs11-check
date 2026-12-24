@@ -44,7 +44,7 @@ def _run_probe(
     p11_config: Any,
     probe: str,
     *,
-    timeout: int,
+    timeout: int | None = None,
     with_pin: bool = False,
     with_slot: bool = False,
 ) -> tuple[int, str, str]:
@@ -1115,12 +1115,12 @@ class TestPostFinalize:
 
     def test_post_finalize_get_slot_list(self, p11_config: Any) -> None:
         """C_GetSlotList after C_Finalize must not crash."""
-        rc, stdout, stderr = _run_probe(p11_config, "post_finalize_get_slot_list", timeout=30)
+        rc, stdout, stderr = _run_probe(p11_config, "post_finalize_get_slot_list")
         _assert_probe_completed(rc, stdout, stderr, context="post-finalize C_GetSlotList")
 
     def test_reinitialize_after_finalize(self, p11_config: Any) -> None:
         """C_Initialize after C_Finalize must work."""
-        rc, stdout, stderr = _run_probe(p11_config, "reinitialize_after_finalize", timeout=30)
+        rc, stdout, stderr = _run_probe(p11_config, "reinitialize_after_finalize")
         _assert_probe_completed(rc, stdout, stderr, context="reinitialize after C_Finalize")
 
 
@@ -1139,7 +1139,7 @@ class TestForkSafety:
     @pytest.mark.slow
     def test_fork_after_initialize(self, p11_config: Any) -> None:
         """Fork after C_Initialize - observe the inherited child without verdict."""
-        rc, stdout, stderr = _run_probe(p11_config, "fork_after_initialize", timeout=15)
+        rc, stdout, stderr = _run_probe(p11_config, "fork_after_initialize")
         output = f"{stdout}\n{stderr}"
         context = "fork-after-initialize"
         _fail_on_unconfirmed_target(rc, stdout, stderr, context=context)
@@ -1399,6 +1399,6 @@ class TestLibraryReload:
         cannot be mislabeled as a crash.
         """
         rc, stdout, stderr = _run_probe(
-            p11_config, "reload_cycle_5x", timeout=30, with_pin=True, with_slot=True
+            p11_config, "reload_cycle_5x", with_pin=True, with_slot=True
         )
         _assert_probe_completed(rc, stdout, stderr, context="library reload cycle (5x)")

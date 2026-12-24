@@ -520,7 +520,8 @@ def test_ssl3_second_generation_rejection_preserves_first_evidence_and_cleanup(
         lambda _raw, _sh, handle: destroyed.append(handle),
     )
 
-    with pytest.raises(pytest.xfail.Exception):
+    # The module accepted the same request just before, so its refusal is a contradiction.
+    with pytest.raises(pytest.fail.Exception, match="accepted the same request earlier"):
         ssl3.TestSSL3PreMasterKeyGen().test_generate_produces_random_output(
             _rs("SSL3_PRE_MASTER_KEY_GEN", raw=raw)
         )
@@ -528,7 +529,7 @@ def test_ssl3_second_generation_rejection_preserves_first_evidence_and_cleanup(
     assert reads == [7]
     assert destroyed == [8, 7]
     records = C.get_records()
-    assert [record.reason for record in records] == ["wrong_result", "not_operational"]
+    assert [record.reason for record in records] == ["wrong_result", "self_contradiction"]
     assert records[0].operation == "C_GenerateKey"
     assert records[0].mechanism == "CKM_SSL3_PRE_MASTER_KEY_GEN"
     assert records[1].operation == "C_GenerateKey"
@@ -965,7 +966,8 @@ def test_wtls_second_generation_rejection_preserves_first_evidence_and_cleanup(
         lambda _raw, _sh, handle: destroyed.append(handle),
     )
 
-    with pytest.raises(pytest.xfail.Exception):
+    # The module accepted the same request just before, so its refusal is a contradiction.
+    with pytest.raises(pytest.fail.Exception, match="accepted the same request earlier"):
         wtls.TestWTLSPreMasterKeyGen().test_two_generated_keys_differ(
             _rs("WTLS_PRE_MASTER_KEY_GEN", raw=raw)
         )
@@ -973,7 +975,7 @@ def test_wtls_second_generation_rejection_preserves_first_evidence_and_cleanup(
     assert reads == [7]
     assert destroyed == [8, 7]
     records = C.get_records()
-    assert [record.reason for record in records] == ["wrong_result", "not_operational"]
+    assert [record.reason for record in records] == ["wrong_result", "self_contradiction"]
     assert records[0].operation == "C_GenerateKey"
     assert records[0].mechanism == "CKM_WTLS_PRE_MASTER_KEY_GEN"
     assert records[1].operation == "C_GenerateKey"

@@ -32,7 +32,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.core.characterization.fields import FIELDS
-from pkcs11_check.raw.bootstrap import close_session_quietly
+from pkcs11_check.raw.bootstrap import close_session_quietly, usual_flags
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.mechanism_evidence import observe_mechanism_list
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
@@ -69,8 +69,6 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKF_CLOCK_ON_TOKEN,
-    CKF_RW_SESSION,
-    CKF_SERIAL_SESSION,
     CKF_TOKEN_INITIALIZED,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
@@ -493,18 +491,18 @@ class TestCountAndHandleOutputsWritten:
     def test_open_session_handle(self, p11_raw_session: Any) -> None:
         """C_OpenSession writes the whole session handle."""
         rs = p11_raw_session
+        flags = usual_flags(rs.slot_id)
 
         def call(fill: dict[str, bytes]) -> tuple[int, dict[str, bytes]]:
             handle = CK_SESSION_HANDLE.from_buffer_copy(fill["phSession"])
             rv = rs.raw.C_OpenSession(
                 rs.slot_id,
-                CKF_SERIAL_SESSION | CKF_RW_SESSION,
+                flags,
                 None,
                 CK_NOTIFY(),
                 byref(handle),
             )
             if rv == CKR_SESSION_COUNT:
-                flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
                 check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
                 pytest.skip("no additional session available")
             if rv:

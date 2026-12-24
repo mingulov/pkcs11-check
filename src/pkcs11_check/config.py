@@ -107,6 +107,12 @@ class P11TestConfig(BaseSettings):
     allow_external_provision: bool = False
     external_provision_cmd: str | None = None
 
+    @field_validator("module")
+    @classmethod
+    def _absolute_module(cls, v: Path) -> Path:
+        """Probes load the module again, after it may have changed the working directory."""
+        return v.absolute()
+
     @field_validator("pin", mode="before")
     @classmethod
     def _empty_pin_is_absent(cls, v: object) -> object:

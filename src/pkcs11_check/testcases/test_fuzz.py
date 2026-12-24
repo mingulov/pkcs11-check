@@ -28,12 +28,10 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     gen_aes_key,
     gen_rsa_keypair,
-    import_secret_key,
     sign_single,
     verify_single,
 )
 from pkcs11_check.raw.types_std import (
-    CKA_ALLOWED_MECHANISMS,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
@@ -60,7 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._generated_key import secret_key_with_known_value
+from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -207,19 +205,8 @@ def _verify_or_xfail(
 def _import_hmac_key_or_xfail(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
     _require_mechanism(rs, "SHA256_HMAC")
     try:
-        attrs = {
-            CKA_SIGN: True,
-            CKA_TOKEN: False,
-            CKA_SENSITIVE: False,
-            CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
-        }
-        return secret_key_with_known_value(
-            rs,
-            lambda: import_secret_key(rs.raw, rs.sh, CKK_SHA256_HMAC, key_bytes, attrs=attrs),
-            key_type=CKK_SHA256_HMAC,
-            value=key_bytes,
-            attrs=attrs,
-        )
+        attrs = {CKA_SIGN: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
+        return secret_key_for_mechanism(rs, CKM_SHA256_HMAC, CKK_SHA256_HMAC, key_bytes, attrs)
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,

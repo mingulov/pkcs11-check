@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 from pkcs11_check import classification as _classification
 from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.recipes import observe_keys
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -77,9 +78,11 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_VALIDATED,
     CKR_SESSION_CLOSED,
     CKR_SESSION_HANDLE_INVALID,
+    CKR_SESSION_READ_ONLY,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_TOKEN_NOT_PRESENT,
+    CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE as _MISSING_ATTRIBUTE,
@@ -104,7 +107,27 @@ from pkcs11_check.testcases._import_negotiation import (
 from pkcs11_check.testcases._import_negotiation import (
     reset_import_negotiation_cache as reset_import_negotiation_cache,
 )
+from pkcs11_check.testcases._key_strength import KeyStrength
 from pkcs11_check.testcases._operability import not_operational_reason
+from pkcs11_check.testcases._probes.runner import set_test_timeout
+
+
+def _test_time_limit(item: pytest.Item) -> float | None:
+    """The time limit of one test, read the way pytest-timeout reads it."""
+    marker = item.get_closest_marker("timeout")
+    if marker is not None and (marker.args or "timeout" in marker.kwargs):
+        value = marker.args[0] if marker.args else marker.kwargs["timeout"]
+    else:
+        value = item.config.getoption("timeout", None)
+    try:
+        return float(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Let the probes of this test end before the test does."""
+    set_test_timeout(_test_time_limit(item), str(item.path))
 
 
 def set_vector_context_from_node(node: Any) -> None:
@@ -129,6 +152,16 @@ def _vector_reproducer_context(request: pytest.FixtureRequest) -> None:
     classification context is reset per test by the plugin teardown (clear()).
     """
     set_vector_context_from_node(request.node)
+
+
+_KEY_STRENGTH = KeyStrength()
+
+
+@pytest.fixture(autouse=True)
+def _keys_as_strong_as_asked_for() -> Iterator[None]:
+    """Compare each generated key and its signatures with the requested strength."""
+    with observe_keys(_KEY_STRENGTH):
+        yield
 
 
 # F-036: CKR_OPERATION_NOT_VALIDATED (the v3.2 sanctioned validation-policy
@@ -1267,18 +1300,25 @@ def get_pin_bytes(p11_config: Any) -> bytes | None:
 
 
 def skip_if_token_write_protected(raw: Any, slot_id: int) -> None:
-    """Skip test if the token is write-protected (cannot create token objects)."""
+    """Skip test if the token is write-protected (cannot create token objects).
+
+    A token that refused a read/write session is asked for the write itself: a refusal ends
+    the test with the same skip, and an accepted write or a fault does not stay unseen.
+    """
     from ctypes import byref
 
+    from pkcs11_check.raw import write_protection
     from pkcs11_check.raw.types_std import CK_TOKEN_INFO, CKF_WRITE_PROTECTED, CKR_OK
 
+    if write_protection.is_known(slot_id):
+        return
     info = CK_TOKEN_INFO()
     rv = raw.C_GetTokenInfo(slot_id, byref(info))
     if rv != CKR_OK:
         classify_refusal(rv, label="C_GetTokenInfo of the token", operation="C_GetTokenInfo")
         return  # Can't determine, let the test try
     if info.flags & CKF_WRITE_PROTECTED:
-        pytest.skip("Token is write-protected -- cannot create token objects")
+        pytest.skip(f"{write_protection.REASON}, says its token info")
 
 
 def is_known_error(
@@ -1426,6 +1466,20 @@ def _negative_rv_entry(
     )
 
 
+def _says_write_protected_first(rv: int, expected_rvs: Any) -> bool:
+    """Whether a write-protected token refused a write in a read-only session.
+
+    v3.2, 5.1.6: CKR_TOKEN_WRITE_PROTECTED "has higher priority than CKR_SESSION_READ_ONLY".
+    """
+    from pkcs11_check.raw import write_protection
+
+    return (
+        rv == CKR_TOKEN_WRITE_PROTECTED
+        and CKR_SESSION_READ_ONLY in expected_rvs
+        and write_protection.refused_only_writes()
+    )
+
+
 def negative_rv_record(
     rv: int,
     expected_rvs: tuple[Any, ...] | set[Any] | frozenset[Any],
@@ -1468,7 +1522,7 @@ def negative_rv_record(
             actual=rv,
             summary=accepted_summary,
         )
-    if rv in expected_rvs:
+    if rv in expected_rvs or _says_write_protected_first(rv, expected_rvs):
         return None
     reason, arm_kind, default_summary = _negative_rv_unexpected_arm(
         rv, expected_rvs, label=label, kind=kind

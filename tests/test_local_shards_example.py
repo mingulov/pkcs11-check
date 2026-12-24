@@ -17,6 +17,17 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux-only Soft
 SCRIPT = Path(__file__).resolve().parents[1] / "examples/ci/run-local-shards.py"
 RUNTIME = "b" * 64
 CORPUS = "c" * 64
+# The runner's clock passes any limit as soon as the worker waits, however long it took to start.
+EXPIRE = """
+import runpy, subprocess, sys, time
+from pathlib import Path
+
+real, waiting = time.monotonic, Path(sys.argv[1])
+time.monotonic = lambda: real() + 3600 * waiting.exists()
+sys.argv = sys.argv[2:]
+sys.path[0] = str(Path(sys.argv[0]).parent)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 FAKE = r"""
 import hashlib, json, os, signal, sys, time
 from pathlib import Path
@@ -78,8 +89,8 @@ elif a[0] == "test":
         if mode == "forced":
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             dump(attempt / "shard-receipt.json", dict(t, state="started"))
-        (root / "worker-waiting").touch()
         try:
+            (root / "worker-waiting").touch()
             time.sleep(20)
         except KeyboardInterrupt:
             sys.exit(1)  # cooperative CLI-level interrupt, not a fatal signal
@@ -88,7 +99,7 @@ elif a[0] == "test":
         # overlap; resource three cannot start until one has finished.
         (root / f"active-{i}").touch()
         if i < 2:
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 8  # the runner stops us after 10
             while not (root / f"active-{1-i}").exists() and time.monotonic() < deadline:
                 time.sleep(.01)
             assert (root / f"active-{1-i}").exists()
@@ -160,8 +171,10 @@ def fixture(tmp_path: Path, mode: str) -> tuple[list[str], dict[str, str], Path]
     corpus = tmp_path / "corpus"
     corpus.mkdir()
     out = tmp_path / "out"
+    expire = ["-c", EXPIRE, str(tmp_path / "worker-waiting")]
     argv = [
         sys.executable,
+        *(expire if mode in {"interrupted", "forced"} else []),
         str(SCRIPT),
         "--checker",
         str(checker),
@@ -183,7 +196,7 @@ def fixture(tmp_path: Path, mode: str) -> tuple[list[str], dict[str, str], Path]
         "--max-active",
         "2" if mode == "concurrent" else "1",
         "--timeout",
-        "1" if mode in {"interrupted", "forced"} else "10",
+        "10",
     ]
     for i in range(n):
         key = "EXAMPLE_PIN_A" if i == 0 else "-"
@@ -207,7 +220,7 @@ def fixture(tmp_path: Path, mode: str) -> tuple[list[str], dict[str, str], Path]
 
 def launch(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        argv, env=env, capture_output=True, encoding="utf-8", timeout=20, check=False
+        argv, env=env, capture_output=True, encoding="utf-8", timeout=50, check=False
     )
 
 
@@ -314,7 +327,7 @@ def test_cancellation_reaps_owned_worker_and_reduces_missed_jobs(tmp_path: Path)
     argv, env, out = fixture(tmp_path, "cancelled")
     with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as runner:
         try:
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 30  # five interpreters start one after the other
             while not (tmp_path / "worker-waiting").exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert (tmp_path / "worker-waiting").is_file()

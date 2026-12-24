@@ -52,7 +52,7 @@ def test_crossverify_hmac_sha1_generic_key_import_reject_is_xfail(
     def _import_reject(*_args: object, **_kwargs: object) -> int:
         raise CkrAssertionError("Unexpected CK_RV CKR_GENERAL_ERROR", int(CKR_GENERAL_ERROR))
 
-    monkeypatch.setattr(test_crossverify, "import_secret_key", _import_reject)
+    monkeypatch.setattr(test_crossverify, "secret_key_for_mechanism", _import_reject)
     monkeypatch.setattr(
         test_crossverify.pytest,
         "skip",

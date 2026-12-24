@@ -56,12 +56,11 @@ from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.bootstrap import get_slot_ids
+from pkcs11_check.raw.bootstrap import get_slot_ids, open_session
 from pkcs11_check.raw.types_std import (
     CK_INTERFACE_PTR,
     CK_INTERFACE_PTR_PTR,
     CK_MECHANISM,
-    CK_NOTIFY,
     CK_VERSION,
     CKF_DIGEST,
     CKF_RW_SESSION,
@@ -227,8 +226,12 @@ def _cancel_after_digest_init(ctx: RawCtypesContext, extra: dict[str, Any]) -> N
     assert len(slot_ids) > slot_index, (
         f"slot index {slot_index} unavailable; found {len(slot_ids)} slots"
     )
+<<<<<<< HEAD
     slot = slot_ids[slot_index]
     sh = _open(raw, slot)
+=======
+    sh = open_session(raw, slot_ids[slot_index], CKF_SERIAL_SESSION | CKF_RW_SESSION)
+>>>>>>> fix/search-and-strength
 
     _pin = os.environ.get("_P11CHECK_PIN")
     if _pin:

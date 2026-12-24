@@ -1030,7 +1030,6 @@ class TestDeeplyNestedTemplates:
             "nested_template_depth",
             {"module_path": str(p11_config.module), "depth": depth},
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

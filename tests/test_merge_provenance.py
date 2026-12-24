@@ -87,9 +87,20 @@ def _write_shard(
     if provenance is not None:
         payload["provenance"] = provenance
     (d / "results.json").write_text(json.dumps(payload), encoding="utf-8")
-    # A present (if empty) stream: absence is the merge's designed partial
-    # signal, and these tests pin provenance -- not stream -- semantics.
-    (d / "report.jsonl").write_text("", encoding="utf-8")
+    # A stream that agrees with the counts: absent or short is the merge's designed
+    # partial signal, and these tests pin provenance -- not stream -- semantics.
+    records = [
+        {
+            "$report_type": "TestReport",
+            "nodeid": f"test_{d.name}.py::test_{number}",
+            "when": "call",
+            "outcome": "passed",
+        }
+        for number in range(summary.get("passed", 0))
+    ]
+    (d / "report.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+    )
 
 
 def test_merge_shard_dirs_mixed_warns_and_marks(tmp_path: Path) -> None:

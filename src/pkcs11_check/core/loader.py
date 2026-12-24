@@ -532,7 +532,8 @@ def load_module(
             raise ValueError(msg)
 
         child_progress.note_module_load()
-        raw = RawPKCS11.from_lib(str(path), interface=interface)
+        # Absolute: the system loader searches its own folders for a bare file name.
+        raw = RawPKCS11.from_lib(str(path.absolute()), interface=interface)
 
         # Initialize the cryptoki library. C_Initialize may return
         # CKR_CRYPTOKI_ALREADY_INITIALIZED (0x00000191) if another part of the

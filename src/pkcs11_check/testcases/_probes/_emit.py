@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from re import fullmatch
 from typing import Any
 
@@ -55,6 +55,27 @@ def _coverage_path() -> str | None:
     return os.environ.get("_P11CHECK_SUBPROCESS_COVERAGE") or os.environ.get(
         GRANDCHILD_COVERAGE_ENV
     )
+
+
+# Where a probe child says how far it got, for a parent that had to end it at the time limit:
+# in its setup, in the probe's own calls, or closing after them.
+PROBE_PHASE_ENV = "_P11CHECK_PROBE_PHASE"
+PROBE_PHASE_MARKER = "_P11CHECK_PROBE_PHASE:"
+PROBE_PHASES = ("setup", "call", "closing")
+# The runner says here why a probe had less than the common limit (empty if it had it).
+PROBE_LIMIT_MARKER = "_P11CHECK_PROBE_LIMIT:"
+_phase_path: str | None = None
+
+
+def note_probe_phase(phase: str) -> None:
+    """Write the phase this probe child has reached (diagnostic: never fails a probe)."""
+    global _phase_path
+    # Taken out of the environment, so a process that the probe starts cannot write it.
+    _phase_path = os.environ.pop(PROBE_PHASE_ENV, None) or _phase_path
+    if _phase_path is None:
+        return
+    with suppress(OSError), open(_phase_path, "w", encoding="ascii") as handle:
+        handle.write(phase)
 
 
 # Child -> parent sentinel for a failure in the HARNESS, not in the module (GH #9/#11).

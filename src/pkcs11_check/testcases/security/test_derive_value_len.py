@@ -81,7 +81,6 @@ def test_derive_with_huge_value_len(
         "derive_value_len",
         {"module_path": str(p11_config.module), "which": mechanism, "value_len": value_len},
         pin=pin_from_config(p11_config),
-        timeout=30,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )

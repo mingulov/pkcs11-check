@@ -36,6 +36,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._file_replace import UNENCODABLE
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker as _SessionCompletionTracker,
 )
@@ -438,8 +439,10 @@ def _write_provider(
         quality=quality,
         provenance=provenance,
     )
-    (out_dir / f"{provider}.md").write_text(_DISCLAIMER + "\n\n" + md, encoding="utf-8")
-    with (out_dir / f"{provider}.jsonl").open("w", encoding="utf-8") as fh:
+    (out_dir / f"{provider}.md").write_text(
+        _DISCLAIMER + "\n\n" + md, encoding="utf-8", errors=UNENCODABLE
+    )
+    with (out_dir / f"{provider}.jsonl").open("w", encoding="utf-8", errors=UNENCODABLE) as fh:
         for group in groups:
             fh.write(json.dumps(group, sort_keys=True, ensure_ascii=False) + "\n")
 
@@ -475,7 +478,9 @@ def _write_index(
         )
     lines.append("")
     lines.append("See [_universal.md](_universal.md) for the full correlation.")
-    (out_dir / "_index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out_dir / "_index.md").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8", errors=UNENCODABLE
+    )
 
 
 def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
@@ -493,7 +498,9 @@ def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
         mech = theme["mechanism"] or "-"
         names = ", ".join(theme["provider_names"])
         lines.append(f"- {theme['reason']} · {theme['kind'] or '-'} · {mech} - {names}")
-    (out_dir / "_universal.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out_dir / "_universal.md").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8", errors=UNENCODABLE
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
