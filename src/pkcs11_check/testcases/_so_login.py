@@ -69,13 +69,14 @@ NO_SO_PIN = (
 def resolve_so_pin(p11_config: Any) -> tuple[bytes | None, bool]:
     """Resolve the SO PIN as ``(pin_bytes, explicit)``; ``(None, False)`` when not configured.
 
-    There is no guess: an SO PIN that is not configured is not sent.
+    There is no guess: an SO PIN that is not configured is not sent. An empty one means
+    "not configured", as for the user PIN.
     """
     so_pin = getattr(p11_config, "so_pin", None)
     if so_pin is None:
         return None, False
     value = so_pin.get_secret_value() if hasattr(so_pin, "get_secret_value") else str(so_pin)
-    return value.encode("utf-8"), True
+    return (value.encode("utf-8"), True) if value else (None, False)
 
 
 def guard_so_lockout(

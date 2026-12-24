@@ -218,7 +218,18 @@ _REASONS = {
     ),
     "test_v30_session.py::TestLoginUserWithNameRecipe": (
         "pin",
-        ("test_login_user_with_name_nonempty_username",),
+        (
+            "test_login_user_with_name_empty_username",
+            "test_login_user_with_name_nonempty_username",
+        ),
+    ),
+    "test_v30_session.py::TestLoginLogoutCycle": (
+        "pin",
+        ("test_c_login_user_then_logout",),
+    ),
+    "security/test_api_boundary.py::TestLoginNullPin": (
+        "pin",
+        ("test_login_null_pin_nonzero_length",),
     ),
 }
 

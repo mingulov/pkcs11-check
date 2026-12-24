@@ -70,3 +70,19 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
         command,
         f"{command} --durations=25 --durations-min=0.25",
     )
+
+
+def test_the_parts_are_checked_to_add_up_to_the_whole_collection() -> None:
+    """A test that no part selects would silently never run."""
+    import yaml
+
+    job = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["meta-tests"]
+    parts = len(job["strategy"]["matrix"]["part"])
+    guards = [s for s in job["steps"] if "tests._ci_parts" in str(s.get("run", ""))]
+    assert len(guards) == 1
+    assert guards[0]["run"].strip() == f"uv run python -m tests._ci_parts {parts}"
+    # Part 1 always exists. No status function, so a failed earlier step skips it.
+    assert guards[0]["if"] == "matrix.part == 1"
+    # No failure is forgiven: a skipped guard always comes with a red job.
+    for scope in (job, *job["steps"]):
+        assert scope.get("continue-on-error", False) is False

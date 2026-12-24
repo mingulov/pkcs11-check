@@ -146,8 +146,9 @@ name. It is sent once, and not while a `CKF_USER_PIN_*` counter flag is set.
 **Destructive run** (`--destructive`). Up to 66 wrong user tries: the wrong-PIN test above (1),
 the same through `C_LoginUser` (1),
 the PIN timing test (50), six PIN content tests (6), five unknown user names (5), and the
-empty user name (once in a process), the NULL PIN login and a `C_SetPIN` with a NULL old PIN (3, only on a module
-that counts them). A good login follows each try of a login test, so a token that resets its
+empty user name, the NULL PIN login and a `C_SetPIN` with a NULL old PIN (3, only on a module
+that counts them). With `--isolation test` the empty user name goes out three times instead of
+once, so up to 68. A good login follows each try of a login test, so a token that resets its
 counter does not lock. A token that does not reset it can be locked: use a disposable token.
 
 With a configured SO PIN, up to 4 wrong SO tries: the wrong SO PIN test (1, followed by a
@@ -161,7 +162,8 @@ token and are not counted here.
 `CKF_PROTECTED_AUTHENTICATION_PATH`: it may ignore the PIN of the call.
 
 **Crash or hang.** A crash or hang during one of these calls repeats it once, because the
-runner runs that test again alone to confirm it, and no good login comes in between. An
+runner runs that test again alone to confirm it. The setup of that rerun logs the user in, but
+nothing resets the count of a wrong SO PIN in between. An
 interrupted run that is started again can send it again.
 
 ### Test profiles (marker selection)
