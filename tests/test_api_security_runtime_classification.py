@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
 )
 from pkcs11_check.testcases.security import test_api_security as tas
+from tests._replaced_read import replace_read
 
 _MISSING = object()
 
@@ -49,9 +50,9 @@ def _run_oracle(
     monkeypatch.setattr(tas, "destroy_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(tas, "wrap_key", lambda *_a, **_k: b"wrapped")
     monkeypatch.setattr(tas, "decrypt_single", lambda *_a, **_k: b"\x11" * 16 if extracted else b"")
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         tas,
-        "read_attributes",
         read or (lambda *_a, **_k: {CKA_EXTRACTABLE: not claimed}),
     )
     tas.TestWrapDecryptOracle().test_wrap_decrypt_combination_prevented(_session())
@@ -127,7 +128,7 @@ def _run_private_exponent(
             policy_attrs[CKA_EXTRACTABLE] = extractable
         return policy_attrs
 
-    monkeypatch.setattr(tas, "read_attributes", _read)
+    replace_read(monkeypatch, tas, _read)
     tas.TestSensitiveExtraction().test_private_key_not_extractable(_session())
     return notes
 
@@ -336,7 +337,7 @@ def _run_copy(monkeypatch: pytest.MonkeyPatch, *, claimed: bool, exposed: bool) 
             return {CKA_VALUE: b"\x00" * 16} if exposed else {}
         return {}
 
-    monkeypatch.setattr(tas, "read_attributes", _read)
+    replace_read(monkeypatch, tas, _read)
     tas.TestAttributeLaunderingViaCopy().test_copy_cannot_escalate_extractable(_session())
 
 

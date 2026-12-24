@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
 )
 from pkcs11_check.testcases.ckr import test_ckr_object
+from tests._replaced_read import replace_read
 
 
 def _assert_real_fail(excinfo: pytest.ExceptionInfo[Failed]) -> None:
@@ -51,7 +52,7 @@ def _run_sensitive(monkeypatch: pytest.MonkeyPatch, *, claimed: bool, readable: 
             return {CKA_VALUE: b"\x00" * 32} if readable else {}
         return {}
 
-    monkeypatch.setattr(test_ckr_object, "read_attributes", _read)
+    replace_read(monkeypatch, test_ckr_object, _read)
     test_ckr_object.TestGetAttributeErrors().test_sensitive_value(
         SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda n: True)
     )
@@ -88,7 +89,7 @@ def test_sensitive_missing_readback_but_value_readable_fails(
             return {CKA_VALUE: b"\x00" * 32}
         return {}
 
-    monkeypatch.setattr(test_ckr_object, "read_attributes", _read)
+    replace_read(monkeypatch, test_ckr_object, _read)
 
     with pytest.raises(Failed) as ei:
         test_ckr_object.TestGetAttributeErrors().test_sensitive_value(
@@ -265,9 +266,9 @@ def _run_setattr(monkeypatch: pytest.MonkeyPatch, *, setattr_rv: int, changed: b
     monkeypatch.setattr(
         test_ckr_object, "skip_unless_create_object_supported", lambda *_a, **_k: None
     )
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         test_ckr_object,
-        "read_attributes",
         lambda *_a, **_k: {CKA_CLASS: CKO_SECRET_KEY if changed else CKO_DATA},
     )
     raw = SimpleNamespace(C_SetAttributeValue=lambda *_a, **_k: int(setattr_rv))
@@ -309,7 +310,7 @@ def test_sensitive_readback_absent_is_recorded_as_policy_kind(
     def _read(_raw: object, _sh: object, _h: object, attrs: list[int]) -> dict:
         return {}
 
-    monkeypatch.setattr(test_ckr_object, "read_attributes", _read)
+    replace_read(monkeypatch, test_ckr_object, _read)
     test_ckr_object.TestGetAttributeErrors().test_sensitive_value(
         SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda n: True)
     )
