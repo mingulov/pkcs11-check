@@ -13,7 +13,7 @@ import os
 from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
-from pkcs11_check.core.run_metrics import run_is_incomplete
+from pkcs11_check.core.run_metrics import coverage_gap, run_is_incomplete
 
 _FAIL_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _SEP = " · "  # middle dot, matching the existing report separator
@@ -110,6 +110,8 @@ def coverage_funnel(coverage: dict[str, Any] | None) -> str | None:
         called = int(func.get("called", len(func.get("called_names", []))))
         available = int(func.get("available", 0))
         parts.append(f"functions {called}/{available}")
+    if parts and (gap := coverage_gap(cov)):
+        parts.append(f"lower bounds: {gap}")
     return _SEP.join(parts) if parts else None
 
 

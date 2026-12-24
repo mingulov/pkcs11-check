@@ -299,6 +299,17 @@ flag unresolved entries on their own: an unknown or ambiguous identifier
 may be missing from `advertised_names` even when it was listed. An
 invocation is evidence of an attempt, not of success on its own.
 
+A process saves its coverage when it ends. When one crashed, hung or was ended
+early, its calls are missing here, and the file has two more keys: `incomplete`
+(`true`) and `lost_processes`, a list of `{target, test, processes}` with the test
+file, the test that was running (or null) and the number of processes that were
+lost there. All lists and counts are then lower bounds: a name in
+`not_invoked_names` or `uncalled_names` has no **recorded** call, and can have been
+called. `quality.json` then gives such a mechanism the status `unknown` instead of
+`not_invoked`, and has a warning. `compare-coverage --output json` has a key
+`incomplete` that maps `baseline` or `candidate` to the reason; it does not change
+`has_loss` or the exit code. Without a lost process none of these keys exist.
+
 ### `quality.json`
 A conservative quality audit (summary counts, per-finding details, warnings)
 derived purely from `results.json` + `coverage.json` + the report log. Treat its

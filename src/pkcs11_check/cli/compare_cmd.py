@@ -174,6 +174,13 @@ def _load_coverage_payload(path: Path) -> tuple[Path, Mapping[str, Any]]:
 
 
 def _print_summary(comparison: Mapping[str, Any]) -> None:
+    gaps = comparison.get("incomplete")
+    for side, gap in gaps.items() if isinstance(gaps, Mapping) else ():
+        console.print(
+            f"INCOMPLETE: {side} coverage: {gap}. What these processes called is not known.",
+            markup=False,
+            soft_wrap=True,
+        )
     lost_by_state = comparison.get("lost_by_state")
     if not isinstance(lost_by_state, Mapping) or not lost_by_state:
         console.print("[green]No mechanism coverage state loss[/green]")

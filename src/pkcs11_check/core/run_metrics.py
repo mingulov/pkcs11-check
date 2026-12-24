@@ -8,6 +8,7 @@ and the docker pool count them identically).
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from pathlib import PurePosixPath
 from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_from_stderr
@@ -215,4 +216,20 @@ def run_is_incomplete(summary: Mapping[str, Any], units: Iterable[Mapping[str, A
             or unit.get("completion_verified") is False
             for unit in units
         )
+    )
+
+
+def coverage_gap(coverage: Mapping[str, Any] | None) -> str:
+    """Why the coverage of a run is incomplete, in words, or an empty string."""
+    if not coverage or coverage.get("incomplete") is not True:
+        return ""
+    rows = coverage.get("lost_processes")
+    rows = [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
+    number = sum(row["processes"] for row in rows if type(row.get("processes")) is int)
+    files = dict.fromkeys(
+        PurePosixPath(str(row.get("target") or "").replace("\\", "/")).name for row in rows
+    )
+    where = ", ".join(name for name in files if name)
+    return f"{number or 'some'} test process(es) ended before they saved their calls" + (
+        f" ({where})" if where else ""
     )
