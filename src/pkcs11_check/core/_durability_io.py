@@ -1742,7 +1742,7 @@ def _list_evidence_files(directory: Path, prefix: str, suffix: str) -> list[Path
         return None
 
 
-def _list_tmp_paths(directory: Path, prefix: str) -> list[Path] | None:
+def _list_tmp_paths(directory: Path, prefix: str | tuple[str, ...]) -> list[Path] | None:
     """List ``prefix*`` entries; None when enumeration itself faults (#88R7-4).
 
     ``pathlib`` globbing swallows listing errors (an EACCES reads as
@@ -2108,21 +2108,33 @@ def _prune_sidecar_tmps(
         prefixes.append(f"{slot_name}.tmp-")
 
     def _relist_once() -> set[str] | None:
-        names: set[str] = set()
-        for prefix in prefixes:
-            relisted = _list_tmp_paths(path.parent, prefix)
-            if relisted is None:
+        # One scan for all prefixes: the directory is shared and can be large.
+        relisted = _list_tmp_paths(path.parent, tuple(prefixes))
+        return None if relisted is None else {entry.name for entry in relisted}
+
+    primaries = [path] if slot_name is None else [path, path.parent / slot_name]
+
+    def _identities() -> list[tuple[int, int, int] | None] | None:
+        found: list[tuple[int, int, int] | None] = []
+        for primary in primaries:
+            try:
+                info = os.lstat(primary)
+            except FileNotFoundError:
+                found.append(None)
+            except OSError:
                 return None
-            names.update(entry.name for entry in relisted)
-        return names
+            else:
+                found.append((info.st_ino, info.st_mtime_ns, info.st_size))
+        return found
 
     current: set[str] | None = None
     forensics_swapped = False
     faulted = False
+    # A tmp renamed onto a primary leaves no tmp name: compare the files too.
+    primaries_before = _identities()
     for _attempt in range(2):
-        before = _dir_mtime_ns(path.parent)
         names = _relist_once()
-        if names is None:
+        if names is None or primaries_before is None:
             faulted = True
             break
         # Forensics names re-verify by content inside the bracket:
@@ -2139,8 +2151,14 @@ def _prune_sidecar_tmps(
             name in names and _sha256_regular_file_hex(path.parent / name) != digest
             for name, digest in forensics_digests.items()
         )
-        after = _dir_mtime_ns(path.parent)
-        if before is not None and before == after:
+        # Only this sidecar's names are compared: the directory is shared,
+        # and other producers write to it all the time.
+        after = _relist_once()
+        primaries_after = _identities()
+        if after is None or primaries_after is None:
+            faulted = True
+            break
+        if names == after and primaries_before == primaries_after:
             current = names
             break
     if current is None:
