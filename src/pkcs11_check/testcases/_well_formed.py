@@ -27,9 +27,9 @@ from pkcs11_check.raw.known_state import session_state
 from pkcs11_check.raw.recipes import create_object, describe_request, destroy_quietly
 from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import (
+    ASSUMED_NEW,
     CkrAssertionError,
     _add,
-    _is_accepted_kind,
     _may_be_about_the_parameter,
     ckr_name,
     ever_accepted,
@@ -38,6 +38,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
     last_call,
+    note_request,
     refusal_name,
 )
 from pkcs11_check.raw.types_std import (
@@ -285,8 +286,8 @@ def remembered_request(
     try:
         yield
     except CkrAssertionError as exc:
-        if exc.rv in _NO_REASON and state and not named and _is_accepted_kind(kind):
-            exc.accepted_before = exc.contradicts = True
+        if exc.rv in _NO_REASON and state and not named:
+            exc.set_contradicts(kind)
         raise
     if state and not named and kind not in ever_accepted:
         _add(kind)
@@ -299,8 +300,12 @@ def _same_start_was_accepted(rv: int) -> bool:
     asked = last_call.seen[0]
     # The module may dislike an IV, for example because it was used before.
     of_the_data = asked.has_data and _may_be_about_the_parameter(rv)
-    judged = rv in _NO_REASON or is_refusal(rv)
-    return judged and bool(asked.whole) and not of_the_data and _is_accepted_kind(tuple(asked))
+    if not asked.whole or of_the_data or not (rv in _NO_REASON or is_refusal(rv)):
+        return False
+    if (kind := tuple(asked)) in ever_accepted:
+        return True
+    note_request(ASSUMED_NEW, kind)  # an earlier file may have had it accepted
+    return False
 
 
 def fail_if_start_contradicts(
