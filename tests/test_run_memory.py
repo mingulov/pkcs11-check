@@ -473,7 +473,10 @@ def test_threads_write_whole_lines(tmp_path: Path) -> None:
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda number: rv.note_request(rv.ACCEPTED, ("kind", number)), range(400)))
     (log,) = tmp_path.iterdir()
-    assert len({json.loads(line)["accepted"] for line in log.read_text().splitlines()}) == 400
+    assert (
+        len({json.loads(line)["accepted"] for line in log.read_text(encoding="utf-8").splitlines()})
+        == 400
+    )
 
 
 class _Importer:
