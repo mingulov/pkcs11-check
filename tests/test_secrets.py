@@ -9,12 +9,18 @@ never on a command line.
 
 from __future__ import annotations
 
+import ast
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+import pkcs11_check
 from pkcs11_check.core._secrets import SECRET_ARGV_FLAGS, redact_secret_args
 from pkcs11_check.core.collection_errors import collection_failure_message
+from pkcs11_check.core.preflight import CapabilityManifest, save_manifest
 
 
 def test_secret_flags_cover_all_secret_valued_options() -> None:
@@ -235,3 +241,62 @@ def test_policy_fingerprint_stable_across_secret_rotation() -> None:
         [*base, "--p11-so-pin", "z", "--p11-wrap-key-value", "w"], env={}
     )
     assert third == fourth
+
+
+@pytest.mark.parametrize(
+    "options", [["--showlocals"], ["--tb=long"], ["--showlocals", "--tb=long"]]
+)
+def test_no_pytest_option_shows_the_pin(tmp_path: Path, options: list[str]) -> None:
+    """Local variables and arguments of a failing test go to the terminal and to the reports."""
+    (tmp_path / "test_a.py").write_text(
+        "def log_in(pin):\n"
+        "    raise RuntimeError('refused')\n"
+        "def test_login(p11_config):\n"
+        "    value = p11_config.pin.get_secret_value()\n"
+        "    log_in(value)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "dummy.so").write_text("", encoding="utf-8")
+    manifest = tmp_path / "manifest.json"
+    save_manifest(
+        manifest,
+        CapabilityManifest(
+            status="ok",
+            module_path="dummy.so",
+            requested_interface="auto",
+            interface_version="3.2",
+            slot_index=0,
+            slot_count=1,
+            mechanisms=[],
+        ),
+    )
+    command = [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider"]
+    done = subprocess.run(
+        [*command, "--p11-module", "dummy.so", "--p11-manifest", str(manifest), *options]
+        + ["--report-log", "log.jsonl", "test_a.py"],
+        cwd=tmp_path,
+        env={**os.environ, "P11TEST_PIN": "73915", "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        encoding="utf-8",
+        timeout=240,
+        check=False,
+    )
+    assert "RuntimeError: refused" in done.stdout, done.stdout + done.stderr
+    assert "73915" not in done.stdout + done.stderr
+    assert "73915" not in (tmp_path / "log.jsonl").read_text(encoding="utf-8")
+
+
+def test_no_command_prints_local_variables_with_an_error() -> None:
+    """typer shows them by default up to 0.22, and they contain the PIN."""
+    package = Path(pkcs11_check.__file__).parent
+    calls = []
+    for path in package.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "Typer(" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) in ("typer.Typer", "Typer"):
+                given = {word.arg: ast.unparse(word.value) for word in node.keywords}
+                calls.append((path.name, given.get("pretty_exceptions_show_locals")))
+    assert len(calls) >= 2
+    assert {shown for _, shown in calls} == {"False"}, calls

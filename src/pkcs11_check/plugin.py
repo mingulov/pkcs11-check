@@ -640,8 +640,11 @@ def pytest_configure(config: pytest.Config) -> None:
 
     child_progress.begin()
 
-    if profile_user_fixture_enabled(config):
+    if profile_user_fixture_enabled(config) or config.getoption("p11_module", default=None):
+        # Local variables and arguments can be the PIN. The short style shows no arguments.
         config.option.showlocals = False
+        if config.option.tbstyle in ("auto", "long"):
+            config.option.tbstyle = "short"
 
     if config.getoption("p11_profile_disposable_receipt", default=None) is not None:
         from pkcs11_check.core.characterization.disposable_admission import (
