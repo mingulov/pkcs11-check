@@ -30,6 +30,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
+    CK_OBJECT_HANDLE,
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
     CKA_VALUE_LEN,
@@ -425,16 +426,16 @@ class TestDES3KeySizeBoundary:
         """Attempt DES3 keygen with ``probe_bits`` and classify the outcome."""
         rs = p11_raw_session
         attrs = {CKA_VALUE_LEN: probe_bits // 8, CKA_ENCRYPT: True, CKA_KEY_TYPE: CKK_DES3}
-        key = 0
+        key = CK_OBJECT_HANDLE(0)
         performed = False
         refusal: CkrAssertionError | None = None
         try:
-            key = gen_secret_key(rs.raw, rs.sh, CKM_DES3_KEY_GEN, attrs)
+            gen_secret_key(rs.raw, rs.sh, CKM_DES3_KEY_GEN, attrs, handle=key)
             performed = True
         except CkrAssertionError as exc:
             refusal = exc
         finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+            destroy_quietly(rs.raw, rs.sh, key.value)
         classify_boundary_outcome(
             case,
             performed=performed,

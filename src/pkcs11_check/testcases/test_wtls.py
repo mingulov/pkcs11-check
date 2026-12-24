@@ -581,7 +581,7 @@ class TestWTLSPreMasterKeyGen:
 
             mech = mech_bytes(CKM_WTLS_PRE_MASTER_KEY_GEN, _WTLS_PRE_MASTER_VERSION)
             key = CK_OBJECT_HANDLE(0)
-            key.value = gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS)
+            gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS, handle=key)
             try:
                 if key.value == 0:
                     C.fail_as(
@@ -656,7 +656,7 @@ class TestWTLSPreMasterKeyGen:
 
             mech = mech_bytes(CKM_WTLS_PRE_MASTER_KEY_GEN, _WTLS_PRE_MASTER_VERSION)
             key = CK_OBJECT_HANDLE(0)
-            key.value = gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS)
+            gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS, handle=key)
             try:
                 value = MISSING_ATTRIBUTE
                 hard_results: list[C.Classification] = []
@@ -731,7 +731,7 @@ class TestWTLSPreMasterKeyGen:
             key1 = CK_OBJECT_HANDLE(0)
             key2 = CK_OBJECT_HANDLE(0)
             hard_results: list[C.Classification] = []
-            key1.value = gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS)
+            gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS, handle=key1)
             try:
                 val1 = MISSING_ATTRIBUTE
                 if key1.value == 0:
@@ -764,7 +764,7 @@ class TestWTLSPreMasterKeyGen:
                     hard_results.append(mismatch)
 
                 try:
-                    key2.value = gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS)
+                    gen_secret_key(rs.raw, rs.sh, mech, _WTLS_PRE_MASTER_ATTRS, handle=key2)
                     val2 = MISSING_ATTRIBUTE
                     if key2.value == 0:
                         hard_results.append(

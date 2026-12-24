@@ -782,16 +782,18 @@ def gen_secret_key(
     attrs: Mapping[Any, Any],
     *,
     context: str | None = None,
+    handle: CK_OBJECT_HANDLE | None = None,
 ) -> int:
     """Call C_GenerateKey with exactly ``attrs``, for a key or domain parameters.
 
     The request is described to `expect_rv`: the refusal of one kind of key does not
     contradict that the module made another kind, whichever test came first.
+    ``handle`` receives what the module wrote, also with an error, for a caller that cleans up.
     """
     tmpl = template(*pack_attrs(attrs))
     mech = mechanism if isinstance(mechanism, PackedMechanism) else mech_simple(mechanism)
     details = mech.describe()
-    key = CK_OBJECT_HANDLE(0)
+    key = CK_OBJECT_HANDLE(0) if handle is None else handle
     rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
     asked = ("C_GenerateKey", int(mech.ck.mechanism), describe_request(attrs))
     expect_rv(rv, CKR_OK, context=context, request=asked, details=details)

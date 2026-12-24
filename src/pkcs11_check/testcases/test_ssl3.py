@@ -454,7 +454,7 @@ class TestSSL3PreMasterKeyGen:
         key = CK_OBJECT_HANDLE(0)
         hard_results: list[C.Classification] = []
         try:
-            key.value = gen_secret_key(rs.raw, rs.sh, mech, attrs)
+            gen_secret_key(rs.raw, rs.sh, mech, attrs, handle=key)
             try:
                 raw_val = MISSING_ATTRIBUTE
                 if key.value == 0:
@@ -547,7 +547,7 @@ class TestSSL3PreMasterKeyGen:
         try:
             key1 = CK_OBJECT_HANDLE(0)
             key2 = CK_OBJECT_HANDLE(0)
-            key1.value = gen_secret_key(rs.raw, rs.sh, mech, attrs)
+            gen_secret_key(rs.raw, rs.sh, mech, attrs, handle=key1)
             try:
                 val1 = MISSING_ATTRIBUTE
                 if key1.value == 0:
@@ -580,7 +580,7 @@ class TestSSL3PreMasterKeyGen:
                     hard_results.append(mismatch)
 
                 try:
-                    key2.value = gen_secret_key(rs.raw, rs.sh, mech, attrs)
+                    gen_secret_key(rs.raw, rs.sh, mech, attrs, handle=key2)
                     val2 = MISSING_ATTRIBUTE
                     if key2.value == 0:
                         hard_results.append(

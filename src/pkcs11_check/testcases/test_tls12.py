@@ -522,7 +522,7 @@ class TestTLS10PreMasterKeyGen:
         key = CK_OBJECT_HANDLE(0)
         hard_results: list[C.Classification] = []
         try:
-            key.value = gen_secret_key(rs.raw, rs.sh, mech, attrs)
+            gen_secret_key(rs.raw, rs.sh, mech, attrs, handle=key)
             try:
                 value = MISSING_ATTRIBUTE
                 if _guard_producer_handle(
