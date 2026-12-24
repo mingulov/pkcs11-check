@@ -278,6 +278,39 @@ def test_a_resumed_run_says_the_same(tmp_path: Path, units: list[str]) -> None:
         assert unit["stdout"].count("3 more failed") == 1
 
 
+@pytest.mark.parametrize("report", [True, False], ids=["with-report", "without"])
+def test_a_run_that_died_before_the_comparison_is_compared_by_a_resume(
+    tmp_path: Path, units: list[str], monkeypatch: pytest.MonkeyPatch, report: bool
+) -> None:
+    """All files are done, so nothing is left to run. That does not make it a clean run."""
+    Path(units[0]).write_text(_ASK + "def test_yes(): ask(ck.CKR_OK, 0)\n", encoding="utf-8")
+    Path(units[1]).write_text(_ASK + "def test_no(): ask(NO, 0)\n", encoding="utf-8")
+    out = tmp_path / "out"
+    more: dict[str, Any] = {} if report else {"report_config": None}
+
+    def killed(*_args: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_runner, "settle_run", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _run(out, units[:2], **more)
+    for _ in range(2):
+        code, shown = _run(out, units[:2], resume=True, **more)
+        assert code == 1 and shown.count(": the module accepted the same request") == 1
+    if report:
+        results = _load(out / "results.json")
+        assert (results["summary"]["failed"], results["summary"]["xfailed"]) == (1, 0)
+        assert _verdicts(results, out / "report.jsonl")["test_b.py::test_no"] == "failed"
+
+    def full(*_args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(file_runner, "settle_run", full)
+    code, shown = _run(out, units[:2], resume=True, **more)
+    assert code == 1 and "the files were not compared" in shown
+
+
 @pytest.mark.parametrize("plain", [False, True], ids=["isolated", "one-process"])
 def test_merged_shards_say_the_same(
     tmp_path: Path, units: list[str], plain: bool, capsys: pytest.CaptureFixture[str]
