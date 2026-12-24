@@ -16,6 +16,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import hmac
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -27,6 +28,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     read_attributes,
 )
+from pkcs11_check.raw.rv import REFUSAL_RVS
 from pkcs11_check.raw.types_std import (
     CK_DERIVED_KEY,
     CK_MECHANISM,
@@ -37,6 +39,7 @@ from pkcs11_check.raw.types_std import (
     CK_SP800_108_DKM_LENGTH,
     CK_SP800_108_DKM_LENGTH_FORMAT,
     CK_SP800_108_DKM_LENGTH_SUM_OF_KEYS,
+    CK_SP800_108_DKM_LENGTH_SUM_OF_SEGMENTS,
     CK_SP800_108_FEEDBACK_KDF_PARAMS,
     CK_SP800_108_ITERATION_VARIABLE,
     CK_SP800_108_KDF_PARAMS,
@@ -145,12 +148,18 @@ def _sp800_108_counter_hmac_sha256_reference(
     label: bytes,
     context: bytes,
     key_bits: int,
+    *,
+    dkm_bits: int | None = None,
 ) -> bytes:
-    """Compute SP800-108 counter-mode HMAC-SHA256 output for the test parameter order."""
+    """Compute SP800-108 counter-mode HMAC-SHA256 output for the test parameter order.
+
+    ``dkm_bits`` is the DKM length [L] in the PRF input, ``key_bits`` if not given.
+    """
     if key_bits <= 0 or key_bits % 8 != 0:
         raise ValueError("key_bits must be a positive multiple of 8")
     wanted = key_bits // 8
-    fixed_input_suffix = label + b"\x00" + context + key_bits.to_bytes(4, "big")
+    length = key_bits if dkm_bits is None else dkm_bits
+    fixed_input_suffix = label + b"\x00" + context + length.to_bytes(4, "big")
     output = b""
     counter = 1
     while len(output) < wanted:
@@ -160,21 +169,32 @@ def _sp800_108_counter_hmac_sha256_reference(
     return output[:wanted]
 
 
-def _sp800_108_counter_hmac_sha256_keys(count: int, key_len: int) -> list[bytes]:
-    """The values of ``count`` keys derived by one counter-mode call, the primary one first.
+def _sp800_108_hmac_sha256_keys(mech_type: int, count: int, key_len: int) -> list[bytes]:
+    """The values of ``count`` keys derived by one call, the primary one first.
 
     PKCS#11 v3.2: no key uses part of a PRF segment used for another key, and with
     CK_SP800_108_DKM_LENGTH_SUM_OF_KEYS the DKM length is the sum of all key lengths.
     """
     if key_len > hashlib.sha256().digest_size:
         raise ValueError("each key must fit into one PRF segment")
+
+    def prf(data: bytes) -> bytes:
+        return hmac.new(_BASE_KEY_BYTES, data, hashlib.sha256).digest()
+
     fixed_input = _LABEL + b"\x00" + _CONTEXT + (count * key_len * 8).to_bytes(4, "big")
-    return [
-        hmac.new(_BASE_KEY_BYTES, i.to_bytes(4, "big") + fixed_input, hashlib.sha256).digest()[
-            :key_len
-        ]
-        for i in range(1, count + 1)
-    ]
+    keys: list[bytes] = []
+    feedback = b""
+    pipeline = fixed_input
+    for counter in range(1, count + 1):
+        if mech_type == CKM_SP800_108_COUNTER_KDF:
+            segment = prf(counter.to_bytes(4, "big") + fixed_input)
+        elif mech_type == CKM_SP800_108_FEEDBACK_KDF:
+            segment = feedback = prf(feedback + fixed_input)
+        else:
+            pipeline = prf(pipeline)
+            segment = prf(pipeline + fixed_input)
+        keys.append(segment[:key_len])
+    return keys
 
 
 def _sp800_108_feedback_hmac_sha256_reference(
@@ -307,6 +327,7 @@ def _additional_derived_keys(count: int, key_bits: int = 128) -> tuple[Any, list
 def _build_counter_kdf_mech(
     label: bytes = _LABEL,
     context: bytes = _CONTEXT,
+    dkm_method: int = CK_SP800_108_DKM_LENGTH_SUM_OF_KEYS,
 ) -> PackedMechanism:
     """Build CKM_SP800_108_COUNTER_KDF mechanism with CK_SP800_108_KDF_PARAMS."""
     keepalive: list[Any] = []
@@ -325,7 +346,7 @@ def _build_counter_kdf_mech(
     p_ctx, ka4 = _make_prf_data_param(CK_SP800_108_BYTE_ARRAY, data=context)
     keepalive.extend(ka4)
 
-    dlf = _dkm_length_format()
+    dlf = _dkm_length_format(dkm_method)
     p_dkm, ka5 = _make_prf_data_param(CK_SP800_108_DKM_LENGTH, struct=dlf)
     keepalive.extend(ka5)
 
@@ -485,6 +506,98 @@ def _sp800_derive(
         attrs=attrs,
         mech_param=mech_param,
     )
+
+
+def _check_additional_derived_key(
+    rs: Any, name: str, mech_type: int, build: Callable[[], PackedMechanism]
+) -> None:
+    """Derive a 128-bit key and one additional 128-bit key, and judge both values.
+
+    Both keys end inside a PRF segment, so a module that cuts them from one
+    contiguous stream gives a wrong additional key.
+    """
+    base_key = _create_base_key(rs)
+    primary = 0
+    handle_refs: list[Any] = []
+    try:
+        mp = build()
+        derived_array, handle_refs, keepalive = _additional_derived_keys(1, 128)
+        mp._keepalive.extend(keepalive)
+        mp.params.ulAdditionalDerivedKeys = 1
+        mp.params.pAdditionalDerivedKeys = ctypes.cast(derived_array, CK_VOID_PTR)
+        try:
+            primary = _sp800_derive(rs, base_key, mech_type, 128, mp)
+        except AssertionError as exc:
+            xfail_if_known_ckr(
+                exc,
+                _DERIVE_ERROR_RVS,
+                f"{name} additional derived keys not operational",
+            )
+            raise
+
+        additional_handles = [int(handle.value) for handle in handle_refs if handle.value]
+        if not primary:
+            classify(
+                "wrong_result",
+                kind="metadata",
+                label=f"{name}:primary derived handle",
+                operation="C_DeriveKey",
+                mechanism=name,
+                summary="C_DeriveKey did not return a primary derived key handle",
+            )
+        if not additional_handles:
+            classify(
+                "wrong_result",
+                kind="metadata",
+                label=f"{name}:additional derived handles",
+                operation="C_DeriveKey",
+                mechanism=name,
+                summary="C_DeriveKey did not return an additional derived key handle",
+            )
+        expected = _sp800_108_hmac_sha256_keys(mech_type, 1 + len(handle_refs), 16)
+        for handle, expected_value in zip(additional_handles, expected[1:], strict=False):
+            value = _read_attr_or_record(
+                rs.raw,
+                rs.sh,
+                handle,
+                CKA_VALUE,
+                label=(f"{name}:additional derived handle {handle} CKA_VALUE readback"),
+            )
+            if value is MISSING_ATTRIBUTE:
+                continue
+            _assert_sp800_bytes(
+                value,
+                label=(f"{name}:additional derived handle {handle} CKA_VALUE readback"),
+                mechanism=name,
+                expected_len=16,
+            )
+            assert_correct(
+                actual=value,
+                expected=expected_value,
+                label=f"{name}:additional derived key value",
+                operation="C_DeriveKey",
+                mechanism=name,
+            )
+        value = _read_attr_or_record(
+            rs.raw,
+            rs.sh,
+            primary,
+            CKA_VALUE,
+            label=f"{name}:primary derived CKA_VALUE readback",
+        )
+        if value is not MISSING_ATTRIBUTE:
+            assert_correct(
+                actual=value,
+                expected=expected[0],
+                label=f"{name}:primary value with additional keys",
+                operation="C_DeriveKey",
+                mechanism=name,
+            )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, primary)
+        for handle in (int(handle.value) for handle in handle_refs if handle.value):
+            destroy_quietly(rs.raw, rs.sh, handle)
+        destroy_quietly(rs.raw, rs.sh, base_key)
 
 
 class TestSP800108CounterKDF:
@@ -704,95 +817,51 @@ class TestSP800108CounterKDF:
         rs = p11_raw_session
         if not rs.has_mechanism("SP800_108_COUNTER_KDF"):
             pytest.skip("CKM_SP800_108_COUNTER_KDF not supported")
+        _check_additional_derived_key(
+            rs, "CKM_SP800_108_COUNTER_KDF", CKM_SP800_108_COUNTER_KDF, _build_counter_kdf_mech
+        )
+
+    def test_derive_sum_of_segments(self, p11_raw_session: Any) -> None:
+        """The DKM length can be the sum of the PRF segments, not of the keys."""
+        rs = p11_raw_session
+        if not rs.has_mechanism("SP800_108_COUNTER_KDF"):
+            pytest.skip("CKM_SP800_108_COUNTER_KDF not supported")
 
         base_key = _create_base_key(rs)
-        primary = 0
-        handle_refs: list[Any] = []
+        derived = 0
         try:
-            mp = _build_counter_kdf_mech()
-            derived_array, handle_refs, keepalive = _additional_derived_keys(1, 128)
-            mp._keepalive.extend(keepalive)
-            mp.params.ulAdditionalDerivedKeys = 1
-            mp.params.pAdditionalDerivedKeys = ctypes.cast(derived_array, CK_VOID_PTR)
-            try:
-                primary = _sp800_derive(rs, base_key, CKM_SP800_108_COUNTER_KDF, 128, mp)
-            except AssertionError as exc:
-                xfail_if_known_ckr(
-                    exc,
-                    _DERIVE_ERROR_RVS,
-                    "CKM_SP800_108_COUNTER_KDF additional derived keys not operational",
-                )
-                raise
-
-            additional_handles = [int(handle.value) for handle in handle_refs if handle.value]
-            if not primary:
-                classify(
-                    "wrong_result",
-                    kind="metadata",
-                    label="CKM_SP800_108_COUNTER_KDF:primary derived handle",
-                    operation="C_DeriveKey",
-                    mechanism="CKM_SP800_108_COUNTER_KDF",
-                    summary="C_DeriveKey did not return a primary derived key handle",
-                )
-            if not additional_handles:
-                classify(
-                    "wrong_result",
-                    kind="metadata",
-                    label="CKM_SP800_108_COUNTER_KDF:additional derived handles",
-                    operation="C_DeriveKey",
-                    mechanism="CKM_SP800_108_COUNTER_KDF",
-                    summary="C_DeriveKey did not return an additional derived key handle",
-                )
-            expected = _sp800_108_counter_hmac_sha256_keys(1 + len(handle_refs), 16)
-            for handle, expected_value in zip(additional_handles, expected[1:], strict=False):
-                value = _read_attr_or_record(
-                    rs.raw,
-                    rs.sh,
-                    handle,
-                    CKA_VALUE,
-                    label=(
-                        "CKM_SP800_108_COUNTER_KDF:additional derived "
-                        f"handle {handle} CKA_VALUE readback"
-                    ),
-                )
-                if value is MISSING_ATTRIBUTE:
-                    continue
-                _assert_sp800_bytes(
-                    value,
-                    label=(
-                        "CKM_SP800_108_COUNTER_KDF:additional derived "
-                        f"handle {handle} CKA_VALUE readback"
-                    ),
-                    mechanism="CKM_SP800_108_COUNTER_KDF",
-                    expected_len=16,
-                )
-                assert_correct(
-                    actual=value,
-                    expected=expected_value,
-                    label="CKM_SP800_108_COUNTER_KDF:additional derived key value",
-                    operation="C_DeriveKey",
-                    mechanism="CKM_SP800_108_COUNTER_KDF",
-                )
-            value = _read_attr_or_record(
+            mp = _build_counter_kdf_mech(dkm_method=CK_SP800_108_DKM_LENGTH_SUM_OF_SEGMENTS)
+            derived = _sp800_derive(rs, base_key, CKM_SP800_108_COUNTER_KDF, 128, mp)
+            val = _read_attr_or_record(
                 rs.raw,
                 rs.sh,
-                primary,
+                derived,
                 CKA_VALUE,
-                label="CKM_SP800_108_COUNTER_KDF:primary derived CKA_VALUE readback",
+                label="CKM_SP800_108_COUNTER_KDF:segment-sum CKA_VALUE readback",
             )
-            if value is not MISSING_ATTRIBUTE:
-                assert_correct(
-                    actual=value,
-                    expected=expected[0],
-                    label="CKM_SP800_108_COUNTER_KDF:primary value with additional keys",
-                    operation="C_DeriveKey",
-                    mechanism="CKM_SP800_108_COUNTER_KDF",
-                )
+            if val is MISSING_ATTRIBUTE:
+                return
+            # A 128-bit key takes one 256-bit HMAC-SHA256 segment.
+            assert_correct(
+                actual=val,
+                expected=_sp800_108_counter_hmac_sha256_reference(
+                    _BASE_KEY_BYTES, _LABEL, _CONTEXT, 128, dkm_bits=256
+                ),
+                label="CKM_SP800_108_COUNTER_KDF:C_DeriveKey with DKM length SUM_OF_SEGMENTS",
+                operation="C_DeriveKey",
+                mechanism="CKM_SP800_108_COUNTER_KDF",
+            )
+        except AssertionError as exc:
+            # The method is optional: any clean refusal of it is non-support.
+            xfail_if_known_ckr(
+                exc,
+                REFUSAL_RVS,
+                "CKM_SP800_108_COUNTER_KDF with DKM length SUM_OF_SEGMENTS not operational",
+            )
         finally:
-            destroy_quietly(rs.raw, rs.sh, primary)
-            for handle in (int(handle.value) for handle in handle_refs if handle.value):
-                destroy_quietly(rs.raw, rs.sh, handle)
             destroy_quietly(rs.raw, rs.sh, base_key)
+            if derived:
+                destroy_quietly(rs.raw, rs.sh, derived)
 
 
 class TestSP800108FeedbackKDF:
@@ -998,6 +1067,15 @@ class TestSP800108FeedbackKDF:
             if d2:
                 destroy_quietly(rs.raw, rs.sh, d2)
 
+    def test_additional_derived_key_handles(self, p11_raw_session: Any) -> None:
+        """An additional derived key starts at a new PRF segment."""
+        rs = p11_raw_session
+        if not rs.has_mechanism("SP800_108_FEEDBACK_KDF"):
+            pytest.skip("CKM_SP800_108_FEEDBACK_KDF not supported")
+        _check_additional_derived_key(
+            rs, "CKM_SP800_108_FEEDBACK_KDF", CKM_SP800_108_FEEDBACK_KDF, _build_feedback_kdf_mech
+        )
+
 
 class TestSP800108DoublePipelineKDF:
     """CKM_SP800_108_DOUBLE_PIPELINE_KDF - NIST SP 800-108 Double Pipeline KDF."""
@@ -1145,3 +1223,15 @@ class TestSP800108DoublePipelineKDF:
                 destroy_quietly(rs.raw, rs.sh, d1)
             if d2:
                 destroy_quietly(rs.raw, rs.sh, d2)
+
+    def test_additional_derived_key_handles(self, p11_raw_session: Any) -> None:
+        """An additional derived key starts at a new PRF segment."""
+        rs = p11_raw_session
+        if not rs.has_mechanism("SP800_108_DOUBLE_PIPELINE_KDF"):
+            pytest.skip("CKM_SP800_108_DOUBLE_PIPELINE_KDF not supported")
+        _check_additional_derived_key(
+            rs,
+            "CKM_SP800_108_DOUBLE_PIPELINE_KDF",
+            CKM_SP800_108_DOUBLE_PIPELINE_KDF,
+            _build_double_pipeline_kdf_mech,
+        )
