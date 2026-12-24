@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_DEVICE_REMOVED,
     CKR_GENERAL_ERROR,
+    CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
@@ -30,6 +31,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import conftest, test_cctv_ed25519, test_cctv_mldsa, test_cctv_rfc6979
 from pkcs11_check.testcases._key_pairs import KeyUse, reset_key_pair_cache
 from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases.ckr import _ckr_spec as spec
 from pkcs11_check.testcases.ckr import test_ckr_decrypt, test_ckr_encrypt, test_ckr_verify
 from pkcs11_check.testcases.security import test_cve_regression
 
@@ -310,6 +312,41 @@ def test_key_that_was_just_made_does_not_exist(
     assert outcome == "fail"
     record = classification.get_records()[-1]
     assert (record.reason, record.operation) == ("self_contradiction", function)
+
+
+def _every_expectation(*functions: str) -> list[Any]:
+    tables = (
+        spec.CKR_ENCRYPT,
+        spec.CKR_DECRYPT,
+        spec.CKR_SIGN,
+        spec.CKR_VERIFY,
+        spec.CKR_DERIVE,
+        spec.CKR_WRAP,
+        spec.CKR_KEM,
+    )
+    return [each for table in tables for each in table.values() if each.function in functions]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_new_key_does_not_exist_for_a_request_that_has_to_fail(strict: bool) -> None:
+    """The module may refuse the request, but not because it does not know its own key."""
+    for each in _every_expectation("C_EncryptInit", "C_DecryptInit", "C_SignInit", "C_VerifyInit"):
+        classification.clear()
+        verdict = _judged(
+            lambda each=each: spec.assert_ckr(each, int(CKR_OBJECT_HANDLE_INVALID), strict)
+        )
+        record = classification.get_records()[-1]
+        if each.spec_ckr == CKR_KEY_HANDLE_INVALID:  # the test gives a handle that is not valid
+            assert verdict == ("fail" if strict else "xfail"), each
+            assert record.reason != "self_contradiction" or strict
+            continue
+        assert verdict == "fail", each
+        assert (record.reason, record.kind) == ("self_contradiction", "lifecycle")
+
+
+def test_a_call_without_a_key_may_not_know_an_object() -> None:
+    each = next(iter(spec.CKR_KEYGEN.values()))
+    assert _judged(lambda: spec.assert_ckr(each, int(CKR_OBJECT_HANDLE_INVALID), False)) == "xfail"
 
 
 def test_generation_does_not_use_a_handle() -> None:
