@@ -218,6 +218,23 @@ When a module crashes repeatedly in one file, the runner abandons that file's re
 saved state, including `crash_limited`, crashed, timed-out, failed, and incomplete targets. Start
 a fresh run without `--resume` to clear the prior generation and re-probe any of them.
 
+## A process that was killed from outside
+
+A fault of a module never ends a process with SIGKILL (9) or SIGTERM (15): something else sent the
+signal. For SIGKILL that is nearly always the system, because memory ran out. For SIGTERM it is an
+operator, a CI system or a guard against low memory. The runner cannot see who sent it, so the text
+gives this only as the usual cause.
+
+Such a process is no crash of the module, but the run is not good either. The finding is a `fail`
+with the reason `probe_incomplete` and names the test, or the call that a probe made. The status in
+`results.json` stays `crashed`, with the return code of the signal, and the exit code is `1`. If the
+test that was running has no result when it runs alone either, `summary.incomplete` is true.
+
+Look at the call before you look at the machine: a test with a huge length can make a module ask
+for that much memory. If the finding does not come back in a fresh run, memory was short for another
+reason. Kills do not use up `--max-crashes-per-file`; they have a limit of the same size of their
+own. All other signals, such as SIGSEGV and SIGABRT, are crashes as before.
+
 ## A write-protected token
 
 A token that refuses a read/write session with `CKR_TOKEN_WRITE_PROTECTED` is tested in read-only

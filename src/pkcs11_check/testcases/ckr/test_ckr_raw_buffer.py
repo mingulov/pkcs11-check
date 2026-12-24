@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -46,7 +47,6 @@ from pkcs11_check.testcases.ckr._subprocess import (
 )
 from pkcs11_check.testcases.conftest import (
     MAX_QUERY_EXCESS,
-    skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
 )
 
@@ -1498,12 +1498,13 @@ class TestBufferTooSmall:
         or a retry that does not return the MAC is a failure.
         """
         skip_unless_mechanism_flag(p11_raw_session, int(mechanism), int(CKF_SIGN))
-        skip_unless_create_object_supported(p11_raw_session)
         family = "hmac_general" if mechanism == CKM_SHA256_HMAC_GENERAL else "hmac"
         step = "sign_final" if operation == "C_SignFinal" else "sign"
         rc, out, err = _run_probe(
             p11_config, f"{family}_{step}_buffer_too_small", slot_id=p11_config.slot
         )
+        if rc == 0 and f"SETUP_REFUSED:C_CreateObject:0x{CKR_FUNCTION_NOT_SUPPORTED:08x}" in out:
+            pytest.skip("C_CreateObject is not supported by the module, nor another route to a key")
         _check_buffer_probe(
             rc,
             out,

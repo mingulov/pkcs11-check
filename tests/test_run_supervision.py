@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.report.__main__ import _unit_deaths
+
 # Both processes of the command get the answer of a working module from the capability check.
 SITE = """
 from pkcs11_check.core import preflight
@@ -92,6 +94,23 @@ def test_module_exit_0_replaces_an_earlier_good_result(tmp_path: Path) -> None:
     log = (tmp_path / "out" / "report.jsonl").read_text(encoding="utf-8")
     assert '"reason": "crash"' in log or '\\"reason\\": \\"crash\\"' in log
     assert _leftovers(tmp_path) == []
+
+
+@posix
+@pytest.mark.parametrize("number", [9, 15])
+def test_a_kill_from_outside_is_no_crash_of_the_module(tmp_path: Path, number: int) -> None:
+    body = CRASH.replace("signal.SIGSEGV", str(number))
+    code, payload = _json(tmp_path, body, "--junit-file", "out/results.xml")
+    summary = payload["summary"]
+    assert code == 1
+    assert (summary["passed"], summary["crashed"], summary["incomplete"]) == (1, 1, True)
+    (unit,) = payload["units"]
+    (dead,) = [test for test in unit["tests"] if test["outcome"] == "crashed"]
+    assert (unit["returncode"], dead["returncode"]) == (number, -number)
+    assert f"was killed from outside with signal {number}" in dead["longrepr"]
+    assert [record["reason"] for record in _unit_deaths(unit, "crashed")] == ["probe_incomplete"]
+    junit = (tmp_path / "out" / "results.xml").read_text(encoding="utf-8")
+    assert f"was killed from outside with signal {number}" in junit
 
 
 @posix

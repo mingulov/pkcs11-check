@@ -178,6 +178,7 @@ def render_capability_gaps(
     mechanism_coverage: dict[str, Any] | None,
     framework_skip_candidates: list[dict[str, Any]] | None,
     mechanism_findings: list[dict[str, Any]] | None = None,
+    coverage_gap: str = "",
 ) -> str:
     """Render the capability-gap markdown section from coverage + skip candidates.
 
@@ -185,6 +186,9 @@ def render_capability_gaps(
     is split into the subset the run NEVER invoked (a coverage gap on our side, not a
     module defect) versus those invoked-but-inconclusive, so the report does not
     mis-blame the module for mechanisms pkcs11-check simply never exercised.
+
+    ``coverage_gap`` says why the coverage is incomplete. No mechanism is then called
+    never invoked, because the calls of a lost process are not known.
     """
     gaps = advertised_not_operational(mechanism_coverage)
     lines = ["## capability gaps", ""]
@@ -224,12 +228,10 @@ def render_capability_gaps(
         limbo_never = [m for m in gaps["limbo"] if m in never and m not in conflict]
         limbo_conflict = [m for m in gaps["limbo"] if m in conflict]
         limbo_other = [m for m in gaps["limbo"] if m not in never and m not in conflict]
-        rows.append(
-            (
-                "advertised but never invoked this run (coverage gap, not a module defect)",
-                limbo_never,
-            )
-        )
+        label = "advertised but never invoked this run (coverage gap, not a module defect)"
+        if coverage_gap:
+            label = f"advertised, not known whether invoked: {coverage_gap}"
+        rows.append((label, limbo_never))
         rows.append(("advertised, conflicting invocation evidence (uncertain)", limbo_conflict))
         rows.append(("advertised, invoked but no canonical accept/reject", limbo_other))
     else:

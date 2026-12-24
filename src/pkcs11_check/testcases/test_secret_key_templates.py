@@ -23,6 +23,7 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
     is_standard_ckr,
+    is_undefined_ckr,
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
@@ -167,8 +168,15 @@ def _answer(rs: Any, key_type: int, length: int | None) -> int:
 
 
 def _skip_if_refused_anyway(label: str, reason: str, *codes: int) -> None:
-    """Skip, but an error of the module among ``codes`` is reported."""
-    worst = next(filter(is_refusal_without_a_reason, codes), codes[0])
+    """Skip, but an undefined code among ``codes`` fails, and a vendor code or an error of the
+    module is an expected failure."""
+    worst = max(
+        codes,
+        key=lambda rv: (
+            is_undefined_ckr(rv),
+            is_refusal_without_a_reason(rv) or is_vendor_defined_ckr(rv),
+        ),
+    )
     skip_refused(worst, reason, label=label, operation="C_CreateObject")
 
 

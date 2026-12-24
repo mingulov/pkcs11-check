@@ -169,7 +169,10 @@ class RawSlot:
         """Only a confirmed inventory can classify a mechanism as absent."""
         observation = self.inspect_mechanisms()
         expect_rv(
-            observation.ckrs[-1], CKR_OK, context=observation.status, operation="C_GetMechanismList"
+            observation.ckrs[-1],
+            CKR_OK,
+            context=f"C_GetMechanismList {observation.status}",
+            operation="C_GetMechanismList",
         )
         if observation.status != "returned":
             raise ValueError("C_GetMechanismList returned incomplete or changing output")

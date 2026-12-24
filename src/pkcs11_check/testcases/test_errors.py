@@ -20,6 +20,7 @@ from pkcs11_check.classification import Classification, classify, raise_for_reco
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     create_object,
+    destroy_object,
     destroy_quietly,
     digest_single,
     encrypt_single,
@@ -853,7 +854,7 @@ class TestKeyLifecycle:
         rs = p11_raw_session
         cipher = block_cipher_or_skip(rs)
         key = _gen_aes_key_or_xfail(rs, bits=128, purpose="destroyed-key check")
-        destroy_quietly(rs.raw, rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
         mech = cipher.packed()
         rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
         classify_negative_rv(

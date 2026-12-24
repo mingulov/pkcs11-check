@@ -107,7 +107,7 @@ def _crashes_from_payload(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
     """Return one finding for each crash (or hang) of a unit: by its test, if it has one."""
-    from pkcs11_check.core.crash_codes import is_crash_returncode
+    from pkcs11_check.core.crash_codes import is_crash_returncode, is_external_kill
     from pkcs11_check.core.file_runner import crash_classification
 
     target = str(unit["target"]).strip()
@@ -124,7 +124,13 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
     # Crashes that no test has, as those in a results.json without per-test entries.
     unnamed = max((counted if type(counted) is int else 0) - len(listed), 0)
 
-    observation = _outer_execution(unit.get("executions"), status=kind)
+    # A process that something else killed must not hide a crash: only a test whose own code
+    # says so was killed, unless the unit has nothing else.
+    codes = [test.get("returncode") for test in dead]
+    only_killed = bool(dead) and all(type(c) is int and is_external_kill(c) for c in codes)
+    observation = _outer_execution(
+        unit.get("executions"), status=kind, killed=only_killed and not unnamed
+    )
     unit_code = unit.get("returncode")
     if status == kind and not dead and not unnamed:
         if not (in_log and unit_code == 1 and observation is None):
@@ -156,7 +162,16 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
     return found + [finding(target, returncode) for _ in range(unnamed)]
 
 
-def _outer_execution(value: Any, *, status: str | None = None) -> dict[str, Any] | None:
+def _outer_execution(
+    value: Any, *, status: str | None = None, killed: bool = False
+) -> dict[str, Any] | None:
+    """Return the last outer process that ended this way.
+
+    Of the processes that died, a crash comes before one that something else ``killed``, or
+    the other way round.
+    """
+    from pkcs11_check.core.crash_codes import is_external_kill
+
     if not isinstance(value, list):
         return None
     executions = [
@@ -172,12 +187,18 @@ def _outer_execution(value: Any, *, status: str | None = None) -> dict[str, Any]
         desired_kinds = {"timeout"}
     else:
         desired_kinds = set()
+    found = []
     for execution in reversed(executions):
         termination = execution.get("termination")
-        kind = termination.get("kind") if isinstance(termination, dict) else None
-        if kind in desired_kinds:
-            return execution
-    return None
+        if isinstance(termination, dict) and termination.get("kind") in desired_kinds:
+            code = termination.get("raw_code")
+            was_killed = termination["kind"] == "external-kill" or (
+                type(code) is int and is_external_kill(code)
+            )
+            if status != "crashed" or was_killed == killed:
+                return execution
+            found.append(execution)
+    return found[0] if found else None
 
 
 def _payload_from_results(results_json: Path | None) -> dict[str, Any]:

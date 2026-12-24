@@ -15,6 +15,7 @@ from pkcs11_check import classification
 from pkcs11_check.raw.pack import template, template_ptr_count
 from pkcs11_check.raw.pack_mechanisms import mech_string_data
 from pkcs11_check.raw.recipes import pack_attrs
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_KEY_DERIVATION_STRING_DATA,
     CK_MECHANISM,
@@ -36,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKM_XOR_BASE_AND_DATA,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
@@ -45,6 +47,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases import test_misc_kdf as kdf
+
+NO_SKIP_OR_XFAIL = True
 
 
 def test_recovery_refused_passes() -> None:
@@ -687,6 +691,22 @@ def test_control_digest_unsupported_skip_names_rv() -> None:
     rs = _kdf_rs()
     rs.raw.digest_key_rv = int(CKR_FUNCTION_NOT_SUPPORTED)
     with pytest.raises(Skipped, match="CKR_FUNCTION_NOT_SUPPORTED"):
+        kdf._run_byte_recovery_case(rs, shape="extract", label="t")
+
+
+@pytest.mark.parametrize(
+    ("rv", "wanted"),
+    [
+        (int(CKR_FUNCTION_FAILED), Skipped),
+        (int(CKR_DEVICE_ERROR), XFailed),
+        (0x80000010, XFailed),
+        (0x1234, Failed),
+    ],
+)
+def test_a_refused_control_digest_is_a_skip_only_for_a_refusal(rv: int, wanted: Any) -> None:
+    rs = _kdf_rs()
+    rs.raw.digest_init_rv = rv
+    with pytest.raises(wanted, match=f"(?i){ckr_name(rv)}"):
         kdf._run_byte_recovery_case(rs, shape="extract", label="t")
 
 

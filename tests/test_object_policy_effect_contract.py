@@ -56,6 +56,7 @@ from cryptography.hazmat.primitives.keywrap import aes_key_unwrap, aes_key_wrap
 from pkcs11_check import classification as C  # noqa: N812 - matches project convention
 from pkcs11_check._plugin_report_attach import _apply_recorded_outcome
 from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.raw import rv
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -3985,6 +3986,22 @@ def test_cleanup_owned_refused_destroy_raises_with_handle_identity() -> None:
     assert exc_info.value.rv == int(CKR_OBJECT_HANDLE_INVALID), exc_info.value
     notes = getattr(exc_info.value, "__notes__", [])
     assert any(f"owned handle {handle}" in note for note in notes), notes
+
+
+@pytest.mark.parametrize("worked_before", [False, True])
+def test_cleanup_without_a_destroy_function_is_noted_and_no_finding(
+    monkeypatch: pytest.MonkeyPatch, worked_before: bool
+) -> None:
+    monkeypatch.setattr(rv, "ever_accepted", set())
+    if worked_before:
+        rv.note_accepted(rv.Asked("C_DestroyObject", None))
+    clear_notes()
+    fake = _PolicyFake(destroy_script=[int(CKR_FUNCTION_NOT_SUPPORTED)] * 2)
+    handles = [fake._store({int(CKA_LABEL): b"kept"}, role="create") for _ in range(2)]
+    errors = _policy_module()._destroy_all(_rs(fake), handles)
+    assert len(errors) == (2 if worked_before else 0)
+    assert len(get_notes()) == (0 if worked_before else 1)
+    clear_notes()
 
 
 @pytest.mark.parametrize("boom", [OSError("binding dead"), AttributeError("no destroy")])

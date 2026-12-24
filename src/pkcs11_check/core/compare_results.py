@@ -30,6 +30,14 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
 
+from pkcs11_check.core._compare_cases import (
+    NOT_PASSED,
+    CaseChange,
+    CaseChanges,
+    CaseSide,
+    compare_cases,
+    total,
+)
 from pkcs11_check.core._report_records import _static_skip_from_markers
 from pkcs11_check.core._run_units import UNIT_STATUS_PRIORITY
 from pkcs11_check.core.moved_tests import MovedTests, shipped_moved_tests
@@ -100,6 +108,53 @@ def _fold_merged_status(kept: str, incoming: str) -> str:
     kept_rank = _MERGED_STATUS_RANK.get(kept, -1)
     incoming_rank = _MERGED_STATUS_RANK.get(incoming, -1)
     return kept if kept_rank <= incoming_rank else incoming
+
+
+def read_results(path: Path) -> Mapping[str, Any]:
+    """Load a results file; ValueError says why the file is none."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid results JSON: {path}: {exc}") from exc
+    except RecursionError as exc:
+        raise ValueError(f"invalid results JSON: {path}: nested too deeply") from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"cannot read {path}: {exc}") from exc
+    if (problem := _shape_problem(data)) is not None:
+        raise ValueError(f"{path} is not a results.json of pkcs11-check test: {problem}")
+    assert isinstance(data, dict)
+    return data
+
+
+def _shape_problem(data: object) -> str | None:
+    """What a loaded file lacks to be compared, or None."""
+    if not isinstance(data, dict):
+        return "it is not a JSON object"
+    units, summary = data.get("units"), data.get("summary")
+    if not isinstance(units, list):
+        return "it has no list 'units'"
+    if not isinstance(summary, dict):
+        return "it has no object 'summary'"
+    for key, value in summary.items():
+        if not isinstance(value, int):
+            return f"'summary' has no whole number for {key!r}"
+    if not isinstance(data.get("unfinished_units") or 0, int):
+        return "'unfinished_units' is not a whole number"
+    if not isinstance(data.get("unfinished_tests") or [], list):
+        return "'unfinished_tests' is not a list"
+    for unit in units:
+        if not isinstance(unit, dict) or not isinstance(unit.get("target"), str):
+            return "an entry of 'units' has no 'target'"
+        counts, tests = unit.get("counts"), unit.get("tests")
+        if counts is not None and not (
+            isinstance(counts, dict) and all(isinstance(value, int) for value in counts.values())
+        ):
+            return f"the counts of {unit['target']!r} are not whole numbers"
+        if tests is not None and not (
+            isinstance(tests, list) and all(isinstance(test, dict) for test in tests)
+        ):
+            return f"the tests of {unit['target']!r} are not a list of objects"
+    return None
 
 
 def load_results(path: Path) -> tuple[dict[str, str], dict[str, int]]:
@@ -248,7 +303,7 @@ class ResultsComparison:
 
     # Summary counters: metric → (base_value, curr_value)
     summary: dict[str, tuple[int, int]]
-    """Keys: ``total``, ``passed``, ``failed``, ``crash``, ``skipped``."""
+    """Keys: ``total``, ``passed``, ``failed``, ``crash``, ``skipped``, ``xfailed``, ``xpassed``."""
 
     # Verdict
     has_regressions: bool
@@ -259,7 +314,21 @@ class ResultsComparison:
     """The comparison without any mapping, when a file moved."""
     new_failing_tests: tuple[str, ...] = ()
     """Tests that fail or crash now and did not before, in files that ran in both."""
+    cases: CaseChanges = CaseChanges()
+    """Tests that no longer pass or have no result, in files that ran in both."""
 
+    @property
+    def vanished_failing_files(self) -> list[str]:
+        """Files without a result now that had a failure, a crash or tests given up."""
+        return [
+            target
+            for target, old, new in self.status_changes
+            if new == "absent" and old != "absent" and old != "empty"
+        ]
+
+
+#: A results path, its loaded data, and the targets and summary from that data.
+type _LoadedResults = tuple[Path, Mapping[str, Any], dict[str, str], dict[str, int]]
 
 _FAILING_OUTCOMES = ("failed", "error", "crashed", "timeout")
 
@@ -301,6 +370,52 @@ def _with_new_failing_tests(
     if not new:
         return comparison
     return replace(comparison, new_failing_tests=new, has_regressions=True)
+
+
+def _with_case_changes(
+    comparison: ResultsComparison,
+    baseline: _LoadedResults,
+    current: _LoadedResults,
+    moved: MovedTests | None = None,
+    renamed: Mapping[str, str] | None = None,
+) -> ResultsComparison:
+    """Add the tests that no longer pass or have no result now.
+
+    ``renamed`` maps the moved files whose cases are known to their new names. The
+    lost cases of these are in ``moved_files``.
+    """
+    renamed = renamed or {}
+
+    def normalize(name: str) -> str:
+        path = f"testcases/{(name := normalize_target(name))}"
+        if moved is None or path.partition("::")[0] not in renamed:
+            return name
+        return (moved.new_nodeid(path) or path).removeprefix("testcases/")
+
+    base, curr = (CaseSide(side[1], side[0], normalize) for side in (baseline, current))
+    cases = compare_cases(baseline[1], current[1], base, curr)
+    new_names = {normalize_target(new) for new in renamed.values()}
+    cases = replace(
+        cases,
+        missing=tuple(c for c in cases.missing if c.name.partition("::")[0] not in new_names),
+    )
+    known = {change.name.partition("::")[0] for change in cases.no_longer_passing}
+    # Without test counts, a file that passed and has no test now says it all.
+    emptied = tuple(
+        CaseChange(target, "passed", comparison.transitions[target][1])
+        for target in comparison.new_skips
+        if comparison.transitions[target][0] == "passed"
+        and target not in known
+        and "all files" not in known
+        and target in base.files
+        and not base.files[target].counted
+    )
+    cases = replace(cases, no_longer_passing=(*cases.no_longer_passing, *emptied))
+    return replace(
+        comparison,
+        cases=cases,
+        has_regressions=comparison.has_regressions or bool(cases.no_longer_passing),
+    )
 
 
 def compare_results(
@@ -403,6 +518,8 @@ def compare_results(
         "failed": (base_fail, curr_fail),
         "crash": (base_crash, curr_crash),
         "skipped": (base_skip, curr_skip),
+        "xfailed": (base_summary.get("xfailed", 0), curr_summary.get("xfailed", 0)),
+        "xpassed": (base_summary.get("xpassed", 0), curr_summary.get("xpassed", 0)),
     }
 
     has_regressions = (
@@ -518,8 +635,8 @@ def _compare_cases(moved_file: MovedFile, base: _Occurrences, curr: _Occurrences
 
 def follow_moved_files(
     raw: ResultsComparison,
-    baseline: tuple[Path, Mapping[str, Any], dict[str, str], dict[str, int]],
-    current: tuple[Path, Mapping[str, Any], dict[str, str], dict[str, int]],
+    baseline: _LoadedResults,
+    current: _LoadedResults,
 ) -> tuple[ResultsComparison, dict[str, str], dict[str, str]]:
     """Compare again with every moved file under its new name.
 
@@ -543,7 +660,7 @@ def follow_moved_files(
     ]
     rename = moved.between(sides[0][2], sides[1][2])
     if not rename:
-        return raw, baseline[2], current[2]
+        return _with_case_changes(raw, baseline, current), baseline[2], current[2]
     places = {**rename, **{new: new for new in rename.values()}}
     (base_cases, base_problems), (curr_cases, curr_problems) = (
         _case_records(path, units, {f: places[f] for f in names if f in places}, moved)
@@ -577,6 +694,7 @@ def follow_moved_files(
     mapped = _with_new_failing_tests(
         compare_results(base_view, baseline[3], curr_view, current[3]), baseline[1], current[1]
     )
+    mapped = _with_case_changes(mapped, baseline, current, moved, rename)
     comparison = replace(
         mapped,
         has_regressions=mapped.has_regressions
@@ -585,6 +703,10 @@ def follow_moved_files(
         raw=raw,
     )
     return comparison, base_view, curr_view
+
+
+#: Longer lists of tests are cut in the text without ``--verbose``.
+_SHOWN_CASES = 50
 
 
 def render_text(
@@ -628,6 +750,11 @@ def render_text(
     p(f"  Failed:      {base_fail} -> {curr_fail} ({curr_fail - base_fail:+d})")
     p(f"  Crashed+TO:  {base_crash} -> {curr_crash} ({curr_crash - base_crash:+d})")
     p(f"  Skipped:     {base_skip} -> {curr_skip} ({curr_skip - base_skip:+d})")
+    base_xfail, curr_xfail = cmp.summary["xfailed"]
+    p(f"  Xfailed:     {base_xfail} -> {curr_xfail} ({curr_xfail - base_xfail:+d})")
+    base_xpass, curr_xpass = cmp.summary["xpassed"]
+    if base_xpass or curr_xpass:
+        p(f"  Xpassed:     {base_xpass} -> {curr_xpass} ({curr_xpass - base_xpass:+d})")
 
     if cmp.moved_files:
         p(f"\nMOVED TEST FILES ({len(cmp.moved_files)}):")
@@ -671,6 +798,43 @@ def render_text(
         for name in cmp.new_failing_tests:
             p(f"  REGRESSION: {name}")
 
+    def list_cases(changes: tuple[CaseChange, ...], label: str = "") -> None:
+        shown = changes if verbose else changes[:_SHOWN_CASES]
+        for change in shown:
+            least = "at least " if change.after == NOT_PASSED else ""
+            if change.named or (change.number == 1 and change.after and not least):
+                name = change.name
+            else:
+                name = f"{change.name}: {least}{change.number} test(s), names not known"
+            if change.perhaps_twice:
+                name += (
+                    f"; {change.perhaps_twice} of them can be a test that counted twice "
+                    "because it crashed"
+                )
+            if change.after:
+                p(f"  {label}{name}: {change.before} -> {change.after}")
+            else:
+                p(f"  {label}{name}" + (f" ({change.before} before)" if change.before else ""))
+        if left := total(changes) - total(shown):
+            p(f"  ... and {left} more; --verbose shows all")
+
+    if worse := cmp.cases.no_longer_passing:
+        p(f"\nNO LONGER PASSING ({total(worse)}):")
+        list_cases(worse, "REGRESSION: ")
+
+    if missing := cmp.cases.missing:
+        p(f"\nTESTS WITHOUT A RESULT NOW ({total(missing)}; renamed, removed or not run):")
+        list_cases(missing)
+
+    if vanished := cmp.vanished_failing_files:
+        p(f"\nFAILING FILES WITHOUT A RESULT NOW ({len(vanished)}):")
+        for t in vanished:
+            p(f"  {t}: {cmp.transitions[t][0]} -> absent")
+
+    if unclear := cmp.cases.earlier_result_unknown:
+        p(f"\nXFAILED OR SKIPPED NOW, EARLIER RESULT NOT KNOWN ({total(unclear)}):")
+        list_cases(unclear)
+
     if fail_increase:
         p(f"\nFAILURE COUNT INCREASED: {base_fail} -> {curr_fail} ({curr_fail - base_fail:+d})")
 
@@ -692,15 +856,25 @@ def render_text(
             base_s, curr_s = cmp.transitions.get(t, ("absent", "?"))
             p(f"  {t}: {base_s} -> {curr_s}")
 
-    if verbose and cmp.status_changes:
-        p(f"\nOTHER CHANGES ({len(cmp.status_changes)}):")
-        for t, old, new in cmp.status_changes:
+    others = [change for change in cmp.status_changes if change[0] not in vanished]
+    if verbose and others:
+        p(f"\nOTHER CHANGES ({len(others)}):")
+        for t, old, new in others:
             p(f"  {t}: {old} -> {new}")
 
     if cmp.unknown_statuses:
         p(f"\nUNKNOWN STATUSES ({len(cmp.unknown_statuses)}):")
         for t, s in cmp.unknown_statuses:
             p(f"  {t}: {s}")
+
+    if cmp.cases.names_unknown:
+        p()
+    for side_name, problem in cmp.cases.names_unknown.items():
+        p(f"NOTE: the names of the passed tests of the {side_name} run are not known: {problem}.")
+    if cmp.cases.names_unknown:
+        p("      They come from the report.jsonl of that run, next to its results.json. Without")
+        p("      them only numbers are compared. A test that another one replaced is then not")
+        p("      noticed, or counts as no longer passing if the other one does not pass.")
 
     incomplete = [
         (name, side)
@@ -710,8 +884,8 @@ def render_text(
     if incomplete:
         p()
     for name, side in incomplete:
-        missing = ", ".join(side.missing) or "the number of missing tests is not known"
-        p(f"INCOMPLETE: {name} run: {missing}")
+        what = ", ".join(side.missing) or "the number of missing tests is not known"
+        p(f"INCOMPLETE: {name} run: {what}")
 
     if cmp.has_regressions:
         reasons: list[str] = []
@@ -721,6 +895,8 @@ def render_text(
             reasons.append(f"{len(cmp.lost_coverage)} lost-coverage target(s)")
         if cmp.new_failing_tests:
             reasons.append(f"{len(cmp.new_failing_tests)} new failing test(s)")
+        if worse:
+            reasons.append(f"{total(worse)} test(s) no longer passing")
         if fail_increase:
             reasons.append(f"failures +{curr_fail - base_fail}")
         if crash_increase:
@@ -733,7 +909,23 @@ def render_text(
             reasons.append(f"{unknown} moved file(s) with unknown test cases")
         p(f"\nRESULT: REGRESSIONS DETECTED ({', '.join(reasons)})")
     else:
-        p("\nRESULT: NO REGRESSIONS" + (" (incomplete run)" if incomplete else ""))
+        up_to = "UP TO " if any(change.perhaps_twice for change in missing) else ""
+        gone = [
+            f"{up_to if what == 'test(s)' else ''}{number} {what}"
+            for number, what in (
+                (total(missing), "test(s)"),
+                (len(vanished), "failing file(s)"),
+            )
+            if number
+        ]
+        verdict = (
+            f"NO RESULT NOW FOR {' AND '.join(gone)} OF THE BASELINE, otherwise nothing got worse"
+            if gone
+            else "NO REGRESSIONS"
+        )
+        if unclear:
+            verdict += f" (earlier result of {total(unclear)} test(s) not known)"
+        p(f"\nRESULT: {verdict}" + (" (incomplete run)" if incomplete else ""))
 
     return buf.getvalue()
 
@@ -806,6 +998,27 @@ def render_json(
     }
     if cmp.new_failing_tests:
         payload["new_failing_tests"] = list(cmp.new_failing_tests)
+    if worse := cmp.cases.no_longer_passing:
+        payload["no_longer_passing"] = [
+            {"target": c.name, "number": c.number, "baseline": c.before, "current": c.after}
+            for c in worse
+        ]
+    if missing := cmp.cases.missing:
+        payload["missing_tests"] = [
+            {
+                "target": c.name,
+                "number": c.number,
+                "baseline": c.before or None,
+                **({"perhaps_counted_twice": c.perhaps_twice} if c.perhaps_twice else {}),
+            }
+            for c in missing
+        ]
+    if unclear := cmp.cases.earlier_result_unknown:
+        payload["earlier_result_unknown"] = [
+            {"target": c.name, "current": c.after} for c in unclear
+        ]
+    if cmp.cases.names_unknown:
+        payload["passed_names_unknown"] = dict(cmp.cases.names_unknown)
     if cmp.raw is not None:
         payload["moved_files"] = [
             {

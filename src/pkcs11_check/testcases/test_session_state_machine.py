@@ -73,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKF_GENERATE,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKK_AES,
     CKM_AES_KEY_GEN,
     CKM_SHA256,
     CKO_DATA,
@@ -118,6 +119,7 @@ from pkcs11_check.testcases._further_session import (
     writer_and_other,
     writer_then_other,
 )
+from pkcs11_check.testcases._generated_key import generated_instead
 from pkcs11_check.testcases._login_state import (
     judge_second_login,
     logged_out,
@@ -168,11 +170,19 @@ _DATA_OBJECT_SETUP_REJECT_RVS = (
 )
 
 
-def _create_state_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
-    """Create a setup data object for session-state visibility tests."""
+def _create_public_object(rs: Any, sh: int, label: str, *, token: bool) -> tuple[int, int]:
+    """Create an object with CKA_PRIVATE=FALSE; return its handle and its class.
+
+    A data object, or a generated key if the module does not take that.
+    """
+    common = {CKA_LABEL: label, CKA_TOKEN: token, CKA_PRIVATE: False}
     try:
-        return _raw_create_object(rs.raw, sh, attrs)
+        attrs: dict[Any, Any] = {CKA_CLASS: CKO_DATA, CKA_VALUE: b"public-data", **common}
+        return _raw_create_object(rs.raw, sh, attrs), int(CKO_DATA)
     except AssertionError as exc:
+        key = generated_instead(rs, exc, key_type=CKK_AES, size=16, attrs=common, session=sh)
+        if key is not None:
+            return key, int(CKO_SECRET_KEY)
         xfail_if_known_ckr(
             exc,
             _DATA_OBJECT_SETUP_REJECT_RVS,
@@ -278,7 +288,7 @@ class TestLoginStateTransitions:
                     ),
                 )
             # Without login, private objects should be invisible
-            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY})
+            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY, CKA_PRIVATE: True})
             found = find_objects(rs.raw, test_sh, tmpl)
             if found:
                 fail_as(
@@ -1260,22 +1270,11 @@ class TestLogoutEffects:
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         label = f"pub-logout-{uuid.uuid4().hex[:12]}"
-        wanted = template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label})
-        created = False
+        wanted = None
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            _create_state_data_object(
-                rs,
-                test_sh,
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                    CKA_VALUE: b"public-data",
-                    CKA_TOKEN: True,
-                    CKA_PRIVATE: False,
-                },
-            )
-            created = True
+            _, kind = _create_public_object(rs, test_sh, label, token=True)
+            wanted = template_from_dict({CKA_CLASS: kind, CKA_LABEL: label})
             _logout(rs.raw, test_sh)
             if not find_objects(rs.raw, test_sh, wanted):
                 fail_as(
@@ -1289,7 +1288,7 @@ class TestLogoutEffects:
                     summary="a token object with CKA_PRIVATE=FALSE is not found after C_Logout",
                 )
         finally:
-            if created:  # it needs the user again
+            if wanted is not None:  # it needs the user again
                 _login_user_raw(rs.raw, test_sh, pin_bytes)
                 destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, wanted), label)
             _logout_safe(rs.raw, test_sh)
@@ -1345,17 +1344,7 @@ class TestLogoutEffects:
                     want_private=True,
                     want_token=False,
                 )
-                pub_h = _create_state_data_object(
-                    rs,
-                    s2,
-                    {
-                        CKA_CLASS: CKO_DATA,
-                        CKA_LABEL: pub_label,
-                        CKA_VALUE: b"qc9b-public",
-                        CKA_TOKEN: False,
-                        CKA_PRIVATE: False,
-                    },
-                )
+                pub_h, pub_class = _create_public_object(rs, s2, pub_label, token=False)
                 _assert_explicit_lifetime_attrs(
                     rs.raw,
                     s2,
@@ -1387,7 +1376,7 @@ class TestLogoutEffects:
 
                 # Setup proof: each object is visible before logout.
                 tmpl_priv = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: priv_label})
-                tmpl_pub = template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: pub_label})
+                tmpl_pub = template_from_dict({CKA_CLASS: pub_class, CKA_LABEL: pub_label})
                 tmpl_tok = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: tok_label})
                 assert priv_h in find_objects(rs.raw, s1, tmpl_priv, known=(priv_h,))
                 assert pub_h in find_objects(rs.raw, s2, tmpl_pub, known=(pub_h,))

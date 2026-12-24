@@ -235,7 +235,10 @@ Helpers for a means:
 | Any cipher | `block_cipher_or_skip(rs)`, and `probe_block_cipher(ctx)` in a probe process (`testcases/_block_cipher.py`) |
 | Random input | `input_random_bytes(raw, session, length, context=rs)` (`raw/recipes.py`) |
 | An imported secret key | `import_secret_key_negotiated` (`testcases/_import_negotiation.py`) |
+| Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
 | A generated key | the `_or_xfail` helpers above |
+| A search for a cleanup or a side check | `find_objects_if_offered` (`raw/recipes.py`) |
+| A destroyed object, for a check of what follows | `destroy_object` (`raw/recipes.py`); `destroy_quietly` is for cleanups |
 
 A test of the cipher, the generator, the template or the refusal itself names it
 directly and does not use these.
@@ -248,11 +251,15 @@ test ends as a skip (feature not offered) or an expected failure, not as a pass.
 
 If a test still ends at a clean refusal that it did not judge, one rule does
 (`testcases/_unjudged_refusal.py`): a skip if the module answers
-`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, otherwise an
+`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, or
+`CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
 that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
+
+If tests were skipped because a function is missing, the end of the run, the report and the
+JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 
 A vendor-defined code is a refusal whose meaning the framework does not know. Every path
 treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same
@@ -273,11 +280,11 @@ failure. `xfail_if_known_ckr` and `is_known_refusal` (`testcases/conftest.py`) f
 if `CKR_FUNCTION_FAILED` is in their list. `is_known_error` compares exactly; use it before a
 skip and where the module has to refuse.
 
-Never skip for every code that is not `CKR_OK`. Check first that the module offers the function,
-then call `expect_rv(rv, CKR_OK, operation=...)`: the common rule judges the code. Where another
-test judges the standard codes of the same call, call `classify_rv_validity_or_none` before the
-skip. A refused call that only checks whether an attack has worked does not show that it failed:
-compute the check in software, or end as an expected failure "not verified".
+Never skip for every code that is not `CKR_OK`. `judge_valid_start` (`testcases/_well_formed.py`)
+judges the refused start of a valid operation, and `skip_refused` (`testcases/conftest.py`) skips
+only for a standard refusal of the request. A refused call that only checks whether an attack has
+worked does not show that it failed: compute the check in software, or end as an expected failure
+"not verified".
 
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused

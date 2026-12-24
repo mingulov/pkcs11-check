@@ -229,6 +229,9 @@ uv run pkcs11-check test \
 
 `0` disables the cap and keeps running every collected nodeid from an escalated file.
 
+Test processes that something else killed (SIGKILL or SIGTERM, for example because memory ran out)
+do not count as crashes. They have a limit of the same size of their own.
+
 Class, function and test targets of one file share its limit, also after `--resume`. The report
 names every test that the limit leaves out as `crash_limited`. A test that already has a result
 as a target of its own keeps that result.
