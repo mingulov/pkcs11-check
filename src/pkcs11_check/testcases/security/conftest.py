@@ -125,21 +125,24 @@ def assert_subprocess_no_crash(
                 label=context,
                 summary=line.removeprefix(SETUP_XFAIL_PREFIX).strip(),
             )
-        if line.startswith(SETUP_REFUSED_PREFIX):
-            _judge_refused_setup(line.removeprefix(SETUP_REFUSED_PREFIX).strip(), context)
+        judge_refused_setup(line, context=context)
 
 
-def _judge_refused_setup(payload: str, context: str) -> None:
-    """End the test: a call that the probe needs first was answered with an error."""
-    refused = parse_setup_refused_payload(payload)
-    if refused is None:
-        fail_as(
-            "probe_incomplete",
-            label=context,
-            summary=f"{context}: malformed SETUP_REFUSED marker {payload!r}",
-        )
-    function, rv = refused
-    require_accepted(rv, function, context=context)
+def judge_refused_setup(stdout: str, *, context: str) -> None:
+    """End the test if a call that the probe needs first was answered with an error."""
+    for line in stdout.splitlines():
+        if not line.startswith(SETUP_REFUSED_PREFIX):
+            continue
+        payload = line.removeprefix(SETUP_REFUSED_PREFIX).strip()
+        refused = parse_setup_refused_payload(payload)
+        if refused is None:
+            fail_as(
+                "probe_incomplete",
+                label=context,
+                summary=f"{context}: malformed SETUP_REFUSED marker {payload!r}",
+            )
+        function, rv = refused
+        require_accepted(rv, function, context=context)
 
 
 def printed_number(stdout: str, name: str) -> int | None:

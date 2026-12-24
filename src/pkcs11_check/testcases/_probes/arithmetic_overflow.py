@@ -37,7 +37,7 @@ from typing import Any
 
 import pkcs11_check.raw.types_std as _types_std
 from pkcs11_check.raw.recipes import destroy_quietly, encapsulate_key, gen_aes_key, gen_rsa_keypair
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_AES_GCM_PARAMS,
     CK_ATTRIBUTE,
@@ -75,6 +75,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes.honeypot import (
     HoneypotUnavailable,
     ZeroRegion,
@@ -211,7 +212,7 @@ def _create_data_object(ctx: ProbeContext) -> int | None:
         ctypes.byref(base_object),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:data-object import rejected: {ckr_name(rv)}", flush=True)
+        emit_setup_xfail("C_CreateObject", rv, "data-object import rejected")
         return None
     return base_object.value
 
@@ -274,7 +275,7 @@ def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
         ctypes.byref(priv),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:ML-KEM keypair generation rejected: {ckr_name(rv)}", flush=True)
+        emit_setup_xfail("C_GenerateKeyPair", rv, "ML-KEM keypair generation rejected")
         return None
     return pub.value, priv.value
 
@@ -383,7 +384,7 @@ def _run_gcm_decrypt_update_accumulation(ctx: ProbeContext, _extra: dict[str, An
         mech.ulParameterLen = ctypes.sizeof(params)
         rv_init = raw.C_DecryptInit(sh, ctypes.byref(mech), key)
         if rv_init != CKR_OK:
-            print(f"SETUP_XFAIL:C_DecryptInit rejected: {rv_init}")
+            emit_setup_xfail("C_DecryptInit", rv_init, "C_DecryptInit rejected")
             return
 
         # Honest buffer (docs/probe-soundness.md): the claimed 0xFFFFFFFF bytes are
@@ -826,7 +827,7 @@ def _run_derive_key_template_count_overflow(ctx: ProbeContext, extra: dict[str, 
         ctypes.byref(base_key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:derive base-key import rejected: {ckr_name(rv)}")
+        emit_setup_xfail("C_CreateObject", rv, "derive base-key import rejected")
         return
 
     derived = CK_OBJECT_HANDLE(0)
@@ -945,8 +946,8 @@ def _run_kem_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -
                         CKA_TOKEN: False,
                     },
                 )
-            except AssertionError as exc:
-                print(f"SETUP_XFAIL:ML-KEM encapsulate rejected: {exc}", flush=True)
+            except CkrAssertionError as exc:
+                emit_setup_xfail("C_EncapsulateKey", exc.rv, "ML-KEM encapsulate rejected")
                 return
 
             out_class = CK_ULONG(CKO_SECRET_KEY)

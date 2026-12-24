@@ -10,7 +10,7 @@ from __future__ import annotations
 import ctypes
 from typing import Any, NoReturn
 
-from pkcs11_check.raw.rv import ckr_name, refusal_name
+from pkcs11_check.raw.rv import refusal_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._generated_key import probe_generated_instead
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     ZeroRegion,
@@ -167,7 +168,7 @@ def _import_hmac_key(ctx: ProbeContext, *, sign: bool = False, verify: bool = Fa
         )
         if generated is not None:
             return generated
-        print(f"{SETUP_XFAIL_PREFIX}HMAC key import rejected: {ckr_name(rv)}")
+        emit_setup_xfail("C_CreateObject", rv, "HMAC key import rejected")
         raise _SetupRejected
     return key.value
 
@@ -227,7 +228,7 @@ def _import_hmac_key_notop(ctx: ProbeContext, *, sign: bool = False, verify: boo
         )
         if generated is not None:
             return generated
-        print(f"{SETUP_XFAIL_PREFIX}HMAC key import not operational 0x{rv:08x}")
+        emit_setup_xfail("C_CreateObject", rv, "HMAC key import not operational")
         raise _SetupRejected
     return key.value
 
@@ -291,7 +292,7 @@ def _import_generic_secret_derive_key(
         )
         if generated is not None:
             return generated
-        print(f"{SETUP_XFAIL_PREFIX}{reject_label} base key import not operational 0x{rv:08x}")
+        emit_setup_xfail("C_CreateObject", rv, f"{reject_label} base key import not operational")
         raise _SetupRejected
     return base_key.value
 
@@ -377,7 +378,7 @@ def _import_derive_base_key(ctx: ProbeContext, *, value_len: int, label: str) ->
         )
         if generated is not None:
             return generated
-        print(f"{SETUP_XFAIL_PREFIX}{label} base-key import rejected: {ckr_name(rv)}")
+        emit_setup_xfail("C_CreateObject", rv, f"{label} base-key import rejected")
         raise _SetupRejected
     return base_key.value
 

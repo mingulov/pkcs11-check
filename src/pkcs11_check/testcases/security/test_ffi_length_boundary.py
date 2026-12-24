@@ -82,6 +82,7 @@ from pkcs11_check.testcases.conftest import (
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
+    judge_refused_setup,
     printed_number,
     require_accepted,
 )
@@ -369,6 +370,8 @@ def _classify_unhonorable_length_outcome(
                 label=label_op,
                 summary=line.removeprefix(SETUP_XFAIL_PREFIX).strip(),
             )
+
+    judge_refused_setup(stdout, context=label_op)
 
     # rc == 0: parse TARGET_RV.
     rv = _parse_prefixed_int(stdout, "TARGET_RV:")

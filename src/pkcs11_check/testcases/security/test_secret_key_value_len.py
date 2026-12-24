@@ -26,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._probes._emit import parse_provider_finding
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._well_formed import AES_KEY, require_import
@@ -235,14 +236,17 @@ class TestDigestKeySecretKeyValueLen:
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"C_DigestKey(secret key imported with CKA_VALUE_LEN={_ULONG_MAX:#x})"
+        # The probe can report the stored length or a wrong digest.
+        finding, _ = parse_provider_finding(result.stdout)
+        digest = finding is not None and finding["reason"] == "wrong_result"
         if handle_child_provider_finding(
             result.returncode,
             result.stdout,
             result.stderr,
             context=context,
-            expected_reason="self_contradiction",
-            expected_kind="metadata",
-            operation="C_GetAttributeValue",
+            expected_reason="wrong_result" if digest else "self_contradiction",
+            expected_kind="crypto" if digest else "metadata",
+            operation="C_DigestKey" if digest else "C_GetAttributeValue",
             mechanism="CKM_SHA256",
         ):
             return

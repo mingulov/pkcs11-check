@@ -10,11 +10,12 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.raw import types_std as t
 from pkcs11_check.testcases._probes import ffi_null_pointer as pin_probe
+from pkcs11_check.testcases._probes import secret_key_value_len as value_len_probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.security import test_ffi_length_boundary as length
 from pkcs11_check.testcases.security import test_ffi_null_pointer as pointer
 from pkcs11_check.testcases.security import test_secret_key_value_len as value_len
-from tests._skip_assert import assert_runs, assert_xfails
+from tests._skip_assert import assert_runs, assert_skips, assert_xfails
 
 NO_SKIP_OR_XFAIL = True
 
@@ -80,6 +81,16 @@ def test_login_without_a_pin(monkeypatch: pytest.MonkeyPatch, path: int, accepte
     with pytest.raises(pytest.fail.Exception, match="C_Login"):
         _init_pin()
     assert classification.get_records()[-1].reason == "accepted_invalid"
+
+
+@pytest.mark.parametrize("so_pin", [None, ""])
+def test_no_login_without_a_pin_is_judged_when_the_so_pin_is_empty(
+    monkeypatch: pytest.MonkeyPatch, so_pin: str | None
+) -> None:
+    """C_Login(CKU_SO, NULL, 0) is the right login for an empty SO PIN: nothing is sent."""
+    monkeypatch.setattr(pointer, "run_probe", lambda *_a, **_k: pytest.fail("a probe ran"))
+    config = SimpleNamespace(module="module", slot=0, pin=None, so_pin=so_pin)
+    assert_skips(pointer.TestNullPinBuffer().test_init_pin_null_with_length, config)
 
 
 def test_refused_login_leaves_the_verdict_to_the_call_under_test(
@@ -158,3 +169,48 @@ def test_impossible_key_length_accepted(monkeypatch: pytest.MonkeyPatch, case: s
     with pytest.raises(pytest.fail.Exception):
         _value_len(case)
     assert classification.get_records()[-1].reason == "accepted_invalid"
+
+
+def test_wrong_digest_of_an_accepted_key_is_a_wrong_result(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The probe reports it as a finding, and the parent takes the finding."""
+
+    class Module:
+        def available_function_names(self) -> set[str]:
+            return {"C_DigestKey"}
+
+        def C_CreateObject(self, _sh: int, _attrs: Any, _count: int, handle: Any) -> int:  # noqa: N802
+            handle._obj.value = 5
+            return 0
+
+        def C_GetAttributeValue(self, *_args: Any) -> int:  # noqa: N802
+            return int(t.CKR_ATTRIBUTE_SENSITIVE)
+
+        def C_DigestFinal(self, _sh: int, out: Any, size: Any) -> int:  # noqa: N802
+            if out is not None and self.final:
+                return self.final
+            size._obj.value = 32
+            return 0
+
+        def __init__(self, final: int = 0) -> None:
+            self.final = final
+            self.C_DigestInit = self.C_DigestKey = self.C_DestroyObject = lambda *_a: 0
+
+    def run(final: int = 0) -> str:
+        context: Any = SimpleNamespace(raw=Module(final), sh=1)
+        value_len_probe._run_digest_key(context, {})
+        return capsys.readouterr().out
+
+    _answer(monkeypatch, value_len, run())
+    with pytest.raises(pytest.fail.Exception):
+        _value_len("digest")
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind) == ("wrong_result", "crypto")
+    assert (record.operation, record.mechanism) == ("C_DigestKey", "CKM_SHA256")
+
+    classification.clear()
+    _answer(monkeypatch, value_len, run(int(t.CKR_DEVICE_ERROR)))
+    with pytest.raises((AssertionError, pytest.xfail.Exception)) as caught:
+        _value_len("digest")
+    assert "C_DigestFinal" in str(caught.value)

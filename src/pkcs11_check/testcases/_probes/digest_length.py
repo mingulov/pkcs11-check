@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._generated_key import probe_readable_instead
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
@@ -90,7 +91,7 @@ def _run_digest(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         if rv2 == CKR_OK:
             print("DIGEST_HEX:" + bytes(out_buf[: out_len.value]).hex())
     else:
-        print(f"SETUP_XFAIL:C_DigestInit not operational 0x{rv:08x}")
+        emit_setup_xfail("C_DigestInit", rv, "C_DigestInit not operational")
 
 
 def _run_hmac_sha256(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -143,7 +144,7 @@ def _run_hmac_sha256(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             attrs={CKA_SIGN: True, CKA_TOKEN: False},
         )
         if made is None:
-            print(f"SETUP_XFAIL:HMAC key import rejected 0x{rv:08x}")
+            emit_setup_xfail("C_CreateObject", rv, "HMAC key import rejected")
             return
         key = CK_OBJECT_HANDLE(made[0])
         print(f"KEY_HEX:{made[1].hex()}")
@@ -175,7 +176,7 @@ def _run_hmac_sha256(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             if rv3 == CKR_OK:
                 print("HMAC_HEX:" + bytes(out_buf[: out_len.value]).hex())
         else:
-            print(f"SETUP_XFAIL:C_SignInit not operational 0x{rv2:08x}")
+            emit_setup_xfail("C_SignInit", rv2, "C_SignInit not operational")
     finally:
         destroy_quietly(raw, sh, key.value)
 
