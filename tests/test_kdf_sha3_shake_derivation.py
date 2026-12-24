@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,6 +11,7 @@ import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_SIGN,
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKM_SHA3_224_KEY_DERIVE,
@@ -43,6 +45,42 @@ def test_a_derived_key_that_is_not_the_hash_fails(monkeypatch: pytest.MonkeyPatc
         monkeypatch.setattr(test_kdf, "read_attributes", lambda *_a, v=wrong: {CKA_VALUE: v})
         with pytest.raises(pytest.fail.Exception, match="does not match known answer"):
             run(_session(), name, mechanism)
+
+
+@pytest.mark.parametrize("name", ["SHA3_256_KEY_DERIVE", "SHAKE_256_KEY_DERIVE"])
+def test_a_wrong_key_that_cannot_be_read_fails_by_its_mac(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    right = {
+        "SHA3_256_KEY_DERIVE": hashlib.sha3_256(_BASE).digest(),
+        "SHAKE_256_KEY_DERIVE": hashlib.shake_256(_BASE).digest(32),
+    }[name]
+    derived: list[dict[Any, Any]] = []
+    destroyed: list[int] = []
+
+    def derive(*_a: Any, attrs: dict[Any, Any], **_k: Any) -> int:
+        derived.append(attrs)
+        return len(derived) + 1
+
+    monkeypatch.setattr(test_kdf, "_import_generic_secret", lambda *_a, **_k: 1)
+    monkeypatch.setattr(test_kdf, "derive_key", derive)
+    monkeypatch.setattr(test_kdf, "destroy_quietly", lambda _r, _s, key: destroyed.append(key))
+    monkeypatch.setattr(test_kdf, "read_attributes", lambda *_a: {})
+    run = test_kdf.TestSHA3ShakeKeyDerive().test_derive_produces_key
+    mechanism = dict(test_kdf._SHA3_SHAKE_DERIVE_MECHS)[name]
+    for key, fails in ((right, False), (right[:-1] + b"?", True)):
+        derived.clear()
+        destroyed.clear()
+        monkeypatch.setattr(
+            test_kdf, "sign_single", lambda *a, k=key: hmac.digest(k, a[4], "sha256")
+        )
+        if fails:
+            with pytest.raises(pytest.fail.Exception, match="does not match known answer"):
+                run(_session(), name, mechanism)
+        else:
+            run(_session(), name, mechanism)
+        assert [bool(attrs.get(CKA_SIGN)) for attrs in derived] == [False, True]
+        assert sorted(destroyed) == [1, 2, 3]
 
 
 def test_sha3_224_key_derive_uses_no_params_and_digest_output_length(

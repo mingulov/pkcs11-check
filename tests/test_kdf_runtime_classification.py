@@ -759,8 +759,10 @@ def test_sha3_missing_derived_value_records_and_cleans_up(
         test_kdf, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle)
     )
 
+    session = _session()
+    session.has_mechanism = lambda name: name != "SHA256_HMAC"
     test_kdf.TestSHA3ShakeKeyDerive().test_derive_produces_key(
-        _session(), "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
+        session, "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
     )
 
     assert destroyed == [32, 31]
@@ -776,8 +778,10 @@ def test_sha3_missing_derived_value_drops_stale_active_mechanism(
     monkeypatch.setattr(test_kdf, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(test_kdf, "destroy_quietly", lambda *_a: None)
 
+    session = _session()
+    session.has_mechanism = lambda name: name != "SHA256_HMAC"
     test_kdf.TestSHA3ShakeKeyDerive().test_derive_produces_key(
-        _session(), "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
+        session, "SHA3_224_KEY_DERIVE", int(CKM_SHA3_224_KEY_DERIVE)
     )
 
     record = C.get_records()[0]
