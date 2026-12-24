@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Callable, Iterator
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -58,16 +60,19 @@ class _Token:
     def __init__(self) -> None:
         self.rv = int(CKR_OK)
         self.raw = SimpleNamespace(
-            C_GenerateKey=self._make,
-            C_GenerateKeyPair=self._make,
-            C_CreateObject=self._make,
+            C_GenerateKey=partial(self._make, "C_GenerateKey"),
+            C_GenerateKeyPair=partial(self._make, "C_GenerateKeyPair"),
+            C_CreateObject=partial(self._make, "C_CreateObject"),
             C_DestroyObject=lambda *_args: 0,
             available_function_names=lambda: frozenset({"C_CreateObject"}),
         )
         self.sh = SESSION
         self.slot_id = 0
 
-    def _make(self, *args: Any) -> int:
+    def _make(self, function: str, *args: Any) -> int:
+        state = known_state.sessions.get(SESSION)
+        whole = () if state is None else (state,)
+        raw_rv.last_call.seen = (raw_rv.Asked(function, None, whole=whole), self.rv)
         if self.rv == CKR_OK:
             for each in args[-2:]:
                 if hasattr(each, "_obj") and isinstance(each._obj, ctypes.c_ulong):
@@ -122,11 +127,15 @@ def test_generator_that_worked_before(name: str, rv: int) -> None:
     _is_the_contradiction()
 
 
-def test_ml_dsa_generator_that_worked_before(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ml_dsa_generator_that_worked_before(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     token = _Token()
     monkeypatch.setattr(test_cctv_mldsa, "destroy_quietly", lambda *_args: None)
     monkeypatch.setattr(test_cctv_mldsa, "sign_single", lambda *_args: pytest.skip("made"))
-    name, vector = test_cctv_mldsa._ALL_VECTORS[0]
+    monkeypatch.setattr(test_cctv_mldsa, "_BENCHMARK_DIR", tmp_path)  # the data may be missing
+    name, param_set, _path = test_cctv_mldsa._PARAM_CONFIGS[0]
+    vector = {"param_name": name, "param_set": param_set, "msg": b"a message"}
 
     def test() -> None:
         test_cctv_mldsa.test_cctv_mldsa_sign_verify(token, name, vector)

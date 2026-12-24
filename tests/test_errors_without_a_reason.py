@@ -161,13 +161,13 @@ def test_what_every_module_must_serve(function: str, code: int) -> None:
 
 @_every
 def test_an_iv_that_the_module_may_dislike(code: int) -> None:
-    """The data of the parameter are not compared, so the error may be about them."""
+    """The data of the parameter are not compared, and only a vendor code may mean them."""
     asked = Asked("C_EncryptInit", 1, (("AES", 256),), (16,), ("key", "session"), has_data=True)
     rv.note_accepted(asked)
     rv.last_call.seen = (asked, code)
     with pytest.raises(CkrAssertionError) as caught:
         rv.expect_rv(code, ck.CKR_OK)
-    assert not caught.value.contradicts
+    assert caught.value.contradicts is not rv.is_vendor_defined_ckr(code)
 
 
 @_every

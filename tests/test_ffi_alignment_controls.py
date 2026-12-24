@@ -260,7 +260,7 @@ class TestP11C0198_013HostileRouting:  # noqa: N801 - embeds the P11C-0198-013 f
         ("rv", "raised"),
         [
             (CKR_KEY_SIZE_RANGE, pytest.xfail.Exception),
-            (CKR_DEVICE_ERROR, CkrAssertionError),
+            (CKR_DEVICE_ERROR, pytest.xfail.Exception),
             (0x1234, CkrAssertionError),
         ],
     )

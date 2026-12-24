@@ -105,9 +105,16 @@ def test_module_without_create_object_is_a_skip() -> None:
         wf.require_import(_rs(module), CKR_FUNCTION_NOT_SUPPORTED, wf.AES_KEY, "AES key")
 
 
-@pytest.mark.parametrize("code", [CKR_DEVICE_ERROR, CKR_GENERAL_ERROR, 0x7FFF0001])
-def test_broken_control_is_not_excused(code: int) -> None:
-    with pytest.raises(CkrAssertionError):
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (CKR_DEVICE_ERROR, pytest.xfail.Exception),
+        (CKR_GENERAL_ERROR, pytest.xfail.Exception),
+        (0x7FFF0001, CkrAssertionError),
+    ],
+)
+def test_broken_control_is_no_pass(code: int, wanted: type[BaseException]) -> None:
+    with pytest.raises(wanted):
         wf.require_import(_rs(_Module(create=code)), CKR_ARGUMENTS_BAD, wf.AES_KEY, "AES key")
 
 

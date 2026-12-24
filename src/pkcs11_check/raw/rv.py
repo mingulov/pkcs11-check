@@ -329,7 +329,11 @@ def may_contradict(rv: int) -> bool:
 
 
 def _may_be_about_the_parameter(rv: int) -> bool:
-    return int(rv) == int(CKR_MECHANISM_PARAM_INVALID) or gives_no_reason(rv)
+    """Whether the module may refuse the data of the parameter with ``rv``, such as a used IV.
+
+    A vendor code may mean just that. The standard errors without a reason do not.
+    """
+    return int(rv) == int(CKR_MECHANISM_PARAM_INVALID) or is_vendor_defined_ckr(rv)
 
 
 def same_was_accepted(kind: Kind) -> bool:
