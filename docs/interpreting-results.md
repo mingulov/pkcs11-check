@@ -155,6 +155,10 @@ The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM
 
 **Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
+## Notes that name a client
+
+A compliance note or an XFAIL that starts with "Client compatibility" names a client, such as OpenSSL with pkcs11-provider or NSS, that cannot go on after an answer of the module. Where no known client uses the mechanism, it describes the kind of client instead. A note alone is no violation: the standard allows the answer and the test passes. Read it as "this client will not work with this module" and decide whether that client matters to you. Wrong output or a lost operation in the same test is a failure for every client.
+
 ## HKDF inventories and input-specific checks
 
 Listing `CKM_HKDF_DATA` is not a derivation. The generic RFC 5869
