@@ -32,6 +32,7 @@ from pkcs11_check import __version__
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.collection import CollectedPytestItem, collect_pytest_item_metadata
 from pkcs11_check.testcases.data import SOURCES_TOML
+from tests._native_cc import native_compiler
 from tests._plain_cli_runner import PlainCliRunner
 
 runner = PlainCliRunner()
@@ -251,7 +252,7 @@ def _journey_so(tmp_path_factory: pytest.TempPathFactory) -> Path:
     if sys.platform == "win32":
         pytest.skip("QE3 host lane only; LLP64 lane is IN5d")
     strict = bool(os.environ.get("PKCS11_CHECK_GATE_STRICT"))
-    compiler = shutil.which("gcc") or shutil.which("cc") or shutil.which("clang")
+    compiler = native_compiler()
     if compiler is None:
         if strict:
             pytest.fail("no C compiler -- QE3 fixture unavailable (strict gate)")

@@ -37,6 +37,13 @@ from pkcs11_check.testcases.security._boundary_values import TRUNCATION_LOW8
 _CK_ULONG_MASK = (1 << (ctypes.sizeof(CK_ULONG) * 8)) - 1
 
 
+# The HKDF cases claim more than 4 GiB and need a mapping of that size behind it.
+_needs_over_4_gib = pytest.mark.skipif(
+    ctypes.sizeof(ctypes.c_void_p) == 4,
+    reason="a 32-bit process cannot map a buffer of more than 4 GiB",
+)
+
+
 def _ctx(raw: object) -> SimpleNamespace:
     return SimpleNamespace(raw=raw, sh=9)
 
@@ -319,6 +326,7 @@ class _HkdfRaw:
         return int(CKR_OK)
 
 
+@_needs_over_4_gib
 @pytest.mark.skipif(sys.platform == "win32", reason="demand-zero honeypot needs POSIX mmap")
 @pytest.mark.parametrize("which", ["hkdf_salt_len", "hkdf_info_len"])
 def test_hkdf_children_request_backing_for_oversize_len(
@@ -349,6 +357,7 @@ def test_hkdf_children_request_backing_for_oversize_len(
     assert out.count("PROBE_RV:") == 1
 
 
+@_needs_over_4_gib
 @pytest.mark.skipif(sys.platform == "win32", reason="demand-zero honeypot needs POSIX mmap")
 @pytest.mark.parametrize("which", ["hkdf_salt_len", "hkdf_info_len"])
 def test_hkdf_child_emits_single_truncated_after_completion(

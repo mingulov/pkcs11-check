@@ -11,8 +11,8 @@ generated ``CK_*`` struct (platform-assumption design 2026-10-25, section
 (8 bytes on every CI host = Win64 pointer width), packing is forced to 1.
 The mirrors are Python-only and generator-derived -- cross-checks for a
 future native-header oracle, never ABI proof on their own. A 4-byte-pointer
-(ILP32) host cannot express the Win64 pointer width; the golden pins fail
-loud there instead of silently asserting ILP32 layouts.
+(ILP32) host cannot express the Win64 pointer width; the golden pins are
+skipped there instead of silently asserting ILP32 layouts.
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ from __future__ import annotations
 import ctypes
 import sys
 from typing import Any
+
+import pytest
 
 from pkcs11_check.raw import api, types_std
 from pkcs11_check.raw.types_std import (
@@ -61,13 +63,14 @@ def test_all_ck_structs_use_ckstructure_base() -> None:
 
 
 def test_linux_struct_sizes_unchanged() -> None:
-    # LP64 regression baseline captured 2026-06-29; meaningful only off-Windows.
+    # Natural-alignment baselines (LP64, and ILP32 as on i386 and armv7); off-Windows.
     if sys.platform == "win32":
         return
+    info, attribute, mechanism = {8: (88, 24, 24), 4: (76, 12, 12)}[ctypes.sizeof(ctypes.c_void_p)]
     assert ctypes.sizeof(CK_VERSION) == 2
-    assert ctypes.sizeof(CK_INFO) == 88
-    assert ctypes.sizeof(CK_ATTRIBUTE) == 24
-    assert ctypes.sizeof(CK_MECHANISM) == 24
+    assert ctypes.sizeof(CK_INFO) == info
+    assert ctypes.sizeof(CK_ATTRIBUTE) == attribute
+    assert ctypes.sizeof(CK_MECHANISM) == mechanism
 
 
 def test_version_size_no_linux_regression_and_windows_value() -> None:
@@ -168,6 +171,10 @@ def test_llp64_mirrors_buildable_and_never_wider_than_host() -> None:
                 assert getattr(mirror, field[0]).size == 4, f"{name}.{field[0]} not narrowed"
 
 
+@pytest.mark.skipif(
+    ctypes.sizeof(ctypes.c_void_p) == 4,
+    reason="Win64 pointers have 8 bytes; a 4-byte-pointer process cannot express that layout",
+)
 def test_llp64_mirror_golden_layouts() -> None:
     info = _llp64_mirror(CK_INFO)
     assert ctypes.sizeof(info) == 72
