@@ -26,6 +26,7 @@ from pkcs11_check.core._report_records import (
 )
 from pkcs11_check.core._run_state import FileRunState
 from pkcs11_check.core._run_units import _flatten_longrepr_detail
+from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import iter_report_log_records, parse_report_log_line
 from pkcs11_check.raw.rv import (
     ACCEPTED,
@@ -236,54 +237,98 @@ def settle_run(state_file: Path, state: FileRunState) -> list[Change]:
 
 def settle_shards(
     reports: Sequence[Path], payloads: Mapping[Path, dict[str, Any]], folder: Path
-) -> tuple[list[Path], list[Change]]:
+) -> tuple[list[Path], list[Change], list[str]]:
     """Correct merged results as if one run had taken all files, in the order of their paths.
 
     ``payloads`` has the contents of ``results.json`` for each report, which are corrected.
-    A report that changes is written anew in ``folder``. Returns the reports to use.
+    A report that changes is written anew in ``folder``. Returns the reports to use, the
+    changes, and a warning for everything that could not be corrected.
     """
     notes = [p for log in reports if log.is_file() for p in _processes(log)]
     found = _compare(sorted(notes, key=lambda process: process.file))
     done: list[Change] = []
+    warnings: list[str] = []
     paths = list(reports)
     for index, log in enumerate(reports):
         if log not in found:
             continue
-        payload = payloads[log]
-        paths[index] = folder / f"{index}.jsonl"
-        names = {str(unit["target"]) for unit in payload["units"]}
+        payload, copy = payloads[log], folder / f"{index}.jsonl"
+        try:
+            changes = _rewrite(log, copy, found[log])
+        except OSError as exc:
+            warnings.append(
+                f"{log.parent}: {len(found[log])} results that another shard sheds light on "
+                f"stay as they are, their report cannot be copied: {exc}"
+            )
+            continue
+        paths[index] = copy
+        done += [change for _unit, change in changes]
+        units = _Units(str(unit["target"]) for unit in payload["units"])
         changed: dict[str, bool] = {}
-        for unit, change in _rewrite(log, paths[index], found[log]):
-            done.append(change)
-            name = _unit_name(names, unit, change.nodeid)
-            changed[name] = changed.get(name, False) or change.fails
+        for unit, change in changes:
+            if (name := units.find(unit, change.nodeid)) is not None:
+                changed[name] = changed.get(name, False) or change.fails
+            else:
+                warnings.append(
+                    f"{log.parent}: results.json has no unit for {change.nodeid}, "
+                    f"only the report says that {change.text}"
+                )
         before, after = (
-            _build_per_unit_details_from_record_map(_records_of(path, names, changed))
-            for path in (log, paths[index])
+            _build_per_unit_details_from_record_map(_records_of(path, units, changed))
+            for path in (log, copy)
         )
-        for unit in payload["units"]:
-            if (name := str(unit["target"])) in changed:
-                _recount(payload["summary"], unit, before[name], after[name], changed[name])
-    return paths, done
+        for each in payload["units"]:
+            if (name := str(each["target"])) in changed:
+                _recount(payload["summary"], each, before[name], after[name], changed[name])
+    return paths, done, warnings
 
 
-def _unit_name(names: Collection[str], unit: str, nodeid: str) -> str:
-    """The unit of ``results.json`` with ``nodeid``. Without a process per unit it is the file."""
-    for name in (unit, _none_file_group_key(nodeid)):
-        if name in names:
-            return name
-    raise ValueError(f"results.json has no unit for {nodeid}")
+class _Units:
+    """The units of a ``results.json``, to be found by a name from the report of the same run.
+
+    The report names what each process was given, and the tests relative to some folder. The
+    units have absolute paths, and are whole files or single tests.
+    """
+
+    def __init__(self, names: Iterable[str]) -> None:
+        self._names = set(names)
+        self._by_file: dict[tuple[str, str], list[tuple[tuple[str, ...], str]]] = {}
+        for name in self._names:
+            parts, test = self._split(name)
+            self._by_file.setdefault((parts[-1], test), []).append((parts, name))
+
+    @staticmethod
+    def _split(name: str) -> tuple[tuple[str, ...], str]:
+        file, _, test = testcases_tail(name).partition("::")
+        return PurePosixPath(file).parts or ("",), test
+
+    def find(self, unit: str, nodeid: str) -> str | None:
+        """The unit with ``nodeid``, which was run as ``unit``. None if there is not just one."""
+        for name in (unit, _none_file_group_key(nodeid)):
+            if name in self._names:
+                return name
+        for name in (nodeid, unit):
+            parts, test = self._split(name)
+            for wanted in dict.fromkeys((test, "")):
+                found = [
+                    each
+                    for its, each in self._by_file.get((parts[-1], wanted), ())
+                    if all(a == b for a, b in zip(reversed(its), reversed(parts), strict=False))
+                ]
+                if found:
+                    return found[0] if len(found) == 1 else None
+        return None
 
 
 def _records_of(
-    log: Path, names: Collection[str], wanted: Collection[str]
+    log: Path, units: _Units, wanted: Collection[str]
 ) -> dict[str, list[dict[str, Any]]]:
     found: dict[str, list[dict[str, Any]]] = {name: [] for name in wanted}
     unit = ""
-    for record in iter_report_log_records(log):
+    for record in iter_report_log_records(log) if found else ():
         if record.get("$report_type") == "IsolatedUnitReport":
             unit = str(record.get("target") or "")
-        name = unit if unit in names else _none_file_group_key(str(record.get("nodeid") or ""))
+        name = units.find(unit, str(record.get("nodeid") or ""))
         if name in found:
             found[name].append(record)
     return found

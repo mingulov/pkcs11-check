@@ -47,7 +47,7 @@ def test_vector(vec_id, thing, p11_vector):
 
 
 def _merge(
-    env: dict[str, Path], files: dict[str, str], *more: str
+    env: dict[str, Path], files: dict[str, str], *more: str, isolation: str = "file"
 ) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, dict[str, Any]], list[dict[str, str]]]:
     """Run ``files`` as two shards, and merge them.
 
@@ -61,13 +61,13 @@ def _merge(
         (tree / name).write_text(_ASK + body, encoding="utf-8")
         if "/" in name:  # two files with the same name need packages
             (tree / name).with_name("__init__.py").touch()
-    result = make_plan(env, "--isolation", "file", k=2)
+    result = make_plan(env, "--isolation", isolation, k=2)
     assert result.exit_code == 0, result.output
     module, plan = str(env["module"]), str(root / "plan")
     shards = [root / f"attempt-{number}" for number in range(2)]
     ledgers = []
     for number, shard in enumerate(shards):
-        args = ["test", "--module", module, "--isolation", "file", "--output", "json"]
+        args = ["test", "--module", module, "--isolation", isolation, "--output", "json"]
         args += ["--output-file", str(shard / "results.json"), "--shard-plan", plan]
         args += ["--shard-index", str(number), "--shard-attempt-id", f"first-{number}"]
         args += ["--shard-resource-id", f"token-{number}"]
@@ -123,18 +123,21 @@ def test_every_output_says_the_same(arithmetic: dict[str, Path]) -> None:
     }
 
 
+@pytest.mark.parametrize("isolation", ["file", "test"])
 @pytest.mark.parametrize(
     ("name", "own", "merged"), [("p0", "passed", "failed"), ("s0", "xfailed", "error")]
 )
 def test_a_contradicted_vector_is_not_a_positive_check(
-    arithmetic: dict[str, Path], name: str, own: str, merged: str
+    arithmetic: dict[str, Path], name: str, own: str, merged: str, isolation: str
 ) -> None:
     """Each shard has one vector and is content with it. Together they are not."""
     files = {
         "test_a.py": _VECTORS.format(names=["a0"]),
         "test_v.py": _VECTORS.format(names=[name]),
     }
-    results, shown, rows, ledgers = _merge(arithmetic, files, "--require-vectors", "applicable")
+    results, shown, rows, ledgers = _merge(
+        arithmetic, files, "--require-vectors", "applicable", isolation=isolation
+    )
     assert sorted(ledgers, key=str) == [
         {"test_a.py::test_vector[a0]": "passed"},
         {f"test_v.py::test_vector[{name}]": own},
