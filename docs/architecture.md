@@ -258,7 +258,9 @@ A vendor-defined code is a refusal whose meaning the framework does not know. Ev
 treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same
 other route, such as a generated key after a refused import, or ends as an expected failure
 that names the code. It is never a skip, and the appendix of the report counts these codes
-for each function.
+for each function. Where the standard asks for one certain code, a vendor-defined one is an
+expected failure as well: it neither excuses a wrong result nor proves one. Call
+`classify_rv_validity_or_none` (`testcases/_copy_mutability.py`) before such an assertion.
 
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused

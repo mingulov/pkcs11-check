@@ -106,6 +106,7 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import (
     check_probe_refusal,
     further_or_own_session,
@@ -1918,6 +1919,13 @@ def _judge_closed_handle(function: str, rv: int) -> None:
                 "(spec requires CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED)"
             ),
         )
+    classify_rv_validity_or_none(
+        rv,
+        label=f"{function}:stale-session-handle",
+        operation=function,
+        kind="lifecycle",
+        expected=[CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED],
+    )
     assert rv in (
         CKR_SESSION_HANDLE_INVALID,
         CKR_SESSION_CLOSED,

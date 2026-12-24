@@ -255,6 +255,13 @@ def _readback_repr(raw: Any) -> str:
 def _return_if_policy_reject(exc: AssertionError, allowed_rvs: tuple[Any, ...]) -> None:
     if is_known_error(exc, allowed_rvs):
         return
+    if isinstance(exc, CkrAssertionError):
+        classify_rv_validity_or_none(
+            exc.rv,
+            label="a change that the policy forbids",
+            operation=exc.operation or "C_SetAttributeValue",
+            kind="policy",
+        )
     raise exc
 
 

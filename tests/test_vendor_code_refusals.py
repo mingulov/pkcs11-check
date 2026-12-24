@@ -18,6 +18,11 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _signature_policy as signatures
 from pkcs11_check.testcases import test_eddsa as eddsa_tests
+from pkcs11_check.testcases import test_session_state_machine as state_machine
+from pkcs11_check.testcases.ckr import test_ckr_dual as ckr_dual
+from pkcs11_check.testcases.ckr import test_ckr_session as ckr_session
+from pkcs11_check.testcases.ckr import test_ckr_universal as ckr_universal
+from pkcs11_check.testcases.security import test_api_security as api_security
 from pkcs11_check.testcases.security import test_handle_reuse as handle_reuse
 from pkcs11_check.testcases.security.conftest import child_setup_reject_known
 
@@ -81,16 +86,47 @@ def test_a_wrong_eddsa_signature() -> None:
     assert _outcome(_wrong_eddsa_signature(0x1234)) == "fail"
 
 
+def _forbidden_change(exc: CkrAssertionError) -> None:
+    api_security._return_if_policy_reject(exc, (ck.CKR_ATTRIBUTE_READ_ONLY,))
+
+
 @pytest.mark.parametrize(
     ("judge", "function"),
     [
         (_wrong_signature, "C_Verify"),
         (_wrong_signature, "C_VerifyInit"),
+        (_forbidden_change, "C_SetAttributeValue"),
     ],
 )
 def test_a_refusal_that_the_shared_helpers_judge(judge: Any, function: str) -> None:
     assert _outcome(_raising(judge, VENDOR, function)) == "xfail"
     assert _outcome(_raising(judge, 0x1234, function)) == "fail"
+
+
+def test_an_error_of_the_module_is_no_refusal() -> None:
+    change = _raising(_forbidden_change, int(ck.CKR_DEVICE_ERROR), "C_SetAttributeValue")
+    assert _outcome(change) == "fail"
+
+
+def _session(rv: int) -> Any:
+    calls = ("C_OpenSession", "C_GetSessionInfo")
+    return SimpleNamespace(sh=1, raw=SimpleNamespace(**dict.fromkeys(calls, lambda *_a: rv)))
+
+
+@pytest.mark.parametrize(
+    "test",
+    [
+        lambda rs: ckr_session.TestOpenSessionErrors().test_invalid_slot_id(rs),
+        lambda rs: ckr_universal.TestUniversalRealTriggers().test_session_handle_invalid(rs),
+        lambda rs: state_machine._judge_closed_handle(
+            "C_GetSessionInfo", rs.raw.C_GetSessionInfo()
+        ),
+    ],
+)
+def test_a_state_that_must_be_refused(test: Any) -> None:
+    assert _outcome(lambda: test(_session(VENDOR))) == "xfail"
+    for rv in STAYS_A_FAILURE:
+        assert _outcome(lambda rv=rv: test(_session(rv))) == "fail"
 
 
 def test_reading_a_destroyed_object(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,6 +140,19 @@ def test_reading_a_destroyed_object(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert read(VENDOR) == "xfail"
     assert [read(rv) for rv in STAYS_A_FAILURE] == ["fail", "fail"]
+
+
+def test_a_probe_leaves_the_vendor_code_to_its_parent() -> None:
+    result = SimpleNamespace(returncode=0, stdout=f"VENDOR_RV:C_Encrypt:{VENDOR}\n", stderr="")
+    assert (
+        _outcome(lambda: ckr_dual._assert_operation_subprocess_ok(result, context="C_Encrypt"))
+        == "xfail"
+    )
+    crash = SimpleNamespace(returncode=-11, stdout=result.stdout, stderr="")
+    assert (
+        _outcome(lambda: ckr_dual._assert_operation_subprocess_ok(crash, context="C_Encrypt"))
+        == "fail"
+    )
 
 
 @pytest.mark.parametrize(

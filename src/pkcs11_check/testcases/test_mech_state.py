@@ -74,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
@@ -562,6 +563,12 @@ class TestMultiPartCrossSession:
             # Session B has no encrypt operation initialised; Update here
             # must be rejected.
             rv_b = rs.raw.C_EncryptUpdate(sh_b, in_buf, len(data), out_buf, byref(out_len))
+            classify_rv_validity_or_none(
+                rv_b,
+                label="operation of another session",
+                operation="C_EncryptUpdate",
+                kind="lifecycle",
+            )
             assert rv_b in _CROSS_SESSION_NOT_INIT_RVCS, (
                 f"C_EncryptUpdate from un-initialised session B returned "
                 f"0x{rv_b:08x}, expected CKR_OPERATION_NOT_INITIALIZED — "
@@ -596,6 +603,12 @@ class TestMultiPartCrossSession:
             data = b"\x66" * 16
             in_buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
             rv_b = rs.raw.C_DigestUpdate(sh_b, in_buf, len(data))
+            classify_rv_validity_or_none(
+                rv_b,
+                label="operation of another session",
+                operation="C_DigestUpdate",
+                kind="lifecycle",
+            )
             assert rv_b in _CROSS_SESSION_NOT_INIT_RVCS, (
                 f"C_DigestUpdate from un-initialised session B returned "
                 f"0x{rv_b:08x}, expected CKR_OPERATION_NOT_INITIALIZED — "

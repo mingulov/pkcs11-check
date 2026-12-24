@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_TOKEN_NOT_PRESENT,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases.ckr._ckr_spec import (
     _SESSION_UNIVERSAL,
@@ -94,6 +95,12 @@ class TestUniversalRealTriggers:
         rs = p11_raw_session
         session_info = CK_SESSION_INFO()
         rv = rs.raw.C_GetSessionInfo(0xDEADBEEF, ctypes.byref(session_info))
+        classify_rv_validity_or_none(
+            rv,
+            label="invalid session handle",
+            operation="C_GetSessionInfo",
+            expected=CKR_SESSION_HANDLE_INVALID,
+        )
         # SESSION_HANDLE_INVALID or ARGUMENTS_BAD - both prove invalid handle is detected
         assert rv in (
             CKR_SESSION_HANDLE_INVALID,
