@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.recipes import gen_aes_key, gen_rsa_keypair
+from pkcs11_check.raw.recipes import gen_aes_key, gen_rsa_keypair, get_mechanism_info
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
@@ -267,8 +267,11 @@ class TestMechanismParamNullWithLength:
         func_name: str,
     ) -> None:
         wanted, kind = ("AES_KEY_GEN", "AES_CBC"), "aes"
+        keygen: int = CKM_AES_KEY_GEN
+        sizes: tuple[int, ...] = _AES_SIZES
         if func_name in ("C_SignInit", "C_VerifyInit"):
             wanted, kind = ("RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS_PSS"), "rsa"
+            keygen, sizes = CKM_RSA_PKCS_KEY_PAIR_GEN, _RSA_SIZES
         # Without these mechanisms only a crash and an accepted request can be seen.
         key = kind if all(map(p11_raw_session.has_mechanism, wanted)) else "none"
         result = run_probe(
@@ -279,6 +282,7 @@ class TestMechanismParamNullWithLength:
                 "which": "mechanism_param_null",
                 "func_name": func_name,
                 "key": key,
+                "bits": 0 if key == "none" else _normal_size(p11_raw_session, keygen, sizes),
             },
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
@@ -316,6 +320,7 @@ class TestNullTemplateNonzeroCount:
     @pytest.mark.parametrize("func_name", _TEMPLATE_FUNCTIONS)
     def test_null_template_nonzero_count(
         self,
+        p11_raw_session: Any,
         p11_config: Any,
         func_name: str,
     ) -> None:
@@ -332,9 +337,11 @@ class TestNullTemplateNonzeroCount:
         )
         context = f"{func_name}(template=NULL, count=5)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        judge_bad_argument(
+        rv = judge_bad_argument(
             result.stdout, func_name, (*_TEMPLATE_RVS, *_OBJECT_RVS), context=context
         )
+        if func_name == "C_GenerateKey":
+            _require_aes_generation(p11_raw_session, rv)
 
 
 # ---------------------------------------------------------------------------
@@ -486,6 +493,26 @@ class TestLoginNullPin:
         )
 
 
+_RSA_SIZES = (2048, 3072, 4096, 1024)
+_AES_SIZES = (256, 128, 192)
+
+
+def _normal_size(rs: Any, keygen: int, sizes: tuple[int, ...]) -> int:
+    """The first of ``sizes`` that ``keygen`` offers, or ``sizes[0]`` if its range does not tell.
+
+    Some modules give the range in bits and some in bytes.
+    """
+    try:
+        info = get_mechanism_info(rs.raw, rs.slot_id, keygen)
+    except CkrAssertionError:
+        return sizes[0]
+    for unit in (1, 8):
+        for size in sizes:
+            if info["min_key_size"] * unit <= size <= info["max_key_size"] * unit:
+                return size
+    return sizes[0]
+
+
 def _require_rsa_generation(rs: Any, rv: int) -> None:
     """After an RSA key pair of a bad size was refused with ``rv``: a normal size must work."""
 
@@ -494,7 +521,7 @@ def _require_rsa_generation(rs: Any, rv: int) -> None:
             pub, priv = gen_rsa_keypair(
                 rs.raw,
                 rs.sh,
-                2048,
+                _normal_size(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, _RSA_SIZES),
                 public_attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
                 private_attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
             )
@@ -507,11 +534,12 @@ def _require_rsa_generation(rs: Any, rv: int) -> None:
 
 
 def _require_aes_generation(rs: Any, rv: int) -> None:
-    """After an AES key of a bad size was refused with ``rv``: a normal size must work."""
+    """After a bad request for an AES key was refused with ``rv``: a normal one must work."""
 
     def send() -> int:
+        size = _normal_size(rs, CKM_AES_KEY_GEN, _AES_SIZES)
         try:
-            key = gen_aes_key(rs.raw, rs.sh, 256, attrs={CKA_ENCRYPT: True, CKA_TOKEN: False})
+            key = gen_aes_key(rs.raw, rs.sh, size, attrs={CKA_ENCRYPT: True, CKA_TOKEN: False})
         except CkrAssertionError as exc:
             return exc.rv
         destroy_returned_handles(rs, key)

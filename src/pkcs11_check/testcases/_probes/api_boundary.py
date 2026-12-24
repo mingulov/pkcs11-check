@@ -21,7 +21,7 @@ NULL mechanism *Init (extra: ``func_name``):
   ``"null_mechanism_init"`` -- C_DigestInit / C_EncryptInit / C_DecryptInit /
                                C_SignInit / C_VerifyInit
 
-Mechanism pParameter=NULL, ulParameterLen>0 (extra: ``func_name``, ``key``):
+Mechanism pParameter=NULL, ulParameterLen>0 (extra: ``func_name``, ``key``, ``bits``):
   ``"mechanism_param_null"`` -- C_EncryptInit / C_DecryptInit / C_SignInit /
                                 C_VerifyInit
 
@@ -210,8 +210,8 @@ def _run_null_mechanism_init(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 def _run_mechanism_param_null(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """C_*Init with a mechanism that takes a parameter, pParameter=NULL, ulParameterLen=16.
 
-    ``key`` is "aes" (CKM_AES_CBC), "rsa" (CKM_SHA256_RSA_PKCS_PSS) or "none": key handle 0
-    with CKM_AES_CBC, for a module that offers no such mechanism.
+    ``key`` is "aes" (CKM_AES_CBC), "rsa" (CKM_SHA256_RSA_PKCS_PSS), both of ``bits`` bits, or
+    "none": key handle 0 with CKM_AES_CBC, for a module that offers no such mechanism.
     Prints ``rv=<int>``: the code of the start, or of the data call after ``init_rv=0``.
     """
     raw = ctx.raw
@@ -219,14 +219,15 @@ def _run_mechanism_param_null(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     sh: int = ctx.sh
     func_name: str = extra["func_name"]
     kind: str = extra["key"]
+    bits: int = extra["bits"]
 
     keys: tuple[int, ...] = ()
     with refusals_go_to_the_parent():
         if kind == "aes":
-            keys = (gen_aes_key(raw, sh, 256, attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True}),)
+            keys = (gen_aes_key(raw, sh, bits, attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True}),)
         elif kind == "rsa":
             keys = gen_rsa_keypair(
-                raw, sh, 2048, public_attrs={CKA_VERIFY: True}, private_attrs={CKA_SIGN: True}
+                raw, sh, bits, public_attrs={CKA_VERIFY: True}, private_attrs={CKA_SIGN: True}
             )
     if kind != "none" and not keys:
         return
