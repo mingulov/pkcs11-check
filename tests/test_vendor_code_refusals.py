@@ -51,6 +51,7 @@ from pkcs11_check.testcases.security import test_tookan as tookan
 from pkcs11_check.testcases.security.conftest import child_setup_reject_known
 from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as wycheproof_pss
 
+NO_SKIP_OR_XFAIL = True
 VENDOR = 0x80000010
 TEXT = "vendor code 0x80000010, meaning unknown to this framework"
 STAYS_A_FAILURE = [0x1234, int(ck.CKR_DEVICE_ERROR)]
@@ -696,6 +697,19 @@ def test_a_later_step_skips_only_for_a_refusal_of_the_request(
     else:
         with pytest.raises(wanted):
             step(rv)
+
+
+@pytest.mark.parametrize(
+    ("codes", "wanted"),
+    [
+        ((ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_FUNCTION_FAILED), "skip"),
+        ((ck.CKR_TEMPLATE_INCONSISTENT, VENDOR), "xfail"),
+        ((VENDOR, 0x1234), "fail"),
+    ],
+)
+def test_a_vendor_code_in_a_later_answer_is_no_skip(codes: tuple[int, ...], wanted: str) -> None:
+    with pytest.raises(getattr(pytest, wanted).Exception):
+        key_templates._skip_if_refused_anyway("a template", "refused anyway", *map(int, codes))
 
 
 @pytest.mark.parametrize(
