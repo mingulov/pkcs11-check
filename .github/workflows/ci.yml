@@ -451,6 +451,90 @@ jobs:
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total 7200 --min-passed 2850
 
+  provider-freehsm:
+    # A software token with many mechanisms: FreeHSM (the C variant). The three
+    # parts together run every test, the vector files included, each on four
+    # tokens at once. FreeHSM is Apache-2.0 licensed; it is built from a pinned
+    # commit and not published. ubuntu-26.04 has the OpenSSL 3.5 it needs.
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: wycheproof
+            marker: "wycheproof"
+            min-total: 67000
+            min-passed: 44000
+          - part: acvp
+            marker: "(acvp or cctv) and not wycheproof"
+            min-total: 39000
+            min-passed: 33000
+          - part: rest
+            marker: "not (wycheproof or acvp or cctv)"
+            min-total: 11700
+            min-passed: 7100
+    env:
+      FREEHSM_COMMIT: 988f61d0d27af31739bd4a118c41ef90fa17265c
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --frozen --extra dev
+      - name: Restore the module build
+        id: build
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/freehsm-build
+          key: freehsm-${{ runner.os }}-${{ runner.arch }}-${{ env.FREEHSM_COMMIT }}-${{ hashFiles('.github/freehsm/build.sh') }}
+      - name: Build the module
+        if: steps.build.outputs.cache-hit != 'true'
+        run: |
+          attempt=0
+          until sudo apt-get update && sudo apt-get install -y build-essential libssl-dev; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 5 ]; then exit 1; fi
+            sleep 30
+          done
+          bash .github/freehsm/build.sh "$HOME/freehsm-build"
+      - name: Save the module build
+        if: steps.build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ~/freehsm-build
+          key: ${{ steps.build.outputs.cache-primary-key }}
+      - name: Cache the test data
+        uses: actions/cache@v5
+        with:
+          path: ~/.local/share/pkcs11-check/data
+          key: testdata-all-${{ hashFiles('src/pkcs11_check/testcases/data/sources.toml') }}
+      - name: Fetch the pinned test data
+        run: uv run pkcs11-check fetch-data all
+      - name: Run this part of the tests on tokens in RAM
+        env:
+          P11TEST_SO_PIN: "12345678"
+          P11TEST_DISABLED_TESTS_FILE: .github/freehsm/left-out-tests.txt
+        run: |
+          if [ "${{ matrix.part }}" = rest ]; then
+            echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") tests"
+            grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
+          fi
+          results="$RUNNER_TEMP/freehsm/results.json"
+          status=0
+          bash .github/freehsm/with-tokens.sh "$HOME/freehsm-build/libfreehsm.so" 4 \
+            uv run pkcs11-check test \
+            --module "$HOME/freehsm-build/libfreehsm.so" \
+            --pin 1234 \
+            --timeout 180 \
+            --isolation auto \
+            --marker "${{ matrix.marker }}" \
+            --output json --output-file "$results" || status=$?
+          uv run python scripts/check_gate_results.py "$results" \
+            --exit-code "$status" --min-total "${{ matrix.min-total }}" --min-passed "${{ matrix.min-passed }}"
+
   windows-arm64:
     # Native Windows on ARM64, never x64 under emulation: the job reads the CPU type
     # from the headers of Python and of the module. The provider is NSS softoken from
