@@ -8,6 +8,7 @@ disappear from the report. Everything that is a fault must stay a failure.
 from __future__ import annotations
 
 import ctypes
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,10 +29,12 @@ from pkcs11_check.raw.rv import (
     last_call,
     share_accepted,
 )
+from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._unjudged_refusal import (
     _MAKES_KEY,
     _STARTS_USE,
     judge,
+    note_uses_in_probe,
     refused_call_from,
     refused_call_line,
 )
@@ -382,3 +385,52 @@ def test_a_use_of_keys_that_worked_in_another_process_stays_a_failure(tmp_path: 
 
 def test_a_use_with_an_unknown_mechanism_is_not_excused() -> None:
     assert _judge(_error(_NOT_PERMITTED, mechanism=None)).outcome == "failed"
+
+
+@pytest.mark.parametrize(
+    ("rows", "outcome"),
+    [
+        ([["m", "C_EncryptInit", 0, 1, ECB]], "failed"),
+        ([["m", "C_EncryptInit", _NOT_PERMITTED, 1, ECB]], "skipped"),
+        ([["m", "C_EncryptInit", None, 1, ECB]], "skipped"),  # it never returned
+        ([["m", "C_DecryptInit", 0, 1, ECB]], "skipped"),
+        ([["m", "C_EncryptInit", 0, 1, int(ck.CKM_AES_CBC)]], "skipped"),
+        ([["m", "C_EncryptInit", 0, 1]], "skipped"),
+        ([[], "x", None, ["m", [], 0, 1, ECB], ["m", "C_EncryptInit", 0, 1, ECB]], "failed"),
+        ("x", "skipped"),
+        (None, "skipped"),
+    ],
+)
+def test_a_use_of_keys_that_worked_in_a_probe_stays_a_failure(
+    monkeypatch: pytest.MonkeyPatch, rows: Any, outcome: str
+) -> None:
+    """A probe has no access to the memory of the run, but it reports its calls."""
+
+    class Probe:
+        pid, returncode = 1, 0
+
+        def __init__(self, *_a: Any, env: dict[str, str], **_k: Any) -> None:
+            payload = json.dumps({"call_counters": rows})
+            Path(env["_P11CHECK_SUBPROCESS_COVERAGE"]).write_text(payload, encoding="utf-8")
+
+        def __enter__(self) -> Probe:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            pass
+
+        def communicate(self, timeout: Any = None) -> tuple[str, str]:
+            return "", ""
+
+    monkeypatch.setattr("pkcs11_check.testcases._probes.runner.subprocess.Popen", Probe)
+    run_probe("_echo", {"module_path": "/x.so"})
+    assert _judge(_error(_NOT_PERMITTED), _session(ECB)).outcome == outcome
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", None])
+def test_a_probe_without_a_report_tells_nothing(tmp_path: Path, text: str | None) -> None:
+    path = tmp_path / "coverage.json"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    note_uses_in_probe(str(path))
+    assert not ever_accepted

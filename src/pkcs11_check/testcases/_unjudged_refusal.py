@@ -14,11 +14,19 @@ from typing import Literal
 
 from pkcs11_check.classification import record_as
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.rv import REFUSAL_RVS, Asked, CkrAssertionError, ckr_name, was_accepted
+from pkcs11_check.raw.rv import (
+    REFUSAL_RVS,
+    Asked,
+    CkrAssertionError,
+    ckr_name,
+    note_accepted,
+    was_accepted,
+)
 from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_MECHANISM_INVALID,
+    CKR_OK,
 )
 from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
@@ -81,11 +89,33 @@ def _never_started(function: str, mechanism: int | None) -> bool:
 
     CKR_KEY_FUNCTION_NOT_PERMITTED for a key that was made for the use means "I do not do
     this" only as long as that is always the answer. Once the module has accepted the
-    mechanism, in any process of the run, it contradicts itself and stays a failure.
+    mechanism, it contradicts itself and stays a failure. That is known for this process,
+    for its probes (see `note_uses_in_probe`) and for the other processes of a run.
     """
     if mechanism is None:
         return False
     return not was_accepted(Asked(function, mechanism), int(CKR_MECHANISM_INVALID))
+
+
+def note_uses_in_probe(path: str) -> None:
+    """Note the uses of keys that the module accepted in a probe process.
+
+    ``path`` is the report of the calls that a probe leaves for its parent. A probe that
+    crashed leaves none, so what it did before is not known.
+    """
+    try:
+        with open(path, encoding="utf-8") as file:
+            report = json.load(file)
+    except (OSError, ValueError, RecursionError):
+        return
+    rows = report.get("call_counters") if isinstance(report, dict) else None
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, list) or len(row) != 5:
+            continue
+        _module, function, code, _count, mechanism = row
+        started = isinstance(function, str) and function in _STARTS_USE
+        if started and type(code) is int and code == CKR_OK and type(mechanism) is int:
+            note_accepted(Asked(function, mechanism))
 
 
 def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict | None:
