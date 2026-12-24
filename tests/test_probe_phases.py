@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -33,9 +34,14 @@ class Module:
     def C_Initialize(self, args):
         return 0
 
-    def C_GenerateKey(self, *args):
+    def _call(self, name, *args):
         _pause("CALL")
         return 0
+
+    def C_GenerateKey(self, *args):
+        for _ in range(int(os.environ.get("STAND_IN_CALLS", "1"))):
+            rv = self._call("C_GenerateKey", *args)
+        return rv
 
     def C_CloseSession(self, handle):
         return 0
@@ -64,7 +70,7 @@ def stand_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     classification.clear()
 
 
-def _probe(**timeout: int) -> runner.ProbeResult:
+def _probe(**limits: Any) -> runner.ProbeResult:
     return runner.run_probe(
         "arithmetic_overflow",
         {
@@ -73,7 +79,7 @@ def _probe(**timeout: int) -> runner.ProbeResult:
             "mech_name": "CKM_AES_KEY_GEN",
         },
         pin="1234",
-        **timeout,
+        **limits,
     )
 
 
@@ -114,13 +120,30 @@ def test_the_verdict_names_where_the_probe_stood(
 ) -> None:
     monkeypatch.setenv(f"STAND_IN_{slow}", "600")
 
-    result = _probe(timeout=20)
+    result = _probe(timeout=30 if slow == "CALL" else 20)
 
     assert result.returncode == 124, result.stderr
     assert ("rv=0" in result.stdout) is (slow == "FINALIZE")
     got_reason, summary = _verdict(result)
     assert got_reason == reason
     assert text in summary
+
+
+def test_many_slow_calls_are_not_a_hang(stand_in: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every call returns after 2 s, there are only too many of them for the limit."""
+    monkeypatch.setattr(runner, "_test_file", "test_a.py")
+    monkeypatch.setattr(runner, "_hung_files", set())
+    monkeypatch.setenv("STAND_IN_CALL", "2")
+    monkeypatch.setenv("STAND_IN_CALLS", "100")
+
+    result = _probe(timeout=20)
+
+    assert result.returncode == 124, result.stderr
+    reason, summary = _verdict(result)
+    assert reason == "probe_incomplete"
+    assert "module hung" not in summary
+    assert "its last call had begun only shortly before" in summary
+    assert not runner._hung_files
 
 
 def test_a_line_from_the_module_does_not_name_the_phase(
@@ -149,7 +172,7 @@ def test_the_probe_limit_ends_before_the_test_limit(
     assert runner.default_probe_timeout() == probe_limit
 
 
-def _in_file(monkeypatch: pytest.MonkeyPatch, *, full: int = 40, short: int = 12) -> None:
+def _in_file(monkeypatch: pytest.MonkeyPatch, *, full: int = 40, short: int = 16) -> None:
     """Run the probes as those of one test file, with limits that a test can wait for."""
     monkeypatch.setattr(runner, "PROBE_TIMEOUT_SECONDS", full)
     monkeypatch.setattr(runner, "HUNG_PROBE_TIMEOUT_SECONDS", short)
@@ -169,13 +192,13 @@ def test_after_a_hang_the_other_probes_of_the_file_get_a_short_limit(
     other_file = runner.default_probe_timeout()
 
     assert "_P11CHECK_SUBPROCESS_TIMEOUT:40s" in first.stderr
-    assert "_P11CHECK_SUBPROCESS_TIMEOUT:12s" in second.stderr, second.stderr
+    assert "_P11CHECK_SUBPROCESS_TIMEOUT:16s" in second.stderr, second.stderr
     assert "limit was" not in _verdict(first)[1]
     classification.clear()
     reason, summary = _verdict(second)
     assert reason == "crash"
     assert "module hung" in summary
-    assert "limit was 12 s instead of 40 s, because an earlier probe of this test file" in summary
+    assert "limit was 16 s instead of 40 s, because an earlier probe of this test file" in summary
     assert other_file == 40
 
 
@@ -189,6 +212,34 @@ def test_a_setup_that_the_short_limit_stops_is_run_again_with_the_full_one(
     result = _probe()
 
     assert (result.returncode, "rv=0" in result.stdout) == (0, True), result.stderr
+
+
+def test_slow_calls_that_the_short_limit_stops_are_run_again_with_the_full_one(
+    stand_in: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_file(monkeypatch, full=60, short=8)
+    runner._hung_files.add("test_a.py")
+    monkeypatch.setenv("STAND_IN_CALL", "1")
+    monkeypatch.setenv("STAND_IN_CALLS", "10")
+
+    result = _probe()
+
+    assert (result.returncode, "rv=0" in result.stdout) == (0, True), result.stderr
+
+
+def test_a_request_that_must_be_refused_at_once_gets_the_short_limit(
+    stand_in: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also without an earlier hang: such a call can take more memory every second."""
+    _in_file(monkeypatch)
+    monkeypatch.setenv("STAND_IN_CALL", "600")
+
+    result = _probe(refused_at_once=True)
+
+    assert "_P11CHECK_SUBPROCESS_TIMEOUT:16s" in result.stderr, result.stderr
+    reason, summary = _verdict(result)
+    assert reason == "crash"
+    assert "limit was 16 s instead of 40 s, because a module must refuse this at once" in summary
 
 
 class _Clock:
