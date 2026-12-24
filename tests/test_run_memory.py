@@ -493,10 +493,11 @@ def test_threads_write_whole_lines(tmp_path: Path) -> None:
 
 
 class _Importer:
-    """Takes objects until it is broken."""
+    """Takes objects until it is broken. ``holds`` tells whether a search finds any."""
 
-    def __init__(self, *, broken: bool = False, most: int = 64) -> None:
-        self.broken, self.most, self.sent = broken, most, 0
+    def __init__(self, *, broken: bool = False, most: int = 64, holds: bool = False) -> None:
+        self.broken, self.most, self.sent, self.holds = broken, most, 0, holds
+        self.left = 0
 
     def C_CreateObject(self, _sh: int, attrs: Any, count: int, out: Any) -> int:  # noqa: N802
         self.sent += 1
@@ -505,6 +506,17 @@ class _Importer:
         if self.broken or size > self.most:
             return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
         out._obj.value = self.sent
+        return int(ck.CKR_OK)
+
+    def C_FindObjectsInit(self, _sh: int, _attrs: Any, _count: int) -> int:  # noqa: N802
+        self.left = int(self.holds)
+        return int(ck.CKR_OK)
+
+    def C_FindObjects(self, _sh: int, handles: Any, _room: int, out: Any) -> int:  # noqa: N802
+        handles[0], out._obj.value, self.left = 1, self.left, 0
+        return int(ck.CKR_OK)
+
+    def C_FindObjectsFinal(self, _sh: int) -> int:  # noqa: N802
         return int(ck.CKR_OK)
 
     def C_DestroyObject(self, _sh: int, _handle: int) -> int:  # noqa: N802
@@ -538,6 +550,20 @@ def _refused_import(folder: Path, module: _Importer, value: bytes, **more: Any) 
 
 
 ORDINARY = bytes(range(16))
+
+
+class _NotThisOne(_Importer):
+    """Takes every key but one."""
+
+    def __init__(self, value: bytes, *, holds: bool = False) -> None:
+        super().__init__(holds=holds)
+        self.value = value
+
+    def C_CreateObject(self, sh: int, attrs: Any, count: int, out: Any) -> int:  # noqa: N802
+        sent = {each.type: each for each in attrs[:count]}[int(ck.CKA_VALUE)]
+        if ctypes.string_at(sent.pValue, sent.ulValueLen) == self.value:
+            return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+        return super().C_CreateObject(sh, attrs, count, out)
 
 
 def test_imports_that_stop_between_two_files_are_found(tmp_path: Path) -> None:
@@ -583,12 +609,17 @@ def test_a_refused_value_is_no_contradiction(tmp_path: Path) -> None:
     _another_process(tmp_path)
     _import(_Importer(), ORDINARY)
     _another_process(tmp_path)
-    assert not _refused_import(tmp_path, _Importer(broken=True), bytes(16))
-    # The very same key was taken before, so its value is no reason.
-    _another_process(tmp_path)
-    _import(_Importer(), bytes(16))
+    assert not _refused_import(tmp_path, _NotThisOne(bytes(16)), bytes(16))
+    # A new ordinary key is refused as well, so the value is not the reason.
     _another_process(tmp_path)
     assert _refused_import(tmp_path, _Importer(broken=True), bytes(16))
+    # The very same key was taken before, so its value is no reason, unless it is in use.
+    _another_process(tmp_path)
+    _import(_Importer(), bytes(16))
+    for holds in (False, True):
+        _another_process(tmp_path)
+        found = _refused_import(tmp_path, _NotThisOne(bytes(16), holds=holds), bytes(16))
+        assert bool(found) is not holds
 
 
 def test_a_refused_random_key_is_compared_by_its_kind(tmp_path: Path) -> None:
@@ -609,7 +640,7 @@ def test_a_refused_random_key_is_compared_by_its_kind(tmp_path: Path) -> None:
     _another_process(tmp_path)
     recipes.create_object(_Importer(), 1, _negotiated(os.urandom(16)))  # type: ignore[arg-type]
     _another_process(tmp_path)
-    assert not _refused_import(tmp_path, _Importer(broken=True), bytes(16))
+    assert not _refused_import(tmp_path, _NotThisOne(bytes(16)), bytes(16))
     assert _last_change(tmp_path).text.startswith("the token took a similar object")
 
 
@@ -629,6 +660,9 @@ def test_a_public_object_is_compared_with_its_value(tmp_path: Path, key_class: A
     assert not _refused_import(tmp_path, broken, other, CKA_CLASS=key_class)
     last = _last_change(tmp_path)
     assert not last.fails and "took a similar object" in last.text
+    # Another object of the class may have this value, which is a good reason to refuse it.
+    in_use = _Importer(broken=True, holds=True)
+    assert not _refused_import(tmp_path, in_use, one, CKA_CLASS=key_class)
     # A token object may exist already, so that its refusal proves nothing.
     _another_process(tmp_path)
     _import(_Importer(), one, CKA_CLASS=key_class, CKA_TOKEN=True)
@@ -679,20 +713,13 @@ def test_an_object_of_an_earlier_file_is_sent_again(tmp_path: Path) -> None:
 def test_an_equal_request_is_compared_whatever_else_works(tmp_path: Path) -> None:
     """The object that is sent again depends on the token, and so may not decide it."""
 
-    class NotThisOne(_Importer):
-        def C_CreateObject(self, session: Any, attrs: Any, count: int, handle: Any) -> int:  # noqa: N802
-            sent = {each.type: each for each in attrs[:count]}[int(ck.CKA_VALUE)]
-            if self.most == 0 and ctypes.string_at(sent.pValue, sent.ulValueLen) == ORDINARY:
-                return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
-            return int(ck.CKR_OK)
-
     objects = tmp_path / "objects"
     objects.mkdir()
     for shared in (objects, None):
         _another_process(tmp_path, objects=shared)
-        _import(NotThisOne(), ORDINARY)
+        _import(_Importer(), ORDINARY)
         _another_process(tmp_path, objects=shared)
-        assert _refused_import(tmp_path, NotThisOne(most=0), ORDINARY)
+        assert _refused_import(tmp_path, _NotThisOne(ORDINARY), ORDINARY)
 
 
 def test_a_direct_import_with_another_value_is_no_contradiction(tmp_path: Path) -> None:
@@ -1067,3 +1094,24 @@ def test_a_private_key_is_noted_with_its_own_uses() -> None:
     assert verify in public and sign not in public
     assert sign in private and verify not in private
     assert known_state.key_facts[7][:4] == known_state.key_facts[8][:4]
+
+
+@pytest.mark.parametrize("name", ["CKA_LABEL", "CKA_ID", "CKA_VALUE"])
+def test_a_direct_import_of_something_in_use_is_not_compared(tmp_path: Path, name: str) -> None:
+    """Another object of this process has the label, ID or value, which may be allowed once."""
+    wanted = _negotiated(ORDINARY, **({} if name == "CKA_VALUE" else {name: b"a"}))
+    other = _negotiated(ORDINARY if name == "CKA_VALUE" else bytes(range(1, 17)), CKA_SIGN=True)
+    for has_it in (True, False):
+        _another_process(tmp_path)
+        recipes.create_object(_Importer(), 1, wanted)  # type: ignore[arg-type]
+        _another_process(tmp_path)
+        if has_it:
+            attr = getattr(ck, name)
+            recipes.create_object(_Importer(), 1, other | {attr: wanted[attr]})  # type: ignore[arg-type]
+
+        def judge() -> bool:
+            with pytest.raises(rv.CkrAssertionError) as caught:
+                recipes.create_object(_Importer(broken=True), 1, wanted)  # type: ignore[arg-type]
+            return not is_clean_refusal(caught.value)
+
+        assert bool(_in_the_run(tmp_path, judge)) is not has_it

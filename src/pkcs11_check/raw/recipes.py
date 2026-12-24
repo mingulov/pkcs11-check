@@ -49,8 +49,10 @@ from .shared_objects import (
     is_ordinary,
     is_unobjectionable,
     looks_random,
+    note_given,
     note_object,
     note_refused_object,
+    was_given,
 )
 from .struct_evidence import observe_written_members
 from .types_std import (
@@ -714,7 +716,8 @@ def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: Templ
 
     A key that any module takes contradicts an earlier one of its kind. Everything else may be
     refused for its value, so only the very same object says something about it, and no token
-    object: that may exist.
+    object: that may exist. Nor does an object with a label, an ID or a value that this process
+    gave to another one, which may be there still.
     """
     if is_refusal(rv):
         note_refused_object(session, attrs)
@@ -727,6 +730,8 @@ def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: Templ
         if attrs.get(CKA_TOKEN) or not is_unobjectionable(attrs):
             others = (kind for kind in exc.unless_before if kind != asked)
             exc.unless_before = (*others, *(only if is_refusal(rv) else ()))
+        if was_given(attrs):
+            exc.unless_before = ()
         raise
     note_object(session, attrs)
 
@@ -762,6 +767,7 @@ def _note_key(
     ``policy`` says what it may be used for if ``templates`` do not: the size of a private
     key is in the template of its public key, but its uses are not.
     """
+    note_given(*templates)
     attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
     size: object = None
     for attr, bits in ((CKA_MODULUS_BITS, 1), (CKA_VALUE_LEN, 8)):

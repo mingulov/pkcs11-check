@@ -27,9 +27,11 @@ from .rv import OBJECT_REFUSED, OBJECT_TAKEN, Kind, ever_accepted, note_request
 from .types_std import (
     CKA_CHECK_VALUE,
     CKA_CLASS,
+    CKA_EC_POINT,
     CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
+    CKA_MODULUS,
     CKA_TOKEN,
     CKA_VALUE,
     CKK_AES_XTS,
@@ -49,6 +51,11 @@ _MOST_SIZES = 4
 _PUBLIC = (CKO_CERTIFICATE, CKO_DATA, CKO_PUBLIC_KEY)
 _WITH_PARITY = (CKK_DES, CKK_DES2, CKK_DES3)
 
+#: What a module may allow only once: names, and what an object is.
+_UNIQUE = (CKA_LABEL, CKA_ID, CKA_VALUE, CKA_MODULUS, CKA_EC_POINT)
+
+#: Hashes of the names and values that the objects of this process were given.
+_given: set[tuple[int, str]] = set()
 _told: set[Kind] = set()
 _told_sizes: dict[tuple[Any, ...], set[int]] = {}
 #: The file for the accepted objects of the token, if the run has a folder for it.
@@ -90,6 +97,7 @@ def _told_objects() -> list[str]:
 
 def forget_told_objects() -> None:
     """Test hook: behave like a new process."""
+    _given.clear()
     _told.clear()
     _told_sizes.clear()
 
@@ -98,6 +106,38 @@ def ordinary_value(size: int) -> bytes:
     """An unremarkable key of ``size`` bytes: no weak key, odd parity for DES."""
     seven = ((37 * i + 41) & 0xFE for i in range(size))
     return bytes(b | (1 - b.bit_count() % 2) for b in seven)
+
+
+def new_value(size: int) -> bytes:
+    """An unremarkable key of ``size`` bytes that no object has yet, unless it is very short."""
+    for _ in range(100):
+        value = bytes(b & 0xFE | (1 - (b & 0xFE).bit_count() % 2) for b in os.urandom(size))
+        if is_ordinary(value):
+            return value
+    return ordinary_value(size)
+
+
+def _names_and_values(attrs: Mapping[Any, Any]) -> set[tuple[int, str]]:
+    given = {int(attr): attrs[attr] for attr in _UNIQUE if attrs.get(attr)}
+    return {
+        (attr, hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest())
+        for attr, value in given.items()
+        if isinstance(value, str | bytes | bytearray)
+    }
+
+
+def note_given(*templates: Mapping[Any, Any] | None) -> None:
+    """The module made an object with ``templates``."""
+    for each in templates:
+        _given.update(_names_and_values(each or {}))
+
+
+def was_given(attrs: Mapping[Any, Any]) -> bool:
+    """Whether an object of this process got the label, the ID or the value of ``attrs``.
+
+    A module may allow them only once. The object may be gone by now; nobody keeps track.
+    """
+    return not _given.isdisjoint(_names_and_values(attrs))
 
 
 def looks_random(value: bytes) -> bool:
@@ -244,5 +284,5 @@ def find_object(session: int, attrs: Mapping[Any, Any]) -> dict[Any, Any] | None
     size = object_size(attrs)
     entry, its = min(found, key=lambda each: abs(int(each[0]["size"]) - size))
     if entry["secret"] is not None:
-        its[CKA_VALUE] = ordinary_value(entry["secret"])
+        its[CKA_VALUE] = new_value(entry["secret"])
     return its

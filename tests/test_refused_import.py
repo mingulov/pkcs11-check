@@ -25,6 +25,7 @@ from pkcs11_check._plugin_report_attach import (
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.shared_objects import new_value, ordinary_value
 from pkcs11_check.testcases import _import_negotiation as negotiation
 
 CLEAN_CODES = [int(code) for code in negotiation.IMPORT_STORAGE_SHAPE_REJECTS]
@@ -149,8 +150,8 @@ def test_a_module_that_refuses_only_one_value_gets_every_other_key(module: Any) 
     for _ in range(3):
         assert not getattr(_refused(rs, _key(weak)), "remembered")
         assert negotiation.create_object_negotiated(rs, _key(b"b" * 16)) > 0
-    # An ordinary key each time, and from the second time on the key accepted before.
-    assert len(fake.destroyed) == 5, "a key made only for a check must be destroyed"
+    # An ordinary key each time: it also shows that the module still takes keys.
+    assert len(fake.destroyed) == 3, "a key made only for a check must be destroyed"
 
 
 @pytest.mark.parametrize(
@@ -268,11 +269,13 @@ def test_a_form_that_works_is_found_and_reused(module: Any) -> None:
 
 def test_the_ordinary_key_has_odd_parity_and_is_not_weak() -> None:
     for size in (8, 16, 24, 32):
-        value = negotiation.ordinary_value(size)
-        assert len(value) == size and len(set(value)) > size // 2
-        assert all(byte.bit_count() % 2 for byte in value)
-    halves = negotiation.ordinary_value(24)
-    assert len({halves[:8], halves[8:16], halves[16:]}) == 3
+        values = [make(size) for make in (ordinary_value, new_value, new_value)]
+        for value in values:
+            assert len(value) == size and len(set(value)) > size // 2
+            assert all(byte.bit_count() % 2 for byte in value)
+            assert len({value[i : i + 8] for i in range(0, size, 8)}) == size // 8
+        assert len(set(values)) == 3
+    assert [len(new_value(size)) for size in range(8)] == list(range(8))
 
 
 @pytest.mark.parametrize("recipe", ["import_secret_key", "create_object"])
