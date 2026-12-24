@@ -229,8 +229,9 @@ class _LegacyPBECase:
     mechanism: int
     mechanism_name: str
     key_type: int
-    key_bits: int
     iv_len: int | None
+    #: Key length in bytes to ask for, where the standard lets the caller choose it.
+    template_length: int | None = None
 
     @property
     def mechanism_short_name(self) -> str:
@@ -238,22 +239,22 @@ class _LegacyPBECase:
 
 
 _LEGACY_PBE_CASES = (
-    _LegacyPBECase(CKM_PBE_MD2_DES_CBC, "CKM_PBE_MD2_DES_CBC", CKK_DES, 64, 8),
-    _LegacyPBECase(CKM_PBE_MD5_DES_CBC, "CKM_PBE_MD5_DES_CBC", CKK_DES, 64, 8),
-    _LegacyPBECase(CKM_PBE_MD5_CAST_CBC, "CKM_PBE_MD5_CAST_CBC", CKK_CAST, 40, 8),
-    _LegacyPBECase(CKM_PBE_MD5_CAST3_CBC, "CKM_PBE_MD5_CAST3_CBC", CKK_CAST3, 80, 8),
-    _LegacyPBECase(CKM_PBE_MD5_CAST128_CBC, "CKM_PBE_MD5_CAST128_CBC", CKK_CAST128, 128, 8),
+    _LegacyPBECase(CKM_PBE_MD2_DES_CBC, "CKM_PBE_MD2_DES_CBC", CKK_DES, 8),
+    _LegacyPBECase(CKM_PBE_MD5_DES_CBC, "CKM_PBE_MD5_DES_CBC", CKK_DES, 8),
+    _LegacyPBECase(CKM_PBE_MD5_CAST_CBC, "CKM_PBE_MD5_CAST_CBC", CKK_CAST, 8, 5),
+    _LegacyPBECase(CKM_PBE_MD5_CAST3_CBC, "CKM_PBE_MD5_CAST3_CBC", CKK_CAST3, 8, 8),
+    _LegacyPBECase(CKM_PBE_MD5_CAST128_CBC, "CKM_PBE_MD5_CAST128_CBC", CKK_CAST128, 8, 16),
     _LegacyPBECase(
         CKM_PBE_SHA1_CAST128_CBC,
         "CKM_PBE_SHA1_CAST128_CBC",
         CKK_CAST128,
-        128,
         8,
+        16,
     ),
-    _LegacyPBECase(CKM_PBE_SHA1_RC4_128, "CKM_PBE_SHA1_RC4_128", CKK_RC4, 128, None),
-    _LegacyPBECase(CKM_PBE_SHA1_RC4_40, "CKM_PBE_SHA1_RC4_40", CKK_RC4, 40, None),
-    _LegacyPBECase(CKM_PBE_SHA1_RC2_128_CBC, "CKM_PBE_SHA1_RC2_128_CBC", CKK_RC2, 128, 8),
-    _LegacyPBECase(CKM_PBE_SHA1_RC2_40_CBC, "CKM_PBE_SHA1_RC2_40_CBC", CKK_RC2, 40, 8),
+    _LegacyPBECase(CKM_PBE_SHA1_RC4_128, "CKM_PBE_SHA1_RC4_128", CKK_RC4, None),
+    _LegacyPBECase(CKM_PBE_SHA1_RC4_40, "CKM_PBE_SHA1_RC4_40", CKK_RC4, None),
+    _LegacyPBECase(CKM_PBE_SHA1_RC2_128_CBC, "CKM_PBE_SHA1_RC2_128_CBC", CKK_RC2, 8),
+    _LegacyPBECase(CKM_PBE_SHA1_RC2_40_CBC, "CKM_PBE_SHA1_RC2_40_CBC", CKK_RC2, 8),
 )
 
 
@@ -283,7 +284,6 @@ def _pbe_gen_key(
     rs: Any,
     mech_type: int,
     key_type: int,
-    key_bits: int,
     password: bytes,
     salt: bytes,
     iterations: int,
@@ -376,14 +376,13 @@ class TestLegacyPBEVariants:
             pytest.skip(f"{case.mechanism_name} not supported")
 
         extra_attrs: dict[int, Any] = {}
-        if case.key_type in {CKK_CAST, CKK_CAST3, CKK_CAST128, CKK_RC2, CKK_RC4}:
-            extra_attrs[CKA_VALUE_LEN] = case.key_bits // 8
+        if case.template_length is not None:
+            extra_attrs[CKA_VALUE_LEN] = case.template_length
 
         handle, mech = _pbe_gen_key(
             rs,
             case.mechanism,
             case.key_type,
-            case.key_bits,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -440,7 +439,6 @@ class TestPBESHA1DES3:
             rs,
             CKM_PBE_SHA1_DES3_EDE_CBC,
             CKK_DES3,
-            192,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -477,7 +475,6 @@ class TestPBESHA1DES3:
             rs,
             CKM_PBE_SHA1_DES3_EDE_CBC,
             CKK_DES3,
-            192,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -506,7 +503,6 @@ class TestPBESHA1DES3:
             rs,
             CKM_PBE_SHA1_DES3_EDE_CBC,
             CKK_DES3,
-            192,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -518,7 +514,6 @@ class TestPBESHA1DES3:
                 rs,
                 CKM_PBE_SHA1_DES3_EDE_CBC,
                 CKK_DES3,
-                192,
                 _PASSWORD,
                 _SALT,
                 _ITERATIONS,
@@ -563,7 +558,6 @@ class TestPBESHA1DES3:
             rs,
             CKM_PBE_SHA1_DES3_EDE_CBC,
             CKK_DES3,
-            192,
             _PASSWORD,
             b"\x00" * 8,
             _ITERATIONS,
@@ -575,7 +569,6 @@ class TestPBESHA1DES3:
                 rs,
                 CKM_PBE_SHA1_DES3_EDE_CBC,
                 CKK_DES3,
-                192,
                 _PASSWORD,
                 b"\xff" * 8,
                 _ITERATIONS,
@@ -620,7 +613,6 @@ class TestPBESHA1DES3:
             rs,
             CKM_PBE_SHA1_DES3_EDE_CBC,
             CKK_DES3,
-            192,
             b"PasswordAlpha",
             _SALT,
             _ITERATIONS,
@@ -632,7 +624,6 @@ class TestPBESHA1DES3:
                 rs,
                 CKM_PBE_SHA1_DES3_EDE_CBC,
                 CKK_DES3,
-                192,
                 b"PasswordBravo",
                 _SALT,
                 _ITERATIONS,
@@ -685,7 +676,6 @@ class TestPBESHA1DES2:
             rs,
             CKM_PBE_SHA1_DES2_EDE_CBC,
             CKK_DES2,
-            128,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -722,7 +712,6 @@ class TestPBESHA1DES2:
             rs,
             CKM_PBE_SHA1_DES2_EDE_CBC,
             CKK_DES2,
-            128,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -751,7 +740,6 @@ class TestPBESHA1DES2:
             rs,
             CKM_PBE_SHA1_DES2_EDE_CBC,
             CKK_DES2,
-            128,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -763,7 +751,6 @@ class TestPBESHA1DES2:
                 rs,
                 CKM_PBE_SHA1_DES2_EDE_CBC,
                 CKK_DES2,
-                128,
                 _PASSWORD,
                 _SALT,
                 _ITERATIONS,
@@ -808,7 +795,6 @@ class TestPBESHA1DES2:
             rs,
             CKM_PBE_SHA1_DES2_EDE_CBC,
             CKK_DES2,
-            128,
             b"PasswordAlpha",
             _SALT,
             _ITERATIONS,
@@ -820,7 +806,6 @@ class TestPBESHA1DES2:
                 rs,
                 CKM_PBE_SHA1_DES2_EDE_CBC,
                 CKK_DES2,
-                128,
                 b"PasswordBravo",
                 _SALT,
                 _ITERATIONS,
@@ -879,7 +864,6 @@ class TestPBASHA1:
             rs,
             CKM_PBA_SHA1_WITH_SHA1_HMAC,
             CKK_SHA_1_HMAC,
-            160,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -945,7 +929,6 @@ class TestPBASHA1:
             rs,
             CKM_PBA_SHA1_WITH_SHA1_HMAC,
             CKK_SHA_1_HMAC,
-            160,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -959,7 +942,6 @@ class TestPBASHA1:
                 rs,
                 CKM_PBA_SHA1_WITH_SHA1_HMAC,
                 CKK_SHA_1_HMAC,
-                160,
                 _PASSWORD,
                 _SALT,
                 _ITERATIONS,
@@ -1006,7 +988,6 @@ class TestPBASHA1:
             rs,
             CKM_PBA_SHA1_WITH_SHA1_HMAC,
             CKK_SHA_1_HMAC,
-            160,
             _PASSWORD,
             b"\x00" * 8,
             _ITERATIONS,
@@ -1020,7 +1001,6 @@ class TestPBASHA1:
                 rs,
                 CKM_PBA_SHA1_WITH_SHA1_HMAC,
                 CKK_SHA_1_HMAC,
-                160,
                 _PASSWORD,
                 b"\xff" * 8,
                 _ITERATIONS,

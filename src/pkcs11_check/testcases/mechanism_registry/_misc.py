@@ -284,12 +284,16 @@ def populate(registry: dict[int, MechConfig]) -> None:
     # CKM_PKCS5_PBKD2 is registered in _kdf.py -- not duplicated here.
     # ---------------------------------------------------------------------------
 
+    # The mechanism fixes the length of the key, or has a default for it (CAST).
+    _password = KeygenRecipe("fixed_length")
+
     registry[CKM_PBE_MD2_DES_CBC] = MechConfig(
         key_type=None,
         keygen_mech=None,
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: MD2 + DES-CBC key/IV derivation (PKCS#5 v1, obsolete)",
     )
@@ -300,6 +304,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: MD5 + DES-CBC key/IV derivation (PKCS#5 v1, deprecated)",
     )
@@ -310,6 +315,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: MD5 + CAST-CBC key/IV derivation",
     )
@@ -320,6 +326,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: MD5 + CAST3-CBC key/IV derivation",
     )
@@ -330,6 +337,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: MD5 + CAST128-CBC key/IV derivation (alias CKM_PBE_MD5_CAST5_CBC)",
     )
@@ -340,6 +348,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: SHA-1 + CAST128-CBC key/IV derivation (alias CKM_PBE_SHA1_CAST5_CBC)",
     )
@@ -350,6 +359,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: SHA-1 + RC4-128 key derivation (PKCS#12)",
     )
@@ -360,6 +370,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: SHA-1 + RC4-40 key derivation (PKCS#12)",
     )
@@ -372,6 +383,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         expected_flags=CKF_GENERATE,
         notes="PBE: SHA-1 + 3DES-EDE-CBC key/IV derivation (PKCS#12)",
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
     )
 
     registry[CKM_PBE_SHA1_DES2_EDE_CBC] = MechConfig(
@@ -382,6 +394,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         expected_flags=CKF_GENERATE,
         notes="PBE: SHA-1 + 2DES-EDE-CBC key/IV derivation (PKCS#12)",
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
     )
 
     registry[CKM_PBE_SHA1_RC2_128_CBC] = MechConfig(
@@ -390,6 +403,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: SHA-1 + RC2-128-CBC key/IV derivation (PKCS#12)",
     )
@@ -400,6 +414,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
         expected_flags=CKF_GENERATE,
         notes="PBE: SHA-1 + RC2-40-CBC key/IV derivation (PKCS#12)",
     )
@@ -412,6 +427,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         expected_flags=CKF_GENERATE,
         notes="PBA: SHA-1 HMAC key derivation (password-based authentication)",
         param_recipe=ParamRecipe("pbe"),
+        keygen_recipe=_password,
     )
 
     # ---------------------------------------------------------------------------
