@@ -266,15 +266,18 @@ Four answers say nothing about the reason: `CKR_FUNCTION_FAILED`, `CKR_GENERAL_E
 `CKR_DEVICE_ERROR` and every vendor-defined code (`gives_no_reason` in `raw/rv.py`). If no test
 judges the refusal of a valid request, all four have the same verdict: a failure if the module
 has accepted the same request in this run, also in another file, and an expected failure
-otherwise. A real limit has standard codes of its own, such as `CKR_DEVICE_MEMORY` or
+otherwise. The data in a mechanism parameter, such as an IV, are not compared, so a
+vendor-defined code for such a request stays an expected failure: it may mean an IV that was used
+before. A real limit has standard codes of its own, such as `CKR_DEVICE_MEMORY` or
 `CKR_SESSION_COUNT`. This is not the question whether another route is worth a try, which
 `is_refusal` answers.
 
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
 the same other route as after a standard refusal, such as a generated key after a refused
 import, or ends as an expected failure that names the code. It is no reason for a skip, and the
-appendix of the report counts these codes for each function. Where the standard asks for one certain code, a vendor-defined one is an
-expected failure as well: it neither excuses a wrong result nor proves one. Call
+appendix of the report counts these codes for each function. Where the standard asks for one
+certain code, a vendor-defined one is an expected failure as well: it neither excuses a wrong
+result nor proves one. Call
 `classify_rv_validity_or_none` (`testcases/_copy_mutability.py`) before such an assertion, and
 wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_signature_policy.py`).
 This does not hold for `CKR_BUFFER_TOO_SMALL`, `CKR_NO_EVENT` and `CKR_USER_ALREADY_LOGGED_IN`:
