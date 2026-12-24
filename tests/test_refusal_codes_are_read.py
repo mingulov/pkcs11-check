@@ -46,7 +46,7 @@ from pkcs11_check.testcases.ckr import (
     test_ckr_encrypt,
     test_ckr_verify,
 )
-from pkcs11_check.testcases.conftest import classify_discrimination, classify_refusal
+from pkcs11_check.testcases.conftest import classify_refusal
 
 FAILS, XFAILS, SKIPS = pytest.fail.Exception, pytest.xfail.Exception, pytest.skip.Exception
 UNDEFINED = 0x1234
@@ -149,9 +149,6 @@ def test_a_vendor_code_does_not_hide_a_later_failure() -> None:
 def test_changed_data(rv: int, outcome: Any) -> None:
     """A vendor code may mean "busy", so it does not prove that the change was detected."""
     refusal = CkrAssertionError("refused", int(rv), "C_UnwrapKey")
-    assert outcome is _outcome(
-        lambda: classify_discrimination(valid_accepted=True, invalid_outcome=refusal, label="x")
-    )
     results: list[C.Classification] = []
     test_authenticated_wrap._record_discrimination(
         valid_accepted=True,

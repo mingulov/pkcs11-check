@@ -31,7 +31,7 @@ from tests._fake_token import FakeToken
 NO_SKIP_OR_XFAIL = True
 VENDOR = 0x80000010
 #: A vendor code may use all bits of a CK_ULONG, which has 64 of them on most systems.
-VENDOR_CODES = [VENDOR] + ([0x180000001] if ck.CK_ULONG(-1).value > 0xFFFFFFFF else [])
+VENDOR_CODES = [VENDOR] + ([0x180000001] if ctypes.sizeof(ck.CK_ULONG) > 4 else [])
 UNDEFINED = 0x1234
 
 
