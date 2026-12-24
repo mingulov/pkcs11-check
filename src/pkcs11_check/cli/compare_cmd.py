@@ -11,6 +11,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from pkcs11_check.core._json_input import read_json_object
 from pkcs11_check.core.quality_audit import compare_mechanism_coverage_states
 
 console = Console()
@@ -149,19 +150,19 @@ def compare_results_command(
         raise typer.Exit(code=1)
 
 
+def _input_error(reason: str) -> NoReturn:
+    console.print(f"[red]Error:[/red] {escape(reason)}", soft_wrap=True)
+    raise typer.Exit(code=2)
+
+
 def _load_coverage_payload(path: Path) -> tuple[Path, Mapping[str, Any]]:
     coverage_path = path / "coverage.json" if path.is_dir() else path
     if not coverage_path.exists():
-        console.print(f"[red]Error:[/red] coverage artifact not found: {coverage_path}")
-        raise typer.Exit(code=2)
+        _input_error(f"coverage artifact not found: {coverage_path}")
     try:
-        payload = json.loads(coverage_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        console.print(f"[red]Error:[/red] invalid JSON in {coverage_path}: {exc}")
-        raise typer.Exit(code=2) from exc
-    if not isinstance(payload, Mapping):
-        console.print(f"[red]Error:[/red] coverage artifact is not a JSON object: {coverage_path}")
-        raise typer.Exit(code=2)
+        payload = read_json_object(coverage_path)
+    except ValueError as exc:
+        _input_error(str(exc))
 
     embedded = payload.get("coverage")
     if isinstance(embedded, Mapping):
@@ -169,8 +170,7 @@ def _load_coverage_payload(path: Path) -> tuple[Path, Mapping[str, Any]]:
     if isinstance(payload.get("mechanism_coverage"), Mapping):
         return coverage_path, payload
 
-    console.print(f"[red]Error:[/red] no mechanism_coverage found in {coverage_path}")
-    raise typer.Exit(code=2)
+    _input_error(f"no mechanism_coverage found in {coverage_path}")
 
 
 def _print_summary(comparison: Mapping[str, Any]) -> None:

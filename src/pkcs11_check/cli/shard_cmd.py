@@ -230,9 +230,13 @@ def shard_units_command(
         durations = None
         if prior_results is not None:
             if not prior_results.exists():
-                console.print(f"[red]Error:[/red] --prior-results not found: {prior_results}")
+                typer.echo(f"Error: --prior-results not found: {prior_results}", err=True)
                 raise typer.Exit(code=2)
-            durations = duration_by_unit_from_results(prior_results)
+            try:
+                durations = duration_by_unit_from_results(prior_results)
+            except ValueError as exc:
+                typer.echo(f"Error: --prior-results: {exc}", err=True)
+                raise typer.Exit(code=2) from exc
         groups = plan_shards(units, shards, duration_by_unit=durations)
 
     if output_format == "json":
