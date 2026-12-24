@@ -490,6 +490,35 @@ def test_a_later_fault_keeps_its_own_verdict() -> None:
     assert _run(body).outcome == "failed"
 
 
+@pytest.mark.parametrize("own_verdict", [False, True], ids=["raises", "own-verdict"])
+@pytest.mark.parametrize(
+    ("reason", "outcome", "expected_failure"),
+    [("wrong_result", "failed", False), ("honest_deviation", "skipped", True)],
+)
+def test_what_was_found_before_the_refused_write_stays(
+    reason: str, outcome: str, expected_failure: bool, own_verdict: bool
+) -> None:
+    """Only the verdict about the refusal itself gives way to the skip."""
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+
+    def body() -> None:
+        C.record_as(reason, label="a digest", summary="found before the write", actual=OK)
+        try:
+            create_object(token.raw, sh, _data(True))
+        except CkrAssertionError as exc:
+            if not own_verdict:
+                raise
+            C.classify("not_operational", label="token object", actual=exc.rv)
+
+    report = _run(body)
+    assert (report.outcome, hasattr(report, "wasxfail")) == (outcome, expected_failure)
+    assert "found before the write" in (report.wasxfail if expected_failure else report.longrepr)
+    assert [record.reason for record in C.get_records()] == [reason]
+    (attached,) = [value for key, value in report.user_properties if key == "pkcs11_classification"]
+    assert [record["reason"] for record in attached] == [reason]
+
+
 def test_a_shared_fixture_that_failed_skips_every_test() -> None:
     """pytest raises the same exception again for each test that uses the fixture."""
     token = Token()
