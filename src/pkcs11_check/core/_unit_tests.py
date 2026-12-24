@@ -22,6 +22,7 @@ from pkcs11_check.core._unit_details import (
     _merge_supplemental_special_details,
     supplemental_counts,
 )
+from pkcs11_check.core.child_progress import is_started_test
 from pkcs11_check.core.crash_codes import is_crash_returncode
 from pkcs11_check.core.report_log import iter_report_log_records
 
@@ -89,7 +90,7 @@ def session_cut_off(state: FileRunState, state_file: Path, unit: str, returncode
 def tests_with_a_result(state: FileRunState, state_file: Path, unit: str) -> set[str]:
     """Return the tests of the unit's file that started or have a result of their own.
 
-    A test counts as soon as one phase of it has a report, as in a shard receipt.
+    A test counts as soon as it has started, as in a shard receipt.
     """
     file_key = _unit_file_key(unit)
     found: set[str] = set()
@@ -100,7 +101,7 @@ def tests_with_a_result(state: FileRunState, state_file: Path, unit: str) -> set
         found.update(
             name_in_file(str(record.get("nodeid", "")))
             for record in _records_of(state, state_file, result.target)
-            if record.get("$report_type") == "TestReport"
+            if is_started_test(record)
         )
     return found
 
@@ -172,8 +173,10 @@ def culprit_entries(
     captured = {k: v for k, v in (("stdout", stdout), ("stderr", stderr)) if v.strip()}
     own = stderr.strip() or stdout.strip() or f"confirmation exited with code {returncode}"
     if alone == died:
-        again = "The test timed out again when it ran alone.\n" if died == "timeout" else ""
-        return [{**entry, "longrepr": f"{again}{own}", **captured}]
+        verb, noun = _DEATH[died]
+        again = f"The test {verb} again when it ran alone.\n"
+        original = f"\nOriginal {noun} detail of the file-level run: {output}"
+        return [{**entry, "longrepr": f"{again}{own}{original}", **captured}]
     if not verified:
         how, result = "incomplete", f"its confirmation ended early with exit code {returncode}"
     elif alone == "timeout":

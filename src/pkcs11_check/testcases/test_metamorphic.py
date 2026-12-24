@@ -54,7 +54,10 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    require_rejected,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
@@ -155,7 +158,11 @@ class TestRoundTripInvariants:
             except AssertionError as exc:
                 signature_rejected_or_xfail(exc, "RSA wrong-data metamorphic verification")
                 return
-            assert result is False
+            require_rejected(
+                result,
+                what="a signature over changed data",
+                mechanism="CKM_SHA256_RSA_PKCS",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import RawECPointFamily, read_raw_ec_point_or_xfail
+from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -235,7 +236,11 @@ class TestEdDSASignVerify:
         sig = _sign_eddsa(rs, priv, b"original data")
 
         result = _verify_eddsa(rs, pub, b"tampered data", sig)
-        assert result is False
+        require_rejected(
+            result,
+            what="a signature over changed data",
+            mechanism="CKM_EDDSA",
+        )
 
     def test_signature_length(self, p11_raw_session: Any, ed25519_keypair: tuple[int, int]) -> None:
         """Ed25519 signatures are always exactly 64 bytes."""
@@ -414,7 +419,11 @@ class TestEd448:
         pub, priv = ed448_keypair
         sig = _sign_eddsa(rs, priv, b"original data")
         result = _verify_eddsa(rs, pub, b"tampered data", sig)
-        assert result is False
+        require_rejected(
+            result,
+            what="a signature over changed data",
+            mechanism="CKM_EDDSA",
+        )
 
     def test_signature_length(self, p11_raw_session: Any, ed448_keypair: tuple[int, int]) -> None:
         """Ed448 signatures are always exactly 114 bytes."""

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, xfail_as
+from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
@@ -255,8 +256,23 @@ def _message_verify(
     # Preserve the primary verify CK_RV when both the message operation and Final
     # reject.  The operation result is the evidence for this test; Final must not
     # overwrite it with a secondary lifecycle error.
+    _fail_if_valid_signature_rejected(rv, operation="C_VerifyMessage")
     _handle_message_rv(rv, "C_VerifyMessage", advertised=True)
     return False
+
+
+def _fail_if_valid_signature_rejected(rv: int, *, operation: str) -> None:
+    """The callers give a correct signature: calling it invalid is a wrong result."""
+    if rv in SIGNATURE_REJECT_RVS:
+        classify(
+            "wrong_result",
+            kind="crypto",
+            label=f"{operation}:valid-signature",
+            operation=operation,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{operation} rejected a valid signature ({ckr_name(rv)})",
+        )
 
 
 def _message_verify_rejection(rv: int, *, operation: str) -> bool:
@@ -268,7 +284,43 @@ def _message_verify_rejection(rv: int, *, operation: str) -> bool:
             actual=rv,
             summary=(f"{operation} rejected wrong signature with non-clean CKR: {ckr_name(rv)}"),
         )
-    return rv not in SIGNATURE_REJECT_RVS
+    if rv == CKR_OK:
+        return True
+    if rv not in SIGNATURE_REJECT_RVS:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle" if is_standard_ckr(rv) else "metadata",
+            label=f"{operation}:wrong-signature",
+            operation=operation,
+            expected=CKR_SIGNATURE_INVALID,
+            actual=rv,
+            summary=f"{operation} answered a wrong signature with {ckr_name(rv)}",
+        )
+    return False
+
+
+def _assert_signature_rejected(accepted: bool, *, operation: str) -> None:
+    if accepted:
+        classify(
+            "accepted_invalid",
+            kind="crypto",
+            label=f"{operation}:wrong-signature",
+            operation=operation,
+            mechanism="CKM_SHA256_RSA_PKCS",
+            summary=f"{operation} accepted a wrong signature",
+        )
+
+
+def _assert_signature_verifies(verified: bool, *, made_by: str) -> None:
+    if not verified:
+        classify(
+            "self_contradiction",
+            kind="crypto",
+            label=f"{made_by}:signature",
+            operation="C_Verify",
+            mechanism="CKM_SHA256_RSA_PKCS",
+            summary=f"the signature that {made_by} made does not verify with C_Verify",
+        )
 
 
 def _message_sign_multipart(
@@ -357,6 +409,7 @@ def _message_verify_multipart(
     if not expect_valid:
         return _message_verify_rejection(message_rv, operation="C_VerifyMessageNext")
     # Preserve a primary signature/setup rejection if Final also returns an error.
+    _fail_if_valid_signature_rejected(message_rv, operation="C_VerifyMessageNext")
     _handle_message_rv(message_rv, "C_VerifyMessageNext", advertised=True)
     return False
 
@@ -721,7 +774,10 @@ class TestMessageSignVerify:
         data = b"cross-verify sign data payload"
         try:
             sig = _message_sign(rs, priv, CKM_SHA256_RSA_PKCS, data)
-            assert verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
+            _assert_signature_verifies(
+                verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig),
+                made_by="C_SignMessage",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -745,8 +801,11 @@ class TestMessageSignVerify:
                 rs, priv, CKM_SHA256_RSA_PKCS, [b"part one ", b"part two ", b"part three"]
             )
             assert len(sig) == 256
-            assert verify_single(
-                rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"part one part two part three", sig
+            _assert_signature_verifies(
+                verify_single(
+                    rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"part one part two part three", sig
+                ),
+                made_by="C_SignMessageNext",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -772,7 +831,7 @@ class TestMessageSignVerify:
             result = _message_verify(
                 rs, pub, CKM_SHA256_RSA_PKCS, data, bad_sig, expect_valid=False
             )
-            assert result is False
+            _assert_signature_rejected(result, operation="C_VerifyMessage")
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -817,17 +876,10 @@ class TestMessageSignVerify:
         try:
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(parts))
             bad_signature = bytes([signature[0] ^ 0x01]) + signature[1:]
-            assert (
-                _message_verify_multipart(
-                    rs,
-                    pub,
-                    CKM_SHA256_RSA_PKCS,
-                    parts,
-                    bad_signature,
-                    expect_valid=False,
-                )
-                is False
+            result = _message_verify_multipart(
+                rs, pub, CKM_SHA256_RSA_PKCS, parts, bad_signature, expect_valid=False
             )
+            _assert_signature_rejected(result, operation="C_VerifyMessageNext")
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

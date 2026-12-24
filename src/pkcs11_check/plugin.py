@@ -236,6 +236,7 @@ from pkcs11_check._vector_effect import p11_vector as p11_vector
 from pkcs11_check._vector_effect import (
     pytest_runtest_makereport_vectors as pytest_runtest_makereport_vectors,
 )
+from pkcs11_check.core import child_progress
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
 from pkcs11_check.core.disabled_baseline import format_unresolved_moves
 from pkcs11_check.core.moved_tests import MovedTestsError
@@ -384,6 +385,8 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     self-exit there would skip results.json assembly and produce no output at all.
     """
     if not os.environ.get(UNIT_CHILD_ENV):
+        if settings.method == "thread" and settings.timeout > 0:
+            child_progress.note_timeout_exit(settings.timeout)
         return None
     timer = threading.Timer(settings.timeout, _on_timeout_expired, (item,))
     timer.name = f"pkcs11-check-timeout:{item.nodeid}"
@@ -634,6 +637,8 @@ def register_cli_vendor_mechanisms(specs: list[str] | None) -> dict[int, str]:
 def pytest_configure(config: pytest.Config) -> None:
     """Register pkcs11-check custom markers and per-session stash state."""
     from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
+
+    child_progress.begin()
 
     if profile_user_fixture_enabled(config):
         config.option.showlocals = False
@@ -1063,12 +1068,19 @@ def pytest_runtest_logstart(nodeid: str, location: Any) -> None:
     from pkcs11_check.core.process_observation import set_active_item
 
     set_active_item(nodeid)
+    child_progress.note_test(nodeid)
 
 
 def pytest_runtest_logfinish(nodeid: str, location: Any) -> None:
     from pkcs11_check.core.process_observation import set_active_item
 
     set_active_item(None)
+    child_progress.note_test(None)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config: pytest.Config) -> None:
+    child_progress.end()
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:

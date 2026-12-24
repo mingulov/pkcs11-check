@@ -64,7 +64,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER, parse_raw_dss_or_classify
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import require_rejected, signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import (
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -99,14 +99,16 @@ _SIGN_MECHANISM_NAMES = {
 }
 
 
-def _assert_invalid_signature_rejected(call_verify: Callable[[], bool], label: str) -> None:
+def _assert_invalid_signature_rejected(
+    call_verify: Callable[[], bool], label: str, mechanism: str
+) -> None:
     """Assert invalid signature input is rejected, allowing non-clean CKR xfails."""
     try:
         accepted = call_verify()
     except AssertionError as exc:
         signature_rejected_or_xfail(exc, label)
         return
-    assert accepted is False
+    require_rejected(accepted, what=f"the input of {label}", mechanism=mechanism)
 
 
 def _require_sign_mechanism(rs: Any, mechanism: Any) -> str:
@@ -205,6 +207,7 @@ class TestRSASignature:
                     sig,
                 ),
                 "RSA wrong-data verification",
+                "CKM_SHA256_RSA_PKCS",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -327,6 +330,7 @@ class TestECDSASignature:
             _assert_invalid_signature_rejected(
                 lambda: verify_single(rs.raw, rs.sh, pub, CKM_ECDSA, wrong_digest, sig),
                 "ECDSA wrong-digest verification",
+                "CKM_ECDSA",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)

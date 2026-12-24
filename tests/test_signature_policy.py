@@ -88,7 +88,7 @@ def test_metamorphic_wrong_data_acceptance_is_hard_failure(
         lambda *_args, **_kwargs: True,
     )
 
-    with pytest.raises(AssertionError):
+    with pytest.raises(pytest.fail.Exception, match="accepted a signature over changed data"):
         test_metamorphic.TestRoundTripInvariants().test_rsa_wrong_data_verify_fails(rs)
 
 

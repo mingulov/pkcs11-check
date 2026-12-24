@@ -142,6 +142,13 @@ def _run_digest_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     state_bytes_buf = _byte_array(state_bytes)
     print(f"STATE_SAVED:{len(state_bytes)}")
 
+    # Change the state, so that a restore which does nothing shows in the result.
+    discarded = _byte_array(b"discarded by the restore")
+    rv = raw.C_DigestUpdate(sh, discarded, c_ulong(len(discarded)))
+    if rv != CKR_OK:
+        print(f"CKR:DigestUpdate_discarded:0x{rv:08x}")
+        return
+
     # Restore state on the same session
     rv = raw.C_SetOperationState(
         sh,
@@ -384,6 +391,17 @@ def _run_encrypt_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     state_bytes = bytes(state_buf[: state_len.value])
     state_bytes_buf = _byte_array(state_bytes)
     print(f"STATE_SAVED:{len(state_bytes)}")
+
+    # Change the state, so that a restore which does nothing shows in the result.
+    discarded = _byte_array(b"discarded-block!")  # 16 bytes
+    discarded_len = c_ulong(32)
+    discarded_out = (c_ubyte * 32)()
+    rv = raw.C_EncryptUpdate(
+        sh, discarded, c_ulong(len(discarded)), discarded_out, byref(discarded_len)
+    )
+    if rv != CKR_OK:
+        print(f"CKR:EncryptUpdate_discarded:0x{rv:08x}")
+        return
 
     # Restore state on the same session, supplying the encryption key handle
     rv = raw.C_SetOperationState(
