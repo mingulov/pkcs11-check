@@ -14,7 +14,8 @@ Settings and the start of a run:
 
 - All settings are checked once, before the module is loaded. An impossible
   value, an unknown key or a broken `pkcs11_check.toml` is one line and exit
-  code 2. A setup that ran with a wrong value now stops.
+  code 2, also in `list-tests` and `plan-shards`. A setup that ran with a wrong
+  value now stops.
 - `P11TEST_ISOLATION`, `P11TEST_RESUME`, `P11TEST_STOP_ON_FAILURE`,
   `P11TEST_STATE_FILE`, `P11TEST_POLICY_FILE` and
   `P11TEST_MAX_CRASHES_PER_FILE`, and their keys in the file, now work. Before,
@@ -22,15 +23,20 @@ Settings and the start of a run:
 - An unknown `P11TEST_` variable gets a warning.
 - `--recover-cmd` with `--recover-mode off` is refused.
   With key injection, `--wrap-key-source configured` needs a label or a handle.
-- The PIN (option, variable or file) is tried once before the run. A wrong or
-  locked PIN, or a token that is not initialized, ends the run with exit code 2.
+- The user PIN (option, variable or file) is tried once before the run. A
+  wrong, locked, expired or never set PIN, or a token that is not initialized,
+  ends the run with exit code 2.
+- The SO PIN is tried once too, if you give one and a selected file can use it.
+  A wrong or locked SO PIN ends the run with exit code 2, not with skipped
+  tests.
 - `--module` with a bare file name loads that file in every process.
 
 Runs without a user PIN, on a token that requires a login:
 
 - `test` and `doctor` say so once. A test that ends with
-  `CKR_USER_NOT_LOGGED_IN` is skipped, not failed. Tests about the login state
-  keep their verdicts. Set the PIN to run the rest.
+  `CKR_USER_NOT_LOGGED_IN` is skipped, not failed, unless the module did the
+  same without a login earlier in the run. Tests about the login state keep
+  their verdicts. Set the PIN to run the rest.
 
 Exit codes:
 
@@ -72,8 +78,10 @@ read the code:
 
 Now a failure:
 
-- `CKR_DEVICE_ERROR` or `CKR_GENERAL_ERROR` for a request that the module
-  accepted earlier in the run.
+- `CKR_FUNCTION_FAILED`, `CKR_DEVICE_ERROR`, `CKR_GENERAL_ERROR` or a
+  vendor-defined code for a request that the module accepted earlier in the
+  run. These codes give no reason. For a request that never worked, they are
+  an xfail.
 - `CKR_OBJECT_HANDLE_INVALID` for a key just made, and
   `CKR_BUFFER_TOO_SMALL` for a buffer of the length the module reported.
 - A wrong result or an unreported refusal that security, `ckr`, certificate
@@ -98,6 +106,7 @@ Now a failure:
 - `CKR_OK` for an output buffer that is too small for the output.
 - An accepted wrong signature, MAC or changed data. RSA-OAEP decryption with
   the wrong key that returns `CKR_OK`.
+- An accepted Ed25519 edge case that satisfies no verification equation.
 - Changed data refused with an undefined code.
 - An IV used twice under one key, or changed fixed IV bits.
 - A wrong PIN that logs in. A login state that does not match the answer of
@@ -126,6 +135,8 @@ Now an expected failure (xfail):
 - `CKR_KEY_FUNCTION_NOT_PERMITTED` for a key that the module generated, if it
   never accepted that use. It stays a failure for other keys.
 - A refused key import. The run prints how many imports were refused.
+- A certificate refused for its size or for lack of memory, whether the test
+  wants it accepted or not.
 - A refused multi-part update or start in the output-buffer checks.
 - A valid ML-KEM key or ciphertext that is refused.
 - A mechanism flag, key size or `CKF_RNG` flag that could not be confirmed.
@@ -234,6 +245,8 @@ Which tests run:
   seconds.
 - A test process that cannot finish a probe says where it stopped: a call that
   did not return, a process that did not end, or a setup (`probe_incomplete`).
+- A module still busy with gigabytes of data at the time limit is
+  `probe_incomplete`, not hung. It is still a failure.
 - A crash that needs earlier calls in the same process is now found in the
   HKDF vectors. A file at its crash limit runs the rest test by test when the
   crashes do not repeat alone.
