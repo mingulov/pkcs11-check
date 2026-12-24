@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 from collections.abc import Iterator
 from typing import Any
@@ -113,6 +114,82 @@ def test_the_answer_to_an_edge_case_is_counted_and_not_judged(
 
     assert test_cctv_ed25519._answers == {999: (frozenset({"low_order_R"}), answer)}
     assert not get_notes()
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_a_signature_that_fits_no_equation_must_be_refused(
+    monkeypatch: pytest.MonkeyPatch, answer: bool
+) -> None:
+    _answer_every_signature(monkeypatch, answer)
+    monkeypatch.setattr(test_cctv_ed25519, "_answers", {})
+    vector = _vec(["low_order_R", "non_canonical_R", "reencoded_k"])
+
+    if answer:
+        with pytest.raises(pytest.fail.Exception, match="neither with nor without the cofactor"):
+            test_cctv_ed25519.test_ed25519_cctv(vector, _EdDsaSession(), None)
+    else:
+        test_cctv_ed25519.test_ed25519_cctv(vector, _EdDsaSession(), None)
+
+    assert not test_cctv_ed25519._answers
+
+
+_P = 2**255 - 19
+_ORDER = 2**252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, -1, _P) % _P
+_Point = tuple[int, int]
+
+
+def _decode(data: bytes) -> _Point:
+    """The point of an encoding, canonical or not."""
+    number = int.from_bytes(data, "little")
+    sign, y = number >> 255, (number & ((1 << 255) - 1)) % _P
+    square = (y * y - 1) * pow(_D * y * y + 1, -1, _P) % _P
+    x = pow(square, (_P + 3) // 8, _P)
+    if (x * x - square) % _P:
+        x = x * pow(2, (_P - 1) // 4, _P) % _P
+    assert (x * x - square) % _P == 0
+    return (-x % _P if x & 1 != sign else x), y
+
+
+def _add(one: _Point, two: _Point) -> _Point:
+    (a, b), (c, d) = one, two
+    t = _D * a * b * c * d % _P
+    return (
+        (a * d + b * c) * pow(1 + t, -1, _P) % _P,
+        (b * d + a * c) * pow(1 - t, -1, _P) % _P,
+    )
+
+
+def _times(number: int, point: _Point) -> _Point:
+    result = (0, 1)
+    while number:
+        if number & 1:
+            result = _add(result, point)
+        point = _add(point, point)
+        number >>= 1
+    return result
+
+
+def _fits_with_the_cofactor(vector: dict[str, Any]) -> bool:
+    """8*S*B == 8*R + 8*k*A (RFC 8032, 5.1.7). It holds wherever the one without 8 does."""
+    key, signature = bytes.fromhex(vector["key"]), bytes.fromhex(vector["sig"])
+    digest = hashlib.sha512(signature[:32] + key + vector["msg"].encode()).digest()
+    k = int.from_bytes(digest, "little") % _ORDER
+    base = _decode((4 * pow(5, -1, _P) % _P).to_bytes(32, "little"))
+    left = _times(8 * int.from_bytes(signature[32:], "little"), base)
+    right = _add(_decode(signature[:32]), _times(k, _decode(key)))
+    return left == _times(8, right)
+
+
+def test_the_flags_name_exactly_the_signatures_that_fit_no_equation() -> None:
+    vectors = [v for v in test_cctv_ed25519._vectors if "reencoded_k" in (v["flags"] or [])]
+    if not vectors:
+        pytest.skip("vector data not fetched: cctv/ed25519")
+    others = [v for v in test_cctv_ed25519._vectors if v["number"] < 40 and v not in vectors]
+
+    for vector in vectors + others:
+        wrong = test_cctv_ed25519._fits_no_equation(frozenset(vector["flags"] or []))
+        assert _fits_with_the_cofactor(vector) is not wrong, vector["number"]
 
 
 @pytest.mark.parametrize(

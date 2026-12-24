@@ -12,8 +12,14 @@ attack-focused edge cases from the CCTV project.
 The flags of a vector name its edge cases. The vector without flags is an ordinary valid
 signature, so it has to verify. For the others the CCTV description gives no single answer:
 RFC 8032 and FIPS 186-5 refuse non-canonical points and allow both answers where the low-order
-parts do not cancel out, ZIP215 accepts all of them, and other rules lie between. What the
-module does with them is its policy: it is counted and reported once, and it is no verdict.
+parts do not cancel out, ZIP215 accepts both, and other rules lie between. What the module does
+with them is its policy: it is counted and reported once, and it is no verdict.
+
+Some of the vectors with a non-canonical R are different: they were signed as if R had its
+canonical encoding. The hash covers the bytes of R as they are, so these signatures fit neither
+the equation without the cofactor nor the one with it. No rule accepts them, ZIP215 included, and
+a module that does verifies a signature that is wrong. (The same trick with a non-canonical key
+does not show: such a key has a low order, and the equation with the cofactor holds anyway.)
 
 Source: https://github.com/C2SP/CCTV/tree/main/ed25519
 """
@@ -129,6 +135,11 @@ _GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
 )
 
 
+def _fits_no_equation(flags: frozenset[str]) -> bool:
+    """Whether the signature is wrong by every rule, see the start of this file."""
+    return {"non_canonical_R", "reencoded_k"} <= flags and "low_order_A" not in flags
+
+
 def observed_policy(answers: dict[int, tuple[frozenset[str], bool]]) -> str:
     """The answers to the vectors with flags in one sentence. It names no known policy."""
     left = list(answers.values())
@@ -163,9 +174,23 @@ def _report_policy() -> Iterator[None]:
 
 
 def _judge_answer(vec: dict[str, Any], accepted: bool) -> None:
-    """The vector without flags must verify; the answer to any other one is only counted."""
+    """Judge the vectors that have one right answer; the answer to any other one is counted."""
     flags = frozenset(vec.get("flags") or [])
-    if flags:
+    if _fits_no_equation(flags):
+        if accepted:
+            fail_as(
+                "accepted_invalid",
+                kind="crypto",
+                label=f"CCTV Ed25519 vector {vec['number']}",
+                operation="C_Verify",
+                mechanism="CKM_EDDSA",
+                expected=CKR_SIGNATURE_INVALID,
+                actual=CKR_OK,
+                summary=f"CCTV Ed25519 vector {vec['number']}: C_Verify accepted a signature "
+                "that fits the equation of RFC 8032 neither with nor without the cofactor; it "
+                "was made for another encoding of R",
+            )
+    elif flags:
         _answers[vec["number"]] = (flags, accepted)
     elif not accepted:
         fail_as(
