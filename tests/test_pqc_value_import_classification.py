@@ -135,9 +135,12 @@ class _Module:
         return int(CKR_OK if self._works(self.objects[key]) else CKR_KEY_SIZE_RANGE)
 
     def C_Sign(self, _sh: int, _data: Any, _size: int, out: Any, size: Any) -> int:
-        return self._output(out, size, bytes([_OWNER]) * 8)
+        self.output = 7 if self.behaviour == "short output" else 8
+        return self._output(out, size, bytes([_OWNER]) * self.output)
 
     def C_VerifyInit(self, _sh: int, _mechanism: Any, key: int) -> int:
+        if self.behaviour == "short output":
+            return int(CKR_DEVICE_ERROR)
         found = self.objects[key]
         self.verifier = self._works(found)
         if self.behaviour == "says invalid":
@@ -168,7 +171,8 @@ class _Module:
         if out is None:
             size._obj.value = 4
             return int(CKR_BUFFER_TOO_SMALL)
-        self._output(out, size, bytes([found["ps"]]) * 4)
+        short = self.behaviour == "short output"
+        self._output(out, size, bytes([found["ps"]]) * (3 if short else 4))
         return self._new(handle, value=bytes([_OWNER]) * 32)
 
     def C_DecapsulateKey(
@@ -183,6 +187,8 @@ class _Module:
         handle: Any,
     ) -> int:
         found = self.objects[key]
+        if self.behaviour == "short output":
+            return int(CKR_ENCRYPTED_DATA_LEN_RANGE)
         if not self._works(found):
             return int(CKR_KEY_SIZE_RANGE)
         if ciphertext[0] != found["ps"]:
@@ -201,6 +207,8 @@ def _run(
 ) -> _Module:
     module = _Module(behaviour)
     monkeypatch.setattr(subject, "_KEYS", _keys(family))
+    size = 4 if family == "ML-KEM" else 8
+    monkeypatch.setattr(probe_module, "_OUTPUT_BYTES", {(family, 1): size})
 
     def run_probe(name: str, params: dict[str, Any], **_kwargs: Any) -> ProbeResult:
         assert name == "pqc_import"
@@ -290,6 +298,25 @@ def test_a_control_decapsulation_that_differs_fails(monkeypatch: pytest.MonkeyPa
     with pytest.raises(_FAIL):
         _run(monkeypatch, "ML-KEM", "private", "short", "control decapsulates wrongly")
     assert classification.get_records()[-1].reason == "wrong_result"
+
+
+@_FAMILIES
+@_CLASSES
+def test_a_control_output_of_a_wrong_length_fails(
+    monkeypatch: pytest.MonkeyPatch, family: str, object_class: str
+) -> None:
+    """The module then refuses its own output. That is no inability to use the key."""
+    with pytest.raises(_FAIL):
+        _run(monkeypatch, family, object_class, "short", "short output")
+    record = classification.get_records()[-1]
+    assert (record.reason, record.kind) == ("wrong_result", "crypto")
+    assert record.operation == ("C_EncapsulateKey" if family == "ML-KEM" else "C_Sign")
+
+
+def test_the_output_length_of_every_packaged_set_is_known() -> None:
+    keys = subject._load_keys()
+    sets = {(subject._family(name), parameter_set) for name, (parameter_set, _) in keys.items()}
+    assert sets <= set(probe_module._OUTPUT_BYTES)
 
 
 @_FAMILIES

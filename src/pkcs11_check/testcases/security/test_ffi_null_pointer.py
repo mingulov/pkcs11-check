@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.types_std import (
     CKA_UNWRAP,
     CKR_AEAD_DECRYPT_FAILED,
@@ -34,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_INVALID,
     CKR_PIN_LEN_RANGE,
@@ -399,6 +401,18 @@ class TestNullPinBuffer:
         )
         context = "C_InitPIN(pin=NULL, pin_len=8)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        # The SO PIN is configured, so it is not empty: a login without one must be refused,
+        # except by a token that asks for the PIN itself.
+        login = printed_number(result.stdout, "so_login_rv")
+        if login == CKR_OK and printed_number(result.stdout, "protected_path") != 1:
+            fail_as(
+                "accepted_invalid",
+                kind="lifecycle",
+                label="C_Login(CKU_SO, pin=NULL, pin_len=0)",
+                operation="C_Login",
+                actual=login,
+                summary="C_Login(CKU_SO) without a PIN was accepted, but the token has an SO PIN",
+            )
         judge_null_pin(result.stdout, "C_InitPIN", _PIN_RVS, context=context)
 
     def test_set_pin_null_old_pin(self, p11_config: Any) -> None:

@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_RANDOM_NO_RNG,
+    CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -79,7 +80,11 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
 )
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    printed_number,
+    require_accepted,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
@@ -1759,6 +1764,23 @@ class TestMlDsaExplicitEmptyContext:
             context=("C_Verify(ML-DSA, pContext non-NULL, ulContextLen=0)"),
         )
         # audit-ok(2026-06-19): positive op -- empty context is RFC 8032 default; CKR_OK is correct.
+        rv, function = printed_number(stdout, "init_rv"), "C_VerifyInit"
+        if rv == CKR_OK:
+            rv, function = printed_number(stdout, "verify_rv"), "C_Verify"
+        assert rv is not None, f"the probe did not report the answer of {function}"
+        label = f"{function}(ML-DSA, empty context by a non-NULL pointer)"
+        if rv in (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE):
+            classify(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation=function,
+                mechanism="CKM_ML_DSA",
+                expected=CKR_OK,
+                actual=rv,
+                summary=f"{label}: the module's own signature is rejected ({ckr_name(rv)})",
+            )
+        require_accepted(rv, function, context=label)
 
 
 # ---------------------------------------------------------------------------
