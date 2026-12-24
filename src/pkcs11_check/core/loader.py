@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core import child_progress
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.core.process_observation import record_process_observation
@@ -530,6 +531,7 @@ def load_module(
             msg = f"Unknown interface {interface!r}; must be one of {SUPPORTED_INTERFACES}"
             raise ValueError(msg)
 
+        child_progress.note_module_load()
         raw = RawPKCS11.from_lib(str(path), interface=interface)
 
         # Initialize the cryptoki library. C_Initialize may return

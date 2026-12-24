@@ -553,6 +553,29 @@ def test_a_case_left_out_by_the_limit_is_named_with_windows_paths(
     assert seen == ["crash_limited"] + ["crashed"] * 10
 
 
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_module_exit_in_a_shard_is_a_crash_of_the_running_case(
+    curved: dict[str, Path], code: int
+) -> None:
+    head = "def test_value(vec_id, vec):\n"
+    end = (
+        "    import os\n    from pkcs11_check.core import child_progress\n"
+        f"    if vec_id == 'two.json:v08':\n        child_progress.note_module_load()\n"
+        f"        os._exit({code})\n"
+    )
+    (curved["tree"] / CURVED).unlink()
+    source = PER_FILE_SOURCE.replace(head, head + end)
+    (curved["tree"] / PER_FILE).write_text(source, encoding="utf-8")
+    assert plan(curved, "plan", 1).exit_code == 0
+    assert work(curved, "plan", 0).exit_code == 1
+    outcomes = {node.rpartition("::")[2]: got for node, got in ledger(curved, "plan", 1).items()}
+    assert outcomes["test_value[two.json:v08]"] == "crashed"
+    assert outcomes["test_value[one.json:v04]"] == "passed"
+    # These did not run.
+    for later in ("test_value[two.json:v09]", "test_value[two.json:v10]"):
+        assert outcomes.get(later) not in {"passed", "crashed"}
+
+
 def test_a_saved_unit_is_found_under_both_spellings() -> None:
     """Resume looks up the units an escalation saved: the file, or one case."""
     root = PureWindowsPath("D:/tests")

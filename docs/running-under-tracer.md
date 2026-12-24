@@ -22,15 +22,18 @@ tool's follow-children or system-wide mode instead (`strace -f`,
 
 ## Do not switch to `--isolation none` for this
 
-`--isolation none` runs everything in one process, which looks
-convenient for PID attachment, but it is not crash-safe: a provider
-crash kills the whole run instead of being recorded as one unit's
-result.
+`--isolation none` runs all tests in one process, which looks
+convenient, but it is not crash-safe: a provider crash is recorded
+and ends the whole run, so the remaining tests do not run.
 
-If a single process is really required, use `--isolation none` only
-with a selection that does not crash the provider, and treat a
-provider crash as ending that run (record it), never as a reason to
-drop tests.
+It is not the process that you start either. The command starts
+itself again and waits, so that a crash or an exit of the module
+cannot decide the exit code. An observer has to follow child
+processes here too.
+
+If a single test process is really required, use `--isolation none`
+only with a selection that does not crash the provider, and never
+treat a provider crash as a reason to drop tests.
 
 ## Crashes are recorded results
 
