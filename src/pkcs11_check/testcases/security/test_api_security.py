@@ -126,6 +126,7 @@ from pkcs11_check.testcases._copy_mutability import (
     xfail_qc3_setup_refusal,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._wrap_choice import (
     AES_CBC_PAD_WRAP,
     AES_CBC_WRAP,
@@ -889,22 +890,28 @@ class TestAccessControl:
             close_session_quietly(rs.raw, pub_sh)
 
     def test_handle_prediction(self, p11_raw_session: Any) -> None:
-        """Object handles should not be trivially sequential/predictable."""
+        """Keys that exist at the same time must have different handles."""
         rs = p11_raw_session
-        # Create multiple keys simultaneously (don't destroy) to get unique handles
-        keys = []
-        for i in range(10):
-            key_h = _gen_api_security_aes_key(
+
+        def make(index: int) -> int:
+            return _gen_api_security_aes_key(
                 rs,
-                attrs={CKA_LABEL: f"handle-{i}"},
+                attrs={CKA_LABEL: f"handle-{index}"},
                 purpose="API security handle-prediction setup",
             )
-            keys.append(key_h)
-        # All should be distinct handles
-        assert len(keys) == 10
-        # Clean up
-        for key_h in keys:
-            destroy_quietly(rs.raw, rs.sh, key_h)
+
+        with many_objects(rs, 10, make) as keys:
+            if len(set(keys)) != len(keys):
+                fail_as(
+                    "self_contradiction",
+                    kind="lifecycle",
+                    label="C_GenerateKey handles",
+                    operation="C_GenerateKey",
+                    mechanism="CKM_AES_KEY_GEN",
+                    actual=len(set(keys)),
+                    expected=len(keys),
+                    summary=f"{len(keys)} live keys share {len(set(keys))} handle(s)",
+                )
 
 
 _WRAP_DOWNGRADE_NOTE = (
