@@ -11,8 +11,8 @@ series; anything not listed is internal and may change without notice.
 | Code | Meaning |
 |---|---|
 | `0` | Ran successfully; every durable isolated result is verified `passed`/`empty` (xfail/skip are not failures). |
-| `1` | Completed but had test failures, crashes, timeouts, escalation/crash-limit residue, or incomplete results (other than harness-only pytest exits `2`, `3`, or `4`), or a `doctor` check failed. |
-| `2` | Usage / configuration error (bad flag, unsupported isolation mode, preflight config error), or a pytest harness/incomplete exit (`2`, `3`, or `4`) with no provider finding. |
+| `1` | Completed but had test failures, crashes, timeouts, escalation/crash-limit residue, or incomplete results (other than harness-only pytest exits `2`, `3`, or `4`), a report that could not be written, or a `doctor` check failed. |
+| `2` | Usage / configuration error (bad flag, unsupported isolation mode, preflight config error, a report folder that cannot be written), or a pytest harness/incomplete exit (`2`, `3`, or `4`) with no provider finding. |
 | `3` | Module not found or not loadable. |
 
 Drive a gate on `0` vs non-zero; distinguish "findings" (`1`) from "couldn't run"
