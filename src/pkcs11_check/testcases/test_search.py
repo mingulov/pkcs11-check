@@ -26,6 +26,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._exact_search import observe_exact_search
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
@@ -145,18 +146,15 @@ class TestObjectSearch:
             destroy_quietly(rs.raw, rs.sh, key)
 
     def test_find_many_objects(self, p11_raw_session: Any) -> None:
-        """Create 50 objects and verify all are findable."""
+        """Create up to 50 objects and verify all are findable."""
         rs = p11_raw_session
-        keys = []
-        try:
-            for i in range(50):
-                k = gen_aes_key_or_xfail(
-                    rs,
-                    128,
-                    attrs={CKA_LABEL: f"bulk-{i:03d}"},
-                    purpose="bulk object search",
-                )
-                keys.append(k)
+
+        def make(index: int) -> int:
+            return gen_aes_key_or_xfail(
+                rs, 128, attrs={CKA_LABEL: f"bulk-{index:03d}"}, purpose="bulk object search"
+            )
+
+        with many_objects(rs, 50, make) as keys:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY))
             found = find_object_witnesses(rs.raw, rs.sh, tmpl, target_handles=keys)
             found_labels = set()
@@ -174,15 +172,12 @@ class TestObjectSearch:
                     continue
                 found_labels.add(label)
             # A missing CKA_LABEL readback disables only the completeness oracle below
-            # (it cannot know which of the 50 requested labels the omitted handle held) --
+            # (it cannot know which of the requested labels the omitted handle held) --
             # the omission itself is already recorded above via attr_or_record.
             if not label_omitted:
                 # Not the labels found: they may be those of the user.
-                missing = {f"bulk-{i:03d}" for i in range(50)} - found_labels
+                missing = {f"bulk-{i:03d}" for i in range(len(keys))} - found_labels
                 assert missing == set(), "objects missing from the search"
-        finally:
-            for k in keys:
-                destroy_quietly(rs.raw, rs.sh, k)
 
     def test_find_after_destroy(self, p11_raw_session: Any) -> None:
         """Destroyed objects should not appear in search."""

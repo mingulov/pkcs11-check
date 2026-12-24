@@ -49,6 +49,7 @@ from pkcs11_check.testcases._ec_export import (
     ProviderECPointEncodingError,
     decode_provider_ec_point,
 )
+from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -455,7 +456,8 @@ class TestECPublicKeyImport:
                 )
 
             # Verify signature with imported key
-            verified = verify_single(rs.raw, rs.sh, imported_pub, CKM_ECDSA, digest, sig)
+            with use_of_imported_key("EC public key"):
+                verified = verify_single(rs.raw, rs.sh, imported_pub, CKM_ECDSA, digest, sig)
             if verified is not True:
                 record = C.record_as(
                     "wrong_result",

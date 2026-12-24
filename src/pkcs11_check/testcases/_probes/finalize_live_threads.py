@@ -64,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CANT_LOCK,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
@@ -109,6 +110,14 @@ _RSA_CAPABILITY_RVS = frozenset(
     }
 )
 
+#: Time for the work of all threads. The rest of the outer budget belongs to the start of
+#: the child, C_Finalize and the join.
+WORK_SECONDS = 60
+#: So many key pairs start at once, before anything is known about the speed of the token.
+FIRST_PAIRS = 2
+#: The time to find an RSA key varies from pair to pair, so count on slower ones.
+RSA_TIME_MARGIN = 3
+
 _DIGEST_MESSAGE = b"i116-finalize-live-threads-stimulus"
 
 #: Worker error tags proving a HARNESS-side defect (our bug, never a provider
@@ -139,6 +148,54 @@ def _mech_supported(raw: RawPKCS11, slot_id: int, mechanism: int, flag: int) -> 
     return rv == int(CKR_OK) and bool(int(info.flags) & flag)
 
 
+def _in_time(enough: bool, name: str) -> bool:
+    """Report a step that is left out because the token is slow."""
+    if not enough:
+        _say(f"STIMULUS_SKIPPED:{name}:no-time")
+    return enough
+
+
+class Pace:
+    """Fits the work of the threads to a slow token without a call of its own.
+
+    All threads start cold and together, because the first calls are where a race shows.
+    The first key pairs are timed, and the others start if the time is enough for them.
+    A token may serve one call at a time, so their times are added up.
+    """
+
+    def __init__(self) -> None:
+        self._deadline = time.monotonic() + WORK_SECONDS
+        self._changed = threading.Condition()
+        self._first_start = 0.0
+        self._started = self._finished = 0
+        self._more = 0.0
+
+    def time_left(self) -> float:
+        return self._deadline - time.monotonic()
+
+    def start_pair(self) -> bool:
+        """Whether the calling thread may make a key pair; call `end_pair` after it."""
+        with self._changed:
+            if self._started >= FIRST_PAIRS:
+                self._changed.wait_for(lambda: self._finished >= FIRST_PAIRS)
+                self._more -= 1
+                return self._more >= 0
+            if self.time_left() <= 0:
+                return False
+            if not self._started:
+                self._first_start = time.monotonic()
+            self._started += 1
+            return True
+
+    def end_pair(self) -> None:
+        with self._changed:
+            self._finished += 1
+            if self._finished == FIRST_PAIRS:
+                each = (time.monotonic() - self._first_start) / FIRST_PAIRS * RSA_TIME_MARGIN
+                self._more = max(0.0, self.time_left()) // max(each, 0.001)
+                self._changed.notify_all()
+
+
 def _worker(
     idx: int,
     raw: RawPKCS11,
@@ -150,6 +207,7 @@ def _worker(
     release: threading.Event,
     errors: list[str],
     errors_lock: threading.Lock,
+    pace: Pace,
 ) -> None:
     op = "open_session"
     try:
@@ -161,10 +219,15 @@ def _worker(
             op = "random"
             generate_random(raw, sh, 64)
         handles: list[int] = []
-        if stimulus["aes"]:
+        if stimulus["aes"] and _in_time(pace.time_left() > 0, "aes"):
             op = "aes_keygen"
-            handles.append(gen_aes_key(raw, sh, 256, attrs={CKA_TOKEN: False}))
-        if stimulus["rsa"]:
+            try:
+                handles.append(gen_aes_key(raw, sh, 256, attrs={CKA_TOKEN: False}))
+            except CkrAssertionError as exc:
+                if exc.rv != CKR_DEVICE_MEMORY:
+                    raise
+                _say(f"STIMULUS_SKIPPED:aes:0x{exc.rv:08x}")
+        if stimulus["rsa"] and _in_time(pace.start_pair(), "rsa"):
             op = "rsa_keygen"
             try:
                 pub, priv = gen_rsa_keypair(
@@ -175,13 +238,15 @@ def _worker(
                     private_attrs={CKA_TOKEN: False},
                 )
             except CkrAssertionError as exc:
-                if exc.rv in _RSA_CAPABILITY_RVS:
+                if exc.rv in _RSA_CAPABILITY_RVS or exc.rv == CKR_DEVICE_MEMORY:
                     _say(f"STIMULUS_SKIPPED:rsa:0x{exc.rv:08x}")
                 else:
                     raise
             else:
                 handles.extend((pub, priv))
-        if stimulus["digest"]:
+            finally:
+                pace.end_pair()
+        if stimulus["digest"] and _in_time(pace.time_left() > 0, "digest"):
             # The parent only enables this stimulus when SHA-256 is
             # advertised (_mech_supported), so a refusal here is a
             # provider finding (WORKER_FAILED), never a skipped
@@ -449,6 +514,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     release = threading.Event()
     errors: list[str] = []
     errors_lock = threading.Lock()
+    pace = Pace()
     threads = [
         threading.Thread(
             target=_worker,
@@ -463,6 +529,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 release,
                 errors,
                 errors_lock,
+                pace,
             ),
             daemon=False,
             name=f"flive-w{i}",
