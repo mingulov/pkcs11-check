@@ -33,7 +33,7 @@ if _mode:
         print("WRITTEN_BEFORE_THE_HANG", flush=True)
         time.sleep({_HELPER_SECONDS})
     if _mode == "flood":
-        sys.stdout.write("x" * 1_000_000 + "END\\n")
+        sys.stdout.buffer.write(b"\\xff" + b"x" * 1_000_000 + b"END\\n")
         sys.stdout.flush()
         os._exit(0)
 """
@@ -70,7 +70,7 @@ def test_nothing_a_probe_wrote_is_lost(helper: pytest.MonkeyPatch) -> None:
 
     result = run_probe("_echo", {"module_path": "/x.so"}, timeout=40)
 
-    assert result.stdout == "x" * 1_000_000 + "END\n"
+    assert result.stdout == "\ufffd" + "x" * 1_000_000 + "END\n"
 
 
 def test_a_hanging_probe_stays_a_timeout(helper: pytest.MonkeyPatch) -> None:

@@ -1040,7 +1040,16 @@ def run_probe(
         # turn a finished probe into a timeout.
         with (
             child_output() as files,
-            subprocess.Popen(cmd, stdout=files.stdout, stderr=files.stderr, env=env) as proc,
+            subprocess.Popen(
+                cmd,
+                stdout=files.stdout,
+                stderr=files.stderr,
+                text=True,
+                encoding="utf-8",
+                # F18: provider bytes must not cost the markers.
+                errors="replace",
+                env=env,
+            ) as proc,
         ):
             if probe_sidecar is not None:
                 # Durable spawn record before the child can flush
