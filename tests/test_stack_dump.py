@@ -105,7 +105,7 @@ def test_a_busy_test_survives_the_dump_at_its_own_limit(tmp_path: Path) -> None:
 
 def test_the_tests_run_without_pytest_timeout(tmp_path: Path) -> None:
     """Nothing limits a test then, and the hook must not fail it."""
-    source = "import pytest\n\n@pytest.mark.timeout(1)\ndef test_quick():\n    pass\n"
+    source = "def test_quick():\n    pass\n"
     code, text = _run(tmp_path, source, timeout_plugin=False)
     assert code == 0, text
     assert "1 passed" in text and "near its time limit" not in text, text
