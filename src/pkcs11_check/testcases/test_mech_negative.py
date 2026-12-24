@@ -31,13 +31,14 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     gen_keypair,
+    gen_secret_key,
     pack_attrs,
     read_attributes,
     sign_single,
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -1841,14 +1842,8 @@ class TestMissingPermission:
             CKA_VERIFY: True,
             CKA_TOKEN: False,
         }
-        packed = [attr_ulong(CKA_VALUE_LEN, 32)]
-        packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-        tmpl = template(*packed)
-        mech = mech_simple(CKM_GENERIC_SECRET_KEY_GEN)
-        handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-        expect_rv(rv, CKR_OK, operation="C_GenerateKey")
-        key = handle.value
+        attrs[CKA_VALUE_LEN] = 32
+        key = gen_secret_key(rs.raw, rs.sh, CKM_GENERIC_SECRET_KEY_GEN, attrs)
         try:
             sign_mech = mech_simple(CKM_SHA256_HMAC)
             rv2 = rs.raw.C_SignInit(rs.sh, sign_mech.byref(), key)
@@ -1876,14 +1871,8 @@ class TestMissingPermission:
             CKA_VERIFY: False,
             CKA_TOKEN: False,
         }
-        packed = [attr_ulong(CKA_VALUE_LEN, 32)]
-        packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-        tmpl = template(*packed)
-        mech = mech_simple(CKM_GENERIC_SECRET_KEY_GEN)
-        handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-        expect_rv(rv, CKR_OK, operation="C_GenerateKey")
-        key = handle.value
+        attrs[CKA_VALUE_LEN] = 32
+        key = gen_secret_key(rs.raw, rs.sh, CKM_GENERIC_SECRET_KEY_GEN, attrs)
         try:
             verify_mech = mech_simple(CKM_SHA256_HMAC)
             rv2 = rs.raw.C_VerifyInit(rs.sh, verify_mech.byref(), key)
@@ -1954,14 +1943,8 @@ class TestMissingPermission:
             CKA_DERIVE: False,
             CKA_TOKEN: False,
         }
-        packed = [attr_ulong(CKA_VALUE_LEN, 32)]
-        packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-        tmpl = template(*packed)
-        mech = mech_simple(CKM_GENERIC_SECRET_KEY_GEN)
-        handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-        expect_rv(rv, CKR_OK, operation="C_GenerateKey")
-        base_key = handle.value
+        attrs[CKA_VALUE_LEN] = 32
+        base_key = gen_secret_key(rs.raw, rs.sh, CKM_GENERIC_SECRET_KEY_GEN, attrs)
 
         derived_key = CK_OBJECT_HANDLE(0)
         try:
