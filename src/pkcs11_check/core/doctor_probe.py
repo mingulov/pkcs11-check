@@ -14,9 +14,11 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 import warnings
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -318,24 +320,35 @@ def probe_login(
             pass  # finalize is best-effort during a probe
 
 
-def _scrub_pin(data: bytes, pin: bytes) -> bytes:
-    """Redact the PIN from raw child pipe bytes (R24-2).
+_REDACTED = "[redacted]"
+
+
+def _real_pins(pins: Iterable[bytes]) -> set[bytes]:
+    """An empty or blank PIN would match everywhere and hides nothing."""
+    return {pin for pin in pins if pin and not pin.isspace()}
+
+
+def _scrub_pin(data: bytes, *pins: bytes) -> bytes:
+    """Redact the PINs from raw child pipe bytes (R24-2).
 
     Runs BEFORE text decoding: decoding first would mangle the evidence
     (universal newlines rewrite carriage returns, errors=replace swaps
     invalid bytes for U+FFFD), letting fragments of an exotic PIN leak
     past an exact match. An empty or blank PIN scrubs nothing (no-op,
     never corrupts or mangles).
+
+    All PINs go in one pass, the longest first. One after the other, a PIN that is
+    a part of another one would leave the rest of it, and the second pass could
+    also match inside the mark of the first.
     """
-    if not pin or pin.isspace():
+    found = sorted(_real_pins(pins), key=len, reverse=True)
+    if not found:
         return data
-    if pin in data:
-        return data.replace(pin, b"[redacted]")
-    return data
+    return re.sub(b"|".join(map(re.escape, found)), _REDACTED.encode(), data)
 
 
-def _scrub_pin_text(detail: str, pin: bytes) -> str:
-    """Redact the PIN from a decoded JSON detail (R25-1).
+def _scrub_pin_text(detail: str, *pins: bytes) -> str:
+    """Redact the PINs from a decoded JSON detail (R25-1), in one pass as `_scrub_pin`.
 
     Stdout parses intact (bytes-scrubbing it would rewrite JSON
     structure, including the verdict status itself); the decoded
@@ -344,20 +357,16 @@ def _scrub_pin_text(detail: str, pin: bytes) -> str:
     JSON-escaped bytes reappear decoded. Defense in depth: today's
     child details are our own static strings.
     """
-    if not pin or pin.isspace():
+    # Valid text has the same spelling in both.
+    spellings = {
+        pin.decode("utf-8", errors)
+        for pin in _real_pins(pins)
+        for errors in ("replace", "surrogateescape")
+    }
+    if not spellings:
         return detail
-    seen: set[str] = set()
-    for errors in ("strict", "replace", "surrogateescape"):
-        try:
-            spelling = pin.decode("utf-8", errors=errors)
-        except UnicodeDecodeError:
-            continue
-        # Dedupe identical spellings: reprocessing would nest markers
-        # ("a" also matches inside "[redacted]").
-        if spelling and spelling not in seen and spelling in detail:
-            seen.add(spelling)
-            detail = detail.replace(spelling, "[redacted]")
-    return detail
+    found = sorted(spellings, key=len, reverse=True)
+    return re.sub("|".join(map(re.escape, found)), _REDACTED, detail)
 
 
 def run_login_probe_subprocess(
@@ -434,7 +443,7 @@ def run_login_probe_subprocess(
     # status) and only its diagnostic detail is scrubbed after parsing.
     # Both decode lossily so provider bytes never lose the verdict (F18).
     out = raw_out.decode("utf-8", errors="replace")
-    err = _scrub_pin(_scrub_pin(raw_err, pin), so_pin).decode("utf-8", errors="replace")
+    err = _scrub_pin(raw_err, pin, so_pin).decode("utf-8", errors="replace")
 
     def _retain(status: str, reason: str | None) -> None:
         # Mirror of run_preflight_subprocess._retain (kept local so the
@@ -488,7 +497,7 @@ def run_login_probe_subprocess(
             _retain("ok", None)
             return LoginProbe(
                 str(payload["status"]),
-                _scrub_pin_text(_scrub_pin_text(str(payload.get("detail", "")), pin), so_pin),
+                _scrub_pin_text(str(payload.get("detail", "")), pin, so_pin),
                 returncode,
                 write_protected=payload.get("write_protected") is True,
             )

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -224,3 +225,61 @@ def test_a_user_pin_that_cannot_be_used_ends_the_run_with_one_message(
 def test_the_name_of_the_code_is_said(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     probe = _probe(monkeypatch, _Token(user=int(getattr(ck, name))))
     assert probe.status == "pin_unusable" and f"({name})" in probe.detail
+
+
+# -- no PIN in what the probe says ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("1234", "12345678"),
+        ("5678", "12345678"),
+        ("3456", "12345678"),
+        ("1234", "1234"),
+        ("", "12345678"),
+        (" ", "12345678"),
+        ("red", "12345678"),
+        ("act", "redacted"),
+    ],
+    ids=["prefix", "suffix", "middle", "equal", "empty", "blank", "in the mark", "both in it"],
+)
+@pytest.mark.parametrize("turned", [False, True])
+def test_no_part_of_either_pin_is_left(one: str, other: str, turned: bool) -> None:
+    """Removed one after the other, the shorter one would leave a part of the longer one."""
+    pins = [one.encode(), other.encode()]
+    if turned:
+        pins.reverse()
+    said = f"user={one}, so={other}." if one.strip() else f"so={other}."
+    clean = "user=[redacted], so=[redacted]." if one.strip() else "so=[redacted]."
+    assert doctor_probe._scrub_pin(said.encode(), *pins) == clean.encode()
+    assert doctor_probe._scrub_pin_text(said, *pins) == clean
+
+
+@pytest.mark.parametrize("errors", ["replace", "surrogateescape"])
+def test_a_pin_that_is_no_text_is_found_in_every_spelling(errors: str) -> None:
+    pins = (b"12\xff4", b"12\xff4\xfe78")
+    said = "|".join(pin.decode("utf-8", errors) for pin in pins)
+    assert doctor_probe._scrub_pin_text(said, *pins) == "[redacted]|[redacted]"
+    assert doctor_probe._scrub_pin(b"|".join(pins), *pins) == b"[redacted]|[redacted]"
+
+
+def test_the_output_of_the_probe_shows_no_part_of_a_pin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the real way: the result line, and the error output if there is none."""
+    real = subprocess.Popen
+    result = json.dumps({"status": "error", "detail": "tried 1234 and 12345678"})
+    for script in (
+        f"print({result!r})",
+        "import sys; sys.stderr.write('tried 1234 and 12345678')",
+    ):
+        monkeypatch.setattr(
+            subprocess,
+            "Popen",
+            lambda _command, _script=script, **options: real(
+                [sys.executable, "-c", _script], **options
+            ),
+        )
+        probe = doctor_probe.run_login_probe_subprocess(
+            Path("m.so"), interface="auto", slot=0, pin=b"1234", timeout=60, so_pin=b"12345678"
+        )
+        assert probe.detail == "tried [redacted] and [redacted]"
