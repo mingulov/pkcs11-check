@@ -74,7 +74,7 @@ def test_the_reason_is_given_and_the_number_is_unknown(
     assert result.exit_code == code
     assert "Mechanisms: unknown" in result.stdout
     assert "supported" not in result.stdout
-    assert "module [x].so" in result.stdout.replace("\n", "")
+    assert "module[x].so" in "".join(result.stdout.split())  # a long path is wrapped
 
 
 def test_a_module_that_answers_is_counted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

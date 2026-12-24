@@ -25,6 +25,11 @@ def _module(tmp_path: Path) -> Path:
     return path
 
 
+def _unwrapped(text: str) -> str:
+    """The console wraps a long path, also at a blank in it."""
+    return "".join(text.split())
+
+
 def _doctor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str | None = None, **info: Any
 ) -> tuple[int, str]:
@@ -43,8 +48,7 @@ def _doctor(
     monkeypatch.setattr(doctor_cmd, "run_preflight_subprocess", lambda *a, **k: manifest)
     monkeypatch.setattr(doctor_cmd, "run_login_probe_subprocess", lambda *a, **k: LoginProbe("ok"))
     result = PlainCliRunner().invoke(app, ["doctor", "--module", str(module), "--pin", "1"])
-    text = result.output.replace("\n", "")
-    assert str(module) in text
+    assert _unwrapped(str(module)) in _unwrapped(result.output)
     return result.exit_code, " ".join(result.output.split())
 
 
@@ -120,5 +124,5 @@ def test_info_prints_the_path_and_that_the_answer_is_incomplete(
     monkeypatch.setattr(info_cmd, "_run_isolated", lambda *args: info)
     result = PlainCliRunner().invoke(app, ["info", "--module", str(module)])
     assert result.exit_code == 3
-    assert str(module) in result.output.replace("\n", "")
+    assert _unwrapped(str(module)) in _unwrapped(result.output)
     assert "Incomplete" in result.output
