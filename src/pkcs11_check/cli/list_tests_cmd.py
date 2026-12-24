@@ -20,6 +20,7 @@ from pkcs11_check.cli._selection import (
     enabled_listing_pairs,
     follow_moved_targets,
 )
+from pkcs11_check.config import ConfigurationError
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
 
 _err = Console(stderr=True)
@@ -138,6 +139,9 @@ def list_tests_command(
             slot=slot,
             include_disabled=include_disabled,
         )
+    except ConfigurationError as exc:
+        _err.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
     except ValueError as exc:
         _err.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc

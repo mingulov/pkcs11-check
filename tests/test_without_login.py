@@ -30,8 +30,9 @@ from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.recipes import create_object
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, last_call
 from pkcs11_check.testcases._login_state import skip_if_a_login_is_wanted
-from pkcs11_check.testcases._probes import runner
+from pkcs11_check.testcases._probes import runner, session
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_write_protection import (
@@ -243,14 +244,14 @@ def test_after_a_logout_the_token_may_want_a_login_again(
     function: str, code: int, flags: int, skipped: bool
 ) -> None:
     """With a PIN such a test logs out itself and asks for something."""
-    session = SimpleNamespace(raw=Token(flags=flags).raw, slot_id=SLOT)
+    rs = SimpleNamespace(raw=Token(flags=flags).raw, slot_id=SLOT)
     with pytest.raises(CkrAssertionError) as caught:
         expect_rv(code, ck.CKR_OK, operation=function)
     if skipped:
         with pytest.raises(pytest.skip.Exception, match=f"wants a login for {function}"):
-            skip_if_a_login_is_wanted(session, caught.value)
+            skip_if_a_login_is_wanted(rs, caught.value)
     else:
-        skip_if_a_login_is_wanted(session, caught.value)
+        skip_if_a_login_is_wanted(rs, caught.value)
 
 
 def test_a_verdict_that_wanted_this_code_is_about_something_else() -> None:
@@ -288,6 +289,16 @@ def test_a_bare_assertion_right_after_the_refusal(goes_on: bool) -> None:
             token.raw.C_CloseSession(sh)
 
     assert _skipped(_end(Token(), body)) is not goes_on
+
+
+def test_a_login_of_an_earlier_test_that_is_still_there() -> None:
+    """Without a PIN no login is expected, so this answer after one is about something else."""
+    without_login.configured(pin=False)
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    _run(lambda: token.raw.C_Login(sh, ck.CKU_SO, None, 0), "call", _marked())
+    _next_test()
+    assert _run(lambda: _create(token, sh), "call", _marked()).outcome == "failed"
 
 
 def test_the_next_test_starts_anew() -> None:
@@ -534,6 +545,34 @@ def _taken(said: str) -> Any:
 
 def test_a_probe_tells_its_parent(capsys: pytest.CaptureFixture[str]) -> None:
     assert _skipped(_taken(_probe_says(Token(), _create, capsys)))
+
+
+def test_a_probe_process_and_its_parent_agree(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """From the main function of the probe to what the test makes of its output."""
+    token = Token()
+    parameters = SimpleNamespace(module_path="m.so", slot_id=None, extra={})
+    monkeypatch.setenv(without_login.NO_PIN_ENV, "1")
+    monkeypatch.setattr(session.ProbeParams, "load", lambda _path: parameters)
+    monkeypatch.setattr(session.RawPKCS11, "from_lib", lambda _path, **_options: token.raw)
+    monkeypatch.setattr(session.atexit, "register", lambda *_a, **_k: None)
+
+    def ask(_context: Any, _extra: Any) -> None:
+        _create(token, open_session(token.raw, SLOT, READ_WRITE))
+
+    with pytest.raises(CkrAssertionError):
+        session.probe_main(ask, level=session.Level.LOAD)
+    said = f"text of the module\n{capsys.readouterr().out}"
+    without_login.forget_everything()
+    without_login.configured(pin=False)
+    rest = without_login.take_from_probe(said)
+    report = _run(
+        lambda: assert_subprocess_completed(1, rest, "Traceback", context="probe"),
+        "call",
+        _marked(),
+    )
+    assert _skipped(report) and report.longrepr[2].startswith(REASON)
 
 
 @pytest.mark.parametrize("kind", ["login", "wrong function"])

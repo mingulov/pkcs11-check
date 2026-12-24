@@ -145,7 +145,11 @@ def test_a_second_target_that_cannot_be_used_stops_the_run_like_the_first(
 
 
 @pytest.mark.parametrize(
-    ("status", "code"), [("pin_incorrect", 2), ("pin_locked", 2), ("crashed", 1)]
+    ("status", "code"),
+    [
+        *((name, 2) for name in ("pin_incorrect", "pin_locked", "token_not_recognized")),
+        *(("so_pin_incorrect", 2), ("pin_unusable", 2), ("crashed", 1)),
+    ],
 )
 def test_a_refused_login_on_a_second_target_stops_the_run(
     demo: _Demo, status: str, code: int

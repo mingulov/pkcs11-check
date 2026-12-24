@@ -27,7 +27,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from pkcs11_check.config import TOML_FILENAME, ConfigurationError, P11TestConfig
+from pkcs11_check.config import (
+    TOML_FILENAME,
+    ConfigurationError,
+    P11TestConfig,
+    SelectionConfig,
+)
 
 _PREFIX = "P11TEST_"
 
@@ -136,6 +141,40 @@ def load_config(module: Path | str, **given: Any) -> P11TestConfig:
     raise ConfigurationError(text)
 
 
+def load_selection_config() -> SelectionConfig:
+    """The settings of a command that only selects tests, with the same check of the file."""
+    try:
+        settings = SelectionConfig()
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        text = "; ".join(_explain(error["loc"], error["msg"], {}) for error in errors)
+    else:
+        known = {each.key for each in TEST_LAYER_TRUTH}
+        text = "; ".join(_unknown(key) for key in read_toml_settings() if key not in known)
+        if not text:
+            return settings
+    raise ConfigurationError(text)
+
+
+def _unknown(key: str) -> str:
+    """Say which key of the file is no setting, by its name only if that is a misspelt one.
+
+    With the two sides of a line exchanged, the key is the PIN.
+    """
+    if guess := _closest(key, (each.key for each in TEST_LAYER_TRUTH)):
+        return f"{TOML_FILENAME}: there is no setting `{key}`{guess}"
+    try:
+        lines = Path(TOML_FILENAME).read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        lines = []
+    at = [n for n, line in enumerate(lines, 1) if line.lstrip(" \t[\"'").startswith(key)]
+    where = f"line {at[0]}" if at else "one of its keys"
+    return (
+        f"{TOML_FILENAME}: {where} is not a setting; each line is `name = value`, without a "
+        "[section], and the names are in docs/configuration.md"
+    )
+
+
 def _explain(location: tuple[int | str, ...], message: str, given: Mapping[str, Any]) -> str:
     message = message.removeprefix("Value error, ")
     if not location:
@@ -143,8 +182,7 @@ def _explain(location: tuple[int | str, ...], message: str, given: Mapping[str, 
     key = str(location[0])
     truth = next((each for each in TEST_LAYER_TRUTH if each.key == key), None)
     if truth is None:
-        guess = _closest(key, (each.key for each in TEST_LAYER_TRUTH))
-        return f"{TOML_FILENAME}: there is no setting `{key}`{guess}"
+        return _unknown(key)
     message = message[:1].lower() + message[1:]
     if key in given:
         return f"{truth.cli_flag or key}: {message}"

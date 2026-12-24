@@ -14,7 +14,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.markup import escape
 
-from pkcs11_check.config import SelectionConfig
+from pkcs11_check.config_layers import load_selection_config
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.disabled_baseline import (
     format_unresolved_moves,
@@ -135,7 +135,7 @@ def enabled_listing_pairs(
 ) -> list[tuple[str, str]]:
     """Apply the baseline to the complete listing before projecting IDs or owners."""
     disabled, _ = resolve_disabled_nodeids(
-        disabled_tests_file=SelectionConfig().disabled_tests_file,
+        disabled_tests_file=load_selection_config().disabled_tests_file,
         on_auto_discover=lambda path: stderr.print(
             f"[dim]Excluding the auto-discovered disabled baseline: {path}[/dim]"
         ),

@@ -32,7 +32,7 @@ from pkcs11_check.cli._selection import (
     enabled_listing_pairs,
     print_unresolved_moves,
 )
-from pkcs11_check.config import SelectionConfig
+from pkcs11_check.config_layers import load_selection_config
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
 from pkcs11_check.core.characterization.shard_scope import (
     PUBLIC_PROFILE_PYTEST_ARGS,
@@ -1141,7 +1141,7 @@ def _plan_shards_inner(
         baseline_digest: str | None = None
         if not ignore_disabled_tests:
             disabled, _fingerprint = resolve_disabled_nodeids(
-                disabled_tests_file=SelectionConfig().disabled_tests_file,
+                disabled_tests_file=load_selection_config().disabled_tests_file,
                 on_auto_discover=lambda path: _err.print(
                     f"[dim]Excluding the auto-discovered disabled baseline: {path}[/dim]"
                 ),

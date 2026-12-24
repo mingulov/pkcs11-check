@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 import shutil
 import stat
 import tempfile
@@ -50,7 +51,7 @@ from pkcs11_check.cli._worker_targets import (
     WorkerSet,
     open_worker_set,
 )
-from pkcs11_check.config import ConfigurationError, P11TestConfig
+from pkcs11_check.config import TOML_FILENAME, ConfigurationError, P11TestConfig
 from pkcs11_check.config_layers import (
     TEST_LAYER_TRUTH,
     find_ignored_settings,
@@ -272,6 +273,16 @@ def _is_on_the_command_line(ctx: typer.Context | None, name: str) -> bool:
     return source is not None and source.name == "COMMANDLINE"
 
 
+def _where_set(ctx: typer.Context | None, name: str) -> str:
+    """How the user knows the setting ``name`` that is in the way: by the place it is set."""
+    variable = f"P11TEST_{name.upper()}"
+    if _is_on_the_command_line(ctx, name):
+        return f"--{name.replace('_', '-')}"
+    if any(each.upper() == variable for each in os.environ):
+        return variable
+    return f"{name} in {TOML_FILENAME}"
+
+
 def _given_settings(ctx: typer.Context | None, **options: Any) -> dict[str, Any]:
     """The options that win over the environment and the TOML file.
 
@@ -293,6 +304,10 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
         if _is_on_the_command_line(ctx, "recover_cmd"):
             raise ConfigurationError("--recover-cmd cannot be used with --recover-mode off")
         return None  # switched off for this run; the command is from the environment
+    try:
+        shlex.split(command or "")
+    except ValueError as exc:
+        raise ConfigurationError(f"{_where_set(ctx, 'recover_cmd')}: {exc}") from None
     try:
         build_recovery_config(mode=mode, recover_cmd=command)
     except ValueError as exc:
@@ -3366,7 +3381,9 @@ def _run_planned_shard(
                         _pre_fold_size = report_config.jsonl_path.stat().st_size
                     except OSError:
                         _pre_fold_size = None
-                _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+                has_results = report_config is not None and report_config.output_path.exists()
+                output = "json" if has_results else "none"
+                _fold_preflight_evidence(report_config, _preflight_evidence_path, output, console)
             except Exception:  # noqa: BLE001 - publishing never blocks the terminal
                 _pre_fold_size = None
         # Bind the report artifact when the fold actually published
@@ -5660,8 +5677,8 @@ def test_command(
         if worker_set.parallel:
             for given, option in (
                 (isolation == "none", "--isolation none"),
-                (resume, "--resume"),
-                (stop_on_failure, "--stop-on-failure"),
+                (resume, _where_set(ctx, "resume")),
+                (stop_on_failure, _where_set(ctx, "stop_on_failure")),
                 (recover_mode != "off" or recover_cmd is not None, "--recover-mode"),
                 (wrap_key_handle is not None, "--wrap-key-handle"),
             ):
@@ -5935,7 +5952,8 @@ def test_command(
     if isolation == "none" and resume:
         console.print(
             "[red]Error:[/red] --isolation none cannot be combined with "
-            "--resume (resume is isolated-only)"
+            f"{_where_set(ctx, 'resume')} (resume is isolated-only)",
+            soft_wrap=True,
         )
         raise typer.Exit(code=2)
     if junit_file is not None and output != "json":

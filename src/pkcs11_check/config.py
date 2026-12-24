@@ -10,6 +10,7 @@ from typing import Any, Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
+    EnvSettingsSource,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
     TomlConfigSettingsSource,
@@ -22,8 +23,24 @@ class ConfigurationError(ValueError):
     """A mistake in the settings, in one line that never repeats a value: it may be a PIN."""
 
 
+#: Settings that name a file. An empty value is "not set", as CI files often have it.
+_FILES = frozenset({"disabled_tests_file", "policy_file", "state_file"})
+
+
+def _without_empty_files(values: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in values.items() if value != "" or name not in _FILES}
+
+
+class _Environment(EnvSettingsSource):
+    def __call__(self) -> dict[str, Any]:
+        return _without_empty_files(super().__call__())
+
+
 class _TomlFile(TomlConfigSettingsSource):
     """``pkcs11_check.toml``. The errors of the TOML reader quote parts of the file."""
+
+    def __call__(self) -> dict[str, Any]:
+        return _without_empty_files(super().__call__())
 
     def _read_file(self, file_path: Any) -> dict[str, Any]:
         try:
@@ -76,7 +93,7 @@ class SelectionConfig(BaseSettings):
         # Same source order as P11TestConfig, so the TOML key is honoured here too.
         return (
             init_settings,
-            env_settings,
+            _Environment(settings_cls),
             _TomlFile(settings_cls),
         )
 
@@ -164,6 +181,13 @@ class P11TestConfig(BaseSettings):
         """Probes load the module again, after it may have changed the working directory."""
         return v.absolute()
 
+    @field_validator("state_file", "policy_file")
+    @classmethod
+    def _names_a_file(cls, v: Path) -> Path:
+        if not v.name:
+            raise ValueError("this is not the name of a file")
+        return v
+
     @field_validator("pin", mode="before")
     @classmethod
     def _empty_pin_is_absent(cls, v: object) -> object:
@@ -210,6 +234,6 @@ class P11TestConfig(BaseSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         return (
             init_settings,
-            env_settings,
+            _Environment(settings_cls),
             _TomlFile(settings_cls),
         )

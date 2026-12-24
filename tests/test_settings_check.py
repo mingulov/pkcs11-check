@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 import pkcs11_check
-from pkcs11_check.cli import doctor_cmd, test_cmd
+from pkcs11_check.cli import doctor_cmd, list_tests_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import (
@@ -23,6 +23,7 @@ from pkcs11_check.config_layers import (
     find_unknown_variables,
     load_config,
 )
+from pkcs11_check.core._run_state import _POLICY_IGNORED_ENV_KEYS
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
 from tests._plain_cli_runner import PlainCliRunner
@@ -98,7 +99,9 @@ def _errors(output: str) -> list[str]:
         (f"pin = {_SECRET}\n", "pin: input should be a valid string; put it in quotes"),
         (f'pin = "{_SECRET}\n', "not valid TOML at line 1, column"),
         (f'pin = "{_SECRET}\n"\n', "not valid TOML at line 1, column"),
-        (f'[pkcs11_check]\npin = "{_SECRET}"\n', "no setting `pkcs11_check`"),
+        (f'[pkcs11_check]\npin = "{_SECRET}"\n', "line 1 is not a setting"),
+        (f'slot = 0\n{_SECRET} = "pin"\n', "line 2 is not a setting"),
+        (f'"{_SECRET}" = "pin"\n', "line 1 is not a setting"),
         (b'\xef\xbb\xbfpin = "' + _SECRET.encode() + b'"\n', "byte order mark"),
         (b'pin = "' + _SECRET.encode() + b'\xe9"\n', "not a UTF-8 text file"),
         (f'pin = "{_SECRET}"\n'.encode("utf-16"), "not a UTF-8 text file"),
@@ -266,6 +269,85 @@ def test_a_run_setting_with_an_impossible_value_is_refused(
     assert result.exit_code == 2 and f"P11TEST_{name}: " in _errors(result.output)[0]
 
 
+@pytest.mark.parametrize("name", ["state_file", "policy_file"])
+def test_an_empty_file_name_means_not_set(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """CI files often set empty variables."""
+    monkeypatch.setenv(f"P11TEST_{name.upper()}", "")
+    assert _call("test", "--isolation", "file").exit_code == 0
+    _toml(f'{name} = "mine.json"\n')
+    assert _call("test", "--isolation", "file").exit_code == 0
+    _toml(f'{name} = ""\n')
+    assert _call("test", "--isolation", "file").exit_code == 0
+    default, mine, again = (run[name] for run in provider.runs)
+    assert default.name.startswith(".pkcs11-check-isolation") and again == default
+    assert mine == Path("mine.json")
+
+
+def test_a_folder_is_no_state_file(provider: _Provider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("P11TEST_STATE_FILE", ".")
+    result = _call("test", "--isolation", "file")
+    assert result.exit_code == 2
+    assert "P11TEST_STATE_FILE: this is not the name of a file" in _errors(result.output)[0]
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "says"),
+    [
+        ("P11TEST_RESUME", "1", "cannot be combined with P11TEST_RESUME"),
+        ("P11TEST_RECOVER_CMD", f"restart '{_SECRET}", "P11TEST_RECOVER_CMD: No closing quotation"),
+    ],
+)
+def test_a_variable_in_the_way_is_named(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, variable: str, value: str, says: str
+) -> None:
+    monkeypatch.setattr(test_cmd._supervise, "can_supervise", lambda: False)
+    monkeypatch.setenv(variable, value)
+    result = _call("test", "--isolation", "none")
+    assert result.exit_code == 2 and _SECRET not in result.output
+    assert says in _errors(result.output)[0]
+
+
+def test_a_mistake_does_not_hide_a_finding_of_the_resumed_run(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exit code of the earlier part of the run stays."""
+    asked: list[tuple[Path, int]] = []
+
+    def code(state: Path, own: int) -> int:
+        asked.append((state, own))
+        return 1
+
+    monkeypatch.setattr(test_cmd, "_resume_exit_code", code)
+    _toml("slots = 1\n")
+    assert _call("test", "--resume", "--state-file", "s.json").exit_code == 1
+    assert _call("test").exit_code == 2
+    assert asked == [(Path("s.json"), 2)]
+
+
+def test_what_only_steers_the_run_does_not_make_it_another_one() -> None:
+    """Such a variable may change between a run and its `--resume`."""
+    steering = {"isolation", "resume", "stop_on_failure", "state_file", "policy_file"}
+    names = {f"P11TEST_{name.upper()}" for name in (*steering, "max_crashes_per_file")}
+    assert names <= _POLICY_IGNORED_ENV_KEYS
+
+
+@pytest.mark.parametrize("content", [f'pin = "{_SECRET}\n', f'{_SECRET} = "pin"\n', "pinn = 1\n"])
+def test_a_listing_refuses_a_broken_file_as_a_run_does(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    monkeypatch.setattr(
+        list_tests_cmd, "collect_pytest_nodeids_with_files", lambda *_a, **_k: [("a::t", "a")]
+    )
+    _toml('pin = "1234"\ntimeout_test = 5\n')
+    assert PlainCliRunner().invoke(app, ["list-tests"]).exit_code == 0
+    _toml(content)
+    result = PlainCliRunner().invoke(app, ["list-tests"])
+    assert result.exit_code == 2 and _SECRET not in result.output
+    assert "pkcs11_check.toml" in _errors(result.output)[0]
+
+
 def test_a_profile_never_stops_early(provider: _Provider, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("P11TEST_STOP_ON_FAILURE", "1")
     result = PlainCliRunner().invoke(app, ["profile", "--module", "m.so", "--quick"])
@@ -319,6 +401,14 @@ def test_show_config_calls_an_empty_pin_unset(
     monkeypatch.setenv("P11TEST_PIN", "")
     given = _call("test", "--show-config").output
     assert re.search(r"\bpin\W+unset\W+env\b", given), given
+
+
+def test_show_config_reads_a_variable_in_any_case(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("p11test_max_crashes_per_file", "3")
+    given = _call("test", "--show-config").output
+    assert re.search(r"\bmax_crashes_per_file\W+3\W+env\b", given), given
 
 
 def test_show_config_reports_a_broken_file(provider: _Provider) -> None:
