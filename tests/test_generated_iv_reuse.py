@@ -225,8 +225,113 @@ def test_correct_generators_pass(
     assert module.calls.count("init") == (2 if fixed else 3)
 
 
+COUNTERS = pytest.mark.parametrize(
+    "generator", [ck.CKG_GENERATE_COUNTER, ck.CKG_GENERATE_COUNTER_XOR], ids=str
+)
+FIXED = pytest.mark.parametrize("fixed", [False, True], ids=["free", "fixed"])
+
+
 @CASES
-def test_a_counter_that_restarts_at_init_fails(
+@FIXED
+@COUNTERS
+def test_a_counter_generator_that_restarts_at_init_is_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase, generator: ck.CKG, fixed: bool
+) -> None:
+    """ "The initial IV counter is zero" can be read as: in every message operation."""
+    outcome, records = run(monkeypatch, RestartsAtInit(case), generator, fixed=fixed)
+    assert outcome == "xfail"
+    (record,) = records
+    assert record.reason == "honest_deviation"
+    assert "after a new C_MessageEncryptInit in the same session" in record.label
+    assert record.summary is not None
+    for part in ("6.13.7", "6.13.2", "read both ways", "new fixed bits", "start value", "new key"):
+        assert part in record.summary
+    assert record.detail is not None
+    assert len(record.detail["repeated_tag"]) == 32
+
+
+@CASES
+@FIXED
+@pytest.mark.parametrize("generator", [ck.CKG_GENERATE, ck.CKG_GENERATE_RANDOM], ids=str)
+def test_other_generators_that_restart_at_init_fail(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase, generator: ck.CKG, fixed: bool
+) -> None:
+    outcome, records = run(monkeypatch, RestartsAtInit(case), generator, fixed=fixed)
+    assert outcome == "fail"
+    assert [r.reason for r in records] == ["wrong_result"]
+
+
+class RepeatsInOperation(RestartsAtInit):
+    def count(self, session: int) -> int:
+        return super().count(session) // 2
+
+
+class RestartsAndReportsAnother(RestartsAtInit):
+    def reported_iv(self, given: bytes, used: bytes) -> bytes:
+        return used[:-1] + bytes([used[-1] ^ 0x80])
+
+
+class RestartsWithoutTag(RestartsAtInit):
+    def C_EncryptMessage(self, session: int, param: Any, *rest: Any) -> int:  # noqa: N802
+        rv = super().C_EncryptMessage(session, param, *rest)
+        ctypes.memset(self._fields(param)[4], 0, 16)
+        return rv
+
+
+class RestartsAndLosesFixedBits(RestartsAtInit):
+    def used_iv(self, session: int, given: bytes, fixed: int, generator: int) -> bytes:
+        return self.count(session).to_bytes(12, "big")
+
+
+@CASES
+@COUNTERS
+@pytest.mark.parametrize(
+    ("kind", "what"),
+    [
+        (RepeatsInOperation, "within one operation"),
+        (RestartsAndReportsAnother, "is not the one"),
+        (RestartsWithoutTag, "the tag in"),
+        (RestartsAndLosesFixedBits, "first 32 bits"),
+    ],
+)
+def test_a_restarting_counter_hides_no_stronger_fault(
+    monkeypatch: pytest.MonkeyPatch,
+    case: giv.AeadCase,
+    generator: ck.CKG,
+    kind: type[Module],
+    what: str,
+) -> None:
+    outcome, records = run(monkeypatch, kind(case), generator, fixed=True)
+    assert outcome == "fail"
+    assert any(what in r.label and r.outcome == "fail" for r in records)
+    assert any("after a new C_MessageEncryptInit" in r.label for r in records)
+
+
+@pytest.mark.parametrize("rv", [int(ck.CKR_DEVICE_ERROR), 0x12345])
+def test_a_restarting_counter_hides_no_later_device_error(
+    monkeypatch: pytest.MonkeyPatch, rv: int
+) -> None:
+    module = RestartsAtInit(giv.GCM)
+    module.init_rv = lambda session, *_args: rv if session == 2 else 0  # type: ignore[method-assign]
+    with pytest.raises(AssertionError):
+        run(monkeypatch, module, ck.CKG_GENERATE_COUNTER)
+
+
+def test_a_restarting_counter_in_the_only_session_is_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pkcs11_check.raw.rv import CkrAssertionError
+
+    def refuse(*_args: Any) -> int:
+        raise CkrAssertionError("no second session", int(ck.CKR_SESSION_COUNT))
+
+    module = RestartsAtInit(giv.GCM)
+    outcome, _ = run(monkeypatch, module, ck.CKG_GENERATE_COUNTER, open_session=refuse)
+    assert outcome == "xfail"
+
+
+@CASES
+def test_a_generator_that_restarts_at_init_fails(
     monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase
 ) -> None:
     outcome, records = run(monkeypatch, RestartsAtInit(case))
