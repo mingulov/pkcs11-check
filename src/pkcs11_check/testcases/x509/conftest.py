@@ -20,7 +20,12 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     read_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+    object_kind,
+)
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_CATEGORY,
     CKA_CERTIFICATE_TYPE,
@@ -52,6 +57,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._unjudged_refusal import skip_missing
 from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
 from pkcs11_check.testcases.data import X509_LIMBO_DIR, load_json_cached
 
@@ -87,6 +93,8 @@ _CERT_STORAGE_NOT_OPERATIONAL_CKRS: tuple[int, ...] = (int(CKR_GENERAL_ERROR),)
 _CERT_STORAGE_SUPPORTED: dict[int, bool] = {}
 # slot_id -> the vendor-defined code with which the module refused every certificate.
 _CERT_STORAGE_VENDOR_CODE: dict[int, int] = {}
+# slot_id -> the module said for a certificate that it has no C_CreateObject.
+_CERT_STORAGE_MISSING: dict[int, bool] = {}
 # slot_id -> does the module take the subject from CKA_VALUE itself.
 _PARSES_SUBJECT: dict[int, bool] = {}
 
@@ -238,6 +246,7 @@ def cert_storage_supported(rs: Any) -> bool:
     candidates.append(_minimal_cert_template(der))  # last-resort fallback
     supported = False
     _CERT_STORAGE_VENDOR_CODE.pop(rs.slot_id, None)
+    _CERT_STORAGE_MISSING.pop(rs.slot_id, None)
     for tmpl in candidates:
         handle, rv = attempt_store_cert(rs, tmpl)
         if handle is not None:
@@ -246,6 +255,8 @@ def cert_storage_supported(rs: Any) -> bool:
             break
         if rv is not None and is_vendor_defined_ckr(rv):
             _CERT_STORAGE_VENDOR_CODE[rs.slot_id] = rv
+        if rv == CKR_FUNCTION_NOT_SUPPORTED:
+            _CERT_STORAGE_MISSING[rs.slot_id] = True
     _CERT_STORAGE_SUPPORTED[rs.slot_id] = supported
     return supported
 
@@ -284,7 +295,10 @@ def skip_unless_cert_storage(rs: Any) -> None:
             summary=f"the module refuses every certificate object, with {vendor_code:#x}",
         )
     if not supported:
-        _pytest.skip("module cannot store CKO_CERTIFICATE objects (cert-storage probe)")
+        reason = "module cannot store CKO_CERTIFICATE objects (cert-storage probe)"
+        if _CERT_STORAGE_MISSING.get(rs.slot_id):
+            skip_missing(reason, object_kind(int(CKO_CERTIFICATE), int(CKC_X_509)))
+        _pytest.skip(reason)
 
 
 def pem_to_der(pem: str | dict[str, Any] | None) -> bytes | None:

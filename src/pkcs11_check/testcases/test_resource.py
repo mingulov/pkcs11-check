@@ -279,6 +279,7 @@ class TestBulkOperations:
             return _aes_resource_key(rs, attrs={CKA_LABEL: f"bulk100-{index:03d}"})
 
         with many_objects(rs, 100, make) as keys:
+            first = keys[0]
             found = find_objects(
                 rs.raw,
                 rs.sh,
@@ -292,6 +293,6 @@ class TestBulkOperations:
             rs.sh,
             template_from_dict({CKA_LABEL: "bulk100-000"}),
         )
-        if found:  # the module may have no C_DestroyObject, which says so here
-            destroy_object(rs.raw, rs.sh, found[0])
+        if first in found:  # the module may have no C_DestroyObject, which says so here
+            destroy_object(rs.raw, rs.sh, first)
         assert len(found) == 0

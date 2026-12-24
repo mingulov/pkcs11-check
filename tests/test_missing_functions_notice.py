@@ -11,15 +11,17 @@ import pytest
 from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.core._jsonl_extract import announce_run_limits
 from pkcs11_check.core._report_writers import write_junit_from_results_payload
-from pkcs11_check.core.missing_functions import describe_missing_functions
+from pkcs11_check.core.missing_functions import describe_missing_functions, tag
 from pkcs11_check.raw import recipes, rv
+from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED
 from pkcs11_check.report.render import render_provider
 
+_CREATE = tag(rv.object_kind(ck.CKO_SECRET_KEY, ck.CKK_AES))
 _UNITS: list[dict[str, Any]] = [
-    {"skip_reasons": {"Module does not implement C_CreateObject": 3, "no AES": 9}},
-    {"skip_reasons": {"C_CreateObject is not supported by the module": 2}},
-    {"skip_reasons": {"C_CopyObject not supported": 1}},
+    {"skip_reasons": {f"No way to a key {_CREATE}": 3, "no AES": 9}},
+    {"skip_reasons": {f"any other words {tag(rv.object_kind(ck.CKO_DATA))}": 2}},
+    {"skip_reasons": {f"no copy {tag(('C_CopyObject', None))}": 1}},
     {},
 ]
 
@@ -29,15 +31,25 @@ def test_the_skips_of_all_files_are_counted() -> None:
     assert text is not None and text.endswith(": C_CreateObject (5), C_CopyObject (1).")
 
 
-def test_a_vector_without_a_way_to_its_key_counts() -> None:
-    reason = "KAT: no provisioning path for public key (no C_CreateObject; external not configured)"
-    text = describe_missing_functions([{"skip_reasons": {reason: 7}}])
-    assert text is not None and "C_CreateObject (7)" in text
+def test_a_function_that_worked_in_other_tests_is_not_missing() -> None:
+    coverage = {"function_coverage": {"ok_counts": {"C_CreateObject": 1, "C_CopyObject": 0}}}
+    text = describe_missing_functions(_UNITS, coverage)
+    assert text is not None
+    assert "need them: C_CopyObject (1)." in text
+    assert (
+        "C_CreateObject answered CKR_FUNCTION_NOT_SUPPORTED in 5 tests "
+        "(for CKO_DATA, CKO_SECRET_KEY CKK_AES), but worked in others." in text
+    )
 
 
 @pytest.mark.parametrize(
     "reason",
-    ["C_GenerateKey refused a template", "C_GetInterface is not supported by the module", "no AES"],
+    [
+        "Module does not implement C_CreateObject",  # words alone prove nothing
+        "no provisioning path for public key (no C_CreateObject; external not configured)",
+        "C_CreateObject was refused [C_CreateObject: CKR_ATTRIBUTE_VALUE_INVALID]",
+        "no AES",
+    ],
 )
 def test_other_skips_say_nothing(reason: str) -> None:
     assert describe_missing_functions([{"skip_reasons": {reason: 4}}]) is None

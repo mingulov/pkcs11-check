@@ -38,6 +38,19 @@ _VENDOR_DEFINED_RV_START = int(CKR_VENDOR_DEFINED)
 
 type Kind = tuple[object, ...]
 
+#: The functions that tests need to get an object to work with, or to handle one. A module may
+#: lack one of them as a whole (CKR_FUNCTION_NOT_SUPPORTED). C_CreateObject is known by the
+#: class and type of the object too, see `object_kind`.
+ABOUT_OBJECTS = (
+    "C_CopyObject",
+    "C_CreateObject",
+    "C_DestroyObject",
+    "C_FindObjectsInit",
+    "C_SetAttributeValue",
+)
+#: The module accepted some object, whatever its class.
+ANY_OBJECT: Kind = ("C_CreateObject", "any object")
+
 
 class CkrAssertionError(AssertionError):
     """AssertionError raised by ``expect_rv`` carrying the offending CKR int.
@@ -63,6 +76,8 @@ class CkrAssertionError(AssertionError):
     unless_contradicts: tuple[Kind, ...] = ()
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
     same_object: Kind | None = None
+    #: One of `ABOUT_OBJECTS` that the module says it does not have, or `object_kind`.
+    missing: Kind | None = None
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
         super().__init__(message)
@@ -244,6 +259,18 @@ def _names_the_object(request: tuple[object, ...]) -> bool:
     )
 
 
+def object_kind(object_class: object, object_type: object = None) -> Kind:
+    """C_CreateObject for a class, and a key or certificate type: a module may take only some."""
+    return ("C_CreateObject", None, object_class, object_type)
+
+
+def note_object_accepted(kind: Kind) -> None:
+    """Note that C_CreateObject took an object of ``kind``, see `object_kind`."""
+    ever_accepted.add(ANY_OBJECT)
+    if kind not in ever_accepted:
+        _add(kind)
+
+
 def _add(kind: tuple[object, ...]) -> None:
     ever_accepted.add(kind)
     note_request(ACCEPTED, kind)
@@ -255,7 +282,8 @@ def note_accepted(asked: Asked) -> None:
     if kind in ever_accepted:
         return
     ever_accepted.update({kind, asked[:3]})
-    if asked.mechanism is not None and asked[:2] not in ever_accepted:
+    is_told = asked.mechanism is not None or asked.function in ABOUT_OBJECTS
+    if is_told and asked[:2] not in ever_accepted:
         _add(asked[:2])
     ever_accepted.add(asked[:2])
     if _is_operation(asked) and all(is_known_key(facts) for facts in asked.keys):
@@ -389,6 +417,9 @@ def expect_rv(
             of_the_data = seen[0].has_data and _may_be_about_the_parameter(rv)
             if seen[0].whole and not of_the_data:
                 error.set_contradicts(tuple(seen[0]))
+    function = operation or error.called
+    if rv == CKR_FUNCTION_NOT_SUPPORTED and function in ABOUT_OBJECTS:
+        error.missing = (function, None)
     if request is not None:
         if int(rv) not in _ABOUT_THE_MECHANISM:
             error.accepted_before, error.unless_before = False, ()
@@ -405,6 +436,10 @@ def expect_rv(
 
 
 __all__ = [
+    "ABOUT_OBJECTS",
+    "ANY_OBJECT",
+    "object_kind",
+    "note_object_accepted",
     "CkrAssertionError",
     "Asked",
     "REFUSAL_RVS",

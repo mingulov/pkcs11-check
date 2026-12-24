@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 from typer.main import get_command
-from typer.testing import CliRunner
 
 from pkcs11_check.cli import doctor_cmd
 from pkcs11_check.cli.app import app
@@ -22,6 +21,7 @@ from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw import api
 from pkcs11_check.raw.api import RawPKCS11
+from tests._plain_cli_runner import PlainCliRunner
 
 _SHARD_COMMANDS = {"shard-units", "plan-shards"}
 
@@ -93,6 +93,6 @@ def test_doctor_hands_one_absolute_path_to_both_checks(
 
     monkeypatch.setattr(doctor_cmd, "run_preflight_subprocess", preflight)
     monkeypatch.setattr(doctor_cmd, "run_login_probe_subprocess", login)
-    result = CliRunner().invoke(app, ["doctor", "--module", "m.so", "--pin", "1234"])
+    result = PlainCliRunner().invoke(app, ["doctor", "--module", "m.so", "--pin", "1234"])
     assert result.exit_code == 0, result.output
     assert seen == [Path.cwd() / "m.so"] * 2

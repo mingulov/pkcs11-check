@@ -340,6 +340,8 @@ class TestMalformedECPoint:
                 control = import_point(_encode_point(point, der))
                 break
             except CkrAssertionError as exc:
+                if exc.accepted_before:
+                    raise  # it took this very key before
                 refusal = refusal or exc
         else:
             assert refusal is not None

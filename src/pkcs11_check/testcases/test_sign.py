@@ -494,7 +494,9 @@ class TestDSASignature:
         )
         if rv == CKR_KEY_SIZE_RANGE:
             require_keygen_key_size(rs, "DSA_PARAMETER_GEN", 2048, label="DSA parameters")
-        judge_valid_start(rs, rv, "C_GenerateKey", CKM_DSA_PARAMETER_GEN)
+        judge_valid_start(
+            rs, rv, "C_GenerateKey", CKM_DSA_PARAMETER_GEN, templates=({CKA_PRIME_BITS: 2048},)
+        )
 
         pub_h = CK_OBJECT_HANDLE(0)
         priv_h = CK_OBJECT_HANDLE(0)

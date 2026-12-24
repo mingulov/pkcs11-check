@@ -338,9 +338,11 @@ def _raise_close_all(pending: _CloseAllPending) -> NoReturn:
 
 
 def _reopen_and_search(
-    rs: Any, slot_id: int, flags: int, pin_bytes: bytes | None
+    rs: Any, slot_id: int, flags: int, pin_bytes: bytes | None, old_key: int
 ) -> tuple[int, tuple[str, int] | None, list[int]]:
     """Reopen a session, prove it operational, and search the identical label.
+
+    A module without a search is asked for the label of the old handle instead.
 
     Provider failures never raise here: they come back as ``(operation, rv)``
     staging data so the caller can clean up before classifying.
@@ -363,7 +365,10 @@ def _reopen_and_search(
         )
     except CkrAssertionError as exc:
         return new_sh, ("C_FindObjects", exc.rv), []
-    return new_sh, None, found or []
+    if found is None:
+        shown = read_or_none(rs.raw, new_sh, old_key, CKA_LABEL)
+        found = [old_key] if shown == _CLOSE_ALL_SESSION_LABEL.encode() else []
+    return new_sh, None, found
 
 
 # --- Stale-search oracles (QC6c) -------------------------------------------
@@ -1295,7 +1300,7 @@ class TestCloseAllSessions:
             old_handles = list(dict.fromkeys([rs.sh, *aux]))
 
             # Generate a session key in s1 with the unique exact label.
-            gen_aes_key_or_xfail(
+            old_key = gen_aes_key_or_xfail(
                 rs,
                 128,
                 attrs={
@@ -1313,7 +1318,9 @@ class TestCloseAllSessions:
                 observations = [
                     (handle, _session_info_rv(rs.raw, handle)) for handle in old_handles
                 ]
-                new_sh, staging, found = _reopen_and_search(rs, rs.slot_id, flags, pin_bytes)
+                new_sh, staging, found = _reopen_and_search(
+                    rs, rs.slot_id, flags, pin_bytes, old_key
+                )
                 pending = _close_all_effects_pending(observations, found, staging)
         finally:
             for handle in aux:

@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKF_ENCRYPT,
     CKK_AES,
     CKK_CHACHA20,
+    CKK_GENERIC_SECRET,
     CKK_SHA256_HMAC,
     CKM_AES_GCM,
     CKM_CHACHA20_POLY1305,
@@ -77,6 +78,7 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._generated_key import (
+    generated_instead,
     secret_key_or_generate,
     secret_key_with_known_value,
 )
@@ -326,11 +328,16 @@ class TestSignState:
                     attrs=attrs,
                 )
             except AssertionError as exc:
-                xfail_if_known_ckr(
-                    exc,
-                    _HMAC_KEY_IMPORT_REJECT_RVS,
-                    "SHA256_HMAC advertised but setup key import is not operational",
+                key = (
+                    generated_instead(rs, exc, key_type=CKK_GENERIC_SECRET, size=32, attrs=attrs)
+                    or 0
                 )
+                if not key:
+                    xfail_if_known_ckr(
+                        exc,
+                        _HMAC_KEY_IMPORT_REJECT_RVS,
+                        "SHA256_HMAC advertised but setup key import is not operational",
+                    )
 
             mech = mech_simple(CKM_SHA256_HMAC)
             data = b""
@@ -895,10 +902,18 @@ class TestAeadWithoutData:
     ) -> None:
         """The tag alone gives an empty plaintext; a changed or missing tag is refused."""
         rs = p11_raw_session
-        key = self._import_key(rs, name, int(CKF_DECRYPT), CKA_DECRYPT)
+        aead = _AEADS[name]
+        key, value = secret_key_with_known_value(
+            rs,
+            lambda: self._import_key(rs, name, int(CKF_DECRYPT), CKA_DECRYPT),
+            key_type=aead.key_type,
+            value=_AEAD_KEY,
+            attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
+        )
+        reference = aead.reference if value == _AEAD_KEY else type(aead.reference)(value)
         nonce = bytes(12)
-        sealed = _AEADS[name].reference.encrypt(nonce, _AEAD_DATA, _AEAD_AAD)
-        tag = _AEADS[name].reference.encrypt(nonce, b"", _AEAD_AAD)
+        sealed = reference.encrypt(nonce, _AEAD_DATA, _AEAD_AAD)
+        tag = reference.encrypt(nonce, b"", _AEAD_AAD)
         try:
             self._require(
                 rs,

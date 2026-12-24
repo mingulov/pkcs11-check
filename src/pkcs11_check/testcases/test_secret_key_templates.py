@@ -25,6 +25,8 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_undefined_ckr,
     is_vendor_defined_ckr,
+    note_object_accepted,
+    object_kind,
 )
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
@@ -46,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._unjudged_refusal import skip_missing
 from pkcs11_check.testcases.conftest import is_refusal_without_a_reason, skip_refused
 
 _KEY_TYPES = {"generic_secret": CKK_GENERIC_SECRET, "aes": CKK_AES}
@@ -90,7 +93,10 @@ def _create(rs: Any, key_type: int, length: int | None) -> tuple[int, int]:
     """The request that a test is about."""
     rv, handle = _call(rs, key_type, length)
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
-        pytest.skip("the module does not implement C_CreateObject")
+        kind = object_kind(int(CKO_SECRET_KEY), int(key_type))
+        skip_missing("the module does not implement C_CreateObject", kind)
+    if rv == CKR_OK:
+        note_object_accepted(object_kind(int(CKO_SECRET_KEY), int(key_type)))
     if rv != CKR_OK and not is_standard_ckr(rv) and not is_vendor_defined_ckr(rv):
         fail_as(
             "self_contradiction",

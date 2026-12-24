@@ -97,7 +97,7 @@ class TestResourceExhaustion:
                         {
                             CKA_CLASS: CKO_DATA,
                             CKA_LABEL: f"exhaust-{i}",
-                            CKA_VALUE: b"x" * 1024,
+                            CKA_VALUE: b"%04d" % i + b"x" * 1020,  # equal data may be refused
                             CKA_TOKEN: False,
                         },
                     )

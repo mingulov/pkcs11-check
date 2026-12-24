@@ -749,6 +749,30 @@ def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInf
     report.longrepr = (str(getattr(report, "fspath", "")), (lineno or 0) + 1, f"Skipped: {text}")
 
 
+def _name_missing_function(report: Any, call: pytest.CallInfo[Any]) -> None:
+    """Name the function that a skipped test needs, if the module says that it has none.
+
+    `describe_missing_functions` counts these. If the module accepted the same thing before,
+    the record makes the skip a failure.
+    """
+    if getattr(report, "when", None) not in ("setup", "call"):
+        return
+    if report.outcome != "skipped" or hasattr(report, "wasxfail"):
+        return
+    from pkcs11_check.core.missing_functions import tag
+    from pkcs11_check.testcases._unjudged_refusal import missing_function, record_worked_before
+
+    refusal = missing_function(getattr(getattr(call, "excinfo", None), "value", None))
+    if refusal is None or refusal.missing is None or not isinstance(report.longrepr, tuple):
+        return
+    if refusal.accepted_before:
+        record_worked_before(refusal.missing)
+        return
+    path, line, reason = report.longrepr
+    if (name := tag(refusal.missing)) not in reason:
+        report.longrepr = (path, line, f"{reason} {name}")
+
+
 def _remember_module_session_call_outcome(item: pytest.Item, report: Any) -> None:
     """Mark failed call phases so fast shared-session reuse checks before reuse."""
     if getattr(report, "when", None) != "call":

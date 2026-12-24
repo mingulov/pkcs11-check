@@ -412,6 +412,8 @@ class TestHMACSHA256Wycheproof:
                 fault = typed_key_fault(exc, key_type)
                 if fault is not None:
                     faults.append(fault)
+                elif exc.accepted_before:
+                    raise  # it took this very key before
                 continue
         if key is None:
             if last_import_exc is not None:

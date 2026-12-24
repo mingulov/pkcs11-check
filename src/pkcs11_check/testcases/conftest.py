@@ -19,11 +19,15 @@ if TYPE_CHECKING:
     from pkcs11_check.testcases._key_pairs import KeyUse
 
 from pkcs11_check import classification as _classification
+from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import observe_keys
 from pkcs11_check.raw.rv import (
+    ANY_OBJECT,
     CkrAssertionError,
     ckr_name,
+    ever_accepted,
     expect_rv,
     is_standard_ckr,
     is_undefined_ckr,
@@ -306,6 +310,8 @@ def skip_unless_create_object_supported(
 
     from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
+    if ANY_OBJECT in ever_accepted:
+        return  # there is such a function: what it takes is for the test to find out
     handle = CK_OBJECT_HANDLE(0)
     # Minimal probe template: an empty attribute list. Modules that implement
     # C_CreateObject will reject this with a template error (CKR_TEMPLATE_INCOMPLETE,
@@ -315,7 +321,7 @@ def skip_unless_create_object_supported(
     if rv == int(CKR_FUNCTION_NOT_SUPPORTED):
         if on_unsupported is not None:
             on_unsupported("C_CreateObject", "CKR_FUNCTION_NOT_SUPPORTED")
-        pytest.skip("Module does not implement C_CreateObject")
+        pytest.skip(f"Module does not implement C_CreateObject {tag(('C_CreateObject', None))}")
 
 
 def xfail_unproved_rng_capability(rv: int) -> NoReturn:
@@ -567,17 +573,41 @@ def require_keygen_key_size(rs: Any, keygen_mech: str | int, bits: int, *, label
     pytest.skip(f"{label}: key size {bits} outside advertised range for {keygen_mech}")
 
 
+def _states_bits(rs: Any, mechanism: str) -> bool:
+    """Whether the key sizes of ``mechanism`` have the range of the generator that uses bits."""
+    from pkcs11_check.raw.recipes import get_mechanism_info
+
+    ids = [rs.advertised_mechanism_id(name) for name in (mechanism, "GENERIC_SECRET_KEY_GEN")]
+    if None in ids:
+        return False
+    ranges = [get_mechanism_info(rs.raw, rs.slot_id, int(number)) for number in ids]
+    return all(ranges[0][key] == ranges[1][key] for key in ("min_key_size", "max_key_size"))
+
+
 def xfail_if_offered_size_refused(
     rs: Any, refusal: BaseException | None, mechanism: str, size: int
 ) -> None:
     """Expected failure if ``refusal`` is CKR_KEY_SIZE_RANGE for a key size that is offered.
 
-    ``size`` is in bytes. C_GetMechanismInfo gives the sizes of some mechanisms in bits, so
-    either unit counts. The refusal of any other size only says what the token does not do.
+    ``size`` is in bytes, and C_GetMechanismInfo may give the sizes of a MAC in bytes or in
+    bits. Without the size in bytes, the range counts as bits only if the module gives the same
+    one for CKM_GENERIC_SECRET_KEY_GEN, which PKCS#11 states in bits. If that is not so, a note
+    says what cannot be decided. The refusal of any other size only says what the token does
+    not do.
     """
     if getattr(refusal, "rv", None) != CKR_KEY_SIZE_RANGE:
         return
-    if any(keygen_key_size_supported(rs, mechanism, value) for value in (size, size * 8)):
+    offered = keygen_key_size_supported(rs, mechanism, size)
+    if not offered and keygen_key_size_supported(rs, mechanism, size * 8):
+        offered = _states_bits(rs, mechanism)
+        if not offered:
+            note(
+                f"a {size}-byte key for CKM_{mechanism} was refused with CKR_KEY_SIZE_RANGE; the "
+                "token offers that size only if its C_GetMechanismInfo counts in bits",
+                ComplianceLevel.STANDARD,
+                reference="PKCS#11 C_GetMechanismInfo",
+            )
+    if offered:
         label = f"import of a {size}-byte key for CKM_{mechanism}"
         _classification.xfail_as(
             "not_operational",

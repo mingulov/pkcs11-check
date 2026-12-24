@@ -223,7 +223,7 @@ class TestDataObjectSearch:
                 {
                     CKA_CLASS: CKO_DATA,
                     CKA_APPLICATION: names[index],
-                    CKA_VALUE: b"app-data",
+                    CKA_VALUE: b"app-data-%d" % index,  # equal data may be refused
                     CKA_TOKEN: False,
                 },
             )
@@ -403,14 +403,14 @@ class TestDataObjectDestroy:
         rs = p11_raw_session
         labels = [_unique_label() for _ in range(5)]
         handles = []
-        for lbl in labels:
+        for index, lbl in enumerate(labels):
             h = create_object(
                 rs.raw,
                 rs.sh,
                 {
                     CKA_CLASS: CKO_DATA,
                     CKA_LABEL: lbl,
-                    CKA_VALUE: b"multi",
+                    CKA_VALUE: b"multi-%d" % index,  # a module may take equal data once
                     CKA_TOKEN: False,
                 },
             )

@@ -238,6 +238,7 @@ Helpers for a means:
 | Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
 | A generated key | the `_or_xfail` helpers above |
 | A search for a cleanup or a side check | `find_objects_if_offered` (`raw/recipes.py`) |
+| A skip for `CKR_FUNCTION_NOT_SUPPORTED` that came as a plain code | `skip_missing` (`testcases/_unjudged_refusal.py`) |
 | A destroyed object, for a check of what follows | `destroy_object` (`raw/recipes.py`); `destroy_quietly` is for cleanups |
 
 A test of the cipher, the generator, the template or the refusal itself names it

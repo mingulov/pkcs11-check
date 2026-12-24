@@ -145,6 +145,9 @@ def _try_verify_with_profile(
 
 def _is_profile_reject(exc: AssertionError) -> bool:
     """Return true when a provider rejects this encoding/parameter profile."""
+    if isinstance(exc, CkrAssertionError) and exc.operation == "C_CreateObject":
+        if exc.accepted_before:
+            return False  # it took this very key before
     if is_known_error(exc, _PROFILE_REJECT_RVS):
         return True
     return isinstance(exc, CkrAssertionError) and is_vendor_defined_ckr(exc.rv)

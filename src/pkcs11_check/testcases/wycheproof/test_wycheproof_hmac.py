@@ -337,6 +337,8 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
             fault = typed_key_fault(exc, kt)
             if fault is not None:
                 faults.append(fault)
+            elif exc.accepted_before:
+                raise  # it took this very key before
             if is_known_error(exc, _HMAC_KEY_IMPORT_UNSUPPORTED_CKRS):
                 saw_permanent_rejection = True
             continue

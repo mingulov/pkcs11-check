@@ -33,6 +33,7 @@ from pkcs11_check.raw.rv import (
     ckr_name,
     is_standard_ckr,
     is_vendor_defined_ckr,
+    object_kind,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_TYPE,
@@ -93,6 +94,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._unjudged_refusal import skip_missing
 
 _ATTRIBUTE_REFUSALS = (
     CKR_ATTRIBUTE_SENSITIVE,
@@ -729,6 +731,16 @@ def wrap_context_for(rs: Any, cfg: Any) -> WrapContext | None:
     return _WRAP_CONTEXT_CACHE[sh]
 
 
+#: What the probe of each class sends.
+_PROBED_KINDS = {
+    "secret": object_kind(int(CKO_SECRET_KEY), int(CKK_AES)),
+    "private": object_kind(int(CKO_PRIVATE_KEY), int(CKK_EC)),
+    "public": object_kind(int(CKO_PUBLIC_KEY), int(CKK_EC)),
+    "cert": object_kind(int(CKO_CERTIFICATE), int(CKC_X_509)),
+    "data": object_kind(int(CKO_DATA)),
+}
+
+
 def skip_unless_can_create(rs: Any, obj_class: str) -> None:
     """Skip cleanly when the module cannot create *obj_class* objects via C_CreateObject.
 
@@ -739,7 +751,10 @@ def skip_unless_can_create(rs: Any, obj_class: str) -> None:
     verdict = profile_for(rs).create_verdict(obj_class)
     if verdict in ("create_absent", "create_prohibited"):
         record_provisioning_event(obj_class, "skipped_no_path")
-        pytest.skip(f"Module does not support C_CreateObject for {obj_class} objects ({verdict})")
+        reason = f"Module does not support C_CreateObject for {obj_class} objects ({verdict})"
+        if verdict == "create_absent":
+            skip_missing(reason, _PROBED_KINDS[obj_class])
+        pytest.skip(reason)
 
 
 def select_strategy(
@@ -2195,6 +2210,8 @@ def _external_or_skip(
                         "Module prohibits plaintext key import via C_CreateObject",
                     ).replace("no C_CreateObject", "C_CreateObject prohibited")
                 skip_msg = f"{skip_msg} [C_CreateObject: {probe_rv}; {verdict}]"
+                if verdict == "create_absent":
+                    skip_missing(skip_msg, _PROBED_KINDS[obj_class])
     pytest.skip(skip_msg)
 
 
