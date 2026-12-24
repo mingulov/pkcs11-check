@@ -504,7 +504,7 @@ def _normal_size(rs: Any, keygen: int, sizes: tuple[int, ...]) -> int:
     """
     try:
         info = get_mechanism_info(rs.raw, rs.slot_id, keygen)
-    except CkrAssertionError:
+    except CkrAssertionError:  # audit-ok: only chooses a size; the key generation is judged
         return sizes[0]
     for unit in (1, 8):
         for size in sizes:
