@@ -9,10 +9,13 @@ reproduces the rest of ``_build_preamble`` faithfully: it resolves the slot INDE
 and logs in when a PIN is present.  rv-trace + coverage are handled by ``probe_main`` (I7/I6).
 
 Dispatch on ``extra["probe"]``:
-  ``"get_function_status"``    -> C_GetFunctionStatus + C_CancelFunction (legacy parallel, Sec.5.15)
+  ``"get_function_status"``    -> C_GetFunctionStatus (legacy parallel, Sec.5.15)
   ``"cancel_function"``        -> C_CancelFunction
   ``"sign_encrypt_update"``    -> C_SignEncryptUpdate (dual-function, CK_FUNCTION_LIST index 56)
   ``"decrypt_verify_update"``  -> C_DecryptVerifyUpdate (dual-function, CK_FUNCTION_LIST index 57)
+
+A refused start prints ``SETUP_REFUSED:<function>:<code>`` and ends the child with the error.  A
+legacy function that the module does not have prints ``MISSING``.
 
 Every printed marker (``GFS:`` / ``CF:`` / ``SEU:`` / ``DVU:`` / ``SKIP:``) is byte-identical to
 the legacy scripts for the parent classifiers in ``test_remaining_gaps.py`` (I5).
@@ -29,7 +32,8 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from ctypes import byref
 from typing import Any
 
@@ -40,6 +44,7 @@ from pkcs11_check.raw.bootstrap import (
     login_user,
     open_session,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
@@ -49,15 +54,19 @@ from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_ma
 
 
 def _get_function_status(raw: RawPKCS11, sh: int) -> None:
-    """C_GetFunctionStatus then C_CancelFunction (legacy parallel, always NOT_PARALLEL)."""
+    """C_GetFunctionStatus (legacy parallel, always NOT_PARALLEL)."""
+    if "C_GetFunctionStatus" not in raw.available_function_names():
+        print("MISSING")
+        return
     rv = raw.C_GetFunctionStatus(sh)
     print(f"GFS:0x{rv:08x}")
-    rv2 = raw.C_CancelFunction(sh)
-    print(f"CF:0x{rv2:08x}")
 
 
 def _cancel_function(raw: RawPKCS11, sh: int) -> None:
     """C_CancelFunction (legacy parallel, always NOT_PARALLEL)."""
+    if "C_CancelFunction" not in raw.available_function_names():
+        print("MISSING")
+        return
     rv = raw.C_CancelFunction(sh)
     print(f"CF:0x{rv:08x}")
 
@@ -92,6 +101,16 @@ _PROBES: dict[str, Callable[[RawPKCS11, int], None]] = {
 }
 
 
+@contextmanager
+def _start(function: str) -> Iterator[None]:
+    """Name the refused call for the parent. The child still ends with the error."""
+    try:
+        yield
+    except CkrAssertionError as exc:
+        print(f"SETUP_REFUSED:{function}:0x{exc.rv:08x}", flush=True)
+        raise
+
+
 def _run(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """Open the configured session (slot-index resolution + login-if-PIN), then dispatch.
 
@@ -101,18 +120,21 @@ def _run(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """
     raw = ctx.raw
     slot = ctx.slot_id if ctx.slot_id is not None else 0
-    slot_list = get_slot_ids(raw)
+    with _start("C_GetSlotList"):
+        slot_list = get_slot_ids(raw)
     if slot >= len(slot_list):
         # Dead path in the pool (slot 0 is always present); mirrors the legacy FATAL exit.
         print(f"FATAL:GetSlotList:index={slot}:count={len(slot_list)}")
         sys.exit(1)
     slot_id = slot_list[slot]
-    sh = open_session(raw, slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+    with _start("C_OpenSession"):
+        sh = open_session(raw, slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
     try:
         # I3: PIN only via _P11CHECK_PIN (set by run_probe(pin=...)); never from params/source.
         pin = os.environ.get("_P11CHECK_PIN")
         if pin is not None:
-            login_user(raw, sh, CKU_USER, pin.encode())
+            with _start("C_Login"):
+                login_user(raw, sh, CKU_USER, pin.encode())
 
         probe = extra["probe"]
         try:

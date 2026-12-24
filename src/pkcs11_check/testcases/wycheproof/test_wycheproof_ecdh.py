@@ -55,6 +55,7 @@ from pkcs11_check.testcases._provisioning import provision_ec_private_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     is_known_error,
+    is_known_refusal,
     reject_or_classify,
     xfail_if_known_ckr,
 )
@@ -315,7 +316,7 @@ def test_ecdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[s
             )
             _UNSUPPORTED_CURVES.add((epoch, curve))
             pytest.skip(f"Cannot import EC private key for ECDH: {exc}")
-        if isinstance(exc, CkrAssertionError) and is_known_error(
+        if isinstance(exc, CkrAssertionError) and is_known_refusal(
             exc, _EC_PRIVATE_IMPORT_UNSUPPORTED_CKRS
         ):
             # ECDH1_DERIVE is advertised (gate passed above) and some modules

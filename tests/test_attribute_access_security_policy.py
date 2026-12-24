@@ -975,13 +975,15 @@ def _patch_cbc_oracle(
     recovered: bytes,
     destroyed: list[int],
 ) -> Any:
-    handles = iter([821, 822, 823])
+    def encrypt(*args: Any, **_kwargs: Any) -> bytes:
+        return tookan.aes_cbc_encrypt(b"k" * 16, b"\x3c" * 16, args[4])
+
+    handles = iter([821, 822])
     monkeypatch.setattr(tookan, "gen_aes_key", lambda *_a, **_k: next(handles))
     monkeypatch.setattr(tookan, "read_attributes", lambda *_a, **_k: tgt_attrs)
-    monkeypatch.setattr(tookan, "encrypt_single", lambda *_a, **_k: b"\xab" * 32)
+    monkeypatch.setattr(tookan, "encrypt_single", encrypt)
     monkeypatch.setattr(tookan, "wrap_key", lambda *_a, **_k: b"w" * 32)
     monkeypatch.setattr(tookan, "decrypt_single", lambda *_a, **_k: recovered)
-    monkeypatch.setattr(tookan, "import_secret_key", lambda *_a, **_k: 823)
     monkeypatch.setattr(tookan, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     return _session(has_mechanism=lambda _n: True)
 
@@ -1012,7 +1014,7 @@ def test_cbc_oracle_missing_claim_readback_still_runs_the_oracle(
     assert records[0].mechanism is None
     assert records[0].spec_ref == _SPEC_REF
     assert records[1].kind == "policy"
-    assert destroyed == [823, 822, 821]
+    assert destroyed == [822, 821]
 
 
 def test_cbc_oracle_observed_extractable_true_is_not_applicable(

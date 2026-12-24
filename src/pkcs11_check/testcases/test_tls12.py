@@ -102,7 +102,7 @@ from pkcs11_check.testcases._tls_recorders import (
 )
 from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
-    is_known_error,
+    is_known_refusal,
     reject_or_classify,
 )
 
@@ -164,7 +164,7 @@ def _read_provider_attribute(
             mechanism=mechanism,
         )
     except AssertionError as exc:
-        if is_known_error(exc, error_rvs):
+        if is_known_refusal(exc, error_rvs):
             C.record_as(
                 "not_operational",
                 kind="metadata",
@@ -579,7 +579,7 @@ class TestTLS10PreMasterKeyGen:
                     destroy_quietly(rs.raw, rs.sh, key.value)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -666,7 +666,7 @@ class TestTLS10PreMasterKeyGen:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -758,7 +758,7 @@ class TestTLS10PreMasterKeyGen:
                 )
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -878,7 +878,7 @@ class TestTLS10PreMasterKeyGen:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -970,7 +970,7 @@ class TestTLS12MasterKeyDerive:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1061,7 +1061,7 @@ class TestTLS12MasterKeyDerive:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1158,7 +1158,7 @@ class TestTLS12KeyAndMacDerive:
                 )
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1257,7 +1257,7 @@ class TestTLS12KeyAndMacDerive:
                 )
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1350,7 +1350,7 @@ class TestTLS12KeyAndMacDerive:
                 )
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1419,7 +1419,7 @@ class TestTLS12Mac:
             )
             assert len(result) > 0
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1456,7 +1456,7 @@ class TestTLS12Mac:
             )
             assert len(result) > 0
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1549,7 +1549,7 @@ class TestTLS12KDF:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1635,7 +1635,7 @@ class TestTLS12KDF:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1717,7 +1717,7 @@ class TestTLS12KDF:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1801,7 +1801,7 @@ class TestTLS12KDF:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1899,7 +1899,7 @@ class TestTLS12Extended:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -1991,7 +1991,7 @@ class TestTLS12Extended:
                     destroy_quietly(rs.raw, rs.sh, derived)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -2134,7 +2134,7 @@ class TestTLS12Extended:
                     destroy_quietly(rs.raw, rs.sh, derived_a)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _TLS_ERROR_RVS):
+            if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",

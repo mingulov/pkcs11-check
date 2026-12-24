@@ -11,25 +11,15 @@ as a *direct* exported CDLL symbol via ``ctx.lib`` -- a module that does not exp
 raises ``AttributeError`` and the probe emits ``CKR:NO_METHOD``.
 
 Dispatch on ``extra["probe"]``:
-  ``"double_initialize"``        -> ``C_Initialize`` twice, classify the 2nd CK_RV
-  ``"finalize_not_initialized"`` -> Init, Finalize, Finalize again, classify the 2nd
+  ``"double_initialize"``        -> ``C_Initialize`` twice, report the 2nd CK_RV
+  ``"finalize_not_initialized"`` -> Init, Finalize, Finalize again, report the 2nd
   ``"get_interface_list"``       -> ``C_GetInterfaceList(NULL, &count)``
 
-Output protocol (byte-identical to the legacy children, for ``assert_ckr_subprocess_ok``):
-  double_initialize:
-    ``CKR:already_init_accepted``        -- 2nd C_Initialize returned CKR_OK
-    ``CKR:CRYPTOKI_ALREADY_INITIALIZED`` -- 2nd C_Initialize returned that CK_RV
-    ``CKR:0x{rv:08x}``                   -- any other CK_RV
-  finalize_not_initialized:
-    ``CKR:finalize_accepted``            -- 2nd C_Finalize returned CKR_OK
-    ``CKR:CRYPTOKI_NOT_INITIALIZED``     -- 2nd C_Finalize returned that CK_RV
-    ``CKR:0x{rv:08x}``                   -- any other CK_RV
-  get_interface_list:
-    ``CKR:FUNCTION_NOT_SUPPORTED``       -- module returned CKR_FUNCTION_NOT_SUPPORTED
-    ``CKR:OK:{count}_interfaces``        -- CKR_OK; count = advertised interface count
-    ``CKR:0x{rv:08x}``                   -- any other CK_RV
-    ``CKR:NO_METHOD``                    -- module does not export C_GetInterfaceList
-  every path also prints the ``OK`` completion marker.
+Output protocol, for ``assert_ckr_subprocess_ok`` and ``printed_rv``:
+  ``CKR:0x{rv:08x}``                   -- the CK_RV of the call under test
+  ``CKR:NO_METHOD``                    -- module does not export C_GetInterfaceList
+  ``OK``                               -- the call under test was made
+  ``SETUP_REFUSED:{function}:0x{rv}``  -- a call before it was refused; nothing follows
 
 Required ``extra`` keys:
   ``"probe"`` -- ``"double_initialize"`` / ``"finalize_not_initialized"`` /
@@ -47,40 +37,39 @@ from typing import Any
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
-    CKR_CRYPTOKI_NOT_INITIALIZED,
-    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
 from pkcs11_check.testcases._probes._ckr_ctypes import make_caller
 from pkcs11_check.testcases._probes.raw_session import RawCtypesContext, probe_main_raw
 
 
+def _prepare(call_func: Callable[..., int], name: str, *also: int) -> bool:
+    """Call ``name``, which has to work before the call under test; report a refusal."""
+    rv = call_func(name, ctypes.c_void_p(None))
+    if rv == CKR_OK or rv in also:
+        return True
+    print(f"SETUP_REFUSED:{name}:0x{rv:08x}")
+    return False
+
+
 def _double_initialize(call_func: Callable[..., int]) -> None:
-    """C_Initialize twice; classify the second CK_RV (Sec.5.4.1)."""
-    call_func("C_Initialize", ctypes.c_void_p(None))
+    """C_Initialize twice; report the second CK_RV (Sec.5.4.1)."""
+    if not _prepare(call_func, "C_Initialize", CKR_CRYPTOKI_ALREADY_INITIALIZED):
+        return
     rv2 = call_func("C_Initialize", ctypes.c_void_p(None))
-    if rv2 == CKR_OK:
-        print("CKR:already_init_accepted")
-    elif rv2 == CKR_CRYPTOKI_ALREADY_INITIALIZED:
-        print("CKR:CRYPTOKI_ALREADY_INITIALIZED")
-    else:
-        print(f"CKR:0x{rv2:08x}")
+    print(f"CKR:0x{rv2:08x}")
     print("OK")
     call_func("C_Finalize", ctypes.c_void_p(None))
 
 
 def _finalize_not_initialized(call_func: Callable[..., int]) -> None:
-    """Init, Finalize, then Finalize again; classify the second Finalize CK_RV."""
-    call_func("C_Initialize", ctypes.c_void_p(None))
-    call_func("C_Finalize", ctypes.c_void_p(None))
-    # Now try finalize again - should get NOT_INITIALIZED
+    """Init, Finalize, then Finalize again; report the second Finalize CK_RV."""
+    if not _prepare(call_func, "C_Initialize", CKR_CRYPTOKI_ALREADY_INITIALIZED):
+        return
+    if not _prepare(call_func, "C_Finalize"):
+        return
     rv = call_func("C_Finalize", ctypes.c_void_p(None))
-    if rv == CKR_OK:
-        print("CKR:finalize_accepted")
-    elif rv == CKR_CRYPTOKI_NOT_INITIALIZED:
-        print("CKR:CRYPTOKI_NOT_INITIALIZED")
-    else:
-        print(f"CKR:0x{rv:08x}")
+    print(f"CKR:0x{rv:08x}")
     print("OK")
 
 
@@ -105,12 +94,7 @@ def _get_interface_list(ctx: RawCtypesContext, call_func: Callable[..., int]) ->
         c_get_interface_list.argtypes = [ctypes.c_void_p, ctypes.POINTER(CK_ULONG)]
         count = CK_ULONG(0)
         rv = c_get_interface_list(None, ctypes.byref(count))
-        if rv == CKR_FUNCTION_NOT_SUPPORTED:
-            print("CKR:FUNCTION_NOT_SUPPORTED")
-        elif rv == CKR_OK:
-            print(f"CKR:OK:{count.value}_interfaces")
-        else:
-            print(f"CKR:0x{rv:08x}")
+        print(f"CKR:0x{rv:08x}")
         print("OK")
     finally:
         call_func("C_Finalize", ctypes.c_void_p(None))

@@ -83,6 +83,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import (
+    aes_cbc_encrypt,
     classify_rv_validity_or_none,
     read_qc3_attributes,
     validate_qc3_shape,
@@ -201,11 +202,9 @@ def _valid_leg_mismatch_summary(label: str) -> str:
     )
 
 
-# Clean reject codes a module may return at an AES-CBC encrypt/decrypt or AES-key
-# import *use* site when the operation is advertised-but-not-operational for the
-# given key/params (the produce leg of the hardening G5.5 oracle). Each of these means the
-# extraction chain could not complete through that leg -> the oracle did not
-# extract anything, routed to a not-applicable outcome rather than a false pass.
+# Clean reject codes of an AES-CBC C_Encrypt or C_Decrypt that is advertised but not
+# operational for the key (hardening G5.5 oracle). A refused C_Decrypt of the wrapped key
+# ends the attack. A refused reference encryption leaves its result unverified.
 _CIPHER_OP_REJECT_RVS = {
     CKR_ACTION_PROHIBITED,
     CKR_DATA_LEN_RANGE,
@@ -443,6 +442,17 @@ class TestSensitivePreservation:
             destroy_quietly(rs.raw, rs.sh, key)
 
 
+def _holds_the_key(found: bytes, iv: bytes, plain: bytes, reference: bytes) -> bool:
+    """Whether 16 bytes in a row of ``found`` are the AES key that made ``reference``.
+
+    All places are tried, because a length may stand before the key and padding after it.
+    """
+    return any(
+        aes_cbc_encrypt(found[start : start + 16], iv, plain) == reference
+        for start in range(len(found) - 15)
+    )
+
+
 class TestWrapExtraction:
     """Test that wrapping a key doesn't leak material via decrypt."""
 
@@ -571,11 +581,10 @@ class TestWrapExtraction:
         4. C_WrapKey rejected with a runtime code → xfail (not operational).
         5. C_Decrypt(K, blob, AES_CBC) rejected → pass (module blocked the
            decrypt leg; no extraction occurred).
-        6. Wrap + decrypt both succeeded → VERIFY by importing recovered bytes as
-           an AES key and comparing its CBC output against T's reference MAC.
-           If they match → fail (verified extraction).
-           If they do not match → pass + note (wrap succeeded but decrypt output
-           did not reconstruct T — no verified extraction).
+        6. Wrap + decrypt both succeeded → search the recovered bytes for the key: the 16
+           bytes that, as an AES key, give T's reference ciphertext. This is computed in
+           software, because the module may be unable to import or use the bytes.
+           Found → fail (verified extraction). Not found → pass.
 
         Reference: B. Clulow "On the Security of PKCS#11" (2003);
         Tookan paper §3.1 (wrap-decrypt oracle).
@@ -690,21 +699,12 @@ class TestWrapExtraction:
                     rv = getattr(exc, "rv", None)
                     if rv is None:
                         raise
-                    if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
-                        # An error of the module says nothing about the key.
-
-                        # T cannot CBC-encrypt the reference plaintext, so the
-                        # recovered-material verification cannot be performed: the
-                        # oracle is not evaluable, a genuine capability/operability
-                        # gap rather than a security result.
-                        skip_refused(
-                            rv,
-                            "Target key cannot AES-CBC-encrypt the reference plaintext "
-                            f"({ckr_name(rv)}); extraction oracle not verifiable",
-                            label="wrap-then-decrypt: C_Encrypt of the reference plaintext",
-                            operation="C_Encrypt",
-                            mechanism="CKM_AES_CBC",
-                        )
+                    # The key was made for CKA_ENCRYPT, so this is no missing feature.
+                    xfail_if_known_ckr(
+                        exc,
+                        _CIPHER_OP_REJECT_RVS,
+                        "Tookan CBC oracle not verified: reference encryption with the target key",
+                    )
                     raise
 
                 # Step 3: attempt C_WrapKey(K, T, AES_CBC).
@@ -761,93 +761,24 @@ class TestWrapExtraction:
                             "of wrapped blob was refused (non-extractable key protected)",
                         )
                         return
+                    classify_rv_validity_or_none(
+                        rv,
+                        label="Tookan/Clulow CBC oracle: decrypt of the wrapped key",
+                        operation="C_Decrypt",
+                        kind="policy",
+                        mechanism="CKM_AES_CBC",
+                    )
                     raise  # Unexpected CKR -- surface it, never swallow into a pass.
 
-                # Step 6: verify recovery.  Only a VERIFIED match is a hard fail.
-                if len(recovered) < 16:
-                    # The decrypt output is too short to carry a 128-bit key, so it
-                    # cannot reconstruct the target -- no verified extraction.
-                    classify_policy_enforcement(
-                        claimed=True,
-                        violated=False,
-                        label="Tookan/Clulow CBC oracle: chain succeeded but recovered bytes "
-                        "could not be verified against target key material",
-                    )
-                    return
-
-                # Import the first 16 bytes of recovered output as a candidate AES key
-                # and check if it reproduces T's reference ciphertext.
-                candidate_h = 0
-                try:
-                    try:
-                        candidate_h = import_secret_key(
-                            rs.raw,
-                            rs.sh,
-                            CKK_AES,
-                            recovered[:16],
-                            attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
-                        )
-                    except AssertionError as exc:
-                        rv = getattr(exc, "rv", None)
-                        if rv is None:
-                            raise
-                        if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
-                            # An error of the module says nothing about the key.
-                            classify_refusal(
-                                rv,
-                                label="wrap-then-decrypt: import of the recovered bytes as a key",
-                                operation="C_CreateObject",
-                            )
-                            # Cannot import the recovered bytes as an AES key (e.g.
-                            # the module has no C_CreateObject): the recovery cannot
-                            # be verified, so no extraction is confirmed.
-                            classify_policy_enforcement(
-                                claimed=True,
-                                violated=False,
-                                label="Tookan/Clulow CBC oracle: recovered bytes could not be "
-                                "imported as an AES key (no verified extraction)",
-                            )
-                            return
-                        raise  # Unexpected CKR -- surface it, never swallow.
-
-                    try:
-                        candidate_ct: bytes | None = encrypt_single(
-                            rs.raw,
-                            rs.sh,
-                            candidate_h,
-                            CKM_AES_CBC,
-                            reference_pt,
-                            mech_param=cbc_mech,
-                            output_size_hint=len(reference_pt),
-                        )
-                    except AssertionError as exc:
-                        rv = getattr(exc, "rv", None)
-                        if rv is None:
-                            raise
-                        if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
-                            # An error of the module says nothing about the key.
-                            classify_refusal(
-                                rv,
-                                label="wrap-then-decrypt: C_Encrypt with the recovered key",
-                                operation="C_Encrypt",
-                                mechanism="CKM_AES_CBC",
-                            )
-                            candidate_ct = None  # Candidate cannot encrypt -> no match.
-                        else:
-                            raise  # Unexpected CKR -- surface it, never swallow.
-
-                    material_matches = candidate_ct is not None and candidate_ct == reference_ct
-                    classify_policy_enforcement(
-                        claimed=True,
-                        violated=material_matches,
-                        label="Tookan/Clulow CBC wrap-then-decrypt oracle: recovered bytes "
-                        "reproduce the non-extractable key's reference output "
-                        "(Clulow §4.3 / Tookan §3.1: end-to-end key extraction via "
-                        "AES-CBC wrap+decrypt on a dual-purpose WRAP+DECRYPT key)",
-                    )
-                finally:
-                    if candidate_h:
-                        destroy_quietly(rs.raw, rs.sh, candidate_h)
+                # Step 6: look for the key in what came out.
+                classify_policy_enforcement(
+                    claimed=True,
+                    violated=_holds_the_key(recovered, cbc_iv, reference_pt, reference_ct),
+                    label="Tookan/Clulow CBC wrap-then-decrypt oracle: recovered bytes "
+                    "reproduce the non-extractable key's reference output "
+                    "(Clulow §4.3 / Tookan §3.1: end-to-end key extraction via "
+                    "AES-CBC wrap+decrypt on a dual-purpose WRAP+DECRYPT key)",
+                )
             finally:
                 if target_h:
                     destroy_quietly(rs.raw, rs.sh, target_h)
@@ -1492,10 +1423,14 @@ class TestExtractableDefaultThroughCopy:
                                 mechanism="CKM_AES_KEY_WRAP",
                                 kind="policy",
                             )
-                            pytest.skip(
+                            skip_refused(
+                                exc.rv,
                                 f"{label}: wrap negative inapplicable; "
                                 "extractable-control wrap failed with "
-                                f"{ckr_name(exc.rv)}"
+                                f"{ckr_name(exc.rv)}",
+                                label=label,
+                                operation="C_WrapKey",
+                                mechanism="CKM_AES_KEY_WRAP",
                             )
                         # F6b: local oracle (no provider use); reference mode deleted.
                         control_result = validate_wrap_chain(
@@ -1505,10 +1440,19 @@ class TestExtractableDefaultThroughCopy:
                             label=label,
                         )
                         if not control_result.validated:
-                            pytest.skip(
-                                f"{label}: wrap negative inapplicable; "
-                                "extractable-control wrap unvalidated "
-                                f"({control_result.evidence.get('stage')})"
+                            # RFC 3394 fixes the output for a known key and wrapping key.
+                            fail_as(
+                                "wrong_result",
+                                kind="crypto",
+                                label=label,
+                                operation="C_WrapKey",
+                                mechanism="CKM_AES_KEY_WRAP",
+                                actual=int(CKR_OK),
+                                summary=(
+                                    f"{label}: the wrap of a known extractable key does not "
+                                    f"hold that key ({control_result.evidence.get('stage')})"
+                                ),
+                                detail=dict(control_result.evidence),
                             )
                         try:
                             blob = wrap_key(rs.raw, rs.sh, wrapper, copy, CKM_AES_KEY_WRAP)

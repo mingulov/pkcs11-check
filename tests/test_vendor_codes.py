@@ -142,6 +142,20 @@ def _import(raw: Any) -> int:
     )
 
 
+def test_no_list_of_refused_imports_loses_the_vendor_codes() -> None:
+    from pkcs11_check.testcases import test_mech_message, test_mech_negative
+    from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss
+
+    for codes, one in (
+        (negotiation.IMPORT_STORAGE_SHAPE_REJECTS, ck.CKR_ARGUMENTS_BAD),
+        (test_mech_negative._WRONG_KEY_SETUP_REJECTS, ck.CKR_KEY_SIZE_RANGE),
+        (test_mech_message._WRONG_MESSAGE_KEY_SETUP_REJECTS, ck.CKR_KEY_SIZE_RANGE),
+        (test_wycheproof_rsa_pss._PSS_IMPORT_REJECTIONS, ck.CKR_FUNCTION_NOT_SUPPORTED),
+    ):
+        assert VENDOR in codes and one in codes and ck.CKR_ARGUMENTS_BAD in codes
+        assert ck.CKR_DEVICE_ERROR not in codes and 0x1234 not in codes
+
+
 def test_an_import_refused_with_a_vendor_code_uses_a_generated_key(refusing: Any) -> None:
     raw = _Raw()
 

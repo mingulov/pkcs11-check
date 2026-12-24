@@ -126,6 +126,7 @@ from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._signature_policy import (
     require_rejected,
     signature_rejected_or_xfail,
+    vendor_code_xfails,
     xfail_if_op_not_operational,
 )
 from pkcs11_check.testcases._well_formed import judge_valid_start
@@ -782,7 +783,8 @@ class TestDSARaw:
             wrong_digest = hashlib.sha1(b"tampered data", usedforsecurity=False).digest()  # noqa: S324
 
             sig = sign_single(rs.raw, rs.sh, priv, CKM_DSA, digest)
-            result = verify_single(rs.raw, rs.sh, pub, CKM_DSA, wrong_digest, sig)
+            with vendor_code_xfails("a signature over another digest", mechanism="CKM_DSA"):
+                result = verify_single(rs.raw, rs.sh, pub, CKM_DSA, wrong_digest, sig)
             require_rejected(
                 result,
                 what="a signature over another digest",

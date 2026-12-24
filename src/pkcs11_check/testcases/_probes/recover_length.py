@@ -34,7 +34,7 @@ from typing import Any, NoReturn
 
 from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, mech_simple, template
 from pkcs11_check.raw.recipes import destroy_quietly
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
     CK_OBJECT_HANDLE,
@@ -57,6 +57,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._probes._emit import emit_provider_finding
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases.conftest import KEYPAIR_RUNTIME_REJECT_RVS
@@ -88,12 +89,12 @@ class _SetupXfailError(Exception):
 
 
 def _setup_xfail_rv(rv: int, purpose: str) -> NoReturn:
-    print(f"SETUP_XFAIL:{purpose}: {ckr_name(rv)}")
+    print(f"SETUP_XFAIL:{purpose}: {refusal_name(rv)}")
     raise _SetupXfailError()
 
 
 def _setup_xfail_if_known(rv: int, purpose: str, *, known: frozenset[int] | None = None) -> None:
-    if int(rv) in (known if known is not None else _RECOVER_SETUP_RVS):
+    if lists_refusal(int(rv), known if known is not None else _RECOVER_SETUP_RVS):
         _setup_xfail_rv(rv, purpose)
 
 

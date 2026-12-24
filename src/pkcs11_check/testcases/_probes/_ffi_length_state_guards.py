@@ -18,12 +18,10 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes._ffi_length_base import (
     _setup_reject_or_raise,
     _SetupRejected,
-)
-from pkcs11_check.testcases._probes.honeypot import (
-    SETUP_XFAIL_PREFIX,
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases.conftest import (
@@ -132,14 +130,14 @@ def _run_decrypt_update_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None
 
         rv = raw.C_EncryptInit(sh, mech.byref(), key)
         if rv != CKR_OK:
-            print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_EncryptInit) rejected: rv=0x{rv:08x}")
+            emit_setup_xfail("C_EncryptInit", rv, "encrypt setup (C_EncryptInit) rejected")
             raise _SetupRejected
         pt_buf = (ctypes.c_ubyte * 16)(*range(16))
         ct_buf = (ctypes.c_ubyte * 16)()
         ct_len = CK_ULONG(16)
         rv = raw.C_Encrypt(sh, pt_buf, 16, ct_buf, ctypes.byref(ct_len))
         if rv != CKR_OK:
-            print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_Encrypt) rejected: rv=0x{rv:08x}")
+            emit_setup_xfail("C_Encrypt", rv, "encrypt setup (C_Encrypt) rejected")
             raise _SetupRejected
 
         dec_rv = raw.C_DecryptInit(sh, mech.byref(), key)
@@ -228,14 +226,14 @@ def _run_decrypt_update_continuation(ctx: ProbeContext, _extra: dict[str, Any]) 
 
         rv = raw.C_EncryptInit(sh, mech.byref(), key)
         if rv != CKR_OK:
-            print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_EncryptInit) rejected: rv=0x{rv:08x}")
+            emit_setup_xfail("C_EncryptInit", rv, "encrypt setup (C_EncryptInit) rejected")
             raise _SetupRejected
         pt_buf = (ctypes.c_ubyte * 16)(*range(16))
         ct_buf = (ctypes.c_ubyte * 16)()
         ct_len = CK_ULONG(16)
         rv = raw.C_Encrypt(sh, pt_buf, 16, ct_buf, ctypes.byref(ct_len))
         if rv != CKR_OK:
-            print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_Encrypt) rejected: rv=0x{rv:08x}")
+            emit_setup_xfail("C_Encrypt", rv, "encrypt setup (C_Encrypt) rejected")
             raise _SetupRejected
 
         dec_rv = raw.C_DecryptInit(sh, mech.byref(), key)
@@ -303,14 +301,14 @@ def _run_decrypt_final_continuation(ctx: ProbeContext, _extra: dict[str, Any]) -
 
         rv = raw.C_EncryptInit(sh, mech.byref(), key)
         if rv != CKR_OK:
-            print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_EncryptInit) rejected: rv=0x{rv:08x}")
+            emit_setup_xfail("C_EncryptInit", rv, "encrypt setup (C_EncryptInit) rejected")
             raise _SetupRejected
         pt_buf = (ctypes.c_ubyte * 16)(*range(16))
         ct_buf = (ctypes.c_ubyte * 16)()
         ct_len = CK_ULONG(16)
         rv = raw.C_Encrypt(sh, pt_buf, 16, ct_buf, ctypes.byref(ct_len))
         if rv != CKR_OK:
-            print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_Encrypt) rejected: rv=0x{rv:08x}")
+            emit_setup_xfail("C_Encrypt", rv, "encrypt setup (C_Encrypt) rejected")
             raise _SetupRejected
 
         dec_rv = raw.C_DecryptInit(sh, mech.byref(), key)
@@ -394,14 +392,14 @@ def _run_decrypt_single_shot_guard(ctx: ProbeContext, _extra: dict[str, Any]) ->
         enc_mech = probe_block_cipher(ctx).packed()
         rv = raw.C_EncryptInit(sh, enc_mech.byref(), key)
         if rv != CKR_OK:
-            print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_EncryptInit) rejected: rv=0x{rv:08x}")
+            emit_setup_xfail("C_EncryptInit", rv, "encrypt setup (C_EncryptInit) rejected")
             raise _SetupRejected
         pt_buf = (ctypes.c_ubyte * 16)(*range(16))
         ct_buf = (ctypes.c_ubyte * 16)()
         ct_len = CK_ULONG(16)
         rv = raw.C_Encrypt(sh, pt_buf, 16, ct_buf, ctypes.byref(ct_len))
         if rv != CKR_OK:
-            print(f"{SETUP_XFAIL_PREFIX}encrypt setup (C_Encrypt) rejected: rv=0x{rv:08x}")
+            emit_setup_xfail("C_Encrypt", rv, "encrypt setup (C_Encrypt) rejected")
             raise _SetupRejected
 
         dec_mech = probe_block_cipher(ctx).packed()

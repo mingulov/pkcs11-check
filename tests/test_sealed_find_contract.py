@@ -281,9 +281,9 @@ def test_screen_undefined_rv_fails() -> None:
         sens._screen_sealed_find(outcome=_out(find=0xDEAD), handle=42, label="sealed")
 
 
-def test_screen_incomplete_without_member_skips() -> None:
+def test_screen_device_error_without_member_is_xfail() -> None:
     """R2A3: an unfinished search cannot prove absence: unproved."""
-    with pytest.raises(Skipped):
+    with pytest.raises(XFailed, match="CKR_DEVICE_ERROR"):
         sens._screen_sealed_find(
             outcome=_out(find=int(CKR_DEVICE_ERROR), handles=(7,), complete=False),
             handle=42,
@@ -311,9 +311,9 @@ def test_screen_undefined_final_behind_refused_find_fails() -> None:
         )
 
 
-def test_control_incomplete_skips() -> None:
+def test_control_with_device_error_is_xfail() -> None:
     """R2A3: a short page cannot prove exactly-one: unproved."""
-    with pytest.raises(Skipped):
+    with pytest.raises(XFailed, match="CKR_DEVICE_ERROR"):
         sens._judge_find_control(
             outcome=_out(find=int(CKR_DEVICE_ERROR), handles=(42,), complete=False),
             handle=42,
@@ -406,9 +406,9 @@ def test_screen_init_refusal_reaches_negative() -> None:
     assert record.reason == "sanctioned_refusal", record.summary
 
 
-def test_screen_final_refusal_with_empty_pages_skips() -> None:
+def test_screen_final_device_error_with_empty_pages_is_xfail() -> None:
     """R3F4: empty pages plus a refused Final cannot pass absence."""
-    with pytest.raises(Skipped):
+    with pytest.raises(XFailed, match="CKR_DEVICE_ERROR"):
         sens._screen_sealed_find(
             outcome=_out(final=int(CKR_DEVICE_ERROR), complete=False), handle=7, label="L"
         )
@@ -516,11 +516,11 @@ def test_wrong_value_nonempty_fails() -> None:
     assert "not selective" in (record.summary or ""), record.summary
 
 
-def test_wrong_value_empty_passes_refused_skips() -> None:
+def test_wrong_value_empty_passes_device_error_is_xfail() -> None:
     sens._judge_wrong_value_find(outcome=_out(handles=()), label="wrong")
-    with pytest.raises(Skipped):
+    with pytest.raises(XFailed, match="CKR_DEVICE_ERROR"):
         sens._judge_wrong_value_find(outcome=_out(init=int(CKR_DEVICE_ERROR)), label="wrong")
-    with pytest.raises(Skipped):
+    with pytest.raises(XFailed, match="CKR_DEVICE_ERROR"):
         sens._judge_wrong_value_find(
             outcome=_out(find=int(CKR_DEVICE_ERROR), complete=False), label="wrong"
         )
@@ -648,15 +648,14 @@ def test_node_typeless_component_skips_moot() -> None:
         _run_aes(fake)
 
 
-def test_node_match_with_broken_control_stays_skipped() -> None:
+def test_node_match_with_broken_control_records_the_control() -> None:
     """R4-F4: an uncalibrated match never promotes a control skip to xfail."""
     fake = _SealedNodeFake()
     fake.find_pages["sealed"] = [("S",), ()]
     fake.find_pages["control"] = [("C",)]
     fake.find_rvs["control"] = {"find": int(CKR_DEVICE_ERROR)}
-    with pytest.raises(Skipped):
+    with pytest.raises(XFailed, match="CKR_DEVICE_ERROR"):
         _run_aes(fake)
-    _assert_reported_skip_without_xfail()
 
 
 def test_node_wrong_value_hit_grades_before_control_void() -> None:
@@ -686,15 +685,14 @@ def test_seed_node_sensitive_read_proceeds_to_pass() -> None:
     assert fake.destroyed == [1, 2], fake.destroyed
 
 
-def test_seed_node_match_with_broken_control_stays_skipped() -> None:
+def test_seed_node_match_with_broken_control_records_the_control() -> None:
     """R4-F4: the ML-DSA leg keeps an uncalibrated match out of the verdict."""
     fake = _SealedNodeFake()
     fake.find_pages["sealed"] = [("S",), ()]
     fake.find_pages["control"] = [("C",)]
     fake.find_rvs["control"] = {"find": int(CKR_DEVICE_ERROR)}
-    with pytest.raises(Skipped):
+    with pytest.raises(XFailed, match="CKR_DEVICE_ERROR"):
         _run_seed(fake)
-    _assert_reported_skip_without_xfail()
 
 
 def test_seed_node_wrong_value_hit_grades_before_control_void() -> None:

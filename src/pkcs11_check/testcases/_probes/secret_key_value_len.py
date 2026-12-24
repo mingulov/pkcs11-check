@@ -91,7 +91,11 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
     CKZ_SALT_SPECIFIED,
 )
-from pkcs11_check.testcases._probes._emit import emit_provider_finding
+from pkcs11_check.testcases._probes._emit import (
+    emit_provider_finding,
+    emit_setup_refused,
+    emit_setup_xfail,
+)
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases.conftest import AES_KEYGEN_RUNTIME_REJECT_RVS
 from pkcs11_check.testcases.security.conftest import child_setup_reject_known
@@ -206,7 +210,7 @@ def _create_base_key(raw: Any, sh: int) -> int:
         ctypes.byref(base_key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:secret-key import rejected: {ckr_name(rv)}")
+        emit_setup_xfail("C_CreateObject", rv, "secret-key import rejected")
         raise _SetupXfailError()
     return base_key.value
 
@@ -461,7 +465,7 @@ def _run_digest_key(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:secret-key import rejected: {ckr_name(rv)}")
+        emit_setup_xfail("C_CreateObject", rv, "secret-key import rejected")
         return
 
     try:
@@ -480,7 +484,7 @@ def _run_digest_key(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.ulParameterLen = 0
         rv = raw.C_DigestInit(sh, ctypes.byref(mech))
         if rv != CKR_OK:
-            print(f"SETUP_XFAIL:C_DigestInit(CKM_SHA256) failed: {ckr_name(rv)}")
+            emit_setup_xfail("C_DigestInit", rv, "C_DigestInit(CKM_SHA256) failed")
         else:
             rv = raw.C_DigestKey(sh, key.value)
             print(f"TARGET_RV:0x{rv:08x}")
@@ -490,22 +494,22 @@ def _run_digest_key(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
                 digest_len = CK_ULONG(0)
                 rv = raw.C_DigestFinal(sh, None, ctypes.byref(digest_len))
                 if rv != CKR_OK:
-                    raise AssertionError(
-                        "C_DigestKey returned CKR_OK but C_DigestFinal size query "
-                        f"returned {ckr_name(rv)}"
-                    )
+                    emit_setup_refused("C_DigestFinal", rv)
+                    return
                 digest_buf = (ctypes.c_ubyte * digest_len.value)()
                 rv = raw.C_DigestFinal(sh, digest_buf, ctypes.byref(digest_len))
                 if rv != CKR_OK:
-                    raise AssertionError(
-                        f"C_DigestKey returned CKR_OK but C_DigestFinal returned {ckr_name(rv)}"
-                    )
+                    emit_setup_refused("C_DigestFinal", rv)
+                    return
                 actual = bytes(digest_buf[: digest_len.value])
                 expected = hashlib.sha256(key_material).digest()
                 if actual != expected:
-                    raise AssertionError(
-                        "C_DigestKey returned CKR_OK but digested bytes do not match "
-                        "the imported key value"
+                    emit_provider_finding(
+                        reason="wrong_result",
+                        kind="crypto",
+                        operation="C_DigestKey",
+                        mechanism="CKM_SHA256",
+                        detail="the digest is not the one of the imported key value",
                     )
     finally:
         destroy_quietly(raw, sh, key.value)
@@ -632,10 +636,7 @@ def _run_generate_generic_secret(ctx: ProbeContext, _extra: dict[str, Any]) -> N
     try:
         rv, normal_key = _generate_generic_secret(raw, sh, 32, "CONTROL")
         if rv != CKR_OK:
-            print(
-                f"SETUP_XFAIL:CKM_GENERIC_SECRET_KEY_GEN control rejected: {ckr_name(rv)}",
-                flush=True,
-            )
+            emit_setup_xfail("C_GenerateKey", rv, "CKM_GENERIC_SECRET_KEY_GEN control rejected")
             return
         actual_len = _get_value_len(raw, sh, normal_key.value, "CONTROL")
         if actual_len != 32:
@@ -773,7 +774,7 @@ def _run_hkdf_derive(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         ctypes.byref(base_key),
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:HKDF base-key import rejected: 0x{rv:08x}")
+        emit_setup_xfail("C_CreateObject", rv, "HKDF base-key import rejected")
         return
 
     derived = CK_OBJECT_HANDLE(0)

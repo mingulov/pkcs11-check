@@ -70,7 +70,7 @@ from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_rsa_keypair_or_xfail,
-    is_known_error,
+    is_known_refusal,
 )
 
 pytestmark = pytest.mark.security
@@ -209,7 +209,7 @@ class TestWeakRsaKeySize:
         try:
             pub, priv = gen_rsa_keypair(rs.raw, rs.sh, bits)
         except CkrAssertionError as exc:
-            if not is_known_error(exc, KEYPAIR_RUNTIME_REJECT_RVS):
+            if not is_known_refusal(exc, KEYPAIR_RUNTIME_REJECT_RVS):
                 raise
             return  # audit-ok: hardening probe; rejecting the weak key size is correct
         try:
@@ -282,7 +282,7 @@ class TestDeprecatedMechanismOperation:
                         reference=f"CKM_{mech_name} uses a weak hash algorithm",
                     )
                 except CkrAssertionError as exc:
-                    if not is_known_error(exc, CIPHER_OP_RUNTIME_REJECT_RVS):
+                    if not is_known_refusal(exc, CIPHER_OP_RUNTIME_REJECT_RVS):
                         raise
                     pass  # audit-ok: hardening probe; rejecting the deprecated mechanism is correct
             finally:
@@ -360,10 +360,10 @@ class TestWeakKeySizeAcceptance:
                 key_h = _generate_fixed_des_key(rs.raw, rs.sh, mechanism)
         except CkrAssertionError as exc:
             if keygen_name == "AES_KEY_GEN":
-                if not is_known_error(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
+                if not is_known_refusal(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
                     raise
                 return  # audit-ok: AES-64 rejection is a conformant invalid-size response
-            if is_known_error(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
+            if is_known_refusal(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
                 label = f"{keygen_name} advertised but fixed-size key generation is not operational"
                 classification.xfail_as(
                     "not_operational",
@@ -626,7 +626,7 @@ class TestSmallRsaPublicKeyImport:
         try:
             key_h = import_rsa_public_key(rs.raw, rs.sh, n=self._RSA512_N, e=self._RSA512_E)
         except CkrAssertionError as exc:
-            if not is_known_error(exc, KEYPAIR_RUNTIME_REJECT_RVS):
+            if not is_known_refusal(exc, KEYPAIR_RUNTIME_REJECT_RVS):
                 raise
             return  # audit-ok: hardening probe; rejecting the small key is correct
 

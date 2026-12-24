@@ -18,9 +18,12 @@ from _pytest.outcomes import Failed, Skipped, XFailed
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases import _well_formed
+from pkcs11_check.testcases._probes import api_boundary as boundary_probe
 from pkcs11_check.testcases.security import conftest as security_conftest
 from pkcs11_check.testcases.security import test_api_boundary as boundary
 from pkcs11_check.testcases.security import test_ffi_null_pointer as null_pointer
+from tests._skip_assert import assert_runs
 
 #: Tests whose request the standard allows, so that CKR_OK is right.
 VALID = {"test_null_output_final", "test_null_mechanism_init", "test_zero_length_data"}
@@ -62,8 +65,9 @@ every_test = pytest.mark.parametrize(("module", "cls", "name", "given"), ALL)
 
 
 @pytest.fixture(autouse=True)
-def _clean() -> Iterator[None]:
+def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     C.clear()
+    _key_sizes(monkeypatch, 0, 0)
     yield
     C.clear()
 
@@ -79,6 +83,7 @@ def outcome(monkeypatch: pytest.MonkeyPatch) -> Any:
             "block_cipher_or_skip",
             "destroy_returned_handles",
             "require_generator",
+            "require_mechanism",
             "pin_from_config",
         ):
             monkeypatch.setattr(module, step, lambda *_a, **_k: None, raising=False)
@@ -86,7 +91,9 @@ def outcome(monkeypatch: pytest.MonkeyPatch) -> Any:
             monkeypatch.setattr(module, step, lambda *_a, **_k: (1, 2), raising=False)
         fixtures = {
             "p11_config": SimpleNamespace(module="module", slot=0, interface="auto"),
-            "p11_raw_session": SimpleNamespace(has_mechanism=lambda _name: True),
+            "p11_raw_session": SimpleNamespace(
+                raw=None, slot_id=0, has_mechanism=lambda _name: True
+            ),
             "request": None,
         }
         function = getattr(cls(), name)
@@ -210,9 +217,190 @@ def test_the_probes_print_codes_as_numbers(probe: str) -> None:
     assert [value for value in printed if not value.startswith("int(")] == []
 
 
+def _key_sizes(monkeypatch: pytest.MonkeyPatch, low: int, high: int) -> None:
+    """Let C_GetMechanismInfo give this range for every mechanism."""
+    info = {"min_key_size": low, "max_key_size": high}
+    monkeypatch.setattr(boundary, "get_mechanism_info", lambda *_a: info)
+
+
+def _null_parameter(
+    monkeypatch: pytest.MonkeyPatch, function: str, code: int, offered: set[str]
+) -> dict[str, Any]:
+    """Run the test of a NULL parameter with a length; return what the probe was asked."""
+    asked: dict[str, Any] = {}
+
+    def probe(_name: str, params: dict[str, Any], **_k: Any) -> Any:
+        asked.update(params)
+        return SimpleNamespace(returncode=0, stdout=f"rv={int(code)}\n", stderr="")
+
+    monkeypatch.setattr(boundary, "run_probe", probe)
+    monkeypatch.setattr(boundary, "pin_from_config", lambda *_a: None)
+    config = SimpleNamespace(module="module", slot=0, interface="auto")
+    session = SimpleNamespace(raw=object(), slot_id=0, has_mechanism=lambda name: name in offered)
+    test = boundary.TestMechanismParamNullWithLength().test_mechanism_param_null_with_length
+    assert_runs(test, session, config, function)
+    return asked
+
+
+_OFFERS_ALL = {"AES_KEY_GEN", "AES_CBC", "RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS_PSS"}
+_STARTS = [("C_EncryptInit", "aes"), ("C_DecryptInit", "aes")]
+_STARTS += [("C_SignInit", "rsa"), ("C_VerifyInit", "rsa")]
+
+
+@pytest.mark.parametrize(("function", "key"), _STARTS)
+def test_a_null_parameter_is_sent_with_a_good_key(
+    monkeypatch: pytest.MonkeyPatch, function: str, key: str
+) -> None:
+    """With a bad key as well, a module may find the key first and never see the parameter."""
+    asked = _null_parameter(monkeypatch, function, ck.CKR_MECHANISM_PARAM_INVALID, _OFFERS_ALL)
+    assert asked["key"] == key
+    with pytest.raises((pytest.fail.Exception, pytest.xfail.Exception)):
+        _null_parameter(monkeypatch, function, ck.CKR_KEY_HANDLE_INVALID, _OFFERS_ALL)
+
+
+@pytest.mark.parametrize(("function", "_key"), _STARTS)
 @pytest.mark.parametrize("name", ["CKR_KEY_HANDLE_INVALID", "CKR_OBJECT_HANDLE_INVALID"])
-def test_the_code_for_the_bad_key_handle_is_not_judged_here(outcome: Any, name: str) -> None:
-    given = {"func_name": "C_EncryptInit"}
-    cls = boundary.TestMechanismParamNullWithLength
-    stdout = f"rv={int(getattr(ck, name))}\n"
-    assert outcome(boundary, cls, "test_mechanism_param_null_with_length", given, stdout) == "pass"
+def test_the_code_for_the_bad_key_handle_is_not_judged_here(
+    monkeypatch: pytest.MonkeyPatch, function: str, _key: str, name: str
+) -> None:
+    """Without a mechanism that takes a parameter there is no key either."""
+    asked = _null_parameter(monkeypatch, function, getattr(ck, name), {"AES_KEY_GEN"})
+    assert asked["key"] == "none"
+
+
+@pytest.mark.parametrize(("function", "key"), _STARTS)
+def test_the_probe_starts_with_its_own_key(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], function: str, key: str
+) -> None:
+    started: list[tuple[str, int, int]] = []
+    destroyed: list[int] = []
+
+    class Raw:
+        def __getattr__(self, name: str) -> Any:
+            def call(_sh: int, mechanism: Any, handle: int) -> int:
+                sent = mechanism._obj
+                assert (sent.pParameter, sent.ulParameterLen) == (None, 16)
+                started.append((name, int(sent.mechanism), handle))
+                return ck.CKR_MECHANISM_PARAM_INVALID
+
+            return call
+
+    sizes: list[int] = []
+    monkeypatch.setattr(
+        boundary_probe, "gen_aes_key", lambda _r, _s, bits, **_k: sizes.append(bits) or 5
+    )
+    monkeypatch.setattr(
+        boundary_probe, "gen_rsa_keypair", lambda _r, _s, bits, **_k: sizes.append(bits) or (6, 7)
+    )
+    monkeypatch.setattr(boundary_probe, "destroy_quietly", lambda *a: destroyed.append(a[2]))
+    context: Any = SimpleNamespace(raw=Raw(), sh=1)
+    boundary_probe._run_mechanism_param_null(
+        context, {"func_name": function, "key": key, "bits": 192}
+    )
+    mechanism = ck.CKM_AES_CBC if key == "aes" else ck.CKM_SHA256_RSA_PKCS_PSS
+    handle = {"C_SignInit": 7, "C_VerifyInit": 6}.get(function, 5)
+    assert started == [(function, int(mechanism), handle)]
+    assert destroyed == ([5] if key == "aes" else [6, 7])
+    assert sizes == [192]
+    assert capsys.readouterr().out == f"rv={int(ck.CKR_MECHANISM_PARAM_INVALID)}\n"
+
+
+_SIZES = [
+    ("TestGenerateRsaExtremeKeySize", "test_generate_rsa_extreme_key_size", "gen_rsa_keypair"),
+    ("TestGenerateRsaZeroKeySize", "test_generate_rsa_zero_key_size", "gen_rsa_keypair"),
+    ("TestGenerateAesExtremeKeySize", "test_generate_aes_extreme_key_size", "gen_aes_key"),
+    ("TestNullTemplateNonzeroCount", "test_null_template_nonzero_count", "gen_aes_key"),
+]
+
+
+@pytest.mark.parametrize(("cls", "name", "generator"), _SIZES)
+@pytest.mark.parametrize(
+    ("answer", "wanted"),
+    [(ck.CKR_OK, "pass"), (ck.CKR_MECHANISM_INVALID, "xfail"), (ck.CKR_GENERAL_ERROR, "fail")],
+)
+def test_a_refused_size_counts_only_if_a_normal_size_is_taken(
+    monkeypatch: pytest.MonkeyPatch, cls: str, name: str, generator: str, answer: int, wanted: str
+) -> None:
+    sent: list[int] = []
+
+    def generate(_raw: Any, _sh: int, bits: int, **_k: Any) -> Any:
+        sent.append(bits)
+        if answer != ck.CKR_OK:
+            raise CkrAssertionError("refused", int(answer), "C_GenerateKey")
+        return (8, 9) if generator == "gen_rsa_keypair" else 8
+
+    monkeypatch.setattr(_well_formed, "_answers", {})
+    monkeypatch.setattr(_well_formed, "ever_accepted", set())
+    monkeypatch.setattr(boundary, generator, generate, raising=False)
+    monkeypatch.setattr(boundary, "destroy_returned_handles", lambda *_a: None)
+    monkeypatch.setattr(boundary, "pin_from_config", lambda *_a: None)
+    stdout = f"rv={int(ck.CKR_MECHANISM_INVALID)}\n"
+    done = SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+    monkeypatch.setattr(boundary, "run_probe", lambda *_a, **_k: done)
+    config = SimpleNamespace(module="module", slot=0, interface="auto")
+    session = SimpleNamespace(raw=object(), sh=1, slot_id=0, has_mechanism=lambda _name: True)
+    test = getattr(getattr(boundary, cls)(), name)
+    case = ("C_GenerateKey",) if cls == "TestNullTemplateNonzeroCount" else ()
+    got = "pass"
+    try:
+        test(session, config, *case)
+        test(session, config, *case)  # the control request is sent only once
+    except XFailed:
+        got = "xfail"
+    except CkrAssertionError:
+        got = "fail"
+    assert (got, len(sent)) == (wanted, 1)
+
+
+_RANGES = [
+    ("rsa", 1024, 4096, 2048),
+    ("rsa", 3072, 8192, 3072),
+    ("rsa", 4096, 4096, 4096),
+    ("rsa", 512, 1024, 1024),
+    ("rsa", 384, 512, 3072),  # in bytes
+    ("rsa", 0, 0, 2048),
+    ("rsa", 6144, 6144, 2048),
+    ("aes", 16, 32, 256),  # in bytes, as the standard says
+    ("aes", 16, 16, 128),
+    ("aes", 24, 24, 192),
+    ("aes", 128, 256, 256),  # in bits
+    ("aes", 128, 128, 128),
+    ("aes", 128, 192, 128),
+    ("aes", 0, 0, 256),
+]
+
+
+@pytest.mark.parametrize(("family", "low", "high", "wanted"), _RANGES)
+def test_the_normal_size_is_one_that_the_token_offers(
+    monkeypatch: pytest.MonkeyPatch, family: str, low: int, high: int, wanted: int
+) -> None:
+    """A token for other sizes only is right to refuse 2048 or 256 bits."""
+    sent: list[int] = []
+    _key_sizes(monkeypatch, low, high)
+    monkeypatch.setattr(_well_formed, "_answers", {})
+    monkeypatch.setattr(_well_formed, "ever_accepted", set())
+    monkeypatch.setattr(boundary, "destroy_returned_handles", lambda *_a: None)
+    monkeypatch.setattr(boundary, "gen_aes_key", lambda _r, _s, bits, **_k: sent.append(bits) or 8)
+    monkeypatch.setattr(
+        boundary, "gen_rsa_keypair", lambda _r, _s, bits, **_k: sent.append(bits) or (8, 9)
+    )
+    session = SimpleNamespace(raw=object(), sh=1, slot_id=0, has_mechanism=lambda _name: True)
+    control = (
+        boundary._require_rsa_generation if family == "rsa" else boundary._require_aes_generation
+    )
+    control(session, int(ck.CKR_ATTRIBUTE_VALUE_INVALID))
+    assert sent == [wanted]
+
+    # The key for the NULL parameter has the same size.
+    function = "C_SignInit" if family == "rsa" else "C_EncryptInit"
+    asked = _null_parameter(monkeypatch, function, ck.CKR_MECHANISM_PARAM_INVALID, _OFFERS_ALL)
+    assert asked["bits"] == wanted
+
+
+def test_an_unreadable_range_keeps_the_usual_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args: Any) -> Any:
+        raise CkrAssertionError("refused", int(ck.CKR_DEVICE_ERROR), "C_GetMechanismInfo")
+
+    monkeypatch.setattr(boundary, "get_mechanism_info", refuse, raising=False)
+    asked = _null_parameter(monkeypatch, "C_SignInit", ck.CKR_MECHANISM_PARAM_INVALID, _OFFERS_ALL)
+    assert asked["bits"] == 2048

@@ -79,6 +79,7 @@ from pkcs11_check.testcases._attribute_values import (
     require_bool_attr,
     token_default_property,
 )
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -516,7 +517,7 @@ def _gen_minimal_pair(rs: Any, family: str) -> tuple[int, int]:
             pub_skip=pub_skip,
         )
     except CkrAssertionError as exc:
-        if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             C.xfail_as(
                 "not_operational",
                 kind="metadata",
@@ -745,7 +746,7 @@ class TestOmittedUsageFlagDefaults:
                     pub_skip={CKA_EC_PARAMS},
                 )
             except CkrAssertionError as exc:
-                if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+                if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
                     records.append(
                         C.record_as(
                             "not_operational",

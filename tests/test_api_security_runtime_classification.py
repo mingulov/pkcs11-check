@@ -12,12 +12,15 @@ violated = the copy exposes CKA_VALUE -> fail; not claimed -> xfail.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check import classification as C  # noqa: N812 - matches project convention
 from pkcs11_check.compliance import ComplianceLevel
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_PRIVATE_EXPONENT,
@@ -36,7 +39,9 @@ def _session() -> SimpleNamespace:
 # --- :241 wrap-decrypt oracle ---------------------------------------------
 
 
-def _run_oracle(monkeypatch: pytest.MonkeyPatch, *, claimed: bool, extracted: bool) -> None:
+def _run_oracle(
+    monkeypatch: pytest.MonkeyPatch, *, claimed: bool, extracted: bool, read: Any = None
+) -> None:
     monkeypatch.setattr(tas, "_skip_unless_mechanism", lambda *_a, **_k: None)
     monkeypatch.setattr(tas, "require_operational_aes_keygen", lambda *_a, **_k: None)
     monkeypatch.setattr(tas, "_raw_gen_aes_key", lambda *_a, **_k: 1)
@@ -47,9 +52,25 @@ def _run_oracle(monkeypatch: pytest.MonkeyPatch, *, claimed: bool, extracted: bo
     monkeypatch.setattr(
         tas,
         "read_attributes",
-        lambda *_a, **_k: {CKA_EXTRACTABLE: False} if claimed else {CKA_EXTRACTABLE: True},
+        read or (lambda *_a, **_k: {CKA_EXTRACTABLE: not claimed}),
     )
     tas.TestWrapDecryptOracle().test_wrap_decrypt_combination_prevented(_session())
+
+
+@pytest.mark.parametrize(
+    "rv",
+    [ck.CKR_ACTION_PROHIBITED, ck.CKR_FUNCTION_NOT_SUPPORTED, ck.CKR_DEVICE_ERROR, 0x80000011],
+)
+def test_a_refused_claim_read_does_not_hide_the_recovered_key(
+    monkeypatch: pytest.MonkeyPatch, rv: int
+) -> None:
+    """The key has come out before CKA_EXTRACTABLE is read, whatever that read answers."""
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise CkrAssertionError("C_GetAttributeValue", rv, "C_GetAttributeValue")
+
+    with pytest.raises(pytest.fail.Exception, match="extracts a non-extractable"):
+        _run_oracle(monkeypatch, claimed=True, extracted=True, read=refuse)
 
 
 def test_oracle_claimed_extracted_fails(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -53,7 +53,7 @@ from pkcs11_check.testcases._local_verify import (
     read_value_if_given,
     require_ml_dsa_signature,
 )
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -312,7 +312,8 @@ class TestMLDSASignVerify:
                 raise
             tampered = _PLAINTEXT[:-1] + bytes([_PLAINTEXT[-1] ^ 0xFF])
             try:
-                result = verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, tampered, sig)
+                with vendor_code_xfails("a signature over changed data", mechanism="CKM_ML_DSA"):
+                    result = verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, tampered, sig)
                 require_rejected(
                     result,
                     what="a signature over changed data",
@@ -620,7 +621,8 @@ class TestSLHDSASignVerify:
         try:
             tampered = _PLAINTEXT[:-1] + bytes([_PLAINTEXT[-1] ^ 0xFF])
             try:
-                result = verify_single(rs.raw, rs.sh, pub, CKM_SLH_DSA, tampered, sig)
+                with vendor_code_xfails("a signature over changed data", mechanism="CKM_SLH_DSA"):
+                    result = verify_single(rs.raw, rs.sh, pub, CKM_SLH_DSA, tampered, sig)
                 require_rejected(
                     result,
                     what="a signature over changed data",

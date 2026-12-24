@@ -107,6 +107,7 @@ Add to `RawPKCS11.__init__` a `_rv_trace: deque | None = None` (the gate) and a
   `maxlen is None`, ring buffer when set) and zeroes the counter.
 - `reset_rv_trace(self) -> None` - clears the deque and counter (per test),
   preserving the configured `maxlen`. No-op when tracing is disabled.
+- `disable_rv_trace(self) -> None` - drops the buffer and zeroes the counter.
 - `rv_trace` property → `list(self._rv_trace)` (a copy), or `[]` when disabled.
 - `rv_trace_dropped` property → `max(0, self._rv_trace_total - len(self._rv_trace))`.
 
@@ -206,6 +207,9 @@ output-producing function cannot silently miss `out_len`.
   site before yielding to the test (enable doubles as reset - fresh `deque`,
   zeroed counter). That keeps bootstrap/login out of ordinary successful
   test-body traces while preserving setup-failure evidence.
+- **A test's own trace:** a test may call `raw.enable_rv_trace()` for its own checks when the
+  user asked for no trace. The same reset sites and the teardown of the session fixtures
+  switch it off again, so it never reaches the report of another test.
 - **Drain:** an **independent block at the top of `pytest_runtest_teardown`**
   (after the `_is_testcase_item` check), *not* nested under the coverage
   early-return (`plugin.py:531-534` returns on a missing `_CUMULATIVE_FUNCTIONS`

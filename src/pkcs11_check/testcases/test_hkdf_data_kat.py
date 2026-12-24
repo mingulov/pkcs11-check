@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     import_secret_key_negotiated,
@@ -541,7 +542,7 @@ class _DataRun:
                 self.derive_rv = int(CKR_OK)
             except CkrAssertionError as exc:
                 self.derive_rv = exc.rv
-                if exc.rv not in _DERIVE_ERROR_RVS:
+                if not lists_refusal(exc.rv, _DERIVE_ERROR_RVS):
                     raise
                 C.xfail_as(
                     "not_operational",

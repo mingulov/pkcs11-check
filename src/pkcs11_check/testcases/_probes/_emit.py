@@ -59,6 +59,26 @@ def _coverage_path() -> str | None:
     )
 
 
+# Child -> parent line for a call with valid inputs that the module answered with an error, so
+# the call under test did not run: ``SETUP_REFUSED:<function>:0x<code>``. The parent judges it.
+SETUP_REFUSED_PREFIX = "SETUP_REFUSED:"
+
+
+def emit_setup_xfail(function: str, rv: int, reason: str) -> None:
+    """Report that ``function``, a setup call with valid inputs, answered with the error ``rv``.
+
+    A defined code is an expected failure with the text ``reason``. An undefined one is no
+    refusal, so the parent gets the code itself and fails the test.
+    """
+    from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr
+    from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
+
+    if is_undefined_ckr(rv):
+        emit_setup_refused(function, rv)
+    else:
+        print(f"{SETUP_XFAIL_PREFIX}{reason}: {ckr_name(rv)}", flush=True)
+
+
 # Where a probe child says how far it got, for a parent that had to end it at the time limit:
 # in its setup, in the probe's own calls, or closing after them. Behind the phase stands the
 # time at which the oldest call that has not returned began.
@@ -186,6 +206,29 @@ def _validate_provider_finding(payload: object) -> tuple[dict[str, Any] | None, 
     if len(detail_bytes) > 2048 or any(not char.isprintable() for char in detail):
         return None, "invalid provider-finding detail"
     return dict(payload), None
+
+
+def emit_setup_refused(function: str, rv: int) -> None:
+    """Report that ``function`` answered a valid request with the error ``rv``."""
+    print(f"{SETUP_REFUSED_PREFIX}{function}:0x{int(rv):08x}", flush=True)
+
+
+@contextmanager
+def refusals_go_to_the_parent() -> Iterator[None]:
+    """For the calls that a probe needs first: the parent judges an error of one of them.
+
+    A clean refusal leaves the probe uncaught, as everywhere, for the common rule. Any other
+    code is reported with its function, and the probe goes on after the block.
+    """
+    from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if is_clean_refusal(exc) or exc.operation is None:
+            raise
+        emit_setup_refused(exc.operation, exc.rv)
 
 
 def emit_provider_finding(

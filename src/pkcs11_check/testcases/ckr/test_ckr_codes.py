@@ -18,9 +18,11 @@ from pkcs11_check.raw.recipes import destroy_object, destroy_quietly, read_attri
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKA_LABEL,
     CKA_SENSITIVE,
     CKA_VALUE,
+    CKF_ENCRYPT,
     CKM_AES_ECB,
     CKM_SHA256,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -37,6 +39,7 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     classify_refusal,
     gen_aes_key_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.security
@@ -72,6 +75,7 @@ class TestCKRDataErrors:
     def test_ckr_data_len_range_ecb(self, p11_raw_session: Any) -> None:
         """Non-block-aligned data in AES-ECB triggers CKR_DATA_LEN_RANGE."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256)
         try:
             mech = mech_simple(CKM_AES_ECB)
@@ -146,7 +150,8 @@ class TestCKRAttributeErrors:
             tmpl[0].ulValueLen = 0
             rv = rs.raw.C_GetAttributeValue(rs.sh, key, tmpl, 1)
             # Module should reject nonsense attribute type
-            assert rv != CKR_OK or tmpl[0].ulValueLen == 0xFFFFFFFF
+            unavailable = CK_ULONG(CK_UNAVAILABLE_INFORMATION).value
+            assert rv != CKR_OK or tmpl[0].ulValueLen == unavailable
             classify_refusal(
                 rv,
                 (CKR_ATTRIBUTE_TYPE_INVALID,),

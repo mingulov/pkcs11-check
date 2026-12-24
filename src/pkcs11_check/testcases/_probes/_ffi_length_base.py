@@ -10,7 +10,7 @@ from __future__ import annotations
 import ctypes
 from typing import Any, NoReturn
 
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import refusal_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._generated_key import probe_generated_instead
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     ZeroRegion,
@@ -37,7 +38,7 @@ from pkcs11_check.testcases._probes.honeypot import (
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases.conftest import (
-    is_known_error,
+    is_known_refusal,
 )
 
 # Child->parent wire marker: the probe executed the provider call with an
@@ -100,14 +101,14 @@ def _setup_reject_or_raise(
 ) -> NoReturn:
     """Port of the legacy ``setup_xfail_if_known_ckr`` child helper.
 
-    If ``exc`` matches one of ``known_ckrs`` (:func:`is_known_error`), print
-    ``SETUP_XFAIL:<purpose>: <detail>`` -- where ``detail`` is ``ckr_name(exc.rv)`` when
+    If ``exc`` matches one of ``known_ckrs`` (:func:`is_known_refusal`), print
+    ``SETUP_XFAIL:<purpose>: <detail>`` -- where ``detail`` is ``refusal_name(exc.rv)`` when
     the exception carries a ``.rv`` else ``str(exc)`` -- and raise :class:`_SetupRejected`.
     Otherwise re-raise ``exc`` unchanged.
     """
-    if is_known_error(exc, known_ckrs):
+    if is_known_refusal(exc, known_ckrs):
         rv = getattr(exc, "rv", None)
-        detail = ckr_name(rv) if rv is not None else str(exc)
+        detail = refusal_name(rv) if rv is not None else str(exc)
         print(f"{SETUP_XFAIL_PREFIX}{purpose}: {detail}")
         raise _SetupRejected
     raise exc
@@ -167,7 +168,7 @@ def _import_hmac_key(ctx: ProbeContext, *, sign: bool = False, verify: bool = Fa
         )
         if generated is not None:
             return generated
-        print(f"{SETUP_XFAIL_PREFIX}HMAC key import rejected: {ckr_name(rv)}")
+        emit_setup_xfail("C_CreateObject", rv, "HMAC key import rejected")
         raise _SetupRejected
     return key.value
 
@@ -227,7 +228,7 @@ def _import_hmac_key_notop(ctx: ProbeContext, *, sign: bool = False, verify: boo
         )
         if generated is not None:
             return generated
-        print(f"{SETUP_XFAIL_PREFIX}HMAC key import not operational 0x{rv:08x}")
+        emit_setup_xfail("C_CreateObject", rv, "HMAC key import not operational")
         raise _SetupRejected
     return key.value
 
@@ -291,7 +292,7 @@ def _import_generic_secret_derive_key(
         )
         if generated is not None:
             return generated
-        print(f"{SETUP_XFAIL_PREFIX}{reject_label} base key import not operational 0x{rv:08x}")
+        emit_setup_xfail("C_CreateObject", rv, f"{reject_label} base key import not operational")
         raise _SetupRejected
     return base_key.value
 
@@ -377,7 +378,7 @@ def _import_derive_base_key(ctx: ProbeContext, *, value_len: int, label: str) ->
         )
         if generated is not None:
             return generated
-        print(f"{SETUP_XFAIL_PREFIX}{label} base-key import rejected: {ckr_name(rv)}")
+        emit_setup_xfail("C_CreateObject", rv, f"{label} base-key import rejected")
         raise _SetupRejected
     return base_key.value
 

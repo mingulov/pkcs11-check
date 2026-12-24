@@ -19,6 +19,7 @@ import pytest
 
 from pkcs11_check import compliance
 from pkcs11_check.compliance import ComplianceNote
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_MECHANISM,
@@ -30,7 +31,9 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE_LEN,
     CKK_AES,
+    CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_SIZE_RANGE,
     CKR_OK,
 )
 from pkcs11_check.testcases._probes import ffi_alignment as ffi_alignment_probe
@@ -252,6 +255,33 @@ class TestP11C0198_013HostileRouting:  # noqa: N801 - embeds the P11C-0198-013 f
                 _RawSession(), _cfg()
             )
         assert _extended_notes() == []
+
+    @pytest.mark.parametrize(
+        ("rv", "raised"),
+        [
+            (CKR_KEY_SIZE_RANGE, pytest.xfail.Exception),
+            (CKR_DEVICE_ERROR, CkrAssertionError),
+            (0x1234, CkrAssertionError),
+        ],
+    )
+    def test_refused_setup_key_is_judged(
+        self,
+        rv: int,
+        raised: type[BaseException],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Without a key the call under test never ran, so the test must not pass."""
+        raw = SimpleNamespace(C_GenerateKey=lambda *_a: int(rv))
+        ffi_alignment_probe._run_misaligned_mechanism_ptr(SimpleNamespace(raw=raw, sh=9), {})
+        stdout = capsys.readouterr().out
+        monkeypatch.setattr(
+            test_ffi_alignment, "run_probe", lambda *_a, **_k: ProbeResult(0, stdout, "")
+        )
+        with pytest.raises(raised, match="C_GenerateKey"):
+            test_ffi_alignment.TestMisalignedMechanismPointer().test_encrypt_init_with_misaligned_mechanism_pointer(
+                _RawSession(), _cfg()
+            )
 
     def test_setup_crash_before_marker_stays_crash_finding(
         self, monkeypatch: pytest.MonkeyPatch

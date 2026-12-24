@@ -913,6 +913,11 @@ class RawPKCS11:
         self._rv_trace = deque(maxlen=maxlen)
         self._rv_trace_total = 0
 
+    def disable_rv_trace(self) -> None:
+        """Stop tracing and forget the entries, as if it had never been enabled."""
+        self._rv_trace = None
+        self._rv_trace_total = 0
+
     def reset_rv_trace(self) -> None:
         """Clear the trace for the next test, preserving the configured maxlen.
 
@@ -924,7 +929,7 @@ class RawPKCS11:
 
     @property
     def rv_trace_enabled(self) -> bool:
-        """True once enable_rv_trace() has been called (distinguishes off vs empty)."""
+        """True after enable_rv_trace(), until disable_rv_trace() (distinguishes off vs empty)."""
         return self._rv_trace is not None
 
     @property

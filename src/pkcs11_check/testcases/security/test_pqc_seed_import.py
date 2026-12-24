@@ -154,6 +154,15 @@ def _judge(
             actual=control_rv,
             **where,
         )
+    if "wrong_output" in facts:
+        function, size = facts["wrong_output"]
+        classify(
+            "wrong_result",
+            kind="crypto",
+            summary=f"{label}: {function} with a right key gave {size} bytes, "
+            f"not the length of {param_set}",
+            **{**where, "operation": function},
+        )
     if "control_use_rv" in facts:
         classify(
             "not_operational",

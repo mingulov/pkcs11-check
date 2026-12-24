@@ -48,6 +48,7 @@ from pkcs11_check.testcases.conftest import (
     ec_public_key_binding_defect,
     import_ec_public_key_negotiated,
     is_known_error,
+    is_known_refusal,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
@@ -405,7 +406,7 @@ def test_ecdsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, A
             )
             _UNSUPPORTED_CURVES.add((epoch, curve))
             pytest.skip(f"Cannot import EC key for {curve}: {exc}")
-        if isinstance(exc, CkrAssertionError) and is_known_error(
+        if isinstance(exc, CkrAssertionError) and is_known_refusal(
             exc, _EC_PUBLIC_IMPORT_UNSUPPORTED_CKRS
         ):
             # ECDSA is advertised (has_mechanism gate passed above) and the

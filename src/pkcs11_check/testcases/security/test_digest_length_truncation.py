@@ -6,6 +6,7 @@ silently truncates it: ``C_Digest(ptr, 0x100000008, ...)`` hashes only the
 first 8 bytes (the low-32 value) and returns ``CKR_OK`` -- producing a digest
 that matches the digest of 8 zero bytes instead of the digest of 4 GiB of
 zeros.  This is a cryptographic-contract violation (CWE-197 / CWE-681).
+Any other result than that of all the data is wrong as well.
 
 Safety: the probe uses a ``MAP_PRIVATE | MAP_ANONYMOUS`` demand-zero mapping
 for the full 4 GiB+ buffer.  A truncating module touches at most the first 8
@@ -18,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -49,6 +50,21 @@ pytestmark = [
 
 # 0x100000008: low 32 bits == 8, so a (uint32_t)/(word32) cast processes only 8 bytes.
 _OVERSIZE_LEN = (1 << 32) + 8
+
+# The digest of _OVERSIZE_LEN zero bytes, and HMAC-SHA256 with the key 00 01 .. 1f over them.
+# Made once with hashlib and hmac, 16 MiB at a time, and checked with
+# `head -c 4294967304 /dev/zero | openssl dgst -sha256`, for the HMAC with
+# `-mac HMAC -macopt hexkey:0001..1f`.
+_FULL_DIGEST_HEX = {
+    "sha1": "0f99b9ced5fac71ebf77282ca1fff3a7fd831bd8",
+    "sha224": "596571a2c9c6f4073a136ca2af9a93abbd983ea59253e482a91c2593",
+    "sha256": "5521ceac294c5e831f90c7de21c6385912da4944ecfe7e840868f4d8f335c463",
+    "sha384": "e13143ddf1f155e9c71674070512ec874529ad17328cf81c"
+    "79478e600bec57df525e67910eec836dcb9d428c6bfa6b74",
+    "sha512": "98070c68f06451798bac34f3cba1d4c3264869e7015a0029c18dff5d207aaae0"
+    "7df56771564c9ee67f56b48ea546e3e6b1b144bbdbe00d915de4fd42434f2174",
+}
+_FULL_HMAC_HEX = "576f735bed36bcc1a681c1c22b015e412367d7653d2a1ebf273d9b9d8f411716"
 
 # CKRs that constitute a conformant rejection of an oversized digest input.
 _DIGEST_REJECT_RVS = (
@@ -90,6 +106,32 @@ def _parse_prefixed_str_optional(output: str, prefix: str) -> str | None:
         if line.startswith(prefix):
             return line.removeprefix(prefix).strip()
     return None
+
+
+def _full_hmac(key: bytes) -> bytes:
+    """HMAC-SHA256 over all zero bytes of the probe, without holding them in memory."""
+    piece = bytes(1 << 24)
+    worker = hmac.new(key, digestmod=hashlib.sha256)
+    whole, rest = divmod(_OVERSIZE_LEN, len(piece))
+    for _ in range(whole):
+        worker.update(piece)
+    worker.update(piece[:rest])
+    return worker.digest()
+
+
+def _fail_other_data(function: str, mechanism: str, actual: str, expected: str) -> NoReturn:
+    """The result is neither right nor that of the truncated length."""
+    fail_as(
+        "wrong_result",
+        kind="crypto",
+        label=f"{function}({mechanism}) over more than 4 GiB",
+        operation=function,
+        mechanism=mechanism,
+        actual=actual,
+        expected=expected,
+        summary=f"{function}({mechanism}) returned CKR_OK for {_OVERSIZE_LEN} bytes, but the "
+        "result is not the one of all the data",
+    )
 
 
 class TestDigestInputLengthTruncation:
@@ -172,6 +214,10 @@ class TestDigestInputLengthTruncation:
                     mechanism=hashlib_name,
                     actual="digest of low-32 bytes",
                     expected="digest of full length",
+                )
+            elif digest_hex != _FULL_DIGEST_HEX[hashlib_name]:
+                _fail_other_data(
+                    "C_Digest", hashlib_name, digest_hex, _FULL_DIGEST_HEX[hashlib_name]
                 )
             else:
                 note(
@@ -259,6 +305,9 @@ class TestHmacInputLengthTruncation:
                     actual="HMAC of low-32 bytes",
                     expected="HMAC of full length",
                 )
+            full = _FULL_HMAC_HEX if generated is None else _full_hmac(key_material).hex()
+            if hmac_hex != full:
+                _fail_other_data("C_Sign", "sha256_hmac", hmac_hex, full)
             else:
                 note(
                     "module honored a 4 GiB+ HMAC-SHA256 input length (no 64->32 truncation)",

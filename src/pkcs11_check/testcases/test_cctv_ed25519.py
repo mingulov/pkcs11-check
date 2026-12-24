@@ -9,23 +9,29 @@
 These supplement the Wycheproof Ed25519 vectors with additional
 attack-focused edge cases from the CCTV project.
 
+The flags of a vector name its edge cases. The vector without flags is an ordinary valid
+signature, so it has to verify. For the others the CCTV description gives no single answer:
+RFC 8032 and FIPS 186-5 refuse non-canonical points and allow both answers where the low-order
+parts do not cancel out, ZIP215 accepts all of them, and other rules lie between. What the
+module does with them is its policy: it is counted and reported once, and it is no verdict.
+
 Source: https://github.com/C2SP/CCTV/tree/main/ed25519
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    verify_single,
-)
+from pkcs11_check.classification import fail_as
+from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.recipes import destroy_quietly
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKK_EC_EDWARDS,
-    CKM_EDDSA,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
@@ -38,11 +44,19 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
+    CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._provisioning import provision_public_key
+from pkcs11_check.testcases._eddsa_public_key import (
+    der_wrap_eddsa_public_key,
+    select_eddsa_public_key_profile,
+    verify_eddsa_signature_with_supported_params,
+)
+from pkcs11_check.testcases._provisioning import profile_for, provision_public_key
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._well_formed import remembered_request
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 from pkcs11_check.testcases.data import CCTV_DIR, load_json_cached
 
@@ -96,6 +110,109 @@ _ED25519_PUBLIC_IMPORT_NON_CLEAN_REJECT_RVS = (
 )
 
 
+#: The answer to each vector with flags in this process, by number: its flags, and whether the
+#: module accepted the signature. A refused key counts as a refused signature.
+_answers: dict[int, tuple[frozenset[str], bool]] = {}
+
+#: What the vectors with flags can show, in this order: a vector counts for the first group
+#: that has one of its flags. The last group takes the rest.
+_GROUPS: tuple[tuple[str, frozenset[str]], ...] = (
+    (
+        "with a non-canonical key or R (to be refused by RFC 8032 and FIPS 186-5)",
+        frozenset({"non_canonical_A", "non_canonical_R"}),
+    ),
+    (
+        "that fit only the equation with the cofactor (both answers allowed)",
+        frozenset({"low_order_residue"}),
+    ),
+    ("with other low-order parts (not covered by RFC 8032)", frozenset()),
+)
+
+
+def observed_policy(answers: dict[int, tuple[frozenset[str], bool]]) -> str:
+    """The answers to the vectors with flags in one sentence. It names no known policy."""
+    left = list(answers.values())
+    parts = []
+    for text, flags in _GROUPS:
+        group = [taken for has, taken in left if not flags or has & flags]
+        left = [each for each in left if flags and not each[0] & flags]
+        if group:
+            parts.append(f"{sum(group)} of {len(group)} {text}")
+    return (
+        f"Ed25519 verification policy, from {len(answers)} CCTV edge cases: accepted "
+        + ", ".join(parts)
+    )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _report_policy() -> Iterator[None]:
+    """Report the policy once, after the last vector of this process."""
+    _answers.clear()
+    _der_point.clear()
+    yield
+    if not _answers:
+        return
+    non_canonical = _GROUPS[0][1]
+    deviates = any(taken and has & non_canonical for has, taken in _answers.values())
+    note(
+        observed_policy(_answers),
+        ComplianceLevel.NOT_RECOMMENDED if deviates else ComplianceLevel.STANDARD,
+        reference="C2SP/CCTV ed25519 (description of the flags); RFC 8032 5.1.3 and 5.1.7",
+        test_id="test_ed25519_cctv",
+    )
+
+
+def _judge_answer(vec: dict[str, Any], accepted: bool) -> None:
+    """The vector without flags must verify; the answer to any other one is only counted."""
+    flags = frozenset(vec.get("flags") or [])
+    if flags:
+        _answers[vec["number"]] = (flags, accepted)
+    elif not accepted:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"CCTV Ed25519 vector {vec['number']}",
+            operation="C_Verify",
+            mechanism="CKM_EDDSA",
+            expected=CKR_OK,
+            actual=CKR_SIGNATURE_INVALID,
+            summary=f"CCTV Ed25519 vector {vec['number']}: C_Verify says that a valid signature "
+            "without any edge case is invalid",
+        )
+
+
+_ED25519_OID = bytes.fromhex("06032b6570")
+
+#: Whether the module needs the public key in a DER OCTET STRING, once it was tried.
+_der_point: dict[str, bool] = {}
+
+
+def _point(rs: Any, public_key: bytes) -> bytes:
+    """``public_key`` in the form with which this module verifies.
+
+    The standard wants the bare bytes. A module that takes them for a DER value refuses every
+    signature, and its answers say nothing about the edge cases (the encoding has a test of its
+    own, test_eddsa_public_key_encoding.py). The vector without flags shows which form works.
+    """
+    if "ed25519" not in _der_point:
+        _der_point["ed25519"] = False  # also if no form works: the vectors judge that
+        plain = next((v for v in _vectors if not v.get("flags")), None)
+        if plain is not None and profile_for(rs).create_verdict("public") == "create_available":
+            try:
+                profile = select_eddsa_public_key_profile(
+                    rs.raw,
+                    rs.sh,
+                    ec_params=_ED25519_OID,
+                    public_key=bytes.fromhex(plain["key"]),
+                    message=plain["msg"].encode(),
+                    signature=bytes.fromhex(plain["sig"]),
+                )
+                _der_point["ed25519"] = profile.point_encoding == "der"
+            except CkrAssertionError:
+                pass  # audit-ok: setup probe; each vector meets the same refusal and judges it
+    return der_wrap_eddsa_public_key(public_key) if _der_point["ed25519"] else public_key
+
+
 def _has_invalid_public_key_flags(flags: list[str]) -> bool:
     return bool(_INVALID_PUBLIC_KEY_FLAGS.intersection(flags))
 
@@ -134,41 +251,40 @@ def test_ed25519_cctv(vec: dict[str, Any], p11_module_session: Any, p11_config: 
     msg = vec["msg"].encode() if isinstance(vec["msg"], str) else bytes.fromhex(vec["msg"])
     flags = vec.get("flags") or []
 
+    point = _point(rs, pub_key_bytes)
+
     # Import the public key
     pub = 0
     try:
         try:
-            pub = provision_public_key(
-                rs,
-                p11_config,
-                ec_params=bytes.fromhex("06032b6570"),  # OID for Ed25519
-                ec_point=pub_key_bytes,
-                key_type=CKK_EC_EDWARDS,
-                attrs={CKA_VERIFY: True},
-                label="cctv ed25519 verify KAT",
-            )
+            with remembered_request(rs.sh, "import", vec["key"]):
+                pub = provision_public_key(
+                    rs,
+                    p11_config,
+                    ec_params=_ED25519_OID,
+                    ec_point=point,
+                    key_type=CKK_EC_EDWARDS,
+                    attrs={CKA_VERIFY: True},
+                    label="cctv ed25519 verify KAT",
+                )
         except AssertionError as exc:
             if _invalid_public_key_rejected_cleanly(exc, flags):
+                _judge_answer(vec, accepted=False)
                 return
 
         # Attempt verification
         try:
-            verified = verify_single(rs.raw, rs.sh, pub, CKM_EDDSA, msg, sig_bytes)
-            if not verified:
-                return
-            # If verification succeeds on a vector with edge-case flags,
-            # that's a finding but not necessarily wrong (depends on module policy)
-            if "low_order_R" in flags or "low_order_A" in flags:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    f"Ed25519 verify accepted edge case (flags: {flags})",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="C2SP/CCTV Ed25519 vector",
-                )
+            accepted = verify_eddsa_signature_with_supported_params(
+                rs.raw,
+                rs.sh,
+                public_key_handle=pub,
+                ec_params=_ED25519_OID,
+                message=msg,
+                signature=sig_bytes,
+            )
         except AssertionError as exc:
-            # Rejection of edge-case vectors is generally correct
-            signature_rejected_or_xfail(exc, f"CCTV Ed25519 vector {vec['number']}")
+            accepted = signature_rejected_or_xfail(exc, f"CCTV Ed25519 vector {vec['number']}")
+        _judge_answer(vec, accepted)
     finally:
         if pub:
             destroy_quietly(rs.raw, rs.sh, pub)

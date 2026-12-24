@@ -140,6 +140,11 @@ class TestGuardSoLockout:
         raw = _FakeRaw(token_flags=int(CKF_SO_PIN_LOCKED), info_rv=int(CKR_GENERAL_ERROR))
         _so_login.guard_so_lockout(raw, 0, explicit=False)  # gate is a safety net only
 
+    def test_undefined_token_info_code_fails(self) -> None:
+        with pytest.raises(pytest.fail.Exception, match="C_GetTokenInfo") as caught:
+            _so_login.guard_so_lockout(_FakeRaw(info_rv=0x1234), 0, explicit=True)
+        assert not isinstance(caught.value, pytest.xfail.Exception)
+
     def test_rejection_cache_short_circuits_before_token_info(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

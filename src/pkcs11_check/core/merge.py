@@ -37,7 +37,7 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +79,7 @@ from pkcs11_check.core.report_log import (
     parse_report_log_line as _parse_report_log_line,
 )
 from pkcs11_check.core.report_log import user_property_names as _user_property_names
+from pkcs11_check.core.request_history import describe_changes, settle_shards
 from pkcs11_check.core.run_metrics import (
     MERGE_FAILURE_OUTCOMES,
     RESULT_OUTCOME_KEYS,
@@ -1560,8 +1561,12 @@ def _merge_shard_bundle(
     testcases_root: Path | None,
     planned_payloads: Mapping[Path, tuple[int, dict[str, Any], Path]] | None,
     expected_count: int | None = None,
+    corrected: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
-    """Merge legacy inputs or the exact payloads accepted by planned reconciliation."""
+    """Merge legacy inputs or the exact payloads accepted by planned reconciliation.
+
+    ``corrected`` gets the tests that contradict another shard, and their phases that fail.
+    """
     _reject_output_alias(shard_dirs, output_dir)
     if planned_payloads is None:
         for shard_dir in shard_dirs:
@@ -1636,6 +1641,16 @@ def _merge_shard_bundle(
         (d if planned_payloads is None else planned_payloads[d][2]) / "report.jsonl"
         for d in shard_dirs
     ]
+    # No shard knows what a module accepted in another one, so they are compared here.
+    settled = tempfile.TemporaryDirectory()
+    by_report = {d / "report.jsonl": each for d, each in zip(coverage_dirs, payloads, strict=True)}
+    report_paths, changes, unsettled = settle_shards(report_paths, by_report, Path(settled.name))
+    warnings += unsettled
+    for line in describe_changes(changes):
+        print(f"[merge] {line}", file=sys.stderr)
+    for change in changes:
+        if corrected is not None and change.fails:
+            corrected.setdefault(change.nodeid, []).append(change.phase)
     merged_report = output_dir / "report.jsonl"
     # Classification observability is read from these per-shard raw sources -- each one
     # declared separately (not the single concatenated `merged_report`) for two reasons:
@@ -1737,6 +1752,7 @@ def _merge_shard_bundle(
         report_log_records=records,
         quality_report_evidence=quality_report_evidence,
     )
+    settled.cleanup()
     return merged
 
 
@@ -2016,6 +2032,16 @@ def _validate_planned_artifacts(
                 f"shard {receipt.shard_id}: recomputation failed: {exc}"
             ) from exc
         return None, str(exc)
+
+
+def _planned_name(raw: str, admitted: Collection[str]) -> str:
+    """The name that the plan uses for ``raw``, which can have a longer path."""
+    head, sep, tail = normalize_nodeid(raw).partition("::")
+    while head:
+        if (name := head + sep + tail) in admitted:
+            return name
+        head = head.partition("/")[2]
+    raise PlannedMergeRefusedError(f"a shard reports a test that is not in the plan: {raw!r:.160}")
 
 
 def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str]) -> set[str]:
@@ -2418,6 +2444,7 @@ def merge_planned_shard_dirs(
         cases = CaseReport() if case_junit else None
         included_payloads: dict[Path, tuple[int, dict[str, Any], Path]] = {}
         dispositions: list[dict[str, Any]] = []
+        corrected: dict[str, list[str]] = {}
         for shard_id in sorted(by_shard):
             shard_dir, receipt = by_shard[shard_id]
             disposition: dict[str, Any] = {
@@ -2471,6 +2498,7 @@ def merge_planned_shard_dirs(
                     staging,
                     testcases_root=testcases_root,
                     planned_payloads=included_payloads,
+                    corrected=corrected,
                 )
             except (
                 ValueError,
@@ -2486,6 +2514,10 @@ def merge_planned_shard_dirs(
                 raise PlannedMergeRefusedError(
                     f"hash-bound payload failed strict merge: {exc}"
                 ) from exc
+            planned = frozenset(plan.admitted)
+            corrected = {_planned_name(raw, planned): each for raw, each in corrected.items()}
+            if cases is not None:
+                cases.correct(corrected)
             plan_block: dict[str, Any] = {
                 "plan_id": plan.plan_id,
                 "receipt_set": dispatch,
@@ -2520,6 +2552,7 @@ def merge_planned_shard_dirs(
                         dispositions,
                         checks=checks,
                         observe=cases.observe_vector if cases is not None else None,
+                        corrected=corrected,
                     )
                 except (
                     ValueError,

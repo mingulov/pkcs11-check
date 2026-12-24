@@ -10,14 +10,15 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pkcs11_check.core.request_history import corrected_outcome
 from pkcs11_check.core.run_metrics import MERGE_FAILURE_OUTCOMES
 from pkcs11_check.core.shard_execution import ShardReceiptV2
 from pkcs11_check.core.shard_plan import ShardPlan, _strict_parse_json
-from pkcs11_check.core.vector_coverage import VectorAudit
+from pkcs11_check.core.vector_coverage import _PHASES, VectorAudit
 from pkcs11_check.core.vector_partition import vector_id
 
 if TYPE_CHECKING:
@@ -113,6 +114,16 @@ def _unknown(nodeid: str, missing: bool) -> dict[str, Any]:
     }
 
 
+def _corrected(row: dict[str, Any], phases: Collection[str]) -> dict[str, Any]:
+    """The row of a test of which ``phases`` are failures now, seen with the other shards."""
+    outcome = corrected_outcome(row["verdict"], phases)
+    if outcome == row["verdict"]:
+        return row
+    seen = zip(_PHASES, row["phase_outcomes"], strict=True)
+    after = ["failed" if name in phases else each for name, each in seen]
+    return row | {"state": outcome, "verdict": outcome, "phase_outcomes": after}
+
+
 def _status(counts: Counter[str], planned: int) -> str:
     if any(counts[s] for s in _INCOMPLETE):
         return "incomplete"
@@ -137,11 +148,14 @@ def write_vector_coverage(
     *,
     checks: VectorChecks | None = None,
     observe: Callable[[str, dict[str, Any]], None] | None = None,
+    corrected: Mapping[str, Collection[str]] | None = None,
 ) -> dict[str, Any]:
     """Bind the accepted attempt and enumerate even absent vector owners.
 
     Do not promote incomplete-worker evidence into accepted observations.
     A raw prefix remains available for diagnostics, with no clean credit.
+
+    ``corrected`` names the tests that contradict another shard, and their phases that fail.
     """
     digest = hashlib.sha256()
     counts: Counter[str] = Counter()
@@ -167,6 +181,8 @@ def write_vector_coverage(
                 if nodeid.partition("::")[0] not in declared:
                     continue
                 row = _unknown(nodeid, missing) if audited is None else audited[nodeid]
+                if corrected and nodeid in corrected:
+                    row = _corrected(row, corrected[nodeid])
                 if observe is not None:
                     observe(nodeid, row)
                 counts[row["state"]] += 1

@@ -5,6 +5,9 @@ Each tuple lists ONLY the CKR codes (as ints) that are valid responses for
 that category of operation. Unexpected errors will fail the test.
 """
 
+from typing import Any
+
+from pkcs11_check.raw.rv import is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -127,3 +130,12 @@ DECAPSULATE_BAD_CIPHERTEXT_RVS = (
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
+
+
+def lists_refusal(rv: int, refusal_rvs: set[Any] | frozenset[Any] | tuple[Any, ...]) -> bool:
+    """Whether ``rv``, the answer to a valid request, is one of ``refusal_rvs``.
+
+    A list with CKR_FUNCTION_FAILED takes a refusal that gives no reason. A vendor-defined
+    code is one too, because nobody except its vendor knows the reason.
+    """
+    return rv in refusal_rvs or (is_vendor_defined_ckr(rv) and CKR_FUNCTION_FAILED in refusal_rvs)

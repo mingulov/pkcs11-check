@@ -72,6 +72,7 @@ from pkcs11_check.raw.types_std import (
     CKU_CONTEXT_SPECIFIC,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
@@ -323,6 +324,13 @@ class TestAlwaysAuthenticateEnforcement:
                         "This is a CVE-class security gap."
                     ),
                 )
+            classify_rv_validity_or_none(
+                rv_sign,
+                label="CKA_ALWAYS_AUTHENTICATE:C_Sign without re-auth",
+                operation="C_Sign",
+                kind="policy",
+                expected=CKR_USER_NOT_LOGGED_IN,
+            )
             assert rv_sign == int(CKR_USER_NOT_LOGGED_IN), (
                 f"C_Sign without re-auth returned {ckr_name(rv_sign)}, "
                 f"expected CKR_USER_NOT_LOGGED_IN"
@@ -401,16 +409,16 @@ class TestAlwaysAuthenticateEnforcement:
             pytest.skip("Module does not support CKA_ALWAYS_AUTHENTICATE=True keys")
         pub, priv = keypair
 
-        def attempt_sign() -> int:
+        def attempt_sign() -> tuple[str, int]:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
             if rv_init != CKR_OK:
-                return rv_init
+                return "C_SignInit", rv_init
             msg = b"second-sign-needs-reauth"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
             sig_buf = (ctypes.c_ubyte * 256)()
             sig_len = CK_ULONG(256)
-            return int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
+            return "C_Sign", int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
 
         try:
             # First sign: re-auth + sign should succeed.
@@ -436,7 +444,7 @@ class TestAlwaysAuthenticateEnforcement:
             assert rv1 == CKR_OK, f"First C_Sign failed: {ckr_name(rv1)}"
 
             # Second sign without a fresh re-auth: must fail.
-            rv2 = attempt_sign()
+            function, rv2 = attempt_sign()
             if rv2 == CKR_OK:
                 classify(
                     "self_contradiction",
@@ -450,6 +458,13 @@ class TestAlwaysAuthenticateEnforcement:
                         "guarantee is not being enforced."
                     ),
                 )
+            classify_rv_validity_or_none(
+                rv2,
+                label="CKA_ALWAYS_AUTHENTICATE:re-auth reused",
+                operation=function,
+                kind="policy",
+                expected=CKR_USER_NOT_LOGGED_IN,
+            )
             assert rv2 == int(CKR_USER_NOT_LOGGED_IN), (
                 f"Second C_Sign without re-auth returned {ckr_name(rv2)}, "
                 f"expected CKR_USER_NOT_LOGGED_IN"

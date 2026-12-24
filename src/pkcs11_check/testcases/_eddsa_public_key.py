@@ -15,6 +15,7 @@ from typing import Any, Literal
 from pkcs11_check.fixtures import discovery_epoch_for
 from pkcs11_check.raw.pack import mech_eddsa, mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, import_ec_public_key, verify_single
+from pkcs11_check.raw.rv import CkrAssertionError, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKK_EC_EDWARDS,
@@ -25,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases.conftest import is_known_error
 
 EdDsaPointEncoding = Literal["raw", "der"]
@@ -143,7 +145,21 @@ def _try_verify_with_profile(
 
 def _is_profile_reject(exc: AssertionError) -> bool:
     """Return true when a provider rejects this encoding/parameter profile."""
-    return is_known_error(exc, _PROFILE_REJECT_RVS)
+    if is_known_error(exc, _PROFILE_REJECT_RVS):
+        return True
+    return isinstance(exc, CkrAssertionError) and is_vendor_defined_ckr(exc.rv)
+
+
+def _judge_vendor_code(refusal: AssertionError | None) -> None:
+    """No profile worked: name the code, since the caller only sees that none did."""
+    if isinstance(refusal, CkrAssertionError) and is_vendor_defined_ckr(refusal.rv):
+        classify_rv_validity_or_none(
+            refusal.rv,
+            label="EDDSA:public-key-encoding",
+            operation=refusal.operation or "C_Verify",
+            kind="crypto",
+            mechanism="CKM_EDDSA",
+        )
 
 
 def probe_eddsa_public_key_encodings(
@@ -157,6 +173,7 @@ def probe_eddsa_public_key_encodings(
 ) -> dict[EdDsaPointEncoding, bool]:
     """Return which Edwards public-key encodings verify a known-good signature."""
     result: dict[EdDsaPointEncoding, bool] = {"raw": False, "der": False}
+    refusal: AssertionError | None = None
     for profile in _PREFERRED_PROFILES:
         try:
             verified = _try_verify_with_profile(
@@ -171,8 +188,11 @@ def probe_eddsa_public_key_encodings(
         except AssertionError as exc:
             if not _is_profile_reject(exc):
                 raise
+            refusal = refusal or exc
             verified = False
         result[profile.point_encoding] = result[profile.point_encoding] or verified
+    if not any(result.values()):
+        _judge_vendor_code(refusal)
     return result
 
 
@@ -215,6 +235,7 @@ def select_eddsa_public_key_profile(
             return profile
 
     if first_exc is not None:
+        _judge_vendor_code(first_exc)
         raise first_exc
 
     profile = _PREFERRED_PROFILES[0]

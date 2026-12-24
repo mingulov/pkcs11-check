@@ -28,6 +28,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_undefined_ckr,
     is_vendor_defined_ckr,
+    refusal_name,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -48,6 +49,8 @@ from pkcs11_check.raw.types_std import (
     CKK_RSA,
     CKM,
     CKM_EC_EDWARDS_KEY_PAIR_GEN,
+    CKM_EC_KEY_PAIR_GEN,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
@@ -89,7 +92,7 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._attribute_values import attr_or_record as _attr_or_record
 from pkcs11_check.testcases._capability import Capability, capability_for
-from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
+from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS, lists_refusal
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
 # re-exported (redundant `as` aliases mark intentional re-export) so the public API
@@ -597,10 +600,13 @@ def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = No
         pytest.skip("AES_KEY_GEN not supported by module")
 
     from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+    from pkcs11_check.raw.types_std import CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     key = 0
     try:
-        key = gen_aes_key(rs.raw, rs.sh, 128, attrs=attrs)
+        with remembered_request(rs.sh, int(CKM_AES_KEY_GEN), 128, templates=(attrs,)):
+            key = gen_aes_key(rs.raw, rs.sh, 128, attrs=attrs)
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,
@@ -728,6 +734,7 @@ def gen_aes_key_or_xfail(
 
     from pkcs11_check.raw.recipes import gen_aes_key
     from pkcs11_check.raw.types_std import CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     session = rs.sh if sh is None else sh
     mech = CKM_AES_KEY_GEN if mechanism is None else mechanism
@@ -739,11 +746,12 @@ def gen_aes_key_or_xfail(
         "is not operational"
     )
     try:
-        return gen_aes_key(rs.raw, session, bits, **kwargs)
+        with remembered_request(session, int(mech), bits, templates=(attrs,)):
+            return gen_aes_key(rs.raw, session, bits, **kwargs)
     except CkrAssertionError as exc:
         # Keep the exact CKR gate provider-general, but preserve the positive
         # producer operation and mechanism when setup is cleanly refused.
-        if exc.rv in AES_KEYGEN_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, AES_KEYGEN_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
                 "not_operational",
                 label=setup_message,
@@ -1099,22 +1107,31 @@ def gen_rsa_keypair_or_xfail(
 
     from pkcs11_check.raw.recipes import RSAUsage
     from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     if usage is None:
         usage = RSAUsage.SIGN | RSAUsage.DECRYPT
 
     try:
-        return gen_rsa_keypair(
-            rs.raw,
+        with remembered_request(
             rs.sh,
+            int(CKM_RSA_PKCS_KEY_PAIR_GEN),
             bits,
-            needs,
-            usage=usage,
-            public_attrs=public_attrs,
-            private_attrs=private_attrs,
-        )
+            needs and needs.name,
+            usage.value,
+            templates=(public_attrs, private_attrs),
+        ):
+            return gen_rsa_keypair(
+                rs.raw,
+                rs.sh,
+                bits,
+                needs,
+                usage=usage,
+                public_attrs=public_attrs,
+                private_attrs=private_attrs,
+            )
     except CkrAssertionError as exc:
-        if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
                 "not_operational",
                 label="RSA keypair setup",
@@ -1150,16 +1167,24 @@ def gen_ec_keypair_or_xfail(
         pytest.skip("EC_KEY_PAIR_GEN not supported by module")
 
     from pkcs11_check.testcases._key_pairs import gen_ec_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     try:
-        return gen_ec_keypair(
-            rs.raw,
+        with remembered_request(
             rs.sh,
-            curve_oid,
-            public_attrs=public_attrs,
-            private_attrs=private_attrs,
-            needs=needs,
-        )
+            int(CKM_EC_KEY_PAIR_GEN),
+            curve_oid.hex(),
+            needs and needs.name,
+            templates=(public_attrs, private_attrs),
+        ):
+            return gen_ec_keypair(
+                rs.raw,
+                rs.sh,
+                curve_oid,
+                public_attrs=public_attrs,
+                private_attrs=private_attrs,
+                needs=needs,
+            )
     except CkrAssertionError as exc:
         if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
             baseline_exc = _plain_curve_gen_refusal(rs, curve_oid)
@@ -1177,7 +1202,7 @@ def gen_ec_keypair_or_xfail(
                 f"EC curve not supported by module: {detail} "
                 f"(baseline refused: {ckr_name(baseline_exc.rv)})"
             )
-        if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
                 "not_operational",
                 label="EC keypair setup",
@@ -1261,6 +1286,7 @@ def gen_edwards_keypair_or_xfail(
 
     from pkcs11_check.raw.pack import attr_bytes
     from pkcs11_check.raw.recipes import gen_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     pub_defaults: dict[Any, Any] = {CKA_VERIFY: True}
     priv_defaults: dict[Any, Any] = {CKA_SIGN: True}
@@ -1270,16 +1296,22 @@ def gen_edwards_keypair_or_xfail(
         priv_defaults.update(private_attrs)
 
     try:
-        return gen_keypair(
-            rs.raw,
+        with remembered_request(
             rs.sh,
             int(CKM_EC_EDWARDS_KEY_PAIR_GEN),
-            pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
-            priv_base=[],
-            public_attrs=pub_defaults,
-            private_attrs=priv_defaults,
-            pub_skip={CKA_EC_PARAMS},
-        )
+            curve_oid.hex(),
+            templates=(pub_defaults, priv_defaults),
+        ):
+            return gen_keypair(
+                rs.raw,
+                rs.sh,
+                int(CKM_EC_EDWARDS_KEY_PAIR_GEN),
+                pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
+                priv_base=[],
+                public_attrs=pub_defaults,
+                private_attrs=priv_defaults,
+                pub_skip={CKA_EC_PARAMS},
+            )
     except AssertionError as exc:
         if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
             baseline_exc = _plain_edwards_gen_refusal(rs, curve_oid)
@@ -1356,12 +1388,23 @@ def is_known_error(
     return isinstance(exc, CkrAssertionError) and exc.rv in error_rvs
 
 
+def is_known_refusal(
+    exc: BaseException, refusal_rvs: set[Any] | frozenset[Any] | tuple[Any, ...]
+) -> bool:
+    """`is_known_error` for the refusal of a valid request, see `lists_refusal`.
+
+    Do not use it before a skip, or where the module has to refuse the request: a
+    vendor-defined code proves neither a missing feature nor the right reason.
+    """
+    return isinstance(exc, CkrAssertionError) and lists_refusal(exc.rv, refusal_rvs)
+
+
 def _matched_ckr_name(exc: BaseException, known_ckrs: Any) -> str | None:
     """Return the CKR name that matched ``exc``, or None if no match.
 
     Only :class:`CkrAssertionError` carries trusted return-value identity.
     """
-    if not isinstance(exc, CkrAssertionError) or exc.rv not in known_ckrs:
+    if not isinstance(exc, CkrAssertionError) or not lists_refusal(exc.rv, known_ckrs):
         return None
     return ckr_name(exc.rv)
 
@@ -1373,7 +1416,8 @@ def xfail_if_known_ckr(
 ) -> None:
     """xfail if ``exc`` corresponds to a known CKR, otherwise re-raise.
 
-    Matches only the exact ``CkrAssertionError.rv`` value.
+    Matches the ``CkrAssertionError.rv`` value, and a vendor-defined code where the list
+    takes a refusal without a reason, see `lists_refusal`.
 
     Use this instead of ``except (AssertionError, Exception): pytest.xfail(...)``
     so that only specific CKR failures become expected failures, while
@@ -1669,13 +1713,16 @@ def skip_refused(
 ) -> NoReturn:
     """Skip because a request that a token may refuse was refused, or the test cannot go on.
 
-    That needs a code that can be about the request. An undefined code is a failure, and an
-    error of the module itself is an expected failure: neither shows a missing feature.
+    That needs a code that can be about the request. An undefined code is a failure. An error
+    of the module itself and a vendor-defined code are expected failures: neither shows a
+    missing feature.
     """
     from pkcs11_check import classification as C
 
-    if rv != CKR_OK and is_refusal_without_a_reason(rv):
+    vendor = is_vendor_defined_ckr(rv)
+    if rv != CKR_OK and (vendor or is_refusal_without_a_reason(rv)):
         # The collector turns an undefined code into a failure.
+        why = "" if vendor else ", which is no refusal of the request"
         C.classify(
             "not_operational",
             label=label,
@@ -1683,8 +1730,7 @@ def skip_refused(
             mechanism=mechanism,
             inherit_mechanism=mechanism is not None,
             actual=rv,
-            summary=f"{label}: {operation} returned {ckr_name(rv)}, which is no refusal of "
-            "the request",
+            summary=f"{label}: {operation} returned {refusal_name(rv)}{why}",
         )
     pytest.skip(reason)
 

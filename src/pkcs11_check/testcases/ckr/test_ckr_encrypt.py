@@ -37,12 +37,13 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases._well_formed import judge_valid_start, remembered_request
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_ENCRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
     CIPHER_INIT_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
@@ -192,6 +193,7 @@ class TestEncryptDataErrors:
     def test_ecb_non_aligned(self, p11_raw_session: Any, ckr_strict: bool, size: int) -> None:
         """AES-ECB with non-block-aligned data -> CKR_DATA_LEN_RANGE."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-ECB data-length setup")
         try:
             mech = mech_simple(CKM_AES_ECB)
@@ -232,7 +234,8 @@ class TestEncryptDataErrors:
             # a length verdict with no data staged yet -- propagates as a
             # loud failure, forcing length adjudication to the oracle below.
             try:
-                expect_rv(rv, CKR_OK)
+                with remembered_request(rs.sh, "C_EncryptInit", "AES-CTR", "largest counter"):
+                    expect_rv(rv, CKR_OK)
             except AssertionError as exc:
                 xfail_if_known_ckr(
                     exc,
@@ -342,8 +345,7 @@ class TestEncryptDataErrors:
         is wrong output (fail).
         """
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CBC_PAD"):
-            pytest.skip("AES_CBC_PAD not supported")
+        skip_unless_mechanism_flag(rs, CKM_AES_CBC_PAD, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-CBC-PAD setup")
         try:
             mech = mech_bytes(CKM_AES_CBC_PAD, b"\x00" * 16)
@@ -392,6 +394,7 @@ class TestEncryptDataErrors:
         cipher = block_cipher_or_skip(rs)
         if not rs.has_mechanism("DES3_ECB"):
             pytest.skip("DES3 not supported - can't create wrong-type key")
+        skip_unless_mechanism(rs, "DES3_KEY_GEN")
         # Generate DES3 key
         from pkcs11_check.raw.pack import template as tmpl_fn
         from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE

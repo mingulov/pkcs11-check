@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from _pytest.outcomes import Failed, XFailed
@@ -22,10 +23,12 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_UNEXTRACTABLE,
+    CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
+from pkcs11_check.testcases._copy_mutability import aes_cbc_encrypt
 from pkcs11_check.testcases.security import test_tookan
-from tests._skip_assert import assert_skips
+from tests._skip_assert import assert_skips, assert_xfails
 
 
 def _session(*mechanisms: str) -> SimpleNamespace:
@@ -49,10 +52,12 @@ def _run_sensitive_copy(monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> 
     test_tookan.TestSensitivePreservation().test_sensitive_preserved_on_copy(_session())
 
 
-def test_sensitive_copy_allows_exact_function_absence(monkeypatch: pytest.MonkeyPatch) -> None:
-    _run_sensitive_copy(
+def test_sensitive_copy_records_exact_function_absence(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert_xfails(
+        _run_sensitive_copy,
         monkeypatch,
         CkrAssertionError("copy unavailable", int(CKR_FUNCTION_NOT_SUPPORTED)),
+        match="C_CopyObject not supported",
     )
 
 
@@ -399,3 +404,69 @@ def test_conflicting_usage_creation_does_not_mask_non_ckr_assertion(
 
     with pytest.raises(AssertionError, match="harness setup failed"):
         getattr(test_tookan.TestConflictingUsageAttrs(), method_name)(_session())
+
+
+_TARGET_KEY = bytes(range(16))
+_OTHER_BYTES = b"\x77" * 32
+
+
+def _run_cbc_oracle(monkeypatch: pytest.MonkeyPatch, recovered: bytes, import_answer: int) -> None:
+    """The module wraps and decrypts the protected key, and ``recovered`` comes out."""
+
+    def encrypt(
+        _raw: Any, _sh: int, _key: int, _mechanism: int, data: bytes, **_kwargs: Any
+    ) -> bytes:
+        return aes_cbc_encrypt(_TARGET_KEY, b"\x3c" * 16, data)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> int:
+        raise CkrAssertionError("C_CreateObject", import_answer, "C_CreateObject")
+
+    monkeypatch.setattr(test_tookan, "gen_aes_key", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(test_tookan, "read_attributes", lambda *_args: {CKA_EXTRACTABLE: False})
+    monkeypatch.setattr(test_tookan, "encrypt_single", encrypt)
+    monkeypatch.setattr(test_tookan, "wrap_key", lambda *_args, **_kwargs: b"w" * 32)
+    monkeypatch.setattr(test_tookan, "decrypt_single", lambda *_args, **_kwargs: recovered)
+    monkeypatch.setattr(test_tookan, "import_secret_key", refuse, raising=False)
+    monkeypatch.setattr(test_tookan, "destroy_quietly", lambda *_args: None)
+    session = _session("AES_CBC", "AES_KEY_GEN")
+    test_tookan.TestWrapExtraction().test_cbc_wrap_then_decrypt_extraction_oracle(session)
+
+
+@pytest.mark.parametrize(
+    "import_answer", [CKR_FUNCTION_NOT_SUPPORTED, CKR_TEMPLATE_INCONSISTENT, 0x80000011]
+)
+@pytest.mark.parametrize(
+    "recovered",
+    [_TARGET_KEY, _TARGET_KEY + b"\x10" * 16, b"\x00\x10" + _TARGET_KEY + bytes(14)],
+    ids=["alone", "padded", "after a length"],
+)
+def test_a_key_that_comes_out_is_found_without_the_module(
+    monkeypatch: pytest.MonkeyPatch, recovered: bytes, import_answer: int
+) -> None:
+    with pytest.raises(pytest.fail.Exception, match="end-to-end key extraction"):
+        _run_cbc_oracle(monkeypatch, recovered, import_answer)
+
+
+@pytest.mark.parametrize("recovered", [_OTHER_BYTES, _TARGET_KEY[:15], b""])
+def test_other_bytes_are_no_extraction(monkeypatch: pytest.MonkeyPatch, recovered: bytes) -> None:
+    _run_cbc_oracle(monkeypatch, recovered, CKR_FUNCTION_NOT_SUPPORTED)
+    assert C.get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("rv", "wanted"),
+    [(CKR_GENERAL_ERROR, XFailed), (0x80000011, XFailed), (0x1234, CkrAssertionError)],
+)
+def test_an_oracle_without_a_reference_is_not_verified(
+    monkeypatch: pytest.MonkeyPatch, rv: int, wanted: type[BaseException]
+) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> bytes:
+        raise CkrAssertionError("C_Encrypt", rv, "C_Encrypt")
+
+    monkeypatch.setattr(test_tookan, "gen_aes_key", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(test_tookan, "read_attributes", lambda *_args: {CKA_EXTRACTABLE: False})
+    monkeypatch.setattr(test_tookan, "encrypt_single", refuse)
+    monkeypatch.setattr(test_tookan, "destroy_quietly", lambda *_args: None)
+    oracle = test_tookan.TestWrapExtraction().test_cbc_wrap_then_decrypt_extraction_oracle
+    with pytest.raises(wanted, match="not verified" if wanted is XFailed else "C_Encrypt"):
+        oracle(_session("AES_CBC", "AES_KEY_GEN"))

@@ -47,10 +47,10 @@ from pkcs11_check.testcases._search_match import check_search
 from pkcs11_check.testcases.conftest import (
     import_ec_private_key_negotiated,
     import_rsa_private_key_negotiated,
-    is_known_error,
+    is_known_refusal,
     keygen_key_size_supported,
 )
-from pkcs11_check.testcases.x509.conftest import import_cert_object, pem_to_der
+from pkcs11_check.testcases.x509.conftest import import_cert_object, pem_to_der, portable_label
 
 pytestmark = [pytest.mark.cert, pytest.mark.keymgmt, pytest.mark.object]
 
@@ -220,7 +220,7 @@ def _refusal_of_identity(
                 rs.sh,
                 identity.cert_der,
                 interface_version=interface_version,
-                extra_attrs={**linked, CKA_LABEL: f"Cert {case}"},
+                extra_attrs={**linked, CKA_LABEL: portable_label(f"Cert {case}")},
             )
         )
         step = "Private-key import"
@@ -230,7 +230,7 @@ def _refusal_of_identity(
                 identity.key,
                 {
                     **linked,
-                    CKA_LABEL: f"Key {case}",
+                    CKA_LABEL: portable_label(f"Key {case}"),
                     CKA_SIGN: True,
                     CKA_EXTRACTABLE: False,
                     CKA_SENSITIVE: True,
@@ -240,7 +240,7 @@ def _refusal_of_identity(
         step = "Signing"
         signature = sign_single(rs.raw, rs.sh, handles[1], mechanism, signed)
     except CkrAssertionError as exc:
-        if is_known_error(exc, _IDENTITY_SETUP_REJECT_RVS):
+        if is_known_refusal(exc, _IDENTITY_SETUP_REJECT_RVS):
             return f"TC {case} - {step} failed: {exc}"
         raise
     else:

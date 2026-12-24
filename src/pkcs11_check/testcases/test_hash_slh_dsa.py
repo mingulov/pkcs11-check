@@ -54,7 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
 )
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
 pytestmark = [pytest.mark.pqc]
@@ -264,7 +264,10 @@ class TestHashSLHDSAVariants:
                 raise
             tampered = _MESSAGE[:-1] + bytes([_MESSAGE[-1] ^ 0xFF])
             try:
-                result = verify_single(rs.raw, rs.sh, pub, mech, tampered, sig)
+                with vendor_code_xfails(
+                    "a signature over changed data", mechanism=f"CKM_{mech_attr}"
+                ):
+                    result = verify_single(rs.raw, rs.sh, pub, mech, tampered, sig)
                 require_rejected(
                     result,
                     what="a signature over changed data",

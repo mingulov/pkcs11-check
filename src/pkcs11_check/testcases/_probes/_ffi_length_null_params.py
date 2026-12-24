@@ -377,12 +377,12 @@ def _run_mldsa_empty_context(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         mech.ulParameterLen = ctypes.sizeof(params)
 
         rv = raw.C_VerifyInit(sh, ctypes.byref(mech), pub)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             data_buf = (ctypes.c_ubyte * len(message)).from_buffer_copy(message)
             sig_buf = (ctypes.c_ubyte * len(sig)).from_buffer_copy(sig)
             rv = raw.C_Verify(sh, data_buf, len(message), sig_buf, len(sig))
-            print(f"verify_rv={rv}")
+            print(f"verify_rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, pub)
         destroy_quietly(raw, sh, priv)
