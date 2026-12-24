@@ -63,6 +63,7 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
     seen_record = False
     session_active = False
     session_has_tests = False
+    last_test = ""
     completion = SessionCompletionTracker()
     try:
         with path.open(encoding="utf-8") as report:
@@ -98,9 +99,14 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                     )
                 if report_type == "SessionStart":
                     if session_active:
+                        # Logs up to 0.3.5 have no record of the early end.
+                        after = f" after a record of {last_test}" if last_test else ""
                         raise ValueError(
-                            f"malformed report log {path}:{line_number}: duplicate SessionStart"
+                            f"incomplete report log {path}:{line_number}: the session before "
+                            "this line has no end, so its test process ended early (crash, kill "
+                            f"or timeout){after}"
                         )
+                    last_test = ""
                     session_active = True
                     session_has_tests = False
                 elif report_type == "SessionFinish":
@@ -142,6 +148,7 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                             f"malformed report log {path}:{line_number}: invalid TestReport outcome"
                         )
                     session_has_tests = True
+                    last_test = nodeid
                     if when == "teardown" and outcome != "passed":
                         raise ValueError(
                             f"incomplete report log ({outcome} teardown): {path}:{line_number}"

@@ -1052,7 +1052,22 @@ def test_differential_rejects_malformed_report_log(tmp_path) -> None:
                 {"$report_type": "SessionStart"},
                 {"$report_type": "SessionFinish", "exitstatus": 0},
             ],
-            "duplicate SessionStart",
+            "the session before this line has no end",
+        ),
+        (
+            [
+                {"$report_type": "SessionStart"},
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "t.py::a[b]",
+                    "when": "setup",
+                    "outcome": "passed",
+                },
+                # up to 0.3.5 there is no record of the early end
+                {"$report_type": "SessionStart"},
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ],
+            "ended early (crash, kill or timeout) after a record of t.py::a[b]",
         ),
         (
             [
