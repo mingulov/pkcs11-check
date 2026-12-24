@@ -25,7 +25,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_EXTRACTABLE,
@@ -56,6 +56,7 @@ from pkcs11_check.testcases._provisioning import (
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
+    is_refusal_without_a_reason,
     skip_unless_mechanism_flag,
     unwrap_key_for_mechanism_roundtrip,
 )
@@ -133,8 +134,11 @@ def _outer_length(data: bytes) -> int | None:
 
 
 def _refused(exc: CkrAssertionError, rs: Any, probe: str, operation: str) -> None:
-    """A clean refusal of this valid request is an expected failure, an undefined code is not."""
-    if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
+    """A clean refusal of this valid request is an expected failure.
+
+    An undefined code or an error of the module itself is none.
+    """
+    if is_refusal_without_a_reason(exc.rv):
         classify(
             "self_contradiction",
             kind="metadata",
@@ -142,7 +146,7 @@ def _refused(exc: CkrAssertionError, rs: Any, probe: str, operation: str) -> Non
             operation=operation,
             mechanism="CKM_AES_KEY_WRAP",
             actual=exc.rv,
-            summary=f"{probe}: {operation} returned undefined CK_RV {ckr_name(exc.rv)}",
+            summary=f"{probe}: {operation} returned {ckr_name(exc.rv)}, which is no refusal",
         )
     claim_refusal_passes(exc, rs, probe_key=probe, operation=operation)
 

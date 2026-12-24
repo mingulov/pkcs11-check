@@ -8,7 +8,12 @@ import pytest
 from cryptography.hazmat.primitives.keywrap import aes_key_wrap
 
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKA_VALUE, CKR_KEY_SIZE_RANGE
+from pkcs11_check.raw.types_std import (
+    CKA_VALUE,
+    CKR_DEVICE_ERROR,
+    CKR_GENERAL_ERROR,
+    CKR_KEY_SIZE_RANGE,
+)
 from pkcs11_check.testcases import test_aes_kw_padding as kw
 
 
@@ -75,9 +80,12 @@ def test_clean_refusal_is_an_expected_failure(monkeypatch: pytest.MonkeyPatch, r
         run()
 
 
+@pytest.mark.parametrize("code", [0x1234, int(CKR_DEVICE_ERROR), int(CKR_GENERAL_ERROR)])
 @pytest.mark.parametrize("run", [_secret, _private])
-def test_undefined_code_fails(monkeypatch: pytest.MonkeyPatch, run: Any) -> None:
-    _wraps(monkeypatch, 0x1234)
+def test_an_answer_that_is_no_refusal_fails(
+    monkeypatch: pytest.MonkeyPatch, run: Any, code: int
+) -> None:
+    _wraps(monkeypatch, code)
     with pytest.raises(pytest.fail.Exception):
         run()
 
