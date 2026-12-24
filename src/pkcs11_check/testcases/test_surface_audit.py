@@ -404,8 +404,8 @@ class TestMechanismLimitProbing:
                     label="AES_KEY_GEN advertised maximum",
                     operation="C_GenerateKey",
                     mechanism="CKM_AES_KEY_GEN",
-                    actual=oversize,
-                    expected=max_key_size * 8,
+                    actual=f"{oversize} bits",
+                    expected=f"at most {max_key_size * 8} bits",
                     summary=(
                         f"AES_KEY_GEN accepted {oversize}-bit key beyond advertised "
                         f"maximum ({max_key_size * 8} bits)"
@@ -447,8 +447,8 @@ class TestMechanismLimitProbing:
                 label="RSA_PKCS_KEY_PAIR_GEN advertised minimum",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
-                actual=undersize,
-                expected=int(info["min_key_size"]),
+                actual=f"{undersize} bits",
+                expected=f"at least {int(info['min_key_size'])} bits",
                 summary=(
                     f"RSA key-pair generation accepted {undersize}-bit key below advertised "
                     f"minimum ({int(info['min_key_size'])} bits)"
@@ -483,7 +483,7 @@ class TestMechanismLimitProbing:
                         label=f"AES_KEY_GEN advertised range ({size} bits)",
                         operation="C_GenerateKey",
                         mechanism="CKM_AES_KEY_GEN",
-                        actual=size,
+                        actual=f"{size} bits",
                         expected=f"{min_bits}..{max_bits} bits",
                         summary=(
                             f"AES_KEY_GEN accepted non-standard {size}-bit key outside "
@@ -580,8 +580,8 @@ class TestMechanismLimitProbing:
                     label="RSA_PKCS_KEY_PAIR_GEN advertised maximum",
                     operation="C_GenerateKeyPair",
                     mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
-                    actual=oversize,
-                    expected=max_key_size,
+                    actual=f"{oversize} bits",
+                    expected=f"at most {max_key_size} bits",
                     summary=(
                         f"RSA key-pair generation accepted {oversize}-bit key beyond advertised "
                         f"maximum ({max_key_size} bits)"

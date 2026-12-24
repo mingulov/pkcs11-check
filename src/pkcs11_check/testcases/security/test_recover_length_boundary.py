@@ -259,7 +259,7 @@ class TestRecoverOutputLengthBoundary:
                     "self_contradiction",
                     kind="metadata",
                     label="C_VerifyRecover one-byte output buffer length",
-                    actual=out_len,
+                    actual=f"{out_len} bytes",
                     summary=f"CKR_BUFFER_TOO_SMALL but reported needed length {out_len} <= 1",
                 )
             elif out_len != needed:
@@ -336,7 +336,7 @@ class TestRecoverOutputLengthBoundary:
                     "self_contradiction",
                     kind="metadata",
                     label="C_SignRecover one-byte output buffer length",
-                    actual=out_len,
+                    actual=f"{out_len} bytes",
                     summary=f"CKR_BUFFER_TOO_SMALL but reported needed length {out_len} <= 1",
                 )
             elif out_len != needed:

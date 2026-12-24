@@ -1341,8 +1341,8 @@ def _qc10a_so_login_scope(
                 label=f"{label}: verify SO state",
                 operation="C_GetSessionInfo",
                 inherit_mechanism=False,
-                expected=int(CKS_RW_SO_FUNCTIONS),
-                actual=state,
+                expected="CKS_RW_SO_FUNCTIONS",
+                actual=f"session state {state}",
                 summary=(
                     f"{label}: C_Login(CKU_SO) returned CKR_OK but the session state "
                     f"reads {state}, not CKS_RW_SO_FUNCTIONS"
