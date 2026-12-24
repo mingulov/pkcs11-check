@@ -56,6 +56,7 @@ from pkcs11_check.testcases._eddsa_public_key import (
 )
 from pkcs11_check.testcases._provisioning import profile_for, provision_public_key
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._well_formed import remembered_request
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 from pkcs11_check.testcases.data import CCTV_DIR, load_json_cached
 
@@ -256,15 +257,16 @@ def test_ed25519_cctv(vec: dict[str, Any], p11_module_session: Any, p11_config: 
     pub = 0
     try:
         try:
-            pub = provision_public_key(
-                rs,
-                p11_config,
-                ec_params=_ED25519_OID,
-                ec_point=point,
-                key_type=CKK_EC_EDWARDS,
-                attrs={CKA_VERIFY: True},
-                label="cctv ed25519 verify KAT",
-            )
+            with remembered_request(rs.sh, "import", vec["key"]):
+                pub = provision_public_key(
+                    rs,
+                    p11_config,
+                    ec_params=_ED25519_OID,
+                    ec_point=point,
+                    key_type=CKK_EC_EDWARDS,
+                    attrs={CKA_VERIFY: True},
+                    label="cctv ed25519 verify KAT",
+                )
         except AssertionError as exc:
             if _invalid_public_key_rejected_cleanly(exc, flags):
                 _judge_answer(vec, accepted=False)

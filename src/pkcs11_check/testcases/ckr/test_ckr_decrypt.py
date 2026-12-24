@@ -44,7 +44,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases._well_formed import fail_if_start_was_accepted, judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DECRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
@@ -244,6 +244,8 @@ class TestDecryptDataErrors:
             mech = mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), priv)
             if rv != CKR_OK:
+                label = "C_DecryptInit(CKM_RSA_PKCS_OAEP) with SHA-1"
+                fail_if_start_was_accepted(rv, "C_DecryptInit", CKM_RSA_PKCS_OAEP, label=label)
                 # RSA_PKCS_OAEP is advertised but C_DecryptInit cleanly errored:
                 # advertised positive op not operational -> xfail (whether or not
                 # the code is in the known runtime-reject set).

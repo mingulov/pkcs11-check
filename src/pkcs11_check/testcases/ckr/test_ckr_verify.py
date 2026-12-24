@@ -105,7 +105,11 @@ from pkcs11_check.testcases._signature_policy import (
     xfail_if_op_not_operational,
 )
 from pkcs11_check.testcases._typed_key import typed_key_fault
-from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases._well_formed import (
+    fail_if_start_was_accepted,
+    judge_valid_start,
+    remembered_request,
+)
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_VERIFY, assert_ckr
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -172,6 +176,7 @@ def _verify_init_or_classify(rs: Any, mech: Any, pub: int, *, label: str) -> Non
     rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
     if rv == CKR_OK:
         return
+    fail_if_start_was_accepted(rv, "C_VerifyInit", CKM_ECDSA, label=label)
     if rv in OP_NOT_OPERATIONAL_RVS:
         xfail_as(
             "not_operational",
@@ -612,13 +617,14 @@ class TestVerifyErrors:
         ec_params = encode_named_curve_parameters("secp256r1")
         point = b"\x04" + _QC5A_QX.to_bytes(32, "big") + _QC5A_QY.to_bytes(32, "big")
         try:
-            pub = import_ec_public_key_negotiated(
-                rs,
-                ec_params=ec_params,
-                ec_point=bytes([0x04, len(point)]) + point,
-                attrs={CKA_VERIFY: True},
-                purpose="QC5a fixed P-256 vector",
-            )
+            with remembered_request(rs.sh, "import", point.hex()):
+                pub = import_ec_public_key_negotiated(
+                    rs,
+                    ec_params=ec_params,
+                    ec_point=bytes([0x04, len(point)]) + point,
+                    attrs={CKA_VERIFY: True},
+                    purpose="QC5a fixed P-256 vector",
+                )
         except AssertionError as exc:
             if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
                 pytest.skip(f"Module cleanly rejects P-256 import: {exc}")
