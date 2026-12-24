@@ -263,6 +263,30 @@ def test_the_end_of_the_module_is_a_crash_on_a_full_disk_too(tmp_path: Path, end
 
 
 @posix
+def test_results_that_do_not_fit_leave_the_earlier_ones(tmp_path: Path) -> None:
+    results = tmp_path / "out" / "results.json"
+    assert _json(tmp_path, CLEAN)[0] == 0
+    before = results.read_bytes()
+    site = tmp_path / "site" / "sitecustomize.py"
+    limit = """
+import resource
+from pkcs11_check.core import _jsonl_extract
+def limited(function):
+    def call(*args, **kwargs):
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))
+        return function(*args, **kwargs)
+    return call
+name = "_assemble_none_units"
+setattr(_jsonl_extract, name, limited(getattr(_jsonl_extract, name)))
+"""
+    command, env = _command(tmp_path, CLEAN, "-o", "json", "--output-file", str(results))
+    site.write_text(SITE + limit, encoding="utf-8")
+    done = subprocess.run(command, cwd=tmp_path, env=env, check=False)
+    assert done.returncode != 0
+    assert results.read_bytes() == before
+
+
+@posix
 def test_linked_results_stay_linked(tmp_path: Path) -> None:
     (tmp_path / "out").mkdir()
     real = tmp_path / "out" / "real.json"

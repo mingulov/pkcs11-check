@@ -66,7 +66,7 @@ from pkcs11_check.core._counters_durability import (
     sweep_orphans,
     unseal,
 )
-from pkcs11_check.core._file_replace import replace_when_free
+from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
 from pkcs11_check.core._jsonl_extract import (
     _assemble_none_units,
     _scan_none_report_records,
@@ -2819,9 +2819,8 @@ def _assemble_json_artifacts_from_jsonl(
         if review is not None:
             review.attach(results_payload, jsonl_p)
         if incomplete or death is not None or review is not None:
-            unified_path.write_text(
-                json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
+            write_whole_text(
+                unified_path, json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n"
             )
     except OSError:
         # MX3: the pre-summary siblings above already landed, so a
