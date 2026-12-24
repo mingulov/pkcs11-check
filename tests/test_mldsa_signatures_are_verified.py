@@ -118,7 +118,7 @@ class _Token:
         assert (handle, wanted) == (_PUBLIC, [ck.CKA_VALUE])
         result = AttrReadResult()
         if "key read is refused" in self.faults:
-            raise CkrAssertionError("refused", int(ck.CKR_ATTRIBUTE_TYPE_INVALID))
+            raise CkrAssertionError("refused", int(ck.CKR_FUNCTION_NOT_SUPPORTED))
         if "key read breaks" in self.faults:
             raise CkrAssertionError("broken", int(ck.CKR_DEVICE_ERROR))
         if "key not given" not in self.faults:
@@ -316,9 +316,12 @@ def test_a_key_that_cannot_be_read_costs_only_the_host_check(
 
 
 @_GENERATED
-def test_success_without_a_key_is_recorded(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("fault", ["key not given", "key not delivered"])
+def test_a_public_key_without_a_value_is_recorded(
+    name: str, fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     run, parameter_set, _own = _TESTS[name]
-    assert_runs(run, _Token(parameter_set, "key not delivered"), monkeypatch)
+    assert_runs(run, _Token(parameter_set, fault), monkeypatch)
     (record,) = classification.get_records()
     assert (record.reason, record.kind, record.outcome) == ("not_operational", "metadata", "xfail")
     assert len(compliance.get_notes()) == 1

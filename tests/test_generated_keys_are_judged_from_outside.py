@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.recipes import AttrReadResult, _fill_pattern
+from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal, _fill_pattern
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _local_verify, _rsa_export
 from pkcs11_check.testcases.acvp import test_acvp_mlkem, test_acvp_rsa_keygen
@@ -53,9 +53,11 @@ def _values(**given: bytes | int | None) -> Callable[..., AttrReadResult]:
     def read(_raw: Any, _sh: int, handle: int, _wanted: Any, **_kwargs: Any) -> AttrReadResult:
         value = given["sent" if handle == _SENT else "received"]
         result = AttrReadResult()
-        if isinstance(value, int):
+        if value in (ck.CKR_ATTRIBUTE_SENSITIVE, ck.CKR_ATTRIBUTE_TYPE_INVALID):
+            result.refusals[ck.CKA_VALUE] = AttrRefusal(ckr=int(value))
+        elif isinstance(value, int):
             raise CkrAssertionError("no value", value)
-        if value is not None:
+        elif value is not None:
             result[ck.CKA_VALUE] = value
         return result
 
@@ -103,11 +105,20 @@ def test_another_secret_is_a_wrong_result(
     assert record.reason == "wrong_result"
 
 
-@pytest.mark.parametrize("answer", [None, int(ck.CKR_ATTRIBUTE_TYPE_INVALID)])
+@pytest.mark.parametrize(
+    ("answer", "reasons"),
+    [
+        (int(ck.CKR_ATTRIBUTE_SENSITIVE), {"sanctioned_refusal"}),
+        (int(ck.CKR_FUNCTION_NOT_SUPPORTED), set()),
+        (int(ck.CKR_ATTRIBUTE_TYPE_INVALID), {"not_operational"}),
+        (None, {"not_operational"}),
+    ],
+)
 @pytest.mark.parametrize("side", ["sent", "received", "both"])
 def test_a_secret_that_cannot_be_read_is_not_compared(
-    side: str, answer: int | None, monkeypatch: pytest.MonkeyPatch
+    side: str, answer: int | None, reasons: set[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A secret may be sensitive. That a key has no value is a deviation, and is recorded."""
     secret = bytes(range(32))
     sent = secret if side == "received" else answer
     received = secret if side == "sent" else answer
@@ -115,7 +126,7 @@ def test_a_secret_that_cannot_be_read_is_not_compared(
     (note,) = compliance.get_notes()
     assert "not compared" in note.description
     assert note.test_id.endswith("test_mlkem_keygen")
-    assert not classification.get_records()
+    assert {record.reason for record in classification.get_records()} == reasons
 
 
 def test_an_error_of_the_module_in_that_read_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:

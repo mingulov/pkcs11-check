@@ -284,9 +284,8 @@ def ml_dsa_public_key_length(parameter_set: int) -> int:
 def read_value_if_given(rs: Any, handle: int, *, label: str, secret: bool = False) -> bytes | None:
     """CKA_VALUE of an object in the token, or None if the module does not give it.
 
-    For a caller that can also judge without the value, so a refusal is no deviation here. A
-    module that reports success and gives no value, or refuses and gives one, is recorded. So is
-    one that calls the value of a public key sensitive; only a *secret* may be that.
+    For a caller that can also judge without the value. Only the value of a *secret* may be
+    sensitive; any other key without a readable value is recorded, and the caller goes on.
     """
     try:
         attrs = read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE], verify_delivery=True)
@@ -301,7 +300,6 @@ def read_value_if_given(rs: Any, handle: int, *, label: str, secret: bool = Fals
         reason="not_operational",
         inherit_mechanism=False,
         sensitive_is_conformant=secret,
-        optional_if_absent=True,
         strict_delivery=True,
     )
     if value is MISSING_ATTRIBUTE:
