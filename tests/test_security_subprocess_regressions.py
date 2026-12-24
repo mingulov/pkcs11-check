@@ -1551,7 +1551,7 @@ def test_zero_length_aes_cbc_probe_calls_run_probe(monkeypatch: pytest.MonkeyPat
 
     def _stub_probe(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="init_rv=0\nrv=0\n", stderr="")
 
     monkeypatch.setattr(test_api_boundary, "gen_aes_key_or_xfail", lambda *_a, **_kw: 1)
     monkeypatch.setattr(test_api_boundary, "destroy_returned_handles", lambda *_a: None)
@@ -2055,7 +2055,7 @@ def test_ffi_null_pin_scripts_use_utf8char_pointers(
 
     def _capture(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
 
     monkeypatch.setattr(test_ffi_null_pointer, "run_probe", _capture)
 
@@ -2077,7 +2077,7 @@ def test_ffi_null_init_token_scripts_use_utf8char_pointers(
 
     def _capture(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
 
     monkeypatch.setattr(test_ffi_null_pointer, "run_probe", _capture)
 

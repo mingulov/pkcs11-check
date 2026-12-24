@@ -4175,8 +4175,8 @@ def _assert_des_ecb_kat(
             label=f"{label}: ECB KAT output length",
             operation="C_Encrypt",
             mechanism=ecb_name,
-            expected=len(_KAT_BLOCK),
-            actual=int(out_len.value),
+            expected=f"{len(_KAT_BLOCK)} bytes",
+            actual=f"{out_len.value} bytes",
             summary=f"{label}: ECB KAT produced {int(out_len.value)} bytes",
         )
     from cryptography.hazmat.decrepit.ciphers import algorithms

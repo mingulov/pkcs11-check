@@ -2854,7 +2854,7 @@ class TestUpdateOutputGuard:
                 "wrong_result",
                 kind="crypto",
                 label=f"{op} output-buffer guard byte overwritten",
-                actual=_parse_prefixed_int(stdout, "GUARD_OVERWRITE:"),
+                actual=f"{_parse_prefixed_int(stdout, 'GUARD_OVERWRITE:')} guard bytes overwritten",
                 summary="module wrote past the requested output length (OOB write)",
             )
         init_rv = _parse_prefixed_int(stdout, "INIT_RV:")
@@ -2862,6 +2862,7 @@ class TestUpdateOutputGuard:
             classify(
                 "not_operational",
                 label=f"{op} guard probe",
+                actual=init_rv,
                 summary=f"C_{side}Init returned {ckr_name(init_rv)}",
             )
         query_rv = _parse_prefixed_int(stdout, "QUERY_RV:")
@@ -2869,6 +2870,7 @@ class TestUpdateOutputGuard:
             classify(
                 "not_operational",
                 label=f"{op} guard probe",
+                actual=query_rv,
                 summary=f"{op} size query returned {ckr_name(query_rv)}",
             )
         final_rv = _parse_prefixed_int(stdout, "FINAL_RV:")
@@ -2883,7 +2885,7 @@ class TestUpdateOutputGuard:
                 kind="crypto",
                 label=label,
                 operation=op,
-                actual=length,
+                actual=f"{length} bytes",
                 summary=f"{op} returned CKR_OK and reported {length} bytes in a 1-byte buffer",
             )
         finish_rv = _parse_prefixed_int(stdout, "FINISH_RV:")
@@ -2904,8 +2906,8 @@ class TestUpdateOutputGuard:
                 kind="crypto",
                 label=label,
                 operation=op,
-                actual=joined,
-                expected=16,
+                actual=f"{joined} bytes",
+                expected="16 bytes",
                 summary=f"{op} returned CKR_OK for a 1-byte buffer, but together with "
                 f"C_{side}Final it gave out {joined} bytes for a block of 16: data is lost",
             )
@@ -3049,6 +3051,7 @@ class TestContinueAfterNullOutputQuery:
             classify(
                 "not_operational",
                 label=f"{op} continuation probe",
+                actual=init_rv,
                 summary=f"Init returned {ckr_name(init_rv)}",
             )
         if has_update_step:
@@ -3057,6 +3060,7 @@ class TestContinueAfterNullOutputQuery:
                 classify(
                     "not_operational",
                     label=f"{op} continuation probe",
+                    actual=update_rv,
                     summary=f"Update returned {ckr_name(update_rv)}",
                 )
         query_rv = _parse_prefixed_int(stdout, "QUERY_RV:")
@@ -3064,6 +3068,7 @@ class TestContinueAfterNullOutputQuery:
             classify(
                 "not_operational",
                 label=f"{op} continuation probe",
+                actual=query_rv,
                 summary=f"NULL-output size query returned {ckr_name(query_rv)}",
             )
         continuation_rv = _parse_prefixed_int(stdout, "CONTINUATION_RV:")
@@ -3084,6 +3089,7 @@ class TestContinueAfterNullOutputQuery:
         classify(
             "honest_deviation",
             label=f"{op} continuation after NULL-output size query",
+            actual=continuation_rv,
             summary=f"{op} continuation returned {ckr_name(continuation_rv)}",
         )
 
@@ -3145,7 +3151,7 @@ class TestSingleShotOutputGuard:
                 "wrong_result",
                 kind="crypto",
                 label=f"{op} output-buffer guard byte overwritten",
-                actual=_parse_prefixed_int(stdout, "GUARD_OVERWRITE:"),
+                actual=f"{_parse_prefixed_int(stdout, 'GUARD_OVERWRITE:')} guard bytes overwritten",
                 summary=f"single-shot {op} wrote past the requested output length (OOB write)",
             )
         init_rv = _parse_prefixed_int(stdout, "INIT_RV:")
@@ -3153,6 +3159,7 @@ class TestSingleShotOutputGuard:
             classify(
                 "not_operational",
                 label=f"{op} single-shot guard probe",
+                actual=init_rv,
                 summary=f"C_{side}Init returned {ckr_name(init_rv)}",
             )
         target_rv = _parse_prefixed_int(stdout, "TARGET_RV:")

@@ -26,7 +26,7 @@ from pkcs11_check.raw.recipes import (
     pack_attrs,
     told_attribute,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
@@ -98,7 +98,7 @@ def import_refused(exc: BaseException) -> bool:
 
 def _note(rv: int) -> None:
     text = (
-        f"C_CreateObject refused a key that this test only needs ({ckr_name(rv)}): "
+        f"C_CreateObject refused a key that this test only needs ({refusal_name(rv)}): "
         "it used a generated key of the same type, size and attributes instead"
     )
     if all(each.description != text for each in get_notes()):
@@ -153,8 +153,8 @@ def _report_size(mechanism: int, made: int, size: int) -> None:
         label="generated key size",
         operation="C_GenerateKey",
         mechanism=MECHANISM_NAMES.get(mechanism, f"0x{mechanism:08x}"),
-        expected=size,
-        actual=made,
+        expected=f"{size} bytes",
+        actual=f"{made} bytes",
         summary=f"C_GenerateKey made a key of {made} bytes, but was asked for {size}",
     )
 
