@@ -79,6 +79,10 @@ _WRAP_SETUP_REJECT_RVS = (
 )
 
 
+# The parent judges the answer to the changed data first, and only then this line.
+CONTROL_REFUSED_PREFIX = "CONTROL_REFUSED:"
+
+
 def _apply_corruption(wrapped_blob: bytes, corruption_type: str) -> bytes:
     """Apply a named corruption to the wrapped blob (mirrors _CORRUPTION_CODE)."""
     blob = bytearray(wrapped_blob)
@@ -211,7 +215,6 @@ def _run_body(
     target_bits: int = 128,
 ) -> None:
     """Shared keygen + wrap + corrupt + unwrap/decrypt body for both probes."""
-    from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
     from pkcs11_check.testcases.security.conftest import child_setup_reject_known
 
     raw = ctx.raw
@@ -268,7 +271,8 @@ def _run_body(
                 control = _do_unwrap(raw, sh, wrap_key, wrapped_blob, ckm)
                 if control != CKR_OK:
                     print(
-                        f"{SETUP_XFAIL_PREFIX}C_UnwrapKey refuses the unchanged wrapped key too: "
+                        f"{CONTROL_REFUSED_PREFIX}C_UnwrapKey refuses the unchanged wrapped key "
+                        f"too: "
                         f"{ckr_name(control)}",
                         flush=True,
                     )
@@ -278,7 +282,8 @@ def _run_body(
                 control = _decrypt_unchanged(raw, sh, wrap_key, wrapped_blob, ckm)
                 if control != CKR_OK:
                     print(
-                        f"{SETUP_XFAIL_PREFIX}C_Decrypt refuses the unchanged wrapped key too: "
+                        f"{CONTROL_REFUSED_PREFIX}C_Decrypt refuses the unchanged wrapped key "
+                        f"too: "
                         f"{ckr_name(control)}",
                         flush=True,
                     )

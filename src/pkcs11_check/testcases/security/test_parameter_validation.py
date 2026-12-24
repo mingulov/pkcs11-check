@@ -357,6 +357,13 @@ class TestGcmFullTagEnforcedOnVerify:
                     mechanism="CKM_AES_GCM",
                 )
             else:
+                # Rejection is the correct outcome — classify via rv.
+                classify_negative_rv(
+                    rv_on_reject,
+                    _GCM_TAG_VERIFY_REJECT_RVS,
+                    label="AES-GCM decryption rejection of corrupted trailing tag bytes",
+                    kind="crypto",
+                )
                 # A module that refuses every message refuses the changed one too.
                 rv, function = int(CKR_OK), "C_Decrypt"
                 try:
@@ -372,13 +379,6 @@ class TestGcmFullTagEnforcedOnVerify:
                 except CkrAssertionError as exc:
                     rv, function = exc.rv, exc.operation or function
                 judge_valid_request(rv, "CKM_AES_GCM decryption of the unchanged message", function)
-                # Rejection is the correct outcome — classify via rv.
-                classify_negative_rv(
-                    rv_on_reject,
-                    _GCM_TAG_VERIFY_REJECT_RVS,
-                    label="AES-GCM decryption rejection of corrupted trailing tag bytes",
-                    kind="crypto",
-                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

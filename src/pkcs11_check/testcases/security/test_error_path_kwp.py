@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.types_std import (
     CKR_DATA_INVALID,
     CKR_DATA_LEN_RANGE,
@@ -29,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
+from pkcs11_check.testcases._probes.error_path_kwp import CONTROL_REFUSED_PREFIX
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import classify_negative_rv
@@ -55,6 +57,18 @@ _KW_KWP_REJECT_RVS = (
     CKR_KEY_HANDLE_INVALID,
     CKR_GENERAL_ERROR,
 )
+
+
+def _xfail_if_control_refused(stdout: str, label: str) -> None:
+    """A module that refuses the unchanged data too has not shown an integrity check."""
+    for line in stdout.splitlines():
+        if line.startswith(CONTROL_REFUSED_PREFIX):
+            xfail_as(
+                "not_operational",
+                label=label,
+                summary=line.removeprefix(CONTROL_REFUSED_PREFIX),
+            )
+
 
 _CORRUPTIONS = [
     pytest.param("aiv", id="aiv"),
@@ -222,6 +236,7 @@ class TestCorruptedUnwrap:
             ),
             kind="crypto",
         )
+        _xfail_if_control_refused(stdout, context)
 
 
 class TestBitFlipUnwrap:
@@ -285,3 +300,4 @@ class TestBitFlipUnwrap:
             ),
             kind="crypto",
         )
+        _xfail_if_control_refused(stdout, context)

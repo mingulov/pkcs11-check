@@ -11,7 +11,8 @@ from pkcs11_check import classification
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases._probes import error_path_kwp
-from pkcs11_check.testcases.security import test_parameter_validation
+from pkcs11_check.testcases._probes.runner import ProbeResult
+from pkcs11_check.testcases.security import test_error_path_kwp, test_parameter_validation
 
 
 @pytest.fixture(autouse=True)
@@ -89,14 +90,14 @@ def test_kwp_decrypt_refusal_is_followed_by_the_unchanged_blob(
     calls, out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_OK])
     assert calls == 2
     assert out.count("decrypt_rv=") == 1
-    assert "SETUP_XFAIL" not in out
+    assert "CONTROL_REFUSED" not in out
 
 
 def test_kwp_decrypt_module_that_refuses_everything_does_not_pass(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _calls, out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
-    assert "SETUP_XFAIL:C_Decrypt refuses the unchanged wrapped key too" in out
+    assert "CONTROL_REFUSED:C_Decrypt refuses the unchanged wrapped key too" in out
 
 
 def test_kwp_decrypt_acceptance_asks_nothing_more(
@@ -104,3 +105,51 @@ def test_kwp_decrypt_acceptance_asks_nothing_more(
 ) -> None:
     calls, _out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_OK])
     assert calls == 1
+
+
+def _judge_kwp(monkeypatch: pytest.MonkeyPatch, stdout: str, api: str = "decrypt") -> None:
+    """Let the parent test judge what the probe process printed."""
+    monkeypatch.setattr(
+        test_error_path_kwp,
+        "run_probe",
+        lambda *_a, **_k: ProbeResult(returncode=0, stdout=stdout, stderr=""),
+    )
+    config = SimpleNamespace(
+        module="module", slot=0, pin=SimpleNamespace(get_secret_value=lambda: "1234")
+    )
+    rs = SimpleNamespace(has_mechanism=lambda _name: True)
+    test_error_path_kwp.TestCorruptedUnwrap().test_corrupted_unwrap(
+        rs, config, "aiv", "AES_KEY_WRAP_KWP", "CKM_AES_KEY_WRAP_KWP", api
+    )
+
+
+def test_an_undefined_code_fails_even_if_every_decryption_gets_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _calls, out = _kwp_decrypt(monkeypatch, capsys, [0x1234, 0x1234])
+    with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
+        _judge_kwp(monkeypatch, out)
+
+
+def test_an_expected_code_with_a_refused_control_is_not_operational(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _calls, out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    with pytest.raises(pytest.xfail.Exception, match="unchanged wrapped key"):
+        _judge_kwp(monkeypatch, out)
+    assert classification.get_records()[-1].reason == "not_operational"
+
+
+def test_an_undefined_unwrap_code_fails_whatever_the_control_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = "unwrap_rv=0x00001234\nCONTROL_REFUSED:C_UnwrapKey refuses the unchanged key\n"
+    with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
+        _judge_kwp(monkeypatch, out, "unwrap")
+
+
+def test_full_tag_undefined_code_fails_even_if_every_decryption_gets_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
+        _full_tag(monkeypatch, [0x1234, 0x1234])
