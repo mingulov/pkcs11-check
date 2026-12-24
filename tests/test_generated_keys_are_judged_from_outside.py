@@ -210,3 +210,23 @@ def test_a_key_value_that_arrives_in_part_is_not_used() -> None:
     assert _local_verify.read_value_if_given(session, _PUBLIC, label="key") is None
     (record,) = classification.get_records()
     assert (record.reason, record.kind, record.outcome) == ("not_operational", "metadata", "xfail")
+
+
+class _RawThatHidesTheValue:
+    """C_GetAttributeValue that says the value is sensitive."""
+
+    def C_GetAttributeValue(self, _sh: int, _handle: int, template: Any, _count: int) -> int:  # noqa: N802
+        template[0].ulValueLen = ck.CK_UNAVAILABLE_INFORMATION
+        return int(ck.CKR_ATTRIBUTE_SENSITIVE)
+
+
+@pytest.mark.parametrize(
+    ("secret", "reason"), [(True, "sanctioned_refusal"), (False, "not_operational")]
+)
+def test_only_a_secret_may_be_sensitive(secret: bool, reason: str) -> None:
+    session = _Session()
+    session.raw = _RawThatHidesTheValue()
+    given = _local_verify.read_value_if_given(session, _PUBLIC, label="key", secret=secret)
+    assert given is None
+    (record,) = classification.get_records()
+    assert record.reason == reason
