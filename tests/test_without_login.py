@@ -79,6 +79,9 @@ class Token(_Token):
     def C_Logout(self, _sh: int) -> int:  # noqa: N802
         return OK
 
+    def C_CloseSession(self, _sh: int) -> int:  # noqa: N802
+        return OK
+
     def C_FindObjectsInit(self, *_args: Any) -> int:  # noqa: N802
         return self.refusal
 
@@ -211,10 +214,38 @@ def test_a_later_failure_keeps_its_own_verdict() -> None:
     assert _end(Token(), body).outcome == "failed"
 
 
+@pytest.mark.parametrize("goes_on", [False, True])
+def test_a_bare_assertion_right_after_the_refusal(goes_on: bool) -> None:
+    def body(token: Token, sh: int) -> None:
+        rv = token.raw.C_CreateObject(sh, (ck.CK_ATTRIBUTE * 0)(), 0, ctypes.byref(ck.CK_ULONG()))
+        if goes_on:
+            open_session(token.raw, SLOT, READ_WRITE)
+        try:
+            assert rv == OK, f"C_CreateObject failed: {rv}"
+        finally:
+            token.raw.C_CloseSession(sh)
+
+    assert _skipped(_end(Token(), body)) is not goes_on
+
+
 def test_the_next_test_starts_anew() -> None:
     _end(Token())
     _run(lambda: None, "teardown", _marked())
     assert _run(lambda: expect_rv(NOT_LOGGED_IN, ck.CKR_OK), "call", _marked()).outcome == "failed"
+
+
+def test_an_answer_kept_from_an_earlier_test() -> None:
+    """Some tests ask for something valid first, and only once in a process."""
+    _end(Token())
+    _run(lambda: None, "teardown", _marked())
+
+    def judge(function: str) -> Any:
+        return lambda: C.xfail_as(
+            "not_operational", label="x", operation=function, expected=OK, actual=NOT_LOGGED_IN
+        )
+
+    assert _skipped(_run(judge("C_CreateObject"), "call", _marked()))
+    assert not _skipped(_run(judge("C_GenerateKey"), "call", _marked()))
 
 
 def test_a_shared_fixture_that_failed_skips_every_test() -> None:

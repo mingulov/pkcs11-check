@@ -380,8 +380,6 @@ _INPUT_LEN_ARG = {
 _OUT_LEN_OK_RVS = (int(CKR_OK), int(CKR_BUFFER_TOO_SMALL))
 # int() of the OK constant, hoisted out of the per-call path.
 _CKR_OK_INT = int(CKR_OK)
-_ABOUT_THE_LOGIN = frozenset({int(CKR_USER_NOT_LOGGED_IN), int(CKR_USER_ALREADY_LOGGED_IN)})
-_LOGINS = frozenset({"C_Login", "C_LoginUser"})
 
 
 def _coerce_len(value: Any) -> int | None:
@@ -1047,7 +1045,7 @@ class RawPKCS11:
                 entry["out_len"] = out_len
             self._rv_trace.append(entry)
             self._rv_trace_total += 1
-        if result in _ABOUT_THE_LOGIN or (result == _CKR_OK_INT and name in _LOGINS):
+        if without_login.is_watching():
             without_login.seen(self, name, args, result)
         return ckr
 

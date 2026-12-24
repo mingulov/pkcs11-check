@@ -28,9 +28,10 @@ from .types_std import (
     CK_TOKEN_INFO,
     CKF_LOGIN_REQUIRED,
     CKR_OK,
+    CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
 )
-from .verdict_code import ended_with
+from .verdict_code import End, ended_with
 
 if TYPE_CHECKING:
     from .api import RawPKCS11
@@ -93,6 +94,19 @@ MAY_NEED_A_LOGIN = frozenset(
     }
 )
 
+#: A test that has failed may still call these. After any other call it went on.
+_CLEANUP = frozenset(
+    {
+        "C_CloseAllSessions",
+        "C_CloseSession",
+        "C_DestroyObject",
+        "C_Finalize",
+        "C_FindObjectsFinal",
+        "C_GetTokenInfo",
+        "C_SessionCancel",
+    }
+)
+
 
 @dataclass
 class _State:
@@ -102,8 +116,12 @@ class _State:
     telling: bool = False
     #: The token flags by slot, once they are needed.
     flags: dict[int, int] = field(default_factory=dict)
+    #: The slot of the last refusal of each function. Some answers serve several tests.
+    ever_refused: dict[str, int] = field(default_factory=dict)
     # What happened in the current test.
     refused: list[tuple[str, int]] = field(default_factory=list)
+    #: The last call but for the cleanup was refused so.
+    refused_last: bool = False
     #: The code came where no missing PIN explains it, or somebody logged in.
     unexplained: bool = False
 
@@ -127,11 +145,12 @@ def flags_known(slot_id: int, flags: int) -> None:
 
 
 def seen(raw: RawPKCS11, function: str, args: tuple[Any, ...], rv: int) -> None:
-    """The call layer reports each refusal with this code, and each accepted login."""
-    if not _state.no_pin:
-        return
+    """The call layer reports each call, if no user PIN is configured."""
     if rv != CKR_USER_NOT_LOGGED_IN:
-        _unexplained(function)
+        if function in ("C_Login", "C_LoginUser") and rv in (CKR_OK, CKR_USER_ALREADY_LOGGED_IN):
+            _unexplained(function)
+        if function not in _CLEANUP:
+            _state.refused_last = False
         return
     session = getattr(args[0], "value", args[0]) if args else None
     slot = known_state.sessions.get(session, (None,))[0] if isinstance(session, int) else None
@@ -141,6 +160,8 @@ def seen(raw: RawPKCS11, function: str, args: tuple[Any, ...], rv: int) -> None:
     if slot not in _state.flags:  # now, because a test may finalize the module before it ends
         _read_flags(raw, slot)
     _state.refused.append((function, slot))
+    _state.refused_last = True
+    _state.ever_refused[function] = slot
     _tell(refused=[function, slot])
 
 
@@ -151,14 +172,23 @@ def _unexplained(function: str) -> None:
 
 def excuse(exc: BaseException | None) -> str | None:
     """Why the test that ended with ``exc`` is skipped, or None if it is not."""
-    end = ended_with(exc) if _state.no_pin else None
+    if not _state.no_pin or exc is None:
+        return None
+    end = ended_with(exc)
+    if end is None and type(exc) is AssertionError and _state.refused_last and CODE in str(exc):
+        end = End(exc, CODE)  # a bare `assert rv == CKR_OK`
     if end is None:
         return None
     if (text := getattr(end.error, "_needs_a_login", None)) is not None:
         return str(text)
-    if end.code != CODE or CODE in end.expected or _state.unexplained or not _state.refused:
+    if end.code != CODE or CODE in end.expected or _state.unexplained:
         return None
-    function, slot = _state.refused[-1]
+    if _state.refused:
+        function, slot = _state.refused[-1]
+    elif end.function in _state.ever_refused:
+        function, slot = end.function, _state.ever_refused[end.function]
+    else:
+        return None
     if not _state.flags.get(slot, 0) & CKF_LOGIN_REQUIRED:
         return None
     text = f"{REASON} ({function}: {CODE})"
@@ -182,7 +212,7 @@ def _read_flags(raw: RawPKCS11, slot: int) -> None:
 
 
 def end_of_test() -> None:
-    _state.refused, _state.unexplained = [], False
+    _state.refused, _state.refused_last, _state.unexplained = [], False, False
 
 
 def forget_everything() -> None:
