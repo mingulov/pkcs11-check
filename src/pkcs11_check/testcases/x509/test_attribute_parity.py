@@ -10,12 +10,12 @@ from pkcs11_check.classification import classify
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKA_LABEL, CKA_TOKEN
+from pkcs11_check.raw.types_std import CKA_LABEL, CKA_TOKEN, CKR_DEVICE_MEMORY, CKR_HOST_MEMORY
 from pkcs11_check.testcases.x509.conftest import (
     CertImportAttempt,
-    classify_positive_ckr,
     import_cert_object,
-    judge_refused_failure_cert,
+    is_not_stored,
+    judge_refused_certificate,
     pem_to_der,
     portable_label,
     verify_attribute_parity,
@@ -42,6 +42,7 @@ def test_limbo_attribute_parity(
 
     mismatches: list[str] = []
     incomplete: list[str] = []
+    refusals: list[int] = []
     for tc in cases:
         attempts: list[CertImportAttempt] = []
         fields: dict[str, Any] = {}
@@ -72,23 +73,16 @@ def test_limbo_attribute_parity(
         except CkrAssertionError as exc:
             row["status"] = "import-refused"
             valid = tc["expected_result"] == "SUCCESS"
-            summary = f"module rejected a cert Limbo considers valid: {tc['id']}"
-            try:
-                if not valid:
-                    summary = f"module did not judge a cert Limbo expects to fail: {tc['id']}"
-                    judge_refused_failure_cert(exc, tc["id"])
-                    continue
-                if not mismatches:
-                    classify_positive_ckr(
-                        exc,
-                        label=f"X509:import valid Limbo certificate {tc['id']}",
-                        summary=summary,
-                    )
-            except CkrAssertionError:
-                if not mismatches:
-                    raise
-            # Do not replace an already observed failure with a later one or an xfail.
-            incomplete.append(f"{summary}: CK_RV {exc.rv:#x}")
+            not_stored = is_not_stored(exc.rv) or exc.rv in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY)
+            # Neither a missing certificate nor an observed mismatch is a reason to drop what
+            # the others show. Everything else ends the test at once.
+            if (is_not_stored(exc.rv) and not valid) or not (not_stored or mismatches):
+                judge_refused_certificate(exc, tc["id"], valid=valid)
+                continue
+            incomplete.append(f"the module did not store {tc['id']}: CK_RV {exc.rv:#x}")
+            refusals.append(exc.rv)
+            if not_stored:
+                continue
             break
 
         try:
@@ -141,5 +135,6 @@ def test_limbo_attribute_parity(
         classify(
             "not_operational",
             kind="metadata",
+            actual=refusals[0] if refusals else None,
             summary="\n".join(incomplete),
         )

@@ -35,7 +35,7 @@ from pkcs11_check.testcases.conftest import (
 from pkcs11_check.testcases.x509.conftest import (
     classify_positive_ckr,
     import_cert_object,
-    judge_refused_failure_cert,
+    judge_refused_certificate,
     load_limbo_testcases,
     pem_to_der,
     portable_label,
@@ -116,15 +116,7 @@ class TestCertificateAttributes:
                 },
             )
         except CkrAssertionError as exc:
-            if tc["expected_result"] == "SUCCESS":
-                # Phase 5 P1a: a clean reject of a Limbo-valid cert is provider-
-                # incompleteness -> xfail, not a hard fail.
-                classify_positive_ckr(
-                    exc,
-                    label=f"X509:import valid Limbo certificate {tc['id']}",
-                    summary=f"module cleanly rejected a cert Limbo considers valid: {tc['id']}",
-                )
-            judge_refused_failure_cert(exc, tc["id"])
+            judge_refused_certificate(exc, tc["id"], valid=tc["expected_result"] == "SUCCESS")
             return
 
         try:

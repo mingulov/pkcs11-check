@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, TypedDict
 
 import pytest
@@ -22,6 +24,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
+    ckr_name,
     is_standard_ckr,
     is_vendor_defined_ckr,
     object_kind,
@@ -47,18 +50,25 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_REMOVED,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_NOT_PRESENT,
     CKR_USER_TYPE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._unjudged_refusal import skip_missing
-from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
 from pkcs11_check.testcases.data import X509_LIMBO_DIR, load_json_cached
 
 _LIMBO_FILE = X509_LIMBO_DIR / "limbo.json"
@@ -97,6 +107,23 @@ _CERT_STORAGE_VENDOR_CODE: dict[int, int] = {}
 _CERT_STORAGE_MISSING: dict[int, bool] = {}
 # slot_id -> does the module take the subject from CKA_VALUE itself.
 _PARSES_SUBJECT: dict[int, bool] = {}
+
+# Refusals of an object that name its template, its value or its size, or give no reason.
+_NOT_STORED_RVS: tuple[int, ...] = refusal_codes(
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
+    CKR_FUNCTION_FAILED,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+# After these no certificate was looked at, and the rest of the test cannot run either.
+_SESSION_IS_GONE_RVS: tuple[int, ...] = (
+    int(CKR_CRYPTOKI_NOT_INITIALIZED),
+    int(CKR_DEVICE_REMOVED),
+    int(CKR_SESSION_CLOSED),
+    int(CKR_SESSION_HANDLE_INVALID),
+    int(CKR_TOKEN_NOT_PRESENT),
+)
 
 # C_GetAttributeValue may report these cleanly when a derived attribute is not
 # available.  Any other CK_RV is an unexpected provider/harness failure.
@@ -581,19 +608,49 @@ def portable_label(raw_label: str) -> str:
     return "limbo-" + hashlib.sha256(raw_label.encode()).hexdigest()[:16]
 
 
-def judge_refused_failure_cert(exc: AssertionError, case_id: str) -> None:
-    """Note why a module did not store a certificate that Limbo expects to fail.
+def is_not_stored(rv: int) -> bool:
+    """Whether ``rv`` refuses an object for its template, its value or its size."""
+    return rv in _NOT_STORED_RVS
 
-    It may look at the certificate and refuse it. Any other answer goes on to the common rule:
-    it says nothing about the certificate.
+
+def judge_refused_certificate(
+    exc: AssertionError, case_id: str, *, valid: bool, needed: bool = False
+) -> None:
+    """Judge the refusal ``exc`` of a certificate that is ``valid`` for Limbo or not.
+
+    A module may store any certificate or only some, and it need not say whether the content or
+    the size was the reason. So only a refusal of a bad one is as good as storing it: that gets
+    a note. An answer that says nothing about the certificate, such as a lack of memory, is the
+    same expected failure for both. A code that is undefined, or that says that the session is
+    gone, is a failure, and so is an error for a certificate that was stored before.
+
+    With ``needed`` the test cannot go on without the certificate, so there is never a pass.
     """
-    if is_known_error(exc, {CKR_TEMPLATE_INCONSISTENT, CKR_ATTRIBUTE_VALUE_INVALID}):
-        text = f"Module rejected {case_id} ({str(exc).split(';')[0]}) - validates on import"
-    elif is_known_refusal(exc, {CKR_FUNCTION_FAILED}):
-        text = f"Module gave no reason for {case_id} ({str(exc).split(';')[0]})"
-    else:
+    if not isinstance(exc, CkrAssertionError) or exc.rv in _SESSION_IS_GONE_RVS:
         raise exc
-    note(f"[FAILURE cert] {text}", ComplianceLevel.VENDOR)
+    if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:  # the common rule knows whether it worked before
+        raise exc
+    if is_not_stored(exc.rv) and not valid and not needed:
+        text = f"The module did not store {case_id} ({ckr_name(exc.rv)}), which is no fault"
+        note(f"[FAILURE cert] {text}", ComplianceLevel.VENDOR)
+        return
+    what = "a certificate that Limbo considers valid" if valid else "a certificate"
+    classify_positive_ckr(
+        exc,
+        label=f"X509:import Limbo certificate {case_id}",
+        summary=f"the module did not store {what}: {case_id}",
+    )
+
+
+@contextmanager
+def _remembered_certificate(sh: int, template: dict[int, Any]) -> Iterator[None]:
+    """`remembered_request` for a certificate, whatever its label: an error is not about that."""
+    from pkcs11_check.testcases._well_formed import remembered_request
+
+    content = hashlib.sha256(template.get(CKA_VALUE, b"")).hexdigest()
+    rest = {attr: value for attr, value in template.items() if attr not in (CKA_LABEL, CKA_ID)}
+    with remembered_request(sh, "import", content, templates=(rest,)):
+        yield
 
 
 class CertImportAttempt(TypedDict):
@@ -607,10 +664,12 @@ def _create_cert(
     raw: Any, sh: int, template: dict[int, Any], attempts: list[CertImportAttempt] | None
 ) -> int:
     if attempts is None:
-        return create_object(raw, sh, template)
+        with _remembered_certificate(sh, template):
+            return create_object(raw, sh, template)
     supplied = sorted(ATTR_NAMES.get(int(key), f"{key:#x}") for key in template)
     try:
-        handle = create_object(raw, sh, template)
+        with _remembered_certificate(sh, template):
+            handle = create_object(raw, sh, template)
     except CkrAssertionError as exc:
         attempts.append({"supplied": supplied, "rv": exc.rv})
         raise
@@ -681,7 +740,7 @@ def import_cert_raw(rs: Any, der_data: bytes, extra_attrs: dict[int, Any] | None
     template = {**_minimal_cert_template(der_data), **(extra_attrs or {})}
     if _parses_subject(rs):
         try:
-            return create_object(rs.raw, rs.sh, template)
+            return _create_cert(rs.raw, rs.sh, template, None)
         except CkrAssertionError as exc:
             if exc.rv != CKR_TEMPLATE_INCOMPLETE:
                 raise
@@ -689,7 +748,7 @@ def import_cert_raw(rs: Any, der_data: bytes, extra_attrs: dict[int, Any] | None
     template[CKA_SUBJECT] = parsed.subject.dump()
     template[CKA_ISSUER] = parsed.issuer.dump()
     template[CKA_SERIAL_NUMBER] = parsed["tbs_certificate"]["serial_number"].dump()
-    return create_object(rs.raw, rs.sh, template)
+    return _create_cert(rs.raw, rs.sh, template, None)
 
 
 def load_limbo_testcases() -> list[dict[str, Any]]:

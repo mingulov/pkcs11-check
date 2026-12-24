@@ -422,6 +422,8 @@ def test_xts_reject_at_encrypt_other_xfails(monkeypatch: pytest.MonkeyPatch) -> 
 
 def _run_rsa_exp(monkeypatch: pytest.MonkeyPatch, *, accepted: bool, rv: int = 0) -> None:
     monkeypatch.setattr(pv, "destroy_quietly", lambda *_a, **_k: None)
+    monkeypatch.setattr(pv, "normal_size", lambda *_a: 2048)
+    monkeypatch.setattr(pv, "require_rsa_generation", lambda *_a: None)
     if accepted:
         monkeypatch.setattr(pv, "gen_rsa_keypair", lambda *_a, **_k: (1, 2))
     else:

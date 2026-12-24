@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
-from pkcs11_check.testcases._probes import runner
+from pkcs11_check.testcases._probes import _progress, runner
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 
 # The real probe children load this first: it stands in for the module and its session.
@@ -19,6 +19,24 @@ from pkcs11_check.testcases._probes import session
 
 def _pause(name):
     time.sleep(float(os.environ.get("STAND_IN_" + name, "0")))
+
+def _work(how, template, count):
+    # What a module may do with a list of attributes that is really there.
+    taken = []
+    for page in range(count):
+        if how == "read":  # 170 attributes on each memory page
+            template[(page * 170) % count].type
+            time.sleep(0.01)
+        elif how == "take":
+            taken.append(bytearray(32 << 20))
+            time.sleep(0.2)
+        elif how == "sleep":
+            time.sleep(1)
+        elif how == "refuse slowly":
+            time.sleep(12)
+            return
+        else:
+            assert how == "loop"
 
 class Module:
     rv_trace = ()
@@ -36,7 +54,12 @@ class Module:
 
     def _call(self, name, *args):
         _pause("CALL")
+        if name == "C_CreateObject" and "STAND_IN_LARGE" in os.environ:
+            _work(os.environ["STAND_IN_LARGE"], args[1], args[2])
         return 0
+
+    def C_CreateObject(self, *args):
+        return self._call("C_CreateObject", *args)
 
     def C_GenerateKey(self, *args):
         for _ in range(int(os.environ.get("STAND_IN_CALLS", "1"))):
@@ -177,6 +200,7 @@ def _in_file(monkeypatch: pytest.MonkeyPatch, *, full: int = 40, short: int = 16
     monkeypatch.setattr(runner, "PROBE_TIMEOUT_SECONDS", full)
     monkeypatch.setattr(runner, "HUNG_PROBE_TIMEOUT_SECONDS", short)
     monkeypatch.setattr(runner, "_hung_files", set())
+    monkeypatch.setattr(runner, "_stuck_files", set())
     monkeypatch.setattr(runner, "_test_file", "test_a.py")
 
 
@@ -227,19 +251,118 @@ def test_slow_calls_that_the_short_limit_stops_are_run_again_with_the_full_one(
     assert (result.returncode, "rv=0" in result.stdout) == (0, True), result.stderr
 
 
-def test_a_request_that_must_be_refused_at_once_gets_the_short_limit(
+def _large_probe(**limits: Any) -> runner.ProbeResult:
+    """A list of 0x100000000 attributes, which are really there."""
+    return runner.run_probe(
+        "arithmetic_overflow",
+        {
+            "module_path": "stand-in",
+            "which": "template_count_overflow",
+            "op": "C_CreateObject",
+            "count": 1 << 32,
+        },
+        pin="1234",
+        **limits,
+    )
+
+
+_ON_LINUX = pytest.mark.skipif(
+    not _progress.can_measure(), reason="the use of CPU time and memory is measured on Linux only"
+)
+
+
+@_ON_LINUX
+@pytest.mark.parametrize(
+    ("module", "seen", "not_seen"),
+    [
+        ("sleep", "it was waiting", "endless loop"),
+        ("read", "it was still working through the data", "endless loop"),
+        ("loop", "so does an endless loop", "still working"),
+    ],
+)
+def test_a_large_request_that_does_not_end_is_unfinished_and_says_what_was_seen(
+    stand_in: None, monkeypatch: pytest.MonkeyPatch, module: str, seen: str, not_seen: str
+) -> None:
+    """PKCS#11 sets no limit for it, so it is no hang. It is neither passed nor skipped."""
+    _in_file(monkeypatch, full=18, short=12)
+    monkeypatch.setenv("STAND_IN_LARGE", module)
+
+    result = _large_probe(timeout=18)
+
+    assert result.returncode == 124, result.stderr
+    reason, summary = _verdict(result)
+    assert reason == "probe_incomplete"
+    assert "module hung" not in summary
+    assert "how it would have ended is unknown" in summary
+    assert "C_CreateObject had been running for" in summary
+    assert seen in summary
+    assert not_seen not in summary
+    assert classification.get_records()[0].detail["progress"] in summary
+    assert not runner._hung_files
+
+
+@_ON_LINUX
+def test_a_slow_module_gets_the_full_limit_while_it_takes_little_memory(
     stand_in: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Also without an earlier hang: such a call can take more memory every second."""
-    _in_file(monkeypatch)
-    monkeypatch.setenv("STAND_IN_CALL", "600")
+    _in_file(monkeypatch, full=60, short=8)
+    monkeypatch.setenv("STAND_IN_LARGE", "refuse slowly")
 
-    result = _probe(refused_at_once=True)
+    result = _large_probe(watch_memory=True)
 
-    assert "_P11CHECK_SUBPROCESS_TIMEOUT:16s" in result.stderr, result.stderr
+    assert (result.returncode, "rv=0" in result.stdout) == (0, True), result.stderr
+
+
+@_ON_LINUX
+def test_a_module_that_takes_more_memory_every_second_is_ended_early(
+    stand_in: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_file(monkeypatch, full=60, short=8)
+    monkeypatch.setattr(_progress, "MEMORY_LIMIT_BYTES", 256 << 20)
+    monkeypatch.setenv("STAND_IN_LARGE", "take")
+
+    result = _large_probe(watch_memory=True)
+
     reason, summary = _verdict(result)
-    assert reason == "crash"
-    assert "limit was 16 s instead of 40 s, because a module must refuse this at once" in summary
+    assert reason == "probe_incomplete"
+    assert " s instead of 60 s, because the process had taken " in summary
+    assert "it was still working through the data" in summary
+
+
+@_ON_LINUX
+def test_after_a_large_request_got_nowhere_the_next_ones_get_the_short_limit(
+    stand_in: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_file(monkeypatch, full=24, short=12)
+    monkeypatch.setenv("STAND_IN_LARGE", "loop")
+
+    first = _large_probe(watch_memory=True)
+    second = _large_probe(watch_memory=True)
+
+    assert "_P11CHECK_SUBPROCESS_TIMEOUT:24s" in first.stderr, first.stderr
+    assert "_P11CHECK_SUBPROCESS_TIMEOUT:12s" in second.stderr, second.stderr
+    reason, summary = _verdict(second)
+    assert reason == "probe_incomplete"
+    assert "limit was 12 s instead of 24 s, because an earlier probe" in summary
+
+
+def test_where_memory_cannot_be_measured_the_short_limit_holds(
+    stand_in: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_file(monkeypatch, full=40, short=12)
+    monkeypatch.setattr(_progress, "can_measure", lambda: False)
+    monkeypatch.setattr(_progress, "take_sample", lambda pid: None)
+    monkeypatch.setenv("STAND_IN_LARGE", "loop")
+
+    result = _large_probe(watch_memory=True)
+    if "SETUP_XFAIL" in result.stdout:
+        pytest.skip("this system has no memory of this kind")
+
+    assert "_P11CHECK_SUBPROCESS_TIMEOUT:12s" in result.stderr, result.stderr
+    reason, summary = _verdict(result)
+    assert reason == "probe_incomplete"
+    assert "limit was 12 s instead of 40 s, because a module that works on such" in summary
+    assert "what it did cannot be measured on this system" in summary
 
 
 class _Clock:

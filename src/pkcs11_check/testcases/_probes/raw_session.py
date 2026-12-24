@@ -203,7 +203,7 @@ class _CountingFuncPtr:
         # captured once so a mid-call switch cannot split the pair.
         target = bucket if bucket is not None else current_bucket()
         record_call(self._name, bucket=target, module=self._module)
-        note_call_begins()
+        note_call_begins(self._name)
         try:
             result = self._func(*args)
         finally:
