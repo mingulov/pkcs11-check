@@ -112,7 +112,9 @@ class _Token:
             return False
         return True
 
-    def read(self, _raw: Any, _sh: int, handle: int, wanted: list[int]) -> AttrReadResult:
+    def read(
+        self, _raw: Any, _sh: int, handle: int, wanted: list[int], **_kwargs: Any
+    ) -> AttrReadResult:
         assert (handle, wanted) == (_PUBLIC, [ck.CKA_VALUE])
         result = AttrReadResult()
         if "key read is refused" in self.faults:

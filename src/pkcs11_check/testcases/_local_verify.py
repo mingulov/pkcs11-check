@@ -288,7 +288,7 @@ def read_value_if_given(rs: Any, handle: int, *, label: str) -> bytes | None:
     module that reports success and gives no value, or refuses and gives one, is recorded.
     """
     try:
-        attrs = read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE])
+        attrs = read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE], verify_delivery=True)
     except CkrAssertionError as exc:
         if not is_refusal(exc.rv):
             raise

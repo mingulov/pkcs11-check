@@ -6,6 +6,7 @@ only the module itself accepts is no sign that it fits the public key that it gi
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Callable
 from typing import Any
 
@@ -16,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.recipes import AttrReadResult
+from pkcs11_check.raw.recipes import AttrReadResult, _fill_pattern
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _local_verify, _rsa_export
 from pkcs11_check.testcases.acvp import test_acvp_mlkem, test_acvp_rsa_keygen
@@ -35,7 +36,7 @@ def _clean() -> Any:
 
 
 class _Session:
-    raw = object()
+    raw: Any = object()
     sh = 1
     slot_id = 0
 
@@ -173,3 +174,39 @@ def test_an_rsa_signature_fits_the_public_key_of_the_token(
         _run_rsa(monkeypatch, test, _OTHER_KEY)
     (record,) = classification.get_records()
     assert (record.reason, record.kind, record.operation) == ("wrong_result", "crypto", "C_Sign")
+
+
+class _RawWithOneValue:
+    """C_GetAttributeValue of an object with one value, of which only a part may arrive."""
+
+    def __init__(self, value: bytes, arrives: int) -> None:
+        self.value, self.arrives = value, arrives
+
+    def C_GetAttributeValue(self, _sh: int, _handle: int, template: Any, _count: int) -> int:  # noqa: N802
+        if template[0].pValue:
+            ctypes.memmove(template[0].pValue, self.value, self.arrives)
+        template[0].ulValueLen = len(self.value)
+        return int(ck.CKR_OK)
+
+
+def _value_like_the_fill(size: int) -> bytes:
+    """Any long value has bytes that are the same as in the untouched buffer. So does this one."""
+    buffer = (ctypes.c_ubyte * size)()
+    _fill_pattern(buffer, size, alternate=False)
+    return bytes(b if i % 100 == 0 else b ^ 0x5A for i, b in enumerate(bytes(buffer)))
+
+
+@pytest.mark.parametrize("size", [32, 1312, 2592])
+def test_a_key_value_with_bytes_like_the_empty_buffer_is_read(size: int) -> None:
+    session, value = _Session(), _value_like_the_fill(size)
+    session.raw = _RawWithOneValue(value, size)
+    assert _local_verify.read_value_if_given(session, _PUBLIC, label="key") == value
+    assert classification.get_records() == []
+
+
+def test_a_key_value_that_arrives_in_part_is_not_used() -> None:
+    session = _Session()
+    session.raw = _RawWithOneValue(_value_like_the_fill(1312), 1000)
+    assert _local_verify.read_value_if_given(session, _PUBLIC, label="key") is None
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind, record.outcome) == ("not_operational", "metadata", "xfail")
