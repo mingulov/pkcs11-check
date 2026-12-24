@@ -8,6 +8,7 @@ disappear from the report. Everything that is a fault must stay a failure.
 from __future__ import annotations
 
 import ctypes
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,6 +26,7 @@ from pkcs11_check.raw.rv import (
     ever_accepted,
     expect_rv,
     last_call,
+    share_accepted,
 )
 from pkcs11_check.testcases._unjudged_refusal import (
     _MAKES_KEY,
@@ -133,6 +135,8 @@ def test_every_clean_refusal_keeps_its_code_and_function(function: str, code: in
 )
 @pytest.mark.parametrize("function", ["C_EncryptInit", "C_GenerateKeyPair"])
 def test_a_fault_stays_a_failure(code: int, function: str) -> None:
+    if code == ck.CKR_KEY_FUNCTION_NOT_PERMITTED:
+        ever_accepted.add((function, ECB))  # see the tests about the refused use of a key
     report = _judge(_error(code, function), _session())
     assert report.outcome == "failed" and not C.get_records()
 
@@ -335,3 +339,46 @@ def test_what_a_probe_reported_besides_the_refusal_is_not_dropped(line: str, fir
     good = refused_call_line(_error(ck.CKR_MECHANISM_INVALID), False)
     assert refused_call_from(f"{good}\nP11_RV_TRACE_JSON:[]\n\n") is not None
     assert refused_call_from(f"{line}\n{good}" if first else f"{good}\n{line}") is None
+
+
+_NOT_PERMITTED = int(ck.CKR_KEY_FUNCTION_NOT_PERMITTED)
+
+
+@pytest.mark.parametrize("function", sorted(_STARTS_USE))
+def test_a_use_of_keys_that_is_always_refused_is_recorded(function: str) -> None:
+    report = _judge(_error(_NOT_PERMITTED, function), _session(ECB))
+    assert "CKR_KEY_FUNCTION_NOT_PERMITTED" in report.wasxfail
+    (record,) = C.get_records()
+    assert (record.outcome, record.reason) == ("xfail", "not_operational")
+    assert (record.operation, record.mechanism) == (function, "CKM_AES_ECB")
+
+
+@pytest.mark.parametrize("function", sorted(_MAKES_KEY) + ["C_Encrypt", "C_DecryptFinal"])
+def test_only_the_start_of_a_use_may_be_refused_that_way(function: str) -> None:
+    assert _judge(_error(_NOT_PERMITTED, function), _session(ECB)).outcome == "failed"
+
+
+def test_a_use_of_keys_that_worked_before_stays_a_failure() -> None:
+    raw = _raw()
+    assert _call(raw, 0, key=2) == 0
+    with pytest.raises(CkrAssertionError) as caught:
+        expect_rv(_call(raw, _NOT_PERMITTED, key=3), ck.CKR_OK)
+    assert _judge(caught.value, _session(ECB)).outcome == "failed"
+
+
+def test_a_use_of_keys_that_worked_in_another_process_stays_a_failure(tmp_path: Path) -> None:
+    raw = _raw()
+    try:
+        share_accepted(tmp_path)
+        assert _call(raw, 0) == 0
+        ever_accepted.clear()  # what a new process knows
+        share_accepted(tmp_path)
+        for mechanism, outcome in ((ECB, "failed"), (int(ck.CKM_AES_CBC), "skipped")):
+            exc = _error(_NOT_PERMITTED, "C_VerifyInit", mechanism)
+            assert _judge(exc).outcome == outcome
+    finally:
+        share_accepted(None)
+
+
+def test_a_use_with_an_unknown_mechanism_is_not_excused() -> None:
+    assert _judge(_error(_NOT_PERMITTED, mechanism=None)).outcome == "failed"

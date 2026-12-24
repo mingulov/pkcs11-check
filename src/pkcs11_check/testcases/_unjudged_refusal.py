@@ -17,6 +17,7 @@ from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import REFUSAL_RVS, Asked, CkrAssertionError, ckr_name, was_accepted
 from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_MECHANISM_INVALID,
 )
 from pkcs11_check.testcases._import_negotiation import (
@@ -70,7 +71,21 @@ def _says_no(exc: BaseException) -> bool:
     if exc.operation == "C_CreateObject":
         return exc.rv in IMPORT_STORAGE_SHAPE_REJECTS
     function = exc.called or exc.operation
+    if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
+        return function in _STARTS_USE and _never_started(function, exc.mechanism)
     return int(exc.rv) in REFUSAL_RVS and function in _MAKES_KEY | _STARTS_USE
+
+
+def _never_started(function: str, mechanism: int | None) -> bool:
+    """Whether the module has refused every use of a key with this function and mechanism.
+
+    CKR_KEY_FUNCTION_NOT_PERMITTED for a key that was made for the use means "I do not do
+    this" only as long as that is always the answer. Once the module has accepted the
+    mechanism, in any process of the run, it contradicts itself and stays a failure.
+    """
+    if mechanism is None:
+        return False
+    return not was_accepted(Asked(function, mechanism), int(CKR_MECHANISM_INVALID))
 
 
 def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict | None:
