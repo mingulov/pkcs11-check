@@ -13,7 +13,10 @@ from pkcs11_check.core.subprocess_trace import (
     RV_TRACE_MARKER,
     record_subprocess_rv_trace,
 )
-from pkcs11_check.testcases._probes._emit import HARNESS_ERROR_MARKER
+from pkcs11_check.testcases._probes._emit import (
+    HARNESS_ERROR_MARKER,
+    PROBE_PHASE_MARKER,
+)
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 
 # The two process-level dispositions ``assert_subprocess_completed`` can record for a
@@ -164,6 +167,14 @@ def _report_probe_incomplete(
     fail_as("probe_incomplete", label=context, summary=summary, detail=classification_detail)
 
 
+def _probe_phase(stderr: str) -> str | None:
+    """The phase the runner recorded for a probe that it had to end, or ``None``."""
+    for line in reversed(stderr.splitlines()):
+        if line.startswith(PROBE_PHASE_MARKER):
+            return line.removeprefix(PROBE_PHASE_MARKER)
+    return None
+
+
 def _crash_headline(
     termination_kind: object,
     *,
@@ -185,6 +196,12 @@ def _crash_headline(
         f"stdout: {_format_subprocess_stream(stdout)}\nstderr: {_format_subprocess_stream(stderr)}"
     )
     if termination_kind == "timeout":
+        if crash_phase is None and _probe_phase(stderr) == "closing":
+            return (
+                f"{context}: module hung while closing -- the probe's calls had returned, "
+                f"but the process did not end within the time limit (session close, "
+                f"C_Finalize, library unload or process exit)\n{streams}"
+            )
         if crash_phase is None:
             return (
                 f"{context}: module hung -- subprocess timed out without returning "
@@ -297,6 +314,20 @@ def assert_subprocess_completed(
         timed_out = SUBPROCESS_TIMEOUT_MARKER in stderr
         termination = termination_from_returncode(rc, timed_out=timed_out, stderr=stderr)
     termination_kind = termination["kind"]
+    if termination_kind == "timeout" and crash_phase is None and _probe_phase(stderr) == "setup":
+        # The call under test was never made, so there is no proof of a hang in it.
+        fail_as(
+            "probe_incomplete",
+            label=context,
+            summary=(
+                f"{context}: the setup of the probe did not finish within the time limit -- "
+                f"the call under test was never made (loading, C_Initialize, session or login "
+                f"were still running)\n"
+                f"stdout: {_format_subprocess_stream(stdout)}\n"
+                f"stderr: {_format_subprocess_stream(stderr)}"
+            ),
+            detail={"probe_incomplete": True, "termination": termination},
+        )
     if termination_kind in {"signal", "exception", "timeout", "abrupt_exit"}:
         # The module hung on the probe input (subprocess timed out without
         # returning). A conformant module must reject an impossible input, not

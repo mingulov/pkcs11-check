@@ -82,7 +82,6 @@ class TestMLDSAMissingParamSet:
                 "probe": "create_without_param_set",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

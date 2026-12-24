@@ -90,7 +90,6 @@ class TestCreateObjectSecretKeyValueLen:
                 "include_value": include_value,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -136,7 +135,6 @@ class TestExistingSecretKeyValueLen:
                 "which": "copy_secret_key",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -171,7 +169,6 @@ class TestExistingSecretKeyValueLen:
                 "which": "set_secret_key_attr",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -215,7 +212,6 @@ class TestDigestKeySecretKeyValueLen:
                 "which": "digest_key",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -261,7 +257,6 @@ class TestUnwrapSecretKeyValueLen:
                 "which": "aes_ecb_unwrap",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -305,7 +300,6 @@ class TestGenerateKeySecretKeyValueLen:
                 "which": "generate_generic_secret",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -351,7 +345,6 @@ class TestGenerateKeySecretKeyValueLen:
                 "which": "generate_pbkdf2",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -410,7 +403,6 @@ class TestDeriveKeySecretKeyValueLen:
                 "output_value_len": output_value_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

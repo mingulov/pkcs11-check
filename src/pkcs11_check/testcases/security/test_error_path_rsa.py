@@ -1170,7 +1170,6 @@ def _run_decrypt_probe(p11_config: Any, *, mech: str, variant: str, context: str
             "variant": variant,
         },
         pin=pin_from_config(p11_config),
-        timeout=15,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )
@@ -1246,7 +1245,6 @@ class TestRsaVerifyCorruptedSignature:
                 "probe": "verify",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

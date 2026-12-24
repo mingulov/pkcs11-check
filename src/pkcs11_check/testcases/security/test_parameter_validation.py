@@ -416,7 +416,6 @@ class TestCcmNullNonceWithLength:
                 "probe": "ccm_null_nonce",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -614,7 +613,6 @@ class TestGcmAadNullWithLength:
                 "probe": "gcm_null_aad",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

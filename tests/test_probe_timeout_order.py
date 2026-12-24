@@ -5,12 +5,13 @@ from __future__ import annotations
 import ast
 import inspect
 import time
+from pathlib import Path
 from types import ModuleType
 
 import pytest
 
 from pkcs11_check import classification
-from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._probes.runner import PROBE_TIMEOUT_SECONDS, run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     SUBPROCESS_TIMEOUT_RC,
@@ -54,6 +55,8 @@ def _declared_probe_timeouts(module: ModuleType) -> list[int]:
             timeouts.append(timeout.value)
         elif isinstance(timeout, ast.Name) and timeout.id in integer_constants:
             timeouts.append(integer_constants[timeout.id])
+        elif timeout is None:
+            timeouts.append(PROBE_TIMEOUT_SECONDS)  # the central default
         else:
             raise AssertionError(f"{module.__name__} has a run_probe call without a fixed timeout")
     return timeouts
@@ -103,3 +106,38 @@ def test_inner_probe_timeout_is_classified_before_outer_watchdog(
         assert time.monotonic() - started < 3
     finally:
         classification.clear()
+
+
+#: Changed by the owners of these files.
+_STILL_WITH_OWN_LIMITS = {"test_ffi_null_pointer.py", "test_api_boundary.py"}
+
+
+def test_no_probe_asks_for_less_than_the_common_limit() -> None:
+    """A short limit for a whole child (Python, load, login, call) calls a busy machine a hang."""
+    testcases = Path(inspect.getfile(run_probe)).parents[1]
+    short = []
+    for path in sorted(testcases.rglob("*.py")):
+        if path.name in _STILL_WITH_OWN_LIMITS or path.parent.name == "_probes":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.FunctionDef):
+                # The default of a helper that hands its ``timeout`` on to a probe.
+                args = node.args.posonlyargs + node.args.args
+                pairs = list(zip(args[len(args) - len(node.args.defaults) :], node.args.defaults))
+                pairs += zip(node.args.kwonlyargs, node.args.kw_defaults)
+                values = [value for arg, value in pairs if arg.arg == "timeout"]
+            elif isinstance(node, ast.Call):
+                name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+                if "probe" not in name:
+                    continue
+                values = [kw.value for kw in node.keywords if kw.arg == "timeout"]
+            else:
+                continue
+            short += [
+                f"{path.relative_to(testcases).as_posix()}:{value.lineno}"
+                for value in values
+                if isinstance(value, ast.Constant)
+                and isinstance(value.value, int)
+                and value.value <= PROBE_TIMEOUT_SECONDS
+            ]
+    assert not short

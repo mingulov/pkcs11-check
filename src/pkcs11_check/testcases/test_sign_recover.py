@@ -312,7 +312,6 @@ class TestSignRecover:
                 "probe": "sign_recover_produces_output",
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -390,7 +389,6 @@ class TestSignRecover:
                 "probe": "verify_recover_round_trip",
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -455,7 +453,6 @@ class TestSignRecover:
                 "probe": "sign_recover_wrong_data_length",
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
