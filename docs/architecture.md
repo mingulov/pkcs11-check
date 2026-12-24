@@ -255,23 +255,37 @@ If a test still ends at a clean refusal that it did not judge, one rule does
 `CKR_MECHANISM_INVALID` for a mechanism that the token does not list, or
 `CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
-excuses a device error, an undefined code, a wrong result, or a refusal of something
-that the module accepted earlier in the same test. Do not add codes to that rule to
+excuses an undefined code, a wrong result, or a refusal of something that the module
+accepted before. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
 If tests were skipped because a function is missing, the end of the run, the report and the
 JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 
-A vendor-defined code is a refusal whose meaning the framework does not know. Every path
-treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same
-other route, such as a generated key after a refused import, or ends as an expected failure
-that names the code. It is never a skip, and the appendix of the report counts these codes
-for each function. Where the standard asks for one certain code, a vendor-defined one is an
+Four answers say nothing about the reason: `CKR_FUNCTION_FAILED`, `CKR_GENERAL_ERROR`,
+`CKR_DEVICE_ERROR` and every vendor-defined code (`gives_no_reason` in `raw/rv.py`). If no test
+judges the refusal of a valid request, all four have the same verdict: a failure if the module
+has accepted the same request in this run, also in another file, and an expected failure
+otherwise. A real limit has standard codes of its own, such as `CKR_DEVICE_MEMORY` or
+`CKR_SESSION_COUNT`. This is not the question whether another route is worth a try, which
+`is_refusal` answers.
+
+A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
+the same other route as after a standard refusal, such as a generated key after a refused
+import, or ends as an expected failure that names the code. It is no reason for a skip, and the
+appendix of the report counts these codes for each function. Where the standard asks for one certain code, a vendor-defined one is an
 expected failure as well: it neither excuses a wrong result nor proves one. Call
 `classify_rv_validity_or_none` (`testcases/_copy_mutability.py`) before such an assertion, and
 wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_signature_policy.py`).
-This does not hold for `CKR_BUFFER_TOO_SMALL` and `CKR_NO_EVENT`: they are no refusals but
-answers of a protocol, and a client needs exactly that code to go on.
+This does not hold for `CKR_BUFFER_TOO_SMALL`, `CKR_NO_EVENT` and `CKR_USER_ALREADY_LOGGED_IN`:
+they are no refusals but answers of a protocol, and a client needs exactly that code to go on.
+
+`classify_refusal` (`testcases/conftest.py`) records a vendor-defined code as an expected failure
+and lets the test go on, because the code does not show that the module saw the wrong key, the
+missing permission or the bad padding. Only where every refusal is right, such as for a weak key,
+pass `any_reason=True`: the test passes with a note that names the code. Read a value that must
+stay closed with `read_closed` (`testcases/_closed_value.py`): a vendor-defined code is an expected
+failure there, and a value that comes back stays the finding of the test.
 
 A test that compares the refusal of a valid request with a list of codes, also in the middle of
 an operation, treats a vendor-defined code like `CKR_FUNCTION_FAILED`: it is an expected
