@@ -96,7 +96,8 @@ def test_second_crash_in_retry_setup_is_counted_and_never_merges_clean(
     }
     assert outcomes == {
         "test_pair.py::test_a": "crashed",
-        "test_pair.py::test_b": "passed",
+        # Its own setup crashed the retry. As for test_a, passing alone does not undo that.
+        "test_pair.py::test_b": "crashed",
         "test_pair.py::test_c": "passed",
     }
     diagnostics = [
@@ -104,18 +105,15 @@ def test_second_crash_in_retry_setup_is_counted_and_never_merges_clean(
         for line in (attempt / "diagnostics.jsonl").read_text(encoding="utf-8").splitlines()
         if line
     ]
-    assert [(row["kind"], row["outcome"], row["count"]) for row in diagnostics] == [
-        ("harness", "crashed", 1)
-    ]
+    assert diagnostics == []  # both crashes have their test
     merged = runner.invoke(
         app, ["merge-shards", "--plan", str(root / "plan"), str(attempt), "-o", str(root / "out")]
     )
     assert merged.exit_code == 1, merged.output
     summary = json.loads((root / "out" / "results.json").read_text(encoding="utf-8"))["summary"]
-    # Both injected crashes stay counted: the call crash and the retry-setup
-    # crash (the latter as the file's single harness diagnostic).
+    # Both injected crashes stay counted: the call crash and the retry-setup crash.
     assert summary["crashed"] == 2
     # The merged pass counter is a record projection (it can include the
     # confirmation run of the crashed test), so it is deliberately not pinned
-    # here; the exact outcome map and diagnostic above are the contract.
+    # here; the exact outcome map above is the contract.
     assert summary["incomplete"] is True
