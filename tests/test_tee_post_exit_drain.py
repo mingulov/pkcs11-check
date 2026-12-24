@@ -3,26 +3,27 @@ per-test timeout, so a stuck reader (grandchild holding the pipe) cannot hang th
 
 from __future__ import annotations
 
-import threading
-import time
+from typing import Any
+
+import pytest
 
 from pkcs11_check.core import file_runner
 
 
-def test_post_exit_join_is_bounded() -> None:
-    stuck = threading.Event()  # never set -> the "reader" blocks forever
+class _StuckReader:
+    """A reader whose pipe stays open: every join takes its whole limit, on a clock of its own."""
 
-    def _never_returns() -> None:
-        stuck.wait()
+    now = 1000.0
 
-    t = threading.Thread(target=_never_returns, daemon=True)
-    t.start()
-    try:
-        start = time.monotonic()
-        # Exercise the helper the runner uses to drain readers after the child exits.
-        file_runner._join_readers_bounded([t], grace=0.2)
-        elapsed = time.monotonic() - start
-        assert elapsed < 1.0, f"drain blocked {elapsed:.2f}s; must be bounded by the grace"
-        assert t.is_alive(), "a stuck reader should be abandoned, not required to finish"
-    finally:
-        stuck.set()
+    def join(self, timeout: float | None = None) -> None:
+        assert timeout is not None, "a join without a limit never returns"
+        _StuckReader.now += timeout
+
+
+def test_post_exit_join_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_StuckReader, "now", 1000.0)
+    monkeypatch.setattr(file_runner.time, "monotonic", lambda: _StuckReader.now)
+    readers: Any = [_StuckReader(), _StuckReader()]
+    # The helper the runner uses to drain both readers after the child exits.
+    file_runner._join_readers_bounded(readers, grace=0.25)
+    assert _StuckReader.now - 1000.0 == 0.25, "the grace is for all readers together"

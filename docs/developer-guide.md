@@ -107,8 +107,10 @@ discovery records as passed tests.
 
 Choose an operation your module offers. This example continues with SHA-256
 and checks the digest of an empty message against an independent reference.
-It uses a read/write session even without login. If your module only opens
-read-only sessions, keep the public Profile results and record that limit.
+It uses a read/write session even without login. If your module refuses that
+with `CKR_TOKEN_WRITE_PROTECTED`, the run uses read-only sessions and skips the
+tests that need to write to the token. See
+[A write-protected token](interpreting-results.md#a-write-protected-token).
 
 The broader `--marker smoke` selection includes local inventory expectations
 for AES, RSA and the number of mechanisms. A small module can fail these

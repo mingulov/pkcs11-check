@@ -20,6 +20,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+from pkcs11_check.raw import write_protection
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -56,6 +57,8 @@ def check_session_count_refusal(
     info = CK_TOKEN_INFO()
     if read is None or read(slot_id, byref(info)) != CKR_OK:
         return  # nothing contradicts the refusal
+    if write_protection.is_known(slot_id):
+        flags = READ_ONLY  # what was really asked for
     flags = int(flags)
     limits = [(int(info.ulMaxSessionCount), int(info.ulSessionCount))]
     if flags & CKF_RW_SESSION:
@@ -288,7 +291,8 @@ def open_in_probe(raw: Any, slot_id: int, *, held: int = 1) -> tuple[int, bool] 
     ``check_probe_refusal``; any answer other than ``CKR_SESSION_COUNT`` is raised.
     """
     refused = 0
-    for flags in (READ_WRITE, READ_ONLY):
+    kinds = (READ_ONLY,) if write_protection.is_known(slot_id) else (READ_WRITE, READ_ONLY)
+    for flags in kinds:
         try:
             sh = open_session(raw, slot_id, flags)
         except CkrAssertionError as exc:

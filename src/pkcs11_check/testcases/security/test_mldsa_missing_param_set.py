@@ -20,7 +20,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -39,7 +38,6 @@ _PARAMLESS_REJECT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
 )
 
 
@@ -108,7 +106,7 @@ class TestMLDSAMissingParamSet:
         if sign_rv is not None:
             classify_negative_rv(
                 sign_rv,
-                (CKR_FUNCTION_FAILED, CKR_GENERAL_ERROR, CKR_KEY_HANDLE_INVALID, CKR_ARGUMENTS_BAD),
+                (CKR_FUNCTION_FAILED, CKR_KEY_HANDLE_INVALID, CKR_ARGUMENTS_BAD),
                 label="C_Sign with param-less ML-DSA key",
                 allow_ok=True,
             )

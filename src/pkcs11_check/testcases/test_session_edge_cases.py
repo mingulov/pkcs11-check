@@ -16,6 +16,7 @@ from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     login_user,
+    usual_flags,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -61,6 +62,7 @@ from pkcs11_check.testcases._further_session import check_session_count_refusal,
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     get_pin_bytes,
 )
@@ -1368,6 +1370,13 @@ class TestSessionEdgeRegressions:
             ):
                 from pkcs11_check.compliance import ComplianceLevel, note
 
+                classify_refusal(
+                    rv,
+                    (CKR_MECHANISM_INVALID,),
+                    label="C_WrapKey with a digest mechanism",
+                    operation="C_WrapKey",
+                    mechanism="CKM_SHA256",
+                )
                 note(
                     f"C_WrapKey with bad mechanism returned {ckr_name(rv)} "
                     "instead of CKR_MECHANISM_INVALID",
@@ -1452,14 +1461,12 @@ class TestCKNotifyCallback:
         from pkcs11_check.raw.types_std import (
             CK_NOTIFY,
             CK_SESSION_HANDLE,
-            CKF_RW_SESSION,
-            CKF_SERIAL_SESSION,
             CKR_OK,
             CKR_SESSION_COUNT,
         )
 
         rs = p11_raw_session
-        flags = int(CKF_SERIAL_SESSION) | int(CKF_RW_SESSION)
+        flags = usual_flags(rs.slot_id)
         sh = CK_SESSION_HANDLE(0)
         # Pass explicit CK_NOTIFY() (null callback) and NULL application pointer
         rv = rs.raw.C_OpenSession(rs.slot_id, flags, None, CK_NOTIFY(), byref(sh))
@@ -1492,13 +1499,11 @@ class TestCKNotifyCallback:
         from pkcs11_check.raw.types_std import (
             CK_NOTIFY,
             CK_SESSION_HANDLE,
-            CKF_RW_SESSION,
-            CKF_SERIAL_SESSION,
             CKR_OK,
         )
 
         rs = p11_raw_session
-        flags = int(CKF_SERIAL_SESSION) | int(CKF_RW_SESSION)
+        flags = usual_flags(rs.slot_id)
         label = "C_OpenSession:callback matrix"
 
         calls: list[tuple[int, int, Any]] = []

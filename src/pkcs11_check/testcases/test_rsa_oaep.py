@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA_1,
     CKR_ARGUMENTS_BAD,
     CKR_DEVICE_ERROR,
+    CKR_ENCRYPTED_DATA_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -42,8 +43,10 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
+    classify_refusal,
     gen_rsa_keypair_or_xfail,
     xfail_if_known_ckr,
 )
@@ -379,10 +382,9 @@ class TestRSAOAEPCrossVerify:
                 b"wrong key test",
                 mech_param=oaep,
             )
-            # Decrypt with wrong key -- should fail at Init or Decrypt stage
+            # The key is a valid one, so only C_Decrypt can see that it is the wrong one.
             rv = rs.raw.C_DecryptInit(rs.sh, oaep.byref(), priv2)
-            if rv != CKR_OK:
-                return  # Failed as expected
+            judge_valid_start(rs, rv, "C_DecryptInit", CKM_RSA_PKCS_OAEP)
             import ctypes
             from ctypes import byref
 
@@ -393,7 +395,15 @@ class TestRSAOAEPCrossVerify:
             out_buf = (ctypes.c_ubyte * 256)()
             rv = rs.raw.C_Decrypt(rs.sh, in_buf, len(ct), out_buf, byref(out_len))
             if rv != CKR_OK:
-                return  # Failed as expected
+                classify_refusal(
+                    rv,
+                    (CKR_ENCRYPTED_DATA_INVALID,),
+                    label="CKM_RSA_PKCS_OAEP:wrong-key decrypt",
+                    kind="crypto",
+                    operation="C_Decrypt",
+                    mechanism="CKM_RSA_PKCS_OAEP",
+                )
+                return
             opened = bytes(out_buf[: out_len.value]) == b"wrong key test"
             classify(
                 "accepted_invalid",

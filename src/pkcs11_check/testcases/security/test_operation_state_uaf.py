@@ -62,7 +62,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
     CKR_OBJECT_HANDLE_INVALID,
@@ -88,7 +87,6 @@ _COMPLETION_REJECT_RVS = (
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_KEY_HANDLE_INVALID,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
 )
 
 # For the RSA decrypt probe the ciphertext is intentionally invalid (256 zero

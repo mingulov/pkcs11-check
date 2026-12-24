@@ -50,6 +50,7 @@ from pkcs11_check.core.cleanup_evidence import (
     record_cleanup_outcome,
 )
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.raw import write_protection
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
@@ -402,6 +403,7 @@ def probe_main(
     # a fail-closed spawn refusal still finalizes (Python-level death, not
     # a module termination).
     note_own_probe_spawn()
+    write_protection.tell_parent()
     params = ProbeParams.load(sys.argv[1])
     requested_interface = getattr(params, "interface", None)
     interface = requested_interface or "auto"
@@ -511,7 +513,8 @@ def probe_main(
         note_probe_phase("call")
         run_fn(ctx, params.extra)
     except CkrAssertionError as exc:
-        _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
+        if not write_protection.tell_the_end(exc):
+            _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
         raise
     finally:
         note_probe_phase("closing")

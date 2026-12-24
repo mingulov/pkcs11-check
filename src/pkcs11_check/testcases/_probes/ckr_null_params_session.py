@@ -27,10 +27,9 @@ from __future__ import annotations
 import ctypes
 from typing import Any
 
+from pkcs11_check.raw.bootstrap import usual_flags
 from pkcs11_check.testcases._probes.raw_session import counting_cdll
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
-
-_CKF_SERIAL_SESSION_RW = 0x06  # CKF_SERIAL_SESSION (0x04) | CKF_RW_SESSION (0x02)
 
 
 def _run(ctx: ProbeContext, extra: dict[str, Any]) -> None:
@@ -51,7 +50,8 @@ def _run(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         ctypes.c_void_p,
         ctypes.c_void_p,
     ]
-    rv = c_open_session(ctx.slot_id, _CKF_SERIAL_SESSION_RW, None, None, None)
+    assert ctx.slot_id is not None  # known from Level.SESSION on
+    rv = c_open_session(ctx.slot_id, usual_flags(ctx.slot_id), None, None, None)
     print(f"CKR:0x{rv:08x}")
 
 

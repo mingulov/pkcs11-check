@@ -23,8 +23,11 @@ CLI, so os._exit would skip results.json assembly entirely. There the hook deleg
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 import pkcs11_check.plugin as plugin_mod
 from pkcs11_check.cli.test_cmd import _build_pytest_args
@@ -97,6 +100,26 @@ class TestOwnedTimeoutTimer:
             "a child-reported timeout must use 124; exiting 1 makes a native deadlock "
             "indistinguishable from ordinary test failures"
         )
+
+    def test_an_output_that_is_gone_does_not_prevent_the_exit(self, monkeypatch: Any) -> None:
+        """When the runner was killed, the first write to its pipe fails."""
+
+        class _Gone:
+            def write(self, _text: str) -> int:
+                raise BrokenPipeError(32, "Broken pipe")
+
+            flush = fileno = write
+
+        def ends(code: int) -> None:  # like the real one, it does not return
+            raise SystemExit(code)
+
+        monkeypatch.setattr(plugin_mod.os, "_exit", ends)
+        monkeypatch.setattr(sys, "stderr", _Gone())
+
+        with pytest.raises(SystemExit) as ended:
+            plugin_mod._on_timeout_expired(_FakeItem())  # type: ignore[attr-defined]
+
+        assert ended.value.code == _TIMEOUT_RETURN_CODE
 
     def test_in_process_run_delegates_instead_of_self_exiting(self, monkeypatch: Any) -> None:
         """--isolation none runs pytest in-process; os._exit there loses results.json."""

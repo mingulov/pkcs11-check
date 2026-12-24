@@ -46,6 +46,7 @@ from pkcs11_check.classification import (
     raise_for_record,
     record,
 )
+from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.pack import mech_ulong
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -125,6 +126,7 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
     require_mechanism_or_skip,
+    skip_without_dual_operations,
     xfail_if_known_ckr,
 )
 
@@ -387,17 +389,24 @@ def _parse_gap_ckr_marker(
 def _classify_dual_ckr(
     rv: int,
     *,
+    module: Any,
+    slot_index: int | None,
     context: str,
     operation: str,
     recorded: Classification | None = None,
 ) -> None:
-    """CKR_OK passes. CKR_FUNCTION_NOT_SUPPORTED is capability absence (skip) and
+    """CKR_OK passes. CKR_FUNCTION_NOT_SUPPORTED is capability absence (skip, unless
+    the token has CKF_DUAL_CRYPTO_OPERATIONS) and
     CKR_OPERATION_NOT_INITIALIZED is the spec-required answer to this uninitialised
     dual-function call -- neither is a deviation. Any other defined CKR refusal is."""
     if rv in (CKR_OK, CKR_OPERATION_NOT_INITIALIZED):
         return
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
-        pytest.skip(f"{context}: CKR_FUNCTION_NOT_SUPPORTED - dual function not implemented")
+        slots = list(module.get_slots(token_present=True))
+        slot = resolve_slot_id(slots, slot_index)
+        skip_without_dual_operations(
+            module.raw, slot.slot_id, operation, "returned CKR_FUNCTION_NOT_SUPPORTED"
+        )
     if recorded is not None:
         raise_for_record(recorded)
     classify(
@@ -1425,7 +1434,7 @@ class TestDualFunctionRemaining:
     indices 56 and 57. Most modules return CKR_FUNCTION_NOT_SUPPORTED.
     """
 
-    def test_sign_encrypt_update_callable(self, p11_config: Any) -> None:
+    def test_sign_encrypt_update_callable(self, p11_config: Any, p11_module: Any) -> None:
         """C_SignEncryptUpdate (index 56) exists and returns a defined CKR code."""
         returncode, stdout, stderr = _run_gap_probe(p11_config, "sign_encrypt_update")
         rv, measurement = _inspect_gap_probe(
@@ -1447,12 +1456,14 @@ class TestDualFunctionRemaining:
             )
         _classify_dual_ckr(
             rv,
+            module=p11_module,
+            slot_index=p11_config.slot,
             context="C_SignEncryptUpdate",
             operation="C_SignEncryptUpdate",
             recorded=measurement,
         )
 
-    def test_decrypt_verify_update_callable(self, p11_config: Any) -> None:
+    def test_decrypt_verify_update_callable(self, p11_config: Any, p11_module: Any) -> None:
         """C_DecryptVerifyUpdate (index 57) exists and returns a defined CKR code."""
         returncode, stdout, stderr = _run_gap_probe(p11_config, "decrypt_verify_update")
         rv, measurement = _inspect_gap_probe(
@@ -1474,6 +1485,8 @@ class TestDualFunctionRemaining:
             )
         _classify_dual_ckr(
             rv,
+            module=p11_module,
+            slot_index=p11_config.slot,
             context="C_DecryptVerifyUpdate",
             operation="C_DecryptVerifyUpdate",
             recorded=measurement,
