@@ -76,6 +76,7 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._rsa_export import rsa_public_key_from_attrs_or_xfail
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -576,8 +577,12 @@ class TestKeyImportExport:
                 )
                 raise
             try:
+                with use_of_imported_key("RSA public key"):
+                    verified = verify_single(
+                        rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig
+                    )
                 assert_correct(
-                    actual=verify_single(rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig),
+                    actual=verified,
                     expected=True,
                     label="imported RSA public key signature",
                     operation="C_Verify",

@@ -31,6 +31,36 @@ from pkcs11_check.testcases.conftest import (
 )
 
 
+def _finish_accepted_update(
+    ctx: ProbeContext, side: str, mech: Any, key: int, source: Any, written: bytes
+) -> None:
+    """After an accepted update: finish it and compare with the one-step result.
+
+    A module may keep data in C_*Update and give it out later, so CKR_OK for a short
+    buffer is correct if nothing of the output is lost in the end.
+    """
+    raw, sh = ctx.raw, ctx.sh
+    rest = (ctypes.c_ubyte * 64)()
+    rest_len = CK_ULONG(64)
+    rv = getattr(raw, f"C_{side}Final")(sh, rest, ctypes.byref(rest_len))
+    print(f"FINISH_RV:0x{rv:08x}", flush=True)
+    if rv != CKR_OK:
+        return
+    joined = written + bytes(rest)[: rest_len.value]
+    print(f"JOINED_LEN:{len(written) + rest_len.value}", flush=True)
+    whole = (ctypes.c_ubyte * 64)()
+    whole_len = CK_ULONG(64)
+    rv = getattr(raw, f"C_{side}Init")(sh, mech.byref(), key)
+    print(f"NEXT_INIT_RV:0x{rv:08x}", flush=True)
+    if rv != CKR_OK:
+        return
+    rv = getattr(raw, f"C_{side}")(sh, source, 16, whole, ctypes.byref(whole_len))
+    print(f"ONE_STEP_RV:0x{rv:08x}", flush=True)
+    if rv == CKR_OK:
+        same = joined == bytes(whole)[: whole_len.value]
+        print(f"OUTPUT_SAME:{int(same)}", flush=True)
+
+
 def _run_encrypt_update_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """C_EncryptUpdate with one declared output byte must preserve guard bytes."""
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
@@ -79,6 +109,9 @@ def _run_encrypt_update_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None
                 print(f"OVERWRITTEN:{overwritten}", flush=True)
                 if overwritten != 0:
                     print(f"GUARD_OVERWRITE:{overwritten}")
+                elif rv2 == CKR_OK and out_len.value <= 1:
+                    written = bytes(probe.data)[: out_len.value]
+                    _finish_accepted_update(ctx, "Encrypt", mech, key, buf, written)
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -143,6 +176,9 @@ def _run_decrypt_update_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None
                 print(f"OVERWRITTEN:{overwritten}", flush=True)
                 if overwritten != 0:
                     print(f"GUARD_OVERWRITE:{overwritten}")
+                elif rv2 == CKR_OK and out_len.value <= 1:
+                    written = bytes(probe.data)[: out_len.value]
+                    _finish_accepted_update(ctx, "Decrypt", mech, key, ct_buf, written)
     finally:
         destroy_quietly(raw, sh, key)
 

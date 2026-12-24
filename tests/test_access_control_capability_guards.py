@@ -16,10 +16,12 @@ from pkcs11_check.raw.types_std import (
     CKA_COPYABLE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_LABEL,
     CKA_MODIFIABLE,
     CKA_PRIVATE,
     CKA_TOKEN,
     CKA_VALUE_LEN,
+    CKK_AES,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_VENDOR_DEFINED,
@@ -595,3 +597,46 @@ def test_copy_extractable_readback_absence_does_not_mask_downstream_copy_check(
     assert pre_copy.kind == "policy"
     assert post_copy.reason == "not_operational"
     assert post_copy.kind == "policy"
+
+
+@pytest.mark.parametrize("ignores", [False, True], ids=["applied", "ignored"])
+@pytest.mark.parametrize(
+    "test",
+    [
+        test_access_control.TestCopyableAttribute().test_copyable_key_can_be_copied,
+        test_access_control.TestCopyObject().test_copy_with_modified_label,
+        test_access_control.TestCopyObject().test_copy_changes_extractable,
+    ],
+    ids=["label", "label-only", "extractable"],
+)
+def test_a_copy_without_the_change_that_was_asked_for_fails(
+    monkeypatch: pytest.MonkeyPatch, test: Any, ignores: bool
+) -> None:
+    """CKR_OK promises the change, so a copy that is still like its source is wrong."""
+    source = {
+        CKA_COPYABLE: True,
+        CKA_LABEL: "source",
+        CKA_EXTRACTABLE: True,
+        CKA_KEY_TYPE: int(CKK_AES),
+        CKA_VALUE_LEN: 32,
+    }
+    objects: dict[int, dict[Any, Any]] = {1: source}
+
+    def copy(_raw: Any, _sh: int, handle: int, changes: dict[Any, Any]) -> int:
+        objects[2] = {**objects[handle], **({} if ignores else changes)}
+        return 2
+
+    monkeypatch.setattr(test_access_control, "_gen_access_control_aes_key", lambda *_a, **_k: 1)
+    monkeypatch.setattr(
+        test_access_control, "read_attributes", lambda _r, _s, handle, _a: objects[handle]
+    )
+    monkeypatch.setattr(test_access_control, "copy_object", copy)
+    monkeypatch.setattr(test_access_control, "destroy_quietly", lambda *_a, **_k: None)
+    rs = SimpleNamespace(raw=object(), sh=1)
+    if not ignores:
+        test(rs)
+        assert C.get_records() == []
+        return
+    with pytest.raises(pytest.fail.Exception):
+        test(rs)
+    assert C.get_records()[-1].outcome == "fail"

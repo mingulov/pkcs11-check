@@ -70,6 +70,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
 )
 from pkcs11_check.testcases._well_formed import require_generator
 from pkcs11_check.testcases.conftest import (
+    assert_no_module_fault,
     classify_negative_rv,
     destroy_returned_handles,
     gen_aes_key_or_xfail,
@@ -2848,8 +2849,11 @@ class TestUpdateOutputGuard:
     Probe: ``C_<Enc|Dec>ryptInit`` → ``C_<Enc|Dec>ryptUpdate(NULL, &len)`` size
     query → ``C_<Enc|Dec>ryptUpdate`` continuation with a 1-byte guard-backed
     output buffer.  Per PKCS#11, the NULL-output size query does NOT terminate
-    the operation.  The continuation real call must return ``CKR_BUFFER_TOO_SMALL``
-    with the required length and must not overwrite the guard bytes.
+    the operation.  The continuation real call must not overwrite the guard bytes.
+    It returns ``CKR_BUFFER_TOO_SMALL``, or it keeps the data, returns ``CKR_OK``
+    with a length that fits the buffer, and gives the data out later.  In that case
+    the probe finishes the operation and the whole output must equal the one-step
+    result.
     """
 
     def test_encrypt_update_one_byte_output_preserves_guard(
@@ -2912,11 +2916,73 @@ class TestUpdateOutputGuard:
                 summary=f"{op} size query returned {ckr_name(query_rv)}",
             )
         final_rv = _parse_prefixed_int(stdout, "FINAL_RV:")
-        classify_negative_rv(
-            final_rv,
-            (CKR_BUFFER_TOO_SMALL,),
-            label=f"{op} with a one-byte output buffer",
-        )
+        label = f"{op} with a one-byte output buffer"
+        if final_rv != CKR_OK:
+            classify_negative_rv(final_rv, (CKR_BUFFER_TOO_SMALL,), label=label)
+            return
+        length = _parse_prefixed_int(stdout, "LEN:")
+        if length > 1:
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation=op,
+                actual=length,
+                summary=f"{op} returned CKR_OK and reported {length} bytes in a 1-byte buffer",
+            )
+        finish_rv = _parse_prefixed_int(stdout, "FINISH_RV:")
+        if finish_rv != CKR_OK:
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation=f"C_{side}Final",
+                actual=finish_rv,
+                summary=f"{op} took the data with CKR_OK and gave out {length} bytes, but "
+                f"C_{side}Final returned {ckr_name(finish_rv)}: the output is lost",
+            )
+        joined = _parse_prefixed_int(stdout, "JOINED_LEN:")
+        if joined != 16:  # one block, and no padding
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation=op,
+                actual=joined,
+                expected=16,
+                summary=f"{op} returned CKR_OK for a 1-byte buffer, but together with "
+                f"C_{side}Final it gave out {joined} bytes for a block of 16: data is lost",
+            )
+        next_init_rv = _parse_prefixed_int(stdout, "NEXT_INIT_RV:")
+        if next_init_rv != CKR_OK:
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation=f"C_{side}Init",
+                actual=next_init_rv,
+                summary=f"C_{side}Final returned CKR_OK, but then the same C_{side}Init as "
+                f"before returned {ckr_name(next_init_rv)}",
+            )
+        one_step_rv = _parse_prefixed_int(stdout, "ONE_STEP_RV:")
+        if one_step_rv != CKR_OK:
+            assert_no_module_fault(one_step_rv, f"C_{side} after {op}")
+            xfail_as(
+                "not_operational",
+                label=label,
+                operation=f"C_{side}",
+                actual=one_step_rv,
+                summary=f"no one-step result to compare with: {ckr_name(one_step_rv)}",
+            )
+        if not _parse_prefixed_int(stdout, "OUTPUT_SAME:"):
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation=op,
+                summary=f"{op} returned CKR_OK for a 1-byte buffer, but its output together "
+                f"with C_{side}Final is not the one-step result",
+            )
 
 
 class TestContinueAfterNullOutputQuery:

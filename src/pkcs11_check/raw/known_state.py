@@ -112,6 +112,13 @@ def session_state(session: int) -> tuple[int, bool, int | None] | None:
     return slot, writable, logins.get(slot)
 
 
+def made_by(handle: int) -> str | None:
+    """The function that made the key, or None if that is not known."""
+    rules = key_rules.get(handle)
+    origin = rules.whole[0] if rules and isinstance(rules.whole, tuple) else None
+    return origin if isinstance(origin, str) else None
+
+
 def forget_key(handle: int) -> None:
     """What was known about the key of ``handle`` is no longer true."""
     key_facts.pop(handle, None)

@@ -68,6 +68,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
@@ -150,7 +151,8 @@ class TestRSAKeyLifecycle:
             )
 
             # Verify with imported key
-            assert verify_single(rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig)
+            with use_of_imported_key("RSA public key"):
+                assert verify_single(rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -383,7 +385,8 @@ class TestECKeyLifecycle:
             )
 
             # Verify
-            assert verify_single(rs.raw, rs.sh, imported, CKM_ECDSA, data, sig)
+            with use_of_imported_key("EC public key"):
+                assert verify_single(rs.raw, rs.sh, imported, CKM_ECDSA, data, sig)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

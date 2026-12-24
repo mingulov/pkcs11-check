@@ -92,6 +92,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_RC,
     ingest_subprocess_coverage,
 )
+from pkcs11_check.testcases._unjudged_refusal import note_uses_in_probe
 
 
 def _as_text(stream: str | bytes | None) -> str:
@@ -1115,6 +1116,7 @@ def run_probe(
         if rc is not None and not timed_out and _module_terminated_process(rc, err, cov_path):
             err += f"\n{SUBPROCESS_ABRUPT_EXIT_MARKER}:{rc}\n"
 
+        note_uses_in_probe(cov_path)
         if coverage == "raw":
             ingest_raw_subprocess_coverage(cov_path, ingest_counters=False)  # I6
         else:
