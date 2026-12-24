@@ -284,10 +284,10 @@ def test_a_large_request_that_does_not_end_is_unfinished_and_says_what_was_seen(
     stand_in: None, monkeypatch: pytest.MonkeyPatch, module: str, seen: str, not_seen: str
 ) -> None:
     """PKCS#11 sets no limit for it, so it is no hang. It is neither passed nor skipped."""
-    _in_file(monkeypatch, full=24, short=12)
+    _in_file(monkeypatch, full=18, short=12)
     monkeypatch.setenv("STAND_IN_LARGE", module)
 
-    result = _large_probe(timeout=24)
+    result = _large_probe(timeout=18)
 
     assert result.returncode == 124, result.stderr
     reason, summary = _verdict(result)
