@@ -148,14 +148,16 @@ def _refused(exc: CkrAssertionError, rs: Any, probe: str, operation: str) -> Non
 
 
 def _readable_value(rs: Any, handle: int, label: str) -> bytes | None:
-    value = attr_or_record(
+    value: bytes | None = attr_or_record(
         read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE]),
         CKA_VALUE,
         label=label,
         reason="not_operational",
         inherit_mechanism=False,
     )
-    return None if value is MISSING_ATTRIBUTE else value
+    if value is MISSING_ATTRIBUTE:
+        return None
+    return value
 
 
 def _wrapping_key(rs: Any, p11_config: Any) -> tuple[int, bytes | None]:
