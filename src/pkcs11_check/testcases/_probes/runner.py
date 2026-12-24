@@ -95,6 +95,7 @@ from pkcs11_check.testcases._probes._emit import (
     PROBE_LIMIT_MARKER,
     PROBE_PHASE_ENV,
     PROBE_PHASE_MARKER,
+    PROBE_PHASE_SLOW,
     PROBE_PHASES,
 )
 from pkcs11_check.testcases._probes.params import ProbeParams
@@ -972,14 +973,22 @@ def _budget_note(limit: int) -> str:
     )
 
 
-def _read_phase(path: str) -> str:
-    """How far a probe child says it got; "unknown" if it says nothing."""
+def _read_phase(path: str, limit: float) -> str:
+    """How far a probe child says it got before ``limit``; "unknown" if it says nothing.
+
+    A call that ran for less than half of the limit is no proof of a hang: the time went to
+    the calls before it, and those returned.
+    """
+    now = time.monotonic()
     try:
         with open(path, encoding="ascii") as handle:
-            phase = handle.read()
-    except (OSError, UnicodeError):
+            phase, _, since = handle.read().strip().partition(" ")
+        running = now - float(since)
+    except (OSError, ValueError):
         return "unknown"
-    return phase if phase in PROBE_PHASES else "unknown"
+    if phase not in PROBE_PHASES:
+        return "unknown"
+    return PROBE_PHASE_SLOW if phase == "call" and 0 <= running < limit / 2 else phase
 
 
 def run_probe(
@@ -988,6 +997,7 @@ def run_probe(
     *,
     pin: str | None = None,
     timeout: int | None = None,
+    refused_at_once: bool = False,
     coverage: Literal["session", "raw"] = "session",
     interface: str | None = None,
 ) -> ProbeResult:
@@ -996,6 +1006,8 @@ def run_probe(
     ``timeout`` is in seconds; give one only for a probe that needs longer than the common
     limit, ``default_probe_timeout()``. After a probe of a test file did not return from a
     call, the others of that file that ask for no limit get ``HUNG_PROBE_TIMEOUT_SECONDS``.
+    So does a probe that says ``refused_at_once``: its last call asks for something so large
+    that a module which starts to work on it takes more memory every second.
     """
     launch = partial(_launch_probe, probe, params, pin=pin, coverage=coverage, interface=interface)
     if timeout is not None:
@@ -1005,19 +1017,23 @@ def run_probe(
     left = _time_for_probes()
     # A short launch may have to be repeated. If the test has no time for a repeat that is at
     # least as long, one launch with the full limit is the better use of it.
-    if _test_file not in _hung_files or short >= full or (left is not None and left < 2 * short):
+    if not (refused_at_once or _test_file in _hung_files) or (
+        short >= full or (left is not None and left < 2 * short)
+    ):
         return launch(timeout=full, limit_note=_budget_note(full))
     why = (
-        f"the limit was {short} s instead of {full} s, because an earlier probe of this test "
-        f"file did not return from a call"
+        "a module must refuse this at once"
+        if refused_at_once
+        else "an earlier probe of this test file did not return from a call"
     )
-    result = launch(timeout=short, limit_note=why)
+    note = f"the limit was {short} s instead of {full} s, because {why}"
+    result = launch(timeout=short, limit_note=note)
     if result.returncode != SUBPROCESS_TIMEOUT_RC or (
         f"{PROBE_PHASE_MARKER}call\n{PROBE_LIMIT_MARKER}" in result.stderr
     ):
         return result
-    # Stopped outside the call, for example still in its setup: the short limit proves
-    # nothing there, so it gets the full one.
+    # Not stopped in one long call, for example still in its setup: the short limit proves
+    # nothing then, so it gets the full one.
     again = default_probe_timeout()
     return launch(timeout=again, limit_note=_budget_note(again))
 
@@ -1207,14 +1223,15 @@ def _launch_probe(
                 out, err = files.decoded(proc.communicate(timeout=timeout))
                 rc = proc.returncode
                 if is_external_kill(rc):
-                    err += f"\n{PROBE_PHASE_MARKER}{_read_phase(phase_path)}\n"
+                    # No limit ran out, so a short call is no sign of a slow module either.
+                    err += f"\n{PROBE_PHASE_MARKER}{_read_phase(phase_path, limit=0)}\n"
             except subprocess.TimeoutExpired as exc:
                 proc.kill()
                 proc.wait()
                 timed_out = True
                 out, err = files.decoded((exc.stdout, exc.stderr))
                 # Always written, so that only this last line counts and not one from a module.
-                phase = _read_phase(phase_path)
+                phase = _read_phase(phase_path, timeout)
                 if phase == "call" and _test_file is not None:
                     _hung_files.add(_test_file)
                 err += f"\n{PROBE_PHASE_MARKER}{phase}\n{PROBE_LIMIT_MARKER}{limit_note}\n"

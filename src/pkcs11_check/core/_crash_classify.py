@@ -412,6 +412,11 @@ def _termination_summary(
         value = termination.get(key) if termination is not None else None
         return value if isinstance(value, int) else None
 
+    if kind == "timeout" and observation is not None and observation.get("after_tests") is True:
+        return (
+            f"{target}: process timed out while it closed, after its last test had ended "
+            "(C_Finalize, library unload or process exit did not return)"
+        )
     if kind == "timeout":
         return (
             f"{target}: process timed out without completing -- completion and "

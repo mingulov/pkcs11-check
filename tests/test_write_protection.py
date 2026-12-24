@@ -19,8 +19,8 @@ import pytest
 import typer
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
-from pkcs11_check import fixtures
-from pkcs11_check._plugin_report_attach import _attach_classification_to_report, _judge_writes
+from pkcs11_check import fixtures, plugin
+from pkcs11_check._plugin_report_attach import _attach_classification_to_report
 from pkcs11_check.cli import doctor_cmd
 from pkcs11_check.core._jsonl_extract import announce_write_protection
 from pkcs11_check.core._report_writers import write_junit_from_results_payload
@@ -28,14 +28,24 @@ from pkcs11_check.core.doctor_probe import LoginProbe, probe_login
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw import known_state, write_protection
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.api import _NEW_HANDLE_ARGS, RawPKCS11
 from pkcs11_check.raw.bootstrap import open_session
+from pkcs11_check.raw.pack import (
+    attr_bool,
+    mech_bytes,
+    mech_simple,
+    mech_ssl3_key_mat,
+    mech_tls12_key_mat,
+    mech_wtls_key_mat,
+    template,
+)
 from pkcs11_check.raw.recipes import create_object, set_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, last_call
 from pkcs11_check.report.render import render_provider
 from pkcs11_check.testcases._probes import runner
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.test_sp800_108_kdf import _additional_derived_keys
 
 SLOT = 5
 OK = int(ck.CKR_OK)
@@ -74,6 +84,7 @@ class Token:
         self.session_object, self.flag = session_object, flag
         self.calls: list[tuple[str, int]] = []
         self.handles = 0
+        self.old: int | None = OLD_TOKEN_OBJECT
         raw = object.__new__(RawPKCS11)
         raw.__dict__.update(
             _funcs={name: getattr(self, name) for name in dir(type(self)) if name.startswith("C_")},
@@ -116,11 +127,29 @@ class Token:
         return self._answer(attributes, count)
 
     def C_FindObjects(self, _sh: int, out: Any, _most: int, count: Any) -> int:  # noqa: N802
-        out[0], count._obj.value = OLD_TOKEN_OBJECT, 1
+        out[0], count._obj.value = self.old or 0, int(self.old is not None)
         return OK
 
     def C_DestroyObject(self, _sh: int, handle: int) -> int:  # noqa: N802
-        return self.write if handle == OLD_TOKEN_OBJECT else self.session_object
+        return self.write if handle == self.old else self.session_object
+
+    def _make(self, *args: Any) -> int:
+        for out in args:
+            if isinstance(getattr(out, "_obj", None), ck.CK_OBJECT_HANDLE):
+                self._new(out)
+        return OK
+
+    C_CopyObject = C_GenerateKey = C_GenerateKeyPair = _make
+    C_DeriveKey = C_UnwrapKey = C_UnwrapKeyAuthenticated = _make
+    C_EncapsulateKey = C_DecapsulateKey = _make
+
+    def _end(self, *_args: Any) -> int:
+        return OK
+
+    C_CloseSession = C_CloseAllSessions = C_Finalize = _end
+
+    def the_old_object_goes_and_its_number_is_free(self) -> None:
+        self.handles, self.old = OLD_TOKEN_OBJECT - 1, None
 
     def C_SetPIN(self, *_args: Any) -> int:  # noqa: N802
         return self.write
@@ -136,34 +165,55 @@ def _data(token: bool) -> dict[Any, Any]:
     return {ck.CKA_CLASS: ck.CKO_DATA, ck.CKA_TOKEN: token, ck.CKA_VALUE: b"x"}
 
 
-def _run(body: Callable[[], object], when: str = "call") -> Any:
-    """What the report hook makes of a test with this body."""
-    report = SimpleNamespace(
-        when=when, outcome="passed", longrepr=None, user_properties=[], location=("f.py", 1, "t")
+def _item(*offered: int) -> Any:
+    """A test of the checker, on a token that offers these mechanisms."""
+    session = SimpleNamespace(
+        advertised_mechanism_id=lambda each: each if each in offered else None
     )
+    return SimpleNamespace(
+        stash=pytest.Stash(),
+        path=Path("testcases/test_x.py"),
+        nodeid="testcases/test_x.py::t",
+        funcargs={"p11_raw_session": session},
+        location=("testcases/test_x.py", 1, "t"),
+    )
+
+
+def _run(body: Callable[[], object], when: Any = "call", item: Any = None) -> Any:
+    """What the report hook makes of a phase of a test with this body."""
+    item = item or _item()
+    outcome: Any = "passed"
+    longrepr: Any = None
     caught: BaseException | None = None
     try:
         body()
     except pytest.skip.Exception as exc:
-        caught, report.outcome, report.longrepr = exc, "skipped", ("f.py", 1, f"Skipped: {exc}")
+        caught, outcome, longrepr = exc, "skipped", ("f.py", 1, f"Skipped: {exc}")
     except pytest.xfail.Exception as exc:
-        caught, report.outcome, report.wasxfail = exc, "skipped", str(exc)
+        caught, outcome = exc, "skipped"
     except (Exception, pytest.fail.Exception) as exc:
-        caught, report.outcome = exc, "failed"
+        caught, outcome, longrepr = exc, "failed", f"the failure itself: {exc}"
+    report = pytest.TestReport(item.nodeid, item.location, {}, outcome, longrepr, when)
+    if isinstance(caught, pytest.xfail.Exception):
+        report.wasxfail = str(caught)
     call: Any = SimpleNamespace(
         excinfo=caught and SimpleNamespace(type=type(caught), value=caught), when=when
     )
-    item: Any = SimpleNamespace(
-        stash=pytest.Stash(),
-        path=None,
-        nodeid="t",
-        funcargs={},
-        fspath="f.py",
-        location=("", 1, ""),
-    )
-    _judge_writes(report, call)
-    _attach_classification_to_report(item, report, call=call)
+    with pytest.MonkeyPatch.context() as patch:
+        # Off in the meta-tests, which would get the records of their models themselves.
+        patch.setattr(plugin, "_attach_classification_to_report", _attach_classification_to_report)
+        hook = plugin.pytest_runtest_makereport(item, call)
+        next(hook)
+        with pytest.raises(StopIteration):
+            hook.send(SimpleNamespace(get_result=lambda: report))
     return report
+
+
+def _attached(report: Any) -> list[dict[str, Any]]:
+    """The records that the report has, as every later step reads them."""
+    found = [value for key, value in report.user_properties if key == "pkcs11_classification"]
+    assert len(found) < 2
+    return found[0] if found else []
 
 
 def _skipped(report: Any) -> bool:
@@ -237,10 +287,18 @@ def _new_token_object(token: Token, sh: int) -> None:
     create_object(token.raw, sh, _data(True))
 
 
-def _change_old_object(token: Token, sh: int) -> None:
+def _find(token: Token, sh: int) -> int:
     found, count = (ck.CK_OBJECT_HANDLE * 4)(), ck.CK_ULONG(0)
     token.raw.C_FindObjects(sh, found, 4, ctypes.byref(count))
-    expect_rv(token.raw.C_DestroyObject(sh, found[0]), ck.CKR_OK)
+    return int(found[0])
+
+
+def _destroy(token: Token, sh: int, handle: int) -> None:
+    expect_rv(token.raw.C_DestroyObject(sh, handle), ck.CKR_OK)
+
+
+def _change_old_object(token: Token, sh: int) -> None:
+    _destroy(token, sh, _find(token, sh))
 
 
 def _move_to_token(token: Token, sh: int) -> None:
@@ -290,7 +348,7 @@ def test_a_fault_stays_a_failure(write: Callable[..., None], code: int) -> None:
     assert _run(lambda: write(token, sh)).outcome == "failed"
 
 
-@pytest.mark.parametrize("write", [_new_token_object, _move_to_token, _change_pin])
+@pytest.mark.parametrize("write", [*OBJECT_WRITES, _change_pin])
 def test_an_accepted_write_fails_a_test_that_would_pass(write: Callable[..., None]) -> None:
     token = Token(write=OK)
     sh = open_session(token.raw, SLOT, READ_WRITE)
@@ -413,6 +471,192 @@ def test_a_test_of_a_reader_still_passes() -> None:
     assert _run(body).outcome == "passed"
 
 
+# -- numbers that are given again ---------------------------------------------------------
+
+
+def _make(token: Token, sh: int, function: str) -> list[int]:
+    """Make objects with ``function``, which gives them the next numbers."""
+    places = _NEW_HANDLE_ARGS[function]
+    args: list[Any] = [sh, *[None] * max(places)]
+    made = [ck.CK_OBJECT_HANDLE() for _ in places]
+    for place, out in zip(places, made, strict=True):
+        args[place] = ctypes.byref(out)
+    expect_rv(getattr(token.raw, function)(*args), ck.CKR_OK)
+    return [out.value for out in made]
+
+
+def _is_an_own_session_object(token: Token, sh: int, handle: int) -> None:
+    """It may be destroyed, and a refusal is a failure like that of any session object."""
+    assert _run(lambda: _destroy(token, sh, handle)).outcome == "passed"
+    assert not C.get_records()
+
+
+@pytest.fixture
+def _no_template(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Token, "C_CreateObject", Token._make)
+
+
+@pytest.mark.usefixtures("_no_template")
+@pytest.mark.parametrize("refused", [False, True])
+@pytest.mark.parametrize("function", sorted(_NEW_HANDLE_ARGS))
+def test_a_new_object_may_get_the_number_of_an_old_one(function: str, refused: bool) -> None:
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    assert _find(token, sh) == OLD_TOKEN_OBJECT
+    token.the_old_object_goes_and_its_number_is_free()
+    made = _make(token, sh, function)
+    assert made[0] == OLD_TOKEN_OBJECT
+    token.session_object = PROTECTED if refused else OK
+    for handle in made:
+        report = _run(lambda handle=handle: _destroy(token, sh, handle))  # type: ignore[misc]
+        assert report.outcome == ("failed" if refused else "passed")
+        write_protection.end_of_test()
+        C.clear()
+
+
+def _end_of_all_sessions(token: Token, sh: int) -> None:
+    token.raw.C_CloseAllSessions(SLOT)
+
+
+def _end_of_the_last_session(token: Token, sh: int) -> None:
+    token.raw.C_CloseSession(sh)
+
+
+def _end_of_the_module(token: Token, sh: int) -> None:
+    token.raw.C_Finalize(None)
+
+
+@pytest.mark.parametrize(
+    "end", [_end_of_all_sessions, _end_of_the_last_session, _end_of_the_module]
+)
+def test_the_numbers_may_start_again(end: Callable[[Token, int], None]) -> None:
+    """v3.2, 3.4: a handle is good for as long as the session exists."""
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    _find(token, sh)
+    assert known_state.was_there_before(OLD_TOKEN_OBJECT)
+    end(token, sh)
+    assert not known_state.was_there_before(OLD_TOKEN_OBJECT)
+
+    token.the_old_object_goes_and_its_number_is_free()
+    again = open_session(token.raw, SLOT, READ_WRITE)
+    token.handles = OLD_TOKEN_OBJECT - 1
+    own = create_object(token.raw, again, _data(False))
+    assert own == OLD_TOKEN_OBJECT
+    assert _run(lambda: _destroy(token, again, own)).outcome == "passed"
+
+
+def test_an_old_object_stays_old_while_the_token_has_a_session() -> None:
+    token = Token(write=OK)
+    first, second = (open_session(token.raw, SLOT, READ_WRITE) for _ in range(2))
+    old = _find(token, first)
+    create_object(token.raw, second, _data(False))
+    token.raw.C_CloseSession(first)
+    report = _run(lambda: _destroy(token, second, old))
+    assert report.outcome == "failed" and "C_DestroyObject" in report.longrepr
+    assert not known_state.was_there_before(old)  # it is gone, and its number is free
+
+
+@pytest.mark.parametrize(
+    ("attributes", "outcome"),
+    [({ck.CKA_TOKEN: False}, "passed"), ({ck.CKA_TOKEN: True}, "failed"), ({}, "failed")],
+    ids=["to-the-session", "to-the-token", "like-the-original"],
+)
+def test_an_old_object_may_be_copied_into_the_session(
+    attributes: dict[Any, bool], outcome: str
+) -> None:
+    """v3.2, C_CopyObject: a read-only session can create session objects."""
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    old, copy = _find(token, sh), ck.CK_OBJECT_HANDLE()
+    wish = template(*[attr_bool(kind, value) for kind, value in attributes.items()])
+
+    def body() -> None:
+        rv = token.raw.C_CopyObject(sh, old, wish.ptr, wish.count, ctypes.byref(copy))
+        expect_rv(rv, ck.CKR_OK)
+
+    assert _run(body).outcome == outcome
+    write_protection.end_of_test()
+    C.clear()
+    token.raw._funcs["C_CopyObject"] = lambda *_args: PROTECTED
+    assert _skipped(_run(body)) is (outcome == "failed")
+
+
+def test_the_sessions_of_another_token_do_not_count() -> None:
+    known_state.session_opened(1, 0, False)
+    known_state.session_opened(2, 1, False)
+    known_state.objects_found(1, [7])
+    known_state.objects_found(2, [8])
+    known_state.session_closed(1)
+    assert [known_state.was_there_before(handle) for handle in (7, 8)] == [False, True]
+    known_state.all_sessions_closed(0)
+    assert known_state.was_there_before(8)
+    known_state.all_sessions_closed(1)
+    assert not known_state.was_there_before(8)
+
+
+RANDOM = bytes(32)
+KEY_MATERIAL = {
+    "ssl3": lambda: mech_ssl3_key_mat(ck.CKM_SSL3_KEY_AND_MAC_DERIVE, RANDOM, RANDOM),
+    "tls": lambda: mech_ssl3_key_mat(ck.CKM_TLS_KEY_AND_MAC_DERIVE, RANDOM, RANDOM),
+    "tls12": lambda: mech_tls12_key_mat(
+        ck.CKM_TLS12_KEY_AND_MAC_DERIVE, RANDOM, RANDOM, ck.CKM_SHA256
+    ),
+    "wtls": lambda: mech_wtls_key_mat(
+        ck.CKM_WTLS_CLIENT_KEY_AND_MAC_DERIVE, ck.CKM_SHA_1, RANDOM, RANDOM
+    ),
+}
+
+
+@pytest.mark.parametrize("found_first", [True, False], ids=["old-number", "new-number"])
+@pytest.mark.parametrize("kind", [*KEY_MATERIAL, "additional"])
+def test_keys_that_come_back_in_the_mechanism_parameter_are_new(
+    kind: str, found_first: bool
+) -> None:
+    """C_DeriveKey returns up to four handles in a structure, and any number of additional ones."""
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    if kind == "additional":
+        mechanism = mech_bytes(ck.CKM_SP800_108_COUNTER_KDF, b"")
+        _array, outputs, keep = _additional_derived_keys(2)
+        mechanism._keepalive.extend(keep)
+        places = [(each, "value") for each in outputs]
+    else:
+        mechanism = KEY_MATERIAL[kind]()
+        out = mechanism.key_mat_out
+        places = [(out, name) for name, _type in out._fields_ if name.startswith("h")]
+    if found_first:
+        _find(token, sh)
+    token.the_old_object_goes_and_its_number_is_free()
+
+    def derive(*_args: Any) -> int:
+        for number, (holder, name) in enumerate(places, OLD_TOKEN_OBJECT):
+            setattr(holder, name, number)
+        return OK
+
+    token.raw._funcs["C_DeriveKey"] = derive
+    expect_rv(token.raw.C_DeriveKey(sh, mechanism.byref(), 1, None, 0, None), ck.CKR_OK)
+    assert len(places) == {"wtls": 2, "additional": 2}.get(kind, 4)
+    for number in range(OLD_TOKEN_OBJECT, OLD_TOKEN_OBJECT + len(places)):
+        token.old = number  # what a search returns now
+        assert _find(token, sh) == number
+        token.old = None
+        _is_an_own_session_object(token, sh, number)
+
+
+def test_only_memory_of_our_own_is_read_after_a_derivation() -> None:
+    """A test may give any address in a parameter, and a module may accept it."""
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    params = ck.CK_SSL3_KEY_MAT_PARAMS(pReturnedKeyMaterial=16)
+    wild = ck.CK_MECHANISM(
+        ck.CKM_SSL3_KEY_AND_MAC_DERIVE, ctypes.addressof(params), ctypes.sizeof(params)
+    )
+    key = ck.CK_OBJECT_HANDLE()
+    assert token.raw.C_DeriveKey(sh, ctypes.byref(wild), 1, None, 0, ctypes.byref(key)) == OK
+    assert known_state.made_here(key.value)
+
+
 # -- tests that judge the refusal themselves ----------------------------------------------
 
 
@@ -517,8 +761,7 @@ def test_what_was_found_before_the_refused_write_stays(
     assert (report.outcome, hasattr(report, "wasxfail")) == (outcome, expected_failure)
     assert "found before the write" in (report.wasxfail if expected_failure else report.longrepr)
     assert [record.reason for record in C.get_records()] == [reason]
-    (attached,) = [value for key, value in report.user_properties if key == "pkcs11_classification"]
-    assert [record["reason"] for record in attached] == [reason]
+    assert [record["reason"] for record in _attached(report)] == [reason]
 
 
 def test_a_shared_fixture_that_failed_skips_every_test() -> None:
@@ -540,6 +783,135 @@ def test_without_a_write_protected_token_nothing_is_excused() -> None:
     token = Token(writer=OK)
     sh = open_session(token.raw, SLOT, READ_WRITE)
     assert _run(lambda: _new_token_object(token, sh)).outcome == "failed"
+
+
+# -- an accepted write counts however the test ends ----------------------------------------
+
+
+def _refused_start(token: Token, sh: int) -> None:
+    token.raw._funcs["C_EncryptInit"] = lambda *_args: int(ck.CKR_MECHANISM_INVALID)
+    rv = token.raw.C_EncryptInit(sh, mech_simple(ck.CKM_AES_ECB).byref(), 1)
+    expect_rv(rv, ck.CKR_OK)
+
+
+def _missing_function(token: Token, sh: int) -> None:
+    token.raw.C_SignInit(sh, None, 1)
+
+
+def _own_skip(token: Token, sh: int) -> None:
+    pytest.skip("not for this token")
+
+
+def _own_expected_failure(token: Token, sh: int) -> None:
+    C.xfail_as("honest_deviation", label="something else")
+
+
+def _own_failure(token: Token, sh: int) -> None:
+    raise AssertionError("a wrong value")
+
+
+def _refused_write(token: Token, sh: int) -> None:
+    token.raw._funcs["C_SetPIN"] = lambda *_args: PROTECTED
+    _change_pin(token, sh)
+
+
+def _nothing(token: Token, sh: int) -> None:
+    pass
+
+
+#: How a phase of a test can end, whether the token offers the mechanism, and what the
+#: report says without an accepted write.
+ENDS = {
+    "passes": (_nothing, False, "passed"),
+    "asks-for-what-is-not-offered": (_refused_start, False, "skipped"),
+    "asks-for-what-is-offered": (_refused_start, True, "xfailed"),
+    "has-no-function": (_missing_function, False, "skipped"),
+    "skips": (_own_skip, False, "skipped"),
+    "expects-a-failure": (_own_expected_failure, False, "xfailed"),
+    "needs-a-write": (_refused_write, False, "skipped"),
+    "fails": (_own_failure, False, "failed"),
+}
+
+
+def _accept_a_write(token: Token, sh: int, capsys: Any = None) -> None:
+    """With ``capsys`` in a probe process, which tells its parent."""
+    if capsys is None:
+        create_object(token.raw, sh, _data(True))
+        return
+    write_protection.tell_parent()
+    create_object(token.raw, sh, _data(True))
+    write_protection.end_of_test()
+    write_protection.state().telling = False
+    write_protection.take_from_probe(capsys.readouterr().out)
+
+
+def _outcome(report: Any) -> str:
+    if report.outcome == "skipped" and hasattr(report, "wasxfail"):
+        return "xfailed"
+    return str(report.outcome)
+
+
+def _accepted_writes(*reports: Any) -> int:
+    records = [record for report in reports for record in _attached(report)]
+    return sum(record["reason"] == "accepted_invalid" for record in records)
+
+
+@pytest.mark.parametrize("end", ENDS)
+@pytest.mark.parametrize("when", ["setup", "call"])
+def test_how_a_test_without_an_accepted_write_ends(end: str, when: str) -> None:
+    ending, offered, outcome = ENDS[end]
+    token = Token(write=OK)
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    item = _item(*[int(ck.CKM_AES_ECB)] * offered)
+    report = _run(lambda: ending(token, sh), when, item)
+    assert _outcome(report) == outcome and not _accepted_writes(report)
+
+
+@pytest.mark.parametrize("probe", [False, True], ids=["here", "in-a-probe"])
+@pytest.mark.parametrize(
+    ("when", "end"),
+    [
+        (when, end)
+        for when in ("setup", "call", "teardown")
+        for end in ENDS
+        if (when, end) != ("setup", "passes")  # judged with the test, see the next one
+    ],
+)
+def test_an_accepted_write_counts_however_its_phase_ends(
+    when: str, end: str, probe: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ending, offered, _ = ENDS[end]
+    token = Token(write=OK)
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    item = _item(*[int(ck.CKM_AES_ECB)] * offered)
+
+    def body() -> None:
+        _accept_a_write(token, sh, capsys if probe else None)
+        ending(token, sh)
+
+    reports = [_run(body, when, item)]
+    if when != "teardown":
+        reports.append(_run(lambda: None, "teardown", item))
+    assert [_outcome(report) for report in reports] == ["failed", "passed"][: len(reports)]
+    # What failed by itself keeps its text; only a teardown judges no refusal.
+    if end == "fails" or when != "teardown":
+        says = "the failure itself" if end == "fails" else "C_CreateObject changed"
+        assert says in str(reports[0].longrepr)
+    assert _accepted_writes(*reports) == 1
+    assert _run(lambda: None).outcome == "passed"  # the next test starts anew
+
+
+@pytest.mark.parametrize("end", ENDS)
+def test_an_accepted_write_of_the_setup_counts_however_the_test_ends(end: str) -> None:
+    ending, offered, _ = ENDS[end]
+    token = Token(write=OK)
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    item = _item(*[int(ck.CKM_AES_ECB)] * offered)
+    setup = _run(lambda: _accept_a_write(token, sh), "setup", item)
+    report = _run(lambda: ending(token, sh), "call", item)
+    teardown = _run(lambda: None, "teardown", item)
+    assert [setup.outcome, report.outcome, teardown.outcome] == ["passed", "failed", "passed"]
+    assert _accepted_writes(setup, report, teardown) == 1
 
 
 # -- probe processes ----------------------------------------------------------------------

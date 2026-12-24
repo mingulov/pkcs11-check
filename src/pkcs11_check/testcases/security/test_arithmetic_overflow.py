@@ -547,6 +547,7 @@ class TestTemplateCountOverflow:
             },
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"{op}(template_count={count:#x})"
         if _is_hostile_caller(result.stdout):
@@ -605,6 +606,7 @@ class TestTemplateCountOverflowValidHandles:
             },
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"{op}(valid object, template_count={count:#x})"
         if _is_hostile_caller(result.stdout):
@@ -660,6 +662,7 @@ class TestDeriveTemplateCountOverflowValidBase:
             },
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"C_DeriveKey(valid base, template_count={count:#x})"
         if _is_hostile_caller(result.stdout):
@@ -728,6 +731,7 @@ class TestKemTemplateCountOverflow:
             },
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"{op}(ML-KEM output template_count={count:#x})"
         if _is_hostile_caller(result.stdout):
@@ -894,6 +898,7 @@ class TestGenerateKeyPairCountOverflow:
             },
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"C_GenerateKeyPair(pub_count={pub_count:#x}, priv_count={priv_count:#x})"
         if _is_hostile_caller(result.stdout):

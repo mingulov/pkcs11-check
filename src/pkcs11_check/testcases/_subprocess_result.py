@@ -21,6 +21,7 @@ from pkcs11_check.testcases._probes._emit import (
     HARNESS_ERROR_MARKER,
     PROBE_LIMIT_MARKER,
     PROBE_PHASE_MARKER,
+    PROBE_PHASE_SLOW,
 )
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 
@@ -377,6 +378,21 @@ def assert_subprocess_completed(
             stderr=stderr,
             context=context,
             detail={"probe_incomplete": True, "termination": termination},
+        )
+    if (
+        termination_kind == "timeout"
+        and crash_phase is None
+        and _probe_phase(stderr) == PROBE_PHASE_SLOW
+    ):
+        # Its calls returned until then, so there is no proof of a hang either.
+        _report_probe_incomplete(
+            "the probe did not finish within the time limit, but its last call had begun only "
+            "shortly before, so the module or the machine is slow, or the last call hangs"
+            f"{_probe_limit_note(stderr)}",
+            stdout=stdout,
+            stderr=stderr,
+            context=context,
+            classification_detail={"probe_incomplete": True, "termination": termination},
         )
     if termination_kind in {"signal", "exception", "timeout", "abrupt_exit"}:
         # The module hung on the probe input (subprocess timed out without

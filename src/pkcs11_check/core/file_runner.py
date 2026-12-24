@@ -2018,6 +2018,8 @@ def _run_subprocess_tee(
         timed_out=timed_out,
         stderr=stderr,
     )
+    if timed_out and (progress := env.get(PROGRESS_ENV)) and after_tests(Path(progress)):
+        observation["after_tests"] = True
     return (
         _TIMEOUT_RETURN_CODE if timed_out else (returncode if returncode is not None else 1),
         stdout,

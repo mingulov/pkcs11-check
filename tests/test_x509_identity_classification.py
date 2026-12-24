@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import functools
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -182,3 +183,21 @@ def test_a_harness_error_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(ti, "sign_single", broken)
     with pytest.raises(AssertionError, match="harness bug"):
         _run(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("exponent", "encoded"), [(3, "03"), (65537, "010001"), (2**32 + 15, "010000000f")]
+)
+def test_the_public_exponent_is_imported_without_leading_zeros(
+    monkeypatch: pytest.MonkeyPatch, exponent: int, encoded: str
+) -> None:
+    given: dict[str, Any] = {}
+    monkeypatch.setattr(
+        ti, "import_rsa_private_key_negotiated", lambda _rs, **parts: given.update(parts)
+    )
+    parts = dict.fromkeys(("d", "p", "q", "dmp1", "dmq1", "iqmp"), 1)
+    numbers = SimpleNamespace(public_numbers=SimpleNamespace(n=1, e=exponent), **parts)
+
+    ti._import_key(None, SimpleNamespace(key_size=2048, private_numbers=lambda: numbers), {})
+
+    assert given["e"].hex() == encoded

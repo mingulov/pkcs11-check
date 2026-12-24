@@ -163,6 +163,8 @@ class PackedMechanism:
         self.params = params
         self.sub_mechanisms = sub_mechanisms
         self._keepalive: list[Any] = []
+        # A key derivation may return handles there, see the call layer.
+        self.ck._owned = self._keepalive
         self._named_buffers: dict[str, tuple[Any, int]] = {}
         # Stash stacked sub-mechanism params on the struct itself so the RV trace
         # can read them from args[1]._obj at the _call choke point (deterministic,

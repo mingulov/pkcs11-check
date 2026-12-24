@@ -138,10 +138,11 @@ def _import_key(rs: Any, key: _Key, attrs: dict[int, Any]) -> int:
     numbers = key.private_numbers()
     size = (key.key_size + 7) // 8
     half = (size + 1) // 2
+    exponent = numbers.public_numbers.e
     return import_rsa_private_key_negotiated(
         rs,
         n=numbers.public_numbers.n.to_bytes(size, "big"),
-        e=numbers.public_numbers.e.to_bytes(3, "big"),
+        e=exponent.to_bytes((exponent.bit_length() + 7) // 8, "big"),
         d=numbers.d.to_bytes(size, "big"),
         p=numbers.p.to_bytes(half, "big"),
         q=numbers.q.to_bytes(half, "big"),

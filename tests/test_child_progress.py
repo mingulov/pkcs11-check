@@ -412,3 +412,25 @@ def test_a_due_timeout_belongs_to_the_running_test_only(progress: Path) -> None:
     assert not child_progress.timeout_exit_was_due(progress)
     child_progress.note_timeout_exit(100)
     assert not child_progress.timeout_exit_was_due(progress)
+
+
+def test_a_file_that_cannot_be_deleted_does_not_say_cut_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to delete the file while the parent looks into it."""
+    report = tmp_path / "report.jsonl"
+    report.write_text("{}\n", encoding="utf-8")
+    progress = child_progress.progress_file_for(report)
+    monkeypatch.setenv(child_progress.PROGRESS_ENV, str(progress))
+    child_progress.begin()
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "used by another process")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", refuse)
+        child_progress.end()
+    child_progress.settle(report)
+
+    assert report.read_text(encoding="utf-8") == "{}\n"
+    assert not progress.exists()
