@@ -40,6 +40,12 @@ if TYPE_CHECKING:
     from pkcs11_check.raw.api import RawPKCS11
 
 
+TOKEN_NOT_INITIALIZED = (
+    "not recognized / not initialized — initialize it "
+    "(softhsm2-util --init-token / certutil -N / pkcs11-tool --init-token)"
+)
+
+
 @dataclass(frozen=True)
 class LoginProbe:
     """Result of the token/login probe."""

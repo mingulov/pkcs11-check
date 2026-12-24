@@ -249,6 +249,18 @@ token. These stay findings on a write-protected token as well: a write that is a
 read-only session, a refused session object, and a write that is answered with a device error or an
 undefined code. If `CKF_WRITE_PROTECTED` is not set in the token info, the skip reason says that.
 
+## A token that needs a login, and no PIN
+
+Without a user PIN nothing logs in. If the token sets `CKF_LOGIN_REQUIRED`, `test` says so once
+before the run, and `doctor` too. Everything that works without a login is tested and counts. A test
+that ends because the module answered `CKR_USER_NOT_LOGGED_IN` is skipped; the reason starts with
+"no user PIN is configured" and names the refused call. Set `P11TEST_PIN` to run the rest.
+
+`CKR_USER_NOT_LOGGED_IN` stays a finding when any of these is true: a PIN is configured, the token
+does not set `CKF_LOGIN_REQUIRED`, somebody was logged in during the test, the standard does not
+list this code for the function (`C_FindObjectsInit`, for example), or the test is about the login
+state itself (marker `login_state`).
+
 ## `hollow_coverage` - green that did not actually run the operation
 
 `quality.json` carries a `hollow_coverage` list flagging operations whose passing tests did not productively invoke them. For each operation a test declared (via `set_mechanism`), the oracle compares the number of passing tests claiming it against the number of productive (`CKR_OK`) invocations of that operation's function family; a large claimed-pass population with a near-zero ratio means most of those green passes never actually ran the operation. This catches the class of bug where, e.g., `C_Sign` executed only once across thousands of green "sign" tests - the green was hollow. It is a run-quality signal for triage (a `HOLLOW COVERAGE` line in `data_quality_warnings`), not a per-test verdict or a provider-bug accusation; the counts name the operation so a human can adjudicate.

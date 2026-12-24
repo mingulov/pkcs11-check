@@ -275,6 +275,11 @@ Do not check for the write protection in a test. `raw/write_protection.py` watch
 such a token: a test that ends at a properly refused write is skipped, and an accepted write is a
 finding. Tokens that open read/write sessions get no additional call.
 
+The same holds for a token that needs a login while no user PIN is configured, see
+`raw/without_login.py`: do not check for a PIN only because the module may answer
+`CKR_USER_NOT_LOGGED_IN`. A test about what works before, at or after a login has the marker
+`login_state` and is never skipped for that reason. With a PIN there is no additional call.
+
 ## At-source test-outcome classification
 
 Tests emit a structured *classification* at the decision point - the moment a test decides what the

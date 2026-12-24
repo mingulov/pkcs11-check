@@ -23,9 +23,11 @@ from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import find_unknown_variables, load_config
-from pkcs11_check.core.doctor_probe import run_login_probe_subprocess
+from pkcs11_check.core.doctor_probe import TOKEN_NOT_INITIALIZED, run_login_probe_subprocess
 from pkcs11_check.core.preflight import run_preflight_subprocess
 from pkcs11_check.core.target_binding import encode_binding
+from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED
+from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 
 console = Console()
 
@@ -141,6 +143,9 @@ def doctor_command(
     manifest_path = Path(manifest_raw)
     # Passed only when set, so both probes are called as before without --uri.
     request: dict[str, Any] = {} if target_uri is None else {"target_uri": target_uri}
+    pin_value = settings.pin.get_secret_value() if settings.pin is not None else None
+    if not pin_value:
+        request["token_flags"] = True
     try:
         manifest = run_preflight_subprocess(
             module,
@@ -244,7 +249,6 @@ def doctor_command(
             _line(_SKIP, label, f"state unknown ({corpus_dir})")
 
     # 4. Session and PIN (a single, lockout-aware login attempt; none without a PIN).
-    pin_value = settings.pin.get_secret_value() if settings.pin is not None else None
     what = "token + PIN" if pin_value else "session"
     probe = run_login_probe_subprocess(
         module,
@@ -264,19 +268,17 @@ def doctor_command(
         _line(_BAD, "PIN", "locked (too many wrong attempts) — re-initialize or unlock the token")
     elif probe.status == "token_not_recognized":
         ok = False
-        _line(
-            _BAD,
-            "token",
-            "not recognized / not initialized — initialize it "
-            "(softhsm2-util --init-token / certutil -N / pkcs11-tool --init-token)",
-        )
+        _line(_BAD, "token", TOKEN_NOT_INITIALIZED)
     elif probe.status in {"crashed", "timeout"}:
         ok = False
         _line(_BAD, what, probe.detail or probe.status)
     else:
         ok = False
         _line(_BAD, what, probe.detail or "login probe error")
-    if not pin_value:
+    pin_missing = bool((manifest.token_flags or 0) & CKF_LOGIN_REQUIRED)
+    if pin_missing:
+        _line(_WARN, "PIN", NO_PIN_REASON)
+    elif not pin_value:
         _line(_SKIP, "PIN", "not checked — pass --pin (or set P11TEST_PIN) to verify login")
     if probe.write_protected:
         _line(_WARN, "write access", probe.detail)
@@ -289,8 +291,14 @@ def doctor_command(
             "a read/write session, a PIN change or C_InitToken will be skipped; "
             "use a writable token for them."
         )
-    elif ok:
+    elif ok and not pin_missing:
         console.print("[green]All checks passed.[/green] You can run `pkcs11-check test ...`.")
-    else:
+    if ok and pin_missing:
+        console.print(
+            "[yellow]The module works, but without a user PIN[/yellow] `pkcs11-check test ...` "
+            "skips every test that needs a login. Set P11TEST_PIN or give --pin to run them.",
+            soft_wrap=True,
+        )
+    if not ok:
         console.print("[red]Some checks failed[/red] — fix the items marked above, then re-run.")
         raise typer.Exit(code=1)

@@ -116,7 +116,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.security
+pytestmark = [pytest.mark.security, pytest.mark.login_state]
 
 
 # ---------------------------------------------------------------------------

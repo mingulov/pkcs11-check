@@ -22,6 +22,7 @@ from pkcs11_check.core.loader import (
     P11Module,
     load_module,
 )
+from pkcs11_check.raw import without_login
 from pkcs11_check.raw.api import RawPKCS11
 
 _RV_TRACE_TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -164,6 +165,7 @@ def p11_config(request: pytest.FixtureRequest) -> P11TestConfig:
     from pkcs11_check.testcases._probes.runner import set_selected_slot
 
     set_selected_slot(settings.slot)
+    without_login.configured(pin=settings.pin is not None)
     return settings
 
 
@@ -201,6 +203,8 @@ def p11_module(p11_config: P11TestConfig, request: pytest.FixtureRequest) -> P11
             ):
                 raise ValueError("Selected slot discovery belongs to a different configuration")
             module.bound_slot = (manifest.slot_index, manifest.selected_slot_id)
+            if manifest.token_flags is not None:
+                without_login.flags_known(manifest.selected_slot_id, manifest.token_flags)
     return module
 
 

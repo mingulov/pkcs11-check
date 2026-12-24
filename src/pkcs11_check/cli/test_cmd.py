@@ -137,7 +137,11 @@ from pkcs11_check.core.disabled_baseline import (
     format_disabled_baseline_zero_match_warning,
     resolve_disabled_nodeids,
 )
-from pkcs11_check.core.doctor_probe import LoginProbe, run_login_probe_subprocess
+from pkcs11_check.core.doctor_probe import (
+    TOKEN_NOT_INITIALIZED,
+    LoginProbe,
+    run_login_probe_subprocess,
+)
 from pkcs11_check.core.file_runner import (
     _OUTPUT_SIDECAR_NAMES,
     _TIMEOUT_RETURN_CODE,
@@ -208,6 +212,8 @@ from pkcs11_check.core.test_selection import (
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
+from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED, CKF_TOKEN_INITIALIZED
+from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console(stderr=True)
@@ -290,6 +296,25 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
     except ValueError as exc:
         raise ConfigurationError(str(exc)) from None
     return command
+
+
+def _announce_missing_pin(token_flags: int | None) -> bool:
+    """Say once, before the run, that the token needs a login and there is no PIN for one.
+
+    ``token_flags`` are asked for only without a PIN. Returns whether they say that the
+    token is not initialized, which a module may also forget to deny.
+    """
+    if token_flags is None:
+        return False
+    if not token_flags & CKF_TOKEN_INITIALIZED:
+        return True
+    if token_flags & CKF_LOGIN_REQUIRED:
+        console.print(
+            f"[yellow]Note:[/yellow] {NO_PIN_REASON}. Tests that need a login are skipped; "
+            "set P11TEST_PIN or give --pin to run them.",
+            soft_wrap=True,
+        )
+    return False
 
 
 def _merged(option: str | None, setting: SecretStr | None) -> str | None:
@@ -3520,6 +3545,8 @@ def _run_planned_shard(
             )
             several_workers = worker_set is not None and worker_set.parallel
             identify: dict[str, Any] = {"identify": True} if several_workers else {}
+            if not pin and not public_profile:
+                identify["token_flags"] = True
             try:
                 # Never load a previous attempt's manifest: remove any
                 # stale file so a probe exiting 0 without writing cannot
@@ -3548,6 +3575,29 @@ def _run_planned_shard(
                 != plan.observed_flags
             ):
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
+            uninitialized = _announce_missing_pin(manifest.token_flags)
+            if (pin or uninitialized) and not several_workers:
+                # One try before the run, as without a plan: a wrong PIN would otherwise be
+                # tried in every test. A module that breaks here is judged by the tests.
+                login_probe = run_login_probe_subprocess(
+                    module_resolved,
+                    interface=plan.requested_interface,
+                    slot=plan.slot_selector_value,
+                    pin=(pin or "").encode("utf-8", "surrogateescape"),
+                    timeout=60,
+                    counters=_dataclass_replace(census_counters, attempt=1),
+                    expected_slot_id=manifest.selected_slot_id,
+                )
+                if login_probe.status in ("pin_incorrect", "token_not_recognized"):
+                    wrong_pin = login_probe.status == "pin_incorrect"
+                    console.print(
+                        f"[red]✗[/red] PIN incorrect for slot {plan.slot_selector_value}"
+                        if wrong_pin
+                        else f"[red]✗[/red] token in slot {plan.slot_selector_value}: "
+                        f"{TOKEN_NOT_INITIALIZED}",
+                        soft_wrap=True,
+                    )
+                    return _pre_dispatch_terminal(login_probe.status, 2, "harness_or_config")
             if worker_set is not None and worker_set.parallel:
 
                 def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
@@ -5827,6 +5877,8 @@ def test_command(
                 worker_set.close()
                 _shard_refuse(escape(str(_worker_exc)))
             console.print(worker_set.summary())
+        elif not public_profile:
+            pin, so_pin = _merged(pin, settings.pin), _merged(so_pin, settings.so_pin)
         with (
             public_profile_credentials() if public_profile else nullcontext(),
             closing(worker_set) if worker_set is not None else nullcontext(),
@@ -6522,7 +6574,10 @@ def test_command(
             else:
                 preflight_evidence_pre_size = pre_stat.st_size
                 preflight_evidence_pre_identity = (pre_stat.st_ino, pre_stat.st_dev)
+        effective_pin = _merged(pin, settings.pin)
         preflight_options: dict[str, Any] = {}
+        if not effective_pin:
+            preflight_options["token_flags"] = True
         if target_uri is not None:
             preflight_options["target_uri"] = target_uri
         if worker_set is not None and worker_set.parallel:
@@ -6741,8 +6796,10 @@ def test_command(
         # U1: fail fast on a wrong PIN (one login probe, one message) instead
         # of per-test login tracebacks. Only when a PIN was actually supplied
         # (command line, environment or TOML file); other probe outcomes proceed to the run.
-        effective_pin = _merged(pin, settings.pin)
-        if effective_pin:
+        # Without a PIN the token info tells whether one is missing. A token that does not
+        # call itself initialized is asked for a session, which decides.
+        uninitialized = _announce_missing_pin(manifest.token_flags)
+        if effective_pin or (uninitialized and not profile_user):
             # Attempt 1 of the preflight unit: the same counters dir/run as
             # the manifest preflight (attempt 0), same evidence file, so the
             # probe's 8 calls join the session instead of vanishing.
@@ -6762,7 +6819,7 @@ def test_command(
                     module,
                     interface=interface,
                     slot=slot,
-                    pin=effective_pin.encode("utf-8", "surrogateescape"),
+                    pin=(effective_pin or "").encode("utf-8", "surrogateescape"),
                     timeout=max(10, min(timeout, 60)),
                     counters=probe_counters,
                     fresh_public_session=profile_user,
@@ -6807,6 +6864,12 @@ def test_command(
             if login_probe.status == "pin_incorrect" and not profile_user:
                 console.print(
                     f"[red]✗[/red] PIN incorrect for slot {login_slot} — run `pkcs11-check doctor`"
+                )
+                raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
+            if login_probe.status == "token_not_recognized":
+                console.print(
+                    f"[red]✗[/red] token in slot {login_slot}: {TOKEN_NOT_INITIALIZED}",
+                    soft_wrap=True,
                 )
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
             if login_probe.status in {"crashed", "timeout", "target_unconfirmed"}:

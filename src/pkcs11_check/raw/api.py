@@ -16,7 +16,7 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std
+from . import known_state, metadata_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
 from .rv import Asked, ckr_name, last_call, note_accepted
 from .types_std import *  # noqa: F401,F403,F405
@@ -380,6 +380,8 @@ _INPUT_LEN_ARG = {
 _OUT_LEN_OK_RVS = (int(CKR_OK), int(CKR_BUFFER_TOO_SMALL))
 # int() of the OK constant, hoisted out of the per-call path.
 _CKR_OK_INT = int(CKR_OK)
+_ABOUT_THE_LOGIN = frozenset({int(CKR_USER_NOT_LOGGED_IN), int(CKR_USER_ALREADY_LOGGED_IN)})
+_LOGINS = frozenset({"C_Login", "C_LoginUser"})
 
 
 def _coerce_len(value: Any) -> int | None:
@@ -1045,6 +1047,8 @@ class RawPKCS11:
                 entry["out_len"] = out_len
             self._rv_trace.append(entry)
             self._rv_trace_total += 1
+        if result in _ABOUT_THE_LOGIN or (result == _CKR_OK_INT and name in _LOGINS):
+            without_login.seen(self, name, args, result)
         return ckr
 
     # C_* methods (C_Initialize, C_GenerateKey, C_OpenSession, ...) are attached

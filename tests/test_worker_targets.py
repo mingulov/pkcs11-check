@@ -213,7 +213,7 @@ def test_a_refused_login_stops_before_the_next_target(opened: Any, status: str) 
     assert workers.slot_of("b") == 0
 
 
-@pytest.mark.parametrize("status", ["pin_locked", "token_not_recognized", "error"])
+@pytest.mark.parametrize("status", ["pin_locked", "error"])
 def test_every_target_must_answer_the_login_alike(opened: Any, status: str) -> None:
     workers = opened(WorkerTarget("a", slot=0), WorkerTarget("b", slot=1), pin="1234")
     _check(workers, _manifest(1, "one"), _manifest(2, "two"))

@@ -94,6 +94,8 @@ COUNTER_PERSISTENCE_REASON = "counter_persistence"
 #: Asks the child to resolve this URI to a slot position; never inherited.
 TARGET_REQUEST_ENV = "PKCS11_CHECK_TARGET_REQUEST"
 TARGET_IDENTIFY_ENV = "PKCS11_CHECK_TARGET_IDENTIFY"
+#: Asks the child for the flags of the token info.
+TOKEN_FLAGS_ENV = "PKCS11_CHECK_TOKEN_FLAGS"
 _UNFINISHED_STATUS = "unfinished"  # The child's manifest until probing has returned.
 
 _SCRUBBED_CHILD_ENV_KEYS = frozenset(
@@ -106,6 +108,7 @@ _SCRUBBED_CHILD_ENV_KEYS = frozenset(
         PREFLIGHT_EVIDENCE_ENV,
         TARGET_REQUEST_ENV,
         TARGET_IDENTIFY_ENV,
+        TOKEN_FLAGS_ENV,
         TARGET_BINDING_ENV,  # A caller that wants a selection confirmed passes it.
         PROBE_SEQ_ENV,
         PROBE_SIDECAR_ENV,
@@ -647,6 +650,9 @@ class CapabilityManifest:
     # Digest of the token a URI selected, for the parent's binding. Never written to disk
     # by the parent, and absent altogether without --uri.
     target_identity: str | None = None
+    # The flags of the token info, asked for only when no user PIN is configured: they tell
+    # whether the token needs one. None if not asked for or not answered.
+    token_flags: int | None = None
 
 
 def _mechanism_name(value: object) -> str:
@@ -660,12 +666,20 @@ def _mechanism_name(value: object) -> str:
     return str(value)
 
 
+def _token_flags(slot: Any) -> int | None:
+    try:
+        return int(slot.get_token().flags)
+    except CkrAssertionError:
+        return None  # a test about C_GetTokenInfo judges that
+
+
 def probe_capabilities(
     module: Path,
     interface: str,
     slot: int,
     target_uri: str | None = None,
     identify: bool = False,
+    token_flags: bool = False,
 ) -> CapabilityManifest:
     """Probe module capabilities inside a short-lived helper process.
 
@@ -750,6 +764,7 @@ def probe_capabilities(
                 slot_obj.slot_id if type(getattr(slot_obj, "slot_id", None)) is int else None
             ),
             target_identity=target_identity,
+            token_flags=_token_flags(slot_obj) if token_flags else None,
         )
     except CounterPersistenceError as exc:
         # Harness-side counting failure (sealed/unwritable dir): the provider
@@ -804,6 +819,8 @@ def save_manifest(path: Path, manifest: CapabilityManifest) -> None:
     data = asdict(manifest)
     if manifest.target_identity is None:
         del data["target_identity"]
+    if manifest.token_flags is None:
+        del data["token_flags"]
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -1070,6 +1087,7 @@ def run_preflight_subprocess(
     target_uri: str | None = None,
     target_binding: str | None = None,
     identify: bool = False,
+    token_flags: bool = False,
     environment: Mapping[str, str | None] | None = None,
     on_start: Callable[[subprocess.Popen[bytes]], None] | None = None,
 ) -> CapabilityManifest:
@@ -1078,6 +1096,8 @@ def run_preflight_subprocess(
     ``target_uri`` asks the child to resolve a URI selection; ``target_binding`` makes
     it re-confirm an earlier one. ``identify`` reports the digest of the token at
     ``slot`` too, so that two selections of one token can be recognized.
+
+    ``token_flags`` asks for the flags of the token info, which costs one more call.
 
     ``environment`` changes the child's environment (``None`` removes a variable) and
     ``on_start`` is given the child, for a caller that must be able to end it.
@@ -1114,6 +1134,8 @@ def run_preflight_subprocess(
         env[TARGET_REQUEST_ENV] = target_uri
     if identify:
         env[TARGET_IDENTIFY_ENV] = "1"
+    if token_flags:
+        env[TOKEN_FLAGS_ENV] = "1"
     if discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
     # A caller that must be able to end the child kills its process group.
@@ -1295,6 +1317,7 @@ def main() -> None:
             slot=args.slot,
             target_uri=os.environ.pop(TARGET_REQUEST_ENV, None),
             identify=os.environ.pop(TARGET_IDENTIFY_ENV, None) is not None,
+            token_flags=os.environ.pop(TOKEN_FLAGS_ENV, None) is not None,
         )
         try:
             flush_counters()

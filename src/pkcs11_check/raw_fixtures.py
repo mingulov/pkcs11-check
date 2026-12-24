@@ -13,7 +13,7 @@ from pkcs11_check.fixtures import (
     discovery_epoch_for,
     resolve_cli_settings,
 )
-from pkcs11_check.raw import RawPKCS11
+from pkcs11_check.raw import RawPKCS11, without_login
 from pkcs11_check.raw.bootstrap import (
     get_slot_ids,
     login_user,
@@ -47,6 +47,7 @@ def raw_pkcs11(request: pytest.FixtureRequest) -> Generator[RawPKCS11]:
         pytest.skip("No --p11-module specified")
     cfg = _merged_config(request)
     raw = RawPKCS11.from_lib(str(module_path), interface=cfg.interface or "auto")
+    without_login.configured(pin=cfg.pin is not None)
     yield raw
 
 

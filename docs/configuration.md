@@ -41,7 +41,7 @@ key_inject = "unwrap"
 |---|---|---|---|---|
 | `module` | `P11TEST_MODULE` | *(required)* | CLI only | Path to the PKCS#11 shared library. Required `--module` flag; env/TOML are never read. |
 | `slot` | `P11TEST_SLOT` | `0` | CLI only | Slot **index** into the present-token slot list, not a raw slot ID. NSS uses slot 1. Only `--slot` applies; provided env/TOML values warn (in `test` runs and `--show-config`) and are ignored. |
-| `pin` | `P11TEST_PIN` | none | CLI > env > TOML | User PIN. When unset, `C_Login` is never called. `--pin` bridges into the child environment. |
+| `pin` | `P11TEST_PIN` | none | CLI > env > TOML | User PIN. It is tried once before the run, and a wrong one ends the run there. When unset, no test logs in as the user. `--pin` bridges into the child environment. |
 | `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests skip; the user PIN is never tried as SO PIN. |
 | `interface` | `P11TEST_INTERFACE` | `auto` | CLI only | Interface version to request: `auto`, `2.40`, `3.0`, `3.1`, `3.2`. Only `--interface` applies. |
 
@@ -175,7 +175,9 @@ empty string (`--pin ""`, `P11TEST_PIN=`, TOML `pin = ""`) normalizes to
 absent at the configuration boundary, so every layer agrees:
 
 - **Absent** (no PIN, or an empty one anywhere): nothing logs in; tests
-  that need a PIN skip with an explicit reason.
+  that need a PIN skip with an explicit reason, and so do tests that the
+  module refuses for want of a login, see
+  [interpreting-results.md](interpreting-results.md#a-token-that-needs-a-login-and-no-pin).
 - **Non-empty**: sessions log in; PIN-needing tests run.
 
 Explicit empty still wins over the environment (as absent): `--pin ""`
