@@ -182,7 +182,9 @@ def test_blake2b_hmac_general_wrong_length_mac_acceptance_fails(
     monkeypatch.setattr(test_blake2, "sign_single", _sign_reference)
     monkeypatch.setattr(test_blake2, "verify_single", _verify_accepts)
 
-    with pytest.raises(pytest.fail.Exception, match=r"C_Verify \(CKM_BLAKE2B_256_HMAC_GENERAL\) accepted"):
+    with pytest.raises(
+        pytest.fail.Exception, match=r"C_Verify \(CKM_BLAKE2B_256_HMAC_GENERAL\) accepted"
+    ):
         test_blake2.TestBlake2bKeyed()._hmac_general_rejects_wrong_length_mac(
             rs,
             case,
