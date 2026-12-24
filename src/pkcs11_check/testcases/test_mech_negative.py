@@ -90,6 +90,7 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
+from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     EC_CURVE_UNSUPPORTED_RVS,
@@ -641,15 +642,7 @@ class TestWrongKeyType:
         try:
             mech_param = make_mech_param_or_skip(entry)
             mech = mech_param if mech_param is not None else mech_simple(entry.mech_id)
-            out_len = CK_ULONG(0)
-            rv = rs.raw.C_WrapKey(
-                rs.sh,
-                mech.byref(),
-                wrapping_key,
-                target_key,
-                None,
-                byref(out_len),
-            )
+            rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, target_key)
             classify_negative_rv(rv, (CKR_WRAPPING_KEY_TYPE_INCONSISTENT,), label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
@@ -1000,15 +993,7 @@ class TestBadParameters:
         )
         label = f"{entry.mech_name} C_WrapKey with {label_suffix}"
         try:
-            out_len = CK_ULONG(0)
-            rv = rs.raw.C_WrapKey(
-                rs.sh,
-                mech_param.byref(),
-                wrapping_key,
-                target_key,
-                None,
-                byref(out_len),
-            )
+            rv = wrap_key_rv(rs.raw, rs.sh, mech_param, wrapping_key, target_key)
             classify_negative_rv(rv, expected_rvs, label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
@@ -1684,15 +1669,7 @@ class TestMissingPermission:
             _claim_false_or_xfail(rs, wrapping_key, CKA_WRAP, label)
             mech_param = make_mech_param_or_skip(entry)
             mech = mech_param if mech_param is not None else mech_simple(entry.mech_id)
-            out_len = CK_ULONG(0)
-            rv = rs.raw.C_WrapKey(
-                rs.sh,
-                mech.byref(),
-                wrapping_key,
-                target_key,
-                None,
-                byref(out_len),
-            )
+            rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, target_key)
             if rv == CKR_OK:
                 classify_policy_enforcement(claimed=True, violated=True, label=label)
             classify_negative_rv(rv, _NO_SPECIFIC_WRAP_PERMISSION_RVS, label=label)
@@ -1939,7 +1916,7 @@ class TestMissingPermission:
             pytest.skip("CKM_AES_KEY_GEN not supported")
 
         try:
-            from pkcs11_check.raw.types_std import CK_ULONG, CKM_AES_KEY_WRAP
+            from pkcs11_check.raw.types_std import CKM_AES_KEY_WRAP
         except ImportError:
             pytest.skip("CKM_AES_KEY_WRAP not in types_std")
 
@@ -1957,10 +1934,7 @@ class TestMissingPermission:
         )
         try:
             wrap_mech = mech_simple(CKM_AES_KEY_WRAP)
-            out_len = CK_ULONG(0)
-            rv = rs.raw.C_WrapKey(
-                rs.sh, wrap_mech.byref(), wrapping_key, target_key, None, byref(out_len)
-            )
+            rv = wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key, target_key)
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",
