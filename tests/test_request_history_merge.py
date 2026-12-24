@@ -247,3 +247,18 @@ def test_an_unknown_place_is_not_judged_within_a_file(tmp_path: Path) -> None:
     same = [_note("test_v.py::b", taken, place=[1]), {"$report_type": "SessionStart"}, later]
     assert _judge(tmp_path, same) == {"test_v.py::b"}
     assert not _judge(tmp_path, same[:1], same[2:])
+
+
+def test_no_trace_is_kept_for_the_totals_of_a_unit(tmp_path: Path) -> None:
+    """The traces are the largest part of a report, and a unit may be a file of many tests."""
+    log = tmp_path / "report.jsonl"
+    others: list[Any] = [["pkcs11_claimed_op", "C_Sign"], []]
+    record = {"$report_type": "TestReport", "nodeid": "test_a.py::test_a", "when": "call"}
+    lines = [
+        {"$report_type": "IsolatedUnitReport", "target": "test_a.py"},
+        record | {"user_properties": [["pkcs11_rv_trace", ["C_Sign"]], *others]},
+        record | {"user_properties": None},
+    ]
+    log.write_text("".join(json.dumps(each) + "\n" for each in lines), encoding="utf-8")
+    kept = history._records_of(log, history._Units(["test_a.py"]), ["test_a.py"])["test_a.py"]
+    assert [each.get("user_properties") for each in kept[-2:]] == [others, None]

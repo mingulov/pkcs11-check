@@ -388,6 +388,7 @@ class _Units:
 def _records_of(
     log: Path, units: _Units, wanted: Collection[str]
 ) -> dict[str, list[dict[str, Any]]]:
+    """The records of each ``wanted`` unit, for its totals: these never need the long traces."""
     found: dict[str, list[dict[str, Any]]] = {name: [] for name in wanted}
     unit = ""
     for record in iter_report_log_records(log) if found else ():
@@ -395,6 +396,10 @@ def _records_of(
             unit = str(record.get("target") or "")
         name = units.find(unit, str(record.get("nodeid") or ""))
         if name in found:
+            if isinstance(properties := record.get("user_properties"), list):
+                record["user_properties"] = [
+                    pair for pair in properties if not pair or pair[0] != "pkcs11_rv_trace"
+                ]
             found[name].append(record)
     return found
 
