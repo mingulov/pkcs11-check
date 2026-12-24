@@ -8,7 +8,8 @@ collection-safe capability manifest before test setup.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
@@ -552,6 +553,15 @@ def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = No
     finally:
         if key:
             destroy_quietly(rs.raw, rs.sh, key)
+
+
+@contextmanager
+def skip_if_not_implemented() -> Iterator[None]:
+    """Skip if a recipe finds that the module does not have an optional function."""
+    try:
+        yield
+    except NotImplementedError as exc:
+        pytest.skip(str(exc))
 
 
 def require_mechanism_or_skip(session: Any, name: str) -> None:
