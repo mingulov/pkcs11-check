@@ -30,6 +30,7 @@ from pkcs11_check.raw.recipes import (
     destroy_object,
     destroy_quietly,
     find_objects,
+    find_objects_if_offered,
     read_attributes,
 )
 from pkcs11_check.raw.types_std import (
@@ -171,7 +172,9 @@ class TestConcurrentSessions:
             sh2 = _open_second_session(rs)
         try:
             tmpl = template(attr_bytes(CKA_LABEL, label))
-            keys = find_objects(rs.raw, sh2, tmpl)
+            keys = find_objects_if_offered(rs.raw, sh2, tmpl)
+            if keys is None:  # the handle is good in every session
+                keys = [key]
             assert len(keys) >= 1
             key2 = keys[0]
 

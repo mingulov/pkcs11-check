@@ -20,7 +20,14 @@ from enum import Flag, auto
 from typing import Any, Literal, Protocol, overload
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
-from pkcs11_check.raw.rv import Asked, was_accepted
+from pkcs11_check.raw.rv import (
+    Asked,
+    Kind,
+    ever_accepted,
+    note_object_accepted,
+    object_kind,
+    was_accepted,
+)
 
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
@@ -70,6 +77,7 @@ from .types_std import (
     CKA,
     CKA_ALLOWED_MECHANISMS,
     CKA_BASE,
+    CKA_CERTIFICATE_TYPE,
     CKA_CLASS,
     CKA_COEFFICIENT,
     CKA_DECRYPT,
@@ -712,6 +720,12 @@ def describe_import(session: int, attrs: Mapping[Any, Any]) -> tuple[object, ...
     return ("C_CreateObject", session_state(session), describe_request(attrs))
 
 
+def kind_of_object(attrs: Mapping[Any, Any]) -> Kind:
+    """What a C_CreateObject with ``attrs`` counts as when the module says it has none."""
+    its_type = attrs.get(CKA_KEY_TYPE, attrs.get(CKA_CERTIFICATE_TYPE))
+    return object_kind(_plain(attrs.get(CKA_CLASS)), _plain(its_type))
+
+
 def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: TemplateArg) -> None:
     """Judge the answer to C_CreateObject.
 
@@ -733,8 +747,13 @@ def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: Templ
             exc.unless_before = (*others, *(only if is_refusal(rv) else ()))
         if was_given(attrs):
             exc.unless_before = ()
+        if rv == CKR_FUNCTION_NOT_SUPPORTED:  # it is not about this object, but about its kind
+            exc.missing = kind_of_object(attrs)
+            exc.accepted_before = exc.seen_accepted or exc.missing in ever_accepted
+            exc.unless_before = (exc.missing,)
         raise
     note_object(session, attrs)
+    note_object_accepted(kind_of_object(attrs))
 
 
 def _exactly(sent: TemplateArg) -> tuple[object, ...]:
@@ -2760,10 +2779,12 @@ _PROOF_CRYPTO_STRONG_MATERIAL_ATTRS = (
 )
 
 
-def find_objects_if_offered(raw: RawPKCS11, session: int, tmpl: Any = None) -> list[int] | None:
+def find_objects_if_offered(
+    raw: RawPKCS11, session: int, tmpl: Any = None, *, known: Iterable[int] = ()
+) -> list[int] | None:
     """`find_objects`, or None from a module without a search, for a cleanup or a side check."""
     try:
-        return find_objects(raw, session, tmpl)
+        return find_objects(raw, session, tmpl, known=known)
     except CkrAssertionError as exc:
         searches = exc.operation == "C_FindObjectsInit"
         if searches and function_is_missing(exc.rv, "C_FindObjectsInit"):

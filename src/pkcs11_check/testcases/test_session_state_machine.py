@@ -47,6 +47,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     find_objects,
+    find_objects_if_offered,
     generate_random,
     get_session_info,
     read_attributes,
@@ -1273,10 +1274,10 @@ class TestLogoutEffects:
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         label = f"pub-logout-{uuid.uuid4().hex[:12]}"
-        wanted = None
+        wanted, made = None, 0
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            _, kind = _create_public_object(rs, test_sh, label, token=True)
+            made, kind = _create_public_object(rs, test_sh, label, token=True)
             wanted = template_from_dict({CKA_CLASS: kind, CKA_LABEL: label})
             _logout(rs.raw, test_sh)
             if not find_objects(rs.raw, test_sh, wanted):
@@ -1293,7 +1294,8 @@ class TestLogoutEffects:
         finally:
             if wanted is not None:  # it needs the user again
                 _login_user_raw(rs.raw, test_sh, pin_bytes)
-                destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, wanted), label)
+                left = find_objects_if_offered(rs.raw, test_sh, wanted)
+                destroy_labeled(rs.raw, test_sh, (made,) if left is None else left, label)
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 

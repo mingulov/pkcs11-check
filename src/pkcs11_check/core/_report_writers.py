@@ -1811,7 +1811,11 @@ def write_junit_from_results_payload(
                 elif bucket == "skipped":
                     skipped += 1
     known = [unit for unit in units if isinstance(unit, Mapping)]
-    if limits := [t for t in (describe_skips(known), describe_missing_functions(known)) if t]:
+    if limits := [
+        t
+        for t in (describe_skips(known), describe_missing_functions(known, payload.get("coverage")))
+        if t
+    ]:
         ET.SubElement(suite, "system-out").text = _junit_sanitize_xml_text("\n".join(limits))
     suite.set("tests", str(len(suite.findall("testcase"))))
     suite.set("failures", str(failures))

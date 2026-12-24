@@ -21,6 +21,7 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     sign_single,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -29,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VERIFY,
     CKK_AES,
+    CKK_GENERIC_SECRET,
     CKK_SHA_1_HMAC,
     CKM_AES_ECB,
     CKM_ECDSA,
@@ -410,6 +412,8 @@ class TestHMACCrossVerify:
                 )
                 break
             except AssertionError as exc:
+                if isinstance(exc, CkrAssertionError) and exc.accepted_before:
+                    raise  # it took this very key before
                 if is_known_error(
                     exc,
                     {
@@ -466,22 +470,27 @@ class TestHMACCrossVerify:
                 rs, CKM_SHA_1_HMAC, CKK_SHA_1_HMAC, key_bytes, _MAC_KEY
             )
         except AssertionError as exc:
-            if is_known_error(
-                exc,
-                {
-                    CKR_MECHANISM_INVALID,
-                    CKR_KEY_SIZE_RANGE,
-                    CKR_TEMPLATE_INCONSISTENT,
-                },
-            ):
-                xfail_if_offered_size_refused(rs, exc, "SHA_1_HMAC", len(key_bytes))
-                pytest.skip("SHA-1 HMAC key type not supported")
-            xfail_if_known_ckr(
-                exc,
-                {CKR_GENERAL_ERROR},
-                "SHA_1_HMAC key import is not operational",
+            made = readable_instead(
+                rs, exc, key_type=CKK_GENERIC_SECRET, size=len(key_bytes), attrs=_MAC_KEY
             )
-            raise
+            if made is None:
+                if is_known_error(
+                    exc,
+                    {
+                        CKR_MECHANISM_INVALID,
+                        CKR_KEY_SIZE_RANGE,
+                        CKR_TEMPLATE_INCONSISTENT,
+                    },
+                ):
+                    xfail_if_offered_size_refused(rs, exc, "SHA_1_HMAC", len(key_bytes))
+                    pytest.skip("SHA-1 HMAC key type not supported")
+                xfail_if_known_ckr(
+                    exc,
+                    {CKR_GENERAL_ERROR},
+                    "SHA_1_HMAC key import is not operational",
+                )
+                raise
+            p11_key, key_bytes = made
 
         try:
             data = b"HMAC-SHA1 cross-verify"

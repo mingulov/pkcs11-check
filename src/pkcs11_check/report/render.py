@@ -609,7 +609,7 @@ def render_provider(
     out.append("")
 
     banner = health.incomplete_banner(summary, units or [])
-    limits = (describe_skips(units or []), describe_missing_functions(units or []))
+    limits = (describe_skips(units or []), describe_missing_functions(units or [], coverage))
     notices = [
         *health.lost_target_banners(summary),
         *([banner] if banner else ()),

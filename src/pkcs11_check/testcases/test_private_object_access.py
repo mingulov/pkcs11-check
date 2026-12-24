@@ -23,7 +23,6 @@ from pkcs11_check.raw.recipes import (
     create_object,
     destroy_labeled,
     destroy_quietly,
-    find_objects,
     find_objects_if_offered,
     read_attributes,
 )
@@ -191,8 +190,10 @@ def test_private_object_is_closed_to(
                 inherit_mechanism=False,
             )
         rv, expected = _use(rs.raw, rs.sh, owned, kind, cipher)
+        # Without a search the old handle still shows whether the object is closed.
+        seen = find_objects_if_offered(rs.raw, rs.sh, search, known=(owned,))
         if (
-            owned not in find_objects(rs.raw, rs.sh, search, known=(owned,))
+            (seen is not None and owned not in seen)
             or rv != CKR_OK
             or (kind == "data" and expected != _MARKER)
         ):
@@ -312,7 +313,7 @@ def _attempts(
     """What the session reaches of the object, by search and by the owner's old handle."""
     breaches = []
     refusals = []
-    found = find_objects(rs.raw, sh, search)
+    found = find_objects_if_offered(rs.raw, sh, search) or []
     if found:
         breaches.append("the search returned it")
     for handle, how in [*((h, "a found handle") for h in found), (old, "the old handle")]:

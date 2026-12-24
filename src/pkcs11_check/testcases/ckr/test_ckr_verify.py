@@ -342,6 +342,8 @@ def _import_mac_key(rs: Any, mac: _Mac) -> tuple[int, bytes]:
             fault = typed_key_fault(exc, key_type)
             if fault is not None:
                 raise_for_record(fault)
+            if exc.accepted_before:
+                raise  # it took this very key before
             refusal = exc
     assert refusal is not None
     for key_type in mac.key_types:
@@ -793,6 +795,8 @@ class TestVerifyErrors:
                 )
                 break
             except AssertionError as exc:
+                if isinstance(exc, CkrAssertionError) and exc.accepted_before:
+                    raise  # it took this very key before
                 if is_known_error(
                     exc,
                     {

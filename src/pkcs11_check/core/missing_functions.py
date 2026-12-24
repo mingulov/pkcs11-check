@@ -1,7 +1,9 @@
 """Tell the reader of a run once which function the module does not implement.
 
 A module may answer CKR_FUNCTION_NOT_SUPPORTED for a function that many tests need. Each of
-them is only a skip then, so the run says it as a whole.
+them is only a skip then, so the run says it as a whole. The reason of such a skip ends with
+`tag`, which names the function and the code. Only that is counted, however the test words the
+rest. A function that worked in another test of the run is not missing, and the run says that.
 """
 
 from __future__ import annotations
@@ -11,34 +13,57 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-#: The functions that tests need to get an object to work with, or to handle one.
-ABOUT_OBJECTS = (
-    "C_CopyObject",
-    "C_CreateObject",
-    "C_DestroyObject",
-    "C_FindObjectsInit",
-    "C_GenerateKey",
-    "C_GenerateKeyPair",
-    "C_SetAttributeValue",
-)
-_NAMES = "|".join(ABOUT_OBJECTS)
-_SAID = re.compile(
-    rf"(?:does not (?:implement|support)|\bno) ({_NAMES})\b"
-    rf"|\b({_NAMES}) (?:is )?(?:not supported|capability unavailable)"
-)
+from pkcs11_check.raw.metadata_std import KEY_TYPE_NAMES, OBJECT_CLASS_NAMES
+from pkcs11_check.raw.rv import Kind
+from pkcs11_check.raw.types_std import CKO_CERTIFICATE
+
+_CODE = "CKR_FUNCTION_NOT_SUPPORTED"
+_TAG = re.compile(rf"\[(C_\w+)(?: for ([^\]]+))?: {_CODE}\]")
 
 
-def describe_missing_functions(units: Iterable[Mapping[str, Any]]) -> str | None:
-    """What a run skipped because of a missing function, from its skip reasons."""
+def tag(kind: Kind) -> str:
+    """The end of a skip reason: which function is missing, and for which object."""
+    function, _none, object_class, object_type = (*kind, None, None)[:4]
+    names = []
+    if isinstance(object_class, int):
+        names.append(OBJECT_CLASS_NAMES.get(object_class, f"class 0x{object_class:x}"))
+        if isinstance(object_type, int) and object_class != CKO_CERTIFICATE:
+            names.append(KEY_TYPE_NAMES.get(object_type, f"type 0x{object_type:x}"))
+    what = f" for {' '.join(names)}" if names else ""
+    return f"[{function}{what}: {_CODE}]"
+
+
+def describe_missing_functions(
+    units: Iterable[Mapping[str, Any]], coverage: Mapping[str, Any] | None = None
+) -> str | None:
+    """What a run skipped because of a missing function.
+
+    ``coverage`` tells which functions worked in any test, so that a module which only
+    sometimes says that it lacks one is not described as a module without it.
+    """
     skipped: Counter[str] = Counter()
+    objects: dict[str, set[str]] = {}
     for unit in units:
         for reason, count in (unit.get("skip_reasons") or {}).items():
-            if said := _SAID.search(reason):
-                skipped[said[1] or said[2]] += count
-    if not skipped:
-        return None
-    counts = ", ".join(f"{function} ({count})" for function, count in skipped.most_common())
-    return f"The module does not support these functions; skipped tests that need them: {counts}."
+            for function, what in _TAG.findall(reason)[-1:]:
+                skipped[function] += count
+                objects.setdefault(function, set()).update({what} - {""})
+    accepted = ((coverage or {}).get("function_coverage") or {}).get("ok_counts") or {}
+    texts, missing = [], []
+    for function, count in skipped.most_common():
+        if accepted.get(function):
+            kinds = f" (for {', '.join(sorted(objects[function]))})" if objects[function] else ""
+            tests = "1 test" if count == 1 else f"{count} tests"
+            texts.append(f"{function} answered {_CODE} in {tests}{kinds}, but worked in others.")
+        else:
+            missing.append(f"{function} ({count})")
+    if missing:
+        texts.insert(
+            0,
+            "The module does not support these functions; skipped tests that need them: "
+            f"{', '.join(missing)}.",
+        )
+    return " ".join(texts) or None
 
 
-__all__ = ["ABOUT_OBJECTS", "describe_missing_functions"]
+__all__ = ["describe_missing_functions", "tag"]

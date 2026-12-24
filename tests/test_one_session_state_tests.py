@@ -138,7 +138,9 @@ def _fake(monkeypatch: pytest.MonkeyPatch, token: Token) -> None:
 
     for module in (machine, access):
         monkeypatch.setattr(module, "template_from_dict", dict)
-        monkeypatch.setattr(module, "find_objects", lambda _r, sh, t, **_: token.find(sh, t))
+        for name in ("find_objects", "find_objects_if_offered"):
+            find = lambda _r, sh, t, **_: token.find(sh, t)  # noqa: E731
+            monkeypatch.setattr(module, name, find, raising=False)
         monkeypatch.setattr(module, "destroy_quietly", destroy)
         monkeypatch.setattr(module, "destroy_labeled", destroy_all)
         monkeypatch.setattr(module, "digest_single", digest)
@@ -301,6 +303,7 @@ def test_a_public_object_without_import_is_a_generated_key(
 
     monkeypatch.setattr(machine, "_raw_create_object", refuse)
     monkeypatch.setattr(machine, "find_objects", find)
+    monkeypatch.setattr(machine, "find_objects_if_offered", find)
     monkeypatch.setattr(_generated_key, "_generate", generate)
     rs: Any = SimpleNamespace(raw=token, sh=FIXTURE_SESSION, slot_id=0)
     config: Any = SimpleNamespace(pin="1234", so_pin=None)

@@ -2520,14 +2520,14 @@ class TestAccessLevelMatrix:
             cleanup.callback(close_session_quietly, rs.raw, s1)
             cleanup.callback(_logout_safe, rs.raw, s1)
             _login_user_raw(rs.raw, s1, pin_bytes)
-            for is_token, is_private, label in combos:
+            for index, (is_token, is_private, label) in enumerate(combos):
                 handle = _create_access_data_object(
                     rs,
                     s1,
                     {
                         CKA_CLASS: CKO_DATA,
                         CKA_LABEL: label,
-                        CKA_VALUE: b"matrix-data",
+                        CKA_VALUE: b"matrix-data-%d" % index,  # equal data may be refused
                         CKA_TOKEN: is_token,
                         CKA_PRIVATE: is_private,
                     },

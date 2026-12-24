@@ -3010,7 +3010,7 @@ def _assemble_json_artifacts_from_jsonl(
     )
     if junit_path is not None:
         write_junit_from_results_payload(junit_path, results_payload)
-    announce_run_limits(results_payload.get("units", ()))
+    announce_run_limits(results_payload.get("units", ()), coverage_data)
     return results_payload
 
 

@@ -183,6 +183,8 @@ def _import_hmac_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
                 fault = typed_key_fault(exc, key_type)
                 if fault is not None:
                     raise_for_record(fault)
+                if exc.accepted_before:
+                    raise  # it took this very key before
             last_reject = exc
     if last_reject is not None:
         attrs = {

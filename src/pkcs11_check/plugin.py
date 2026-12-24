@@ -77,6 +77,9 @@ from pkcs11_check._plugin_report_attach import (
     _last_rv_trace as _last_rv_trace,
 )
 from pkcs11_check._plugin_report_attach import (
+    _name_missing_function as _name_missing_function,
+)
+from pkcs11_check._plugin_report_attach import (
     _nonempty_rv_trace_from_props as _nonempty_rv_trace_from_props,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -1209,6 +1212,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         if report.failed:
             _convert_missing_function_to_skip(report, call)
             _judge_unjudged_refusal(item, report, call)
+        _name_missing_function(report, call)
         _record_accepted_writes(report)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
