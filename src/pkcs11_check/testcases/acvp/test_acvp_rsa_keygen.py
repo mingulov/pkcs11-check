@@ -322,8 +322,8 @@ class TestRsaKeyGen:
                         label=f"{vec_id}:CKA_MODULUS_BITS",
                         operation="C_GetAttributeValue",
                         mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
-                        expected=modulo,
-                        actual=actual_bits,
+                        expected=f"{modulo} bits",
+                        actual=f"{actual_bits} bits",
                         summary=(
                             f"{vec_id}: Modulus size mismatch: expected {modulo}, got {actual_bits}"
                         ),
@@ -386,7 +386,7 @@ class TestRsaKeyGen:
                         operation="C_GetAttributeValue",
                         mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                         expected="odd integer",
-                        actual=actual_exp,
+                        actual=f"exponent {actual_exp}",
                         summary=f"{vec_id}: Public exponent must be odd",
                         detail=skipped_detail or None,
                     )
@@ -398,7 +398,7 @@ class TestRsaKeyGen:
                         operation="C_GetAttributeValue",
                         mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                         expected="> 2",
-                        actual=actual_exp,
+                        actual=f"exponent {actual_exp}",
                         summary=f"{vec_id}: Public exponent must be > 2",
                         detail=skipped_detail or None,
                     )
@@ -410,7 +410,7 @@ class TestRsaKeyGen:
                         operation="C_GetAttributeValue",
                         mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                         expected="< 2**256",
-                        actual=actual_exp,
+                        actual=f"exponent {actual_exp}",
                         summary=f"{vec_id}: Public exponent unreasonably large",
                         detail=skipped_detail or None,
                     )

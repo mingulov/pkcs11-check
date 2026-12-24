@@ -43,6 +43,18 @@ def test_public_docs_do_not_reference_workstation_paths_or_agent_plans() -> None
     assert offenders == []
 
 
+def test_the_package_does_not_name_a_folder_of_a_workstation() -> None:
+    package = REPO_ROOT / "src" / "pkcs11_check"
+    offenders = [
+        f"{path.relative_to(REPO_ROOT)}:{number}"
+        for path in sorted(package.rglob("*"))
+        if path.suffix in {".py", ".toml", ".json", ".md", ".txt"}
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if re.search(r"/home/|/Users/|[A-Za-z]:\\Users\\", line)
+    ]
+    assert offenders == []
+
+
 # These three rules use the same unmodified source and AST walk order.
 # Keep the annotation check below separate: it parses joined splitlines.
 type _Findings = dict[str, list[int]]

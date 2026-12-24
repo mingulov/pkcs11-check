@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gc
 import threading
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check import fixtures
+from pkcs11_check import fixtures, raw_fixtures
 from pkcs11_check.core.loader import P11Module
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw.types_std import (
@@ -22,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_OK,
 )
+from pkcs11_check.testcases import _capability, _eddsa_public_key
 from pkcs11_check.testcases.conftest import skip_unless_mechanism, skip_unless_mechanism_flag
 
 
@@ -435,3 +438,60 @@ def test_paused_after_sync_mech_info_read_does_not_consume_other_context(
     fresh_b._mechanisms = frozenset({"CKM_AES_CBC", "AES_CBC"})
     fresh_b._mechanism_ids = frozenset({int(CKM_AES_CBC)})
     assert fresh_b.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)) is False
+
+
+class _Slot3:
+    """A module that lists one mechanism, which may change."""
+
+    listed = int(CKM_AES_CBC)
+
+    def C_GetMechanismList(self, _slot: int, mechanisms: Any, count: Any) -> int:  # noqa: N802
+        if mechanisms is not None:
+            mechanisms[0] = self.listed
+        count._obj.value = 1
+        return int(CKR_OK)
+
+
+def _cached_answer(monkeypatch: pytest.MonkeyPatch, cache: str, raw: _Slot3) -> bool:
+    """Whether the module works with AES-CBC, as one of the caches of a module says."""
+    if cache == "mechanism list":
+        return raw_fixtures.raw_has_mechanism(raw, 3, "AES_CBC")  # type: ignore[arg-type]
+    if cache == "mechanism info":
+        info = {"flags": int(raw.listed == CKM_AES_CBC)}
+        monkeypatch.setattr(_capability, "get_mechanism_info", lambda *_args: info)
+        rs = SimpleNamespace(raw=raw, slot_id=3)
+        return bool(_capability._cached_info(rs, int(CKM_AES_CBC))["flags"])
+    works = "raw" if raw.listed == CKM_AES_CBC else "der"
+    monkeypatch.setattr(
+        _eddsa_public_key,
+        "_try_verify_with_profile",
+        lambda *_args, profile, **_kwargs: profile.point_encoding == works,
+    )
+    vector = dict.fromkeys(("ec_params", "public_key", "message", "signature"), b"")
+    return _eddsa_public_key.select_eddsa_public_key_encoding(raw, 1, **vector) == "raw"
+
+
+_CACHES = pytest.mark.parametrize("cache", ["mechanism list", "mechanism info", "eddsa encoding"])
+
+
+@_CACHES
+def test_a_cache_is_read_again_after_a_reinitialization(
+    monkeypatch: pytest.MonkeyPatch, cache: str
+) -> None:
+    raw = _Slot3()
+    assert _cached_answer(monkeypatch, cache, raw)
+    raw.listed = int(CKM_SHA256)
+    assert _cached_answer(monkeypatch, cache, raw), "nothing was cached"
+    fixtures.invalidate_discovery_caches()
+    assert not _cached_answer(monkeypatch, cache, raw)
+
+
+@_CACHES
+def test_a_cache_keeps_its_module(monkeypatch: pytest.MonkeyPatch, cache: str) -> None:
+    """Otherwise a later module can get the same address, and with it the old answers."""
+    raw = _Slot3()
+    _cached_answer(monkeypatch, cache, raw)
+    module = weakref.ref(raw)
+    del raw
+    gc.collect()
+    assert module() is not None

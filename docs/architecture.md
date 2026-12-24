@@ -264,6 +264,17 @@ A refused import is remembered for the shared session of a vector file, because 
 module may be a remote one and every request costs a round trip. The number of refused
 imports is printed at the end of the run and stored in `provisioning.json`.
 
+### Write-protected tokens
+
+Open sessions with `open_session` (`raw/bootstrap.py`), in tests and in probe processes. If the
+token refuses a read/write session with `CKR_TOKEN_WRITE_PROTECTED`, it returns a read-only one and
+asks only once per process. A test about the read/write session itself passes `exact=True`. A test
+that calls `C_OpenSession` directly, but not because of the flags, takes them from `usual_flags`.
+
+Do not check for the write protection in a test. `raw/write_protection.py` watches the calls on
+such a token: a test that ends at a properly refused write is skipped, and an accepted write is a
+finding. Tokens that open read/write sessions get no additional call.
+
 ## At-source test-outcome classification
 
 Tests emit a structured *classification* at the decision point - the moment a test decides what the
@@ -288,6 +299,10 @@ fails. The existing `classify_*` / `assert_ckr` helpers now route through this s
 An undefined return code is never an expected failure. A record with an xfail reason whose
 `actual` is one becomes `self_contradiction` / `metadata`, a failure, whichever helper emits
 it. Without `actual` the code of the refusal being handled counts.
+
+A number in `actual` or `expected` is therefore always a return code. Give a length, a size, a
+handle, a state or flags as text: `actual=f"{len(signature)} bytes"`. As a number, a length of
+1 would appear in the report as `CKR_CANCEL`. `tests/test_record_values.py` checks the source.
 
 ### Discriminating params (`set_params`)
 

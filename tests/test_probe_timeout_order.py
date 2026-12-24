@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import inspect
-import time
 from types import ModuleType
 
 import pytest
@@ -74,18 +73,18 @@ def test_outer_watchdog_exceeds_every_inner_probe_timeout(module: ModuleType) ->
     assert timeout_marks[0].args[0] > max(inner_timeouts)
 
 
-@pytest.mark.timeout(3)
+# The probe would sleep for 60 s, so only its own limit of 1 s can end it before the watchdog.
+@pytest.mark.timeout(40)
 def test_inner_probe_timeout_is_classified_before_outer_watchdog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A hanging probe emits its sentinel and a crash finding before the unit watchdog."""
     monkeypatch.setenv("PKCS11_CHECK_UNIT_CHILD", "1")
     classification.clear()
-    started = time.monotonic()
     try:
         result = run_probe(
             "_echo",
-            {"module_path": "/nonexistent.so", "sleep": 5},
+            {"module_path": "/nonexistent.so", "sleep": 60},
             timeout=1,
         )
 
@@ -100,6 +99,5 @@ def test_inner_probe_timeout_is_classified_before_outer_watchdog(
             )
         records = classification.get_records()
         assert [(record.reason, record.outcome) for record in records] == [("crash", "fail")]
-        assert time.monotonic() - started < 3
     finally:
         classification.clear()

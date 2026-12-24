@@ -5,8 +5,8 @@ Uses the raw PKCS#11 API via pkcs11_check.raw.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
-from typing import Any, NoReturn
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any, NamedTuple, NoReturn
 
 import pytest
 from cryptography.exceptions import InvalidSignature
@@ -137,6 +137,7 @@ from pkcs11_check.testcases.conftest import (
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
 )
+from pkcs11_check.testcases.security._leak_statistics import in_random_order
 
 pytestmark = pytest.mark.keymgmt
 
@@ -1277,6 +1278,56 @@ def _adopt_copy_or_skip(rs: Any, handle: int, *, label: str, expect: dict[str, A
         )
 
 
+class _GuessLeg(NamedTuple):
+    """One attempt to copy with a guess.
+
+    An ``exc`` of None means that it was accepted (with ``use`` carrying the material-use
+    evidence, None for refused legs); ``created`` carries the creation evidence (True proved
+    creation, False proved none, None a refused inventory), ``inventory_rv`` the inventory
+    refusal RV (None when the inventory succeeded), and ``delta`` the retained
+    after-minus-before handle set (empty when none or unproved).
+    """
+
+    exc: CkrAssertionError | None
+    use: GuessUseOutcome | None
+    created: bool | None
+    inventory_rv: int | None
+    delta: frozenset[int]
+
+    @property
+    def rv(self) -> int:
+        return int(CKR_OK) if self.exc is None else self.exc.rv
+
+
+type _GuessPair = tuple[
+    CkrAssertionError | None,
+    CkrAssertionError | None,
+    GuessUseOutcome | None,
+    GuessUseOutcome | None,
+    tuple[bool | None, bool | None],
+    tuple[int | None, int | None],
+    tuple[frozenset[int], frozenset[int]],
+]
+
+#: Attempts with each guess after the first two were not answered alike. A module that gives
+#: another answer by chance or in turns is then blamed in less than 1 of 10,000 runs, and one
+#: that always tells the guesses apart in every run.
+_GUESSES_AGAIN = 30
+
+
+def _guess_pair(correct: _GuessLeg, wrong: _GuessLeg) -> _GuessPair:
+    """The legs as :func:`judge_guess_confirm` takes them, one field after the other."""
+    return (
+        correct.exc,
+        wrong.exc,
+        correct.use,
+        wrong.use,
+        (correct.created, wrong.created),
+        (correct.inventory_rv, wrong.inventory_rv),
+        (correct.delta, wrong.delta),
+    )
+
+
 def _run_guess_legs(
     rs: Any,
     original: int,
@@ -1286,26 +1337,58 @@ def _run_guess_legs(
     preserves: Callable[[Any, int, bytes], GuessUseOutcome],
     *,
     label: str,
-) -> tuple[
-    CkrAssertionError | None,
-    CkrAssertionError | None,
-    GuessUseOutcome | None,
-    GuessUseOutcome | None,
-    tuple[bool | None, bool | None],
-    tuple[int | None, int | None],
-    tuple[frozenset[int], frozenset[int]],
-]:
-    """Run the correct/wrong guess legs for #55.1.
+) -> _GuessPair:
+    """Run the correct and the wrong guess leg for #55.1."""
+    correct, wrong = _guess_legs(rs, original, attr, guesses, baseline, preserves, label=label)
+    return _guess_pair(correct, wrong)
 
-    Returns ``(correct_exc, wrong_exc, correct_use, wrong_use, created,
-    inventory_rvs, deltas)`` where an ``exc`` of None means the leg accepted
-    (with ``use`` carrying the material-use evidence, None for refused
-    legs); ``created`` carries per-leg creation evidence (True proved
-    creation, False proved none, None a refused inventory),
-    ``inventory_rvs`` the inventory refusal RV per leg (None when the
-    inventory succeeded), and ``deltas`` the retained after-minus-before
-    handle set per leg (empty when none or unproved).
+
+def _ask_again(
+    rs: Any,
+    original: int,
+    attr: int,
+    guesses: tuple[bytes, bytes],
+    baseline: bytes,
+    preserves: Callable[[Any, int, bytes], GuessUseOutcome],
+    pair: _GuessPair,
+    *,
+    label: str,
+) -> tuple[_GuessPair, tuple[list[int], list[int]] | None]:
+    """When the legs were not answered alike, try each guess more often in a random order.
+
+    Returns the pair and the return values per guess, or None where the legs were alike. A
+    later leg takes the place of the first one when it proves a change or a created object.
     """
+    first = [_GuessLeg(*fields) for fields in zip(pair[:2], pair[2:4], *pair[4:], strict=True)]
+    if first[0].rv == first[1].rv:
+        return pair, None
+    order = in_random_order({0: _GUESSES_AGAIN, 1: _GUESSES_AGAIN})
+    again = _guess_legs(
+        rs, original, attr, [guesses[which] for which in order], baseline, preserves, label=label
+    )
+    legs = [[leg for which, leg in zip(order, again, strict=True) if which == n] for n in (0, 1)]
+    correct, wrong = (
+        next(
+            (leg for leg in later if leg.created or (leg.use and leg.use.preserved is False)),
+            earlier,
+        )
+        for earlier, later in zip(first, legs, strict=True)
+    )
+    rvs = tuple([leg.rv for leg in later] for later in legs)
+    return _guess_pair(correct, wrong), (rvs[0], rvs[1])
+
+
+def _guess_legs(
+    rs: Any,
+    original: int,
+    attr: int,
+    guesses: Sequence[bytes],
+    baseline: bytes,
+    preserves: Callable[[Any, int, bytes], GuessUseOutcome],
+    *,
+    label: str,
+) -> list[_GuessLeg]:
+    """Try to copy with each guess in turn."""
     excs: list[CkrAssertionError | None] = []
     uses: list[GuessUseOutcome | None] = []
     created: list[bool | None] = []
@@ -1398,12 +1481,10 @@ def _run_guess_legs(
         created.append(False)
         inventory_rvs.append(None)
         deltas.append(frozenset())
-    correct_exc, wrong_exc = excs
-    correct_use, wrong_use = uses
-    created_pair = (created[0], created[1])
-    inventory_pair = (inventory_rvs[0], inventory_rvs[1])
-    deltas_pair = (deltas[0], deltas[1])
-    return correct_exc, wrong_exc, correct_use, wrong_use, created_pair, inventory_pair, deltas_pair
+    return [
+        _GuessLeg(*fields)
+        for fields in zip(excs, uses, created, inventory_rvs, deltas, strict=True)
+    ]
 
 
 def _copy_unchanged_control_or_skip(
@@ -1704,15 +1785,10 @@ class TestCopyForbiddenMutation:
             _sealed_value_unreadable_or_skip(rs, original, label=label)
             baseline_ct = _encrypt_baseline_or_xfail(rs, original, label=label)
             _copy_unchanged_control_or_skip(rs, original, baseline_ct, label=label)
-            out = _run_guess_legs(
-                rs,
-                original,
-                CKA_VALUE,
-                (PROBE_ORIGINAL_VALUE, PROBE_INJECTED_VALUE),
-                baseline_ct,
-                _copy_preserves_aes_material,
-                label=label,
-            )
+            guesses = (PROBE_ORIGINAL_VALUE, PROBE_INJECTED_VALUE)
+            attempt = (rs, original, CKA_VALUE, guesses, baseline_ct, _copy_preserves_aes_material)
+            pair = _run_guess_legs(*attempt, label=label)
+            out, repeated = _ask_again(*attempt, pair, label=label)
             (
                 correct_exc,
                 wrong_exc,
@@ -1736,6 +1812,7 @@ class TestCopyForbiddenMutation:
                 inventory_rvs=inventory_rvs,
                 created_deltas=deltas,
                 third_outcome=third,
+                repeated=repeated,
                 expected_rvs=COPY_FORBIDDEN_REFUSE_RVS,
                 label=label,
                 operation="C_CopyObject",
@@ -1772,15 +1849,17 @@ class TestCopyForbiddenMutation:
             correct = components["d"]
             # XOR flips the low bit, so wrong != correct by construction.
             wrong = bytes([correct[0] ^ 0x01]) + correct[1:]
-            out = _run_guess_legs(
+            guesses = (correct, wrong)
+            attempt = (
                 rs,
                 sealed,
                 CKA_PRIVATE_EXPONENT,
-                (correct, wrong),
+                guesses,
                 baseline_sig,
                 _copy_preserves_rsa_material,
-                label=label,
             )
+            pair = _run_guess_legs(*attempt, label=label)
+            out, repeated = _ask_again(*attempt, pair, label=label)
             (
                 correct_exc,
                 wrong_exc,
@@ -1808,6 +1887,7 @@ class TestCopyForbiddenMutation:
                 inventory_rvs=inventory_rvs,
                 created_deltas=deltas,
                 third_outcome=third,
+                repeated=repeated,
                 expected_rvs=COPY_FORBIDDEN_REFUSE_RVS,
                 label=label,
                 operation="C_CopyObject",
