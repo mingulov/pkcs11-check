@@ -952,9 +952,10 @@ class TestECDSATimingBasic:
     ) -> None:
         """ECDSA P-256 signing should have low timing variance.
 
-        The five slowest signatures are left out, because a pause of the machine, the
-        network or the token would decide the result. The verdict still depends on the
-        machine: heavy load, which slows more of them, can cross the threshold.
+        Compares the middle half of the times with their median. A busy machine takes the
+        processor away for milliseconds in some calls, here in more than a tenth of them,
+        and mean and standard deviation then blame a correct module. Times that are far
+        off in fewer than a quarter of the calls are therefore not reported.
         """
         import time
 
@@ -985,31 +986,26 @@ class TestECDSATimingBasic:
 
             import statistics
 
-            left_out = 5
-            times = sorted(times)[:-left_out]
-            mean_t = statistics.mean(times)
-            stdev_t = statistics.stdev(times)
-            cv = stdev_t / mean_t if mean_t > 0 else 0
+            lower, usual, upper = statistics.quantiles(times, n=4)
+            spread = (upper - lower) / usual if usual > 0 else 0
 
-            # For very fast operations (<1ms), OS scheduling jitter dominates
-            # and CV can be high. This 100-sample CV heuristic is *informational
-            # only* -- a real Minerva-class leak (CVE-2019-13627, CVE-2023-6135)
-            # needs thousands of signatures + bimodal-distribution analysis. A
-            # high CV here is a flag for further investigation, not proof of a
-            # leak, so it must not gate the suite (catalog §F Timing tests).
-            if cv >= 1.0:
+            # This 100-sample heuristic is *informational only* -- a real Minerva-class
+            # leak (CVE-2019-13627, CVE-2023-6135) needs thousands of signatures +
+            # bimodal-distribution analysis. A wide spread here is a flag for further
+            # investigation, not proof of a leak, so it must not gate the suite
+            # (catalog §F Timing tests).
+            if spread >= 1.0:
                 from pkcs11_check.compliance import ComplianceLevel, note
 
                 note(
-                    f"ECDSA P-256 100-sample timing CV={cv:.3f} "
-                    f"(mean={mean_t * 1000:.2f}ms, stdev={stdev_t * 1000:.2f}ms, "
-                    f"without the {left_out} slowest) "
+                    f"ECDSA P-256 100-sample timing spread {spread:.3f} of the median "
+                    f"(quartiles {lower * 1000:.2f}ms, {usual * 1000:.2f}ms, "
+                    f"{upper * 1000:.2f}ms) "
                     "-- review with a full Minerva-style multi-thousand-sample "
                     "analysis to confirm or rule out a timing leak",
                     ComplianceLevel.NOT_RECOMMENDED,
-                    reference="CVE-2019-13627 / CVE-2023-6135 (Minerva). 100-"
-                    "sample CV is environment-sensitive (OS scheduling jitter "
-                    "alone can push CV past 1.0 on shared runners).",
+                    reference="CVE-2019-13627 / CVE-2023-6135 (Minerva). The spread of "
+                    "100 samples also depends on the environment.",
                 )
                 classify(
                     "honest_deviation",
@@ -1017,14 +1013,9 @@ class TestECDSATimingBasic:
                     label="ECDSA timing variance (Minerva sanity)",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
-                    summary=f"ECDSA timing CV={cv:.3f} -- informational, varies with machine "
-                    "load; needs deeper Minerva analysis to confirm a leak",
-                    detail={
-                        "channel": "timing",
-                        "cv": round(cv, 3),
-                        "samples": 100,
-                        "left_out": left_out,
-                    },
+                    summary=f"ECDSA timing spread {spread:.3f} of the median -- informational, "
+                    "varies with machine load; needs deeper Minerva analysis to confirm a leak",
+                    detail={"channel": "timing", "spread": round(spread, 3), "samples": 100},
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
