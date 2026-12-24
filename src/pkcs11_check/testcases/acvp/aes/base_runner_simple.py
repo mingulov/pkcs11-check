@@ -25,7 +25,7 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.rv import expect_rv, gives_no_reason, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
@@ -365,8 +365,13 @@ def reset_multipart_faults() -> None:
 
 
 def _note_multipart_fault(function: str, rv: int) -> None:
-    """Record an error of the module once. The chain goes on with single calls."""
-    if not is_refusal_without_a_reason(rv) or (function, rv) in _reported_multipart_faults:
+    """Record once an error that is no refusal of calls in several parts.
+
+    The operation was already running, so also a code that gives no reason is one. The chain
+    goes on with single calls.
+    """
+    fault = is_refusal_without_a_reason(rv) or gives_no_reason(rv)
+    if not fault or (function, rv) in _reported_multipart_faults:
         return
     _reported_multipart_faults.add((function, rv))
     label = f"{function} in a chain of AES calls"
@@ -376,7 +381,7 @@ def _note_multipart_fault(function: str, rv: int) -> None:
             label=label,
             operation=function,
             actual=rv,
-            summary=f"{label} returned {ckr_name(rv)}; single calls are used (reported once)",
+            summary=f"{label} returned {refusal_name(rv)}; single calls are used (reported once)",
         )
     )
 

@@ -57,6 +57,7 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
     expect_rv,
+    gives_no_reason,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
@@ -146,6 +147,7 @@ from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_aes_key_or_xfail,
     get_pin_bytes,
+    is_refusal_without_a_reason,
     negative_rv_record,
     reject_or_classify,
     skip_refused,
@@ -1183,11 +1185,18 @@ def _judge_cross_token_trace(trace: Any) -> None:
     if xfails:
         raise_for_record(xfails[0])
     if refused:
-        # Only defined refusals (standard or vendor) void into the skip;
-        # undefined RVs failed above.
+        # A code that can be about the search voids into the skip. The other codes are
+        # expected failures, and undefined RVs failed above.
         unobservable = "; ".join(f"{leg} ({ckr_name(by_name[leg])})" for leg in refused)
-        pytest.skip(
-            f"{label}: post-logout finds unobservable ({unobservable}); find-count leg untestable"
+        worst = max(
+            (by_name[leg] for leg in refused),
+            key=lambda rv: gives_no_reason(rv) or is_refusal_without_a_reason(rv),
+        )
+        skip_refused(
+            worst,
+            f"{label}: post-logout finds unobservable ({unobservable}); find-count leg untestable",
+            label=f"{label}: post-logout find",
+            operation="C_FindObjects",
         )
 
 

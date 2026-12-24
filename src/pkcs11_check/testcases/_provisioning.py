@@ -31,9 +31,11 @@ from pkcs11_check.raw.pack_mechanisms import mech_oaep, mech_rsa_aes_key_wrap
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
+    gives_no_reason,
     is_standard_ckr,
     is_vendor_defined_ckr,
     object_kind,
+    refusal_name,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_TYPE,
@@ -67,6 +69,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP_KWP,
     CKM_RSA_AES_KEY_WRAP,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
     CKM_SHA_1,
@@ -813,12 +816,22 @@ _RSA_SIZE_REFUSED: frozenset[int] = frozenset(
 )
 
 
-def _bootstrap_rsa_unwrap_key(rs: Any, start_bits: int) -> tuple[int, int, int] | None:
+#: What the bootstrap was refused: function, mechanism, code, and what it was for.
+_BootstrapRefusal = tuple[str, str | None, int, str]
+_RSA_BOOTSTRAP = "RSA wrapping key pair generation"
+
+
+def _bootstrap_rsa_unwrap_key(
+    rs: Any, start_bits: int, refusals: list[_BootstrapRefusal]
+) -> tuple[int, int, int] | None:
     """Generate an RSA wrap/unwrap keypair, escalating size if the provider refuses.
 
     Returns ``(pub_handle, priv_handle, bits)`` on success or ``None`` if every
     candidate size is refused by the provider.  An unexpected keygen CKR (not a
     size-refusal code) is re-raised immediately so it surfaces as a finding.
+    A code that gives no reason is added to ``refusals``, so it is named when no
+    other way works either: another size is worth a try, but nothing says that
+    the size was the reason.
     """
     from pkcs11_check.raw.recipes import gen_rsa_keypair
 
@@ -839,6 +852,9 @@ def _bootstrap_rsa_unwrap_key(rs: Any, start_bits: int) -> tuple[int, int, int] 
             return pub, priv, bits
         except CkrAssertionError as exc:
             if lists_refusal(exc.rv, _RSA_SIZE_REFUSED):
+                if gives_no_reason(exc.rv):
+                    mechanism = ckm_name(CKM_RSA_PKCS_KEY_PAIR_GEN)
+                    refusals.append(("C_GenerateKeyPair", mechanism, exc.rv, _RSA_BOOTSTRAP))
                 continue  # try a larger size
             raise  # an unexpected keygen error is a real finding
     return None
@@ -1230,7 +1246,7 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
     rsa_bootstrapped = False
     aes_bootstrapped = False
     trial_refusals: list[tuple[str, int, str, int]] = []
-    bootstrap_refusals: list[tuple[str, str | None, int, str]] = []
+    bootstrap_refusals: list[_BootstrapRefusal] = []
 
     for strategy in DEFAULT_STRATEGIES:
         if not strategy.usable(profile_for(rs)):
@@ -1241,7 +1257,7 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
         # ------------------------------------------------------------------
         if strategy.name in ("rsa_aes_key_wrap", "rsa_oaep") and not rsa_bootstrapped:
             rsa_bootstrapped = True
-            result = _bootstrap_rsa_unwrap_key(rs, start_bits)
+            result = _bootstrap_rsa_unwrap_key(rs, start_bits, bootstrap_refusals)
             if result is not None:
                 from pkcs11_check.raw.recipes import read_attributes
 
@@ -1415,16 +1431,19 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
         )
         if bootstrap_refusals:
             bootstrap_attempts = ", ".join(
-                f"{label}:{ckr_name(rv)}"
-                for _operation, _mechanism, rv, label in bootstrap_refusals
+                dict.fromkeys(
+                    f"{label}:{refusal_name(rv)}"
+                    for _operation, _mechanism, rv, label in bootstrap_refusals
+                )
             )
             attempts = (
                 f"{attempts}; bootstrap: {bootstrap_attempts}" if attempts else bootstrap_attempts
             )
+        which = "RSA" if refusal_label == _RSA_BOOTSTRAP else "AES-KWP"
         summary = (
             f"Every advertised provisioning unwrap trial was refused ({attempts})"
             if trial_refusals
-            else f"AES-KWP bootstrap was refused ({attempts})"
+            else f"{which} bootstrap was refused ({attempts})"
         )
         classify(
             "not_operational",
@@ -1446,12 +1465,14 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
                 ]
                 + [
                     {
-                        "strategy": "aes_kwp_bootstrap",
+                        "strategy": (
+                            "rsa_bootstrap" if label == _RSA_BOOTSTRAP else "aes_kwp_bootstrap"
+                        ),
                         "operation": bootstrap_operation,
                         "mechanism": bootstrap_mechanism,
                         "ckr": ckr_name(bootstrap_rv),
                     }
-                    for bootstrap_operation, bootstrap_mechanism, bootstrap_rv, _label in (
+                    for bootstrap_operation, bootstrap_mechanism, bootstrap_rv, label in (
                         bootstrap_refusals
                     )
                 ],
