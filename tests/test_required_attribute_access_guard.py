@@ -1051,30 +1051,31 @@ def _all_parse_without_diagnostics(paths: list[Path]) -> bool:
     return True
 
 
-_PlainScan = Callable[[list[Path]], list[Violation]]
+_PlainScan = Callable[[list[Path]], tuple[list[Violation], dict[str, int]]]
 
 
 @pytest.fixture(scope="module")
 def _shared_plain_scan() -> _PlainScan:
-    """One stable-tree observation for the two identical unconfigured scans.
+    """One stable-tree observation, with what it covered, for the three checks below.
 
-    The sorting/provenance check and the zero-violation gate ask the same
-    plain ``analyze_paths(paths)`` question, so the second reuses the first's
-    answer when the tree stamp matches and everything still parses cleanly.
-    The ``coverage=`` canary below never uses this fixture: it must keep
-    probing the analyzer independently.
+    The sorting/provenance check, the zero-violation gate and the coverage canary
+    judge the same ``analyze_paths(paths, coverage=...)`` run, so the canary speaks
+    about the very run that found no violations. A later caller reuses it when the
+    tree stamp matches and everything still parses cleanly.
     """
-    prior: tuple[_SourceStamp, list[Violation]] | None = None
+    prior: tuple[_SourceStamp, list[Violation], dict[str, int]] | None = None
 
-    def scan(paths: list[Path]) -> list[Violation]:
+    def scan(paths: list[Path]) -> tuple[list[Violation], dict[str, int]]:
         nonlocal prior
         stamp = _stamp_sources(paths)
         if prior is not None and prior[0] == stamp and _all_parse_without_diagnostics(paths):
-            return prior[1].copy()
-        observed = analyze_paths(paths)
+            return prior[1].copy(), prior[2].copy()
+        coverage: dict[str, int] = {}
+        observed = analyze_paths(paths, coverage=coverage)
         # Retain only a stamp-stable observation, never a mid-edit one.
-        prior = (stamp, observed.copy()) if stamp == _stamp_sources(paths) else None
-        return observed
+        unchanged = stamp == _stamp_sources(paths)
+        prior = (stamp, observed.copy(), coverage.copy()) if unchanged else None
+        return observed, coverage
 
     return scan
 
@@ -1089,7 +1090,7 @@ def test_all_testcase_sources_are_analyzable(_shared_plain_scan: _PlainScan) -> 
     source_files = sorted(testcase_root.rglob("*.py"))
 
     assert source_files
-    violations = _shared_plain_scan(source_files)
+    violations, _ = _shared_plain_scan(source_files)
 
     assert violations == sorted(violations)
     assert all(violation.path in {str(path) for path in source_files} for violation in violations)
@@ -1111,7 +1112,7 @@ def test_all_testcase_sources_have_zero_attribute_access_violations(
     source_files = sorted(testcase_root.rglob("*.py"))
 
     assert source_files
-    violations = _shared_plain_scan(source_files)
+    violations, _ = _shared_plain_scan(source_files)
 
     if violations:
         details = "\n".join(
@@ -1126,7 +1127,9 @@ def test_all_testcase_sources_have_zero_attribute_access_violations(
 
 
 @pytest.mark.timeout(300)
-def test_all_testcase_sources_are_fully_covered_by_analysis() -> None:
+def test_all_testcase_sources_are_fully_covered_by_analysis(
+    _shared_plain_scan: _PlainScan,
+) -> None:
     """Canary for the zero-violation gate above: it must fail *because there are no
     violations*, not because a regression scoped to real-file discovery/analysis --
     an ``rglob`` exclusion, a size-cap early-out, a path filter -- silently analyzed
@@ -1148,8 +1151,7 @@ def test_all_testcase_sources_are_fully_covered_by_analysis() -> None:
     assert source_files
     expected_lengths = {str(path): len(path.read_text(encoding="utf-8")) for path in source_files}
 
-    coverage: dict[str, int] = {}
-    analyze_paths(source_files, coverage=coverage)
+    _, coverage = _shared_plain_scan(source_files)
 
     missing = sorted(set(expected_lengths) - set(coverage))
     assert not missing, (

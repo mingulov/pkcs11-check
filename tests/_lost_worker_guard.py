@@ -17,16 +17,18 @@ inert without xdist.
 
 from __future__ import annotations
 
-import faulthandler
 import os
 import sys
 import tempfile
+import threading
 import traceback
 from collections.abc import Generator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+
+from tests._stack_dump import format_stacks
 
 if TYPE_CHECKING:
     from _pytest.terminal import TerminalReporter
@@ -123,8 +125,17 @@ def _explain_a_bad_exit(config: Any) -> None:
         traceback.print_exception(kind, error, trace, file=report)
         report.flush()
 
+    def slow() -> None:
+        report.write(f"still running {_SLOW_EXIT} s after the closing hooks:\n{format_stacks()}")
+        report.flush()
+
     sys.excepthook = write
-    faulthandler.dump_traceback_later(_SLOW_EXIT, file=report)
+    # A Python thread holds the GIL while it reads the frames; the watchdog of faulthandler
+    # does not, and can crash a worker that would have ended well. A daemon thread no longer
+    # runs once the interpreter is finalizing, so a hang there prints nothing.
+    timer = threading.Timer(_SLOW_EXIT, slow)
+    timer.daemon = True
+    timer.start()
 
 
 def _leave_worker(config: Any) -> None:
