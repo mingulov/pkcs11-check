@@ -90,8 +90,9 @@ the evidence through resume and merge, which exit `1` the same way.
   The durable `escalated` trigger remains a resume-control marker, but its crash/timeout
   return code is reflected as `crashed`/`timeout` (with a corresponding count) in grouped JSON
   and JUnit output, even when its per-test children passed.
-  `returncode < 0`
-  means the unit's subprocess died on a signal (a crash finding).
+  A unit whose subprocess died on a signal is `crashed`; on POSIX its
+  `returncode` is then the signal number as a positive value (`11` for SIGSEGV),
+  so the sign does not tell a signal from an exit code. Read `status`.
 - For runs executed under `--selection-manifest`, `results.json` emits top-level `selection`
   repeating the validated canonical manifest (`schema`, `plan_id`, `batch_id`, `source`,
   `source_collection_count`, `source_collection_sha256`, `nodeids`), and annotates the selected
