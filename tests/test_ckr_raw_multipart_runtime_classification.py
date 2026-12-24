@@ -35,8 +35,8 @@ def _cfg() -> Any:
     return type("Cfg", (), {"module": "x", "pin": None})()
 
 
-def _patch(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
-    out = f"CKR:0x{int(rv):08x}\nOK"
+def _patch(monkeypatch: pytest.MonkeyPatch, rv: int, out: str = "") -> None:
+    out = out or f"CKR:0x{int(rv):08x}\nOK"
     monkeypatch.setattr(
         trm,
         "run_probe",
@@ -86,3 +86,29 @@ def test_a_function_that_the_probe_just_used_is_not_missing(
     _patch(monkeypatch, int(CKR_FUNCTION_NOT_SUPPORTED))
     test = getattr(trm.TestUpdateAfterFinal(), f"test_{name}_update_after_final")
     assert_xfails(test, _cfg())
+
+
+@pytest.mark.parametrize("name", ["Digest", "Encrypt"])
+@pytest.mark.parametrize(
+    ("step", "rv", "worked", "skipped"),
+    [
+        ("Update", CKR_FUNCTION_NOT_SUPPORTED, False, True),
+        ("Update", CKR_FUNCTION_NOT_SUPPORTED, True, False),
+        ("Update", CKR_FUNCTION_FAILED, False, False),
+        ("Init", CKR_FUNCTION_NOT_SUPPORTED, False, False),
+    ],
+)
+def test_the_setup_needs_the_function_under_test(
+    monkeypatch: pytest.MonkeyPatch, name: str, step: str, rv: int, worked: bool, skipped: bool
+) -> None:
+    """Only a missing function is a skip: the setup is a right request."""
+    accepted = {(f"C_{name}Update", None)} if worked else set()
+    monkeypatch.setattr(_well_formed, "ever_accepted", accepted)
+    judge = trm.assert_ckr_subprocess_ok
+    _patch(monkeypatch, 0, out=f"SETUP_REFUSED:C_{name}{step}:0x{int(rv):x}")
+    monkeypatch.setattr(trm, "assert_ckr_subprocess_ok", judge)
+    test = getattr(trm.TestUpdateAfterFinal(), f"test_{name.lower()}_update_after_final")
+    if skipped:
+        assert_skips(test, _cfg(), match=f"C_{name}Update is not supported by the module")
+    else:
+        assert_xfails(test, _cfg())
