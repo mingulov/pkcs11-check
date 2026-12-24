@@ -140,6 +140,20 @@ def _run(out: Path, units: list[str], workers: int = 0, **more: Any) -> tuple[in
     return code, shown.getvalue()
 
 
+def _run_plain(out: Path, *units: str) -> None:
+    """Run ``units`` in one process, as ``--isolation none`` does."""
+    out.mkdir()
+    log = out / "report.jsonl"
+    subprocess.run(
+        [sys.executable, "-m", "pytest", *_ARGS, f"--report-log={log}", *units],
+        cwd=out.parent,
+        capture_output=True,
+        check=False,
+        timeout=240,
+    )
+    postprocess_jsonl_to_unified(log, out / "results.json")
+
+
 def _load(path: Path) -> dict[str, Any]:
     loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return loaded
@@ -273,16 +287,7 @@ def test_merged_shards_say_the_same(
     for number, unit in reversed(list(enumerate(units))):
         out = tmp_path / f"shard{number}"
         if plain and number != 2:  # one process does not survive a crash
-            out.mkdir()
-            log = out / "report.jsonl"
-            subprocess.run(
-                [sys.executable, "-m", "pytest", *_ARGS, f"--report-log={log}", unit],
-                cwd=tmp_path,
-                capture_output=True,
-                check=False,
-                timeout=240,
-            )
-            postprocess_jsonl_to_unified(log, out / "results.json")
+            _run_plain(out, unit)
         else:
             assert _run(out, [unit])[0] == (1 if number in (0, 1, 2) else 0)
         reports.append(out / "report.jsonl")

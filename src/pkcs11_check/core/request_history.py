@@ -4,9 +4,8 @@ A module that accepted a request once and refuses the same one later contradicts
 test file runs in its own process, and with several workers on another token and at the same
 time as others. So a process judges by what it saw itself, and notes in its report log what it
 saw accepted and which of its verdicts rest on "nobody had this accepted" (`raw.rv`). This
-module compares the notes when all files are done, in the order of the files, whichever process
-came first in time. Runs with and without workers and merged shards therefore get the same
-verdicts, without another call to the module.
+module compares the notes when all files are done, in the order of the files and of the tests in
+them, whichever process came first in time. It makes no call to the module.
 """
 
 from __future__ import annotations
@@ -25,7 +24,7 @@ from pkcs11_check.core._report_records import (
     _report_record_cache_path,
 )
 from pkcs11_check.core._run_state import FileRunState
-from pkcs11_check.core._run_units import _flatten_longrepr_detail
+from pkcs11_check.core._run_units import _flatten_longrepr_detail, _unit_file_key
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import iter_report_log_records, parse_report_log_line
 from pkcs11_check.raw.rv import (
@@ -43,24 +42,67 @@ _TEST = b'"$report_type": "TestReport"'
 _XFAILED = "_pytest.outcomes.XFailed: "
 
 
+type _Key = tuple[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _Note:
+    """One request that a test had accepted, or that its verdict assumes nobody had accepted."""
+
+    nodeid: str
+    #: Where the test is in its file: its index, after that of its class. None if not known.
+    place: tuple[int, ...] | None
+    process: _Process
+
+    @property
+    def file(self) -> tuple[Any, ...]:
+        """The test file, for the order in which one run would take the files."""
+        if self.process.file is not None:
+            return (self.process.file,)
+        return _file_parts(self.nodeid) or _file_parts(self.process.target)
+
+    @property
+    def order(self) -> tuple[Any, ...]:
+        return (self.file, self.place is None, self.place or ())
+
+    def is_before(self, other: _Note) -> bool:
+        """Whether one run in the normal order has this one first, as far as that is known."""
+        here, there = self.file, other.file
+        if here != there:  # but it can be one file, seen from two folders
+            return here < there and not _is_tail(here, there)
+        if self.place is None or other.place is None:
+            return False
+        if self.place != other.place:
+            return self.place < other.place
+        # A test that was run again after its process died. Two shards say nothing about that.
+        first, second = self.process, other.process
+        return first.run == second.run and first.number < second.number
+
+
 @dataclass
 class _Process:
     """The notes of one test process."""
 
     log: Path
     number: int
+    #: The number of the log. Only its own processes are in the order in which they ran.
+    run: int = 0
+    #: The place of the test file in the run, if one run had the file.
+    file: int | None = None
     target: str = ""
     worker: str = ""
     #: Each kind with the first test that had it accepted.
-    first: dict[tuple[str, str], str] = field(default_factory=dict)
-    #: Each test with the kinds that its verdict assumes nobody had accepted.
-    relied: list[tuple[str, str, str]] = field(default_factory=list)
+    first: dict[_Key, _Note] = field(default_factory=dict)
+    relied: list[tuple[_Key, _Note]] = field(default_factory=list)
 
-    @property
-    def file(self) -> tuple[str, ...]:
-        """The test file, for the order in which one run would take the files."""
-        nodeid = next(iter(self.first.values()), None) or (self.relied or [("", "", "")])[0][2]
-        return PurePosixPath(nodeid.partition("::")[0] or self.target).parts
+
+def _file_parts(name: str) -> tuple[str, ...]:
+    return PurePosixPath(testcases_tail(name).partition("::")[0]).parts
+
+
+def _is_tail(one: Sequence[Any], other: Sequence[Any]) -> bool:
+    """Whether the shorter one of two paths is the end of the longer one."""
+    return all(a == b for a, b in zip(reversed(one), reversed(other), strict=False))
 
 
 @dataclass(frozen=True)
@@ -97,42 +139,53 @@ def corrected_outcome(outcome: str | None, phases: Collection[str]) -> str | Non
     return "failed" if set(phases) == {"call"} else "error"
 
 
-def _processes(log: Path) -> Iterator[_Process]:
+def _processes(log: Path, run: int = 0, file: int | None = None) -> Iterator[_Process]:
     """The notes in ``log``. Only the lines that matter are parsed: a log can be very large."""
-    process = _Process(log, 0)
+    process = _Process(log, 0, run, file)
     with log.open("rb") as lines:
         for line in lines:
             if _START in line:
                 yield process
-                process = _Process(log, process.number + 1)
+                process = _Process(log, process.number + 1, run, file)
             elif _UNIT in line and not process.target:
                 process.target = str((parse_report_log_line(line) or {}).get("target") or "")
             elif _REQUEST in line and (note := parse_report_log_line(line)) is not None:
-                nodeid = str(note.get("nodeid") or "")
+                place = note.get("place")
+                known = isinstance(place, list) and all(isinstance(each, int) for each in place)
+                here = _Note(
+                    str(note.get("nodeid") or ""),
+                    tuple(place) if known and place else None,
+                    process,
+                )
                 process.worker = str(note.get("worker") or "")
                 for name in (ACCEPTED, OBJECT_TAKEN):
                     if name in note:
-                        process.first.setdefault((name, str(note[name])), nodeid)
+                        process.first.setdefault((name, str(note[name])), here)
                 for name, of in ((ASSUMED_NEW, ACCEPTED), (OBJECT_REFUSED, OBJECT_TAKEN)):
                     if name in note:
-                        process.relied.append((of, str(note[name]), nodeid))
+                        process.relied.append(((of, str(note[name])), here))
     yield process
 
 
 def _compare(processes: Iterable[_Process]) -> dict[Path, _Changes]:
-    """The results to change, by log and by number of the process. ``processes`` is in order."""
-    earlier: dict[tuple[str, str], tuple[str, str]] = {}
-    changes: dict[Path, _Changes] = {}
+    """The results to change, by log and by number of the process."""
+    earliest: dict[_Key, _Note] = {}
+    relied: list[tuple[_Key, _Note]] = []
     for process in processes:
-        for name, kind, nodeid in process.relied:
-            if (known := earlier.get((name, kind))) is None:
-                continue
-            found = changes.setdefault(process.log, {})
-            place, fails = (process.number, nodeid), name == ACCEPTED
-            if place not in found or (fails and not found[place].fails):
-                found[place] = Change(nodeid, known[0], fails, (process.worker, known[1]))
-        for key, nodeid in process.first.items():
-            earlier.setdefault(key, (nodeid, process.worker))
+        for key, note in process.first.items():
+            if key not in earliest or note.order < earliest[key].order:
+                earliest[key] = note
+        relied += process.relied
+        process.first, process.relied = {}, []
+    changes: dict[Path, _Changes] = {}
+    for key, note in relied:
+        if (known := earliest.get(key)) is None or not known.is_before(note):
+            continue
+        found = changes.setdefault(note.process.log, {})
+        place, fails = (note.process.number, note.nodeid), key[0] == ACCEPTED
+        if place not in found or (fails and not found[place].fails):
+            workers = (note.process.worker, known.process.worker)
+            found[place] = Change(note.nodeid, known.nodeid, fails, workers)
     return changes
 
 
@@ -215,7 +268,15 @@ def _rewrite(log: Path, target: Path, changes: _Changes) -> list[tuple[str, Chan
 def settle_run(state_file: Path, state: FileRunState) -> list[Change]:
     """Correct the results of a finished run, before its reports are written from them."""
     units = {_report_record_cache_path(state_file, unit): unit for unit in state.units}
-    found = _compare(p for log in units if log.is_file() for p in _processes(log))
+    files: dict[str, int] = {}
+    for unit in state.units:
+        files.setdefault(_unit_file_key(unit), len(files))
+    found = _compare(
+        process
+        for run, (log, unit) in enumerate(units.items())
+        if log.is_file()
+        for process in _processes(log, run, files[_unit_file_key(unit)])
+    )
     done: list[Change] = []
     for log, changes in found.items():
         of_unit = [change for _unit, change in _rewrite(log, log, changes)]
@@ -244,8 +305,12 @@ def settle_shards(
     A report that changes is written anew in ``folder``. Returns the reports to use, the
     changes, and a warning for everything that could not be corrected.
     """
-    notes = [p for log in reports if log.is_file() for p in _processes(log)]
-    found = _compare(sorted(notes, key=lambda process: process.file))
+    found = _compare(
+        process
+        for run, log in enumerate(reports)
+        if log.is_file()
+        for process in _processes(log, run)
+    )
     done: list[Change] = []
     warnings: list[str] = []
     paths = list(reports)
@@ -313,7 +378,7 @@ class _Units:
                 found = [
                     each
                     for its, each in self._by_file.get((parts[-1], wanted), ())
-                    if all(a == b for a, b in zip(reversed(its), reversed(parts), strict=False))
+                    if _is_tail(its, parts)
                 ]
                 if found:
                     return found[0] if len(found) == 1 else None

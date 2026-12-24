@@ -7,7 +7,7 @@ import json
 import os
 import threading
 from collections.abc import Callable
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from . import metadata_std
 from .extensions import lookup_symbol_name
@@ -173,7 +173,7 @@ class _RequestLog:
     at the end, in the order of the files.
     """
 
-    def __init__(self, write: Callable[[dict[str, str]], object], worker: str) -> None:
+    def __init__(self, write: Callable[[dict[str, Any]], object], worker: str) -> None:
         self._write = write
         self._worker = {"worker": worker} if worker else {}
         self._lock = threading.Lock()
@@ -210,7 +210,7 @@ OBJECT_REFUSED = "object_refused"
 _request_log: _RequestLog | None = None
 
 
-def share_requests(write: Callable[[dict[str, str]], object] | None, worker: str = "") -> None:
+def share_requests(write: Callable[[dict[str, Any]], object] | None, worker: str = "") -> None:
     """Give what the later files of the run need to ``write``, one record at a time."""
     global _request_log
     _request_log = None if write is None else _RequestLog(write, worker)

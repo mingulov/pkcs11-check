@@ -47,7 +47,7 @@ def test_vector(vec_id, thing, p11_vector):
 
 
 def _merge(
-    env: dict[str, Path], files: dict[str, str], *more: str, isolation: str = "file"
+    env: dict[str, Path], files: dict[str, str], *more: str, isolation: str = "file", code: int = 1
 ) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, dict[str, Any]], list[dict[str, str]]]:
     """Run ``files`` as two shards, and merge them.
 
@@ -81,7 +81,7 @@ def _merge(
     out = root / "out"
     args = ["merge-shards", "--plan", plan, *map(str, shards), "--case-junit", "-o", str(out)]
     result = CLI.invoke(app, [*args, *more])
-    assert result.exit_code == 1, (result.exception, result.output)
+    assert result.exit_code == code, (result.exception, result.output)
     assert {path: path.read_bytes() for path in before} == before, "the shards stay as they are"
 
     results = _load(out / "results.json")
@@ -150,6 +150,21 @@ def test_a_contradicted_vector_is_not_a_positive_check(
     assert coverage["positive_checks"] == 1 and coverage["without_checks"] == ["test_v.py"]
     assert coverage["status"] == "findings" and not coverage["fully_checked"]
     assert block["vector_requirement"]["satisfied"] is False
+
+
+@pytest.mark.parametrize("isolation", ["file", "test"])
+@pytest.mark.parametrize("first", [True, False], ids=["accepted-first", "accepted-last"])
+def test_a_file_split_between_two_shards_is_judged_in_its_order(
+    arithmetic: dict[str, Path], isolation: str, first: bool
+) -> None:
+    names = ["a0", "p0", "p1", "p2"] if first else ["p0", "p1", "p2", "a0"]
+    files = {"test_v.py": _VECTORS.format(names=names)}
+    results, _shown, rows, ledgers = _merge(arithmetic, files, isolation=isolation, code=int(first))
+    assert all(ledgers), "each shard has a part of the file"
+    assert results["summary"]["failed"] == (3 if first else 0)
+    states = {name: rows[name]["state"] for name in names}
+    refused = "failed" if first else "checked"
+    assert states == dict.fromkeys(names, refused) | {"a0": "checked"}
 
 
 def test_files_with_the_same_name_are_told_apart(arithmetic: dict[str, Path]) -> None:
