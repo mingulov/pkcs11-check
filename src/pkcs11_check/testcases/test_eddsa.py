@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._ec_export import RawECPointFamily, read_raw_ec_point_or_xfail
 from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import (
@@ -79,6 +80,13 @@ def _verify_eddsa_params(rs: Any, pub: int, data: bytes, sig: bytes, mech_param:
     try:
         return verify_single(rs.raw, rs.sh, pub, CKM_EDDSA, data, sig, mech_param=mech_param)
     except CkrAssertionError as exc:
+        classify_rv_validity_or_none(
+            exc.rv,
+            label="EdDSA verify",
+            operation=exc.operation or "C_Verify",
+            kind="crypto",
+            mechanism="CKM_EDDSA",
+        )
         xfail_if_known_ckr(exc, _EDDSA_RUNTIME_REJECT_RVS, "advertised EdDSA verify rejected")
     raise
 

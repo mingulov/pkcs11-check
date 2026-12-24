@@ -11,7 +11,13 @@ from collections.abc import Sequence
 import pytest
 
 from pkcs11_check.classification import fail_as, raise_for_record, record_as, xfail_as
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_refusal, refusal_name
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_refusal,
+    is_vendor_defined_ckr,
+    refusal_name,
+)
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_INVALID,
@@ -294,18 +300,18 @@ def child_setup_reject_known(
     """Classify a setup reject inside a crash-isolated child script.
 
     If ``exc`` matches one of ``known_ckrs`` (a clean, advertised-but-not-
-    operational reject), emit a ``SETUP_XFAIL`` marker on stdout and return True
-    so the caller can stop the probe cleanly; the parent's
-    ``assert_subprocess_no_crash`` turns the marker into a classified
+    operational reject) or carries a vendor-defined code, emit a ``SETUP_XFAIL``
+    marker on stdout and return True so the caller can stop the probe cleanly; the
+    parent's ``assert_subprocess_no_crash`` turns the marker into a classified
     ``not_operational`` xfail.
     Otherwise return False so the caller re-raises -- an unexpected error or
     crash must still surface, never be hidden by the setup guard.
     """
     from pkcs11_check.testcases.conftest import is_known_error
 
-    if is_known_error(exc, known_ckrs):
-        rv = getattr(exc, "rv", None)
-        detail = ckr_name(rv) if rv is not None else str(exc)
+    rv = getattr(exc, "rv", None)
+    if is_known_error(exc, known_ckrs) or (rv is not None and is_vendor_defined_ckr(rv)):
+        detail = refusal_name(rv) if rv is not None else str(exc)
         print(f"{SETUP_XFAIL_PREFIX}{purpose}: {detail}", flush=True)
         return True
     return False

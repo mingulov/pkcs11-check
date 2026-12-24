@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 
 # CK_RVs that mean the module CANNOT run C_Verify for this (mechanism, key) at
@@ -146,6 +147,10 @@ def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
             _fail_signature_before_delivery(exc, label, "C_VerifyUpdate")
         # An unknown or unowned phase must never be read as a clean rejection.
         raise exc
+    if isinstance(exc, CkrAssertionError):
+        classify_rv_validity_or_none(
+            exc.rv, label=label, operation=exc.operation or "C_Verify", kind="crypto"
+        )
     xfail_if_known_ckr(
         exc,
         NON_CLEAN_SIGNATURE_REJECT_RVS,
