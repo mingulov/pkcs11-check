@@ -49,7 +49,12 @@ from pkcs11_check.raw.types_std import (
     CKM_CHACHA20_KEY_GEN,
     CKR_OK,
 )
-from pkcs11_check.testcases._probes._emit import cleanup_guard, emit_harness_error, emit_setup_xfail
+from pkcs11_check.testcases._probes._emit import (
+    cleanup_guard,
+    emit_harness_error,
+    emit_setup_xfail,
+    note_large_request,
+)
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases.conftest import AES_KEYGEN_RUNTIME_REJECT_RVS
 from pkcs11_check.testcases.security._boundary_values import OVERSIZE_WRITE_LEN, PROBE_OFFSET
@@ -152,6 +157,7 @@ def _demand_zero_pair() -> tuple[mmap.mmap, mmap.mmap]:
         in_mm.close()
         print(f"SETUP_XFAIL:demand-zero output mmap failed: {exc}")
         raise _SetupXfailError() from exc
+    note_large_request()
     return in_mm, out_mm
 
 
