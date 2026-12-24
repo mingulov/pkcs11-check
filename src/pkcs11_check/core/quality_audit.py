@@ -16,7 +16,7 @@ from pkcs11_check.core.report_log import (
     first_claimed_op,
     map_report_outcome,
 )
-from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS, coverage_gap
 
 # A claimed operation (e.g. "C_Decrypt") is productively satisfied by any function in its
 # family, so a multipart test that runs C_DecryptUpdate still counts. Ops not listed map to
@@ -471,6 +471,11 @@ def build_quality_audit(
         coverage_map,
         selected_mechanisms,
     )
+    if gap := coverage_gap(coverage_map):
+        warnings.append(
+            f"INCOMPLETE MECHANISM COVERAGE: {gap}; a mechanism or function without a recorded "
+            "call can have been called"
+        )
     if mechanism_warning:
         warnings.append(mechanism_warning)
 
@@ -541,10 +546,16 @@ def compare_mechanism_coverage_states(
         if lost:
             lost_by_state[state] = lost
 
+    gaps = {
+        side: gap
+        for side, coverage in (("baseline", baseline), ("candidate", candidate))
+        if (gap := coverage_gap(coverage))
+    }
     return {
         "has_loss": bool(lost_by_state),
         "states_compared": states_compared,
         "lost_by_state": lost_by_state,
+        **({"incomplete": gaps} if gaps else {}),
     }
 
 
@@ -1195,6 +1206,9 @@ def _collect_mechanism_findings(
     state_names = _mechanism_state_name_sets(mechanism_coverage)
     available_names = state_names["advertised"]
     invoked_names = state_names["invoked"]
+    if coverage_gap(coverage):
+        # Nobody knows what the lost processes called.
+        state_names["not_invoked"] = set()
 
     selected_to_scenarios: dict[str, list[str]] = defaultdict(list)
     for scenario, selected in selected_mechanisms_by_scenario.items():
@@ -1215,6 +1229,8 @@ def _collect_mechanism_findings(
             selected_scenarios=scenarios,
             advertised_names=available_names,
         )
+        if status in ("not_invoked", "selected_but_not_invoked") and coverage_gap(coverage):
+            status = "unknown"
         findings.append(
             {
                 "mechanism": mechanism,

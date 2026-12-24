@@ -26,6 +26,7 @@ from pkcs11_check.core.characterization.codec import (
     canonical,
     decode,
     open_regular,
+    require,
 )
 from pkcs11_check.core.characterization.discovery import DISCOVERY_RECORD, valid_discovery_record
 from pkcs11_check.core.characterization.fields import (
@@ -51,6 +52,7 @@ from pkcs11_check.core.characterization.observation import (
     valid_observation,
 )
 from pkcs11_check.core.characterization.profile_selection import profile_node
+from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
@@ -260,6 +262,7 @@ class _Read:
     size: int = 0
     sha: Any = field(default_factory=hashlib.sha256)
     malformed: int = 0
+    native: int = 0  # records with a type, as every record of a report log has
 
     def records(self, f: BinaryIO) -> Iterator[tuple[int, dict[str, Any] | None]]:
         for number in count(1):
@@ -279,10 +282,13 @@ class _Read:
             if not block.strip():
                 continue
             try:
-                yield number, decode(block)
+                row = decode(block)
             except ProfileError:
                 self.malformed += 1
                 yield number, None
+                continue
+            self.native += isinstance(row.get("$report_type"), str)
+            yield number, row
 
 
 def profile_report(
@@ -314,6 +320,7 @@ def profile_report(
     has_advertisement = False
     pending: dict[str, _Attempt] = {}
     finished: list[dict[str, Any]] = []
+    ended_early: list[dict[str, Any]] = []
 
     def boundary() -> None:
         nonlocal segment
@@ -367,6 +374,17 @@ def profile_report(
                 marker_pending = False
                 scope_active = kind == "SessionStart"
                 continue
+            if kind in ("TimeoutExpired", CUT_OFF_TYPE):
+                running = row.get("nodeid")
+                ended = {
+                    "node": normalize_nodeid(running) if isinstance(running, str) else None,
+                    "timeout": kind == "TimeoutExpired",
+                    "segment": segment,
+                }
+                # After a timeout that the process recorded, its parent records the end as well.
+                timed_out = {**ended, "timeout": True, "segment": segment - 1}
+                if kind == "TimeoutExpired" or ended_early[-1:] != [timed_out]:
+                    ended_early.append(ended)
             if isinstance(kind, str) and kind in _LIFECYCLE:
                 lifecycle[kind] += 1
                 if kind == "HarnessError":
@@ -597,6 +615,11 @@ def profile_report(
                 finished.append(pending.pop(node).as_record())
     boundary()
 
+    require(
+        bool(reader.native),
+        "No record of a report log in this file. Use the report.jsonl of a run.",
+    )
+
     # Only an inventory recorded in the claim's own session scope can disprove it; another
     # shard's or session's inventory says nothing about this slot.
     names = sorted(advertised) if has_advertisement else None
@@ -641,6 +664,7 @@ def profile_report(
             "session_complete": completion.complete,
             "phase_binding": "call-only" if merged_unbound else "recorded-segment",
             "lifecycle_records": dict(sorted(lifecycle.items())),
+            "ended_early": [{"node": e["node"], "timeout": e["timeout"]} for e in ended_early],
         },
         "attempts": finished,
         "not_seen": sorted(planned - seen),

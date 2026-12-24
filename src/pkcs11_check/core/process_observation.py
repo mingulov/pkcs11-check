@@ -11,7 +11,9 @@ from contextvars import ContextVar
 from typing import Any
 
 from pkcs11_check.core.crash_codes import (
+    EXTERNAL_KILL_SIGNALS,
     ctypes_access_violation_from_stderr,
+    is_external_kill,
     is_windows_crash_code,
 )
 
@@ -50,7 +52,10 @@ def termination_from_returncode(
     external_kill: bool = False,
     stderr: str | None = None,
 ) -> dict[str, object]:
-    """Normalize a subprocess return code without discarding its raw value."""
+    """Normalize a subprocess return code without discarding its raw value.
+
+    ``timed_out`` says that the kill was our own.
+    """
     termination: dict[str, object] = {
         "kind": "unknown",
         "raw_code": returncode,
@@ -59,8 +64,9 @@ def termination_from_returncode(
     }
     if timed_out:
         termination["kind"] = "timeout"
-    elif external_kill:
+    elif external_kill or ((platform or sys.platform) != "win32" and is_external_kill(returncode)):
         termination["kind"] = "external-kill"
+        termination["signal_name"] = EXTERNAL_KILL_SIGNALS.get(-(returncode or 0))
     elif returncode is None:
         pass
     elif (platform or sys.platform) == "win32" and is_windows_crash_code(returncode):

@@ -177,7 +177,7 @@ def check_protocol(
         and terminal is None
     )
     interrupted_after_prefix = prefix_is_valid and (
-        explicit_harness or termination_kind in {"signal", "exception", "timeout"}
+        explicit_harness or termination_kind in {"signal", "external-kill", "exception", "timeout"}
     )
     if results and len(results) > len(expected_phases):
         protocol_error = protocol_error or "wrong_result_cardinality"
