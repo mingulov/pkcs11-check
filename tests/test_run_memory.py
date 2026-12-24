@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import datetime
 import itertools
 import json
 import os
@@ -41,8 +42,11 @@ def _clean() -> Iterator[None]:
 _names = itertools.count()
 
 
-def _another_process(folder: Path | None, worker: str = "") -> None:
-    """Forget everything that a new process does not know, and start its report log."""
+def _another_process(folder: Path | None, worker: str = "", *, objects: Path | None = None) -> None:
+    """Forget everything that a new process does not know, and start its report log.
+
+    Accepted objects are shared if there is a folder ``objects`` for them.
+    """
     rv.ever_accepted.clear()
     known_state.forget_everything()
     known_state.session_opened(1, 0, True)
@@ -50,6 +54,7 @@ def _another_process(folder: Path | None, worker: str = "") -> None:
     rv.last_call.seen = None
     negotiation.reset_import_negotiation_cache()
     shared_objects.forget_told_objects()
+    shared_objects.share_objects(objects, worker)
     if folder is None:
         rv.share_requests(None)
         return
@@ -62,6 +67,16 @@ def _another_process(folder: Path | None, worker: str = "") -> None:
     rv.share_requests(write, worker)
 
 
+def _changes(folder: Path) -> list[history.Change]:
+    """What the end of the run changes, if each process had a file of its own."""
+    found = history._compare(
+        process
+        for number, log in enumerate(sorted(folder.glob("*.jsonl")))
+        for process in history._processes(log, number, number)
+    )
+    return [change for of_log in found.values() for change in of_log.values()]
+
+
 def _in_the_run(folder: Path, judge: Callable[[], bool]) -> history.Change | bool:
     """What ``judge`` says here, or the change that the end of the run makes to it."""
     name = f"test_x.py::test_{next(_names)}"
@@ -69,9 +84,7 @@ def _in_the_run(folder: Path, judge: Callable[[], bool]) -> history.Change | boo
         patch.setenv("PYTEST_CURRENT_TEST", f"{name} (call)")
         if judge():
             return True
-    logs = sorted(folder.glob("*.jsonl"))
-    found = history._compare(process for log in logs for process in history._processes(log))
-    changes = [each for of_log in found.values() for each in of_log.values()]
+    changes = _changes(folder)
     return next((each for each in changes if each.nodeid == name and each.fails), False)
 
 
@@ -487,7 +500,8 @@ class _Importer:
 
     def C_CreateObject(self, _sh: int, attrs: Any, count: int, out: Any) -> int:  # noqa: N802
         self.sent += 1
-        size = max(attrs[i].ulValueLen for i in range(count) if attrs[i].type == ck.CKA_VALUE)
+        sizes = [attrs[i].ulValueLen for i in range(count) if attrs[i].type == ck.CKA_VALUE]
+        size = max(sizes, default=0)
         if self.broken or size > self.most:
             return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
         out._obj.value = self.sent
@@ -600,9 +614,7 @@ def test_a_refused_random_key_is_compared_by_its_kind(tmp_path: Path) -> None:
 
 
 def _last_change(folder: Path) -> history.Change:
-    logs = sorted(folder.glob("*.jsonl"))
-    found = history._compare(process for log in logs for process in history._processes(log))
-    return [change for of_log in found.values() for change in of_log.values()][-1]
+    return _changes(folder)[-1]
 
 
 @pytest.mark.parametrize("key_class", [ck.CKO_DATA, ck.CKO_PUBLIC_KEY, ck.CKO_CERTIFICATE])
@@ -641,6 +653,174 @@ def test_a_direct_import_counts_for_a_negotiated_one(tmp_path: Path) -> None:
     recipes.import_secret_key(_Importer(), 1, ck.CKK_AES, ORDINARY, more)  # type: ignore[arg-type]
     _another_process(tmp_path)
     assert _refused_import(tmp_path, _Importer(broken=True), bytes(range(1, 17)))
+
+
+def test_an_object_of_an_earlier_file_is_sent_again(tmp_path: Path) -> None:
+    """A module that takes no object any more fails, whatever is imported."""
+    _another_process(None, objects=tmp_path)
+    _import(_Importer(), ORDINARY)
+    (shared,) = tmp_path.iterdir()
+    assert ORDINARY.hex() not in shared.read_text(encoding="utf-8")
+    _another_process(None, objects=tmp_path)
+    with pytest.raises(pytest.fail.Exception, match="now also refuses"):
+        _import(_Importer(broken=True), bytes(range(32)), CKA_ENCRYPT=True)
+    # Another token, another state of the session, and a module that takes the earlier one.
+    _another_process(None, "other", objects=tmp_path)
+    with pytest.raises(negotiation.RefusedImportError):
+        _import(_Importer(broken=True), bytes(range(32)))
+    _another_process(None, objects=tmp_path)
+    with pytest.raises(negotiation.RefusedImportError):
+        _import(_Importer(most=16), bytes(range(32)))
+    known_state.logged_in(1, None)
+    with pytest.raises(negotiation.RefusedImportError):
+        _import(_Importer(broken=True), bytes(range(32)))
+
+
+def test_an_equal_request_is_compared_whatever_else_works(tmp_path: Path) -> None:
+    """The object that is sent again depends on the token, and so may not decide it."""
+
+    class NotThisOne(_Importer):
+        def C_CreateObject(self, session: Any, attrs: Any, count: int, handle: Any) -> int:  # noqa: N802
+            sent = {each.type: each for each in attrs[:count]}[int(ck.CKA_VALUE)]
+            if self.most == 0 and ctypes.string_at(sent.pValue, sent.ulValueLen) == ORDINARY:
+                return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+            return int(ck.CKR_OK)
+
+    objects = tmp_path / "objects"
+    objects.mkdir()
+    for shared in (objects, None):
+        _another_process(tmp_path, objects=shared)
+        _import(NotThisOne(), ORDINARY)
+        _another_process(tmp_path, objects=shared)
+        assert _refused_import(tmp_path, NotThisOne(most=0), ORDINARY)
+
+
+def test_a_direct_import_with_another_value_is_no_contradiction(tmp_path: Path) -> None:
+    """A module may check the parity of a DES key, or look at the numbers of an RSA key."""
+    good = shared_objects.ordinary_value(24)
+    bad = bytes(byte ^ 1 for byte in good)
+    rsa = {ck.CKA_CLASS: ck.CKO_PUBLIC_KEY, ck.CKA_KEY_TYPE: ck.CKK_RSA, ck.CKA_TOKEN: False}
+    des = {ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_DES3, ck.CKA_TOKEN: False}
+    for one, other, broken in (
+        (des | {ck.CKA_VALUE: good}, des | {ck.CKA_VALUE: bad}, False),
+        (des | {ck.CKA_VALUE: good}, des | {ck.CKA_VALUE: good[::-1]}, True),
+        (rsa | {ck.CKA_MODULUS: good}, rsa | {ck.CKA_MODULUS: good[::-1]}, False),
+        (rsa | {ck.CKA_MODULUS: good}, rsa | {ck.CKA_MODULUS: good}, True),
+    ):
+        folder = tmp_path / str(next(_names))
+        folder.mkdir()
+        _another_process(folder)
+        recipes.create_object(_Importer(), 1, one)  # type: ignore[arg-type]
+        _another_process(folder)
+
+        def judge(attrs: Any = other) -> bool:
+            with pytest.raises(rv.CkrAssertionError) as caught:
+                recipes.create_object(_Importer(broken=True), 1, attrs)  # type: ignore[arg-type]
+            return not is_clean_refusal(caught.value)
+
+        assert bool(_in_the_run(folder, judge)) is broken
+
+
+@pytest.mark.parametrize("negotiated", [False, True])
+def test_a_key_refused_in_another_kind_of_session_is_no_contradiction(
+    tmp_path: Path, negotiated: bool
+) -> None:
+    """A module may take keys in read-write sessions only."""
+
+    def judge() -> bool:
+        with pytest.raises(rv.CkrAssertionError) as caught:
+            if negotiated:
+                _import(_Importer(broken=True), ORDINARY)
+            else:
+                attrs = _negotiated(ORDINARY)
+                recipes.create_object(_Importer(broken=True), 1, attrs)  # type: ignore[arg-type]
+        return not is_clean_refusal(caught.value)
+
+    for same_process in (True, False):
+        _another_process(tmp_path)
+        _import(_Importer(), ORDINARY)
+        if not same_process:
+            _another_process(tmp_path)
+        known_state.session_opened(1, 0, False)
+        assert not _in_the_run(tmp_path, judge)
+
+
+def test_a_key_with_wrong_parity_says_nothing_about_a_good_one(tmp_path: Path) -> None:
+    _another_process(tmp_path)
+
+    class Parity(_Importer):
+        def C_CreateObject(self, session: Any, attrs: Any, count: int, handle: Any) -> int:  # noqa: N802
+            sent = {each.type: each for each in attrs[:count]}[int(ck.CKA_VALUE)]
+            value = ctypes.string_at(sent.pValue, sent.ulValueLen)
+            odd = all(byte.bit_count() % 2 for byte in value)
+            return int(ck.CKR_OK if odd else ck.CKR_ATTRIBUTE_VALUE_INVALID)
+
+    good = shared_objects.ordinary_value(24)
+    session = SimpleNamespace(raw=Parity(), sh=1, reopen=print, refused_imports={})
+    attrs = _negotiated(bytes(byte ^ 1 for byte in good), CKA_KEY_TYPE=ck.CKK_DES3)
+    with pytest.raises(negotiation.RefusedImportError):
+        negotiation.create_object_negotiated(session, attrs)
+    negotiation.create_object_negotiated(session, attrs | {ck.CKA_VALUE: good})
+
+
+def test_values_that_no_module_may_dislike() -> None:
+    def is_one(key_type: Any, value: bytes) -> bool:
+        return shared_objects.is_unobjectionable(_negotiated(value, CKA_KEY_TYPE=key_type))
+
+    for size in (8, 16, 24, 32, 64):
+        value = shared_objects.ordinary_value(size)
+        for key_type in (ck.CKK_DES3, ck.CKK_AES, ck.CKK_AES_XTS):
+            assert is_one(key_type, value)
+        assert not is_one(ck.CKK_DES3, bytes(byte ^ 1 for byte in value))
+        assert not is_one(ck.CKK_AES_XTS, value * 2) and not is_one(ck.CKK_AES, bytes(size))
+    assert not shared_objects.is_unobjectionable(_negotiated(value, CKA_CLASS=ck.CKO_DATA))
+
+
+@pytest.mark.parametrize("key_class", [ck.CKO_DATA, ck.CKO_PUBLIC_KEY])
+def test_an_object_that_this_process_has_may_be_a_duplicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key_class: Any
+) -> None:
+    """Another process told about it first, and then this one made an equal object."""
+    _another_process(None, objects=tmp_path)
+    data = {
+        ck.CKA_CLASS: key_class,
+        ck.CKA_KEY_TYPE: ck.CKK_EC,
+        ck.CKA_TOKEN: False,
+        ck.CKA_LABEL: "a name",
+        ck.CKA_START_DATE: datetime.date(2026, 1, 2),
+        ck.CKA_ALLOWED_MECHANISMS: [int(ck.CKM_ECDSA)],
+        ck.CKA_VALUE: b"\x00\xffsome data",
+    }
+    recipes.create_object(_Importer(), 1, data)  # type: ignore[arg-type]
+    assert shared_objects.find_object(1, data) is None
+    monkeypatch.setattr(os, "getpid", lambda: -1)
+    assert shared_objects.find_object(1, data) is None
+    _another_process(None, objects=tmp_path)
+    found = shared_objects.find_object(1, data)
+    assert found == {**data, ck.CKA_START_DATE: "20260102"}, "it is sent again as it was"
+    recipes.pack_attrs(found)
+
+
+def test_a_process_tells_about_a_few_sizes_only(tmp_path: Path) -> None:
+    _another_process(None, objects=tmp_path)
+    module: Any = _Importer()
+    for size in range(16, 64):
+        recipes.import_secret_key(module, 1, ck.CKK_GENERIC_SECRET, bytes(range(size)))
+    (shared,) = tmp_path.iterdir()
+    lines = shared.read_bytes().splitlines(keepends=True)
+    assert len(lines) == shared_objects._MOST_SIZES
+    # Another process may be writing the last line.
+    shared.write_bytes(b"".join(lines) + lines[0][:-9])
+    assert len(shared_objects._told_objects()) == len(lines)
+
+
+def test_a_folder_that_cannot_be_written_is_no_error_of_the_module(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _another_process(None, objects=tmp_path / "missing")
+    for size in (16, 32):
+        _import(_Importer(), bytes(range(size)))
+    assert capsys.readouterr().err.count("not shared") == 1
 
 
 def test_a_refused_iv_contradicts_nothing() -> None:
@@ -845,7 +1025,7 @@ def test_a_mechanism_that_disappears_between_two_files_is_not_excused(
 
 
 def test_no_secret_is_written_down(tmp_path: Path) -> None:
-    _another_process(tmp_path)
+    _another_process(tmp_path, objects=tmp_path)
     secret = bytes(range(100, 164))
     raw: Any = _Importer()
     recipes.import_secret_key(raw, 1, ck.CKK_AES, secret[:32])
@@ -856,6 +1036,7 @@ def test_no_secret_is_written_down(tmp_path: Path) -> None:
     ):
         attrs = {ck.CKA_CLASS: key_class, ck.CKA_KEY_TYPE: ck.CKK_RSA, ck.CKA_VALUE: b"x"}
         recipes.create_object(raw, 1, {**attrs, attr: secret})
+    assert len(shared_objects._told_objects()) == 1
     written = b"".join(path.read_bytes() for path in tmp_path.iterdir())
     assert written and secret[:8].hex().encode() not in written and secret[:8] not in written
 

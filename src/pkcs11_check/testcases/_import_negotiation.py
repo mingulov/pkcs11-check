@@ -19,10 +19,17 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     Kind,
     ckr_name,
+    ever_accepted,
     is_vendor_defined_ckr,
     refusal_name,
 )
-from pkcs11_check.raw.shared_objects import looks_random, note_refused_object, ordinary_value
+from pkcs11_check.raw.shared_objects import (
+    find_object,
+    is_unobjectionable,
+    looks_random,
+    note_refused_object,
+    ordinary_value,
+)
 from pkcs11_check.raw.types_std import (
     CKA_CHECK_VALUE,
     CKA_CLASS,
@@ -52,13 +59,21 @@ from pkcs11_check.raw.types_std import (
 )
 
 
-class _ImportRefusals(tuple[int, ...]):
-    """The listed codes. Every vendor-defined code is one of them too: it may mean the same."""
+class RefusalCodes(tuple[int, ...]):
+    """The listed codes. Every vendor-defined code is one of them too: it may mean the same.
+
+    A tuple that is made from one, as in ``(*codes, more)``, loses that: use `refusal_codes`.
+    """
 
     __slots__ = ()
 
     def __contains__(self, rv: object) -> bool:
         return super().__contains__(rv) or (isinstance(rv, int) and is_vendor_defined_ckr(rv))
+
+
+def refusal_codes(*codes: int) -> tuple[int, ...]:
+    """``codes`` and every vendor-defined code."""
+    return RefusalCodes(codes)
 
 
 # C_CreateObject storage-shape rejects: the template rejects plus the clean codes
@@ -67,15 +82,13 @@ class _ImportRefusals(tuple[int, ...]):
 # CKR_ATTRIBUTE_VALUE_INVALID, CKA_SENSITIVE unknown to the HMAC key parser ->
 # CKR_ATTRIBUTE_TYPE_INVALID). Import-site only: at other sites these codes stay
 # real findings (see negotiate_request).
-IMPORT_STORAGE_SHAPE_REJECTS: tuple[int, ...] = _ImportRefusals(
-    (
-        CKR_TEMPLATE_INCOMPLETE,
-        CKR_TEMPLATE_INCONSISTENT,
-        CKR_ARGUMENTS_BAD,
-        CKR_ATTRIBUTE_TYPE_INVALID,
-        CKR_ATTRIBUTE_VALUE_INVALID,
-        CKR_ATTRIBUTE_READ_ONLY,
-    )
+IMPORT_STORAGE_SHAPE_REJECTS: tuple[int, ...] = refusal_codes(
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_ATTRIBUTE_READ_ONLY,
 )
 
 _NO_TOKEN_OBJECTS_HERE: tuple[int, ...] = (CKR_SESSION_READ_ONLY, CKR_TOKEN_WRITE_PROTECTED)
@@ -272,14 +285,14 @@ def _most_similar(rs: Any, base: Mapping[Any, Any]) -> tuple[dict[Any, Any], int
 
 
 def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) -> bool:
-    """Send an object that this process had accepted again, and fail if it is refused now.
+    """Send an object that was accepted earlier again, and fail if it is refused now.
 
     Called after ``base`` was refused in every form. A module that only dislikes this value,
     size or attribute still accepts the earlier object. Returns False if nothing was proven:
     no such object, no memory for one more, or a refusal that may be about a duplicate.
 
-    What an earlier file had accepted is not known here. It is compared at the end of the run,
-    without a call (see `_unless_taken_earlier`).
+    The object is one of this process, or one that an earlier file had accepted on this token.
+    A module that stops at some point therefore fails on the token where that happened.
     """
     from pkcs11_check.classification import fail_as
     from pkcs11_check.raw.recipes import (
@@ -289,9 +302,10 @@ def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) ->
     )
 
     found = _most_similar(rs, base)
-    if found is None:
+    again, earlier = found or (find_object(rs.sh, base), None)
+    if again is None:
         return False
-    again, earlier = dict(found[0]), found[1]
+    again = dict(again)
     for name in (CKA_LABEL, CKA_ID):  # some modules allow one only once
         if name in again:
             again[name] = _next_import_label()
@@ -312,7 +326,7 @@ def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) ->
     else:
         destroy_quietly(rs.raw, rs.sh, handle)
         return True
-    if not secret:
+    if not secret and earlier is not None:
         try:
             read_attributes(rs.raw, rs.sh, earlier, [CKA_CLASS])
         except CkrAssertionError:
@@ -333,22 +347,6 @@ def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) ->
     )
 
 
-def _unless_taken_earlier(
-    base: Mapping[Any, Any], refusals: Sequence[CkrAssertionError]
-) -> tuple[Kind, ...]:
-    """What an earlier file must not have had accepted if ``refusals`` of ``base`` are excused.
-
-    For an ordinary secret key that is any key of its kind. Everything else may be refused
-    for its value, so only the very same object counts, and no token object: that may exist.
-    """
-    value = base.get(CKA_VALUE)
-    if base.get(CKA_CLASS) == CKO_SECRET_KEY and isinstance(value, bytes) and looks_random(value):
-        return tuple(kind for each in refusals for kind in each.unless_before)
-    if base.get(CKA_TOKEN):
-        return ()
-    return tuple(each.same_object for each in refusals[:1] if each.same_object is not None)
-
-
 #: Sizes of which a module that takes keys of a type at all should take one.
 _USUAL_SIZES: dict[Any, tuple[int, ...]] = {CKK_DES: (8,), CKK_DES2: (16,), CKK_DES3: (24,)}
 
@@ -359,7 +357,7 @@ def _remember_refusal(
     """Remember a refusal that has nothing to do with the value, or with the size either."""
 
     value, key_type = variants[0][CKA_VALUE], variants[0].get(CKA_KEY_TYPE)
-    if not looks_random(value) and _accepts_ordinary_key(rs, variants, len(value)):
+    if not is_unobjectionable(variants[0]) and _accepts_ordinary_key(rs, variants, len(value)):
         return
     rs.refused_imports[(*key, len(value))] = (rv, 1)
     for size in _USUAL_SIZES.get(key_type, (16, 32)):
@@ -482,7 +480,7 @@ def create_object_negotiated(
         except CkrAssertionError as exc:
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 _import_unavailable(on_unsupported)
-            if exc.rv not in (*IMPORT_STORAGE_SHAPE_REJECTS, *_NO_TOKEN_OBJECTS_HERE):
+            if exc.rv not in refusal_codes(*IMPORT_STORAGE_SHAPE_REJECTS, *_NO_TOKEN_OBJECTS_HERE):
                 raise
             # The learned winner stopped working: re-learn from canonical.
         else:
@@ -506,9 +504,12 @@ def create_object_negotiated(
             _import_unavailable(on_unsupported)
         if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
             raise
+        # If an earlier file had just this accepted, that is a contradiction whatever else works.
+        # What this process had accepted may still exist, so that this one is a duplicate.
+        kinds = (kind for each in refusals for kind in each.unless_before)
+        unless = tuple(kind for kind in dict.fromkeys(kinds) if kind not in ever_accepted)
         proven_working = _still_takes_what_it_took(rs, base, purpose)
         stopped = any(each.seen_accepted for each in refusals) and not proven_working
-        unless = () if proven_working else _unless_taken_earlier(base, refusals)
         for each in refusals:
             each.unless_before = ()  # `refused` below speaks for all of them
         exc.accepted_before = stopped
@@ -516,7 +517,7 @@ def create_object_negotiated(
             pass  # it stopped working: ask again each time, and let each test say so
         elif type_key is not None and not given_up:
             _remember_refusal(rs, type_key, forms, exc.rv)
-        elif type_key is not None and looks_random(base[CKA_VALUE]):
+        elif type_key is not None and is_unobjectionable(base):
             rs.refused_imports.setdefault(sized, (exc.rv, 1))
         refused = RefusedImportError(exc.rv, purpose, given_up=given_up)
         refused.accepted_before, refused.unless_before = stopped, unless

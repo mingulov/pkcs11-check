@@ -24,7 +24,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
-from .known_state import KeyRules, key_facts, key_for, key_rules, made_by
+from .known_state import KeyRules, key_facts, key_for, key_rules, made_by, session_state
 from .metadata_std import MECHANISM_NAMES
 from .pack import (
     PackedMechanism,
@@ -45,7 +45,13 @@ from .rv import (
     is_vendor_defined_ckr,
 )
 from .same_object import read_or_none, with_known_handles
-from .shared_objects import looks_random, note_object, note_refused_object
+from .shared_objects import (
+    is_ordinary,
+    is_unobjectionable,
+    looks_random,
+    note_object,
+    note_refused_object,
+)
 from .struct_evidence import observe_written_members
 from .types_std import (
     CK_ATTRIBUTE,
@@ -652,17 +658,6 @@ _NAMES = frozenset({int(CKA_ID), int(CKA_LABEL)})
 _KEY_KIND = (CKA_KEY_TYPE, CKA_EC_PARAMS, CKA_PARAMETER_SET)
 
 
-def _is_ordinary(value: bytes) -> bool:
-    """Whether ``value`` is no weak key: it looks random and none of its parts repeats.
-
-    The semi-weak DES keys have at most four different bytes in eight.
-    """
-    parts = [value[i : i + 8] for i in range(0, len(value), 8)]
-    if any(len(part) == 8 and len({byte & 0xFE for byte in part}) <= 4 for part in parts):
-        return False
-    return looks_random(value) and len(set(parts)) == len(parts)
-
-
 def _describe_value(attr: int, given: Any, is_key: bool) -> object:
     """``given`` in one form, however it was written: a name of a number is that number."""
     if isinstance(given, ctypes.Structure | ctypes.Array | bytearray):
@@ -688,17 +683,52 @@ def _describe_value(attr: int, given: Any, is_key: bool) -> object:
 def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]:
     """What a module decides on when it is asked for a key or object with ``templates``.
 
-    Two ordinary keys of one type, size and set of attributes are the same request.
+    Two ordinary keys of one type, size and set of attributes are the same request. The value
+    of a secret key that a module may dislike, such as one with wrong parity, is part of it.
     """
+    return tuple(_describe_template(each or {}) for each in templates)
+
+
+def _describe_template(attrs: Mapping[Any, Any]) -> tuple[object, ...]:
+    by_size = attrs.get(CKA_CLASS) != CKO_SECRET_KEY or is_unobjectionable(attrs)
     return tuple(
-        tuple(
-            sorted(
-                (int(attr), _describe_value(int(attr), given, CKA_KEY_TYPE in (each or {})))
-                for attr, given in (each or {}).items()
+        sorted(
+            (
+                int(attr),
+                _describe_value(
+                    int(attr), given, CKA_KEY_TYPE in attrs and (by_size or attr != CKA_VALUE)
+                ),
             )
+            for attr, given in attrs.items()
         )
-        for each in templates
     )
+
+
+def describe_import(session: int, attrs: Mapping[Any, Any]) -> tuple[object, ...]:
+    """A C_CreateObject with ``attrs`` in a session in its present state, as a request."""
+    return ("C_CreateObject", session_state(session), describe_request(attrs))
+
+
+def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: TemplateArg) -> None:
+    """Judge the answer to C_CreateObject.
+
+    A key that any module takes contradicts an earlier one of its kind. Everything else may be
+    refused for its value, so only the very same object says something about it, and no token
+    object: that may exist.
+    """
+    if is_refusal(rv):
+        note_refused_object(session, attrs)
+    asked = describe_import(session, attrs)
+    try:
+        expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked, details=_exactly(sent))
+    except CkrAssertionError as exc:
+        same = exc.same_object
+        only = () if same is None or attrs.get(CKA_TOKEN) else (same,)
+        if attrs.get(CKA_TOKEN) or not is_unobjectionable(attrs):
+            others = (kind for kind in exc.unless_before if kind != asked)
+            exc.unless_before = (*others, *(only if is_refusal(rv) else ()))
+        raise
+    note_object(session, attrs)
 
 
 def _exactly(sent: TemplateArg) -> tuple[object, ...]:
@@ -750,7 +780,7 @@ def _note_key(
     if isinstance(exponent, bytes):
         exponent = int.from_bytes(exponent, "big")
     value = attrs.get(CKA_VALUE)
-    ordinary = not isinstance(value, bytes) or _is_ordinary(value)
+    ordinary = not isinstance(value, bytes) or is_ordinary(value)
     rules = templates if policy is None else (policy,)
     given_as = {int(attr): value for each in rules for attr, value in (each or {}).items()}
     kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
@@ -970,12 +1000,8 @@ def import_secret_key(
 
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
     sent = {**(attrs or {}), CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
-    asked = ("C_CreateObject", describe_request(sent))
-    if is_refusal(rv):
-        note_refused_object(session, sent)
-    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked, details=_exactly(tmpl))
+    _expect_created(rv, session, sent, tmpl)
     _note_key("C_CreateObject", handle.value, sent)
-    note_object(session, sent)
 
     return handle.value
 
@@ -1242,12 +1268,8 @@ def create_object(
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
     rv = raw.C_CreateObject(session, tmpl.ptr, tmpl.count, byref(handle))
-    asked = ("C_CreateObject", describe_request(attrs))
-    if is_refusal(rv):
-        note_refused_object(session, attrs)
-    expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked, details=_exactly(tmpl))
+    _expect_created(rv, session, attrs, tmpl)
     _note_key("C_CreateObject", handle.value, attrs)
-    note_object(session, attrs)
     return handle.value
 
 

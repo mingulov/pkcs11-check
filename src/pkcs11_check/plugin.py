@@ -697,8 +697,10 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(str(exc)) from exc
 
     if config.getoption("p11_module", default=None):
+        from pkcs11_check.core._durability_io import durability_dir
         from pkcs11_check.core.provider_workers import WORKER_ENV
         from pkcs11_check.raw.rv import share_requests
+        from pkcs11_check.raw.shared_objects import share_objects
 
         def write(record: dict[str, Any]) -> None:
             # The plugin of the report log may be configured after this one, and closed before
@@ -710,6 +712,7 @@ def pytest_configure(config: pytest.Config) -> None:
                     log._write_json_data(record)
 
         share_requests(write, os.environ.get(WORKER_ENV, ""))
+        share_objects(durability_dir(), os.environ.get(WORKER_ENV, ""))
 
     for marker in MARKER_DEFINITIONS:
         config.addinivalue_line("markers", f"{marker.name}: {marker.description}")

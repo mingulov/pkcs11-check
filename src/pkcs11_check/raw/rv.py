@@ -332,8 +332,8 @@ def is_undefined_ckr(rv: int) -> bool:
 
 
 def _exact(request: Kind, details: Kind, whole: Kind) -> Kind:
-    """``request`` in every respect. The details of an object are all of it already."""
-    known = request[:1] if details and request[0] == "C_CreateObject" else request
+    """``request`` in every respect. The details of an object are its whole template already."""
+    known = request[:-1] if details and request[0] == "C_CreateObject" else request
     return (*known, details, whole)
 
 
