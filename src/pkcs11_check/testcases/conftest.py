@@ -1721,12 +1721,34 @@ def classify_refusal(
     kind: str | None = None,
     operation: str | None = None,
     mechanism: str | None = None,
+    any_reason: bool = False,
 ) -> None:
     """Judge a call that had to be refused, where the exact code is not the question.
 
-    Every defined code that can be about the request passes. ``CKR_OK``, an undefined code
+    Every standard code that can be about the request passes. ``CKR_OK``, an undefined code
     and an error of the module itself go to :func:`classify_negative_rv`.
+
+    A vendor code may mean "busy", so it does not prove that the module saw a wrong signature
+    or a missing permission. It is recorded as an expected failure, and the test goes on to its
+    other checks. With ``any_reason`` the test only wants to know that the module does not do
+    something weak. Every refusal is right then, and a note names the vendor code.
     """
+    if is_vendor_defined_ckr(rv):
+        if any_reason:
+            from pkcs11_check.compliance import ComplianceLevel, note
+
+            note(f"refused with {refusal_name(rv)}", ComplianceLevel.VENDOR, test_id=label)
+            return
+        negative_rv_record(
+            rv,
+            expected_rvs,
+            label=label,
+            kind=kind,
+            operation=operation,
+            mechanism=mechanism,
+            summary=f"{label}: refused with {refusal_name(rv)}, so the reason is unproven",
+        )
+        return
     if rv == CKR_OK or is_refusal_without_a_reason(rv):
         classify_negative_rv(
             rv,
@@ -1982,7 +2004,8 @@ def classify_discrimination(*, valid_accepted: bool, invalid_outcome: Any, label
             ``False`` here means CKR_OK-but-wrong/unverifiable output -- a real break.
         invalid_outcome: the invalid leg's outcome -- either the caught exception, or the
             produced object (handle/bytes) when the module ACCEPTED the bad input.
-            A ``CkrAssertionError`` (clean ``.rv``) -> rejected (any code, Pillar-2 D3). Any other
+            A ``CkrAssertionError`` (clean ``.rv``) -> rejected (any standard code, Pillar-2
+            D3; see `classify_refusal` for a vendor code). Any other
             exception (no ``.rv``) -> re-raised (Pillar-2 D2: a harness/ctypes bug, not detection).
             A produced object (not an exception) -> accepted -> break.
     """
@@ -2014,8 +2037,8 @@ def classify_discrimination(*, valid_accepted: bool, invalid_outcome: Any, label
             label=label,
             summary=f"{label}: accepted the tampered/forged/confused input (security break)",
         )
-    elif is_refusal_without_a_reason(invalid_outcome.rv):
-        classify_negative_rv(invalid_outcome.rv, (), label=label, kind="crypto")
+    else:
+        classify_refusal(invalid_outcome.rv, label=label, kind="crypto")
 
 
 def destroy_returned_handles(rs: Any, *handles: int) -> None:

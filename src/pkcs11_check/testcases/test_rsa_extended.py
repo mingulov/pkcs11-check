@@ -75,8 +75,7 @@ from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
     classify_discrimination,
-    classify_negative_rv,
-    is_refusal_without_a_reason,
+    classify_refusal,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
 )
@@ -883,10 +882,7 @@ class TestRSAAESKeyWrap:
                 if isinstance(invalid_outcome, CkrAssertionError):
                     # Judge the code first: an undefined or module-fault code is no
                     # rejection, whether or not the key value was readable.
-                    if is_refusal_without_a_reason(invalid_outcome.rv):
-                        classify_negative_rv(
-                            invalid_outcome.rv, (), label=tamper_label, kind="crypto"
-                        )
+                    classify_refusal(invalid_outcome.rv, label=tamper_label, kind="crypto")
                 elif isinstance(invalid_outcome, BaseException):
                     raise invalid_outcome
                 else:

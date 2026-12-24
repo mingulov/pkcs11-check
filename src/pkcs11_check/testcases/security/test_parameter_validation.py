@@ -937,6 +937,7 @@ class TestRsaExponent:
                 label=f"RSA keygen with the low exponent e={exponent}",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+                any_reason=True,
             )
             return
         try:
