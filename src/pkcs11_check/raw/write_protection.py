@@ -85,8 +85,6 @@ class _State:
     #: The write-protected slots: whether the token info says so (None: not readable), and
     #: who was logged in when the read/write session was refused.
     slots: dict[int, tuple[bool | None, int | None]] = field(default_factory=dict)
-    #: Objects that were there before, as far as a search returned them.
-    old_objects: set[int] = field(default_factory=set)
     #: What the token info said to probe processes, which may use another token.
     told: list[bool | None] = field(default_factory=list)
     #: This is a probe process: its parent judges.
@@ -148,11 +146,14 @@ def watch(raw: RawPKCS11) -> None:
 
 def _codes_for_a_write(name: str, args: tuple[Any, ...]) -> frozenset[int]:
     """The codes that say "no write here", if this call needs a writable token."""
-    if any(_asks_for_a_token_object(args[i : i + 2]) for i in _TEMPLATES.get(name, ())):
+    wishes = [_wish_for_the_token(args[i : i + 2]) for i in _TEMPLATES.get(name, ())]
+    if any(wishes):
         return _NO_WRITE
+    if name == "C_CopyObject" and False in wishes:
+        return _NOT_A_WRITE  # any object may be copied into the session
     if name in ("C_CopyObject", "C_DestroyObject", "C_SetAttributeValue"):
         # A copy is on the token like its original, unless the template says otherwise.
-        return _NO_WRITE if _is_old(args[1]) else _NOT_A_WRITE
+        return _NO_WRITE if known_state.was_there_before(_number(args[1])) else _NOT_A_WRITE
     if name in ("C_SetPIN", "C_InitPIN"):
         return _NO_WRITE
     if name == "C_InitToken":
@@ -171,20 +172,16 @@ def _number(value: Any) -> int:
     return value if isinstance(value, int) else -1
 
 
-def _is_old(handle: Any) -> bool:
-    return _number(handle) in _state.old_objects
-
-
-def _asks_for_a_token_object(template: tuple[Any, ...]) -> bool:
-    """Whether ``CKA_TOKEN`` is true in a template that was packed here."""
+def _wish_for_the_token(template: tuple[Any, ...]) -> bool | None:
+    """``CKA_TOKEN`` in a template that was packed here, or None if it is not there."""
     if len(template) != 2 or getattr(template[0], "_type_", None) is not CK_ATTRIBUTE:
-        return False
+        return None
     attributes, count = template
     for each in _array_of(attributes)[: max(_number(count), 0)]:
         # Some tests give the flag a wrong length; the write protection may still come first.
         if each.type == int(CKA_TOKEN) and 0 < each.ulValueLen <= 8 and each.pValue:
             return ctypes.string_at(each.pValue, 1) != b"\0"
-    return False
+    return None
 
 
 def _array_of(attributes: Any) -> Any:
@@ -226,7 +223,7 @@ def _note_old_objects(args: tuple[Any, ...]) -> None:
     out, count = args[1], getattr(args[3], "_obj", None)
     if isinstance(out, ctypes.Array) and count is not None:
         handles = {_number(each) for each in out[: _number(count)]}
-        _state.old_objects |= {each for each in handles if not known_state.made_here(each)}
+        known_state.objects_found(_number(args[0]), handles)
 
 
 def _refused(function: str, rv: int) -> None:
