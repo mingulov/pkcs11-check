@@ -21,7 +21,6 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _key_pairs as key_pairs
 from pkcs11_check.testcases import _signature_policy as signatures
-from pkcs11_check.testcases import _unjudged_refusal as unjudged
 from pkcs11_check.testcases import conftest as shared
 from pkcs11_check.testcases import mechanism_helpers
 from pkcs11_check.testcases import test_always_authenticate as always_auth
@@ -574,10 +573,10 @@ def _module(rv: int, *functions: str) -> Any:
 @pytest.mark.parametrize(
     ("rv", "wanted"),
     [
-        (int(ck.CKR_MECHANISM_INVALID), "xfail"),
-        (VENDOR, "xfail"),
-        (0x1234, None),
-        (int(ck.CKR_DEVICE_ERROR), None),
+        (int(ck.CKR_MECHANISM_INVALID), pytest.xfail.Exception),
+        (VENDOR, pytest.xfail.Exception),
+        (int(ck.CKR_DEVICE_ERROR), pytest.xfail.Exception),
+        (0x1234, pytest.fail.Exception),
     ],
 )
 @pytest.mark.parametrize(
@@ -598,8 +597,8 @@ def _module(rv: int, *functions: str) -> Any:
         (dsa_complete.TestDSARaw().test_raw_dsa_wrong_length_verify_digest, "C_VerifyInit"),
     ],
 )
-def test_the_common_judge_decides_about_a_refused_start(
-    monkeypatch: pytest.MonkeyPatch, test: Any, function: str, rv: int, wanted: str | None
+def test_a_refused_start_is_judged(
+    monkeypatch: pytest.MonkeyPatch, test: Any, function: str, rv: int, wanted: Any
 ) -> None:
     for module in (mech_state, ckr_decrypt, ckr_sign, rsa_oaep, dsa_complete):
         monkeypatch.setattr(module, "destroy_quietly", lambda *_a: None)
@@ -612,11 +611,9 @@ def test_the_common_judge_decides_about_a_refused_start(
     monkeypatch.setattr(ckr_sign, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(mech_state, "block_cipher_or_skip", lambda _rs: AES_ECB)
 
-    with pytest.raises(CkrAssertionError) as refused:
+    with pytest.raises(wanted) as judged:
         test(_module(rv, function, "C_EncryptFinal"))
-    verdict = unjudged.judge(refused.value, lambda _mechanism: True)
-    assert (verdict and verdict[0]) == wanted
-    assert rv != VENDOR or (verdict and TEXT in verdict[1])
+    assert rv != VENDOR or TEXT in str(judged.value)
 
 
 def _unjudged_skips(source: str) -> list[int]:
@@ -666,7 +663,13 @@ def _refused_templates(rv: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("rv", "wanted"), [(int(ck.CKR_DEVICE_ERROR), "skip"), (VENDOR, "xfail"), (0x1234, "fail")]
+    ("rv", "wanted"),
+    [
+        (int(ck.CKR_FUNCTION_FAILED), "skip"),
+        (int(ck.CKR_DEVICE_ERROR), "xfail"),
+        (VENDOR, "xfail"),
+        (0x1234, "fail"),
+    ],
 )
 @pytest.mark.parametrize(
     "step",
@@ -682,7 +685,7 @@ def _refused_templates(rv: int) -> None:
         _refused_templates,
     ],
 )
-def test_a_later_step_skips_only_for_a_standard_code(
+def test_a_later_step_skips_only_for_a_refusal_of_the_request(
     monkeypatch: pytest.MonkeyPatch, step: Any, rv: int, wanted: str
 ) -> None:
     """Another test judges the standard code of the same call; no other one names these two."""

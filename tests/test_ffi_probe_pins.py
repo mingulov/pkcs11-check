@@ -215,7 +215,7 @@ def test_probe_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     assert payload["module_path"] == "/tmp/fake-pkcs11.so"
     assert payload["slot_id"] == 7
     kwargs = recorded["probe_kwargs"]
-    assert kwargs["timeout"] == 10
+    assert "timeout" not in kwargs  # the common limit of run_probe
     assert kwargs["coverage"] == "session"
     assert kwargs["interface"] == "auto"
     assert recorded["no_crash"][0] == (0, "", "")

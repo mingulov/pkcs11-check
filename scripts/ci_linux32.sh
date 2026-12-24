@@ -32,7 +32,7 @@ files="$("$python" -m tests._platform_files layout)"
 meta="$(mktemp -d)/meta.xml"
 # shellcheck disable=SC2086
 PKCS11_CHECK_REQUIRE_GIT_GUARDS=1 "$python" -m pytest $files -q -rs --tb=short --timeout=120 \
-    -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 -o faulthandler_timeout=100 \
+    -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 \
     --junitxml="$meta"
 "$python" scripts/check_run_floor.py "$meta" 4500
 

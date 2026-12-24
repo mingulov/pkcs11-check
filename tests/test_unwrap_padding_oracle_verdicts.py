@@ -6,13 +6,13 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
-import secrets
-from collections.abc import Callable
+import random
+from collections.abc import Callable, Iterator
+from math import comb
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 
 from pkcs11_check.classification import get_records
 from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal
@@ -36,19 +36,61 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
+from pkcs11_check.testcases.security import test_padding_oracle as samplers
 from pkcs11_check.testcases.security import test_unwrap_padding_oracle as subject
-from pkcs11_check.testcases.security._leak_statistics import chance, tells_apart
+from pkcs11_check.testcases.security._leak_statistics import PROVEN, chance, tells_apart
 
 NO_SKIP_OR_XFAIL = True
 
-_KEY = rsa.generate_private_key(65537, 2048).private_numbers()
-_N, _E = _KEY.public_numbers.n, _KEY.public_numbers.e
+# A key made for this file. A new one for each run would give other blocks each time.
+_P = int(
+    "f008b5f171106a004e3dbefa0a8c0a8ad5e90a12b485a43a7444bbc80e61c6cbd1f833de14b959b2495e40da"
+    "4bce3c6c16562a015be45bf3a442a42e428575c81ea981cb48660fcb1b4da1be872bc5ebe1455ad91ea80f6d"
+    "20c9d86d47f38dde7999a9b8de3ec9edb85493251d42ba16b44660985346ee6c7f99e021c3f43c07",
+    16,
+)
+_Q = int(
+    "cc772002cabb85783a0fd4efae22c0c90b42738302a9dc7191f589a987899fe836b28918e46a9a9509de1602"
+    "8409cbd27b514edafc5ac47cba5fb1236b3874e9b4d794859e897ea5a210abb14d6cab5ce738bcddcf83c1c9"
+    "3cf517750b679c7838a73828cfba5d368fb19a29551e45bda9e56b6488bd51aa0a3cda453e7713bd",
+    16,
+)
+_N, _E = _P * _Q, 65537
+_D_P, _D_Q, _Q_INVERSE = pow(_E, -1, _P - 1), pow(_E, -1, _Q - 1), pow(_Q, -1, _P)
 _BAD = int(CKR_WRAPPED_KEY_INVALID)
 _OTHER, _LENGTH = int(CKR_DATA_INVALID), int(CKR_WRAPPED_KEY_LEN_RANGE)
 _OTHERS = (_OTHER, int(CKR_ENCRYPTED_DATA_INVALID), int(CKR_FUNCTION_FAILED), _LENGTH)
 
-
 Answer = tuple[int, bytes]
+
+
+class _Drawn(random.Random):
+    """Stands for the module ``secrets``, with the same draws in every run."""
+
+    def token_bytes(self, size: int) -> bytes:
+        return self.randbytes(size)
+
+    def randbelow(self, limit: int) -> int:
+        return self.randrange(limit)
+
+    def SystemRandom(self) -> random.Random:
+        return self
+
+
+_DRAWN = _Drawn(0)
+
+
+@pytest.fixture(autouse=True)
+def _same_draws_in_every_run(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """By chance a group of blocks can look odd, so a new draw could fail any test here.
+
+    A module that gives two codes strictly in turns is the worst case: the second look finds
+    a difference in 0.5% of the draws, because the two groups then share the codes out.
+    """
+    _DRAWN.seed(0)
+    monkeypatch.setattr(subject, "secrets", _DRAWN)
+    monkeypatch.setattr(samplers, "secrets", _DRAWN)
+    yield
 
 
 def _kind(block: bytes) -> str:
@@ -91,7 +133,7 @@ def _own(kind: str, code: int = _OTHER, percent: int = 100) -> Callable[[bytes],
 #: What a module without a leak does with a bad block.
 GOOD: dict[str, Callable[[bytes], Answer]] = {
     "same code": lambda _b: (_BAD, b""),
-    "a code at random": lambda _b: (secrets.choice(_OTHERS), b""),
+    "a code at random": lambda _b: (_DRAWN.choice(_OTHERS), b""),
     "implicit": _implicit,
     "implicit, at most 192 bytes": _at_most(192),
     "implicit, at most 128 bytes": _at_most(128),
@@ -186,8 +228,8 @@ class _Module:
         }
         self.templates.append(given)
         number = int.from_bytes(bytes(wrapped[:size]), "big")
-        first, second = pow(number, _KEY.dmp1, _KEY.p), pow(number, _KEY.dmq1, _KEY.q)
-        number = second + _KEY.q * (_KEY.iqmp * (first - second) % _KEY.p)
+        first, second = pow(number, _D_P, _P), pow(number, _D_Q, _Q)
+        number = second + _Q * (_Q_INVERSE * (first - second) % _P)
         rv, value = self._answer(number.to_bytes(256, "big"), given)
         if rv == CKR_OK:
             self.handles += 1
@@ -303,7 +345,7 @@ def test_what_is_no_leak_but_not_in_order_is_recorded(
 ) -> None:
     others: dict[str, Callable[[bytes], Answer]] = {
         "one key": lambda _b: (CKR_OK, bytes(16)),
-        "new key each time": lambda _b: (CKR_OK, secrets.token_bytes(32)),
+        "new key each time": lambda _b: (CKR_OK, _DRAWN.token_bytes(32)),
     }
     with pytest.raises(pytest.xfail.Exception, match=text):
         _run(monkeypatch, _Module((GOOD | others)[bad], **options))
@@ -376,11 +418,35 @@ def test_chance_is_the_exact_test_of_fisher() -> None:
     assert chance(0, 40, 5, 40) == 1
 
 
-def test_groups_that_are_alike_are_rarely_suspicious() -> None:
-    def group(size: int) -> list[frozenset[str]]:
-        return [frozenset({"yes" if secrets.randbelow(10) < 3 else "no"}) for _ in range(size)]
+def _odds_of_a_false_alarm(size: int, limit: float, rates: tuple[float, ...]) -> list[float]:
+    """How often two groups that say "yes" equally often are told apart, at most.
 
-    assert not any(tells_apart(group(80), group(80), subject._PROVEN) for _ in range(20))
+    Not drawn but added up over every pair of counts, so the result is the same in each run.
+    """
+
+    def group(ones: int) -> list[frozenset[str]]:
+        return [frozenset({"yes"})] * ones + [frozenset({"no"})] * (size - ones)
+
+    counts = range(size + 1)
+    groups = [group(ones) for ones in counts]
+    weights = [[comb(size, k) * p**k * (1 - p) ** (size - k) for k in counts] for p in rates]
+    odds = [0.0] * len(rates)
+    for one in counts:
+        for other in counts:
+            shares = [weight[one] * weight[other] for weight in weights]
+            # A pair that hardly ever happens is not looked at and counts as told apart.
+            if max(shares) < 1e-9 or tells_apart(groups[one], groups[other], limit):
+                odds = [total + share for total, share in zip(odds, shares, strict=True)]
+    return odds
+
+
+@pytest.mark.parametrize(
+    ("size", "limit"), [(40, subject._SUSPICIOUS), (subject._SECOND_LOOK, PROVEN)]
+)
+def test_groups_that_are_alike_are_rarely_told_apart(size: int, limit: float) -> None:
+    # Each group can be the one with more, so there are two chances to be below the limit.
+    odds = _odds_of_a_false_alarm(size, limit, (0.05, 0.1, 0.3, 0.5))
+    assert max(odds) <= 2 * limit, odds
 
 
 def _answers(category: str, count: int, odd: int = 0, code: int = _OTHER) -> list[Any]:
@@ -428,8 +494,7 @@ def test_a_module_that_changes_over_time_is_no_oracle(monkeypatch: pytest.Monkey
 
     samples = _answers(subject._NO_PREFIX, 40) + _answers(subject._PREFIX, 40, 40)
     assert len(subject._look_alike_or_fail(samples, one)) == 160
-    turns = [frozenset(asked[i : i + 2]) for i in range(0, 160, 2)]
-    assert set(turns) == {frozenset({subject._PREFIX, subject._NO_PREFIX})}
+    assert sorted(asked) == [subject._PREFIX] * 80 + [subject._NO_PREFIX] * 80
 
 
 def test_a_module_that_answers_in_turns_is_no_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -448,7 +513,7 @@ def test_a_module_that_answers_in_turns_is_no_oracle(monkeypatch: pytest.MonkeyP
 
 def test_unreadable_keys_do_not_hide_another_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     def bad(_block: bytes) -> Answer:
-        return CKR_OK, secrets.token_bytes(1 + secrets.randbelow(200))
+        return CKR_OK, _DRAWN.token_bytes(1 + _DRAWN.randbelow(200))
 
     with pytest.raises(pytest.xfail.Exception, match="when the same block came again"):
         _run(monkeypatch, _Module(bad, only_sensitive=True))

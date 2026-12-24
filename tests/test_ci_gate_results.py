@@ -88,3 +88,24 @@ def test_a_missing_review_is_red(tmp_path: Path) -> None:
 def test_no_results_file_is_red(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         _check(tmp_path / "results.json")
+
+
+def _doc_without_list(**summary: Any) -> dict[str, Any]:
+    doc = _doc(summary={"failed": 0, "passed": 9, **summary})
+    del doc["expected_failures"]
+    return doc
+
+
+def test_a_run_without_a_list_and_without_a_failure_is_green(tmp_path: Path) -> None:
+    assert "passed=9" in _check(_write(tmp_path, _doc_without_list()), exit_code=0)
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "summary"),
+    [(1, {}), (0, {"failed": 1, "passed": 8}), (0, {"crashed": 1, "total": 11})],
+)
+def test_a_run_without_a_list_is_red_for_any_trouble(
+    tmp_path: Path, exit_code: int, summary: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError, match="failed=|crashed="):
+        _check(_write(tmp_path, _doc_without_list(**summary)), exit_code=exit_code)

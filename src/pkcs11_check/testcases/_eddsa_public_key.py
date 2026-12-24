@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from pkcs11_check.fixtures import discovery_epoch_for
 from pkcs11_check.raw.pack import mech_eddsa, mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, import_ec_public_key, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError, is_vendor_defined_ckr
@@ -56,6 +57,11 @@ _PROFILE_REJECT_RVS = (
 )
 
 
+def _cache_key(raw: object, ec_params: bytes) -> tuple[int, bytes]:
+    """The module instance, until it is initialized again, and the curve. No slot is known here."""
+    return discovery_epoch_for(raw, 0), ec_params
+
+
 def clear_eddsa_public_key_encoding_cache() -> None:
     """Clear the process-local EdDSA public-key encoding cache."""
     _PROFILE_CACHE.clear()
@@ -77,7 +83,7 @@ def remember_eddsa_public_key_profile(
     mechanism_params: EdDsaMechanismParams,
 ) -> None:
     """Store a known working EdDSA verification profile for a module/curve pair."""
-    _PROFILE_CACHE[(id(raw), ec_params)] = EdDsaPublicKeyProfile(
+    _PROFILE_CACHE[_cache_key(raw, ec_params)] = EdDsaPublicKeyProfile(
         point_encoding,
         mechanism_params,
     )
@@ -200,7 +206,7 @@ def select_eddsa_public_key_profile(
     signature: bytes,
 ) -> EdDsaPublicKeyProfile:
     """Probe and cache the working EdDSA verification profile for this module/curve."""
-    cache_key = (id(raw), ec_params)
+    cache_key = _cache_key(raw, ec_params)
     cached = _PROFILE_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -267,7 +273,7 @@ def import_eddsa_public_key_with_supported_encoding(
     attrs: Mapping[Any, Any] | None = None,
 ) -> int:
     """Import an EdDSA public key using the cached working encoding, raw by default."""
-    profile = _PROFILE_CACHE.get((id(raw), ec_params), _PREFERRED_PROFILES[0])
+    profile = _PROFILE_CACHE.get(_cache_key(raw, ec_params), _PREFERRED_PROFILES[0])
     return import_ec_public_key(
         raw,
         session,
@@ -288,7 +294,7 @@ def verify_eddsa_signature_with_supported_params(
     signature: bytes,
 ) -> bool:
     """Verify EdDSA using the cached working mechanism-parameter mode."""
-    profile = _PROFILE_CACHE.get((id(raw), ec_params), _PREFERRED_PROFILES[0])
+    profile = _PROFILE_CACHE.get(_cache_key(raw, ec_params), _PREFERRED_PROFILES[0])
     return verify_single(
         raw,
         session,

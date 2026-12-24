@@ -17,6 +17,7 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.classification import classify, fail_as, record_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.recipes import (
     decapsulate_key,
@@ -60,6 +61,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._capability_claims import _enclosing_test_qualname
+from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp._mlkem_helpers import (
     get_mlkem_mechanism,
@@ -132,6 +135,38 @@ def _xfail_if_mlkem_runtime_reject(exc: AssertionError, label: str) -> None:
     )
 
 
+def _require_same_secret(rs: Any, sent_handle: int, received_handle: int, vec_id: str) -> None:
+    """Both sides must have the same 32 bytes. A secret that cannot be read is not compared."""
+    label = f"{vec_id}: ML-KEM encapsulate/decapsulate shared-secret agreement"
+    sent = read_value_if_given(rs, sent_handle, label=f"{vec_id}: encapsulated secret", secret=True)
+    received = read_value_if_given(
+        rs, received_handle, label=f"{vec_id}: decapsulated secret", secret=True
+    )
+    if sent is None or received is None:
+        note(
+            f"{label}: a secret cannot be read, so the two are not compared",
+            ComplianceLevel.STANDARD,
+            test_id=_enclosing_test_qualname(),
+        )
+        return
+    assert_correct(
+        actual=received,
+        expected=sent,
+        label=label,
+        operation="C_DecapsulateKey",
+        mechanism="ML_KEM",
+    )
+    if len(sent) != 32:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation="C_EncapsulateKey",
+            mechanism="ML_KEM",
+            summary=f"{label}: the shared secret has {len(sent)} bytes, and not 32 (FIPS 203)",
+        )
+
+
 class TestMlKemKeyGen:
     """ML-KEM key generation tests using ACVP vectors."""
 
@@ -187,6 +222,7 @@ class TestMlKemKeyGen:
                 attrs=_SECRET_KEY_ATTRS,
             )
             assert decap_handle != 0, f"{vec_id}: Decapsulated key handle is zero"
+            _require_same_secret(rs, secret_handle, decap_handle, vec_id)
 
         except AssertionError as exc:
             _xfail_if_mlkem_runtime_reject(exc, vec_id)

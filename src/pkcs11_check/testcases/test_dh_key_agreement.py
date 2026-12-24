@@ -31,6 +31,7 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     find_objects_exhaustive,
+    gen_secret_key,
     partition_proved_new,
     read_attributes,
 )
@@ -1351,20 +1352,14 @@ class TestDHParameterGeneration:
         if not rs.has_mechanism("DH_PKCS_PARAMETER_GEN"):
             pytest.skip("CKM_DH_PKCS_PARAMETER_GEN not supported")
 
-        tmpl = template(
-            attr_ulong(CKA_PRIME_BITS, 2048),
-            attr_bool(CKA_TOKEN, False),
+        dp_handle = CK_OBJECT_HANDLE(
+            gen_secret_key(
+                rs.raw,
+                rs.sh,
+                CKM_DH_PKCS_PARAMETER_GEN,
+                {CKA_PRIME_BITS: 2048, CKA_TOKEN: False},
+            )
         )
-        dp_handle = CK_OBJECT_HANDLE(0)
-        mech = mech_simple(CKM_DH_PKCS_PARAMETER_GEN)
-        rv = rs.raw.C_GenerateKey(
-            rs.sh,
-            mech.byref(),
-            tmpl.ptr,
-            tmpl.count,
-            byref(dp_handle),
-        )
-        expect_rv(rv, CKR_OK)
         try:
             assert dp_handle.value != 0
 
@@ -1420,20 +1415,14 @@ class TestDHParameterGeneration:
             pytest.skip("CKM_DH_PKCS_DERIVE not supported")
 
         # Generate domain parameters
-        tmpl = template(
-            attr_ulong(CKA_PRIME_BITS, 2048),
-            attr_bool(CKA_TOKEN, False),
+        dp_handle = CK_OBJECT_HANDLE(
+            gen_secret_key(
+                rs.raw,
+                rs.sh,
+                CKM_DH_PKCS_PARAMETER_GEN,
+                {CKA_PRIME_BITS: 2048, CKA_TOKEN: False},
+            )
         )
-        dp_handle = CK_OBJECT_HANDLE(0)
-        mech = mech_simple(CKM_DH_PKCS_PARAMETER_GEN)
-        rv = rs.raw.C_GenerateKey(
-            rs.sh,
-            mech.byref(),
-            tmpl.ptr,
-            tmpl.count,
-            byref(dp_handle),
-        )
-        expect_rv(rv, CKR_OK)
         pub_a = priv_a = pub_b = priv_b = 0
         key_a = key_b = 0
         try:

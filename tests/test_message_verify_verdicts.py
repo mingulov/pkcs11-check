@@ -85,7 +85,7 @@ def test_a_fault_is_no_refusal_of_a_wrong_signature(multipart: bool, rv: int) ->
 
 def _run_test(monkeypatch: pytest.MonkeyPatch, name: str, rv: int, verified: bool) -> None:
     for attr, value in {
-        "_skip_unless_message_functions": lambda *_a: None,
+        "_require_message_functions": lambda *_a: None,
         "_require_message_flags": lambda *_a: None,
         "gen_rsa_keypair": lambda *_a: (1, 2),
         "destroy_quietly": lambda *_a: None,

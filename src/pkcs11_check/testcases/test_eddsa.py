@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import classify, fail_as
 from pkcs11_check.raw.ec import (
     encode_edwards_curve_name_parameters,
     encode_named_curve_parameters,
@@ -104,6 +104,28 @@ def _verify_eddsa(rs: Any, pub: int, data: bytes, sig: bytes) -> bool:
 pytestmark = pytest.mark.crossverify
 
 ED25519_OID = encode_named_curve_parameters("ed25519")
+
+
+def _sign_verified(rs: Any, pub: int, priv: int, data: bytes, mech_param: Any = None) -> bytes:
+    """Sign, and check that the signature verifies: only then does a later rejection mean much."""
+    if mech_param is None:
+        signature = _sign_eddsa(rs, priv, data)
+        valid = _verify_eddsa(rs, pub, data, signature)
+    else:
+        signature = _sign_eddsa_params(rs, priv, data, mech_param)
+        valid = _verify_eddsa_params(rs, pub, data, signature, mech_param)
+    if not valid:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label="CKM_EDDSA:own signature",
+            operation="C_Verify",
+            mechanism="CKM_EDDSA",
+            expected="the signature of the same key, data and parameters verifies",
+            actual="rejected",
+            summary="C_Verify rejects what C_Sign made with the same data and parameters",
+        )
+    return signature
 
 
 def _gen_ed25519(rs: Any) -> tuple[int, int]:
@@ -241,7 +263,7 @@ class TestEdDSASignVerify:
         rs = p11_raw_session
         pub, priv = ed25519_keypair
 
-        sig = _sign_eddsa(rs, priv, b"original data")
+        sig = _sign_verified(rs, pub, priv, b"original data")
 
         result = _verify_eddsa(rs, pub, b"tampered data", sig)
         require_rejected(
@@ -425,7 +447,7 @@ class TestEd448:
         """Verification with wrong data must fail."""
         rs = p11_raw_session
         pub, priv = ed448_keypair
-        sig = _sign_eddsa(rs, priv, b"original data")
+        sig = _sign_verified(rs, pub, priv, b"original data")
         result = _verify_eddsa(rs, pub, b"tampered data", sig)
         require_rejected(
             result,
@@ -593,7 +615,7 @@ class TestEdDSAParametrizedModes:
         pub, priv = edwards25519_curve_name_keypair
         data = b"Ed25519ctx mismatch test data"
 
-        signature = _sign_eddsa_params(rs, priv, data, mech_eddsa(CKM_EDDSA, context_data=_CTX_A))
+        signature = _sign_verified(rs, pub, priv, data, mech_eddsa(CKM_EDDSA, context_data=_CTX_A))
         if _verify_eddsa_params(
             rs, pub, data, signature, mech_eddsa(CKM_EDDSA, context_data=_CTX_B)
         ):
@@ -612,7 +634,7 @@ class TestEdDSAParametrizedModes:
         data = b"Ed25519 pure/ctx cross-mode test data"
         ctx_mech = mech_eddsa(CKM_EDDSA, context_data=_CTX_A)
 
-        pure_sig = _sign_eddsa(rs, priv, data)
+        pure_sig = _sign_verified(rs, pub, priv, data)
         if _verify_eddsa_params(rs, pub, data, pure_sig, ctx_mech):
             _refute_ignored_structure(
                 "CKM_EDDSA:ctx verify pure-signature rejection",
@@ -620,7 +642,7 @@ class TestEdDSAParametrizedModes:
                 "ignores CK_EDDSA_PARAMS",
             )
 
-        ctx_sig = _sign_eddsa_params(rs, priv, data, ctx_mech)
+        ctx_sig = _sign_verified(rs, pub, priv, data, ctx_mech)
         if _verify_eddsa(rs, pub, data, ctx_sig):
             _refute_ignored_structure(
                 "CKM_EDDSA:pure verify ctx-signature rejection",
@@ -645,7 +667,7 @@ class TestEdDSAParametrizedModes:
 
         assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
 
-        pure_sig = _sign_eddsa(rs, priv, data)
+        pure_sig = _sign_verified(rs, pub, priv, data)
         if _verify_eddsa_params(rs, pub, data, pure_sig, mech):
             _refute_ignored_structure(
                 "CKM_EDDSA:ctx-empty-null verify pure-signature rejection",
@@ -678,7 +700,7 @@ class TestEdDSAParametrizedModes:
 
         assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
 
-        pure_sig = _sign_eddsa(rs, priv, data)
+        pure_sig = _sign_verified(rs, pub, priv, data)
         if _verify_eddsa_params(rs, pub, data, pure_sig, mech):
             _refute_ignored_structure(
                 "CKM_EDDSA:ctx-empty-bytes verify pure-signature rejection",
@@ -731,7 +753,7 @@ class TestEdDSAParametrizedModes:
         ctx_mech = mech_eddsa(CKM_EDDSA, context_data=_CTX_A)
         ph_mech = mech_eddsa(CKM_EDDSA, context_data=_CTX_A, prehash=True)
 
-        ph_sig = _sign_eddsa_params(rs, priv, data, ph_mech)
+        ph_sig = _sign_verified(rs, pub, priv, data, ph_mech)
         if _verify_eddsa(rs, pub, data, ph_sig):
             _refute_ignored_structure(
                 "CKM_EDDSA:pure verify ph-signature rejection",
@@ -744,7 +766,7 @@ class TestEdDSAParametrizedModes:
                 "ignores CK_EDDSA_PARAMS phFlag",
             )
 
-        pure_sig = _sign_eddsa(rs, priv, data)
+        pure_sig = _sign_verified(rs, pub, priv, data)
         if _verify_eddsa_params(rs, pub, data, pure_sig, ph_mech):
             _refute_ignored_structure(
                 "CKM_EDDSA:ph verify pure-signature rejection",
@@ -752,7 +774,7 @@ class TestEdDSAParametrizedModes:
                 "ignores CK_EDDSA_PARAMS",
             )
 
-        ctx_sig = _sign_eddsa_params(rs, priv, data, ctx_mech)
+        ctx_sig = _sign_verified(rs, pub, priv, data, ctx_mech)
         if _verify_eddsa_params(rs, pub, data, ctx_sig, ph_mech):
             _refute_ignored_structure(
                 "CKM_EDDSA:ph verify ctx-signature rejection",

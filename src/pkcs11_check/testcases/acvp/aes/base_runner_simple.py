@@ -10,7 +10,13 @@ from typing import Any
 import pytest
 
 from pkcs11_check._vector_effect import VectorCase
-from pkcs11_check.classification import classify, set_mechanism
+from pkcs11_check.classification import (
+    Classification,
+    classify,
+    raise_strongest,
+    record_as,
+    set_mechanism,
+)
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
@@ -19,7 +25,7 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
@@ -49,6 +55,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
     is_known_refusal,
+    is_refusal_without_a_reason,
 )
 
 _AES_RUNTIME_REJECT_RVS = (
@@ -347,6 +354,40 @@ def _mct_dec_next_input(
     return output_history[j - 2]
 
 
+_reported_multipart_faults: set[tuple[str, int]] = set()
+_unraised_multipart_faults: list[Classification] = []
+
+
+def reset_multipart_faults() -> None:
+    """Test hook: forget what was reported."""
+    _reported_multipart_faults.clear()
+    _unraised_multipart_faults.clear()
+
+
+def _note_multipart_fault(function: str, rv: int) -> None:
+    """Record an error of the module once. The chain goes on with single calls."""
+    if not is_refusal_without_a_reason(rv) or (function, rv) in _reported_multipart_faults:
+        return
+    _reported_multipart_faults.add((function, rv))
+    label = f"{function} in a chain of AES calls"
+    _unraised_multipart_faults.append(
+        record_as(
+            "not_operational",
+            label=label,
+            operation=function,
+            actual=rv,
+            summary=f"{label} returned {ckr_name(rv)}; single calls are used (reported once)",
+        )
+    )
+
+
+def _raise_multipart_faults() -> None:
+    """Raise what was recorded, when the vector itself is checked."""
+    faults = list(_unraised_multipart_faults)
+    _unraised_multipart_faults.clear()
+    raise_strongest(faults)
+
+
 def _mct_update_part(
     rs: Any,
     update_fn: str,
@@ -363,6 +404,7 @@ def _mct_update_part(
     out_len = CK_ULONG(max_out)
     rv = fn(rs.sh, in_buf, len(chunk), out_buf, byref(out_len))
     if lists_refusal(rv, _MCT_MULTIPART_FALLBACK_RVS):
+        _note_multipart_fault(update_fn, rv)
         return None
     expect_rv(rv, CKR_OK)
     if out_len.value != len(chunk):
@@ -383,6 +425,7 @@ def _mct_finish(
     out_len = CK_ULONG(256)
     rv = fn(rs.sh, out_buf, byref(out_len))
     if lists_refusal(rv, _MCT_MULTIPART_FALLBACK_RVS):
+        _note_multipart_fault(final_fn, rv)
         return False
     expect_rv(rv, CKR_OK)
     return out_len.value == 0
@@ -578,6 +621,8 @@ def run_multiblock_encrypt_test(
             if key_handle:
                 destroy_quietly(rs.raw, rs.sh, key_handle)
 
+    _raise_multipart_faults()
+
 
 def run_multiblock_decrypt_test(
     p11_module_session: Any,
@@ -716,3 +761,5 @@ def run_multiblock_decrypt_test(
         finally:
             if key_handle:
                 destroy_quietly(rs.raw, rs.sh, key_handle)
+
+    _raise_multipart_faults()

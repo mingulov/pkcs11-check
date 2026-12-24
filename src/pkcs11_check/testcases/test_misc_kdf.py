@@ -139,6 +139,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
     import_secret_key_negotiated,
+    skip_refused,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.mechanism_helpers import gen_generic_secret
@@ -2937,6 +2938,7 @@ class TestByteKdfShortChild:
                     CKA_EXTRACTABLE: True,
                     CKA_DERIVE: True,
                 },
+                preserve_policy_attrs=True,
             )
         except CkrAssertionError as exc:
             _xfail_setup_refusal(
@@ -3361,9 +3363,12 @@ def _skip_unless_single_byte_child(
     try:
         read = read_attributes(rs.raw, rs.sh, child, [CKA_VALUE_LEN])
     except CkrAssertionError as exc:
-        _judge_setup_rv(exc.rv, label=label, operation="C_GetAttributeValue")
-        pytest.skip(
-            f"{label}: {leg} child length unreadable ({ckr_name(exc.rv)}); oracle untestable"
+        _fail_undefined_setup_rv(exc.rv, label=label, operation="C_GetAttributeValue")
+        skip_refused(
+            exc.rv,
+            f"{label}: {leg} child length unreadable ({ckr_name(exc.rv)}); oracle untestable",
+            label=label,
+            operation="C_GetAttributeValue",
         )
     value = attr_or_record(
         read,
@@ -3611,8 +3616,13 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
             },
         )
     except CkrAssertionError as exc:
-        _judge_setup_rv(exc.rv, label=label, operation="C_CreateObject")
-        pytest.skip(f"{label}: control import refused ({ckr_name(exc.rv)}); fixture unbuildable")
+        _fail_undefined_setup_rv(exc.rv, label=label, operation="C_CreateObject")
+        skip_refused(
+            exc.rv,
+            f"{label}: control import refused ({ckr_name(exc.rv)}); fixture unbuildable",
+            label=label,
+            operation="C_CreateObject",
+        )
     control_ok = False
     crv, cchild = -1, 0
     # D2: a void-control terminal defers instead of aborting the case
@@ -3623,8 +3633,13 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
     try:
         crv, _raw_child = derive(cbase, leg="control")
         if crv != int(CKR_OK):
-            _judge_setup_rv(crv, label=label, operation="C_DeriveKey")
-            pytest.skip(f"{label}: control derive refused ({ckr_name(crv)}); fixture unbuildable")
+            _fail_undefined_setup_rv(crv, label=label, operation="C_DeriveKey")
+            skip_refused(
+                crv,
+                f"{label}: control derive refused ({ckr_name(crv)}); fixture unbuildable",
+                label=label,
+                operation="C_DeriveKey",
+            )
         cchild = _adopt_recovery_child(rs, _raw_child, cbase, label=label, leg="control")
         try:
             _skip_unless_single_byte_child(rs, cchild, label=label, leg="control", shape=shape)
@@ -3697,8 +3712,13 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
             preserve_policy_attrs=True,
         )
     except CkrAssertionError as exc:
-        _judge_setup_rv(exc.rv, label=label, operation="C_CreateObject")
-        pytest.skip(f"{label}: sealed import refused ({ckr_name(exc.rv)}); fixture unbuildable")
+        _fail_undefined_setup_rv(exc.rv, label=label, operation="C_CreateObject")
+        skip_refused(
+            exc.rv,
+            f"{label}: sealed import refused ({ckr_name(exc.rv)}); fixture unbuildable",
+            label=label,
+            operation="C_CreateObject",
+        )
     srv, schild = -1, 0
     try:
         _assert_recovery_sealed_or_skip(rs, sbase, label=label)
@@ -3798,8 +3818,13 @@ def _assert_recovery_sealed_or_skip(rs: Any, handle: int, *, label: str) -> None
     try:
         read = read_attributes(rs.raw, rs.sh, handle, [CKA_SENSITIVE, CKA_EXTRACTABLE])
     except CkrAssertionError as exc:
-        _judge_setup_rv(exc.rv, label=label, operation="C_GetAttributeValue")
-        pytest.skip(f"{label}: seal flags unreadable ({ckr_name(exc.rv)}); seal unproved")
+        _fail_undefined_setup_rv(exc.rv, label=label, operation="C_GetAttributeValue")
+        skip_refused(
+            exc.rv,
+            f"{label}: seal flags unreadable ({ckr_name(exc.rv)}); seal unproved",
+            label=label,
+            operation="C_GetAttributeValue",
+        )
     sensitive = attr_or_record(
         read,
         CKA_SENSITIVE,

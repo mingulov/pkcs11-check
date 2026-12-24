@@ -13,7 +13,12 @@ def test_mldsa_siggen_roundtrip_verify_reuses_non_empty_context(
     monkeypatch: Any,
 ) -> None:
     seen: dict[str, object | None] = {}
-    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
+    rs = SimpleNamespace(
+        raw=object(),
+        sh=1,
+        has_mechanism=lambda _name: True,
+        has_mechanism_flag=lambda _mechanism, _flag: True,
+    )
     vec = {
         "pre_hash": "pure",
         "context": b"domain-separation",
@@ -36,6 +41,7 @@ def test_mldsa_siggen_roundtrip_verify_reuses_non_empty_context(
         seen["verify_param"] = mech_param
         return True
 
+    monkeypatch.setattr(test_acvp_mldsa, "require_ml_dsa_signature", lambda *_a, **_kw: True)
     monkeypatch.setattr(test_acvp_mldsa, "sign_single", _sign)
     monkeypatch.setattr(test_acvp_mldsa, "verify_single", _verify)
 

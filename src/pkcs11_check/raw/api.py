@@ -225,6 +225,9 @@ def _follow(name: str, args: tuple[Any, ...]) -> None:
         for i in _NEW_HANDLE_ARGS[name]:
             if i < len(args) and (made := getattr(args[i], "_obj", None)) is not None:
                 known_state.new_handle(_handle(args[0]), _handle(made))
+        if name == "C_DeriveKey" and len(args) > 1:
+            for handle in _handles_in_parameter(args[1]):
+                known_state.new_handle(_handle(args[0]), handle)
     elif name == "C_DestroyObject":
         known_state.handle_gone(_handle(args[1]))
     elif name == "C_SetAttributeValue":
@@ -243,6 +246,24 @@ def _follow(name: str, args: tuple[Any, ...]) -> None:
         known_state.logged_in(_handle(args[0]), _handle(args[1]))
     elif name == "C_Logout":
         known_state.logged_in(_handle(args[0]), None)
+
+
+def _handles_in_parameter(mechanism: Any) -> list[int]:
+    """The keys that a derivation returned inside its mechanism parameter.
+
+    Only memory that was packed here is read: a test may pass any other address.
+    """
+    owned = getattr(getattr(mechanism, "_obj", None), "_owned", ())
+    made: list[int] = []
+    for part in owned:
+        if isinstance(part, (CK_SSL3_KEY_MAT_OUT, CK_WTLS_KEY_MAT_OUT)):
+            names = [field[0] for field in part._fields_]
+            made += [getattr(part, name) for name in names if name.startswith("h")]
+        elif isinstance(part, ctypes.Array) and part._type_ is CK_DERIVED_KEY:
+            places = {each.phKey for each in part}
+            handles = [each for each in owned if isinstance(each, CK_OBJECT_HANDLE)]
+            made += [each.value for each in handles if ctypes.addressof(each) in places]
+    return [handle for handle in made if handle]
 
 
 def _asks_for_a_length(name: str, args: tuple[Any, ...]) -> bool:

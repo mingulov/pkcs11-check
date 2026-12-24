@@ -482,7 +482,7 @@ def test_changed_fixed_bits_fail(monkeypatch: pytest.MonkeyPatch, case: giv.Aead
         (ck.CKG_GENERATE, True, ck.CKR_MECHANISM_PARAM_INVALID, "skip"),
         (ck.CKG_GENERATE, False, ck.CKR_MECHANISM_PARAM_INVALID, "xfail"),
         (ck.CKG_GENERATE_RANDOM, False, ck.CKR_FUNCTION_FAILED, "xfail"),
-        (ck.CKG_GENERATE, False, ck.CKR_FUNCTION_NOT_SUPPORTED, "skip"),
+        (ck.CKG_GENERATE, False, ck.CKR_FUNCTION_NOT_SUPPORTED, "xfail"),
     ],
 )
 def test_clean_refusals(

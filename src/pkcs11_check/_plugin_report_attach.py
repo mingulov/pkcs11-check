@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, cast
 
 import pytest
+from _pytest._code import code as pytest_code
 from _pytest.outcomes import OutcomeException
 
 from pkcs11_check._plugin_state import (
@@ -121,6 +124,53 @@ def _remember_rv_trace(item: pytest.Item, report: Any) -> None:
     stash = getattr(config, "stash", None)
     if stash is not None:
         stash[_LAST_RV_TRACE] = trace
+
+
+def _statement_up_to_the_line(original: Callable[..., Any]) -> Callable[..., Any]:
+    """Stand in for pytest's statement search, which parses the whole source file.
+
+    It answers only the call pytest makes today, ``(lineno, source, astnode=...)``.
+    Any other goes to pytest's own function, so a changed pytest costs time and
+    not the report.
+    """
+
+    def stand_in(*args: Any, **kwargs: Any) -> Any:
+        if len(args) == 2 and isinstance(args[0], int) and set(kwargs) <= {"astnode"}:
+            return kwargs.get("astnode"), args[0], args[0] + 1
+        return original(*args, **kwargs)
+
+    return stand_in
+
+
+@contextmanager
+def _expected_failure_traceback_without_parsing(
+    item: pytest.Item, call: pytest.CallInfo[Any]
+) -> Iterator[None]:
+    """Write an expected failure's ``--tb=short`` traceback without parsing.
+
+    For every frame pytest parses the whole source file to find where the
+    statement ends, which costs far more than most tests that end in an expected
+    failure.  The short form shows only the line itself, so the answer is never
+    used and the traceback comes out the same.  Other traceback forms do use it
+    and are left alone, as are real failures, errors and other projects.
+    """
+    original = getattr(pytest_code, "getstatementrange_ast", None)
+    excinfo = getattr(call, "excinfo", None)
+    if not (
+        original is not None
+        and excinfo is not None
+        and excinfo.errisinstance(pytest.xfail.Exception)
+        and item.config.getoption("tbstyle", "auto") == "short"
+        and not item.config.getoption("fulltrace", False)
+        and _is_testcase_item(item)
+    ):
+        yield
+        return
+    setattr(pytest_code, "getstatementrange_ast", _statement_up_to_the_line(original))  # noqa: B010
+    try:
+        yield
+    finally:
+        setattr(pytest_code, "getstatementrange_ast", original)  # noqa: B010
 
 
 def _report_text(report: Any) -> str:
@@ -599,6 +649,58 @@ def _token_offers(item: pytest.Item, mechanism: int) -> bool | None:
         except AssertionError:
             return None
     return None
+
+
+def _skip_refused_write(report: Any, call: pytest.CallInfo[Any]) -> None:
+    """Skip a test that ended at a write which a write-protected token refused.
+
+    It gets the common reason, whatever it made of the refusal itself.
+    """
+    from pkcs11_check import classification
+    from pkcs11_check.raw import write_protection
+
+    if getattr(report, "when", None) not in ("setup", "call") or not write_protection.is_known():
+        return
+    exc = getattr(getattr(call, "excinfo", None), "value", None)
+    if report.outcome != "passed" and (text := write_protection.excuse(exc)) is not None:
+        own = getattr(exc, "_pkcs11_check_classification", None)
+        classification.drop_records([] if own is None else [own])
+        report.outcome = "skipped"
+        report.__dict__.pop("wasxfail", None)
+        lineno = item_location[1] if (item_location := getattr(report, "location", None)) else 0
+        report.longrepr = (
+            str(getattr(report, "fspath", "")),
+            (lineno or 0) + 1,
+            f"Skipped: {text}",
+        )
+
+
+def _record_accepted_writes(report: Any) -> None:
+    """A write that a write-protected token accepted is a finding, however the test ended.
+
+    Every other step may still turn a failure into a skip or an expected failure, so this
+    one comes after them. The record then makes the outcome a failure.
+    """
+    from pkcs11_check import classification
+    from pkcs11_check.raw import write_protection
+
+    for function, contradicts in write_protection.take_accepted():
+        what = (
+            "opened a read/write session of a token that refused it as write-protected before"
+            if contradicts
+            else "changed a write-protected token in a read-only session"
+        )
+        classification.record_as(
+            "self_contradiction" if contradicts else "accepted_invalid",
+            kind="lifecycle",
+            label=f"{function} on a write-protected token",
+            operation=function,
+            inherit_mechanism=False,
+            actual="CKR_OK",
+            summary=f"{function} {what}",
+        )
+    if getattr(report, "when", None) == "teardown":
+        write_protection.end_of_test()
 
 
 def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:

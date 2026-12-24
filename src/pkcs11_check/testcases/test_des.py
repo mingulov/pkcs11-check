@@ -21,25 +21,23 @@ Some modules do NOT support: DES_MAC, DES_MAC_GENERAL, DES_OFB64, DES_CFB8,
 from __future__ import annotations
 
 from collections.abc import Mapping
-from ctypes import byref
 from typing import Any
 
 import pytest
 
 from pkcs11_check.classification import classify
-from pkcs11_check.raw.pack import mech_bytes, mech_simple, mech_ulong
+from pkcs11_check.raw.pack import mech_bytes, mech_ulong
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
+    gen_secret_key,
     input_random_bytes,
     read_attributes,
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
@@ -67,7 +65,6 @@ from pkcs11_check.raw.types_std import (
     CKM_DES_MAC_GENERAL,
     CKM_DES_OFB64,
     CKR_MECHANISM_INVALID,
-    CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import (
@@ -111,16 +108,7 @@ def _encrypt_or_xfail(
 
 def _gen_des_key(raw: Any, sh: int, mechanism: Any, attrs: Mapping[Any, Any]) -> int:
     """Generate a DES/DES2/DES3 key using C_GenerateKey (fixed-size, no CKA_VALUE_LEN)."""
-    from pkcs11_check.raw.pack import template as mk_template
-    from pkcs11_check.raw.recipes import pack_attrs
-
-    packed = pack_attrs(attrs)
-    tmpl = mk_template(*packed)
-    mech = mech_simple(mechanism)
-    key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
-    return key.value
+    return gen_secret_key(raw, sh, mechanism, attrs)
 
 
 # ---------------------------------------------------------------------------

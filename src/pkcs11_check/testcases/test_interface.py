@@ -16,7 +16,6 @@ from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CKA_DECRYPT,
     CKA_ENCRYPT,
-    CKA_SENSITIVE,
     CKA_TOKEN,
     CKM_AES_CBC_PAD,
     CKR_OK,
@@ -148,7 +147,6 @@ class TestInterfaceV30:
                 CKA_ENCRYPT: True,
                 CKA_DECRYPT: True,
                 CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
             },
         )
         try:

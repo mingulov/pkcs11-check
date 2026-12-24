@@ -175,3 +175,24 @@ def test_interrupted_raw_report_keeps_prefix_finding(tmp_path: Path, worker_exit
     assert (out / "report.jsonl").read_bytes() == (
         (left / "report.jsonl").read_bytes() + b"\n" + (right / "report.jsonl").read_bytes()
     )
+
+
+def test_planned_merge_keeps_a_text_that_is_not_utf8(tmp_path: Path) -> None:
+    """A path with a byte that is not UTF-8 reaches a shard's results as a lone surrogate."""
+    plan, path = _plan_file(tmp_path)
+    unit = {"target": "caf\udce9/test_a.py", "outcome": "passed"}
+    raw = json.dumps(
+        {
+            "tool": "pkcs11-check",
+            "kind": "test-run",
+            "summary": {"passed": 2, "total": 2, "incomplete": False},
+            "units": [unit],
+        }
+    ).encode("ascii")
+    left = _planned_shard(tmp_path, plan, 0, raw_results=raw)
+    right = _planned_shard(tmp_path, plan, 1)
+    out = tmp_path / "merged"
+    result = _merge_cli(["--plan", str(path), str(left), str(right), "--output", str(out)])
+    assert result.exit_code == 0, result.output
+    merged = json.loads((out / "results.json").read_bytes().decode("utf-8"))
+    assert merged["units"] == [unit]

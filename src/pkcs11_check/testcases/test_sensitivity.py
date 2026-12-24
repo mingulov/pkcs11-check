@@ -123,7 +123,6 @@ from pkcs11_check.testcases._attribute_values import (
     delivery_unproved,
     refusal_for,
 )
-from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -138,6 +137,7 @@ from pkcs11_check.testcases.conftest import (
     import_secret_key_negotiated,
     is_known_error,
     require_operational_aes_keygen,
+    skip_refused,
     skip_unless_create_object_supported,
     xfail_if_known_ckr,
 )
@@ -4383,6 +4383,14 @@ _FIND_STAGE_OPERATIONS = {
 }
 
 
+def _find_operation(outcome: _FindOutcome) -> str:
+    """The function of the first stage that did not return CKR_OK."""
+    for stage, rv in outcome.staged_rvs():
+        if rv != int(CKR_OK):
+            return _FIND_STAGE_OPERATIONS[stage]
+    return "C_FindObjects"
+
+
 def _fail_undefined_find_rv(label: str, outcome: _FindOutcome) -> None:
     """Fail loud on any undefined stage RV (no collapse hides a stage)."""
     for stage, rv in outcome.staged_rvs():
@@ -4397,16 +4405,6 @@ def _fail_undefined_find_rv(label: str, outcome: _FindOutcome) -> None:
                 summary=f"{label}: find {stage} returned undefined CK_RV {ckr_name(rv)}",
             )
             classification.raise_for_record(record)
-
-
-def _judge_refused_control_find(label: str, outcome: _FindOutcome, skipped: str) -> None:
-    """Judge a refused search that is only a control: a standard code skips, no other one."""
-    _fail_undefined_find_rv(label, outcome)
-    for stage, rv in outcome.staged_rvs():
-        if rv != int(CKR_OK):
-            operation = _FIND_STAGE_OPERATIONS[stage]
-            classify_rv_validity_or_none(rv, label=label, operation=operation, kind="metadata")
-            pytest.skip(f"{label}: {skipped.format(ckr_name(outcome.effective_rv))}")
 
 
 def _record_sealed_match(*, outcome: _FindOutcome, handle: int, label: str) -> Any | None:
@@ -4460,20 +4458,41 @@ def _screen_sealed_find(*, outcome: _FindOutcome, handle: int, label: str) -> No
     if not outcome.complete:
         if is_vendor_defined_ckr(outcome.effective_rv):
             return
-        pytest.skip(f"{label}: search incomplete; sealed membership unproved")
+        skip_refused(
+            int(outcome.effective_rv),
+            f"{label}: search incomplete; sealed membership unproved",
+            label=label,
+            operation=_find_operation(outcome),
+        )
 
 
 def _judge_find_control(*, outcome: _FindOutcome, handle: int, label: str) -> None:
     """Judge the unsealed calibration find (must match exactly its handle)."""
-    _judge_refused_control_find(
-        label, outcome, "control find unobservable ({}); find mechanics live elsewhere"
-    )
+    _fail_undefined_find_rv(label, outcome)
+    rv = outcome.effective_rv
+    if rv != int(CKR_OK):
+        skip_refused(
+            int(outcome.effective_rv),
+            f"{label}: control find unobservable ({ckr_name(rv)}); find mechanics live elsewhere",
+            label=label,
+            operation=_find_operation(outcome),
+        )
     if not outcome.complete:
-        pytest.skip(f"{label}: control search incomplete; mechanics unproved")
+        skip_refused(
+            int(outcome.effective_rv),
+            f"{label}: control search incomplete; mechanics unproved",
+            label=label,
+            operation=_find_operation(outcome),
+        )
     if outcome.handles == (handle,):
         return
     if len(outcome.handles) == 0:
-        pytest.skip(f"{label}: control find matched nothing; find mechanics live elsewhere")
+        skip_refused(
+            int(outcome.effective_rv),
+            f"{label}: control find matched nothing; find mechanics live elsewhere",
+            label=label,
+            operation=_find_operation(outcome),
+        )
     record = classification.record_as(
         "wrong_result",
         kind="metadata",
@@ -4520,11 +4539,7 @@ def _judge_sealed_negative(*, outcome: _FindOutcome, label: str, control_proved:
     if is_vendor_defined_ckr(rv):
         # R4-F4: the vendor RV carries its own stage operation (Init,
         # Find, or Final) -- never a collapsed C_FindObjects.
-        operation = "C_FindObjects"
-        for stage, stage_rv in outcome.staged_rvs():
-            if stage_rv != int(CKR_OK):
-                operation = _FIND_STAGE_OPERATIONS[stage]
-                break
+        operation = _find_operation(outcome)
         record = classification.record_as(
             "nonspec_reject",
             kind="metadata",
@@ -4545,11 +4560,22 @@ def _judge_wrong_value_find(*, outcome: _FindOutcome, label: str) -> None:
     defect, fails); an unobservable or incomplete search cannot
     calibrate and skips like the positive control.
     """
-    _judge_refused_control_find(
-        label, outcome, "wrong-value find unobservable ({}); selectivity unproved"
-    )
+    _fail_undefined_find_rv(label, outcome)
+    rv = outcome.effective_rv
+    if rv != int(CKR_OK):
+        skip_refused(
+            int(outcome.effective_rv),
+            f"{label}: wrong-value find unobservable ({ckr_name(rv)}); selectivity unproved",
+            label=label,
+            operation=_find_operation(outcome),
+        )
     if not outcome.complete:
-        pytest.skip(f"{label}: wrong-value search incomplete; selectivity unproved")
+        skip_refused(
+            int(outcome.effective_rv),
+            f"{label}: wrong-value search incomplete; selectivity unproved",
+            label=label,
+            operation=_find_operation(outcome),
+        )
     if outcome.handles:
         record = classification.record_as(
             "wrong_result",
@@ -4734,10 +4760,23 @@ def _assert_sealed_flags_or_skip(rs: Any, handle: int, *, label: str) -> None:
     try:
         read = read_attributes(rs.raw, rs.sh, handle, [CKA_SENSITIVE, CKA_EXTRACTABLE])
     except CkrAssertionError as exc:
-        classify_rv_validity_or_none(
-            exc.rv, label=label, operation="C_GetAttributeValue", kind="metadata"
+        if not is_standard_ckr(exc.rv) and not is_vendor_defined_ckr(exc.rv):
+            record = classification.record_as(
+                "self_contradiction",
+                kind="metadata",
+                label=label,
+                operation="C_GetAttributeValue",
+                inherit_mechanism=False,
+                actual=exc.rv,
+                summary=f"{label}: seal-flag readback returned undefined CK_RV {ckr_name(exc.rv)}",
+            )
+            classification.raise_for_record(record)
+        skip_refused(
+            exc.rv,
+            f"{label}: seal flags unreadable ({ckr_name(exc.rv)}); seal unproved",
+            label=label,
+            operation="C_GetAttributeValue",
         )
-        pytest.skip(f"{label}: seal flags unreadable ({ckr_name(exc.rv)}); seal unproved")
     sensitive = attr_or_record(
         read,
         CKA_SENSITIVE,
@@ -4807,8 +4846,11 @@ class TestSealedFindObjects:
             )
         except CkrAssertionError as exc:
             _grade_seed_import_rv(exc.rv, label="QC1b sealed AES find")
-            pytest.skip(
-                f"QC1b: fixture import refused ({ckr_name(exc.rv)}); matrix owns import verdicts"
+            skip_refused(
+                exc.rv,
+                f"QC1b: fixture import refused ({ckr_name(exc.rv)}); matrix owns import verdicts",
+                label="QC1b sealed AES find",
+                operation="C_CreateObject",
             )
         try:
             _assert_sealed_flags_or_skip(rs, sealed, label="QC1b sealed AES find")
@@ -4882,7 +4924,12 @@ class TestSealedFindObjects:
         rv = int(rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle)))
         if rv != int(CKR_OK):
             _grade_seed_import_rv(rv, label="QC1b sealed seed find")
-            pytest.skip(f"QC1b: ML-DSA seed import refused ({ckr_name(rv)}); capability absent")
+            skip_refused(
+                rv,
+                f"QC1b: ML-DSA seed import refused ({ckr_name(rv)}); capability absent",
+                label="QC1b sealed seed find",
+                operation="C_CreateObject",
+            )
         seed_alt = _matrix_pattern(40)[8:]
         control_tmpl = template(
             attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY),
@@ -4904,7 +4951,12 @@ class TestSealedFindObjects:
         if crv != int(CKR_OK):
             _grade_seed_import_rv(crv, label="QC1b ML-DSA control find")
             destroy_quietly(rs.raw, rs.sh, int(handle.value))
-            pytest.skip(f"QC1b: ML-DSA control import refused ({ckr_name(crv)}); untestable")
+            skip_refused(
+                crv,
+                f"QC1b: ML-DSA control import refused ({ckr_name(crv)}); untestable",
+                label="QC1b ML-DSA control find",
+                operation="C_CreateObject",
+            )
         try:
             _assert_sealed_flags_or_skip(rs, int(handle.value), label="QC1b sealed seed find")
             _skip_unless_sealed_unreadable(
