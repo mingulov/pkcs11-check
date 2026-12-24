@@ -25,6 +25,12 @@ def test_the_skips_of_all_files_are_counted() -> None:
     assert text is not None and text.endswith(": C_CreateObject (5), C_CopyObject (1).")
 
 
+def test_a_vector_without_a_way_to_its_key_counts() -> None:
+    reason = "KAT: no provisioning path for public key (no C_CreateObject; external not configured)"
+    text = describe_missing_functions([{"skip_reasons": {reason: 7}}])
+    assert text is not None and "C_CreateObject (7)" in text
+
+
 @pytest.mark.parametrize(
     "reason",
     ["C_GenerateKey refused a template", "C_GetInterface is not supported by the module", "no AES"],

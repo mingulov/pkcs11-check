@@ -23,7 +23,7 @@ _ABOUT_OBJECTS = (
 )
 _NAMES = "|".join(_ABOUT_OBJECTS)
 _SAID = re.compile(
-    rf"does not (?:implement|support) ({_NAMES})\b"
+    rf"(?:does not (?:implement|support)|\bno) ({_NAMES})\b"
     rf"|\b({_NAMES}) (?:is )?(?:not supported|capability unavailable)"
 )
 
