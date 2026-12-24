@@ -102,12 +102,14 @@ def ask_until(request: pytest.FixtureRequest) -> float:
     """When a structured RSA test has to stop asking questions.
 
     The runner ends the process of a test that it runs alone 60 s after the ``--timeout`` of the
-    run, whatever limit the test has itself.
+    run, whatever limit the test has itself. For the tests of a file together it waits for at
+    least 900 s or 30 times the ``--timeout``; two of them can ask this long.
     """
     seconds = _SECONDS_TO_ASK
-    limit = request.config.getoption("timeout", None)
-    if limit and len(request.session.items) == 1:
-        seconds = min(seconds, float(limit))
+    limit = float(request.config.getoption("timeout", None) or 0)
+    if limit:
+        alone = len(request.session.items) == 1
+        seconds = min(seconds, limit if alone else 0.4 * max(30 * limit, 900))
     return _leak_statistics.now() + seconds
 
 

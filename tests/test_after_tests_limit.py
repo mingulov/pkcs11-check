@@ -6,10 +6,14 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from pkcs11_check.core import child_progress, file_runner
+from pkcs11_check.core._crash_classify import crash_classification
+
+_FILE_LIMIT = 40
 
 _CHILD = """
 import os, sys, time
@@ -31,6 +35,11 @@ else:
 
 def _run(tmp_path: Path, where: str, seconds: float) -> tuple[bool, float]:
     """Whether the process was ended as a timeout, and how long it was given."""
+    observation, waited = _observe(tmp_path, where, seconds)
+    return observation["termination"]["kind"] == "timeout", waited
+
+
+def _observe(tmp_path: Path, where: str, seconds: float) -> tuple[dict[str, Any], float]:
     log = tmp_path / "log.jsonl"
     env = {
         "PATH": "",
@@ -40,10 +49,12 @@ def _run(tmp_path: Path, where: str, seconds: float) -> tuple[bool, float]:
     }
     cmd = [sys.executable, "-c", _CHILD, where, str(seconds), "--timeout", "1"]
     started = time.monotonic()
-    returncode, _out, _err, observation = file_runner._run_subprocess_tee(cmd, env=env, timeout=40)
+    returncode, _out, _err, observation = file_runner._run_subprocess_tee(
+        cmd, env=env, timeout=_FILE_LIMIT
+    )
     ended = observation["termination"]["kind"] == "timeout"
     assert ended == (returncode == 124), (returncode, observation)
-    return ended, time.monotonic() - started
+    return observation, time.monotonic() - started
 
 
 @pytest.mark.parametrize("where", ["after-tests", "unload"])
@@ -56,6 +67,28 @@ def test_a_hang_after_the_last_test_does_not_wait_for_the_file_limit(
 
     assert ended
     assert waited < 30
+
+
+@pytest.mark.parametrize(
+    ("where", "limit", "text"),
+    [
+        ("after-tests", 40, "timed out while it closed, after its last test had ended"),
+        ("in-tests", 4, "timed out without completing -- completion and progress unknown"),
+    ],
+)
+def test_the_record_says_whether_a_test_was_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, limit: int, text: str
+) -> None:
+    monkeypatch.setattr(file_runner, "_AFTER_TESTS_MIN_SECONDS", 3)
+    monkeypatch.setattr(sys.modules[__name__], "_FILE_LIMIT", limit)
+
+    observation, _ = _observe(tmp_path, where, 60)
+    record = crash_classification(
+        returncode=124, target="test_a.py", timed_out=True, observation=observation
+    )
+
+    assert text in str(record["summary"])
+    assert (record["reason"], record["outcome"]) == ("probe_incomplete", "fail")
 
 
 def test_the_tests_themselves_keep_the_file_limit(
