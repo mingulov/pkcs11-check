@@ -205,7 +205,8 @@ def _search_judged(rs: Any, handle: int, wanted: Mapping[Any, Any]) -> Iterator[
     """
     missed = None
     if not find_objects(rs.raw, rs.sh, template_from_dict(dict(wanted)), known=(handle,)):
-        if read_attributes(rs.raw, rs.sh, handle, [CKA_PRIVATE]).get(CKA_PRIVATE) is not True:
+        attrs = read_attributes(rs.raw, rs.sh, handle, [CKA_PRIVATE])
+        if CKA_PRIVATE not in attrs or attrs[CKA_PRIVATE] is not True:
             missed = C.record_as(
                 "self_contradiction",
                 kind="lifecycle",
