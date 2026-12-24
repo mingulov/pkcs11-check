@@ -459,7 +459,7 @@ jobs:
     # platform (the other jobs run the whole suite; tests/_platform_files.py says which
     # files run), and every functional test outside the encrypt/sign/digest subset.
     runs-on: windows-11-arm
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       UV_PYTHON: cpython-3.13-windows-aarch64-none
       PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
@@ -543,7 +543,7 @@ jobs:
     # run of smoke-softhsm2. NOT run here: the other meta tests and every functional
     # test outside the encrypt/sign/digest subset.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       # python:3.13-slim-trixie, the multi-platform index.
       IMAGE: python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
