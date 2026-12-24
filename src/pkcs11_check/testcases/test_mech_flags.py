@@ -24,7 +24,7 @@ from typing import Any, Literal, NoReturn
 import pytest
 from _pytest.outcomes import Skipped, XFailed
 
-from pkcs11_check.classification import classify, fail_as, record_as, xfail_as
+from pkcs11_check.classification import classify, fail_as, raise_strongest, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import mech_simple
@@ -45,7 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
-from pkcs11_check.testcases.conftest import classify_refusal, skip_without_function
+from pkcs11_check.testcases.conftest import classify_refusal
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
     generate_key_for_encrypt,
@@ -553,15 +553,26 @@ class TestMechFlagBehavioralConformance:
             key_role="verify",
         )
 
-    @pytest.mark.parametrize("flag", list(_FLAG_FUNCTIONS), ids=lambda flag: _MECH_FLAG_NAMES[flag])
-    def test_function_of_a_flag_exists(
-        self, p11_module_session: RawSession, mech_any_entry: MechEntry, flag: int
-    ) -> None:
+    def test_functions_of_the_flags_exist(self, p11_module_session: RawSession) -> None:
         """A flag promises functions, so the function table must have them."""
-        entry, rs = mech_any_entry, p11_module_session
-        _require_flag(entry, flag, _MECH_FLAG_NAMES[flag])
+        rs = p11_module_session
         # An older table has no place for them, which says nothing about the token.
-        missing = rs.raw.missing_function_list_names()
-        for function in _FLAG_FUNCTIONS[flag]:
-            if function in missing:
-                skip_without_function(rs, function, entry.mech_id, flag)
+        absent = rs.raw.missing_function_list_names()
+        records = []
+        for flag, functions in _FLAG_FUNCTIONS.items():
+            missing = [name for name in functions if name in absent]
+            if not missing:
+                continue
+            offered = [name for name in sorted(rs.mechanisms) if rs.has_mechanism_flag(name, flag)]
+            if offered:
+                records.append(
+                    record_as(
+                        "not_operational",
+                        label=f"{_MECH_FLAG_NAMES[flag]} without {', '.join(missing)}",
+                        operation=missing[0],
+                        inherit_mechanism=False,
+                        detail={"mechanisms": offered, "missing": missing},
+                    )
+                )
+        if records:
+            raise_strongest(records)

@@ -10,9 +10,11 @@ from typing import Any
 import pytest
 
 import pkcs11_check.testcases as testcases
+from pkcs11_check.classification import get_records
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw.types_std import CKF_DUAL_CRYPTO_OPERATIONS, CKF_ENCAPSULATE
 from pkcs11_check.testcases import test_digest as digest
+from pkcs11_check.testcases import test_mech_flags
 from pkcs11_check.testcases import test_sign_recover as sign_recover
 from pkcs11_check.testcases.conftest import skip_without_dual_operations, skip_without_function
 
@@ -88,6 +90,30 @@ def test_a_flag_promises_the_function(offers: bool, tabled: bool, ends: Any) -> 
         skip_without_function(
             _token(offers=offers, tabled=tabled), "C_EncapsulateKey", 0x17, CKF_ENCAPSULATE
         )
+
+
+@pytest.mark.parametrize(
+    ("offered", "missing", "found"),
+    [
+        (CKF_ENCAPSULATE, {"C_EncapsulateKey"}, ["C_EncapsulateKey"]),
+        (0, {"C_EncapsulateKey", "C_SignRecover"}, []),
+        (CKF_ENCAPSULATE, {"C_SignRecover"}, []),
+        (CKF_ENCAPSULATE, set(), []),
+    ],
+)
+def test_the_functions_of_all_flags(offered: int, missing: set[str], found: list[str]) -> None:
+    session: Any = SimpleNamespace(
+        raw=SimpleNamespace(missing_function_list_names=lambda: missing),
+        mechanisms=frozenset({"ML_KEM"}),
+        has_mechanism_flag=lambda _name, flag: bool(offered & flag),
+    )
+    test = test_mech_flags.TestMechFlagBehavioralConformance().test_functions_of_the_flags_exist
+    if found:
+        with pytest.raises(pytest.xfail.Exception):
+            test(session)
+    else:
+        test(session)
+    assert [record.operation for record in get_records()] == found
 
 
 def test_a_mistake_of_the_test_is_not_a_missing_function() -> None:
