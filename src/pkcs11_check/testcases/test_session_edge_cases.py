@@ -16,6 +16,7 @@ from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     login_user,
+    usual_flags,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -1452,14 +1453,12 @@ class TestCKNotifyCallback:
         from pkcs11_check.raw.types_std import (
             CK_NOTIFY,
             CK_SESSION_HANDLE,
-            CKF_RW_SESSION,
-            CKF_SERIAL_SESSION,
             CKR_OK,
             CKR_SESSION_COUNT,
         )
 
         rs = p11_raw_session
-        flags = int(CKF_SERIAL_SESSION) | int(CKF_RW_SESSION)
+        flags = usual_flags(rs.slot_id)
         sh = CK_SESSION_HANDLE(0)
         # Pass explicit CK_NOTIFY() (null callback) and NULL application pointer
         rv = rs.raw.C_OpenSession(rs.slot_id, flags, None, CK_NOTIFY(), byref(sh))
@@ -1492,13 +1491,11 @@ class TestCKNotifyCallback:
         from pkcs11_check.raw.types_std import (
             CK_NOTIFY,
             CK_SESSION_HANDLE,
-            CKF_RW_SESSION,
-            CKF_SERIAL_SESSION,
             CKR_OK,
         )
 
         rs = p11_raw_session
-        flags = int(CKF_SERIAL_SESSION) | int(CKF_RW_SESSION)
+        flags = usual_flags(rs.slot_id)
         label = "C_OpenSession:callback matrix"
 
         calls: list[tuple[int, int, Any]] = []

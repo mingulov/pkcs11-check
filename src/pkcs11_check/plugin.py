@@ -68,6 +68,9 @@ from pkcs11_check._plugin_report_attach import (
     _judge_unjudged_refusal as _judge_unjudged_refusal,
 )
 from pkcs11_check._plugin_report_attach import (
+    _judge_writes as _judge_writes,
+)
+from pkcs11_check._plugin_report_attach import (
     _last_rv_trace as _last_rv_trace,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -1103,6 +1106,8 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     report = outcome.get_result()
     # The pytest11 entry point also sees unrelated projects. Never
     # downgrade their setup or call failures to checker capability gaps.
+    if _is_testcase_item(item):
+        _judge_writes(report, call)
     if report.failed and _is_testcase_item(item):
         _convert_missing_function_to_skip(report, call)
         _judge_unjudged_refusal(item, report, call)

@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from xml.etree import ElementTree as ET  # nosec B405
 
+from pkcs11_check.raw.write_protection import describe_skips
+
 if TYPE_CHECKING:
     from pkcs11_check.core.test_selection import CaseSelection
 
@@ -1765,6 +1767,8 @@ def write_junit_from_results_payload(
                     errors += 1
                 elif bucket == "skipped":
                     skipped += 1
+    if text := describe_skips(unit for unit in units if isinstance(unit, Mapping)):
+        ET.SubElement(suite, "system-out").text = _junit_sanitize_xml_text(text)
     suite.set("tests", str(len(suite.findall("testcase"))))
     suite.set("failures", str(failures))
     suite.set("errors", str(errors))

@@ -149,6 +149,7 @@ from pkcs11_check.core.file_runner import (
     _resume_exit_code,
     _run_artifact_guard_paths,
     announce_provisioning,
+    announce_write_protection,
     append_junit_incomplete_case,
     discover_auto_isolation_units,
     discover_pytest_units,
@@ -2884,6 +2885,7 @@ def _assemble_json_artifacts_from_jsonl(
     )
     if junit_path is not None:
         write_junit_from_results_payload(junit_path, results_payload)
+    announce_write_protection(results_payload.get("units", ()))
     return results_payload
 
 
@@ -6716,6 +6718,11 @@ def test_command(
                 # B6: same incomplete-run contract as the preflight arm above.
                 console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
+            if login_probe.write_protected:
+                console.print(
+                    f"[yellow]Note:[/yellow] {escape(login_probe.detail)}. The tests run in "
+                    "read-only sessions; those that need more are skipped."
+                )
             if login_probe.status == "pin_incorrect" and not profile_user:
                 console.print(
                     f"[red]✗[/red] PIN incorrect for slot {login_slot} — run `pkcs11-check doctor`"

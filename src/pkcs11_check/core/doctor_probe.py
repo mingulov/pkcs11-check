@@ -32,6 +32,8 @@ from pkcs11_check.core.preflight import (
     preflight_child_env,
 )
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
+from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.write_protection import FLAG_MISSING, REASON
 
 if TYPE_CHECKING:
     from pkcs11_check.raw.api import RawPKCS11
@@ -46,6 +48,8 @@ class LoginProbe:
     status: str
     detail: str = ""
     returncode: int | None = None
+    #: The token refused a read/write session as write-protected, and opened a read-only one.
+    write_protected: bool = False
 
 
 def _probe_profile_login(
@@ -134,7 +138,10 @@ def probe_login(
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
 ) -> LoginProbe:
-    """Open a session and attempt a single C_Login, mapping the result."""
+    """Open the session that the tests use and attempt a single C_Login, mapping the result.
+
+    Without a PIN only the session is tried.
+    """
     from pkcs11_check.raw.api import RawPKCS11
     from pkcs11_check.raw.bootstrap import (
         UnconfirmedSessionHandleError,
@@ -145,11 +152,15 @@ def probe_login(
     )
     from pkcs11_check.raw.types_std import (
         CK_NOTIFY,
+        CK_TOKEN_INFO,
+        CKF_RW_SESSION,
         CKF_SERIAL_SESSION,
+        CKF_WRITE_PROTECTED,
         CKR_OK,
         CKR_PIN_INCORRECT,
         CKR_PIN_LOCKED,
         CKR_TOKEN_NOT_RECOGNIZED,
+        CKR_TOKEN_WRITE_PROTECTED,
         CKU_USER,
     )
 
@@ -180,23 +191,43 @@ def probe_login(
         if expected_slot_id is not None and slot_id != expected_slot_id:
             return LoginProbe("error", "Selected slot changed since discovery; reselect the token.")
         sess = session_handle_output()
+        kind = "read/write"
         rv = raw.C_OpenSession(
-            slot_id, int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
+            slot_id, int(CKF_SERIAL_SESSION | CKF_RW_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
         )
+        protected = LoginProbe("ok")
+        if rv == int(CKR_TOKEN_WRITE_PROTECTED):
+            info = CK_TOKEN_INFO()
+            known = raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) == int(CKR_OK)
+            missing = known and not info.flags & CKF_WRITE_PROTECTED
+            protected = LoginProbe(
+                "ok", REASON + (FLAG_MISSING if missing else ""), write_protected=True
+            )
+            sess = session_handle_output()
+            kind = "read-only"
+            rv = raw.C_OpenSession(
+                slot_id, int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
+            )
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
             return LoginProbe(
                 "token_not_recognized", "C_OpenSession returned CKR_TOKEN_NOT_RECOGNIZED"
             )
         if rv != int(CKR_OK):
-            return LoginProbe("error", f"C_OpenSession returned 0x{rv:08x}")
+            return LoginProbe(
+                "error",
+                f"C_OpenSession returned {ckr_name(rv)} (0x{rv:08x}) for a {kind} session,"
+                " which the tests need",
+            )
         try:
             confirmed_session_handle(sess.value)
         except UnconfirmedSessionHandleError as exc:
             return LoginProbe("error", str(exc))
-        pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
-        rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
+        rv = int(CKR_OK)
+        if pin:
+            pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
+            rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
         try:
-            if rv == int(CKR_OK):
+            if pin and rv == int(CKR_OK):
                 raw.C_Logout(sess.value)
             raw.C_CloseSession(sess.value)
         except (AttributeError, OSError, ctypes.ArgumentError) as exc:
@@ -204,7 +235,7 @@ def probe_login(
                 raise
             pass  # cleanup of the probe session is best-effort
         if rv == int(CKR_OK):
-            return LoginProbe("ok")
+            return protected
         if rv == int(CKR_PIN_INCORRECT):
             return LoginProbe("pin_incorrect")
         if rv == int(CKR_PIN_LOCKED):
@@ -392,6 +423,7 @@ def run_login_probe_subprocess(
                 str(payload["status"]),
                 _scrub_pin_text(str(payload.get("detail", "")), pin),
                 returncode,
+                write_protected=payload.get("write_protected") is True,
             )
     detail = (
         "Profile login probe returned no verified diagnostic."
