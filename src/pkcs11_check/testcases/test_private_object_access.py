@@ -28,6 +28,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
     CK_SESSION_INFO,
     CK_ULONG,
     CKA_CLASS,
@@ -81,12 +82,12 @@ def _login_user(rs: Any, pin: bytes) -> None:
 
 
 def _read(raw: Any, sh: int, handle: int, attribute: int) -> tuple[int, bytes]:
-    """The attribute as this session reads it: (CK_RV, value)."""
-    try:
-        value = read_attributes(raw, sh, handle, [attribute]).get(attribute)
-    except CkrAssertionError as exc:
-        return exc.rv, b""
-    return int(CKR_OK), value.encode() if isinstance(value, str) else bytes(value or b"")
+    """The attribute as this session reads it: (CK_RV, value). Both of ours are short."""
+    buffer = (ctypes.c_ubyte * 512)()
+    wanted = CK_ATTRIBUTE(attribute, ctypes.cast(buffer, ctypes.c_void_p), len(buffer))
+    rv = int(raw.C_GetAttributeValue(sh, handle, ctypes.byref(wanted), 1))
+    size = int(wanted.ulValueLen)
+    return rv, bytes(buffer[:size]) if rv == CKR_OK and size <= len(buffer) else b""
 
 
 def _use(
