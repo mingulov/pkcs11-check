@@ -230,22 +230,24 @@ def _derive_attrs() -> dict[int, Any]:
     }
 
 
+def _read_secret(rs: Any, handle: int, *, mechanism: str) -> Any:
+    return attr_or_record(
+        read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE]),
+        CKA_VALUE,
+        label=f"{mechanism} derived CKA_VALUE",
+        reason="not_operational",
+        kind="metadata",
+        inherit_mechanism=False,
+    )
+
+
 def _require_different_secrets(rs: Any, first: int, second: int, *, mechanism: str) -> None:
     """Two exchanges with different ephemeral keys must give different secrets."""
-    values = [
-        attr_or_record(
-            read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE]),
-            CKA_VALUE,
-            label=f"{mechanism} derived CKA_VALUE",
-            reason="not_operational",
-            kind="metadata",
-            inherit_mechanism=False,
-        )
-        for handle in (first, second)
-    ]
-    if any(value is MISSING_ATTRIBUTE for value in values):
+    one = _read_secret(rs, first, mechanism=mechanism)
+    other = _read_secret(rs, second, mechanism=mechanism)
+    if one is MISSING_ATTRIBUTE or other is MISSING_ATTRIBUTE:
         return
-    if values[0] == values[1]:
+    if one == other:
         classify(
             "wrong_result",
             kind="crypto",
