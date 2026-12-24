@@ -399,7 +399,7 @@ class TestWrongKeyType:
                     mechanism="CKM_AES_ECB",
                     expected=(CKR_KEY_TYPE_INCONSISTENT,),
                     actual=rv,
-                    summary="C_EncryptInit(CKM_AES_ECB, RSA_priv): accepted invalid (CKR_OK) -- must reject",
+                    summary="C_EncryptInit(CKM_AES_ECB, RSA_priv): accepted invalid (CKR_OK)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -425,7 +425,7 @@ class TestWrongKeyType:
                     mechanism="CKM_RSA_PKCS",
                     expected=(CKR_KEY_TYPE_INCONSISTENT,),
                     actual=rv,
-                    summary="C_EncryptInit(CKM_RSA_PKCS, AES_key): accepted invalid (CKR_OK) -- must reject",
+                    summary="C_EncryptInit(CKM_RSA_PKCS, AES_key): accepted invalid (CKR_OK)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -450,7 +450,7 @@ class TestWrongKeyType:
                     mechanism="CKM_ECDSA",
                     expected=(CKR_KEY_TYPE_INCONSISTENT,),
                     actual=rv,
-                    summary="C_SignInit(CKM_ECDSA, RSA_priv): accepted invalid (CKR_OK) -- must reject",
+                    summary="C_SignInit(CKM_ECDSA, RSA_priv): accepted invalid (CKR_OK)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -476,7 +476,7 @@ class TestWrongKeyType:
                     mechanism="CKM_SHA256_HMAC",
                     expected=(CKR_KEY_TYPE_INCONSISTENT,),
                     actual=rv,
-                    summary="C_SignInit(CKM_SHA256_HMAC, RSA_priv): accepted invalid (CKR_OK) -- must reject",
+                    summary="C_SignInit(CKM_SHA256_HMAC, RSA_priv): accepted invalid (CKR_OK)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -502,7 +502,7 @@ class TestWrongKeyType:
                     mechanism="CKM_AES_ECB",
                     expected=(CKR_KEY_TYPE_INCONSISTENT,),
                     actual=rv,
-                    summary="C_EncryptInit(CKM_AES_ECB, EC_priv): accepted invalid (CKR_OK) -- must reject",
+                    summary="C_EncryptInit(CKM_AES_ECB, EC_priv): accepted invalid (CKR_OK)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1838,7 +1838,7 @@ class TestMissingPermission:
                     operation="C_EncryptInit",
                     expected=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
                     actual=rv,
-                    summary="C_EncryptInit with CKA_ENCRYPT=False: accepted invalid (CKR_OK) -- must reject",
+                    summary="C_EncryptInit with CKA_ENCRYPT=False: accepted invalid (CKR_OK)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -1864,7 +1864,7 @@ class TestMissingPermission:
                     operation="C_DecryptInit",
                     expected=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
                     actual=rv,
-                    summary="C_DecryptInit with CKA_DECRYPT=False: accepted invalid (CKR_OK) -- must reject",
+                    summary="C_DecryptInit with CKA_DECRYPT=False: accepted invalid (CKR_OK)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -1968,7 +1968,7 @@ class TestMissingPermission:
                     operation="C_WrapKey",
                     expected=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
                     actual=rv,
-                    summary="C_WrapKey with CKA_WRAP=False: accepted invalid (CKR_OK) -- must reject",
+                    summary="C_WrapKey with CKA_WRAP=False: accepted invalid (CKR_OK)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
