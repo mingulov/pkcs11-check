@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw import types_std
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
@@ -35,6 +36,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes import pqc_import as probe_module
 from pkcs11_check.testcases._probes.runner import ProbeResult
+from pkcs11_check.testcases.security import test_pqc_seed_import as seed_subject
 from pkcs11_check.testcases.security import test_pqc_value_import as subject
 
 NO_SKIP_OR_XFAIL = True
@@ -313,10 +315,21 @@ def test_a_control_output_of_a_wrong_length_fails(
     assert record.operation == ("C_EncapsulateKey" if family == "ML-KEM" else "C_Sign")
 
 
-def test_the_output_length_of_every_packaged_set_is_known() -> None:
-    keys = subject._load_keys()
-    sets = {(subject._family(name), parameter_set) for name, (parameter_set, _) in keys.items()}
-    assert sets <= set(probe_module._OUTPUT_BYTES)
+def test_the_output_length_of_every_used_set_is_known() -> None:
+    """Every parameter set of both import tests, by the number that the probe gets."""
+    named = list(subject._KEYS) + list(seed_subject._KEY_PAIRS)
+    numbers = [
+        row[0] for table in (subject._KEYS, seed_subject._KEY_PAIRS) for row in table.values()
+    ]
+    used = {(subject._family(name), number) for name, number in zip(named, numbers, strict=True)}
+    # The vectors are fetched data. The sets that the tests can take do not depend on them.
+    used |= {
+        (family, int(getattr(types_std, f"CKP_{family.replace('-', '_')}_{size}")))
+        for family, sizes in (("ML-KEM", (512, 768, 1024)), ("ML-DSA", (44, 65, 87)))
+        for size in sizes
+    }
+    used |= {("SLH-DSA", number) for number in subject._SLH_DSA_SETS.values()}
+    assert used == set(probe_module._OUTPUT_BYTES)
 
 
 @_FAMILIES
