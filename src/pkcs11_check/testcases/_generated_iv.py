@@ -8,6 +8,8 @@ unique for a given session." What a repeat under one key means depends on where 
   and ``CKG_GENERATE_RANDOM``. For ``CKG_GENERATE_COUNTER`` and ``CKG_GENERATE_COUNTER_XOR``
   it is an expected failure: section 6.13.2 also says "the initial IV counter is zero" and does
   not say when a counter starts again, so a module may read it as: in every new operation.
+  This covers only a counter that starts again from the beginning: an operation that repeats
+  another value, such as the last one used, is a failure for these two as well.
 * In a second session it is a compliance note. PKCS#11 promises nothing there, but the messages
   lose their protection all the same (NIST SP 800-38D and 800-38C ask for uniqueness per key).
 
@@ -372,6 +374,23 @@ _RESTART_ADVICE = (
 )
 
 
+def _restarted(messages: list[Message], index: int, same: list[Message]) -> bool:
+    """Whether the operation of messages[index] repeats earlier ones from their first message on.
+
+    ``same`` are the earlier messages of the session that equal messages[index].
+    """
+
+    def outputs(operation: int) -> list[bytes]:
+        return [m.output for m in messages[: index + 1] if m.operation == operation]
+
+    current = outputs(messages[index].operation)
+    return all(
+        outputs(m.operation)[: len(current)] == current
+        and outputs(m.operation).index(m.output) == len(current) - 1
+        for m in same
+    )
+
+
 def judge(
     case: AeadCase,
     generator: CKG,
@@ -440,7 +459,7 @@ def judge(
             )
         )
 
-    scopes: set[str] = set()
+    scopes: set[tuple[str, bool]] = set()
     for index, message in enumerate(messages):
         may_restart = False
         same = [m for m in messages[:index] if m.output == message.output]
@@ -450,7 +469,9 @@ def judge(
             scope = "within one operation"
         elif any(m.session == message.session for m in same):
             scope = "after a new C_MessageEncryptInit in the same session"
-            may_restart = generator in _COUNTER_GENERATORS
+            may_restart = generator in _COUNTER_GENERATORS and _restarted(
+                messages, index, [m for m in same if m.session == message.session]
+            )
         else:
             note(
                 f"{case.name} {generator}: an IV was used again under the same key in a second "
@@ -460,9 +481,9 @@ def judge(
                 reference=case.unique_per_key,
             )
             continue
-        if scope in scopes:
+        if (scope, may_restart) in scopes:
             continue
-        scopes.add(scope)
+        scopes.add((scope, may_restart))
         records.append(
             _finding(
                 case,
@@ -517,7 +538,8 @@ def check_generated_ivs(
     """Encrypt one plaintext several times under one key and judge the generated IVs.
 
     Two messages in one operation and one after a second ``C_MessageEncryptInit``; with
-    ``second_session`` also one there.
+    ``second_session`` also one there. The first operation needs its two messages: they tell a
+    counter that starts again (0, 1, then 0) from one that takes its last value again (0, 1, 1).
     """
     messages: list[Message] = []
     stopped: Exception | None = None

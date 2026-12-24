@@ -307,6 +307,66 @@ def test_a_restarting_counter_hides_no_stronger_fault(
     assert any("after a new C_MessageEncryptInit" in r.label for r in records)
 
 
+class TakesLastValueAgain(Module):
+    """Operation 1 uses 0 and 1, operation 2 starts with 1: the counter did not start again."""
+
+    def init_rv(self, session: int, generator: int, fixed: int) -> int:
+        last = max(next(self.total) - 1, 0)
+        self.total = itertools.count(last)
+        return 0
+
+
+@CASES
+@FIXED
+@COUNTERS
+def test_a_counter_that_takes_its_last_value_again_fails(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase, generator: ck.CKG, fixed: bool
+) -> None:
+    """The check itself sees the difference: its first operation has two messages."""
+    outcome, records = run(monkeypatch, TakesLastValueAgain(case), generator, fixed=fixed)
+    assert outcome == "fail"
+    (record,) = records
+    assert record.reason == "wrong_result"
+    assert "after a new C_MessageEncryptInit in the same session" in record.label
+    detail = record.detail
+    assert detail is not None
+    assert detail["reported_ivs"][1] == detail["reported_ivs"][2]
+
+
+RESTART, REPEAT = "honest_deviation", "wrong_result"
+
+
+@CASES
+@COUNTERS
+@pytest.mark.parametrize(
+    ("operations", "reasons"),
+    [
+        ([[0, 1], [2, 3]], []),
+        ([[0, 1], [0]], [RESTART]),
+        ([[0, 1], [0, 1]], [RESTART]),
+        ([[0, 1], [0, 1, 2]], [RESTART]),
+        ([[0, 1], [1]], [REPEAT]),
+        ([[0, 1], [1, 2]], [REPEAT]),
+        ([[0, 1], [1, 0]], [REPEAT]),
+        ([[0, 1], [2, 1]], [REPEAT]),
+        ([[0, 1], [0, 0]], [RESTART, REPEAT]),
+        ([[0, 1], [0], [1]], [RESTART, REPEAT]),
+        ([[0, 1], [1], [0]], [REPEAT, RESTART]),
+    ],
+    ids=str,
+)
+def test_only_a_counter_that_starts_from_the_beginning_is_excused(
+    case: giv.AeadCase, generator: ck.CKG, operations: list[list[int]], reasons: list[str]
+) -> None:
+    messages = [
+        giv.Message(1, number, iv := value.to_bytes(12, "big"), iv + b"t" * giv.TAG_LEN)
+        for number, values in enumerate(operations, 1)
+        for value in values
+    ]
+    records = giv.judge(case, generator, messages, key_value=None)
+    assert [r.reason for r in records] == reasons
+
+
 @pytest.mark.parametrize("rv", [int(ck.CKR_DEVICE_ERROR), 0x12345])
 def test_a_restarting_counter_hides_no_later_device_error(
     monkeypatch: pytest.MonkeyPatch, rv: int
