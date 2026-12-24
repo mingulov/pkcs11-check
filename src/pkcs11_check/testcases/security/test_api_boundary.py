@@ -66,8 +66,13 @@ pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
 #: The new value for C_SetAttributeValue is one that a module may refuse for itself.
 _OBJECT_RVS = (CKR_OBJECT_HANDLE_INVALID, CKR_ATTRIBUTE_READ_ONLY)
-#: These calls have no valid key either.
-_MECHANISM_RVS = (CKR_KEY_HANDLE_INVALID, CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID)
+#: These calls have key handle 0. The tests in ckr/ judge which code fits a bad key handle.
+_MECHANISM_RVS = (
+    CKR_KEY_HANDLE_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+)
 _NULL_MECHANISM_RVS = (*_MECHANISM_RVS, CKR_OPERATION_CANCEL_FAILED, CKR_OPERATION_NOT_INITIALIZED)
 _TEMPLATE_RVS = (
     CKR_ATTRIBUTE_TYPE_INVALID,

@@ -109,14 +109,14 @@ def _run_session_handle(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     if func_name == "C_GetSessionInfo":
         info = CK_SESSION_INFO()
         rv = raw.C_GetSessionInfo(handle, ctypes.byref(info))
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_CloseSession":
         rv = raw.C_CloseSession(handle)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_GetOperationState":
         out_len = CK_ULONG(0)
         rv = raw.C_GetOperationState(handle, None, ctypes.byref(out_len))
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     else:
         raise ValueError(f"api_boundary session_handle: unknown func_name {func_name!r}")
 
@@ -146,7 +146,7 @@ def _run_object_handle(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         attr.pValue = None
         attr.ulValueLen = 0
         rv = raw.C_GetAttributeValue(sh, handle, ctypes.pointer(attr), 1)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_SetAttributeValue":
         val = ctypes.c_ubyte(0)
         attr = CK_ATTRIBUTE()
@@ -154,14 +154,14 @@ def _run_object_handle(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         attr.pValue = ctypes.cast(ctypes.pointer(val), ctypes.c_void_p)
         attr.ulValueLen = 1
         rv = raw.C_SetAttributeValue(sh, handle, ctypes.pointer(attr), 1)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_DestroyObject":
         rv = raw.C_DestroyObject(sh, handle)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_CopyObject":
         new_handle = CK_OBJECT_HANDLE(0)
         rv = raw.C_CopyObject(sh, handle, None, 0, ctypes.byref(new_handle))
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     else:
         raise ValueError(f"api_boundary object_handle: unknown func_name {func_name!r}")
 
@@ -183,19 +183,19 @@ def _run_null_mechanism_init(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
     if func_name == "C_DigestInit":
         rv = raw.C_DigestInit(sh, None)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_EncryptInit":
         rv = raw.C_EncryptInit(sh, None, 0)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_DecryptInit":
         rv = raw.C_DecryptInit(sh, None, 0)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_SignInit":
         rv = raw.C_SignInit(sh, None, 0)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_VerifyInit":
         rv = raw.C_VerifyInit(sh, None, 0)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     else:
         raise ValueError(f"api_boundary null_mechanism_init: unknown func_name {func_name!r}")
 
@@ -222,16 +222,16 @@ def _run_mechanism_param_null(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
     if func_name == "C_EncryptInit":
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), 0)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_DecryptInit":
         rv = raw.C_DecryptInit(sh, ctypes.byref(mech), 0)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_SignInit":
         rv = raw.C_SignInit(sh, ctypes.byref(mech), 0)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_VerifyInit":
         rv = raw.C_VerifyInit(sh, ctypes.byref(mech), 0)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     else:
         raise ValueError(f"api_boundary mechanism_param_null: unknown func_name {func_name!r}")
 
@@ -255,10 +255,10 @@ def _run_null_template(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     if func_name == "C_CreateObject":
         obj = CK_OBJECT_HANDLE(0)
         rv = raw.C_CreateObject(sh, None, 5, ctypes.byref(obj))
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_FindObjectsInit":
         rv = raw.C_FindObjectsInit(sh, None, 5)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_GenerateKey":
         mech = CK_MECHANISM()
         mech.mechanism = CKM_AES_KEY_GEN
@@ -266,10 +266,10 @@ def _run_null_template(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         mech.ulParameterLen = 0
         key = CK_OBJECT_HANDLE(0)
         rv = raw.C_GenerateKey(sh, ctypes.byref(mech), None, 5, ctypes.byref(key))
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     elif func_name == "C_SetAttributeValue":
         rv = raw.C_SetAttributeValue(sh, 0, None, 5)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     else:
         raise ValueError(f"api_boundary null_template: unknown func_name {func_name!r}")
 
@@ -321,15 +321,15 @@ def _run_zero_length_aes(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             mech.ulParameterLen = 16
         init_fn = getattr(raw, init_func_name)
         rv = init_fn(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
             out_buf = (ctypes.c_ubyte * 256)()
             op_fn = getattr(raw, c_func_name)
             rv2 = op_fn(sh, None, 0, out_buf, ctypes.byref(out_len))
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -359,14 +359,14 @@ def _run_zero_length_rsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_SignInit(sh, ctypes.byref(mech), priv)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             sig_len = CK_ULONG(512)
             sig_buf = (ctypes.c_ubyte * 512)()
             rv2 = raw.C_Sign(sh, None, 0, sig_buf, ctypes.byref(sig_len))
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, pub)
         destroy_quietly(raw, sh, priv)
@@ -396,14 +396,14 @@ def _run_zero_length_ecdsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_SignInit(sh, ctypes.byref(mech), priv)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             sig_len = CK_ULONG(256)
             sig_buf = (ctypes.c_ubyte * 256)()
             rv2 = raw.C_Sign(sh, None, 0, sig_buf, ctypes.byref(sig_len))
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, pub)
         destroy_quietly(raw, sh, priv)
@@ -426,7 +426,7 @@ def _run_login_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     sh: int = ctx.sh
 
     rv = ctx.raw.C_Login(sh, int(CKU_USER), None, 8)
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
     tell_pin_path(ctx, rv)
 
 
@@ -493,7 +493,7 @@ def _run_generate_rsa_extreme(ctx: ProbeContext, _extra: dict[str, Any]) -> None
         ctypes.byref(pub_h),
         ctypes.byref(priv_h),
     )
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 def _run_generate_rsa_zero(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -553,7 +553,7 @@ def _run_generate_rsa_zero(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(pub_h),
         ctypes.byref(priv_h),
     )
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------
@@ -601,7 +601,7 @@ def _run_generate_aes_extreme(ctx: ProbeContext, _extra: dict[str, Any]) -> None
         3,
         ctypes.byref(key),
     )
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------

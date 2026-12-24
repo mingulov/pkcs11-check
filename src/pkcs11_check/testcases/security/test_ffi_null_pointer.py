@@ -332,7 +332,6 @@ class TestNullRandomBuffer:
         judge_bad_argument(
             result.stdout, "C_SeedRandom", (CKR_RANDOM_SEED_NOT_SUPPORTED,), context=context
         )
-        require_generator(request, _target_rv(result.stdout), "C_SeedRandom")
 
     def test_generate_random_null_buffer(
         self,
@@ -354,7 +353,6 @@ class TestNullRandomBuffer:
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
         require_generator(request, _target_rv(result.stdout))
         judge_bad_argument(result.stdout, "C_GenerateRandom", context=context)
-        require_generator(request, _target_rv(result.stdout))
 
 
 # ---------------------------------------------------------------------------

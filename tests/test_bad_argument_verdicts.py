@@ -6,7 +6,9 @@ Every test of the two files runs here against a stand-in for the probe process.
 from __future__ import annotations
 
 import inspect
+import re
 from collections.abc import Iterator
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
@@ -16,6 +18,7 @@ from _pytest.outcomes import Failed, Skipped, XFailed
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases.security import conftest as security_conftest
 from pkcs11_check.testcases.security import test_api_boundary as boundary
 from pkcs11_check.testcases.security import test_ffi_null_pointer as null_pointer
 
@@ -194,3 +197,22 @@ def test_a_message_init_may_need_a_parameter(outcome: Any, direction: str) -> No
         f"init_rv={code}\nrv={code}\n",
     )
     assert got == "skip"
+
+
+@pytest.mark.parametrize("probe", ["ffi_null_pointer", "api_boundary"])
+def test_the_probes_print_codes_as_numbers(probe: str) -> None:
+    """A code of the module prints as its name, and the judge reads a number."""
+    source = (Path(security_conftest.__file__).parents[1] / "_probes" / f"{probe}.py").read_text(
+        encoding="utf-8"
+    )
+    printed = re.findall(r'print\(f"\w*rv=\{([^}]*)\}', source)
+    assert len(printed) > 20
+    assert [value for value in printed if not value.startswith("int(")] == []
+
+
+@pytest.mark.parametrize("name", ["CKR_KEY_HANDLE_INVALID", "CKR_OBJECT_HANDLE_INVALID"])
+def test_the_code_for_the_bad_key_handle_is_not_judged_here(outcome: Any, name: str) -> None:
+    given = {"func_name": "C_EncryptInit"}
+    cls = boundary.TestMechanismParamNullWithLength
+    stdout = f"rv={int(getattr(ck, name))}\n"
+    assert outcome(boundary, cls, "test_mechanism_param_null_with_length", given, stdout) == "pass"

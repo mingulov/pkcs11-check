@@ -126,14 +126,14 @@ def _run_update_encrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = ctypes.cast(ctypes.pointer(iv), ctypes.c_void_p)
         mech.ulParameterLen = 16
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
             out_buf = (ctypes.c_ubyte * 256)()
             rv2 = raw.C_EncryptUpdate(sh, None, 32, out_buf, ctypes.byref(out_len))
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -151,14 +151,14 @@ def _run_update_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = ctypes.cast(ctypes.pointer(iv), ctypes.c_void_p)
         mech.ulParameterLen = 16
         rv = raw.C_DecryptInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
             out_buf = (ctypes.c_ubyte * 256)()
             rv2 = raw.C_DecryptUpdate(sh, None, 32, out_buf, ctypes.byref(out_len))
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -183,12 +183,12 @@ def _run_update_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_SignInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             rv2 = raw.C_SignUpdate(sh, None, 32)
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -213,12 +213,12 @@ def _run_update_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_VerifyInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             rv2 = raw.C_VerifyUpdate(sh, None, 32)
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -233,12 +233,12 @@ def _run_update_digest(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.pParameter = None
     mech.ulParameterLen = 0
     rv = raw.C_DigestInit(sh, ctypes.byref(mech))
-    print(f"init_rv={rv}")
+    print(f"init_rv={int(rv)}")
     if rv == CKR_OK:
         rv2 = raw.C_DigestUpdate(sh, None, 32)
-        print(f"rv={rv2}")
+        print(f"rv={int(rv2)}")
     else:
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------
@@ -259,21 +259,21 @@ def _run_final_encrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = ctypes.cast(ctypes.pointer(iv), ctypes.c_void_p)
         mech.ulParameterLen = 16
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             data = (ctypes.c_ubyte * 16)(*range(16))
             upd_len = CK_ULONG(256)
             upd_buf = (ctypes.c_ubyte * 256)()
             rv2 = raw.C_EncryptUpdate(sh, data, 16, upd_buf, ctypes.byref(upd_len))
-            print(f"update_rv={rv2}")
+            print(f"update_rv={int(rv2)}")
             if rv2 == CKR_OK:
                 fin_len = CK_ULONG(32)
                 rv3 = raw.C_EncryptFinal(sh, None, ctypes.byref(fin_len))
-                print(f"rv={rv3}")
+                print(f"rv={int(rv3)}")
             else:
-                print(f"rv={rv2}")
+                print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -291,21 +291,21 @@ def _run_final_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = ctypes.cast(ctypes.pointer(iv), ctypes.c_void_p)
         mech.ulParameterLen = 16
         rv = raw.C_DecryptInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             data = (ctypes.c_ubyte * 16)(*range(16))
             upd_len = CK_ULONG(256)
             upd_buf = (ctypes.c_ubyte * 256)()
             rv2 = raw.C_DecryptUpdate(sh, data, 16, upd_buf, ctypes.byref(upd_len))
-            print(f"update_rv={rv2}")
+            print(f"update_rv={int(rv2)}")
             if rv2 == CKR_OK:
                 fin_len = CK_ULONG(32)
                 rv3 = raw.C_DecryptFinal(sh, None, ctypes.byref(fin_len))
-                print(f"rv={rv3}")
+                print(f"rv={int(rv3)}")
             else:
-                print(f"rv={rv2}")
+                print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -330,19 +330,19 @@ def _run_final_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_SignInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             data = (ctypes.c_ubyte * 16)(*range(16))
             rv2 = raw.C_SignUpdate(sh, data, 16)
-            print(f"update_rv={rv2}")
+            print(f"update_rv={int(rv2)}")
             if rv2 == CKR_OK:
                 sig_len = CK_ULONG(512)
                 rv3 = raw.C_SignFinal(sh, None, ctypes.byref(sig_len))
-                print(f"rv={rv3}")
+                print(f"rv={int(rv3)}")
             else:
-                print(f"rv={rv2}")
+                print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -357,19 +357,19 @@ def _run_final_digest(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.pParameter = None
     mech.ulParameterLen = 0
     rv = raw.C_DigestInit(sh, ctypes.byref(mech))
-    print(f"init_rv={rv}")
+    print(f"init_rv={int(rv)}")
     if rv == CKR_OK:
         data = (ctypes.c_ubyte * 16)(*range(16))
         rv2 = raw.C_DigestUpdate(sh, data, 16)
-        print(f"update_rv={rv2}")
+        print(f"update_rv={int(rv2)}")
         if rv2 == CKR_OK:
             dig_len = CK_ULONG(64)
             rv3 = raw.C_DigestFinal(sh, None, ctypes.byref(dig_len))
-            print(f"rv={rv3}")
+            print(f"rv={int(rv3)}")
         else:
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
     else:
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------
@@ -409,9 +409,9 @@ def _run_init_pin_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
     rv_login = raw.C_Login(sh, CKU_SO, None, 0)
-    print(f"so_login_rv={rv_login}")
+    print(f"so_login_rv={int(rv_login)}")
     rv = raw.C_InitPIN(sh, None, 8)
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
     tell_pin_path(ctx, rv)
 
 
@@ -431,7 +431,7 @@ def _run_set_pin_null_old_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None
         ctypes.cast(ctypes.pointer(pin_buf), CK_UTF8CHAR_PTR),
         4,
     )
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
     tell_pin_path(ctx, rv)
 
 
@@ -451,7 +451,7 @@ def _run_set_pin_null_new_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None
         None,
         8,
     )
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
     tell_pin_path(ctx, rv)
 
 
@@ -461,7 +461,7 @@ def _run_set_operation_state_null(ctx: ProbeContext, _extra: dict[str, Any]) -> 
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
     rv = raw.C_SetOperationState(sh, None, 32, 0, 0)
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 def _run_unwrap_key_null_data(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -488,7 +488,7 @@ def _run_unwrap_key_null_data(ctx: ProbeContext, _extra: dict[str, Any]) -> None
             1,
             ctypes.byref(out_key),
         )
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, wrap_key)
 
@@ -518,7 +518,7 @@ def _run_hmac_general_null_param(ctx: ProbeContext, _extra: dict[str, Any]) -> N
         mech.pParameter = None
         mech.ulParameterLen = 8  # sizeof(CK_ULONG) on 64-bit
         rv = raw.C_SignInit(sh, ctypes.byref(mech), key)
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -537,14 +537,14 @@ def _run_oneshot_encrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     try:
         mech = probe_block_cipher(ctx).packed()
         rv = raw.C_EncryptInit(sh, mech.byref(), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
             out_buf = (ctypes.c_ubyte * 256)()
             rv2 = raw.C_Encrypt(sh, None, 32, out_buf, ctypes.byref(out_len))
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -558,14 +558,14 @@ def _run_oneshot_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     try:
         mech = probe_block_cipher(ctx).packed()
         rv = raw.C_DecryptInit(sh, mech.byref(), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             out_len = CK_ULONG(256)
             out_buf = (ctypes.c_ubyte * 256)()
             rv2 = raw.C_Decrypt(sh, None, 32, out_buf, ctypes.byref(out_len))
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -590,14 +590,14 @@ def _run_oneshot_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_SignInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             sig_len = CK_ULONG(512)
             sig_buf = (ctypes.c_ubyte * 512)()
             rv2 = raw.C_Sign(sh, None, 32, sig_buf, ctypes.byref(sig_len))
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -622,13 +622,13 @@ def _run_oneshot_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_VerifyInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             fake_sig = (ctypes.c_ubyte * 32)(*([0xAA] * 32))
             rv2 = raw.C_Verify(sh, None, 32, fake_sig, 32)
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -643,14 +643,14 @@ def _run_oneshot_digest(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.pParameter = None
     mech.ulParameterLen = 0
     rv = raw.C_DigestInit(sh, ctypes.byref(mech))
-    print(f"init_rv={rv}")
+    print(f"init_rv={int(rv)}")
     if rv == CKR_OK:
         dig_len = CK_ULONG(64)
         digest_buf = (ctypes.c_ubyte * 64)()
         rv2 = raw.C_Digest(sh, None, 32, digest_buf, ctypes.byref(dig_len))
-        print(f"rv={rv2}")
+        print(f"rv={int(rv2)}")
     else:
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------
@@ -676,7 +676,7 @@ def _run_encrypt_message_null_plaintext(ctx: ProbeContext, _extra: dict[str, Any
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_MessageEncryptInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             iv_buf = (ctypes.c_ubyte * 12)()
             tag_buf = (ctypes.c_ubyte * 16)()
@@ -700,9 +700,9 @@ def _run_encrypt_message_null_plaintext(ctx: ProbeContext, _extra: dict[str, Any
                 out_buf,
                 ctypes.byref(out_len),
             )
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -725,7 +725,7 @@ def _run_decrypt_message_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_MessageDecryptInit(sh, ctypes.byref(mech), key)
-        print(f"init_rv={rv}")
+        print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             iv_buf = (ctypes.c_ubyte * 12)(*range(12))
             tag_buf = (ctypes.c_ubyte * 16)()
@@ -749,9 +749,9 @@ def _run_decrypt_message_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
                 out_buf,
                 ctypes.byref(out_len),
             )
-            print(f"rv={rv2}")
+            print(f"rv={int(rv2)}")
         else:
-            print(f"rv={rv}")
+            print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -803,7 +803,7 @@ def _run_decapsulate_key_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
             32,
             ctypes.byref(out_key),
         )
-        print(f"rv={rv}")
+        print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
 
@@ -831,7 +831,7 @@ def _run_init_token_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         8,
         ctypes.cast(ctypes.pointer(label_buf), CK_UTF8CHAR_PTR),
     )
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
     tell_pin_path(ctx, rv)
 
 
@@ -852,7 +852,7 @@ def _run_init_token_null_label(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
         4,
         None,
     )
-    print(f"rv={rv}")
+    print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------
