@@ -660,3 +660,37 @@ def test_the_crashes_of_a_file_are_counted_in_one_pass() -> None:
     state.results = results[5:]  # no crash: nothing to look up
     assert _count_test_level_crashes_for_file(state, file_key) == 0
     assert processes.passes == 1
+
+
+_SECOND_IN_A_PROCESS = """
+import time
+
+import pytest
+
+_calls = []
+
+
+@pytest.mark.parametrize("n", range(7))
+def test_n(n):
+    _calls.append(n)
+    if n == {hang}:
+        time.sleep(60)
+    if len(_calls) == 2:
+        {crash}
+"""
+
+
+@pytest.mark.parametrize("hang", [None, 0], ids=["crashes", "after-a-timeout"])
+def test_a_crash_that_no_test_does_alone_does_not_end_the_file(
+    tmp_path: Path, hang: int | None
+) -> None:
+    # A module that dies on its n-th call in a process: every test passes on its own, so a
+    # process for each test gives them all a result. The crash limit must not take that away.
+    path = tmp_path / "test_product.py"
+    path.write_text(_SECOND_IN_A_PROCESS.format(crash=CRASH, hang=hang), encoding="utf-8")
+    assert _run(tmp_path, str(path), timeout=3 if hang == 0 else 30, max_crashes_per_file=2) == 1
+    summary = _summary(tmp_path)
+    assert summary.get("crash_limited", 0) == 0 and _not_run(tmp_path) == []
+    died = summary["crashed"] + summary.get("timeout", 0)
+    assert died == 2 and summary["passed"] == (6 if hang == 0 else 7)
+    assert len(_named(tmp_path, "crashed")) == (1 if hang == 0 else 2)

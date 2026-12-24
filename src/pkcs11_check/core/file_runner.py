@@ -3743,6 +3743,18 @@ def _run_isolated_pytest_units_impl(
             state, state_file, result.target, result.returncode
         )
 
+    def run_rest_alone(unit: str, finished: set[str], deaths_alone: int) -> bool:
+        """Whether a file at its crash limit goes on with one process for each test.
+
+        A crash that a test does not do alone comes from what the process did before, so the
+        tests that did not run yet can still have a result. The limit is for the tests that
+        die on their own.
+        """
+        if deaths_alone >= max_crashes_per_file:
+            return False
+        tests = tests_of(unit, collect=True) or ()
+        return bool(set(tests) - {name_in_file(t) for t in finished})
+
     def tests_left(unit: str) -> list[str]:
         """Return the tests of a unit that have no result and are no units themselves."""
         done = tests_with_a_result(state, state_file, unit)
@@ -4250,6 +4262,7 @@ def _run_isolated_pytest_units_impl(
                         )
                         # The first timeout counts for the crash limit too.
                         to_crash_count = crashes_of_other_units() + 1
+                        to_deaths_alone = crashes_of_other_units()
                         all_confirmation_completion_verified = True
 
                         try:
@@ -4431,6 +4444,7 @@ def _run_isolated_pytest_units_impl(
                                             else iter_returncode
                                         )
                                     to_deselect.add(culprit)
+                                    to_deaths_alone += confirm_status in {"crashed", "timeout"}
                                 elif iter_status == "crashed":
                                     # No test was running, as in the final C_Finalize.
                                     confirmed_crash_returncode = iter_returncode
@@ -4470,6 +4484,9 @@ def _run_isolated_pytest_units_impl(
                                 if iter_status == "crashed" and (
                                     0 < max_crashes_per_file <= to_crash_count
                                 ):
+                                    if run_rest_alone(unit, to_deselect, to_deaths_alone):
+                                        escalate = True
+                                        break
                                     stop_at_crash_limit(
                                         to_crash_count,
                                         _ensure_timeout_recorded(to_accum_detail, unit),
@@ -4882,6 +4899,7 @@ def _run_isolated_pytest_units_impl(
                         # conditions are met.
                         deselect_set: set[str] = set(unit_disabled_nodeids)
                         crash_count = crashes_of_other_units()
+                        deaths_alone = crash_count
                         accumulated_detail: dict[str, Any] | None = None
                         total_retry_dur = 0.0
                         iter_jsonl_path: Path | None = crash_jsonl_path
@@ -5074,10 +5092,14 @@ def _run_isolated_pytest_units_impl(
                                         accumulated_detail["harness_error"] = True
                                     deselect_set.add(culprit)
                                     crash_count += 1
+                                    deaths_alone += confirm_status in {"crashed", "timeout"}
                                     if (
                                         max_crashes_per_file > 0
                                         and crash_count >= max_crashes_per_file
                                     ):
+                                        if run_rest_alone(unit, deselect_set, deaths_alone):
+                                            escalate = True
+                                            break
                                         stop_at_crash_limit(
                                             crash_count,
                                             accumulated_detail,
