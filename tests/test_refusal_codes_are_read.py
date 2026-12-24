@@ -353,6 +353,7 @@ def test_a_refused_size_of_an_hmac_key(
     monkeypatch.setattr(test_ckr_verify, "import_secret_key", refuse)
     monkeypatch.setattr(test_ckr_verify, "generated_instead", lambda *_a, **_k: None)
     token = _token("C_CreateObject", int(CKR_KEY_SIZE_RANGE))
+    token.advertised_mechanism_id = lambda _name: 1  # the generator has the same range
     hmac = test_crossverify.TestHMACCrossVerify()
     run = {
         "sha256": lambda: hmac.test_hmac_sha256(token),
