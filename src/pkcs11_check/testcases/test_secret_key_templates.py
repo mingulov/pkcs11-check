@@ -90,11 +90,6 @@ def _create(rs: Any, key_type: int, length: int | None) -> tuple[int, int]:
     rv, handle = _call(rs, key_type, length)
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         pytest.skip("the module does not implement C_CreateObject")
-    _check_defined(rv)
-    return rv, handle
-
-
-def _check_defined(rv: int) -> None:
     if rv != CKR_OK and not is_standard_ckr(rv) and not is_vendor_defined_ckr(rv):
         fail_as(
             "self_contradiction",
@@ -105,6 +100,7 @@ def _check_defined(rv: int) -> None:
             summary=f"C_CreateObject returned the undefined code {ckr_name(rv)}",
             **_COMMON,
         )
+    return rv, handle
 
 
 def _read_and_destroy(rs: Any, handle: int, label: str) -> Mapping[Any, Any]:
@@ -165,7 +161,6 @@ def _judge_key(found: Mapping[Any, Any], label: str) -> None:
 def _answer(rs: Any, key_type: int, length: int | None) -> int:
     """The code for another template, for comparison only: another test judges it."""
     rv, handle = _call(rs, key_type, length)
-    _check_defined(rv)
     if rv == CKR_OK:
         destroy_quietly(rs.raw, rs.sh, handle)
     return rv

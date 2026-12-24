@@ -7,9 +7,11 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
@@ -21,6 +23,7 @@ from pkcs11_check.testcases import (
     test_mech_negative,
     test_mech_state,
     test_mechanism_fuzz,
+    test_protocol_edge_cases,
     test_rsa_oaep,
     test_sign,
 )
@@ -188,3 +191,39 @@ def test_a_valid_request(
     test: Any, function: str, extra: tuple[Any, ...], code: int, outcome: Any
 ) -> None:
     assert _outcome(lambda: test(_token(function, code), *extra)) is outcome
+
+
+@pytest.mark.parametrize(
+    ("test", "recipe", "clean"),
+    [
+        (
+            test_protocol_edge_cases.TestResourceExhaustion().test_many_session_objects,
+            "gen_aes_key",
+            CKR_DEVICE_MEMORY,
+        ),
+        (
+            test_protocol_edge_cases.TestResourceExhaustion().test_many_data_objects,
+            "create_object",
+            CKR_DEVICE_MEMORY,
+        ),
+        (
+            lambda rs: (
+                test_protocol_edge_cases.TestV240V32AttributeMix().test_v32_attrs_on_v240_module(
+                    rs, "2.40"
+                )
+            ),
+            "gen_rsa_keypair",
+            CKR_MECHANISM_INVALID,
+        ),
+    ],
+)
+def test_a_limit_is_no_error(
+    monkeypatch: pytest.MonkeyPatch, test: Any, recipe: str, clean: int
+) -> None:
+    for code, outcome in ((UNDEFINED, FAILS), (CKR_DEVICE_ERROR, XFAILS), (clean, None)):
+
+        def refuse(*_a: Any, _rv: int = int(code), **_k: Any) -> Any:
+            raise CkrAssertionError("refused", _rv)
+
+        monkeypatch.setattr(test_protocol_edge_cases, recipe, refuse)
+        assert _outcome(lambda: test(_token("", 0))) is outcome
