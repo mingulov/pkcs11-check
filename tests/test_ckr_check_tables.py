@@ -43,7 +43,7 @@ _TABLE: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("v30", "C_MessageDecryptInit", ("C_MessageDecryptInit",), ("CKR_MECHANISM_INVALID",)),
     ("v30", "C_MessageSignInit", ("C_MessageSignInit",), ("CKR_MECHANISM_INVALID",)),
     ("v30", "C_MessageVerifyInit", ("C_MessageVerifyInit",), ("CKR_MECHANISM_INVALID",)),
-    ("v30", "C_SessionCancel", ("C_SessionCancel",), ("CKR_OK", "CKR_OPERATION_ACTIVE")),
+    ("v30", "C_SessionCancel", ("C_SessionCancel",), ("CKR_OK",)),
     ("v32", "C_VerifySignatureInit", ("C_VerifySignatureInit",), ("CKR_MECHANISM_INVALID",)),
     ("v32", "C_VerifySignature", ("C_VerifySignature",), ("CKR_OPERATION_NOT_INITIALIZED",)),
     ("v32", "C_EncapsulateKey", ("C_EncapsulateKey",), ("CKR_MECHANISM_INVALID",)),
@@ -134,7 +134,7 @@ def _wrong_cases() -> list[tuple[str, str, tuple[str, ...], str]]:
     cases: list[tuple[str, str, tuple[str, ...], str]] = []
     for module, func, phases, expected in _TABLE:
         if func == "C_SessionCancel":
-            cases.append((module, func, phases, "CKR_MECHANISM_INVALID"))
+            cases.append((module, func, phases, "CKR_OPERATION_ACTIVE"))
         else:
             (only,) = expected
             cases.append((module, func, phases, _WRONG_RV[only]))

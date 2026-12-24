@@ -15,6 +15,7 @@ Source: PKCS#11 v3.0 Sec.5.5  C_Login / C_LoginUser
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 import pytest
@@ -73,9 +74,11 @@ from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
     classify_lifecycle_effect,
     classify_negative_rv,
     gen_aes_key_or_xfail,
+    is_refusal_without_a_reason,
 )
 
 pytestmark = [pytest.mark.access]
@@ -768,9 +771,10 @@ def _run_cancel_after_digest_probe(p11_config: Any, *, cancel_flags: int) -> tup
 
     The child (``_probes/v30_session.py``) loads the module via raw ctypes, negotiates the
     v3.0 interface exactly as the legacy inline script did, then drives
-    C_DigestInit -> C_SessionCancel(cancel_flags) -> C_DigestInit.  The raw CDLL path has no
-    RawPKCS11 coverage wrapper, so coverage routes to the raw accumulator
-    (``coverage="raw"``).  The PIN travels only via ``_P11CHECK_PIN`` (I3); the slot index is
+    C_DigestInit -> C_DigestUpdate -> C_SessionCancel(cancel_flags) and looks at what became
+    of the digest; its docstring has the protocol.  The raw CDLL path has no RawPKCS11
+    coverage wrapper, so coverage routes to the raw accumulator (``coverage="raw"``).  The PIN
+    travels only via ``_P11CHECK_PIN`` (I3); the slot index is
     the positional index into the discovered slot list (legacy ``p11_config.slot`` semantics).
     """
     slot_index = p11_config.slot if p11_config.slot is not None else 0
@@ -790,16 +794,13 @@ def _run_cancel_after_digest_probe(p11_config: Any, *, cancel_flags: int) -> tup
     return result.returncode, result.stdout.strip(), result.stderr.strip()
 
 
-def _cancel_probe_markers(
-    p11_config: Any, *, cancel_flags: int
-) -> tuple[str, str, int | None, int | None]:
-    """Run the cancel-after-digest probe; return (stdout, stderr, cancel_rv, redigest_rv).
+def _cancel_probe_markers(p11_config: Any, *, cancel_flags: int) -> dict[str, int]:
+    """Run the cancel-after-digest probe; return its markers up to the effect of the cancel.
 
     Handles the shared early outs (dead subprocess, digest unsupported,
-    cancel unavailable/stub) via skip; parses the CANCEL:/REDIGEST: markers
-    (``:OK`` -> CKR_OK, ``:0x...`` -> int, absent -> None). Malformed hex
-    markers fail loud. Cancel-RV classification stays with the caller: the
-    two legs treat CKR_OPERATION_CANCEL_FAILED differently (fw#125).
+    cancel unavailable/stub) via skip. ``:OK`` becomes CKR_OK, ``:0x...`` the code, and
+    RIGHT and WRONG become 1 and 0. Malformed markers fail loud. Cancel-RV classification
+    stays with the caller: the two legs treat CKR_OPERATION_CANCEL_FAILED differently (fw#125).
     """
     rc, stdout, stderr = _run_cancel_after_digest_probe(p11_config, cancel_flags=cancel_flags)
     assert_subprocess_completed(
@@ -822,19 +823,72 @@ def _cancel_probe_markers(
         # Capability absence (see _handle_cancel_rv) -- skip, not xfail.
         pytest.skip("Module exposes v3.0 interface but C_SessionCancel returns FNS (stub)")
 
-    def _marker(tag: str) -> int | None:
-        part = next((p for p in stdout.split() if p.startswith(tag)), None)
-        if part is None:
-            return None
-        value = part.removeprefix(tag)
-        if value == "OK":
-            return int(CKR_OK)
+    words = {"OK": int(CKR_OK), "RIGHT": 1, "WRONG": 0}
+    markers: dict[str, int] = {}
+    for part in stdout.split():
+        tag, colon, value = part.partition(":")
+        if not colon or tag not in _CANCEL_MARKERS:
+            continue
         try:
-            return int(value, 16)
+            markers[tag] = words[value] if value in words else int(value, 16)
         except ValueError as exc:
             raise AssertionError(f"Malformed cancel probe result: {part!r}") from exc
 
-    return stdout, stderr, _marker("CANCEL:"), _marker("REDIGEST:")
+    if "BEFORE" in markers:
+        classify_negative_rv(
+            markers["BEFORE"],
+            (),
+            label="C_DigestUpdate before C_SessionCancel",
+            operation="C_DigestUpdate",
+            mechanism="CKM_SHA256",
+        )
+    # Missing markers mean the child broke protocol (harness failure),
+    # not a provider verdict -- fail loud via assert.
+    assert "CANCEL" in markers, f"Expected a CANCEL marker, got: {stdout!r}"
+    return markers
+
+
+_CANCEL_MARKERS = frozenset(
+    {"BEFORE", "CANCEL", "UPDATE", "REDIGEST", "MORE", "FINAL", "RESULT", "CONTROL"}
+)
+
+
+def _judge_digest_after_cancel(markers: dict[str, int], label: str, wrong: str) -> None:
+    """Judge the digest that had to be right after a cancel that returned CKR_OK.
+
+    ``wrong`` says what a wrong or missing hash means, if the same digest without a cancel
+    was right.
+    """
+    assert "RESULT" in markers, f"Expected a RESULT marker, got: {markers!r}"
+    if markers["RESULT"]:
+        return
+    assert "CONTROL" in markers, f"Expected a CONTROL marker, got: {markers!r}"
+    refused = [
+        rv for tag in ("UPDATE", "MORE", "FINAL") if (rv := markers.get(tag, int(CKR_OK))) != CKR_OK
+    ]
+    if not markers["CONTROL"]:
+        xfail_as(
+            "not_operational",
+            label=label,
+            operation="C_DigestFinal",
+            mechanism="CKM_SHA256",
+            actual=refused[0] if refused else None,
+            summary=(
+                f"{label}: a digest in several parts is not right without a cancel either, "
+                "so the effect of the cancel is unproven"
+            ),
+        )
+    if refused and is_refusal_without_a_reason(refused[0]):
+        classify_negative_rv(refused[0], (), label=label, operation="C_DigestUpdate")
+    fail_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label=label,
+        operation="C_SessionCancel",
+        actual=refused[0] if refused else None,
+        summary=f"{label}: {wrong}"
+        + (f" ({ckr_name(refused[0])})" if refused else " (wrong hash)"),
+    )
 
 
 @pytest.mark.needs_function("C_SessionCancel")
@@ -885,8 +939,14 @@ class TestSessionCancel:
         # SHA-256. Conditional leg (stateful pattern): a judged cancel
         # pass is kept, not converted to a skip, when SHA-256 is absent.
         if rs.has_mechanism("SHA256"):
-            result = digest_single(rs.raw, rs.sh, CKM_SHA256, b"pkcs11-cancel-test")
-            assert len(result) == 32, f"Expected 32-byte SHA-256 digest, got {len(result)} bytes"
+            data = b"pkcs11-cancel-test"
+            assert_correct(
+                actual=digest_single(rs.raw, rs.sh, CKM_SHA256, data),
+                expected=hashlib.sha256(data).digest(),
+                label="C_SessionCancel: digest after it",
+                operation="C_Digest",
+                mechanism="CKM_SHA256",
+            )
 
     def test_cancel_with_flags_zero(self, p11_raw_session: Any) -> None:
         """C_SessionCancel(flags=0) on an idle session returns CKR_OK (fw#125).
@@ -908,121 +968,99 @@ class TestSessionCancel:
         self,
         p11_config: Any,
     ) -> None:
-        """C_SessionCancel(CKF_DIGEST) clears a pending DigestInit state (fw#125).
+        """C_SessionCancel(CKF_DIGEST) ends an active digest and leaves nothing of it (fw#125).
 
-        Starts a digest operation via RawPKCS11 (C_DigestInit), then calls
-        C_SessionCancel with the CK_MECHANISM_INFO digest bit, and verifies
-        the session accepts a fresh C_DigestInit afterwards.  The subprocess
-        isolates us from potential module state corruption.
+        A digest gets data and is cancelled with the CK_MECHANISM_INFO digest bit. More data
+        must then be refused, and a new digest must be the hash of its own data only. The
+        subprocess isolates us from potential module state corruption.
 
         Source: PKCS#11 v3.0 Sec. 5.6.5 - flags selects mechanism-info
         operation bits to cancel; after C_SessionCancel, the session may
         be used for new operations without a C_Finalize/C_Initialize cycle.
         """
-        stdout, stderr, cancel_rv, redigest_rv = _cancel_probe_markers(
-            p11_config, cancel_flags=int(CKF_DIGEST)
-        )
-        # Missing markers mean the child broke protocol (harness failure),
-        # not a provider verdict -- fail loud via assert.
-        assert cancel_rv is not None, f"Expected a CANCEL marker, got: {stdout!r}"
+        label = "C_SessionCancel(CKF_DIGEST)"
+        markers = _cancel_probe_markers(p11_config, cancel_flags=int(CKF_DIGEST))
+        cancel_rv = markers["CANCEL"]
         if cancel_rv == CKR_OPERATION_CANCEL_FAILED:
             # Conformant inability to cancel (spec: "must be returned" when an
             # indicated operation cannot be cancelled) -- capability absence,
-            # skip, not xfail. The probe exits before REDIGEST on this path.
+            # skip, not xfail. The probe ends there.
             pytest.skip(
                 "Module reports it cannot cancel the active digest (CKR_OPERATION_CANCEL_FAILED)"
             )
         if cancel_rv != CKR_OK:
             _handle_cancel_rv(cancel_rv, "C_SessionCancel:digest-flag")
-        assert cancel_rv == CKR_OK, (
-            "Expected C_SessionCancel(CKF_DIGEST) to return CKR_OK, "
-            f"got: {stdout!r}\nstderr: {stderr!r}"
-        )
-        assert redigest_rv is not None, f"Expected a REDIGEST marker, got: {stdout!r}"
-        if redigest_rv == CKR_OPERATION_ACTIVE:
-            # Only an active digest contradicts the cancel: it survived a
-            # call that claimed CKR_OK.
+        assert "UPDATE" in markers, f"Expected an UPDATE marker, got: {markers!r}"
+        redigest_rv = markers.get("REDIGEST", int(CKR_OK))
+        if markers["UPDATE"] == CKR_OK or redigest_rv == CKR_OPERATION_ACTIVE:
+            # An active digest contradicts the cancel: it survived a call that claimed CKR_OK.
+            seen = (
+                "C_DigestUpdate still worked"
+                if markers["UPDATE"] == CKR_OK
+                else "second C_DigestInit -> CKR_OPERATION_ACTIVE"
+            )
             classify_lifecycle_effect(
                 claimed_success=True,
                 effect_observed=True,
-                label=(
-                    "C_SessionCancel(CKF_DIGEST) returned CKR_OK but did not cancel "
-                    "the active digest "
-                    f"(second C_DigestInit -> {ckr_name(redigest_rv)}); "
-                    f"stdout: {stdout!r} stderr: {stderr!r}"
-                ),
+                label=f"{label} returned CKR_OK but did not cancel the active digest ({seen})",
             )
-        elif redigest_rv != CKR_OK:
+        if redigest_rv != CKR_OK:
             # The fresh init failed on its own (e.g. CKR_DEVICE_ERROR, legal
-            # per §5.12.1): the cancel outcome is unproven. Preserve the init
-            # error without inferring old-digest survival (codex #131).
+            # per §5.12.1). Preserve the init error without inferring
+            # old-digest survival (codex #131).
             if not is_standard_ckr(redigest_rv) and not is_vendor_defined_ckr(redigest_rv):
                 classify_negative_rv(
                     redigest_rv,
                     (),
-                    label="C_SessionCancel(CKF_DIGEST) fresh re-init",
+                    label=f"{label} fresh re-init",
                     kind="lifecycle",
                 )
             xfail_as(
                 "not_operational",
-                label="C_SessionCancel(CKF_DIGEST) fresh re-init",
+                label=f"{label} fresh re-init",
                 operation="C_DigestInit",
                 actual=redigest_rv,
                 summary=(
-                    "C_SessionCancel(CKF_DIGEST) returned CKR_OK but the fresh "
+                    f"{label} returned CKR_OK but the fresh "
                     f"C_DigestInit failed ({ckr_name(redigest_rv)}); cancel outcome "
                     "unproven -- fresh-init error, not proof the digest survived"
                 ),
             )
-        # redigest == CKR_OK: the cancel cleared the digest and the session
-        # is usable for new operations -> pass (fall through).
+        _judge_digest_after_cancel(
+            {tag: rv for tag, rv in markers.items() if tag != "UPDATE"},
+            f"{label}: the next digest",
+            "after CKR_OK the next digest is not the hash of its own data",
+        )
+        classify_negative_rv(
+            markers["UPDATE"],
+            (CKR_OPERATION_NOT_INITIALIZED,),
+            label=f"{label}: C_DigestUpdate after it",
+            operation="C_DigestUpdate",
+            mechanism="CKM_SHA256",
+        )
 
     def test_cancel_flags_zero_leaves_digest_active_subprocess(
         self,
         p11_config: Any,
     ) -> None:
-        """C_SessionCancel(flags=0) leaves a pending DigestInit active (fw#125).
+        """C_SessionCancel(flags=0) leaves an active digest as it is (fw#125).
 
-        Starts a digest operation via RawPKCS11 (C_DigestInit), then calls
-        C_SessionCancel with no flags, and verifies the digest is still
-        active: a second C_DigestInit must return CKR_OPERATION_ACTIVE.
-        A module that accepts the second init modified session state it
-        was told to leave alone, and is reported.  The subprocess isolates
-        us from potential module state corruption.
+        A digest gets data, C_SessionCancel is called with no flags, and the digest gets the
+        rest. Its result must be the hash of all the data. A module that ended or changed the
+        digest modified session state that it was told to leave alone. A second C_DigestInit
+        is no proof: a module may let it replace an active digest, cancel or not. The
+        subprocess isolates us from potential module state corruption.
 
         Source: PKCS#11 v3.0 Sec. 5.6.5 - "If no flags are set, the session
         state will not be modified and CKR_OK will be returned".
         """
-        stdout, stderr, cancel_rv, redigest_rv = _cancel_probe_markers(p11_config, cancel_flags=0)
-        # Missing markers mean the child broke protocol (harness failure),
-        # not a provider verdict -- fail loud via assert.
-        assert cancel_rv is not None, f"Expected a CANCEL marker, got: {stdout!r}"
-        # OASIS PKCS#11 v3.0 spec C_SessionCancel: with flags=0 the spec says
-        # "the session state will not be modified and CKR_OK will be returned".
-        # Modules that return other CKR codes for flags=0 are non-conformant.
-        # Known non-conformant responses:
-        #   0x00000091 = CKR_OPERATION_NOT_INITIALIZED (observed)
-        #   0x00000001 = CKR_CANCEL (observed)
-        #   0x00000051 = CKR_FUNCTION_NOT_PARALLEL (observed)
-        if cancel_rv != CKR_OK:
-            _handle_cancel_rv(cancel_rv, "C_SessionCancel:flags-0")
-        assert cancel_rv == CKR_OK, (
-            "Expected C_SessionCancel(flags=0) to return CKR_OK, "
-            f"got: {stdout!r}\nstderr: {stderr!r}"
-        )
-        assert redigest_rv is not None, f"Expected a REDIGEST marker, got: {stdout!r}"
-        # Negative op: the digest must still be active (OPERATION_ACTIVE);
-        # CKR_OK means flags=0 modified state (accepted_invalid -> fail);
-        # any other clean code is an honest deviation (xfail, not fail).
-        classify_negative_rv(
-            redigest_rv,
-            (CKR_OPERATION_ACTIVE,),
-            label=(
-                "C_SessionCancel(flags=0) must leave the digest active "
-                f"(second C_DigestInit -> {ckr_name(redigest_rv)}); "
-                f"stdout: {stdout!r} stderr: {stderr!r}"
-            ),
-            kind="lifecycle",
+        markers = _cancel_probe_markers(p11_config, cancel_flags=0)
+        if markers["CANCEL"] != CKR_OK:
+            _handle_cancel_rv(markers["CANCEL"], "C_SessionCancel:flags-0")
+        _judge_digest_after_cancel(
+            markers,
+            "C_SessionCancel(flags=0) during a digest",
+            "it returned CKR_OK but ended or changed the active digest",
         )
 
 
