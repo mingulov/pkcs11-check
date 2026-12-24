@@ -517,11 +517,11 @@ class _WrongOnce:
         return bytes([output[0] ^ 1]) + output[1:] if name == self.wrong else output
 
     def encrypt(self, _rs: object, _key: int, data: bytes) -> bytes:
-        cipher = Cipher(algorithms.AES(bytes(16)), modes.ECB()).encryptor()
+        cipher = Cipher(algorithms.AES(bytes(16)), modes.ECB()).encryptor()  # nosec B305
         return self._out(f"encrypt {data[0]}", cipher.update(data))
 
     def decrypt(self, _rs: object, _key: int, data: bytes) -> bytes:
-        return Cipher(algorithms.AES(bytes(16)), modes.ECB()).decryptor().update(data)
+        return Cipher(algorithms.AES(bytes(16)), modes.ECB()).decryptor().update(data)  # nosec B305
 
     def digest(self, _raw: object, _sh: int, _mechanism: int, data: bytes) -> bytes:
         return self._out(f"digest {data.decode()}", hashlib.sha256(data).digest())

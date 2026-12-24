@@ -209,7 +209,7 @@ def _point(rs: Any, public_key: bytes) -> bytes:
                 )
                 _der_point["ed25519"] = profile.point_encoding == "der"
             except CkrAssertionError:
-                pass  # the import or the verification of each vector meets the same refusal
+                pass  # audit-ok: setup probe; each vector meets the same refusal and judges it
     return der_wrap_eddsa_public_key(public_key) if _der_point["ed25519"] else public_key
 
 
