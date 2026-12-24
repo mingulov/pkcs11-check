@@ -28,7 +28,7 @@ from pkcs11_check.testcases import (
 )
 from pkcs11_check.testcases.acvp import test_acvp_mldsa
 from pkcs11_check.testcases.wycheproof import test_wycheproof_mldsa_context
-from tests._skip_assert import assert_runs
+from tests._skip_assert import assert_runs, assert_skips
 
 _PRIVATE_KEYS: dict[int, Any] = {
     int(ck.CKP_ML_DSA_44): mldsa.MLDSA44PrivateKey,
@@ -59,11 +59,11 @@ class _Token:
         self.faults = faults
         self.asked: list[int] = []
 
-    def has_mechanism(self, _name: str) -> bool:
-        return True
+    def has_mechanism(self, name: str) -> bool:
+        return name not in self.faults
 
-    def has_mechanism_flag(self, _mechanism: Any, _flag: int) -> bool:
-        return True
+    def has_mechanism_flag(self, _mechanism: Any, flag: int) -> bool:
+        return {ck.CKF_SIGN: "no sign", ck.CKF_VERIFY: "no verify"}[flag] not in self.faults
 
     def _answer(self, data: bytes, mech_param: Any) -> tuple[bytes, bytes]:
         """The bytes and the context that this module really signs."""
@@ -189,6 +189,10 @@ def _run_siggen_with_context(token: _Token, monkeypatch: pytest.MonkeyPatch) -> 
     _run_siggen(token, monkeypatch, context=b"a context")
 
 
+def _run_siggen_with_mu(token: _Token, monkeypatch: pytest.MonkeyPatch) -> None:
+    _run_siggen(token, monkeypatch, msg=bytes(range(64)), is_mu=True, pre_hash="none")
+
+
 def _run_keygen(token: _Token, monkeypatch: pytest.MonkeyPatch) -> None:
     _install(token, monkeypatch, test_acvp_mldsa)
     monkeypatch.setattr(test_acvp_mldsa, "skip_duplicate_pkcs11_input", lambda *_a: None)
@@ -223,6 +227,7 @@ _TESTS: dict[str, tuple[_Run, int, bool]] = {
     "context": (_run_context, ck.CKP_ML_DSA_44, False),
     "siggen": (_run_siggen, ck.CKP_ML_DSA_44, False),
     "siggen with context": (_run_siggen_with_context, ck.CKP_ML_DSA_44, False),
+    "siggen with mu": (_run_siggen_with_mu, ck.CKP_ML_DSA_44, False),
     "keygen": (_run_keygen, ck.CKP_ML_DSA_44, True),
     "cctv": (_run_cctv, ck.CKP_ML_DSA_44, True),
     "external mu": (_run_external_mu, ck.CKP_ML_DSA_65, True),
@@ -370,3 +375,111 @@ def test_a_pre_hash_signature_is_verified(right: bool, monkeypatch: pytest.Monke
         return
     with pytest.raises(pytest.fail.Exception, match="C_Sign"):
         _run_siggen(token, monkeypatch, **fields)
+
+
+_SIGGEN_ROWS = pytest.mark.parametrize(
+    ("run", "mechanism"),
+    [
+        (_run_siggen, ck.CKM_ML_DSA),
+        (_run_siggen_with_context, ck.CKM_ML_DSA),
+        (_run_siggen_with_mu, ck.CKM_ML_DSA_EXTERNAL_MU),
+    ],
+    ids=["message", "context", "mu"],
+)
+
+
+@_SIGGEN_ROWS
+def test_each_nist_row_goes_to_its_mechanism(
+    run: _Run, mechanism: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = _Token(ck.CKP_ML_DSA_44)
+    assert_runs(run, token, monkeypatch)
+    assert token.asked == [int(mechanism)]
+
+
+def test_nist_rows_with_mu_need_the_mechanism_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = _Token(ck.CKP_ML_DSA_44, "ML_DSA_EXTERNAL_MU")
+    assert_skips(_run_siggen_with_mu, token, monkeypatch, match="ML_DSA_EXTERNAL_MU")
+    row = {**_mu_rows()[0], "sig": b""}
+    assert_skips(_run_sigver, token, monkeypatch, row, match="ML_DSA_EXTERNAL_MU")
+    assert not token.asked
+
+
+@_SIGGEN_ROWS
+def test_a_token_that_only_signs_or_only_verifies_is_right(
+    run: _Run, mechanism: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = _Token(ck.CKP_ML_DSA_44, "no verify", "verify refuses")
+    assert_runs(run, token, monkeypatch)
+    assert token.asked == [int(mechanism)]
+    assert_skips(run, _Token(ck.CKP_ML_DSA_44, "no sign"), monkeypatch, match="CKF_SIGN")
+
+
+def _mu_rows() -> list[dict[str, Any]]:
+    return [row for _id, row in test_acvp_mldsa._SIGVER_VECTORS if row.get("is_mu")]
+
+
+def _run_sigver(token: _Token, monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> None:
+    _install(token, monkeypatch, test_acvp_mldsa)
+    test_acvp_mldsa.TestMlDsaSigVer().test_acvp_mldsa_sigver(token, "made:tc1", row)
+
+
+@pytest.mark.parametrize("answer", ["right", "always yes", "always no"])
+def test_nist_rows_with_mu_are_verified_as_mu(answer: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = _mu_rows()
+    assert len(rows) == 45
+    failed = []
+    for row in rows:
+        token = _Token(row["parameter_set"])
+        asked = []
+
+        def verify(*args: Any, row: Any = row, asked: list[Any] = asked, **_kwargs: Any) -> bool:
+            asked.append((int(args[3]), args[4], args[5]))
+            right = _local_verify.ml_dsa_local(
+                row["parameter_set"], row["pk"], args[4], args[5], is_mu=True
+            )
+            if right is None:
+                pytest.skip("this host has no ML-DSA")
+            return {"right": right, "always yes": True, "always no": False}[answer]
+
+        monkeypatch.setattr(token, "verify", verify)
+        try:
+            _run_sigver(token, monkeypatch, row)
+        except pytest.fail.Exception:
+            failed.append(row["expected_pass"])
+        assert asked == [(int(ck.CKM_ML_DSA_EXTERNAL_MU), row["msg"], row["sig"])]
+    wanted = {"right": [], "always yes": [False] * 36, "always no": [True] * 9}
+    assert failed == wanted[answer]
+
+
+def test_the_nist_rows_with_mu_are_right_for_the_host() -> None:
+    rows = [row for _id, row in test_acvp_mldsa._SIGGEN_VECTORS if row.get("is_mu")]
+    assert len(rows) == 90
+    for row in rows:
+        args = (row["parameter_set"], row["pk"], row["msg"], row["expected_sig"])
+        assert _local_verify.ml_dsa_local(*args, is_mu=True) in (True, None)
+
+
+@pytest.mark.parametrize(
+    ("fields", "wanted"),
+    [
+        ({"signature_interface": "external"}, {"sig_interface": "external"}),
+        (
+            {"signature_interface": "internal"},
+            {"sig_interface": "external", "vector_interface": "internal"},
+        ),
+        (
+            {"signature_interface": "internal", "is_mu": True, "msg": bytes(64)},
+            {"sig_interface": "internal"},
+        ),
+    ],
+    ids=["external", "internal message", "mu"],
+)
+def test_the_report_names_the_interface_that_is_used(
+    fields: dict[str, Any], wanted: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A message of an internal row is signed as an ordinary one: CKM_ML_DSA takes no other."""
+    seen: dict[str, str] = {}
+    monkeypatch.setattr(test_acvp_mldsa, "set_params", seen.update)
+    assert_runs(_run_siggen, _Token(ck.CKP_ML_DSA_44), monkeypatch, **fields)
+    assert seen == {"mldsa": "44", **wanted}

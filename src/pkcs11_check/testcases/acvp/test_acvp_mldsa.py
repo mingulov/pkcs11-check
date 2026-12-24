@@ -5,7 +5,8 @@ Tests ML-DSA-44, ML-DSA-65, and ML-DSA-87 parameter sets:
 - Signature generation (ML-DSA-sigGen-FIPS204)
 - Signature verification (ML-DSA-sigVer-FIPS204)
 
-Supports both pure ML-DSA and Hash-ML-DSA variants.
+Supports pure ML-DSA, the Hash-ML-DSA variants, and the rows that give only the
+message representative mu, which go to CKM_ML_DSA_EXTERNAL_MU.
 
 Requires: pkcs11-check fetch-data acvp
 
@@ -33,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKA_PARAMETER_SET,
     CKA_SIGN,
     CKA_VERIFY,
+    CKF_SIGN,
     CKF_VERIFY,
     CKK_ML_DSA,
     CKM_ML_DSA_KEY_PAIR_GEN,
@@ -59,6 +61,7 @@ from pkcs11_check.testcases._local_verify import (
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp._mldsa_helpers import (
+    EXTERNAL_MU,
     MldsaMechanism,
     get_mldsa_mechanism,
     load_mldsa_keygen_vectors,
@@ -115,10 +118,25 @@ def _resolve_vec_mechanism(vec: dict[str, Any]) -> MldsaMechanism:
     Called exactly once per vector; the result feeds the capability gate,
     the mechanism-flag check, set_mechanism evidence, and invocation.
     """
+    if vec.get("is_mu"):
+        return EXTERNAL_MU
     pre_hash = vec["pre_hash"]
     if pre_hash == "preHash":
         pre_hash = vec.get("hash_alg", "pure")
     return resolve_mldsa_mechanism(pre_hash)
+
+
+def _interface_params(vec: dict[str, Any]) -> dict[str, str]:
+    """The FIPS 204 interface that the call uses, and that of the vector where it differs.
+
+    CKM_ML_DSA only takes an ordinary message. So a message that the data has for the internal
+    interface is signed as an ordinary one, and is no test of the internal interface.
+    """
+    made_for = vec.get("signature_interface")
+    if not made_for:
+        return {}
+    used = "internal" if vec.get("is_mu") else "external"
+    return {"sig_interface": used, **({} if used == made_for else {"vector_interface": made_for})}
 
 
 def _handle_unsupported(exc: AssertionError, param_set: str) -> None:
@@ -234,9 +252,9 @@ class TestMlDsaSigGen:
         mech_name = resolved.name
         if not rs.has_mechanism(mech_name):
             pytest.skip(f"{mech_name} mechanism not supported by module")
+        skip_unless_mechanism_flag(rs, mech_name, int(CKF_SIGN))
         siggen_params = {"mldsa": str(vec.get("param_set", "")).removeprefix("ML-DSA-")}
-        if vec.get("signature_interface"):
-            siggen_params["sig_interface"] = str(vec["signature_interface"])
+        siggen_params |= _interface_params(vec)
         if vec.get("deterministic") is not None:
             siggen_params["deterministic"] = str(bool(vec["deterministic"])).lower()
         set_params(siggen_params)
@@ -280,10 +298,10 @@ class TestMlDsaSigGen:
                 "source": vec.get("_source"),
                 "vector_id": vec.get("_vector_id"),
             }
-            signed = vec["msg"]
-            is_mu = vec["pre_hash"] == "preHash" and bool(pk_bytes)
-            if is_mu:
+            signed, is_mu = vec["msg"], bool(vec.get("is_mu"))
+            if vec["pre_hash"] == "preHash" and pk_bytes:
                 signed = mldsa_prehash_mu(pk_bytes, signed, vec["hash_alg"], context)
+                is_mu = True
             host_verified = require_ml_dsa_signature(
                 vec["parameter_set"],
                 pk_bytes or None,
@@ -293,7 +311,7 @@ class TestMlDsaSigGen:
                 is_mu=is_mu,
                 **judged,
             )
-            if not pk_bytes:
+            if not pk_bytes or not rs.has_mechanism_flag(mech_name, int(CKF_VERIFY)):
                 return
 
             pub_key = import_pqc_public_key(

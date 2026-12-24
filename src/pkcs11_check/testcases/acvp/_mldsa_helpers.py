@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKM_HASH_ML_DSA_SHAKE128,
     CKM_HASH_ML_DSA_SHAKE256,
     CKM_ML_DSA,
+    CKM_ML_DSA_EXTERNAL_MU,
     CKP_ML_DSA_44,
     CKP_ML_DSA_65,
     CKP_ML_DSA_87,
@@ -65,6 +66,9 @@ _ACVP_MLDSA_MECHANISMS: dict[str, CKM] = {
     "SHAKE-128": CKM_HASH_ML_DSA_SHAKE128,
     "SHAKE-256": CKM_HASH_ML_DSA_SHAKE256,
 }
+
+#: For the rows that give the message representative mu and no message.
+EXTERNAL_MU = MldsaMechanism(value=CKM_ML_DSA_EXTERNAL_MU, name="ML_DSA_EXTERNAL_MU")
 
 # Hash spellings with no PKCS #11 v3.2 Hash-ML-DSA mechanism: the only
 # spellings the loaders may silently exclude. Every other unknown spelling
@@ -148,7 +152,8 @@ def _load_internal_vectors(algorithm: str) -> list[tuple[str, dict[str, Any]]]:
 
         for test in tg.get("tests", []):
             tc_id = test.get("tcId", 0)
-            msg_hex = test.get("message", "")
+            is_mu = "message" not in test and "mu" in test
+            msg_hex = test.get("mu" if is_mu else "message", "")
             sig_hex = test.get("signature", "")
             ctx_hex = test.get("context", "")
             sk_hex = test.get("sk", "")
@@ -179,6 +184,7 @@ def _load_internal_vectors(algorithm: str) -> list[tuple[str, dict[str, Any]]]:
                 "parameter_set": _ML_DSA_PARAM_MAP[param_set],
                 "tc_id": tc_id,
                 "msg": msg_bytes,
+                "is_mu": is_mu,
                 "expected_sig": sig_bytes,
                 "context": ctx_bytes,
                 "pre_hash": tg.get("preHash", "pure"),
@@ -267,6 +273,7 @@ def load_mldsa_siggen_vectors(limit: int | None = None) -> list[tuple[str, dict[
 
     Uses internalProjection.json which contains the private key and
     expected signatures for deterministic signature generation testing.
+    ``msg`` is what is signed: the message, or with ``is_mu`` its representative mu.
     """
     all_vecs = _load_internal_vectors("ML-DSA-sigGen-FIPS204")
     if limit is None:
@@ -279,6 +286,7 @@ def load_mldsa_sigver_vectors(limit: int | None = None) -> list[tuple[str, dict[
 
     Loads from prompt.json and expectedResults.json.
     Each test contains a public key, message, signature, and expected result.
+    With ``is_mu``, ``msg`` is the message representative mu.
     """
     all_vecs = load_acvp_vectors("ML-DSA-sigVer-FIPS204")
     result: list[tuple[str, dict[str, Any]]] = []
@@ -292,14 +300,15 @@ def load_mldsa_sigver_vectors(limit: int | None = None) -> list[tuple[str, dict[
         if param_set not in _ML_DSA_PARAM_MAP:
             continue
 
-        # PKCS#11 v3.2 only exposes the *external* ML-DSA Verify (CKM_ML_DSA /
-        # CKM_HASH_ML_DSA_*), which constructs M' from (M, ctx) internally per
-        # FIPS 204 Algorithm 3. ACVP's signatureInterface="internal" groups
-        # (Sign_internal/Verify_internal, FIPS 204 Algorithm 8) deliver a
-        # pre-formatted message or a precomputed mu — neither is representable
-        # through PKCS#11, so feeding them to CKM_ML_DSA would wrap them again
-        # and (correctly) fail to verify a mathematically-valid signature.
-        if group.get("signatureInterface") == "internal":
+        # CKM_ML_DSA and CKM_HASH_ML_DSA_* are the *external* ML-DSA Verify, which
+        # constructs M' from (M, ctx) internally per FIPS 204 Algorithm 3. ACVP's
+        # signatureInterface="internal" groups (Verify_internal, FIPS 204
+        # Algorithm 8) deliver a precomputed mu, which CKM_ML_DSA_EXTERNAL_MU
+        # takes, or a pre-formatted message, which no mechanism takes: CKM_ML_DSA
+        # would wrap it again and (correctly) fail to verify a
+        # mathematically-valid signature.
+        is_mu = "message" not in inp and "mu" in inp
+        if group.get("signatureInterface") == "internal" and not is_mu:
             continue
 
         # Skip only hash algorithms with no PKCS#11 v3.2 Hash-ML-DSA
@@ -314,7 +323,7 @@ def load_mldsa_sigver_vectors(limit: int | None = None) -> list[tuple[str, dict[
 
         tc_id = inp.get("tcId", 0)
         pk_hex = inp.get("pk", "")
-        msg_hex = inp.get("message", "")
+        msg_hex = inp.get("mu" if is_mu else "message", "")
         sig_hex = inp.get("signature", "")
         ctx_hex = inp.get("context", "")
 
@@ -336,6 +345,7 @@ def load_mldsa_sigver_vectors(limit: int | None = None) -> list[tuple[str, dict[
             "tc_id": tc_id,
             "pk": pk_bytes,
             "msg": msg_bytes,
+            "is_mu": is_mu,
             "sig": sig_bytes,
             "context": ctx_bytes,
             "expected_pass": expected_pass,

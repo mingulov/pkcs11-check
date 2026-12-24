@@ -104,7 +104,12 @@ def test_siggen_sha256_gate_evidence_and_invocation_agree(
         gates.append(name)
         return True
 
-    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=_has_mechanism)
+    rs = SimpleNamespace(
+        raw=object(),
+        sh=1,
+        has_mechanism=_has_mechanism,
+        has_mechanism_flag=lambda _mechanism, _flag: True,
+    )
     monkeypatch.setattr(mldsa, "import_pqc_private_key", lambda *_a, **_k: 10)
     monkeypatch.setattr(mldsa, "import_pqc_public_key", lambda *_a, **_k: 11)
     monkeypatch.setattr(mldsa, "destroy_quietly", lambda *_a, **_k: None)
@@ -257,15 +262,15 @@ def test_siggen_loader_raises_on_unknown_spelling(
 
 @pytest.mark.skipif(not ACVP_AVAILABLE, reason="ACVP vectors not cloned")
 def test_pinned_data_ml_dsa_collection_counts() -> None:
-    """Pinned-data loader output: 75 keygen + 258 SigGen + 82 SigVer.
+    """Pinned-data loader output: 75 keygen + 348 SigGen + 127 SigVer.
 
     Module-level product IDs derive directly from these loader outputs; the
-    full 415-node before/after ID-set differential is recorded in the task
+    full 550-node before/after ID-set differential is recorded in the task
     report via collect-only runs.
     """
     assert len(helpers.load_mldsa_keygen_vectors()) == 75
-    assert len(helpers.load_mldsa_siggen_vectors()) == 258
-    assert len(helpers.load_mldsa_sigver_vectors()) == 82
+    assert len(helpers.load_mldsa_siggen_vectors()) == 348
+    assert len(helpers.load_mldsa_sigver_vectors()) == 127
 
 
 def test_siggen_loader_retains_interface_and_mode(
@@ -311,11 +316,11 @@ def test_siggen_loader_retains_interface_and_mode(
 
 @pytest.mark.skipif(not ACVP_AVAILABLE, reason="ACVP vectors not cloned")
 def test_pinned_siggen_partition_by_interface() -> None:
-    """258 selected rows split 168 external round-trip + 90 internal-message."""
+    """348 selected rows: 168 external, and 90 internal with a message and 90 with mu."""
     vectors = helpers.load_mldsa_siggen_vectors()
-    assert len(vectors) == 258
-    counts = Counter(v.get("signature_interface") for _, v in vectors)
-    assert counts == {"external": 168, "internal": 90}
+    assert len(vectors) == 348
+    counts = Counter((v["signature_interface"], v["is_mu"]) for _, v in vectors)
+    assert counts == {("external", False): 168, ("internal", False): 90, ("internal", True): 90}
     external_det = sum(
         1
         for _, v in vectors
