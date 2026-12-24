@@ -33,7 +33,10 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._pqc_import_policy import skip_if_import_refused
+from pkcs11_check.testcases._pqc_import_policy import (
+    fail_if_output_is_wrong,
+    skip_if_import_refused,
+)
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.acvp._mldsa_helpers import load_mldsa_keygen_vectors
@@ -156,15 +159,7 @@ def _judge(
         "operation": "C_CreateObject",
         "mechanism": mechanism,
     }
-    if "wrong_output" in facts:
-        function, size = facts["wrong_output"]
-        classify(
-            "wrong_result",
-            kind="crypto",
-            summary=f"{label}: {function} with a right key gave {size} bytes, "
-            f"not the length of {param_set}",
-            **{**where, "operation": function},
-        )
+    fail_if_output_is_wrong(facts, label=label, mechanism=mechanism)
     failed_rv = facts.get("control_failed_rv")
     if failed_rv is not None:
         if "control_rv" not in facts:

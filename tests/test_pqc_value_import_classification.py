@@ -126,6 +126,10 @@ class _Module:
         return key["good"] or self.behaviour == "operates"
 
     def _output(self, out: Any, size: Any, data: bytes) -> int:
+        if self.behaviour == "asks for too little":
+            if out is not None:
+                return int(CKR_BUFFER_TOO_SMALL)
+            data = data[1:]
         size._obj.value = len(data)
         if out is not None:
             ctypes.memmove(out, data, len(data))
@@ -173,8 +177,11 @@ class _Module:
         if out is None:
             size._obj.value = 4
             return int(CKR_BUFFER_TOO_SMALL)
-        short = self.behaviour == "short output"
-        self._output(out, size, bytes([found["ps"]]) * (3 if short else 4))
+        behaviours = {"short output", "short output of the other set" if found["ps"] == 2 else ""}
+        short = self.behaviour in behaviours - {""}
+        rv = self._output(out, size, bytes([found["ps"]]) * (3 if short else 4))
+        if rv != CKR_OK:
+            return rv
         return self._new(handle, value=bytes([_OWNER]) * 32)
 
     def C_DecapsulateKey(
@@ -210,7 +217,7 @@ def _run(
     module = _Module(behaviour)
     monkeypatch.setattr(subject, "_KEYS", _keys(family))
     size = 4 if family == "ML-KEM" else 8
-    monkeypatch.setattr(probe_module, "_OUTPUT_BYTES", {(family, 1): size})
+    monkeypatch.setattr(probe_module, "_OUTPUT_BYTES", {(family, 1): size, (family, 2): size})
 
     def run_probe(name: str, params: dict[str, Any], **_kwargs: Any) -> ProbeResult:
         assert name == "pqc_import"
@@ -313,6 +320,28 @@ def test_a_control_output_of_a_wrong_length_fails(
     record = classification.get_records()[-1]
     assert (record.reason, record.kind) == ("wrong_result", "crypto")
     assert record.operation == ("C_EncapsulateKey" if family == "ML-KEM" else "C_Sign")
+
+
+@_FAMILIES
+@_CLASSES
+def test_a_buffer_of_the_reported_length_that_is_too_small_fails(
+    monkeypatch: pytest.MonkeyPatch, family: str, object_class: str
+) -> None:
+    with pytest.raises(_FAIL):
+        _run(monkeypatch, family, object_class, "short", "asks for too little")
+    record = classification.get_records()[-1]
+    assert (record.reason, record.kind) == ("self_contradiction", "metadata")
+    assert record.operation == ("C_EncapsulateKey" if family == "ML-KEM" else "C_Sign")
+
+
+def test_an_output_of_a_wrong_length_for_the_set_in_the_label_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """This ciphertext is the second one that is tried on the bad private key."""
+    with pytest.raises(_FAIL):
+        _run(monkeypatch, "ML-KEM", "private", "other-set", "short output of the other set")
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("wrong_result", "C_EncapsulateKey")
 
 
 def test_the_output_length_of_every_used_set_is_known() -> None:
