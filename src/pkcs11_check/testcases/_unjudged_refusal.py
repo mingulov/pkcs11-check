@@ -50,6 +50,10 @@ _STARTS_USE = frozenset(
     | {"C_MessageVerifyInit"}
 )
 
+_WITHOUT_KEY = frozenset({"C_DigestInit", "C_DigestXofInit"})
+#: The origins of a key that the module made by itself, see `_refuses_the_use`.
+_GENERATES_KEY = frozenset({"C_GenerateKey", "C_GenerateKeyPair"})
+
 Verdict = tuple[Literal["skip", "xfail"], str]
 
 
@@ -81,19 +85,25 @@ def _says_no(exc: BaseException) -> bool:
         return exc.rv in IMPORT_STORAGE_SHAPE_REJECTS
     function = exc.called or exc.operation
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
-        return function in _STARTS_USE and _never_started(function, exc.mechanism)
+        return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
     return int(exc.rv) in REFUSAL_RVS and function in _MAKES_KEY | _STARTS_USE
 
 
-def _never_started(function: str, mechanism: int | None) -> bool:
-    """Whether the module has refused every use of a key with this function and mechanism.
+def _refuses_the_use(function: str | None, mechanism: int | None, origin: str | None) -> bool:
+    """Whether CKR_KEY_FUNCTION_NOT_PERMITTED only means "I do not do this".
 
-    CKR_KEY_FUNCTION_NOT_PERMITTED for a key that was made for the use means "I do not do
-    this" only as long as that is always the answer. Once the module has accepted the
-    mechanism, it contradicts itself and stays a failure. That is known for this process,
-    for its probes (see `note_uses_in_probe`) and for the other processes of a run.
+    It may for a key that the module generated. With an imported key the module accepted the
+    use in the template, so the code breaks a promise; an unknown ``origin`` counts as that.
+    A digest has no key at all.
+
+    It also has to be the only answer so far for this function and mechanism. Once the module
+    has accepted the mechanism, it contradicts itself and stays a failure. That is known for
+    this process, for its probes (see `note_uses_in_probe`) and for the other processes of a
+    run.
     """
-    if mechanism is None:
+    if function not in _STARTS_USE - _WITHOUT_KEY or origin not in _GENERATES_KEY:
+        return False
+    if function is None or mechanism is None:
         return False
     return not was_accepted(Asked(function, mechanism), int(CKR_MECHANISM_INVALID))
 
@@ -157,6 +167,7 @@ def refused_call_line(exc: CkrAssertionError, offered: bool | None) -> str:
         "mechanism": exc.mechanism,
         "rv": int(exc.rv),
         "offered": offered,
+        "key_made_by": getattr(exc, "key_made_by", None),
     }
     return _REFUSED_CALL_MARKER + json.dumps(facts)
 
@@ -180,6 +191,7 @@ def refused_call_from(stdout: str) -> CkrAssertionError | None:
     # The key of the probe is unknown here, so only a mechanism as a whole can contradict.
     exc.accepted_before = was_accepted(Asked(function, mechanism, (_ANOTHER_PROCESS,)), rv)
     setattr(exc, "offered", facts.get("offered"))
+    setattr(exc, "key_made_by", facts.get("key_made_by"))
     return exc if is_clean_refusal(exc) else None
 
 

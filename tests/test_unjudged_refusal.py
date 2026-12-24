@@ -345,11 +345,93 @@ def test_what_a_probe_reported_besides_the_refusal_is_not_dropped(line: str, fir
 
 
 _NOT_PERMITTED = int(ck.CKR_KEY_FUNCTION_NOT_PERMITTED)
+_DIGESTS = {"C_DigestInit", "C_DigestXofInit"}
 
 
-@pytest.mark.parametrize("function", sorted(_STARTS_USE))
+def _refused_use(
+    function: str | None = "C_EncryptInit",
+    mechanism: int | None = ECB,
+    origin: str | None = "C_GenerateKey",
+) -> CkrAssertionError:
+    exc = _error(_NOT_PERMITTED, function, mechanism)
+    setattr(exc, "key_made_by", origin)
+    return exc
+
+
+@pytest.mark.parametrize("function", sorted(_DIGESTS))
+def test_an_operation_without_a_key_is_never_excused_that_way(function: str) -> None:
+    assert _judge(_refused_use(function), _session(ECB)).outcome == "failed"
+
+
+@pytest.mark.parametrize(
+    ("origin", "outcome"),
+    [("C_GenerateKey", "skipped"), ("C_GenerateKeyPair", "skipped"), (None, "failed")]
+    + [(name, "failed") for name in ("C_CreateObject", "C_UnwrapKey", "C_DeriveKey", "C_New")],
+)
+def test_only_a_key_that_the_module_generated_is_excused(origin: Any, outcome: str) -> None:
+    """The module accepted the use in the template of an imported key: a broken promise."""
+    assert _judge(_refused_use(origin=origin), _session(ECB)).outcome == outcome
+    exc = refused_call_from(refused_call_line(_refused_use(origin=origin), True))
+    assert (exc is not None) == (outcome == "skipped")
+
+
+class _Token:
+    """Keys 1 (generated), 2 (imported) and 3 (unknown); refuses the uses of ``refused``."""
+
+    def __init__(self, refused: set[int]) -> None:
+        self.raw = _raw()
+        known_state.key_rules.clear()
+        for key, origin in ((1, "C_GenerateKey"), (2, "C_CreateObject")):
+            recipes._note_key(origin, key, {ck.CKA_KEY_TYPE: int(ck.CKK_AES), ck.CKA_ENCRYPT: True})
+
+        def init(_session: Any, _mechanism: Any, key: int) -> int:
+            return _NOT_PERMITTED if key in refused else 0
+
+        def digest_init(*_a: Any) -> int:
+            return _NOT_PERMITTED
+
+        def output(_s: Any, _data: Any, length: int, _out: Any, out_len: Any) -> int:
+            out_len._obj.value = length
+            return 0
+
+        self.raw._funcs.update(C_EncryptInit=init, C_DigestInit=digest_init, C_Encrypt=output)
+
+    def outcome(self, key: int) -> str:
+        """What becomes of a test that encrypts with ``key`` and destroys it afterwards."""
+        try:
+            recipes.encrypt_single(self.raw, 1, key, ECB, bytes(16))
+        except CkrAssertionError as exc:
+            known_state.forget_key(key)
+            return str(_judge(exc, _session(ECB)).outcome)
+        return "passed"
+
+
+@pytest.mark.parametrize(
+    ("refused", "order", "outcomes"),
+    [
+        ({2}, (2, 1), ["failed", "passed"]),  # refuses imported keys only, in both orders
+        ({2}, (1, 2), ["passed", "failed"]),
+        ({1}, (1, 2), ["skipped", "passed"]),  # an expected failure stays visible
+        ({1}, (2, 1), ["passed", "failed"]),
+        ({1, 2, 3}, (1, 2, 3), ["skipped", "failed", "failed"]),
+    ],
+)
+def test_the_origin_of_the_key_decides(
+    refused: set[int], order: tuple[int, ...], outcomes: list[str]
+) -> None:
+    token = _Token(refused)
+    assert [token.outcome(key) for key in order] == outcomes
+
+
+def test_a_module_that_refuses_every_digest_fails() -> None:
+    with pytest.raises(CkrAssertionError) as caught:
+        recipes.digest_single(_Token(set()).raw, 1, int(ck.CKM_SHA256), b"data")
+    assert _judge(caught.value, _session(int(ck.CKM_SHA256))).outcome == "failed"
+
+
+@pytest.mark.parametrize("function", sorted(_STARTS_USE - _DIGESTS))
 def test_a_use_of_keys_that_is_always_refused_is_recorded(function: str) -> None:
-    report = _judge(_error(_NOT_PERMITTED, function), _session(ECB))
+    report = _judge(_refused_use(function), _session(ECB))
     assert "CKR_KEY_FUNCTION_NOT_PERMITTED" in report.wasxfail
     (record,) = C.get_records()
     assert (record.outcome, record.reason) == ("xfail", "not_operational")
@@ -358,7 +440,7 @@ def test_a_use_of_keys_that_is_always_refused_is_recorded(function: str) -> None
 
 @pytest.mark.parametrize("function", sorted(_MAKES_KEY) + ["C_Encrypt", "C_DecryptFinal"])
 def test_only_the_start_of_a_use_may_be_refused_that_way(function: str) -> None:
-    assert _judge(_error(_NOT_PERMITTED, function), _session(ECB)).outcome == "failed"
+    assert _judge(_refused_use(function), _session(ECB)).outcome == "failed"
 
 
 def test_a_use_of_keys_that_worked_before_stays_a_failure() -> None:
@@ -366,6 +448,7 @@ def test_a_use_of_keys_that_worked_before_stays_a_failure() -> None:
     assert _call(raw, 0, key=2) == 0
     with pytest.raises(CkrAssertionError) as caught:
         expect_rv(_call(raw, _NOT_PERMITTED, key=3), ck.CKR_OK)
+    setattr(caught.value, "key_made_by", "C_GenerateKey")
     assert _judge(caught.value, _session(ECB)).outcome == "failed"
 
 
@@ -377,14 +460,14 @@ def test_a_use_of_keys_that_worked_in_another_process_stays_a_failure(tmp_path: 
         ever_accepted.clear()  # what a new process knows
         share_accepted(tmp_path)
         for mechanism, outcome in ((ECB, "failed"), (int(ck.CKM_AES_CBC), "skipped")):
-            exc = _error(_NOT_PERMITTED, "C_VerifyInit", mechanism)
+            exc = _refused_use("C_VerifyInit", mechanism)
             assert _judge(exc).outcome == outcome
     finally:
         share_accepted(None)
 
 
 def test_a_use_with_an_unknown_mechanism_is_not_excused() -> None:
-    assert _judge(_error(_NOT_PERMITTED, mechanism=None)).outcome == "failed"
+    assert _judge(_refused_use(mechanism=None)).outcome == "failed"
 
 
 @pytest.mark.parametrize(
@@ -424,7 +507,7 @@ def test_a_use_of_keys_that_worked_in_a_probe_stays_a_failure(
 
     monkeypatch.setattr("pkcs11_check.testcases._probes.runner.subprocess.Popen", Probe)
     run_probe("_echo", {"module_path": "/x.so"})
-    assert _judge(_error(_NOT_PERMITTED), _session(ECB)).outcome == outcome
+    assert _judge(_refused_use(), _session(ECB)).outcome == outcome
 
 
 @pytest.mark.parametrize("text", ["", "{", "[]", None])
