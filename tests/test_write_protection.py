@@ -176,6 +176,7 @@ def _item(*offered: int) -> Any:
         nodeid="testcases/test_x.py::t",
         funcargs={"p11_raw_session": session},
         location=("testcases/test_x.py", 1, "t"),
+        config=SimpleNamespace(getoption=lambda _name, default=None: default),
     )
 
 
@@ -197,7 +198,7 @@ def _run(body: Callable[[], object], when: Any = "call", item: Any = None) -> An
     if isinstance(caught, pytest.xfail.Exception):
         report.wasxfail = str(caught)
     call: Any = SimpleNamespace(
-        excinfo=caught and SimpleNamespace(type=type(caught), value=caught), when=when
+        excinfo=caught and pytest.ExceptionInfo.from_exception(caught), when=when
     )
     with pytest.MonkeyPatch.context() as patch:
         # Off in the meta-tests, which would get the records of their models themselves.
