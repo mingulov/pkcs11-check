@@ -348,6 +348,30 @@ def test_clean_refusals_xfail(monkeypatch: pytest.MonkeyPatch, bug: str) -> None
     assert _run(monkeypatch, _Library(bug)) == "xfail"
 
 
+@pytest.mark.parametrize("threaded", [False, True])
+@pytest.mark.parametrize(
+    "function",
+    ["C_Initialize", "C_Finalize", "C_GetSlotList", "C_OpenSession", "C_Digest", "C_CloseSession"],
+)
+def test_an_undefined_code_fails(
+    monkeypatch: pytest.MonkeyPatch, function: str, threaded: bool
+) -> None:
+    library = _Library()
+    real, calls = getattr(library, function), itertools.count()
+    # The first session and its trial and control digests belong to the single thread.
+    first = {"C_OpenSession": 1, "C_CloseSession": 1, "C_Digest": 6}.get(function, 0)
+
+    def answer(*args: Any) -> int:
+        rv = int(real(*args))
+        return 0x1234 if next(calls) >= (first if threaded else 0) else rv
+
+    monkeypatch.setattr(library, function, answer)
+    assert _run(monkeypatch, library) == "fail"
+    record = next(each for each in C.get_records() if each.outcome == "fail")
+    assert (record.reason, record.kind) == ("self_contradiction", "metadata")
+    assert record.operation == function
+
+
 def test_cant_lock_skips(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _run(monkeypatch, _Library("cant_lock")) == "skip"
 

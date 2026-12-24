@@ -3409,25 +3409,22 @@ def test_qc3b_label_copy_unreadable_xfails_unproved() -> None:
     assert record.actual_ckr == "CKR_OK", record.actual_ckr
 
 
-def test_qc3a_unchanged_baseline_refused_note_passes() -> None:
-    """I13/I14 guard: a standard-RV baseline refusal stays a note-passed observation."""
+def test_qc3a_unchanged_baseline_device_error_is_xfail() -> None:
+    """An error of the device in the baseline is no refusal: it is recorded."""
     fake = _CopyFake(encrypt_rv={("create", _ECB): _DEVICE_ERROR})
-    _qc3a_unchanged(_rs(fake))
-    assert C.get_records() == [], "notes ride the compliance channel, not classifications"
+    assert_xfails(_qc3a_unchanged, _rs(fake), match="CKR_DEVICE_ERROR")
 
 
-def test_qc3a_unchanged_copy_refused_note_passes() -> None:
-    """I13/I14 guard: a standard-RV copy refusal stays a note-passed observation."""
+def test_qc3a_unchanged_copy_device_error_is_xfail() -> None:
+    """An error of the device in the copy is no refusal: it is recorded."""
     fake = _CopyFake(copy_refuse_rv=_DEVICE_ERROR)
-    _qc3a_unchanged(_rs(fake))
-    assert C.get_records() == []
+    assert_xfails(_qc3a_unchanged, _rs(fake), match="CKR_DEVICE_ERROR")
 
 
-def test_qc3a_unchanged_copy_use_refused_note_passes() -> None:
-    """I13/I14 guard: a standard-RV copy-use refusal stays a note-passed observation."""
+def test_qc3a_unchanged_copy_use_device_error_is_xfail() -> None:
+    """An error of the device in the copy-use is no refusal: it is recorded."""
     fake = _CopyFake(copy_mode="ignore", encrypt_rv={("copy", _ECB): _DEVICE_ERROR})
-    _qc3a_unchanged(_rs(fake))
-    assert C.get_records() == []
+    assert_xfails(_qc3a_unchanged, _rs(fake), match="CKR_DEVICE_ERROR")
 
 
 def test_qc3a_unchanged_baseline_vendor_refusal_xfails_nonspec() -> None:
@@ -3444,25 +3441,22 @@ def test_qc3a_unchanged_copy_use_undefined_refusal_fails() -> None:
     _assert_fail_record("self_contradiction", "metadata")
 
 
-def test_qc3a_empty_baseline_refused_note_passes() -> None:
-    """I13/I14 guard: a standard-RV baseline refusal stays a note-passed observation."""
+def test_qc3a_empty_baseline_device_error_is_xfail() -> None:
+    """An error of the device in the baseline is no refusal: it is recorded."""
     fake = _CopyFake(encrypt_rv={("create", _ECB): _DEVICE_ERROR})
-    _qc3a_empty(_rs(fake))
-    assert C.get_records() == []
+    assert_xfails(_qc3a_empty, _rs(fake), match="CKR_DEVICE_ERROR")
 
 
-def test_qc3a_empty_copy_refused_note_passes() -> None:
-    """I13/I14 guard: a standard-RV copy refusal stays a note-passed observation."""
+def test_qc3a_empty_copy_device_error_is_xfail() -> None:
+    """An error of the device in the copy is no refusal: it is recorded."""
     fake = _CopyFake(copy_refuse_rv=_DEVICE_ERROR)
-    _qc3a_empty(_rs(fake))
-    assert C.get_records() == []
+    assert_xfails(_qc3a_empty, _rs(fake), match="CKR_DEVICE_ERROR")
 
 
-def test_qc3a_empty_copy_use_refused_note_passes() -> None:
-    """I13/I14 guard: a standard-RV copy-use refusal stays a note-passed observation."""
+def test_qc3a_empty_copy_use_device_error_is_xfail() -> None:
+    """An error of the device in the copy-use is no refusal: it is recorded."""
     fake = _CopyFake(copy_mode="ignore", encrypt_rv={("copy", _ECB): _DEVICE_ERROR})
-    _qc3a_empty(_rs(fake))
-    assert C.get_records() == []
+    assert_xfails(_qc3a_empty, _rs(fake), match="CKR_DEVICE_ERROR")
 
 
 def test_qc3a_empty_copy_vendor_refusal_xfails_nonspec() -> None:

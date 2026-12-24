@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import hashlib
 from typing import Any, TypedDict
 
 import pytest
@@ -12,6 +13,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 
 from pkcs11_check.classification import classify, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import (
     create_object,
@@ -40,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
@@ -49,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
 from pkcs11_check.testcases.data import X509_LIMBO_DIR, load_json_cached
 
 _LIMBO_FILE = X509_LIMBO_DIR / "limbo.json"
@@ -546,6 +550,36 @@ def _build_cert_template(
         tmpl.update(extra_attrs)
 
     return tmpl
+
+
+def portable_label(raw_label: str) -> str:
+    """CKA_LABEL within the 32-byte floor common to embedded object stores.
+
+    Some modules cap labels at 32 bytes and reject longer ones with
+    CKR_DATA_LEN_RANGE before looking at the certificate at all (observed:
+    493 limbo vectors hard-failed on the label, not the DER). The label
+    is the harness's own bookkeeping, so send a deterministic short form for
+    long testcase ids; modules with roomier stores see identical behavior for
+    ids that already fit.
+    """
+    if len(raw_label.encode()) <= 32:
+        return raw_label
+    return "limbo-" + hashlib.sha256(raw_label.encode()).hexdigest()[:16]
+
+
+def judge_refused_failure_cert(exc: AssertionError, case_id: str) -> None:
+    """Note why a module did not store a certificate that Limbo expects to fail.
+
+    It may look at the certificate and refuse it. Any other answer goes on to the common rule:
+    it says nothing about the certificate.
+    """
+    if is_known_error(exc, {CKR_TEMPLATE_INCONSISTENT, CKR_ATTRIBUTE_VALUE_INVALID}):
+        text = f"Module rejected {case_id} ({str(exc).split(';')[0]}) - validates on import"
+    elif is_known_refusal(exc, {CKR_FUNCTION_FAILED}):
+        text = f"Module gave no reason for {case_id} ({str(exc).split(';')[0]})"
+    else:
+        raise exc
+    note(f"[FAILURE cert] {text}", ComplianceLevel.VENDOR)
 
 
 class CertImportAttempt(TypedDict):

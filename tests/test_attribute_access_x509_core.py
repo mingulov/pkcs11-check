@@ -239,7 +239,7 @@ def test_attrs_missing_loop_attributes_are_honest_deviation_and_loop_continues(
     monkeypatch.setattr(x509_test_attributes, "import_cert_object", lambda *a, **k: handle)
     monkeypatch.setattr(x509_test_attributes, "destroy_quietly", lambda *a: None)
     values: dict[Any, Any] = {
-        CKA_VALUE: b"Hello world!",  # mock sentinel -> CKA_VALUE compare is skipped
+        CKA_VALUE: _CERT_DER,
         CKA_CERTIFICATE_TYPE: CKC_X_509,
         CKA_SUBJECT: b"subj",
     }

@@ -69,6 +69,7 @@ from pkcs11_check.testcases._probes.token_admin import (
     qc9b_witness_digest,
 )
 from pkcs11_check.testcases.security import test_cve_regression
+from tests._skip_assert import assert_xfails
 
 _BOOL_ATTRS = frozenset(
     {CKA_TOKEN, CKA_PRIVATE, CKA_ENCRYPT, CKA_DECRYPT, CKA_SENSITIVE, CKA_EXTRACTABLE}
@@ -1313,9 +1314,12 @@ def test_cross_token_clean_passes() -> None:
     assert C.get_records() == []
 
 
-def test_cross_token_logout_failed_skips() -> None:
-    with pytest.raises(Skipped):
-        tssm._judge_cross_token_trace(_cross_token_trace(logout_rv=int(CKR_DEVICE_ERROR)))
+def test_cross_token_logout_device_error_is_xfail() -> None:
+    assert_xfails(
+        tssm._judge_cross_token_trace,
+        _cross_token_trace(logout_rv=int(CKR_DEVICE_ERROR)),
+        match="CKR_DEVICE_ERROR",
+    )
 
 
 def test_cross_token_target_survived_fails() -> None:

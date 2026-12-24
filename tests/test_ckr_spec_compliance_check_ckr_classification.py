@@ -10,11 +10,13 @@ _check_ckr call), so the accepted-when-must-reject case is already a fail.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
     CKR_DEVICE_ERROR,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
@@ -23,8 +25,11 @@ from pkcs11_check.testcases.ckr import test_ckr_spec_compliance as tcsc
 
 
 def _session(create_rv: int) -> SimpleNamespace:
-    def _create(*_a: object, **_k: object) -> int:
-        return int(create_rv)
+    """A module that answers ``create_rv`` to a template without CKA_CLASS and takes others."""
+
+    def _create(_session: int, attributes: Any, count: int, _handle: object) -> int:
+        types = {int(attributes[i].type) for i in range(count)}
+        return int(CKR_OK if CKA_CLASS in types else create_rv)
 
     raw = SimpleNamespace(
         C_CreateObject=_create,

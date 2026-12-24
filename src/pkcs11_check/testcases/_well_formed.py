@@ -14,7 +14,8 @@ request is sent, and its answer is kept for the rest of the process.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -22,21 +23,28 @@ import pytest
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.known_state import session_state
 from pkcs11_check.raw.recipes import create_object, describe_request, destroy_quietly
 from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
+    _add,
+    _is_accepted_kind,
+    _may_be_about_the_parameter,
     ckr_name,
     ever_accepted,
     expect_rv,
+    is_refusal,
     is_standard_ckr,
     is_vendor_defined_ckr,
+    last_call,
     refusal_name,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_EC_PARAMS,
     CKA_EC_POINT,
+    CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
@@ -63,6 +71,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
     CKR_MECHANISM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_RANDOM_NO_RNG,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
@@ -75,6 +84,10 @@ from pkcs11_check.testcases._import_negotiation import (
 )
 
 _FAULTS = (CKR_DEVICE_ERROR, CKR_DEVICE_MEMORY, CKR_DEVICE_REMOVED, CKR_HOST_MEMORY)
+
+#: Errors that give no reason. The first one says that an offered operation does not work, but
+#: after the module accepted the same request it contradicts itself, as with a refusal.
+_NO_REASON = (CKR_DEVICE_ERROR, CKR_GENERAL_ERROR)
 
 #: Well-formed objects, to compare a bad template with.
 DATA_OBJECT = {CKA_CLASS: CKO_DATA, CKA_LABEL: b"control", CKA_VALUE: b"value", CKA_TOKEN: False}
@@ -255,11 +268,84 @@ _INIT_FLAGS = {
 }
 
 
+@contextmanager
+def remembered_request(
+    session: Any, *what: object, templates: tuple[Mapping[Any, Any] | None, ...] = ()
+) -> Iterator[None]:
+    """Remember that the module accepted the request inside, and mark an error of the same one.
+
+    The recipes do this for a refusal. Here a device or general error gets the same mark, and
+    whoever records it as "not operational" then records a contradiction. ``what`` and
+    ``templates`` describe the request. The same rules hold as for a refusal: nothing is said
+    about a session of which not all is known, or an object with a label or ID.
+    """
+    state = session_state(session) if isinstance(session, int) else None
+    named = any(int(attr) in (CKA_LABEL, CKA_ID) for each in templates for attr in each or {})
+    kind = ("accepted", *what, describe_request(*templates), state)
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if exc.rv in _NO_REASON and state and not named and _is_accepted_kind(kind):
+            exc.accepted_before = exc.contradicts = True
+        raise
+    if state and not named and kind not in ever_accepted:
+        _add(kind)
+
+
+def _same_start_was_accepted(rv: int) -> bool:
+    """Whether the last call, which returned ``rv``, asked for what the module accepted before."""
+    if last_call.seen is None or last_call.seen[1] != rv:
+        return False
+    asked = last_call.seen[0]
+    # The module may dislike an IV, for example because it was used before.
+    of_the_data = asked.has_data and _may_be_about_the_parameter(rv)
+    judged = rv in _NO_REASON or is_refusal(rv)
+    return judged and bool(asked.whole) and not of_the_data and _is_accepted_kind(tuple(asked))
+
+
+def fail_if_start_contradicts(
+    rv: int, function: str, mechanism: str, *, label: str, worked: bool = False
+) -> None:
+    """Fail if the start that just returned ``rv`` contradicts an earlier answer.
+
+    The module accepted the same request before, or it returned the handle of the key that
+    it now does not know. ``worked`` says that the caller itself saw the start succeed with
+    the same key.
+    """
+    known = worked and (rv in _NO_REASON or is_refusal(rv))
+    if known or _same_start_was_accepted(rv):
+        summary = (
+            f"{label} was refused with {refusal_name(rv)}; the module accepted the same "
+            "request earlier in this run"
+        )
+    elif rv == CKR_OBJECT_HANDLE_INVALID:
+        summary = (
+            f"{label} returned {ckr_name(rv)} for the handle of a key that the module "
+            "returned before"
+        )
+    else:
+        return
+    fail_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label=label,
+        operation=function,
+        mechanism=mechanism,
+        expected=CKR_OK,
+        actual=rv,
+        summary=summary,
+    )
+
+
+_STARTS_WITH_A_KEY = ("C_EncryptInit", "C_DecryptInit", "C_SignInit", "C_VerifyInit")
+
+
 def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
     """Return if ``function`` accepted a valid request, else end the test with a verdict.
 
     Only a token that does not offer the operation gets a skip. A defined code is an
-    expected failure, and an undefined one is a failure.
+    expected failure, and a failure if the module accepted the same request before. An
+    undefined one is a failure, and so is the statement that the valid key does not exist.
     """
     if rv == CKR_OK:
         return
@@ -276,6 +362,8 @@ def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
             actual=rv,
             summary=f"{label} returned the undefined code {ckr_name(rv)}",
         )
+    if function in _STARTS_WITH_A_KEY or rv != CKR_OBJECT_HANDLE_INVALID:
+        fail_if_start_contradicts(rv, function, name, label=label)
     if rv not in _FAULTS and rv != CKR_GENERAL_ERROR:
         skip_if_not_offered(rs, rv, mechanism)
         listed = name.removeprefix("CKM_")

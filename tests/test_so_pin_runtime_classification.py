@@ -19,7 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
 )
 from pkcs11_check.testcases import _so_login, test_access_levels, test_so_pin
-from tests._skip_assert import assert_skips
+from tests._skip_assert import assert_skips, assert_xfails
 
 
 class _Raw:
@@ -131,18 +131,21 @@ def test_set_pin_token_policy_reject_is_skip(monkeypatch: pytest.MonkeyPatch) ->
     assert "C_SetPIN not usable" in str(exc_info.value)
 
 
-def test_access_init_pin_login_reject_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_access_init_pin_login_without_so_user_is_xfail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rs = _patch_access_init_pin_setup(
         monkeypatch,
         lambda *_args: None,
         c_login_rv=int(CKR_USER_TYPE_INVALID),
     )
 
-    with pytest.raises(CkrAssertionError, match="CKR_USER_TYPE_INVALID"):
-        test_access_levels.TestSOSessionCapabilities().test_so_can_init_pin(
-            rs,
-            _config(),
-        )
+    assert_xfails(
+        test_access_levels.TestSOSessionCapabilities().test_so_can_init_pin,
+        rs,
+        _config(),
+        match="CKR_USER_TYPE_INVALID",
+    )
 
 
 def test_access_init_pin_python_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:

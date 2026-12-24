@@ -121,6 +121,7 @@ from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
+from pkcs11_check.testcases.ckr._subprocess import refused_start
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
@@ -1092,6 +1093,29 @@ class TestWaitForSlotEvent:
 # ---------------------------------------------------------------------------
 
 
+def _legacy_probe_output(p11_config: Any, probe: str, function: str) -> str:
+    """Run the probe of a legacy function; record why the function was not reached."""
+    context = f"{function} probe"
+    returncode, stdout, stderr = _run_gap_probe(p11_config, probe)
+    refused = refused_start(stdout, context=context)
+    if refused is not None:
+        record(refused)
+    assert_subprocess_completed(
+        returncode, stdout, stderr, context=context, already_attributed=refused is not None
+    )
+    if refused is not None:
+        raise_for_record(refused)
+    if "MISSING" in stdout.splitlines():
+        classify(
+            "honest_deviation",
+            kind="lifecycle",
+            label=context,
+            operation=function,
+            summary=f"the module does not have {function}, which the standard requires",
+        )
+    return stdout
+
+
 class TestLegacyParallelFunctions:
     """C_GetFunctionStatus and C_CancelFunction (legacy, Sec.5.15).
 
@@ -1101,15 +1125,7 @@ class TestLegacyParallelFunctions:
 
     def test_get_function_status_returns_not_parallel(self, p11_config: Any) -> None:
         """C_GetFunctionStatus must return CKR_FUNCTION_NOT_PARALLEL."""
-        returncode, stdout, stderr = _run_gap_probe(p11_config, "get_function_status")
-        if returncode != 0:
-            classify(
-                "honest_deviation",
-                kind="lifecycle",
-                label="C_GetFunctionStatus probe subprocess",
-                operation="C_GetFunctionStatus",
-                summary=f"Subprocess failed: {stderr[:200]}",
-            )
+        stdout = _legacy_probe_output(p11_config, "get_function_status", "C_GetFunctionStatus")
         lines = stdout.strip().split("\n")
         gfs_line = next((ln for ln in lines if ln.startswith("GFS:")), None)
         assert gfs_line is not None, f"No GFS output: {stdout!r}"
@@ -1143,15 +1159,7 @@ class TestLegacyParallelFunctions:
 
     def test_cancel_function_returns_not_parallel(self, p11_config: Any) -> None:
         """C_CancelFunction must return CKR_FUNCTION_NOT_PARALLEL."""
-        returncode, stdout, stderr = _run_gap_probe(p11_config, "cancel_function")
-        if returncode != 0:
-            classify(
-                "honest_deviation",
-                kind="lifecycle",
-                label="C_CancelFunction probe subprocess",
-                operation="C_CancelFunction",
-                summary=f"Subprocess failed: {stderr[:200]}",
-            )
+        stdout = _legacy_probe_output(p11_config, "cancel_function", "C_CancelFunction")
         lines = stdout.strip().split("\n")
         cf_line = next((ln for ln in lines if ln.startswith("CF:")), None)
         assert cf_line is not None, f"No CF output: {stdout!r}"

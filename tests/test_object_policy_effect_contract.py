@@ -3262,30 +3262,32 @@ def test_qc4a_wrap_included_refusal_is_deviation_xfail(rv: int) -> None:
     _assert_cleaned_up(fake)
 
 
-def test_qc4a_wrap_included_malformed_blob_is_unproved() -> None:
-    """A non-KW-shaped blob has no normative shape: unproved, never a crypto fail."""
-    fake = _PolicyFake(wrap_blob_for={1: b"short"})
-    assert_xfails(_qc4a_wrap, _rs(fake), "included", "classic")
-    record = _assert_xfail_record("honest_deviation")
-    assert (record.detail or {}).get("disposition") == "unproved-effect", record.detail
+def _wrapped_other_key() -> bytes:
+    return aes_key_wrap(_policy_module().QC4_AES_BASE, b"Z" * 16)
+
+
+@pytest.mark.parametrize("leg", ["included", "excluded"])
+@pytest.mark.parametrize("wrong", ["short", "empty", "other key"])
+@pytest.mark.parametrize("call", [0, 1], ids=["control", "under test"])
+def test_qc4a_wrong_wrap_output_after_ok_fails(leg: str, wrong: str, call: int) -> None:
+    """Both keys are known and AES key wrap is deterministic: another output is a wrong result."""
+    blob = {"short": b"short", "empty": b"", "other key": _wrapped_other_key()}[wrong]
+    fake = _PolicyFake(wrap_blob_for={call: blob})
+    _run_must_fail(_qc4a_wrap, _rs(fake), leg, "classic")
+    record = _assert_fail_record("wrong_result", "crypto")
+    assert record.operation == "C_WrapKey"
+    assert ("control" in (record.summary or "")) is (call == 0), record.summary
     _assert_cleaned_up(fake)
+    _assert_no_secret_bytes()
 
 
-def test_qc4a_wrap_included_empty_blob_is_unproved() -> None:
-    fake = _PolicyFake(wrap_blob_for={1: b""})
-    assert_xfails(_qc4a_wrap, _rs(fake), "included", "classic")
-    _assert_xfail_record("honest_deviation")
-    _assert_cleaned_up(fake)
-
-
-def test_qc4a_wrap_included_foreign_blob_is_unproved() -> None:
-    """A blob failing the local KW oracle never fails; it is unvalidated."""
-    mod = _policy_module()
-    blob = aes_key_wrap(mod.QC4_AES_BASE, b"Z" * 16)
-    fake = _PolicyFake(wrap_blob_for={1: blob})
-    assert_xfails(_qc4a_wrap, _rs(fake), "included", "classic")
-    record = _assert_xfail_record("honest_deviation")
-    assert (record.detail or {}).get("key_match") is False, record.detail
+@pytest.mark.parametrize("leg", ["included", "excluded"])
+def test_qc4a_unwrap_leg_with_a_wrong_wrap_output_fails(leg: str) -> None:
+    """The refusal of a damaged blob would otherwise count as an unavailable C_UnwrapKey."""
+    fake = _PolicyFake(wrap_blob_for={0: _wrapped_other_key()})
+    _run_must_fail(_qc4a_unwrap, _rs(fake), leg, "classic")
+    record = _assert_fail_record("wrong_result", "crypto")
+    assert record.operation == "C_WrapKey"
     _assert_cleaned_up(fake)
 
 
@@ -3345,18 +3347,6 @@ def test_qc4a_wrap_excluded_control_refused_voids() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_qc4a_wrap_control_malformed_blob_voids() -> None:
-    """F5: an unvalidated control blob voids; never PASS + shaped refusal."""
-    fake = _PolicyFake(
-        wrap_script=[None, None, _KEY_NOT_PERMITTED],
-        wrap_blob_for={0: b"short"},
-    )
-    assert_xfails(_qc4a_wrap, _rs(fake), "excluded", "classic")
-    record = _assert_xfail_record("not_operational")
-    assert "control" in (record.summary or "").lower(), record.summary
-    _assert_cleaned_up(fake)
-
-
 def test_qc4a_wrap_control_incoherent_use_fails() -> None:
     """F5: the control runs the same re-unwrap/round-trip effect check."""
     fake = _PolicyFake(
@@ -3386,6 +3376,40 @@ def test_qc4a_wrap_excluded_completion_locally_proved_still_fails() -> None:
     assert "bypass" in (record.summary or "").lower(), record.summary
     assert (record.detail or {}).get("key_match") is True, record.detail
     _assert_cleaned_up(fake)
+
+
+def _refuses_its_own_length(fake: _PolicyFake, function: str, nth: int) -> None:
+    """The ``nth`` output of ``function`` is reported one byte too short and then refused."""
+    real = getattr(fake, function)
+    queries = 0
+
+    def call(*args: Any) -> int:
+        nonlocal queries
+        *_rest, out, out_len = args
+        if out is None:
+            queries += 1
+            rv = int(real(*args))
+            if queries == nth:
+                _fill_ulong(out_len, 15)
+            return rv
+        return int(CKR_BUFFER_TOO_SMALL) if queries == nth else int(real(*args))
+
+    setattr(fake, function, call)
+
+
+@pytest.mark.parametrize("leg", ["included", "excluded"])
+@pytest.mark.parametrize("function", ["C_WrapKey", "C_Encrypt", "C_Decrypt"])
+def test_qc4a_refused_buffer_of_the_reported_length_fails(leg: str, function: str) -> None:
+    """The module said how long the output is, so this is not a function it does not offer."""
+    for nth in (1, 2) if leg == "included" else (1,):
+        C.clear()
+        fake = _PolicyFake()
+        _refuses_its_own_length(fake, function, nth)
+        _run_must_fail(_qc4a_wrap, _rs(fake), leg, "classic")
+        record = _assert_fail_record("self_contradiction", "metadata")
+        assert record.operation == function
+        assert "length that the module reported" in (record.summary or "")
+        _assert_cleaned_up(fake)
 
 
 def test_qc4a_wrap_setup_import_refused_voids() -> None:

@@ -15,12 +15,14 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.types_std import (
+    CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
     CKR_DEVICE_REMOVED,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
+    CKR_OK,
     CKR_SESSION_CLOSED,
     CKR_SESSION_HANDLE_INVALID,
     CKR_TOKEN_NOT_PRESENT,
@@ -33,7 +35,8 @@ from pkcs11_check.testcases.ckr._ckr_spec import (
     _UNIVERSAL,
     full_compat,
 )
-from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
+from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok, printed_rv
+from pkcs11_check.testcases.conftest import classify_negative_rv
 
 pytestmark = pytest.mark.access
 
@@ -127,9 +130,10 @@ class TestUniversalRealTriggers:
             result.stderr,
             context="C_GetSlotList after C_Finalize",
         )
-        assert "OK" in result.stdout
+        rv = printed_rv(result.stdout)
+        assert rv is not None, f"unexpected output: {result.stdout}"
         # CKR_OK after C_Finalize means the module auto-re-initializes.
-        if "CKR:0x00000000" in result.stdout:
+        if rv == CKR_OK:
             from pkcs11_check.compliance import ComplianceLevel, note
 
             note(
@@ -149,6 +153,13 @@ class TestUniversalRealTriggers:
                     "instead of CKR_CRYPTOKI_NOT_INITIALIZED (PKCS#11 v3.2)"
                 ),
             )
+        classify_negative_rv(
+            rv,
+            (CKR_CRYPTOKI_NOT_INITIALIZED,),
+            label="C_GetSlotList after C_Finalize",
+            kind="lifecycle",
+            operation="C_GetSlotList",
+        )
 
     def test_device_removed_via_fault_proxy(self, p11_config: Any) -> None:
         """CKR_DEVICE_REMOVED - triggered via fault-proxy."""

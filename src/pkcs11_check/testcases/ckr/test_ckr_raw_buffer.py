@@ -40,6 +40,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
 )
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.ckr._subprocess import (
+    names_undefined_code,
     parse_setup_refused_payload,
     setup_refused_record,
 )
@@ -54,6 +55,7 @@ pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 CountMode = Literal["none", "exact", "range", "query"]
 
 _EC_SETUP_PREFIX = "EC_SETUP:"
+_NOT_IMPLEMENTED_PREFIX = "SKIP:not_implemented:"
 _EC_CLEANUP_PREFIX = "EC_CLEANUP:"
 _EC_PROBE = "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
 _EC_MECHANISM = "CKM_ECDH_AES_KEY_WRAP"
@@ -1167,7 +1169,11 @@ def _check_buffer_probe(
         expected_probe=probe,
     )
     malformed_marker: str | None = None
+    absent: str | None = None  # an optional function that the module does not implement
     for line in output.splitlines():
+        if line.startswith(_NOT_IMPLEMENTED_PREFIX):
+            absent = line.removeprefix(_NOT_IMPLEMENTED_PREFIX)
+            continue
         if line.startswith("SETUP_XFAIL:"):
             prefix = "SETUP_XFAIL:"
             reason, kind = "not_operational", None
@@ -1359,7 +1365,13 @@ def _check_buffer_probe(
         ]
     for item in failures:
         record(item)
-    termination, _ = assert_subprocess_completed(rc, output, stderr, context=context)
+    termination, _ = assert_subprocess_completed(
+        rc,
+        output,
+        stderr,
+        context=context,
+        already_attributed=names_undefined_code(semantic),
+    )
     explicit_harness_records = [
         item for item in get_records() if item.reason == "harness_error" and item.label == context
     ]
@@ -1411,6 +1423,8 @@ def _check_buffer_probe(
         # outrank this skip. Probe-scoped: only the two digest-setup
         # children emit this marker.
         pytest.skip(f"{context}: CKM_SHA256 not advertised by module")
+    if absent is not None and not (semantic or failures or fields or has_terminal_marker):
+        pytest.skip(f"{context}: {absent} is not implemented by the module")
     if not any(line == "OK" or line.startswith("OK:") for line in output.splitlines()):
         fail_as(
             "probe_incomplete",

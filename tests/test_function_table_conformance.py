@@ -53,6 +53,7 @@ def test_strict_selected_function_table_null_is_metadata_xfail() -> None:
     assert record.reason == "honest_deviation"
     assert record.kind == "metadata"
     assert record.label == "selected function table"
+    clear()  # the live report hook would give this test the outcome of the record
 
 
 def test_strict_selected_function_table_passes_independently() -> None:

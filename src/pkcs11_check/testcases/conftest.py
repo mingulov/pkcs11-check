@@ -49,6 +49,8 @@ from pkcs11_check.raw.types_std import (
     CKK_RSA,
     CKM,
     CKM_EC_EDWARDS_KEY_PAIR_GEN,
+    CKM_EC_KEY_PAIR_GEN,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
@@ -575,10 +577,13 @@ def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = No
         pytest.skip("AES_KEY_GEN not supported by module")
 
     from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+    from pkcs11_check.raw.types_std import CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     key = 0
     try:
-        key = gen_aes_key(rs.raw, rs.sh, 128, attrs=attrs)
+        with remembered_request(rs.sh, int(CKM_AES_KEY_GEN), 128, templates=(attrs,)):
+            key = gen_aes_key(rs.raw, rs.sh, 128, attrs=attrs)
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,
@@ -706,6 +711,7 @@ def gen_aes_key_or_xfail(
 
     from pkcs11_check.raw.recipes import gen_aes_key
     from pkcs11_check.raw.types_std import CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     session = rs.sh if sh is None else sh
     mech = CKM_AES_KEY_GEN if mechanism is None else mechanism
@@ -717,7 +723,8 @@ def gen_aes_key_or_xfail(
         "is not operational"
     )
     try:
-        return gen_aes_key(rs.raw, session, bits, **kwargs)
+        with remembered_request(session, int(mech), bits, templates=(attrs,)):
+            return gen_aes_key(rs.raw, session, bits, **kwargs)
     except CkrAssertionError as exc:
         # Keep the exact CKR gate provider-general, but preserve the positive
         # producer operation and mechanism when setup is cleanly refused.
@@ -1077,20 +1084,29 @@ def gen_rsa_keypair_or_xfail(
 
     from pkcs11_check.raw.recipes import RSAUsage
     from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     if usage is None:
         usage = RSAUsage.SIGN | RSAUsage.DECRYPT
 
     try:
-        return gen_rsa_keypair(
-            rs.raw,
+        with remembered_request(
             rs.sh,
+            int(CKM_RSA_PKCS_KEY_PAIR_GEN),
             bits,
-            needs,
-            usage=usage,
-            public_attrs=public_attrs,
-            private_attrs=private_attrs,
-        )
+            needs and needs.name,
+            usage.value,
+            templates=(public_attrs, private_attrs),
+        ):
+            return gen_rsa_keypair(
+                rs.raw,
+                rs.sh,
+                bits,
+                needs,
+                usage=usage,
+                public_attrs=public_attrs,
+                private_attrs=private_attrs,
+            )
     except CkrAssertionError as exc:
         if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
@@ -1128,16 +1144,24 @@ def gen_ec_keypair_or_xfail(
         pytest.skip("EC_KEY_PAIR_GEN not supported by module")
 
     from pkcs11_check.testcases._key_pairs import gen_ec_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     try:
-        return gen_ec_keypair(
-            rs.raw,
+        with remembered_request(
             rs.sh,
-            curve_oid,
-            public_attrs=public_attrs,
-            private_attrs=private_attrs,
-            needs=needs,
-        )
+            int(CKM_EC_KEY_PAIR_GEN),
+            curve_oid.hex(),
+            needs and needs.name,
+            templates=(public_attrs, private_attrs),
+        ):
+            return gen_ec_keypair(
+                rs.raw,
+                rs.sh,
+                curve_oid,
+                public_attrs=public_attrs,
+                private_attrs=private_attrs,
+                needs=needs,
+            )
     except CkrAssertionError as exc:
         if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
             baseline_exc = _plain_curve_gen_refusal(rs, curve_oid)
@@ -1239,6 +1263,7 @@ def gen_edwards_keypair_or_xfail(
 
     from pkcs11_check.raw.pack import attr_bytes
     from pkcs11_check.raw.recipes import gen_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
 
     pub_defaults: dict[Any, Any] = {CKA_VERIFY: True}
     priv_defaults: dict[Any, Any] = {CKA_SIGN: True}
@@ -1248,16 +1273,22 @@ def gen_edwards_keypair_or_xfail(
         priv_defaults.update(private_attrs)
 
     try:
-        return gen_keypair(
-            rs.raw,
+        with remembered_request(
             rs.sh,
             int(CKM_EC_EDWARDS_KEY_PAIR_GEN),
-            pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
-            priv_base=[],
-            public_attrs=pub_defaults,
-            private_attrs=priv_defaults,
-            pub_skip={CKA_EC_PARAMS},
-        )
+            curve_oid.hex(),
+            templates=(pub_defaults, priv_defaults),
+        ):
+            return gen_keypair(
+                rs.raw,
+                rs.sh,
+                int(CKM_EC_EDWARDS_KEY_PAIR_GEN),
+                pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
+                priv_base=[],
+                public_attrs=pub_defaults,
+                private_attrs=priv_defaults,
+                pub_skip={CKA_EC_PARAMS},
+            )
     except AssertionError as exc:
         if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
             baseline_exc = _plain_edwards_gen_refusal(rs, curve_oid)

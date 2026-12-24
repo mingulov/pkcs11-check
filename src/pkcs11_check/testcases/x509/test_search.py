@@ -41,6 +41,7 @@ from pkcs11_check.testcases.x509.conftest import (
     import_cert_object,
     load_limbo_testcases,
     pem_to_der,
+    portable_label,
     skip_unless_cert_storage,
 )
 
@@ -107,7 +108,7 @@ class TestCertificateSearchExtended:
                 ders[index],
                 interface_version=p11_interface_version,
                 extra_attrs={
-                    CKA_LABEL: f"search-test-attr-{tc['id']}-{index}",
+                    CKA_LABEL: portable_label(f"search-test-attr-{tc['id']}-{index}"),
                     CKA_TOKEN: False,
                 },
             )
