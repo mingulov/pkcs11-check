@@ -38,7 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases.conftest import is_known_error
+from pkcs11_check.testcases.conftest import is_known_refusal
 from pkcs11_check.testcases.x509.conftest import import_cert_object, pem_to_der
 
 pytestmark = [pytest.mark.cert, pytest.mark.keymgmt, pytest.mark.object]
@@ -97,7 +97,7 @@ def test_limbo_identity_closeness(
                     },
                 )
             except CkrAssertionError as exc:
-                if is_known_error(exc, _IDENTITY_SETUP_REJECT_RVS):
+                if is_known_refusal(exc, _IDENTITY_SETUP_REJECT_RVS):
                     errors.append(f"TC {tc['id']} - Certificate import failed: {exc}")
                     continue
                 raise
@@ -124,7 +124,7 @@ def test_limbo_identity_closeness(
             try:
                 key_h = create_object(rs.raw, rs.sh, key_attrs)
             except CkrAssertionError as exc:
-                if is_known_error(exc, _IDENTITY_SETUP_REJECT_RVS):
+                if is_known_refusal(exc, _IDENTITY_SETUP_REJECT_RVS):
                     errors.append(f"TC {tc['id']} - Private-key import failed: {exc}")
                     continue
                 raise
@@ -136,7 +136,7 @@ def test_limbo_identity_closeness(
             try:
                 sig = sign_single(rs.raw, rs.sh, key_h, mech, data)
             except CkrAssertionError as exc:
-                if is_known_error(exc, _IDENTITY_SETUP_REJECT_RVS):
+                if is_known_refusal(exc, _IDENTITY_SETUP_REJECT_RVS):
                     errors.append(f"TC {tc['id']} - Signing failed: {exc}")
                     continue
                 raise

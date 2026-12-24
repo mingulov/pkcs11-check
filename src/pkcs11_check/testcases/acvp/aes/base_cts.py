@@ -41,6 +41,7 @@ from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
     is_known_error,
+    is_known_refusal,
 )
 
 # ---------------------------------------------------------------------------
@@ -320,7 +321,7 @@ def _detect_cts_variant(rs: Any) -> CtsDetectionResult:
             # code at runtime, where the plugin gate records it as a finding.
             setup_rejected = True
             last_setup_error_rv = exc.rv
-            if not is_known_error(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
+            if not is_known_refusal(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
                 last_setup_unlisted_rv = exc.rv
             attempted.append(
                 _attempt_detail(
@@ -355,7 +356,7 @@ def _detect_cts_variant(rs: Any) -> CtsDetectionResult:
                 except CkrAssertionError as exc:
                     # Gathered, never raised: see the setup-stage note above.
                     last_operation_error_rv = exc.rv
-                    if not is_known_error(exc, CIPHER_OP_RUNTIME_REJECT_RVS):
+                    if not is_known_refusal(exc, CIPHER_OP_RUNTIME_REJECT_RVS):
                         last_operation_unlisted_rv = exc.rv
                     attempted.append(
                         _attempt_detail(

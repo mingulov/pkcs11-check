@@ -29,7 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases.conftest import is_known_error
+from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
 from pkcs11_check.testcases.x509.conftest import (
     import_cert_object,
     load_limbo_testcases,
@@ -122,7 +122,7 @@ class TestCertificateSearchExtended:
                 },
             )
         except CkrAssertionError as exc:
-            if is_known_error(exc, _CERT_IMPORT_REJECT_RVS):
+            if is_known_refusal(exc, _CERT_IMPORT_REJECT_RVS):
                 xfail_as(
                     "not_operational",
                     kind="metadata",

@@ -31,7 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases.conftest import assert_correct, is_known_error
+from pkcs11_check.testcases.conftest import assert_correct, is_known_error, is_known_refusal
 from pkcs11_check.testcases.x509.conftest import (
     import_cert_raw,
     load_limbo_testcases,
@@ -167,7 +167,7 @@ class TestLimboCertImport:
                 )
 
         except AssertionError as e:
-            if is_known_error(
+            if is_known_refusal(
                 e,
                 {
                     CKR_TEMPLATE_INCONSISTENT,
@@ -252,7 +252,7 @@ class TestLimboCertImport:
                         raise
 
             except AssertionError as e:
-                if is_known_error(
+                if is_known_refusal(
                     e,
                     {
                         CKR_TEMPLATE_INCONSISTENT,
@@ -322,9 +322,9 @@ def test_import_limbo_failure_cert_raw(
                 f"({str(e).split(';')[0]}) - validates on import",
                 ComplianceLevel.VENDOR,
             )
-        elif is_known_error(e, {CKR_FUNCTION_FAILED}):
+        elif is_known_refusal(e, {CKR_FUNCTION_FAILED}):
             note(
-                f"[FAILURE cert] Module returned CKR_FUNCTION_FAILED for {tc['id']}",
+                f"[FAILURE cert] Module gave no reason for {tc['id']} ({str(e).split(';')[0]})",
                 ComplianceLevel.VENDOR,
             )
         else:

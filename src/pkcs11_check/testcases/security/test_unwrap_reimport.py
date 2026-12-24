@@ -116,6 +116,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
@@ -919,7 +920,7 @@ def _qc8b_unwrap(
             ),
             detail=detail,
         )
-    if rv in {int(r) for r in _WRAP_UNWRAP_OP_REJECT_RVS}:
+    if lists_refusal(rv, {int(r) for r in _WRAP_UNWRAP_OP_REJECT_RVS}):
         classify(
             "not_operational",
             label="CKM_AES_KEY_WRAP unwrap not operational",

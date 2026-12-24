@@ -44,10 +44,11 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_INITIALIZED,
 )
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
-    is_known_error,
+    is_known_refusal,
 )
 
 _AES_RUNTIME_REJECT_RVS = (
@@ -169,7 +170,7 @@ def run_simple_encrypt_test(
                 retry_on_buffer_too_small=True,
             )
         except AssertionError as exc:
-            if is_known_error(exc, _AES_RUNTIME_REJECT_RVS):
+            if is_known_refusal(exc, _AES_RUNTIME_REJECT_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -253,7 +254,7 @@ def run_simple_decrypt_test(
                 retry_on_buffer_too_small=True,
             )
         except AssertionError as exc:
-            if is_known_error(exc, _AES_RUNTIME_REJECT_RVS):
+            if is_known_refusal(exc, _AES_RUNTIME_REJECT_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -361,7 +362,7 @@ def _mct_update_part(
     out_buf = (ctypes.c_ubyte * max_out)()
     out_len = CK_ULONG(max_out)
     rv = fn(rs.sh, in_buf, len(chunk), out_buf, byref(out_len))
-    if rv in _MCT_MULTIPART_FALLBACK_RVS:
+    if lists_refusal(rv, _MCT_MULTIPART_FALLBACK_RVS):
         return None
     expect_rv(rv, CKR_OK)
     if out_len.value != len(chunk):
@@ -381,7 +382,7 @@ def _mct_finish(
     out_buf = (ctypes.c_ubyte * 256)()
     out_len = CK_ULONG(256)
     rv = fn(rs.sh, out_buf, byref(out_len))
-    if rv in _MCT_MULTIPART_FALLBACK_RVS:
+    if lists_refusal(rv, _MCT_MULTIPART_FALLBACK_RVS):
         return False
     expect_rv(rv, CKR_OK)
     return out_len.value == 0
@@ -499,7 +500,7 @@ def run_multiblock_encrypt_test(
                         case=case,
                     )
                 except AssertionError as exc:
-                    if is_known_error(exc, _AES_RUNTIME_REJECT_RVS):
+                    if is_known_refusal(exc, _AES_RUNTIME_REJECT_RVS):
                         classify(
                             "not_operational",
                             kind="crypto",
@@ -535,7 +536,7 @@ def run_multiblock_encrypt_test(
                             retry_on_buffer_too_small=True,
                         )
                     except AssertionError as exc:
-                        if is_known_error(exc, _AES_RUNTIME_REJECT_RVS):
+                        if is_known_refusal(exc, _AES_RUNTIME_REJECT_RVS):
                             classify(
                                 "not_operational",
                                 kind="crypto",
@@ -639,7 +640,7 @@ def run_multiblock_decrypt_test(
                         case=case,
                     )
                 except AssertionError as exc:
-                    if is_known_error(exc, _AES_RUNTIME_REJECT_RVS):
+                    if is_known_refusal(exc, _AES_RUNTIME_REJECT_RVS):
                         classify(
                             "not_operational",
                             kind="crypto",
@@ -673,7 +674,7 @@ def run_multiblock_decrypt_test(
                             retry_on_buffer_too_small=True,
                         )
                     except AssertionError as exc:
-                        if is_known_error(exc, _AES_RUNTIME_REJECT_RVS):
+                        if is_known_refusal(exc, _AES_RUNTIME_REJECT_RVS):
                             classify(
                                 "not_operational",
                                 kind="crypto",

@@ -94,6 +94,7 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
     is_known_error,
+    is_known_refusal,
     reject_or_classify,
     skip_unless_mechanism,
     unwrap_key_for_mechanism_roundtrip,
@@ -688,6 +689,13 @@ class TestWrapExtraction:
                     rv = getattr(exc, "rv", None)
                     if rv is None:
                         raise
+                    # A vendor code does not say that the feature is missing: no skip.
+                    classify_rv_validity_or_none(
+                        rv,
+                        label="Tookan/Clulow CBC oracle: reference encryption",
+                        operation="C_Encrypt",
+                        mechanism="CKM_AES_CBC",
+                    )
                     if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
                         # T cannot CBC-encrypt the reference plaintext, so the
                         # recovered-material verification cannot be performed: the
@@ -783,7 +791,7 @@ class TestWrapExtraction:
                         rv = getattr(exc, "rv", None)
                         if rv is None:
                             raise
-                        if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
+                        if is_known_refusal(exc, _CIPHER_OP_REJECT_RVS):
                             # Cannot import the recovered bytes as an AES key (e.g.
                             # the module has no C_CreateObject): the recovery cannot
                             # be verified, so no extraction is confirmed.
@@ -810,7 +818,7 @@ class TestWrapExtraction:
                         rv = getattr(exc, "rv", None)
                         if rv is None:
                             raise
-                        if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
+                        if is_known_refusal(exc, _CIPHER_OP_REJECT_RVS):
                             candidate_ct = None  # Candidate cannot encrypt -> no match.
                         else:
                             raise  # Unexpected CKR -- surface it, never swallow.

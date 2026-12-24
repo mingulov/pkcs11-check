@@ -65,6 +65,7 @@ from pkcs11_check.testcases.conftest import (
     import_ec_public_key_negotiated,
     import_rsa_public_key_negotiated,
     is_known_error,
+    is_known_refusal,
     reject_or_classify,
 )
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR  # noqa: F401
@@ -126,7 +127,7 @@ def _classify_ec_public_import_reject(exc: AssertionError, curve: str) -> NoRetu
         # Genuine capability absence: this specific curve is not supported
         # (CKR_CURVE_NOT_SUPPORTED / CKR_DOMAIN_PARAMS_INVALID). Skip stays.
         pytest.skip(f"Cannot import EC public key on this module ({curve}): {exc}")
-    if isinstance(exc, CkrAssertionError) and is_known_error(
+    if isinstance(exc, CkrAssertionError) and is_known_refusal(
         exc, _EC_PUBLIC_IMPORT_UNSUPPORTED_CKRS
     ):
         # ECDSA is advertised (has_mechanism gate passed above) and the

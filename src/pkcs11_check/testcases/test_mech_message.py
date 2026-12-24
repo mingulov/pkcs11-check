@@ -73,6 +73,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases._well_formed import judge_valid_request
@@ -154,7 +155,7 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
         int(CKR_DEVICE_ERROR),
         int(CKR_GENERAL_ERROR),
     )
-    if rv in reject:
+    if lists_refusal(rv, reject):
         classify(
             "not_operational",
             kind="crypto",

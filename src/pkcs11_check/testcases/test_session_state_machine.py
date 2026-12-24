@@ -107,6 +107,7 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import (
     check_probe_refusal,
     further_or_own_session,
@@ -179,7 +180,7 @@ def _create_state_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
 
 def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
     """Classify key-generation setup rejects returned directly as CK_RV."""
-    if rv in AES_KEYGEN_RUNTIME_REJECT_RVS:
+    if lists_refusal(rv, AES_KEYGEN_RUNTIME_REJECT_RVS):
         classify(
             "not_operational",
             label=context,

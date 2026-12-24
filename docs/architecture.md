@@ -265,6 +265,14 @@ wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_
 This does not hold for `CKR_BUFFER_TOO_SMALL` and `CKR_NO_EVENT`: they are no refusals but
 answers of a protocol, and a client needs exactly that code to go on.
 
+A test that compares the refusal of a valid request with a list of codes, also in the middle of
+an operation, treats a vendor-defined code like `CKR_FUNCTION_FAILED`: it is an expected
+failure where that code is one, and a failure where that code is one, for example after the
+module proved that it can do this. The one exception is a skip, which becomes an expected
+failure. `xfail_if_known_ckr` and `is_known_refusal` (`testcases/conftest.py`) follow this rule
+if `CKR_FUNCTION_FAILED` is in their list. `is_known_error` compares exactly; use it before a
+skip and where the module has to refuse.
+
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused
 imports is printed at the end of the run and stored in `provisioning.json`.

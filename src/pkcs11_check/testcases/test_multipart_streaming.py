@@ -64,7 +64,7 @@ from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
-    is_known_error,
+    is_known_refusal,
     xfail_if_known_ckr,
 )
 
@@ -185,7 +185,7 @@ def _import_hmac_key(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
             )
             return handle, key_bytes
         except AssertionError as exc:
-            if not is_known_error(exc, _IMPORT_KEY_REJECT_RVS):
+            if not is_known_refusal(exc, _IMPORT_KEY_REJECT_RVS):
                 raise
             last_reject = exc
     if last_reject is not None:

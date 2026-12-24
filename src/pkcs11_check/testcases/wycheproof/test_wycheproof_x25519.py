@@ -55,6 +55,7 @@ from pkcs11_check.testcases._provisioning import provision_ec_private_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     is_known_error,
+    is_known_refusal,
     reject_or_classify,
     xfail_if_known_ckr,
 )
@@ -281,7 +282,7 @@ def test_xdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[st
         if is_known_error(exc, _CURVE_UNSUPPORTED_CKRS):
             _UNSUPPORTED_CURVE_OIDS.add(oid)
             pytest.skip(f"Cannot import Montgomery private key: {exc}")
-        if isinstance(exc, CkrAssertionError) and is_known_error(
+        if isinstance(exc, CkrAssertionError) and is_known_refusal(
             exc, _MONTGOMERY_PRIVATE_IMPORT_UNSUPPORTED_CKRS
         ):
             # ECDH1_DERIVE is advertised (gate passed above) and modules that

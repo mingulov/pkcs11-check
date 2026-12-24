@@ -8,6 +8,7 @@ defined, and an error of the module, stay failures.
 from __future__ import annotations
 
 import ast
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,10 +20,13 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _signature_policy as signatures
+from pkcs11_check.testcases import conftest as shared
 from pkcs11_check.testcases import test_always_authenticate as always_auth
 from pkcs11_check.testcases import test_eddsa as eddsa_tests
 from pkcs11_check.testcases import test_mech_probe as mech_probe
 from pkcs11_check.testcases import test_session_state_machine as state_machine
+from pkcs11_check.testcases._probes import _ffi_length_base as ffi_length
+from pkcs11_check.testcases._probes import recover_length
 from pkcs11_check.testcases.acvp.aes import test_gcm as acvp_gcm
 from pkcs11_check.testcases.ckr import test_ckr_dual as ckr_dual
 from pkcs11_check.testcases.ckr import test_ckr_session as ckr_session
@@ -366,3 +370,167 @@ def test_the_search_sees_a_check_without_a_judge() -> None:
         "    require_rejected(ok, what='')\n"
     )
     assert [_unjudged_signature_checks(text) for text in (bare, direct, judged)] == [[2], [2], []]
+
+
+_FAILED = int(ck.CKR_FUNCTION_FAILED)
+
+
+@pytest.mark.parametrize(
+    ("rv", "listed", "known"),
+    [
+        (_FAILED, (ck.CKR_DATA_INVALID, ck.CKR_FUNCTION_FAILED), True),
+        (VENDOR, (ck.CKR_DATA_INVALID, ck.CKR_FUNCTION_FAILED), True),
+        (VENDOR, frozenset({_FAILED}), True),
+        (VENDOR, (ck.CKR_DATA_INVALID, ck.CKR_MECHANISM_INVALID), False),
+        (VENDOR, (), False),
+        (0x1234, (ck.CKR_FUNCTION_FAILED,), False),
+        (0, (ck.CKR_FUNCTION_FAILED,), False),
+    ],
+)
+def test_a_vendor_code_counts_where_a_general_refusal_does(
+    rv: int, listed: Any, known: bool
+) -> None:
+    assert shared.lists_refusal(rv, listed) is known
+    exc = _error(rv, "C_Encrypt")
+    assert shared.is_known_refusal(exc, listed) is known
+    assert not shared.is_known_refusal(AssertionError("no code"), listed)
+
+    def positive_operation() -> None:
+        try:
+            raise exc
+        except CkrAssertionError as caught:
+            shared.xfail_if_known_ckr(caught, listed, "encrypt is not operational")
+
+    if rv == _FAILED:
+        with pytest.raises(pytest.xfail.Exception, match="CKR_FUNCTION_FAILED"):
+            positive_operation()
+    else:
+        assert _outcome(positive_operation) == ("xfail" if known else "fail")
+
+
+def test_a_vendor_code_after_the_same_request_was_accepted_stays_a_failure() -> None:
+    for rv in (_FAILED, VENDOR):
+        exc = _error(rv, "C_Encrypt")
+        exc.wanted_ok = exc.contradicts = True
+        with pytest.raises(pytest.fail.Exception, match="accepted the same request earlier"):
+            try:
+                raise exc
+            except CkrAssertionError as caught:
+                shared.xfail_if_known_ckr(caught, (_FAILED,), "encrypt is not operational")
+
+
+@pytest.mark.parametrize(("rv", "ends"), [(_FAILED, True), (VENDOR, True), (0x1234, False)])
+def test_a_refused_step_of_a_probe_program(
+    capsys: pytest.CaptureFixture[str], rv: int, ends: bool
+) -> None:
+    exc = _error(rv, "C_GenerateKeyPair")
+    with pytest.raises(ffi_length._SetupRejected if ends else CkrAssertionError):
+        ffi_length._setup_reject_or_raise(exc, (ck.CKR_FUNCTION_FAILED,), "key pair")
+    if ends:
+        with pytest.raises(recover_length._SetupXfailError):
+            recover_length._setup_xfail_if_known(rv, "key pair")
+    else:
+        recover_length._setup_xfail_if_known(rv, "key pair")
+    lines = capsys.readouterr().out.splitlines()
+    name = TEXT if rv == VENDOR else "CKR_FUNCTION_FAILED"
+    assert lines == ([f"SETUP_XFAIL:key pair: {name}"] * 2 if ends else [])
+
+
+def test_an_exact_list_stays_exact() -> None:
+    assert not shared.is_known_error(_error(VENDOR, "C_Encrypt"), (_FAILED,))
+
+
+def _checked_list(node: ast.AST) -> tuple[ast.expr, bool] | None:
+    """The list and the sense of a check like `is_known_error(exc, LIST)` or `rv not in LIST`."""
+    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "is_known_error":
+        return node.args[1], True
+    if isinstance(node, ast.Compare) and isinstance(node.ops[0], ast.In | ast.NotIn):
+        if ast.unparse(node.left).rstrip(")").endswith("rv"):
+            return node.comparators[0], isinstance(node.ops[0], ast.In)
+    return None
+
+
+def _expects_a_failure(statements: list[ast.stmt]) -> bool:
+    calls = [n for part in statements for n in ast.walk(part) if isinstance(n, ast.Call)]
+    return any(
+        "xfail" in getattr(call.func, "id", getattr(call.func, "attr", ""))
+        or any(isinstance(a, ast.Constant) and a.value == "not_operational" for a in call.args)
+        or any("SETUP_XFAIL" in ast.unparse(a) for a in call.args)
+        for call in calls
+    )
+
+
+_VENDOR_JUDGES = _JUDGES | {"classify_negative_rv", "is_vendor_defined_ckr", "_record_rv_validity"}
+
+
+def _same(assignment: ast.Assign, listed: ast.expr) -> bool:
+    return ast.unparse(assignment.targets[0]) == ast.unparse(listed)
+
+
+def _exact_checks(source: str) -> list[tuple[int, ast.expr]]:
+    """The checks whose match is an expected failure, but which leave a vendor code out."""
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    found = []
+    for node in ast.walk(tree):
+        if (check := _checked_list(node)) is None:
+            continue
+        listed, matches = check
+        inner, branch = node, parent[node]
+        while isinstance(branch, ast.BoolOp | ast.UnaryOp):
+            matches ^= isinstance(branch, ast.UnaryOp) and isinstance(branch.op, ast.Not)
+            inner, branch = branch, parent[branch]
+        if not isinstance(branch, ast.If) or inner is not branch.test:
+            continue
+        block = next(
+            value
+            for _name, value in ast.iter_fields(parent[branch])
+            if isinstance(value, list) and branch in value
+        )
+        rest = branch.orelse + block[block.index(branch) + 1 :]
+        scope: ast.AST = branch
+        while not isinstance(scope, ast.ExceptHandler | ast.FunctionDef | ast.Module):
+            scope = parent[scope]
+        if _expects_a_failure(branch.body if matches else rest) and not (
+            _names(scope) & _VENDOR_JUDGES
+        ):
+            while not isinstance(scope, ast.FunctionDef | ast.Module):
+                scope = parent[scope]
+            here = [
+                n.value for n in ast.walk(scope) if isinstance(n, ast.Assign) and _same(n, listed)
+            ]
+            found.append((node.lineno, here[0] if here else listed))  # type: ignore[attr-defined]
+    return found
+
+
+def test_a_vendor_code_is_expected_wherever_a_general_refusal_is() -> None:
+    root = Path(signatures.__file__).parent
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        name = path.relative_to(root).with_suffix("")
+        if name.parts[0] == "characterization":
+            continue
+        for line, listed in _exact_checks(path.read_text(encoding="utf-8")):
+            module = importlib.import_module(".".join(("pkcs11_check", "testcases", *name.parts)))
+            try:
+                codes = eval(ast.unparse(listed), dict(vars(module)))  # noqa: S307 - own source
+            except NameError:
+                codes = None  # a parameter, or a list that is built from one
+            if codes is None or _FAILED in codes:
+                found.append(f"{name.as_posix()}.py:{line} {ast.unparse(listed)[:60]}")
+    assert not found, "ask is_known_refusal(exc, LIST) or lists_refusal(rv, LIST) instead"
+
+
+@pytest.mark.parametrize(
+    ("body", "lines"),
+    [
+        ("if is_known_error(exc, L):\n        classify('not_operational')\n    raise", [2]),
+        ("if not is_known_error(exc, L):\n        raise\n    xfail_as('x')", [2]),
+        ("if ready and int(rv) in L:\n        xfail_as('x')", [2]),
+        ("if is_known_refusal(exc, L):\n        classify('not_operational')", []),
+        ("if is_known_error(exc, L):\n        return\n    raise", []),
+        ("classify_rv_validity_or_none(rv)\n    if rv in L:\n        xfail_as('x')", []),
+    ],
+)
+def test_the_search_sees_an_exact_check(body: str, lines: list[int]) -> None:
+    assert [line for line, _ in _exact_checks(f"def test():\n    {body}\n")] == lines

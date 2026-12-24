@@ -60,12 +60,13 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     assert_correct,
     classify_negative_rv,
     import_secret_key_negotiated,
-    is_known_error,
+    is_known_refusal,
     xfail_if_known_ckr,
 )
 
@@ -292,7 +293,7 @@ def _derive_hkdf_data_or_xfail(
             salt_key=salt_key,
         )
     except CkrAssertionError as exc:
-        if exc.rv not in _DERIVE_ERROR_RVS:
+        if not lists_refusal(exc.rv, _DERIVE_ERROR_RVS):
             raise
         if salt_key_is_optional and exc.rv == CKR_MECHANISM_PARAM_INVALID:
             pytest.skip(
@@ -705,7 +706,7 @@ class TestHKDFKeyGen:
                 base_key = _gen_hkdf_key(rs, kt, 256)
                 break
             except AssertionError as exc:
-                if not is_known_error(exc, _KEYGEN_ERROR_RVS):
+                if not is_known_refusal(exc, _KEYGEN_ERROR_RVS):
                     raise
                 rejects.append(str(exc))
         if base_key is None:

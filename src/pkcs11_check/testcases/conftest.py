@@ -84,7 +84,7 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._attribute_values import attr_or_record as _attr_or_record
 from pkcs11_check.testcases._capability import Capability, capability_for
-from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
+from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS, lists_refusal
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
 # re-exported (redundant `as` aliases mark intentional re-export) so the public API
@@ -621,7 +621,7 @@ def gen_aes_key_or_xfail(
     except CkrAssertionError as exc:
         # Keep the exact CKR gate provider-general, but preserve the positive
         # producer operation and mechanism when setup is cleanly refused.
-        if exc.rv in AES_KEYGEN_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, AES_KEYGEN_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
                 "not_operational",
                 label=setup_message,
@@ -992,7 +992,7 @@ def gen_rsa_keypair_or_xfail(
             private_attrs=private_attrs,
         )
     except CkrAssertionError as exc:
-        if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
                 "not_operational",
                 label="RSA keypair setup",
@@ -1055,7 +1055,7 @@ def gen_ec_keypair_or_xfail(
                 f"EC curve not supported by module: {detail} "
                 f"(baseline refused: {ckr_name(baseline_exc.rv)})"
             )
-        if exc.rv in KEYPAIR_RUNTIME_REJECT_RVS:
+        if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
                 "not_operational",
                 label="EC keypair setup",
@@ -1226,12 +1226,23 @@ def is_known_error(
     return isinstance(exc, CkrAssertionError) and exc.rv in error_rvs
 
 
+def is_known_refusal(
+    exc: BaseException, refusal_rvs: set[Any] | frozenset[Any] | tuple[Any, ...]
+) -> bool:
+    """`is_known_error` for the refusal of a valid request, see `lists_refusal`.
+
+    Do not use it before a skip, or where the module has to refuse the request: a
+    vendor-defined code proves neither a missing feature nor the right reason.
+    """
+    return isinstance(exc, CkrAssertionError) and lists_refusal(exc.rv, refusal_rvs)
+
+
 def _matched_ckr_name(exc: BaseException, known_ckrs: Any) -> str | None:
     """Return the CKR name that matched ``exc``, or None if no match.
 
     Only :class:`CkrAssertionError` carries trusted return-value identity.
     """
-    if not isinstance(exc, CkrAssertionError) or exc.rv not in known_ckrs:
+    if not isinstance(exc, CkrAssertionError) or not lists_refusal(exc.rv, known_ckrs):
         return None
     return ckr_name(exc.rv)
 
@@ -1243,7 +1254,8 @@ def xfail_if_known_ckr(
 ) -> None:
     """xfail if ``exc`` corresponds to a known CKR, otherwise re-raise.
 
-    Matches only the exact ``CkrAssertionError.rv`` value.
+    Matches the ``CkrAssertionError.rv`` value, and a vendor-defined code where the list
+    takes a refusal without a reason, see `lists_refusal`.
 
     Use this instead of ``except (AssertionError, Exception): pytest.xfail(...)``
     so that only specific CKR failures become expected failures, while

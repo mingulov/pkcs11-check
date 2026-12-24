@@ -275,9 +275,10 @@ class TestEdDsaKeyVer:
                     attrs={CKA_VERIFY: True},
                 )
             except AssertionError as e:
-                if is_known_error(e, _KEYVER_IMPORT_REJECT_RVS):
-                    if not vec["expected_pass"]:
+                if not vec["expected_pass"]:
+                    if is_known_error(e, _KEYVER_IMPORT_REJECT_RVS):
                         return
+                else:
                     xfail_if_known_ckr(
                         e,
                         _KEYVER_IMPORT_REJECT_RVS,
