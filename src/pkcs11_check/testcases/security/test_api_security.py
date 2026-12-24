@@ -51,6 +51,7 @@ from pkcs11_check.raw.recipes import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKA,
     CKA_ALLOWED_MECHANISMS,
     CKA_ALWAYS_AUTHENTICATE,
     CKA_CLASS,
@@ -655,6 +656,38 @@ class TestSensitiveExtraction:
             destroy_quietly(rs.raw, rs.sh, priv_h)
 
 
+def _judge_accepted_change(rs: Any, key: int, attribute: CKA, forbidden: bool) -> None:
+    """Judge C_SetAttributeValue that accepted the ``forbidden`` value of a protective attribute.
+
+    CKR_OK alone does not show that the attribute changed, so it is read back.
+    """
+    label = f"{attribute}={forbidden} via C_SetAttributeValue"
+    attrs = read_qc3_attributes(rs, key, [attribute], label=label, premise=False)
+    value = attrs.get(attribute)
+    if value is forbidden:
+        fail_as(
+            "self_contradiction",
+            kind="policy",
+            label=label,
+            operation="C_SetAttributeValue",
+            summary=f"SECURITY: {attribute} changed from {not forbidden} to {forbidden}",
+        )
+    seen = f"it could not be checked whether {attribute} changed (no valid value read back)"
+    if isinstance(value, bool):
+        seen = f"{attribute} did not change: it still reads back {value}"
+    xfail_as(
+        "honest_deviation",
+        kind="policy",
+        label=label,
+        operation="C_SetAttributeValue",
+        inherit_mechanism=False,
+        actual=CKR_OK,
+        expected=_ATTR_POLICY_REJECT_RVS,
+        summary=f"C_SetAttributeValue answered CKR_OK to the forbidden {attribute}={forbidden}; "
+        f"{seen}",
+    )
+
+
 class TestAttributeEscalation:
     """Verify attributes cannot be escalated after creation."""
 
@@ -668,15 +701,10 @@ class TestAttributeEscalation:
         try:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_EXTRACTABLE: True})
-                classify(
-                    "self_contradiction",
-                    kind="policy",
-                    label="CKA_EXTRACTABLE escalation via C_SetAttributeValue",
-                    operation="C_SetAttributeValue",
-                    summary="SECURITY: CKA_EXTRACTABLE escalated from False to True",
-                )
             except AssertionError as exc:
                 _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                return
+            _judge_accepted_change(rs, key_h, CKA_EXTRACTABLE, True)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -690,15 +718,10 @@ class TestAttributeEscalation:
         try:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_SENSITIVE: False})
-                classify(
-                    "self_contradiction",
-                    kind="policy",
-                    label="CKA_SENSITIVE downgrade via C_SetAttributeValue",
-                    operation="C_SetAttributeValue",
-                    summary="SECURITY: CKA_SENSITIVE downgraded from True to False",
-                )
             except AssertionError as exc:
                 _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                return
+            _judge_accepted_change(rs, key_h, CKA_SENSITIVE, False)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
