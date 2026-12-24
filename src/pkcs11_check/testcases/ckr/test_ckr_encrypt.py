@@ -403,7 +403,7 @@ class TestEncryptDataErrors:
         t = tmpl_fn()  # empty template, module uses defaults
         des_key = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), t.ptr, t.count, byref(des_key))
-        judge_valid_start(rs, rv, "C_GenerateKey", CKM_DES3_KEY_GEN)
+        judge_valid_start(rs, rv, "C_GenerateKey", CKM_DES3_KEY_GEN, templates=({},))
         try:
             mech_aes = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech_aes.byref(), des_key.value)
