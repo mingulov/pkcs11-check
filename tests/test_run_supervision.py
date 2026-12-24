@@ -187,11 +187,11 @@ def test_another_exit_code_after_the_tests_is_in_the_junit_output(tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    ("limit", "mark"), [("0", ""), ("1", "@pytest.mark.timeout(100, method='thread')\n")]
+    "mark", ["@pytest.mark.timeout(0)\n", "@pytest.mark.timeout(100, method='thread')\n"]
 )
-def test_exit_1_is_no_timeout_before_the_limit(tmp_path: Path, limit: str, mark: str) -> None:
+def test_exit_1_is_no_timeout_before_the_limit(tmp_path: Path, mark: str) -> None:
     body = f"import pytest\n{mark}def test_second():\n    time.sleep(1.5)\n    os._exit(1)\n"
-    summary = _json(tmp_path, body, "--timeout", limit)[1]["summary"]
+    summary = _json(tmp_path, body, "--timeout", "1")[1]["summary"]
     assert (summary["failed"], summary["timeout"]) == (1, 0)
 
 

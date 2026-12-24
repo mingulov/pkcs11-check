@@ -144,7 +144,7 @@ def test_a_second_target_that_cannot_be_used_stops_the_run_like_the_first(
         assert "slot_index" not in saved["run"]["selection"]
 
 
-@pytest.mark.parametrize(("status", "code"), [("pin_incorrect", 2), ("crashed", 1)])
+@pytest.mark.parametrize(("status", "code"), [("pin_incorrect", 2), ("pin_locked", 2), ("crashed", 1)])
 def test_a_refused_login_on_a_second_target_stops_the_run(
     demo: _Demo, status: str, code: int
 ) -> None:
@@ -156,7 +156,7 @@ def test_a_refused_login_on_a_second_target_stops_the_run(
 
 
 def test_a_target_that_answers_the_login_differently_stops_the_run(demo: _Demo) -> None:
-    demo.login_status["two"] = "pin_locked"
+    demo.login_status["two"] = "write_protected"
     result = _test()
     assert result.exit_code == 2 and "answer a login differently" in " ".join(result.output.split())
     assert not demo.runs
