@@ -116,6 +116,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
@@ -879,13 +880,12 @@ class TestUnwrapTemplateRepeatedAttributes:
             )
             if rv != CKR_OK:
                 return rv, False
+            label = "CKA_UNWRAP_TEMPLATE: readback of the unwrapped key"
             try:
-                attrs = read_attributes(
-                    rs.raw, rs.sh, key.value, [CKA_SENSITIVE, CKA_EXTRACTABLE, CKA_VALUE]
-                )
+                attrs = read_attributes(rs.raw, rs.sh, key.value, [CKA_SENSITIVE, CKA_EXTRACTABLE])
+                closed = read_closed(rs, key.value, CKA_VALUE)
             finally:
                 destroy_quietly(rs.raw, rs.sh, key.value)
-            label = "CKA_UNWRAP_TEMPLATE: readback of the unwrapped key"
             sensitive = attr_or_record(
                 attrs, CKA_SENSITIVE, label=label, inherit_mechanism=False, strict_delivery=True
             )
@@ -893,7 +893,7 @@ class TestUnwrapTemplateRepeatedAttributes:
                 attrs, CKA_EXTRACTABLE, label=label, inherit_mechanism=False, strict_delivery=True
             )
             value = attr_or_record(
-                attrs,
+                closed,
                 CKA_VALUE,
                 label=label,
                 inherit_mechanism=False,

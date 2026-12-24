@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -128,7 +129,7 @@ class TestCKRAttributeErrors:
                 claimed = True
             else:
                 claimed = sensitive_readback is True
-            val_attrs = read_attributes(rs.raw, rs.sh, key, [CKA_VALUE])
+            val_attrs = read_closed(rs, key, CKA_VALUE, label="CKA_VALUE of a sensitive key")
             violated = CKA_VALUE in val_attrs
             classify_policy_enforcement(
                 claimed=claimed,

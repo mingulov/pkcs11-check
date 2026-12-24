@@ -78,6 +78,7 @@ from pkcs11_check.raw.rv import (
     expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
+    refusal_name,
 )
 from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
@@ -572,6 +573,11 @@ class TestUnwrapTemplateBinding:
                 template_readback_issue = (
                     "Module accepted CKA_UNWRAP_TEMPLATE but its metadata readback "
                     f"returned standard CK_RV {exc.rv!r}: {exc}"
+                )
+            elif is_vendor_defined_ckr(exc.rv):
+                template_readback_issue = (
+                    "Module accepted CKA_UNWRAP_TEMPLATE but its metadata readback "
+                    f"returned {refusal_name(exc.rv)}"
                 )
             else:
                 raise

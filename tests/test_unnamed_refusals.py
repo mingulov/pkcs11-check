@@ -5,6 +5,7 @@ A skip, or a pass without a word, would hide a code whose meaning nobody but the
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -15,9 +16,17 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
 from pkcs11_check.testcases import _provisioning as provisioning
+from pkcs11_check.testcases import test_nested_template_enforcement_extended as nested
+from pkcs11_check.testcases import test_remaining_gaps as gaps
+from pkcs11_check.testcases import test_sensitivity as sensitivity
 from pkcs11_check.testcases import test_session_state_machine as state_machine
 from pkcs11_check.testcases._probes.token_admin import qc9b_witness_digest
 from pkcs11_check.testcases.acvp.aes import base_runner_simple as mct
+from pkcs11_check.testcases.ckr import test_ckr_codes, test_ckr_object
+from pkcs11_check.testcases.ckr import test_ckr_spec_compliance as spec_compliance
+from pkcs11_check.testcases.security import test_api_security as api_security
+from pkcs11_check.testcases.security import test_unwrap_reimport as unwrap_reimport
+from tests._fake_token import FakeToken
 
 NO_SKIP_OR_XFAIL = True
 VENDOR = 0x80000010
@@ -213,3 +222,125 @@ def test_each_step_of_a_logout_names_its_code(step: str, code: int) -> None:
 def test_the_two_searches_after_a_logout(codes: tuple[int, int], wanted: str) -> None:
     target, control = codes
     assert _judge_logout(target_find=target, control_find=control) == wanted
+
+
+# --- A value that must stay closed ----------------------------------------------------------
+
+
+class _Sealed(FakeToken):
+    """A correct token, but its refusal to read an attribute has the code ``code``."""
+
+    def __init__(self, code: int, *, leaks: bool = False, writes: bool = False) -> None:
+        super().__init__()
+        self.code, self.leaks, self.writes = code, leaks, writes
+
+    def _store(self, attrs: Any, out: Any) -> int:
+        return super()._store({**attrs, **({"leaks": True} if self.leaks else {})}, out)
+
+    def C_GenerateKeyPair(self, *args: Any) -> int:  # noqa: N802
+        """An object with a private exponent, which stands for both keys."""
+        attrs = {int(ck.CKA_SENSITIVE): b"\x01", int(ck.CKA_EXTRACTABLE): b"\x00"}
+        if self.leaks or self.writes:
+            attrs[int(ck.CKA_PRIVATE_EXPONENT)] = b"d" * 256
+        return self._store(attrs, args[-2]) or self._store(attrs, args[-1])
+
+    def C_GetAttributeValue(self, sh: int, handle: int, tmpl: Any, count: int) -> int:  # noqa: N802
+        request = getattr(tmpl, "_obj", None)
+        entries = [request] if request is not None else tmpl
+        rv = super().C_GetAttributeValue(sh, handle, entries, count)
+        first, secret = entries[0], b"\x5a" * 16
+        protected = first.type in (ck.CKA_VALUE, ck.CKA_PRIVATE_EXPONENT)
+        if not (self.writes and protected):
+            return self.code if rv else rv
+        first.ulValueLen = len(secret)
+        if first.pValue:
+            ctypes.memmove(first.pValue, secret, len(secret))
+        return self.code
+
+
+_CLOSED = {
+    "codes": test_ckr_codes.TestCKRAttributeErrors().test_ckr_attribute_sensitive,
+    "object": test_ckr_object.TestGetAttributeErrors().test_sensitive_value,
+    "compliance": (
+        spec_compliance.TestCKRAttributeCompliance().test_sensitive_value_returns_attribute_sensitive
+    ),
+    "api-sensitive": api_security.TestSensitiveExtraction().test_sensitive_key_value_not_readable,
+    "api-rsa": api_security.TestSensitiveExtraction().test_private_key_not_extractable,
+    "api-extractable": api_security.TestKeyUsageRestrictions().test_non_extractable_enforced,
+    "aes": sensitivity.TestSensitiveKeyValue().test_sensitive_aes_value_not_readable,
+    "rsa": sensitivity.TestSensitiveKeyValue().test_sensitive_rsa_private_exponent_not_readable,
+    "nested": getattr(
+        nested.TestUnwrapTemplateRepeatedAttributes(),
+        "test_unwrap_template_with_repeated_attributes",
+    ),
+}
+_UNKNOWN_ATTRIBUTE = {
+    "derive": gaps.TestTemplateConstraintAttributes().test_derive_template_attribute_readable,
+    "wrap": gaps.TestTemplateConstraintAttributes().test_wrap_template_attribute_readable,
+    "unwrap": gaps.TestTemplateConstraintAttributes().test_unwrap_template_attribute_readable,
+}
+
+
+@pytest.mark.parametrize("code", [*VENDOR_CODES, int(ck.CKR_DEVICE_ERROR), UNDEFINED])
+@pytest.mark.parametrize("name", [*_CLOSED, *_UNKNOWN_ATTRIBUTE])
+def test_a_closed_value_with_another_code(name: str, code: int) -> None:
+    """The value stays closed, so only the code is in question."""
+    test = {**_CLOSED, **_UNKNOWN_ATTRIBUTE}[name]
+    assert outcome(lambda: test(_Sealed(code))) == ("xfail" if code in VENDOR_CODES else "fail")
+    if code in VENDOR_CODES:
+        codes = [record.actual_ckr for record in C.get_records() if record.outcome == "xfail"]
+        assert codes == [f"0x{code:08x}"]
+
+
+@pytest.mark.parametrize("name", _CLOSED)
+def test_a_closed_value(name: str) -> None:
+    correct = _Sealed(int(ck.CKR_ATTRIBUTE_SENSITIVE))
+    assert outcome(lambda: _CLOSED[name](correct)) == "pass"
+    leaking = _Sealed(int(ck.CKR_ATTRIBUTE_SENSITIVE), leaks=True)
+    assert outcome(lambda: _CLOSED[name](leaking)) == "fail"
+
+
+@pytest.mark.parametrize("name", _CLOSED)
+def test_a_value_that_comes_with_a_vendor_code(name: str) -> None:
+    assert outcome(lambda: _CLOSED[name](_Sealed(VENDOR, writes=True))) == "fail"
+
+
+@pytest.mark.parametrize("code", [*VENDOR_CODES, UNDEFINED])
+def test_an_unwrap_template_that_cannot_be_read(code: int) -> None:
+    """The template works, and the code that hides it is named."""
+
+    class Token(FakeToken):
+        def C_GetAttributeValue(  # noqa: N802
+            self, sh: int, handle: int, tmpl: Any, count: int
+        ) -> int:
+            if tmpl[0].type == ck.CKA_UNWRAP_TEMPLATE:
+                return code
+            return super().C_GetAttributeValue(sh, handle, tmpl, count)
+
+    binding = unwrap_reimport.TestUnwrapTemplateBinding()
+    ended = outcome(lambda: binding.test_unwrap_template_binding_enforced(Token()))
+    assert ended == ("xfail" if code in VENDOR_CODES else "fail")
+    assert named(code) is (code in VENDOR_CODES)
+
+
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        *((code, "xfail") for code in VENDOR_CODES),
+        (int(ck.CKR_FUNCTION_NOT_PARALLEL), "pass"),
+        (UNDEFINED, "fail"),
+        (0, "fail"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("name", "tag"),
+    [
+        ("test_get_function_status_returns_not_parallel", "GFS"),
+        ("test_cancel_function_returns_not_parallel", "CF"),
+    ],
+)
+def test_a_function_that_must_say_that_it_is_a_leftover(
+    monkeypatch: pytest.MonkeyPatch, name: str, tag: str, code: int, wanted: str
+) -> None:
+    monkeypatch.setattr(gaps, "_legacy_probe_output", lambda *_a: f"{tag}:0x{code:08x}\n")
+    assert outcome(lambda: getattr(gaps.TestLegacyParallelFunctions(), name)(None)) == wanted

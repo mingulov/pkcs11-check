@@ -83,6 +83,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._find_pages import read_find_pages
 from pkcs11_check.testcases._well_formed import AES_KEY, DATA_OBJECT, RSA_PUBLIC_KEY, require_import
@@ -511,7 +512,7 @@ class TestGetAttributeErrors:
                 claimed = True
             else:
                 claimed = sensitive_readback is True
-            val_attrs = read_attributes(rs.raw, rs.sh, key, [CKA_VALUE])
+            val_attrs = read_closed(rs, key, CKA_VALUE, label="CKA_VALUE of a sensitive key")
             violated = CKA_VALUE in val_attrs
             classify_policy_enforcement(
                 claimed=claimed,
