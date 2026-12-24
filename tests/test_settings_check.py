@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 import pkcs11_check
-from pkcs11_check.cli import doctor_cmd, list_tests_cmd, test_cmd
+from pkcs11_check.cli import doctor_cmd, list_tests_cmd, shard_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import (
@@ -346,6 +346,20 @@ def test_a_listing_refuses_a_broken_file_as_a_run_does(
     result = PlainCliRunner().invoke(app, ["list-tests"])
     assert result.exit_code == 2 and _SECRET not in result.output
     assert "pkcs11_check.toml" in _errors(result.output)[0]
+
+
+def test_a_shard_plan_refuses_a_broken_file_before_it_loads_the_module(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    loaded: list[object] = []
+    monkeypatch.setattr(shard_cmd, "run_preflight_subprocess", lambda *a, **_k: loaded.append(a))
+    monkeypatch.setattr(shard_cmd, "corpus_receipt_v1", lambda *a, **_k: loaded.append(a))
+    _toml(f'pin = "{_SECRET}\n')
+    command = ["plan-shards", "--shards", "1", "--module", "m.so", "--out", "plan"]
+    result = PlainCliRunner().invoke(app, [*command, "--runtime-equivalence-sha256", "0" * 64])
+    assert result.exit_code == 2 and _SECRET not in result.output
+    assert "pkcs11_check.toml" in result.output and loaded == []
 
 
 def test_a_profile_never_stops_early(provider: _Provider, monkeypatch: pytest.MonkeyPatch) -> None:

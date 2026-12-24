@@ -989,6 +989,9 @@ def _plan_shards_inner(
 
     # The collection can take minutes, so what is known before comes first.
     _check_plan_folder(out)
+    disabled_tests_file = (
+        None if ignore_disabled_tests else load_selection_config().disabled_tests_file
+    )
     if whole_files:
         files_found = len(targets) if profile_targets else len(list(root.rglob("test_*.py")))
         if shards > files_found:
@@ -1141,7 +1144,7 @@ def _plan_shards_inner(
         baseline_digest: str | None = None
         if not ignore_disabled_tests:
             disabled, _fingerprint = resolve_disabled_nodeids(
-                disabled_tests_file=load_selection_config().disabled_tests_file,
+                disabled_tests_file=disabled_tests_file,
                 on_auto_discover=lambda path: _err.print(
                     f"[dim]Excluding the auto-discovered disabled baseline: {path}[/dim]"
                 ),
