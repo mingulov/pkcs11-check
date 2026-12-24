@@ -21,12 +21,13 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_REMOVED,
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases import conftest, test_cctv_ed25519, test_cctv_mldsa, test_cctv_rfc6979
 from pkcs11_check.testcases._key_pairs import KeyUse, reset_key_pair_cache
 from pkcs11_check.testcases._well_formed import judge_valid_start
-from pkcs11_check.testcases.ckr import test_ckr_decrypt, test_ckr_verify
+from pkcs11_check.testcases.ckr import test_ckr_decrypt, test_ckr_encrypt, test_ckr_verify
 
 P256 = bytes.fromhex("06082a8648ce3d030107")
 ED25519 = bytes.fromhex("06032b6570")
@@ -255,6 +256,39 @@ def test_other_starts_that_worked_before(monkeypatch: pytest.MonkeyPatch, rv: in
         answer = rv
         assert _judged(test) == "fail"
         _is_the_contradiction()
+
+
+@pytest.mark.parametrize("function", ["C_EncryptInit", "C_DecryptInit"])
+def test_key_that_was_just_made_does_not_exist(
+    monkeypatch: pytest.MonkeyPatch, function: str
+) -> None:
+    """The module returned that handle one call before."""
+    token = _Token()
+    setattr(token.raw, function, lambda *_args: int(CKR_OBJECT_HANDLE_INVALID))
+    module: Any = test_ckr_encrypt if function == "C_EncryptInit" else test_ckr_decrypt
+    monkeypatch.setattr(module, "gen_aes_key_or_xfail", lambda *_args, **_kwargs: 5)
+    monkeypatch.setattr(module, "destroy_quietly", lambda *_args: None)
+
+    if function == "C_EncryptInit":
+        outcome = _judged(
+            lambda: test_ckr_encrypt.TestEncryptDataErrors().test_ecb_non_aligned(token, False, 15)
+        )
+    else:
+        outcome = _judged(
+            lambda: test_ckr_decrypt.TestDecryptDataErrors().test_ecb_ciphertext_not_aligned(
+                token, False, 15
+            )
+        )
+
+    assert outcome == "fail"
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("self_contradiction", function)
+
+
+def test_generation_does_not_use_a_handle() -> None:
+    token = _Token()
+    answer = int(CKR_OBJECT_HANDLE_INVALID)
+    assert _judged(lambda: judge_valid_start(token, answer, "C_GenerateKey", 0x1080)) == "xfail"
 
 
 @pytest.mark.parametrize("rv", FAULTS)

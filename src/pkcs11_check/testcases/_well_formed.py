@@ -71,6 +71,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
     CKR_MECHANISM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_RANDOM_NO_RNG,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
@@ -318,12 +319,15 @@ def fail_if_start_was_accepted(rv: int, function: str, mechanism: int, *, label:
         )
 
 
+_STARTS_WITH_A_KEY = ("C_EncryptInit", "C_DecryptInit", "C_SignInit", "C_VerifyInit")
+
+
 def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
     """Return if ``function`` accepted a valid request, else end the test with a verdict.
 
     Only a token that does not offer the operation gets a skip. A defined code is an
     expected failure, and a failure if the module accepted the same request before. An
-    undefined one is a failure.
+    undefined one is a failure, and so is the statement that the valid key does not exist.
     """
     if rv == CKR_OK:
         return
@@ -341,6 +345,18 @@ def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
             summary=f"{label} returned the undefined code {ckr_name(rv)}",
         )
     fail_if_start_was_accepted(rv, function, mechanism, label=label)
+    if rv == CKR_OBJECT_HANDLE_INVALID and function in _STARTS_WITH_A_KEY:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=label,
+            operation=function,
+            mechanism=name,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{label} returned {ckr_name(rv)} for the handle of a key that the module "
+            "returned before",
+        )
     if rv not in _FAULTS and rv != CKR_GENERAL_ERROR:
         skip_if_not_offered(rs, rv, mechanism)
         listed = name.removeprefix("CKM_")
