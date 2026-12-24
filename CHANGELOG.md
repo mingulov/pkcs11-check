@@ -21,7 +21,7 @@ Settings and the start of a run:
   nothing read them: check your environment.
 - An unknown `P11TEST_` variable gets a warning.
 - `--recover-cmd` with `--recover-mode off` is refused.
-  `--wrap-key-source configured` needs a label or a handle.
+  With key injection, `--wrap-key-source configured` needs a label or a handle.
 - The PIN (option, variable or file) is tried once before the run. A wrong or
   locked PIN, or a token that is not initialized, ends the run with exit code 2.
 - `--module` with a bare file name loads that file in every process.
