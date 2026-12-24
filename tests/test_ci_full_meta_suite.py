@@ -61,7 +61,9 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
     later = job["steps"][job["steps"].index(step) + 1 :]
     if lane in _IN_PARTS:
         # Every part runs, whatever the other does; what follows the suite runs once.
-        assert job["strategy"] == {"fail-fast": False, "matrix": {"part": [1, 2]}}
+        # On Linux one after the other: together they take no longer than one part on Windows.
+        limit = {} if lane == "smoke-windows" else {"max-parallel": 1}
+        assert job["strategy"] == {"fail-fast": False, **limit, "matrix": {"part": [1, 2]}}
         assert all(other.get("if") == "matrix.part == 1" for other in later)
         command = f"{command} {_PART}"
     else:

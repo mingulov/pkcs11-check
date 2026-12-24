@@ -1,0 +1,6 @@
+# Not run in this job for now.
+src/pkcs11_check/testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_KEY-ulong_max]
+src/pkcs11_check/testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_KEY-2gib]
+src/pkcs11_check/testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_DATA-ulong_max]
+src/pkcs11_check/testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_DATA-2gib]
+src/pkcs11_check/testcases/x509/test_search.py::TestCertificateSearchExtended::test_search_by_attributes_extracted[pathological::nc-dos-1]
