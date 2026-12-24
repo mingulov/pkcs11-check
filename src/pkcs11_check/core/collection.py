@@ -1597,7 +1597,7 @@ def _run_collection_helper(
                 env=dict(env if env is not None else os.environ),
                 cwd=cwd,
             )
-            stdout, stderr = files.read_text((completed.stdout, completed.stderr))
+            stdout, stderr = files.decoded((completed.stdout, completed.stderr))
 
         if completed.returncode not in {0, 5}:
             raise ValueError(

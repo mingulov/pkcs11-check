@@ -33,7 +33,7 @@ class ChildOutput:
             _contents(self.stderr) if err is None else err,
         )
 
-    def read_text(self, communicated: tuple[Any, Any]) -> tuple[str, str]:
+    def decoded(self, communicated: tuple[Any, Any]) -> tuple[str, str]:
         """:meth:`read` as UTF-8 text with universal newlines; a stray byte is replaced."""
         out, err = self.read(communicated)
         return _text(out), _text(err)

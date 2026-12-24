@@ -1072,13 +1072,13 @@ def run_probe(
                     proc.wait()
                     raise
             try:
-                out, err = files.read_text(proc.communicate(timeout=timeout))
+                out, err = files.decoded(proc.communicate(timeout=timeout))
                 rc = proc.returncode
             except subprocess.TimeoutExpired as exc:
                 proc.kill()
                 proc.wait()
                 timed_out = True
-                out, err = files.read_text((exc.stdout, exc.stderr))
+                out, err = files.decoded((exc.stdout, exc.stderr))
                 err += f"\n{SUBPROCESS_TIMEOUT_MARKER}:{timeout}s\n"  # I8
                 rc = SUBPROCESS_TIMEOUT_RC
 

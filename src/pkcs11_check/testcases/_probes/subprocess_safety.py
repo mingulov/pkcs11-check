@@ -526,11 +526,11 @@ def _session_object_isolation(ctx: ProbeContext, _extra: dict[str, Any]) -> None
                 env=child_env,
             )
             try:
-                out, err = files.read_text(proc.communicate(timeout=_ISOLATION_CHILD_TIMEOUT_S))
+                out, err = files.decoded(proc.communicate(timeout=_ISOLATION_CHILD_TIMEOUT_S))
                 timed_out = False
             except subprocess.TimeoutExpired as exc:
                 proc.kill()
-                rest_out, rest_err = files.read_text(proc.communicate())
+                rest_out, rest_err = files.decoded(proc.communicate())
                 out = _stream_text(exc.stdout) + rest_out
                 err = _stream_text(exc.stderr) + rest_err
                 timed_out = True
