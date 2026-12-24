@@ -20,7 +20,7 @@ from typing import Any
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import RSAUsage
-from pkcs11_check.raw.rv import ASSUMED_NEW, CkrAssertionError, ckr_name, note_request
+from pkcs11_check.raw.rv import ASSUMED_NEW, CkrAssertionError, note_request, refusal_name
 from pkcs11_check.raw.rv import Kind as Request
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_VALIDATED,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._import_negotiation import refusal_codes
 
 
 class KeyUse(Enum):
@@ -57,7 +58,7 @@ type Attrs = Mapping[Any, Any]
 
 #: Clean codes with which a module may refuse a combination of uses. Any other code says
 #: something else, and fewer uses would not be an answer to it.
-USES_REFUSED_RVS: tuple[int, ...] = (
+USES_REFUSED_RVS: tuple[int, ...] = refusal_codes(
     CKR_TEMPLATE_INCONSISTENT,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -98,7 +99,7 @@ def _note_one_use(mechanism: int, needs: KeyUse, rv: int) -> None:
     text = (
         f"The key pair has only the use this test needs ({needs.name.lower()}): "
         f"C_GenerateKeyPair({ckm_name(mechanism)}) refused the template with more uses "
-        f"with {ckr_name(rv)}"
+        f"with {refusal_name(rv)}"
     )
     if not any(each.description == text for each in get_notes()):
         note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_GenerateKeyPair")
@@ -120,7 +121,7 @@ def _judge_refusal(exc: CkrAssertionError, mechanism: int) -> None:
             expected="CKR_OK",
             actual=exc.rv,
             summary="C_GenerateKeyPair refused a template that it accepted earlier in the run, "
-            f"with {ckr_name(exc.rv)}",
+            f"with {refusal_name(exc.rv)}",
         )
 
 

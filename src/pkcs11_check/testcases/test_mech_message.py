@@ -74,6 +74,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
+from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
@@ -105,7 +106,7 @@ _CHANGED_INPUT_KEY = bytes(range(32))
 _SECRET_KEY_RECIPE_STYLES = frozenset({"symmetric", "fixed_length", "generic"})
 _MESSAGE_PERMISSION_RVS = (CKR_KEY_FUNCTION_NOT_PERMITTED,)
 _MESSAGE_WRONG_KEY_TYPE_RVS = (CKR_KEY_TYPE_INCONSISTENT,)
-_WRONG_MESSAGE_KEY_SETUP_REJECTS = (
+_WRONG_MESSAGE_KEY_SETUP_REJECTS = refusal_codes(
     *IMPORT_STORAGE_SHAPE_REJECTS,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,

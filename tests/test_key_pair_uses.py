@@ -127,6 +127,14 @@ def test_rsa_falls_back_once_and_then_starts_there(
     assert use in each.description and "CKR_TEMPLATE_INCONSISTENT" in each.description
 
 
+def test_a_vendor_code_may_be_about_the_uses_too(module: _Module) -> None:
+    module.answer = lambda uses: int(CKR_OK) if len(uses) < 2 else 0x80000010
+    gen_rsa_keypair(None, 1, 2048, KeyUse.SIGN)
+    assert module.uses == [_BOTH, {"sign"}]
+    (each,) = compliance.get_notes()
+    assert "vendor code 0x80000010, meaning unknown to this framework" in each.description
+
+
 def test_every_test_that_got_the_narrower_pair_says_so(module: _Module) -> None:
     gen_rsa_keypair(None, 1, 2048, KeyUse.SIGN)
     compliance.clear_notes()  # the next test
