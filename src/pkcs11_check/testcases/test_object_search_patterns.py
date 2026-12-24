@@ -25,12 +25,18 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKK_AES,
+    CKK_GENERIC_SECRET,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._search_match import (
+    check_search,
+    check_selects,
+    wanted_and_other,
+)
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
 pytestmark = pytest.mark.keymgmt
@@ -44,48 +50,49 @@ class TestSearchByID:
     """Test FindObjects using CKA_ID attribute."""
 
     def test_find_key_by_id(self, p11_raw_session: Any) -> None:
-        """Find a key using CKA_ID search."""
+        """A search by CKA_ID gives the key with this ID, and not the one with another ID."""
+        rs = p11_raw_session
+        ids = (_unique_id(), _unique_id())
+
+        def make(index: int) -> int:
+            return gen_aes_key_or_xfail(
+                rs,
+                128,
+                attrs={CKA_ID: ids[index], CKA_LABEL: "id-search"},
+                purpose="object search by CKA_ID",
+            )
+
+        with wanted_and_other(rs, make) as keys:
+            check_selects(rs, CKA_ID, *ids, keys)
+
+    def test_no_match_by_wrong_id(self, p11_raw_session: Any) -> None:
+        """A CKA_ID that is only the start of the ID of a key finds nothing."""
         rs = p11_raw_session
         key_id = _unique_id()
         key = gen_aes_key_or_xfail(
-            rs,
-            128,
-            attrs={CKA_ID: key_id, CKA_LABEL: "id-search"},
-            purpose="object search by CKA_ID",
+            rs, 128, attrs={CKA_ID: key_id}, purpose="object search by a wrong CKA_ID"
         )
         try:
-            tmpl = template(attr_bytes(CKA_ID, key_id))
-            found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) >= 1
+            found = find_objects(rs.raw, rs.sh, template(attr_bytes(CKA_ID, key_id[:-1])))
+            assert len(found) == 0
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
-
-    def test_no_match_by_wrong_id(self, p11_raw_session: Any) -> None:
-        """Non-existent CKA_ID returns empty."""
-        rs = p11_raw_session
-        tmpl = template(attr_bytes(CKA_ID, _unique_id()))
-        found = find_objects(rs.raw, rs.sh, tmpl)
-        assert len(found) == 0
 
     def test_search_by_id_and_class(self, p11_raw_session: Any) -> None:
         """Combined CKA_ID + CKA_CLASS search."""
         rs = p11_raw_session
-        key_id = _unique_id()
-        key = gen_aes_key_or_xfail(
-            rs,
-            128,
-            attrs={CKA_ID: key_id},
-            purpose="object search by CKA_ID and class",
-        )
-        try:
-            tmpl = template(
-                attr_bytes(CKA_ID, key_id),
-                attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
+        ids = (_unique_id(), _unique_id())
+
+        def make(index: int) -> int:
+            return gen_aes_key_or_xfail(
+                rs,
+                128,
+                attrs={CKA_ID: ids[index]},
+                purpose="object search by CKA_ID and class",
             )
-            found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) >= 1
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+
+        with wanted_and_other(rs, make) as keys:
+            check_selects(rs, CKA_ID, *ids, keys, within={CKA_CLASS: CKO_SECRET_KEY})
 
 
 class TestKeypairIDLinkage:
@@ -143,21 +150,13 @@ class TestKeypairIDLinkage:
             private_attrs={CKA_ID: key_id},
         )
         try:
-            # Find public key
-            tmpl_pub = template(
-                attr_bytes(CKA_ID, key_id),
-                attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY),
-            )
-            pubs = find_objects(rs.raw, rs.sh, tmpl_pub)
-            assert len(pubs) >= 1
-
-            # Find private key
-            tmpl_priv = template(
-                attr_bytes(CKA_ID, key_id),
-                attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY),
-            )
-            privs = find_objects(rs.raw, rs.sh, tmpl_priv)
-            assert len(privs) >= 1
+            for asked, key, other in (
+                (CKO_PUBLIC_KEY, pub, priv),
+                (CKO_PRIVATE_KEY, priv, pub),
+            ):
+                check_search(
+                    rs, CKA_CLASS, asked, finds=(key,), leaves_out=(other,), within={CKA_ID: key_id}
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -226,12 +225,11 @@ class TestMultiAttributeSearch:
             purpose="object search filter setup",
         )
         try:
-            # Search for non-existent combination
-            tmpl = template(
-                attr_bytes(CKA_LABEL, label.encode("utf-8")),
-                attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY),
-            )
-            found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) == 0  # AES key is SECRET_KEY, not PUBLIC_KEY
+            # An AES key is neither a public key nor a generic secret key.
+            for attribute, value in (
+                (CKA_CLASS, CKO_PUBLIC_KEY),
+                (CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+            ):
+                check_search(rs, attribute, value, leaves_out=(key,), within={CKA_LABEL: label})
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
