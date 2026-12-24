@@ -108,16 +108,12 @@ def test_inner_probe_timeout_is_classified_before_outer_watchdog(
         classification.clear()
 
 
-#: Changed by the owners of these files.
-_STILL_WITH_OWN_LIMITS = {"test_ffi_null_pointer.py", "test_api_boundary.py"}
-
-
 def test_no_probe_asks_for_less_than_the_common_limit() -> None:
     """A short limit for a whole child (Python, load, login, call) calls a busy machine a hang."""
     testcases = Path(inspect.getfile(run_probe)).parents[1]
     short = []
     for path in sorted(testcases.rglob("*.py")):
-        if path.name in _STILL_WITH_OWN_LIMITS or path.parent.name == "_probes":
+        if path.parent.name == "_probes":
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.FunctionDef):
