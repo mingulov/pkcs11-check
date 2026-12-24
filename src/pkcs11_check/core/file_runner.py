@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import IO, Any, Literal
 
 from rich.console import Console
+from rich.markup import escape
 
 from pkcs11_check.classification import Classification, serialize
 from pkcs11_check.core._counters_durability import (
@@ -1157,13 +1158,13 @@ def _apply_counters_barrier_plan(
     for unit in plan["skipped_units"]:
         if unit in skipped_live:
             console.print(
-                f"[red]Skipping conflicting rerun[/red] {unit}: an unverified live "
+                f"[red]Skipping conflicting rerun[/red] {escape(unit)}: an unverified live "
                 f"counter producer is still running there (never assumed quiescent; "
                 f"resolve it and resume again)"
             )
         else:
             console.print(
-                f"[red]Skipping conflicting rerun[/red] {unit}: counter evidence there "
+                f"[red]Skipping conflicting rerun[/red] {escape(unit)}: counter evidence there "
                 f"is undecided (never assumed quiescent; resolve it and resume again)"
             )
     if plan["consumed"]:
@@ -3938,7 +3939,7 @@ def _run_isolated_pytest_units_impl(
             save_run_state(state_file, state)
             console.print(
                 "[yellow]Adaptive isolation:[/yellow] reached the per-file crash limit for "
-                f"{Path(unit).name} ({crash_count}/{max_crashes_per_file}); "
+                f"{escape(Path(unit).name)} ({crash_count}/{max_crashes_per_file}); "
                 "moving to the next unit."
             )
 
@@ -4052,7 +4053,7 @@ def _run_isolated_pytest_units_impl(
             if report_config is not None and not resume:
                 _delete_unit_report_record_cache(state_file, unit)
                 state.report_records_by_unit.pop(unit, None)
-            console.print(f"[cyan][{index + 1}/{len(units)}][/cyan] {unit}")
+            console.print(f"[cyan][{index + 1}/{len(units)}][/cyan] {escape(unit)}")
 
             # -- Static mechanism skip --
             # A file-only synthetic skip cannot prove the disposition of
@@ -4305,7 +4306,8 @@ def _run_isolated_pytest_units_impl(
                                 if culprit:
                                     # Confirm timeout culprit individually
                                     console.print(
-                                        f"[yellow]Confirming timeout culprit:[/yellow] {culprit}"
+                                        f"[yellow]Confirming timeout culprit:[/yellow] "
+                                        f"{escape(culprit)}"
                                     )
                                     remember_dead_tests(
                                         state,
@@ -4531,7 +4533,7 @@ def _run_isolated_pytest_units_impl(
                                 retry_cmd = _retry_pytest_cmd(unit, pytest_args, retry_jsonl_path)
                                 console.print(
                                     f"[yellow]Adaptive isolation:[/yellow] "
-                                    f"retrying {unit} with "
+                                    f"retrying {escape(unit)} with "
                                     f"{len(to_deselect)} tests deselected "
                                     f"(timeout retry {retry_count + 1}/"
                                     f"{_MAX_TIMEOUT_RETRIES})"
@@ -4670,19 +4672,21 @@ def _run_isolated_pytest_units_impl(
                                         and all_confirmation_completion_verified
                                     ):
                                         console.print(
-                                            f"[red]INCOMPLETE[/red] {unit}: retry report log "
+                                            f"[red]INCOMPLETE[/red] "
+                                            f"{escape(unit)}: retry report log "
                                             "has no valid SessionFinish matching the exit code"
                                         )
                                         exit_code = 1
                                     elif final_status not in {"passed", "empty"}:
                                         console.print(
-                                            f"[red]RETRY {final_status.upper()}[/red] {unit} "
+                                            f"[red]RETRY {final_status.upper()}[/red] "
+                                            f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(to_deselect)} deselected)"
                                         )
                                     else:
                                         console.print(
-                                            f"[green]RETRY OK[/green] {unit} "
+                                            f"[green]RETRY OK[/green] {escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(to_deselect)} deselected)"
                                         )
@@ -4700,7 +4704,7 @@ def _run_isolated_pytest_units_impl(
                                     or f"exit code {retry_rc}"
                                 )
                                 console.print(
-                                    f"[red]RETRY {retry_status.upper()}[/red] {unit} "
+                                    f"[red]RETRY {retry_status.upper()}[/red] {escape(unit)} "
                                     f"(attempt {retry_count}/{_MAX_TIMEOUT_RETRIES})"
                                 )
                                 to_iter_jsonl = retry_jsonl_path
@@ -4755,7 +4759,7 @@ def _run_isolated_pytest_units_impl(
                             save_run_state(state_file, state)
                             pending_units.extend(escalated_units)
                             exit_code = 1
-                            console.print(f"[red]TIMEOUT[/red] {unit} ({duration_s:.1f}s)")
+                            console.print(f"[red]TIMEOUT[/red] {escape(unit)} ({duration_s:.1f}s)")
                             index += 1
                             continue
 
@@ -4764,11 +4768,11 @@ def _run_isolated_pytest_units_impl(
                     if granularity == "file":
                         tests_of(unit, collect=True)
 
-                    console.print(f"[red]TIMEOUT[/red] {unit} ({duration_s:.1f}s)")
+                    console.print(f"[red]TIMEOUT[/red] {escape(unit)} ({duration_s:.1f}s)")
                     exit_code = 1
                     if stop_on_failure:
                         console.print(
-                            f"[yellow]Stopped[/yellow] at {unit}. Resume with "
+                            f"[yellow]Stopped[/yellow] at {escape(unit)}. Resume with "
                             f"[bold]--resume --state-file {state_file}[/bold]."
                         )
                         unstarted_from = index + 1
@@ -4858,13 +4862,13 @@ def _run_isolated_pytest_units_impl(
 
                 if not completion_verified:
                     console.print(
-                        f"[red]INCOMPLETE[/red] {unit}: report log has no valid "
+                        f"[red]INCOMPLETE[/red] {escape(unit)}: report log has no valid "
                         "SessionFinish matching the subprocess exit code"
                     )
                     exit_code = 1
                     if stop_on_failure:
                         console.print(
-                            f"[yellow]Stopped[/yellow] at {unit}. Resume with "
+                            f"[yellow]Stopped[/yellow] at {escape(unit)}. Resume with "
                             f"[bold]--resume --state-file {state_file}[/bold]."
                         )
                         unstarted_from = index + 1
@@ -4873,7 +4877,9 @@ def _run_isolated_pytest_units_impl(
                     continue
 
                 if status in {"passed", "empty"}:
-                    console.print(f"[green]{status.upper()}[/green] {unit} ({duration_s:.1f}s)")
+                    console.print(
+                        f"[green]{status.upper()}[/green] {escape(unit)} ({duration_s:.1f}s)"
+                    )
                     index += 1
                     continue
 
@@ -4957,7 +4963,8 @@ def _run_isolated_pytest_units_impl(
                                 if culprit:
                                     # Confirm crash by running culprit alone
                                     console.print(
-                                        f"[yellow]Confirming crash culprit:[/yellow] {culprit}"
+                                        f"[yellow]Confirming crash culprit:[/yellow] "
+                                        f"{escape(culprit)}"
                                     )
                                     remember_dead_tests(
                                         state,
@@ -5170,7 +5177,7 @@ def _run_isolated_pytest_units_impl(
                                 retry_cmd = _retry_pytest_cmd(unit, pytest_args, retry_jsonl_path)
                                 console.print(
                                     f"[yellow]Adaptive isolation:[/yellow] "
-                                    f"retrying {unit} with "
+                                    f"retrying {escape(unit)} with "
                                     f"{len(deselect_set)} tests deselected"
                                 )
                                 retry_start = time.monotonic()
@@ -5293,19 +5300,21 @@ def _run_isolated_pytest_units_impl(
                                         and all_confirmation_completion_verified
                                     ):
                                         console.print(
-                                            f"[red]INCOMPLETE[/red] {unit}: retry report log "
+                                            f"[red]INCOMPLETE[/red] "
+                                            f"{escape(unit)}: retry report log "
                                             "has no valid SessionFinish matching the exit code"
                                         )
                                         exit_code = 1
                                     elif final_status in {"passed", "empty"}:
                                         console.print(
-                                            f"[green]RETRY OK[/green] {unit} "
+                                            f"[green]RETRY OK[/green] {escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(deselect_set)} deselected)"
                                         )
                                     else:
                                         console.print(
-                                            f"[red]RETRY {final_status.upper()}[/red] {unit} "
+                                            f"[red]RETRY {final_status.upper()}[/red] "
+                                            f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(deselect_set)} deselected)"
                                         )
@@ -5316,7 +5325,8 @@ def _run_isolated_pytest_units_impl(
 
                                 # Retry also crashed - loop with new JSONL
                                 console.print(
-                                    f"[red]RETRY CRASHED[/red] {unit} (iteration {crash_count + 1})"
+                                    f"[red]RETRY CRASHED[/red] "
+                                    f"{escape(unit)} (iteration {crash_count + 1})"
                                 )
                                 iter_jsonl_path = retry_jsonl_path
                                 iter_crash_output = (
@@ -5374,7 +5384,7 @@ def _run_isolated_pytest_units_impl(
                             save_run_state(state_file, state)
                             pending_units.extend(escalated_units)
                             exit_code = 1
-                            console.print(f"[red]CRASHED[/red] {unit} ({duration_s:.1f}s)")
+                            console.print(f"[red]CRASHED[/red] {escape(unit)} ({duration_s:.1f}s)")
                             index += 1
                             continue
 
@@ -5386,10 +5396,10 @@ def _run_isolated_pytest_units_impl(
                 ):
                     limit_rest_of_file()
                 exit_code = 1
-                console.print(f"[red]{status.upper()}[/red] {unit} ({duration_s:.1f}s)")
+                console.print(f"[red]{status.upper()}[/red] {escape(unit)} ({duration_s:.1f}s)")
                 if stop_on_failure:
                     console.print(
-                        f"[yellow]Stopped[/yellow] at {unit}. Resume with "
+                        f"[yellow]Stopped[/yellow] at {escape(unit)}. Resume with "
                         f"[bold]--resume --state-file {state_file}[/bold]."
                     )
                     unstarted_from = index + 1

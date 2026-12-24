@@ -694,3 +694,18 @@ def test_a_crash_that_no_test_does_alone_does_not_end_the_file(
     died = summary["crashed"] + summary.get("timeout", 0)
     assert died == 2 and summary["passed"] == (6 if hang == 0 else 7)
     assert len(_named(tmp_path, "crashed")) == (1 if hang == 0 else 2)
+
+
+@pytest.mark.parametrize("name", ["tc11-valid", "/b"])
+def test_the_console_names_the_test_that_crashed(tmp_path: Path, name: str) -> None:
+    # A test id has brackets, which the console must not read as its own markup.
+    path = tmp_path / "test_product.py"
+    path.write_text(
+        "import pytest\n\n\n"
+        f"@pytest.mark.parametrize('n', [0, 1], ids=['ok', '{name}'])\n"
+        f"def test_n(n):\n    if n:\n        {CRASH}\n",
+        encoding="utf-8",
+    )
+    output = io.StringIO()
+    assert _run(tmp_path, str(path), output=output) == 1
+    assert f"test_n[{name}]" in output.getvalue()
