@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
+    CKR_KEY_UNEXTRACTABLE,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -66,6 +67,7 @@ from pkcs11_check.testcases.ckr._object_policy import _find_all
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
+    classify_refusal,
     gen_aes_key_or_xfail,
 )
 
@@ -395,6 +397,13 @@ class TestWrapKeyErrors:
                 violated=violated,
                 label="C_WrapKey on a CKA_EXTRACTABLE=False key "
                 "(PKCS#11 v3.2 requires CKR_KEY_UNEXTRACTABLE)",
+            )
+            classify_refusal(
+                wrap_rv,
+                (CKR_KEY_UNEXTRACTABLE,),
+                label="C_WrapKey on a CKA_EXTRACTABLE=False key",
+                operation="C_WrapKey",
+                mechanism="CKM_AES_KEY_WRAP",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, wrap_key)

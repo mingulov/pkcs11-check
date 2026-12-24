@@ -26,7 +26,7 @@ def test_get_attribute_value_zero_count_no_crash(p11_raw_session: Any) -> None:
     # A handle that exists: find any object; if none, skip (no object to query).
     init_rv = rs.raw.C_FindObjectsInit(rs.sh, None, 0)
     if init_rv != CKR_OK:
-        pytest.skip(f"C_FindObjectsInit failed: {init_rv:#010x}")
+        classify_negative_rv(init_rv, (), label="C_FindObjectsInit of all objects")
     found = (CK_OBJECT_HANDLE * 1)()
     n = CK_ULONG(0)
     rs.raw.C_FindObjects(rs.sh, found, 1, byref(n))

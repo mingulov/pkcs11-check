@@ -134,10 +134,11 @@ class TestVerifySignatureRoundtrip:
             sig_ptr, sig_len = _sig_buf(wrong_sig)
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
-            if rv != CKR_OK:
-                return
-            data_ptr, data_len = _data_buf(data)
-            rv = rs.raw.C_VerifySignature(rs.sh, data_ptr, data_len)
+            if rv == CKR_FUNCTION_NOT_SUPPORTED:
+                pytest.skip("C_VerifySignatureInit listed but not operational")
+            if rv == CKR_OK:
+                data_ptr, data_len = _data_buf(data)
+                rv = rs.raw.C_VerifySignature(rs.sh, data_ptr, data_len)
             if rv in NON_CLEAN_SIGNATURE_REJECT_RVS:
                 classify(
                     "nonspec_reject",

@@ -128,6 +128,7 @@ from pkcs11_check.testcases._signature_policy import (
     signature_rejected_or_xfail,
     xfail_if_op_not_operational,
 )
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -993,9 +994,7 @@ class TestDSARaw:
             # Sign with wrong-length digest - must be rejected
             mech = mech_simple(CKM_DSA)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
-            if rv != CKR_OK:
-                # SignInit itself rejected it -- acceptable
-                return
+            judge_valid_start(rs, rv, "C_SignInit", CKM_DSA)
 
             in_buf = (ctypes.c_ubyte * len(bad_digest))(*bad_digest)
             out_len = ctypes.c_ulong(0)
@@ -1041,8 +1040,7 @@ class TestDSARaw:
 
             mech = mech_simple(CKM_DSA)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            if rv != CKR_OK:
-                return
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_DSA)
 
             in_buf = (ctypes.c_ubyte * len(bad_digest))(*bad_digest)
             sig_buf = (ctypes.c_ubyte * len(sig))(*sig)

@@ -1,0 +1,190 @@
+"""A refusal is evidence only if its code can be about the request."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check.raw.types_std import (
+    CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
+    CKR_OK,
+)
+from pkcs11_check.testcases import (
+    test_mech_negative,
+    test_mech_state,
+    test_mechanism_fuzz,
+    test_rsa_oaep,
+    test_sign,
+)
+from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases.ckr import test_ckr_codes, test_ckr_decrypt, test_ckr_encrypt
+from pkcs11_check.testcases.conftest import classify_refusal
+
+FAILS, XFAILS, SKIPS = pytest.fail.Exception, pytest.xfail.Exception, pytest.skip.Exception
+UNDEFINED = 0x1234
+
+
+class _Raw:
+    """Every function succeeds, but ``function`` returns ``code``."""
+
+    def __init__(self, function: str, code: int) -> None:
+        self.function, self.code = function, code
+
+    def __getattr__(self, name: str) -> Any:
+        def call(*args: Any) -> int:
+            if name == self.function:
+                return self.code
+            for arg in args:
+                target = getattr(arg, "_obj", None)
+                if name.startswith("C_Generate") and hasattr(target, "value"):
+                    target.value = 1
+            return int(CKR_OK)
+
+        return call
+
+
+def _token(function: str, code: int, *, offers: bool = True) -> Any:
+    return SimpleNamespace(
+        raw=_Raw(function, code),
+        sh=1,
+        slot_id=0,
+        has_mechanism=lambda _name: offers,
+        has_mechanism_flag=lambda _name, _flag: offers,
+    )
+
+
+def _outcome(call: Any) -> Any:
+    try:
+        call()
+    except (FAILS, XFAILS, SKIPS) as exc:
+        return type(exc)
+    return None
+
+
+@pytest.mark.parametrize(
+    ("rv", "outcome"),
+    [
+        (CKR_OK, FAILS),
+        (UNDEFINED, FAILS),
+        (CKR_DEVICE_ERROR, XFAILS),
+        (CKR_KEY_TYPE_INCONSISTENT, None),
+        (CKR_KEY_SIZE_RANGE, None),
+        (0x80000001, None),
+    ],
+)
+def test_classify_refusal(rv: int, outcome: Any) -> None:
+    assert _outcome(lambda: classify_refusal(rv, (CKR_KEY_TYPE_INCONSISTENT,), label="x")) is (
+        outcome
+    )
+
+
+@pytest.mark.parametrize(
+    ("rv", "offers", "outcome"),
+    [
+        (CKR_OK, True, None),
+        (UNDEFINED, True, FAILS),
+        (UNDEFINED, False, FAILS),
+        (CKR_DEVICE_ERROR, True, XFAILS),
+        (CKR_DEVICE_ERROR, False, XFAILS),
+        (CKR_MECHANISM_INVALID, True, XFAILS),
+        (CKR_MECHANISM_INVALID, False, SKIPS),
+        (CKR_FUNCTION_NOT_SUPPORTED, False, SKIPS),
+        (CKR_KEY_FUNCTION_NOT_PERMITTED, False, SKIPS),
+        (CKR_KEY_FUNCTION_NOT_PERMITTED, True, XFAILS),
+    ],
+)
+def test_judge_valid_start(rv: int, offers: bool, outcome: Any) -> None:
+    token = _token("", 0, offers=offers)
+    assert _outcome(lambda: judge_valid_start(token, rv, "C_SignInit", 0x1)) is outcome
+
+
+@pytest.fixture(autouse=True)
+def _keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    cipher = test_mech_state.block_cipher_or_skip(_token("", 0))
+    for module in (
+        test_mech_negative,
+        test_mech_state,
+        test_mechanism_fuzz,
+        test_rsa_oaep,
+        test_ckr_codes,
+        test_ckr_decrypt,
+        test_ckr_encrypt,
+    ):
+        for name in ("gen_rsa_keypair_or_xfail", "gen_ec_keypair_or_xfail"):
+            monkeypatch.setattr(module, name, lambda *_a, **_k: (1, 2), raising=False)
+        monkeypatch.setattr(module, "gen_aes_key_or_xfail", lambda *_a, **_k: 1, raising=False)
+        monkeypatch.setattr(module, "destroy_quietly", lambda *_a: None, raising=False)
+        monkeypatch.setattr(module, "block_cipher_or_skip", lambda *_a: cipher, raising=False)
+    monkeypatch.setattr(test_rsa_oaep, "encrypt_single", lambda *_a, **_k: bytes(256))
+    monkeypatch.setattr(test_sign, "destroy_quietly", lambda *_a: None)
+
+
+_WRONG_KEY = test_mech_negative.TestWrongKeyType()
+_NO_FLAG = test_mech_negative.TestMissingPermission()
+
+
+@pytest.mark.parametrize(
+    ("test", "function"),
+    [
+        (_WRONG_KEY.test_aes_ecb_with_rsa_key_rejected, "C_EncryptInit"),
+        (_WRONG_KEY.test_rsa_pkcs_with_aes_key_rejected, "C_EncryptInit"),
+        (_WRONG_KEY.test_ecdsa_with_rsa_key_rejected, "C_SignInit"),
+        (_WRONG_KEY.test_hmac_sha256_with_rsa_key_rejected, "C_SignInit"),
+        (_WRONG_KEY.test_aes_ecb_with_ec_key_rejected, "C_EncryptInit"),
+        (_NO_FLAG.test_encrypt_without_flag, "C_EncryptInit"),
+        (_NO_FLAG.test_decrypt_without_flag, "C_DecryptInit"),
+        (_NO_FLAG.test_sign_without_flag, "C_SignInit"),
+        (_NO_FLAG.test_verify_without_flag, "C_VerifyInit"),
+        (_NO_FLAG.test_wrap_without_flag, "C_WrapKey"),
+        (_NO_FLAG.test_derive_without_flag, "C_DeriveKey"),
+        (test_ckr_codes.TestCKRMechanismErrors().test_ckr_mechanism_invalid, "C_EncryptInit"),
+        (test_ckr_codes.TestCKRDataErrors().test_ckr_data_len_range_ecb, "C_Encrypt"),
+        (test_mechanism_fuzz.TestEncryptDataFuzz().test_encrypt_non_block_aligned, "C_Encrypt"),
+        (test_rsa_oaep.TestRSAOAEPCrossVerify().test_wrong_key_decrypt_fails, "C_Decrypt"),
+    ],
+    ids=lambda value: getattr(value, "__name__", value),
+)
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [
+        (UNDEFINED, FAILS),
+        (CKR_DEVICE_ERROR, XFAILS),
+        (CKR_DATA_LEN_RANGE, None),
+        (CKR_OK, FAILS),
+    ],
+)
+def test_an_invalid_request(test: Any, function: str, code: int, outcome: Any) -> None:
+    assert _outcome(lambda: test(_token(function, code))) is outcome
+
+
+@pytest.mark.parametrize(
+    ("test", "function", "extra"),
+    [
+        (test_sign.TestDSASignature().test_dsa_generate_and_sign, "C_GenerateKey", ()),
+        (test_mech_state.TestEncryptState().test_double_encrypt_init, "C_EncryptInit", ()),
+        (test_mech_state.TestDigestState().test_double_digest_init, "C_DigestInit", ()),
+        (
+            test_ckr_decrypt.TestDecryptDataErrors().test_ecb_garbage_ciphertext,
+            "C_DecryptInit",
+            (0,),
+        ),
+        (test_ckr_encrypt.TestEncryptDataErrors().test_empty_data, "C_EncryptInit", (0,)),
+    ],
+    ids=lambda value: getattr(value, "__name__", None),
+)
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [(UNDEFINED, FAILS), (CKR_DEVICE_ERROR, XFAILS), (CKR_MECHANISM_INVALID, XFAILS)],
+)
+def test_a_valid_request(
+    test: Any, function: str, extra: tuple[Any, ...], code: int, outcome: Any
+) -> None:
+    assert _outcome(lambda: test(_token(function, code), *extra)) is outcome

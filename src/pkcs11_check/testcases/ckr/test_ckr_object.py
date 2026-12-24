@@ -73,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKO_DATA,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKR_ATTRIBUTE_READ_ONLY,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_TYPE_INCONSISTENT,
@@ -95,6 +96,7 @@ from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_negative_rv,
     classify_policy_enforcement,
+    classify_refusal,
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -575,7 +577,14 @@ class TestSetAttributeErrors:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY))
             rv = rs.raw.C_SetAttributeValue(rs.sh, handle, tmpl.ptr, tmpl.count)
             if rv != CKR_OK:
-                return  # Rejected a write to a read-only attribute -- correct.
+                # Rejected a write to a read-only attribute -- correct.
+                classify_refusal(
+                    rv,
+                    (CKR_ATTRIBUTE_READ_ONLY,),
+                    label="C_SetAttributeValue of CKA_CLASS",
+                    operation="C_SetAttributeValue",
+                )
+                return
             class_attrs = read_attributes(rs.raw, rs.sh, handle, [CKA_CLASS])
             actual_class = attr_or_record(
                 class_attrs,
@@ -646,6 +655,13 @@ class TestCopyObjectErrors:
             claimed_success=destroy_rv == CKR_OK,
             effect_observed=produced,
             label="copy an object via its destroyed handle (use-after-destroy)",
+        )
+        classify_refusal(
+            rv,
+            (CKR_OBJECT_HANDLE_INVALID,),
+            label="C_CopyObject with a destroyed handle",
+            allow_ok=True,
+            operation="C_CopyObject",
         )
 
     def test_copy_token_bool_overlong_length(self, p11_raw_session: Any) -> None:
@@ -825,9 +841,7 @@ class TestDestroyObjectErrors:
         # afterwards (the destroy was claimed but did not take effect). The
         # second-destroy return code alone is not the effect.
         tag = b"ckr-double-destroy"
-        key = gen_aes_key_or_xfail(rs, 128)
-        tag_tmpl = template(attr_bytes(CKA_LABEL, tag))
-        rs.raw.C_SetAttributeValue(rs.sh, key, tag_tmpl.ptr, tag_tmpl.count)
+        key = gen_aes_key_or_xfail(rs, 128, attrs={CKA_LABEL: tag})
         first_rv = rs.raw.C_DestroyObject(rs.sh, key)
         find_tmpl = template(attr_bytes(CKA_LABEL, tag))
         survivors = find_objects(rs.raw, rs.sh, find_tmpl)

@@ -137,6 +137,7 @@ from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     classify_lifecycle_effect,
     classify_negative_rv,
+    classify_refusal,
     gen_aes_key_or_xfail,
     get_pin_bytes,
     negative_rv_record,
@@ -1883,6 +1884,13 @@ class TestLogoutWithoutLogin:
                     "C_Logout without prior C_Login did not raise CKR_USER_NOT_LOGGED_IN",
                     ComplianceLevel.NOT_RECOMMENDED,
                     reference="PKCS#11 spec: C_Logout when not logged in",
+                )
+            else:
+                classify_refusal(
+                    rv,
+                    (CKR_USER_NOT_LOGGED_IN,),
+                    label="C_Logout without prior C_Login",
+                    operation="C_Logout",
                 )
         finally:
             close_session_quietly(rs.raw, test_sh)

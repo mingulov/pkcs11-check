@@ -1503,6 +1503,33 @@ def is_refusal_without_a_reason(rv: int) -> bool:
     return rv in _MODULE_FAULT_RVS or not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv))
 
 
+def classify_refusal(
+    rv: int,
+    expected_rvs: tuple[Any, ...] | set[Any] | frozenset[Any] = (),
+    *,
+    label: str,
+    allow_ok: bool = False,
+    kind: str | None = None,
+    operation: str | None = None,
+    mechanism: str | None = None,
+) -> None:
+    """Judge a call that had to be refused, where the exact code is not the question.
+
+    Every defined code that can be about the request passes. ``CKR_OK``, an undefined code
+    and an error of the module itself go to :func:`classify_negative_rv`.
+    """
+    if rv == CKR_OK or is_refusal_without_a_reason(rv):
+        classify_negative_rv(
+            rv,
+            expected_rvs,
+            label=label,
+            allow_ok=allow_ok,
+            kind=kind,
+            operation=operation,
+            mechanism=mechanism,
+        )
+
+
 def assert_no_module_fault(rv: int, label: str) -> None:
     """An error that is not about the request is no answer to an invalid one: fail.
 

@@ -104,6 +104,7 @@ from pkcs11_check.testcases._signature_policy import (
     SIGNATURE_REJECT_RVS,
     xfail_if_op_not_operational,
 )
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_VERIFY, assert_ckr
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -442,8 +443,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            if rv != CKR_OK:
-                pytest.skip(f"C_VerifyInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_RSA_PKCS)
 
             data_buf = (ctypes.c_ubyte * len(data))(*data)
             sig_buf = (ctypes.c_ubyte * len(tampered))(*tampered)
@@ -483,8 +483,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            if rv != CKR_OK:
-                pytest.skip(f"C_VerifyInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_RSA_PKCS)
 
             # RSA-2048 signature should be 256 bytes, provide 128
             data_buf = (ctypes.c_ubyte * len(data))(*data)
@@ -512,8 +511,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_ECDSA)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            if rv != CKR_OK:
-                pytest.skip(f"C_VerifyInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
 
             # P-256 raw ECDSA signature is 64 bytes (two 32-byte scalars), provide 32
             data_buf = (ctypes.c_ubyte * len(data))(*data)
@@ -795,8 +793,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_SHA256_HMAC)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), hmac_key)
-            if rv != CKR_OK:
-                pytest.skip(f"C_VerifyInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_HMAC)
 
             # SHA-256 HMAC tag is 32 bytes; provide a 16-byte wrong-length tag
             data_buf = (ctypes.c_ubyte * len(data))(*data)
@@ -921,8 +918,7 @@ class TestVerifyErrors:
 
             mech = mech_simple(CKM_EDDSA)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            if rv != CKR_OK:
-                pytest.skip(f"C_VerifyInit failed: {ckr_name(rv)}")
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_EDDSA)
 
             # Ed25519 signature is 64 bytes; provide a 32-byte wrong-length buffer
             data_buf = (ctypes.c_ubyte * len(data))(*data)
