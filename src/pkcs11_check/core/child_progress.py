@@ -12,7 +12,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from collections.abc import Mapping
+import time
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -60,12 +61,18 @@ def begin() -> None:
     with contextlib.suppress(OSError):
         _progress.fd = os.open(raw, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         _progress.path = Path(raw)
-        _progress.state = {"nodeid": None, "module_loaded": False}
+        _progress.state = {"nodeid": None, "module_loaded": False, "exit_at": None}
 
 
 def note_test(nodeid: str | None) -> None:
     """Say which test is running now."""
-    _progress.save(nodeid=nodeid)
+    # pytest-timeout starts its clock before the test starts.
+    _progress.save(nodeid=nodeid, **({"exit_at": None} if nodeid is None else {}))
+
+
+def note_timeout_exit(seconds: float) -> None:
+    """Say that pytest-timeout ends the process if the running test takes this long."""
+    _progress.save(exit_at=time.time() + seconds)
 
 
 def note_module_load() -> None:
@@ -82,6 +89,15 @@ def end() -> None:
     with contextlib.suppress(OSError):
         _progress.path.unlink(missing_ok=True)
     _progress.fd = _progress.path = None
+
+
+def timeout_exit_was_due(report_path: Path) -> bool:
+    """Parent side, before :func:`settle`: whether pytest-timeout had to end the process."""
+    try:
+        state = json.loads(progress_file_for(report_path).read_bytes().split(b"\n", 1)[0])
+        return time.time() >= float(state["exit_at"]) - 0.1  # its clock is not exactly this one
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def settle(report_path: Path) -> None:
@@ -109,6 +125,14 @@ def settle(report_path: Path) -> None:
             if log.read(1) != b"\n":
                 log.write(b"\n")
         log.write((json.dumps(record) + "\n").encode())
+
+
+def running_test(records: Iterable[Mapping[str, Any]]) -> str | None:
+    """The test that was running when the process ended early."""
+    for record in records:
+        if record.get("$report_type") == CUT_OFF_TYPE and "nodeid" in record:
+            return str(record["nodeid"])
+    return None
 
 
 def is_started_test(record: Mapping[str, Any]) -> bool:

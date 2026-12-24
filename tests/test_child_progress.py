@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from pkcs11_check.core import child_progress
+from pkcs11_check.core import child_progress, file_runner
 from pkcs11_check.core._crash_classify import _analyze_report_jsonl
 from pkcs11_check.core._unit_tests import culprit_entries
 from pkcs11_check.core.file_runner import IsolatedReportConfig, run_isolated_pytest_units
@@ -108,6 +108,112 @@ def test_module_exit_in_a_later_test_counts_once(tmp_path: Path) -> None:
     assert payload["summary"]["total"] == 2
 
 
+PHASES = """
+import atexit, os, pytest
+from pathlib import Path
+from pkcs11_check.core import child_progress
+
+CODE = int(Path(__file__).stem[-1])
+
+@pytest.fixture
+def token():
+    child_progress.note_module_load()
+    if "{phase}" == "setup": os._exit(CODE)
+    yield
+    if "{phase}" == "teardown": os._exit(CODE)
+
+def test_first(): pass
+def test_second(token):
+    if "{phase}" == "call": os._exit(CODE)
+    if "{phase}" == "atexit": atexit.register(os._exit, CODE)
+def test_third(): pass
+"""
+
+FINALIZE = """
+import os, pytest
+from pathlib import Path
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionfinish(session):
+    if "{phase}" == "finalize": os._exit(int(Path(session.items[0].path).stem[-1]))
+"""
+
+
+def _run_phase(tmp_path: Path, phase: str) -> tuple[int, dict[int, dict[str, Any]]]:
+    """Run a file for each of the exit codes 1 to 5; return the results by exit code."""
+    (tmp_path / "conftest.py").write_text(FINALIZE.replace("{phase}", phase), encoding="utf-8")
+    targets = [tmp_path / f"test_code{code}.py" for code in range(1, 6)]
+    for target in targets:
+        target.write_text(PHASES.replace("{phase}", phase), encoding="utf-8")
+    results = tmp_path / "results.json"
+    code = run_isolated_pytest_units(
+        [str(target) for target in targets],
+        ["-p", "no:cacheprovider"],
+        timeout=120,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", results, jsonl_path=tmp_path / "report.jsonl"),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO()),
+        granularity="mixed",
+    )
+    units = json.loads(results.read_text(encoding="utf-8"))["units"]
+    return code, {int(Path(unit["target"]).stem[-1]): unit for unit in units}
+
+
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown", "finalize"])
+def test_every_exit_code_of_the_module_is_a_crash(tmp_path: Path, phase: str) -> None:
+    code, units = _run_phase(tmp_path, phase)
+    assert code == 1
+    assert _records(tmp_path, "HarnessError") == []
+    assert _classified(tmp_path) == ["crash"] * 5
+    for number, unit in units.items():
+        (test,) = unit["tests"]
+        running = "" if phase == "finalize" else "::test_second"
+        assert test["nodeid"].endswith(f"test_code{number}.py{running}")
+        assert (test["outcome"], unit["incomplete"]) == ("failed", True)
+
+
+def test_another_exit_code_after_the_tests_is_never_a_good_result(tmp_path: Path) -> None:
+    """pytest has ended normally here, so nothing shows whose exit handler it was."""
+    code, units = _run_phase(tmp_path, "atexit")
+    assert code != 0
+    for unit in units.values():
+        assert unit["incomplete"] is True
+        assert (unit["counts"]["passed"], unit["counts"]["error"]) == (3, 1)
+
+
+@pytest.mark.parametrize(
+    ("raised", "code"),
+    [("RuntimeError", 3), ("pytest.UsageError", 4), ("KeyboardInterrupt", 2)],
+)
+def test_an_exit_of_pytest_itself_is_no_crash_after_the_module_was_loaded(
+    tmp_path: Path, raised: str, code: int
+) -> None:
+    """pytest removes the progress file on each way out of its own."""
+    (tmp_path / "conftest.py").write_text(
+        "import pytest\nfrom pkcs11_check.core import child_progress\n"
+        "def pytest_runtest_protocol(item):\n"
+        "    child_progress.note_module_load()\n"
+        f"    if item.name == 'test_2': raise {raised}('broken')\n",
+        encoding="utf-8",
+    )
+    payload = _run(tmp_path, 0, "def test_1(): pass\ndef test_2(): pass\n")
+    assert _records(tmp_path, child_progress.CUT_OFF_TYPE) == []
+    assert _classified(tmp_path) == []
+    (error,) = _records(tmp_path, "HarnessError")
+    assert error["returncode"] == code
+    assert (payload["summary"]["failed"], payload["summary"]["error"]) == (0, 1)
+
+
+def test_a_harness_error_names_the_test_that_was_running(tmp_path: Path) -> None:
+    payload = _run(tmp_path, 3, "def test_1(plugin): pass\ndef test_2(): pass\n", "file")
+    ((error,),) = [unit["tests"] for unit in payload["units"]]
+    assert (error["outcome"], error["nodeid"].rpartition("::")[2]) == ("error", "test_1")
+    assert [name.rpartition("::")[2] for name in payload["unfinished_tests"]] == ["test_2"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 def test_crash_in_a_setup_counts_once(tmp_path: Path) -> None:
     body = "def test_1(): pass\ndef test_2(plugin): pass\ndef test_3(): pass\n"
@@ -118,6 +224,33 @@ def test_crash_in_a_setup_counts_once(tmp_path: Path) -> None:
     assert test["nodeid"].endswith("test_a.py::test_2")
     assert "crashed again when it ran alone" in test["longrepr"]
     assert "Original crash detail" in test["longrepr"]
+
+
+@pytest.mark.parametrize("first", ["pass", "die(-11)"])
+def test_a_file_that_hangs_in_every_setup_is_split_into_its_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """The limit of a whole file is long, so it is not waited for again for each test."""
+    if first != "pass" and sys.platform == "win32":
+        pytest.skip("POSIX signals")
+    monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_a, **_k: 5)
+    hang = "@pytest.fixture\ndef hang():\n    import time; time.sleep(100)\n"
+    tests = "".join(f"def test_{number}(hang): pass\n" for number in range(3))
+    payload = _run(tmp_path, 0, f"def test_first(): {first}\n{hang}{tests}")
+    timed_out = {
+        test["nodeid"].rpartition("::")[2]
+        for unit in payload["units"]
+        for test in unit.get("tests", [])
+        if test["outcome"] == "timeout"
+    }
+    assert {"test_0", "test_1", "test_2"} <= timed_out
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    hangs = [
+        process["role"]
+        for process in state["process_observations"]
+        if process["termination"]["kind"] == "timeout" and "::" not in process["target"]
+    ]
+    assert len(hangs) <= 3, hangs
 
 
 @pytest.mark.parametrize("died", ["crashed", "timeout"])
@@ -164,3 +297,14 @@ def test_no_test_is_blamed_between_tests(progress: Path) -> None:
         "$report_type": child_progress.CUT_OFF_TYPE,
         "module_loaded": True,
     }
+
+
+def test_a_due_timeout_belongs_to_the_running_test_only(progress: Path) -> None:
+    child_progress.note_timeout_exit(0)
+    child_progress.note_test("a.py::one")
+    assert child_progress.timeout_exit_was_due(progress)
+    child_progress.note_test(None)
+    child_progress.note_test("a.py::two")
+    assert not child_progress.timeout_exit_was_due(progress)
+    child_progress.note_timeout_exit(100)
+    assert not child_progress.timeout_exit_was_due(progress)

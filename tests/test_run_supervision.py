@@ -66,8 +66,8 @@ def _run(folder: Path, body: str, *args: str) -> subprocess.CompletedProcess[str
     )
 
 
-def _json(folder: Path, body: str) -> tuple[int, dict[str, Any]]:
-    done = _run(folder, body, "-o", "json", "--output-file", "out/results.json")
+def _json(folder: Path, body: str, *args: str) -> tuple[int, dict[str, Any]]:
+    done = _run(folder, body, "-o", "json", "--output-file", "out/results.json", *args)
     path = folder / "out" / "results.json"
     assert path.exists(), done.stderr
     return done.returncode, json.loads(path.read_text(encoding="utf-8"))
@@ -133,6 +133,106 @@ def test_usage_error_keeps_the_earlier_result(tmp_path: Path) -> None:
     assert (tmp_path / "out" / "results.json").read_bytes() == before
 
 
+@pytest.mark.parametrize("code", [2, 3, 5])
+def test_every_exit_code_of_the_module_is_a_crash(tmp_path: Path, code: int) -> None:
+    status, payload = _json(tmp_path, EXIT_0.replace("_exit(0)", f"_exit({code})"))
+    summary = payload["summary"]
+    assert (status, summary["failed"], summary["error"]) == (1, 1, 0)
+    ((test,),) = [unit["tests"] for unit in payload["units"]]
+    assert test["nodeid"].endswith("::test_second")
+
+
+@pytest.mark.parametrize(("code", "status"), [(1, 1), (3, 2), (5, 1)])
+def test_another_exit_code_after_the_tests_is_an_incomplete_run(
+    tmp_path: Path, code: int, status: int
+) -> None:
+    """The same answer as with isolation."""
+    body = f"import atexit\ndef test_second(): atexit.register(os._exit, {code})\n"
+    got, payload = _json(tmp_path, body, "--junit-file", "out/j.xml")
+    summary = payload["summary"]
+    assert (got, summary["passed"], summary["error"]) == (status, 2, 1)
+    assert summary["incomplete"] is True
+    (unit,) = payload["units"]
+    assert (unit["incomplete"], unit["harness_error"], unit["returncode"]) == (True, True, code)
+    log = (tmp_path / "out" / "report.jsonl").read_text(encoding="utf-8")
+    assert log.count('"HarnessError"') == 1
+    assert 'errors="1"' in (tmp_path / "out" / "j.xml").read_text(encoding="utf-8")
+
+
+def test_another_exit_code_after_the_tests_is_in_the_junit_output(tmp_path: Path) -> None:
+    body = "import atexit\ndef test_second(): atexit.register(os._exit, 1)\n"
+    done = _run(tmp_path, body, "-o", "junit", "--output-file", "out.xml")
+    assert done.returncode == 1
+    report = (tmp_path / "out.xml").read_text(encoding="utf-8")
+    assert "test_second" in report and 'type="incomplete"' in report
+
+
+@pytest.mark.parametrize(
+    ("limit", "mark"), [("0", ""), ("1", "@pytest.mark.timeout(100, method='thread')\n")]
+)
+def test_exit_1_is_no_timeout_before_the_limit(tmp_path: Path, limit: str, mark: str) -> None:
+    body = f"import pytest\n{mark}def test_second():\n    time.sleep(1.5)\n    os._exit(1)\n"
+    summary = _json(tmp_path, body, "--timeout", limit)[1]["summary"]
+    assert (summary["failed"], summary["timeout"]) == (1, 0)
+
+
+def test_the_exit_of_the_timeout_plugin_is_a_timeout(tmp_path: Path) -> None:
+    mark = "import pytest\n@pytest.mark.timeout(1, method='thread')\n"
+    body = f"{mark}def test_second(): time.sleep(100)\n"
+    code, payload = _json(tmp_path, body)
+    assert (code, payload["summary"]["timeout"], payload["summary"]["failed"]) == (1, 1, 0)
+
+
+@posix
+def test_the_run_gets_the_open_files_of_the_command(tmp_path: Path) -> None:
+    """A shell gives ``<(...)`` to the command as an open file."""
+    reader, writer = os.pipe()
+    os.write(writer, b"from the shell")
+    os.close(writer)
+    command, env = _command(tmp_path, f"def test_second(): assert os.read({reader}, 99)\n")
+    try:
+        done = subprocess.run(
+            command, cwd=tmp_path, env=env, pass_fds=[reader], timeout=240, check=False
+        )
+    finally:
+        os.close(reader)
+    assert done.returncode == 0
+
+
+def test_a_report_that_cannot_be_written_does_not_look_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.cli import test_cmd
+
+    results = tmp_path / "results.json"
+    results.write_text('{"summary": {"passed": 2, "total": 2}, "units": []}', encoding="utf-8")
+    earlier = test_cmd._EarlierReports.set_aside(str(results), None, {})
+    log = tmp_path / "log.jsonl"
+    log.write_text('{"$report_type": "SessionStart"}\n', encoding="utf-8")
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", full)
+    clock = dict.fromkeys(("started_at", "mode", "isolation"), "x")
+    facts = {
+        "report_log": str(log),
+        "provenance": {},
+        "clock": {**clock, "mono_start": 0.0, "selection": {}},
+        "earlier": earlier.pairs,
+    }
+    code = test_cmd._finish_cut_off_run(
+        facts,
+        0,
+        module=tmp_path / "dummy.so",
+        output="json",
+        output_file=str(results),
+        junit_file=None,
+    )
+    summary = json.loads(results.read_text(encoding="utf-8"))["summary"]
+    assert (code, summary["passed"], summary["incomplete"]) == (1, 0, True)
+
+
 @posix
 def test_linked_results_stay_linked(tmp_path: Path) -> None:
     (tmp_path / "out").mkdir()
@@ -169,3 +269,34 @@ def test_a_stopped_run_is_incomplete_and_leaves_no_process(tmp_path: Path) -> No
         os.kill(int(pid.read_text(encoding="utf-8")), 0)
     summary = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))["summary"]
     assert (summary["passed"], summary["crashed"], summary["incomplete"]) == (1, 0, True)
+
+
+@posix
+@pytest.mark.parametrize("answer", ["", "signal.signal(signal.SIGINT, lambda *_: os._exit(3))"])
+def test_ctrl_c_is_an_interruption_and_no_crash(tmp_path: Path, answer: str) -> None:
+    body = (
+        "def test_second():\n"
+        f"    {answer or 'pass'}\n    Path('ready').write_text('x')\n    time.sleep(200)\n"
+    )
+    command, env = _command(tmp_path, body, "-o", "json", "--output-file", "out/results.json")
+    process = subprocess.Popen(
+        command,
+        cwd=tmp_path,
+        env=env,
+        start_new_session=True,
+        # A shell starts a background command with Ctrl-C ignored.
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+    )
+    try:
+        deadline = time.monotonic() + 200
+        while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGINT)  # as a terminal does
+        code = process.wait(timeout=100)
+    finally:
+        process.kill()
+    assert code == 2
+    payload = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
+    summary = payload["summary"]
+    assert (summary["passed"], summary["failed"], summary["crashed"]) == (1, 0, 0)
+    assert summary["incomplete"] is True

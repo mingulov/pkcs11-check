@@ -382,6 +382,8 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     self-exit there would skip results.json assembly and produce no output at all.
     """
     if not os.environ.get(UNIT_CHILD_ENV):
+        if settings.method == "thread" and settings.timeout > 0:
+            child_progress.note_timeout_exit(settings.timeout)
         return None
     timer = threading.Timer(settings.timeout, _on_timeout_expired, (item,))
     timer.name = f"pkcs11-check-timeout:{item.nodeid}"

@@ -469,6 +469,7 @@ from pkcs11_check.core.child_progress import (
     CUT_OFF_TYPE,
     PROGRESS_ENV,
     progress_file_for,
+    running_test,
     settle,
 )
 from pkcs11_check.core.cleanup_evidence import (
@@ -507,13 +508,10 @@ _MAX_TIMEOUT_RETRIES = 3
 # inside a PKCS#11 call pre-empts CPython entirely, so there is nothing to
 # print, while every Python-level death leaves a traceback.
 _PYTHON_TRACEBACK_MARKER = "Traceback (most recent call last)"
-# Operator interruption is neither a provider finding nor a harness defect.
-# Exit codes 3/4 are pytest's reserved internal-error/usage-error codes and stay
-# harness evidence (pinned by test_progressive_timeout_confirmation_*): a module
-# choosing exactly those codes to kill the run is outside the threat model.
-# It keeps the historical harness-evidence path below.
-_OPERATOR_EXIT_CODES = frozenset({2})
-_RESERVED_PYTEST_EXIT_CODES = frozenset({3, 4})
+# pytest's own codes for an interruption, an internal error and a usage error. The code alone
+# does not say who ended the process. pytest removes the progress file on each of these ways
+# out, so a module is blamed for such a code only if the file was still there.
+_PYTEST_EXIT_CODES = frozenset({2, 3, 4})
 # Upper bound for the record-presence scan: the first test's setup-phase
 # record appears at the head of the stream, so a small prefix suffices.
 _TEST_REPORT_SCAN_LIMIT = 4 * 1024 * 1024
@@ -592,6 +590,21 @@ def _stream_has_test_reports(jsonl_path: Path | None) -> bool:
     return False
 
 
+def _file_limit_ran_out(status: str, jsonl_path: Path | None) -> bool:
+    """Whether the long time limit of a whole file ran out in the setup of its first test.
+
+    A module that hangs while it is loaded can block the timer of the single tests too. Then
+    each new try of the file would take the whole limit again, once for every test.
+    """
+    return (
+        status == "timeout"
+        and jsonl_path is not None
+        and running_test(iter_report_log_records(jsonl_path)) is not None
+        and not _stream_has_test_reports(jsonl_path)
+        and not _stream_has_timeout_expired(jsonl_path)
+    )
+
+
 def _stream_has_module_load(jsonl_path: Path | None) -> bool:
     """Whether the process ended early and had begun to load the module."""
     return jsonl_path is not None and any(
@@ -612,9 +625,9 @@ def _module_terminated_process(
 
     Requires the full conjunction, mirroring the probe layer:
 
-    * a non-negative exit code that is not operator interruption (signals take
-      the crash path before this is consulted; a C ``exit(0)`` from inside a
-      PKCS#11 call skips SessionFinish exactly like ``exit(n)`` does);
+    * a non-negative exit code (signals take the crash path before this is
+      consulted; a C ``exit(0)`` from inside a PKCS#11 call skips
+      SessionFinish exactly like ``exit(n)`` does);
     * no SessionFinish record (orderly pytest always writes one, including
       genuine no-tests-collected exit 5 and every all-pass exit 0);
     * no Python traceback in captured output (every Python-level death,
@@ -622,17 +635,20 @@ def _module_terminated_process(
     * proof that the module could have done it: a test-phase record, or, for a
       death in the first setup or in the collection, the process's own note
       that it had begun to load the module. Without either, for example when a
-      broken plugin ends the process, it stays harness evidence.
+      broken plugin ends the process, it stays harness evidence. For the exit
+      codes that pytest uses itself only the note counts: pytest removes it
+      when it ends the process on its own.
     """
 
     return (
         returncode >= 0
-        and returncode not in _OPERATOR_EXIT_CODES
-        and returncode not in _RESERVED_PYTEST_EXIT_CODES
         and session_exitstatus is None
         and _PYTHON_TRACEBACK_MARKER not in stderr
         and _PYTHON_TRACEBACK_MARKER not in stdout
-        and (_stream_has_test_reports(jsonl_path) or _stream_has_module_load(jsonl_path))
+        and (
+            _stream_has_module_load(jsonl_path)
+            or (returncode not in _PYTEST_EXIT_CODES and _stream_has_test_reports(jsonl_path))
+        )
     )
 
 
@@ -1412,7 +1428,8 @@ def _cache_attempt_report(
             )
         if _cleanup_reason is not None and (stderr.strip() or stdout.strip()):
             diagnostic += f" [cleanup-evidence: {_cleanup_reason}]"
-        marker_nodeid = evidence_nodeid or unit
+        running = running_test(iter_report_log_records(jsonl_path))
+        marker_nodeid = evidence_nodeid or running or unit
         if _module_terminated_process(
             returncode=returncode,
             session_exitstatus=session_exitstatus,
@@ -4243,6 +4260,9 @@ def _run_isolated_pytest_units_impl(
                                     culprit, completed = None, []
                                     iter_detail = None
 
+                                if _file_limit_ran_out(iter_status, to_iter_jsonl):
+                                    culprit = None  # split the file instead
+
                                 to_deselect.update(completed)
 
                                 # Merge partial results
@@ -4885,6 +4905,9 @@ def _run_isolated_pytest_units_impl(
                                 else:
                                     culprit, completed = None, []
                                     iter_detail = None
+
+                                if _file_limit_ran_out(iter_status, iter_jsonl_path):
+                                    culprit = None  # split the file instead
 
                                 deselect_set.update(completed)
 

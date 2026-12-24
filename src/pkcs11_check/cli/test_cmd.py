@@ -102,9 +102,10 @@ from pkcs11_check.core.characterization.profile_auth import (
 from pkcs11_check.core.characterization.profile_selection import native_profile_pytest_root_args
 from pkcs11_check.core.child_progress import (
     PROGRESS_ENV,
-    is_started_test,
     progress_file_for,
+    running_test,
     settle,
+    timeout_exit_was_due,
 )
 from pkcs11_check.core.collection import (
     CollectedPytestItem,
@@ -2056,10 +2057,12 @@ def _ensure_nonisolated_completion_record(
     """Append one typed harness record when the captured pytest session is incomplete."""
     completion = SessionCompletionTracker()
     first_target: str | None = None
+    running: str | None = None
     has_harness_error = False
     for record in iter_report_log_records(report_path, on_invalid=completion.invalidate):
         completion.observe(record)
         report_type = record.get("$report_type")
+        running = running or running_test([record])
         if report_type == "HarnessError":
             has_harness_error = True
         elif first_target is None and report_type in {"TestReport", "CollectReport"}:
@@ -2077,7 +2080,7 @@ def _ensure_nonisolated_completion_record(
         return True
 
     if not has_harness_error:
-        target = first_target or "<harness>"
+        target = running or first_target or "<harness>"
         diagnostic = (
             stderr.strip()
             or stdout.strip()
@@ -2405,6 +2408,21 @@ class _EarlierReports:
                 console.print(f"[yellow]Warning:[/yellow] the old {name} is now {aside}: {exc}")
         self.pairs = []
 
+    def drop(self) -> None:
+        """Give up the old reports for good, and keep the "incomplete" one in place.
+
+        A report that cannot be written then leaves "incomplete" behind. A link or a file with
+        a second name stays what it is; only its content goes.
+        """
+        for index, (name, aside) in enumerate(self.pairs):
+            if not aside.is_symlink() and not (aside.exists() and aside.stat().st_nlink > 1):
+                continue
+            content = name.read_bytes() if index == 0 and name.exists() else b""
+            replace_when_free(aside, name)
+            if name.exists():
+                name.write_bytes(content)
+        self.discard()
+
     def discard(self) -> None:
         """Delete the old reports that are still aside: the run ended without its own."""
         for _name, aside in self.pairs:
@@ -2424,15 +2442,77 @@ def _is_report_file(path: Path) -> bool:
     return path.is_file() or (path.is_symlink() and not path.exists())
 
 
+def _add_late_end(
+    module: Path,
+    returncode: int,
+    what: str,
+    output: str,
+    output_file: str | None,
+    junit_file: str | None,
+) -> bool:
+    """Add to finished reports that the process then crashed or changed its exit code.
+
+    A crash is one of the module. For another exit code the answer is the one of a run with
+    isolation: pytest had ended normally, so nothing shows whose exit handler it was, and the
+    run is incomplete. Return whether the reports have a finding on the module.
+    """
+    if output == "junit":
+        append_junit_incomplete_case(
+            Path(output_file or "pkcs11-check-results.xml"), f"the test process {what}"
+        )
+    if output != "json":
+        return is_crash_returncode(returncode)
+    results = Path(output_file or "pkcs11-check-results.json")
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    summary = payload["summary"]
+    log = _early_jsonl_path(output_file)
+    has_log = not _early_jsonl_collides(output_file) and log.exists()
+    if is_crash_returncode(returncode):
+        _add_death(payload, _death(str(module), "crashed", returncode, what))
+    else:
+        units = payload["units"]
+        target = str(units[0]["target"]) if units else str(module)
+        error = {
+            "nodeid": target,
+            "outcome": "error",
+            "returncode": returncode,
+            "completion_verified": False,
+            "longrepr": f"The test process {what} after pytest had ended.",
+        }
+        _add_death(payload, {**error, "evidence_type": "harness"})
+        summary["incomplete"] = True
+        for unit in units:
+            unit.update(returncode=returncode, incomplete=True, completion_verified=False)
+        next(unit for unit in units if unit["target"] == target)["harness_error"] = True
+        if has_log:
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"$report_type": "HarnessError", **error}) + "\n")
+    results.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if has_log:
+        write_quality_json_report(
+            results.parent / "quality.json",
+            payload,
+            coverage=extract_coverage_from_jsonl(log),
+            report_log_records=extract_quality_report_records_from_jsonl(log),
+            quality_report_evidence=extract_quality_report_evidence_from_jsonl([log]),
+        )
+    if junit_file is not None:
+        write_junit_from_results_payload(Path(junit_file), payload)
+    return any(summary.get(key, 0) > 0 for key in ("failed", "crashed", "timeout"))
+
+
 def _add_death(payload: dict[str, Any], death: Mapping[str, Any]) -> None:
-    """Add the crash or hang of a run's only process to its results."""
+    """Add the crash, hang or other early end of a run's only process to its results."""
     kind = death["outcome"]
     target = str(death["nodeid"]).split("::", 1)[0]
     unit = next((unit for unit in payload["units"] if unit.get("target") == target), None)
     if unit is None:
         unit = {"target": target, "duration_s": 0.0}
         payload["units"].append(unit)
-    if unit.get("status") != "timeout":
+    if kind == "error":
+        if unit.get("status") in {None, "passed", "empty"}:
+            unit["status"] = "failed"
+    elif unit.get("status") != "timeout":
         unit.update(status=kind, returncode=abs(death["returncode"]))
     counts = unit.setdefault("counts", _empty_counts())
     counts[kind] = counts.get(kind, 0) + 1
@@ -2474,11 +2554,10 @@ def _finish_cut_off_run(
     output: str,
     output_file: str | None,
     junit_file: str | None,
-    timeout: int,
 ) -> int:
     """Report a run without isolation whose process ended early; return the exit code.
 
-    ``returncode`` is of that process, or ``None`` if a signal to this command stopped it.
+    ``returncode`` is of that process, or ``None`` if a signal or Ctrl-C stopped the run.
     """
     planned = facts.get("planned")
     crashed = returncode is not None and is_crash_returncode(returncode)
@@ -2491,24 +2570,19 @@ def _finish_cut_off_run(
     log = Path(facts["report_log"]) if "report_log" in facts else None
     if log is None or planned is not None or facts.get("reported"):
         console.print(f"[red]Error:[/red] the test process {what} outside of the tests")
-        results = Path(output_file or "pkcs11-check-results.json")
-        if returncode is not None and crashed and output == "json" and facts.get("reported"):
-            payload = json.loads(results.read_text(encoding="utf-8"))
-            _add_death(payload, _death(str(module), "crashed", returncode, what))
-            results.write_text(
-                json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-            )
-            if junit_file is not None:
-                write_junit_from_results_payload(Path(junit_file), payload)
-        return planned if isinstance(planned, int) and planned else 1
+        code = 2 if returncode in {2, 3, 4} else 1
+        if returncode is not None and facts.get("reported"):
+            try:
+                found = _add_late_end(module, returncode, what, output, output_file, junit_file)
+            except (OSError, ValueError) as exc:
+                console.print(f"[red]Error:[/red] the reports do not show this: {exc}")
+                return 1
+            if found:
+                code = 1
+        return planned if isinstance(planned, int) and planned else code
 
-    # pytest-timeout ends the process with code 1 where it cannot interrupt a test. The file
-    # was last written when that test started.
-    try:
-        ran = time.time() - progress_file_for(log).stat().st_mtime
-    except OSError:
-        ran = 0.0
-    hung = returncode == 1 and ran >= timeout
+    # Where pytest-timeout cannot interrupt a test, it ends the process with code 1.
+    hung = returncode == 1 and timeout_exit_was_due(log)
     settle(log)
     test = _identify_crash_culprit(log)[0]
     death: dict[str, Any] | None = None
@@ -2537,11 +2611,13 @@ def _finish_cut_off_run(
         with suppress(OSError):
             splice_preflight_evidence(log, Path(evidence))
     code = 0 if death is not None or returncode is None else returncode
+    counts: Mapping[str, Any] = {}
+    temporary = [log, *facts.get("temporary", ())]
     try:
         with run_artifact_guard(*_none_guard_paths(output, output_file, junit_file)):
             if output == "json":
-                _EarlierReports(facts["earlier"]).put_back()
-                _assemble_json_artifacts_from_jsonl(
+                _EarlierReports(facts["earlier"]).drop()
+                counts = _assemble_json_artifacts_from_jsonl(
                     log,
                     output_file,
                     facts["provenance"],
@@ -2552,7 +2628,7 @@ def _finish_cut_off_run(
                     run_mono_end=time.monotonic(),
                     junit_path=Path(junit_file) if junit_file is not None else None,
                     death=death,
-                )
+                )["summary"]
                 selection = facts.get("selection")
                 _drop_none_stale_sidecar(
                     output_file,
@@ -2562,20 +2638,28 @@ def _finish_cut_off_run(
                     console=console,
                 )
             elif output == "junit":
-                detail: dict[str, Any] | None = _scan_none_report_records(log)[0]
+                detail = _scan_none_report_records(log)[0]
                 if death is not None:
                     detail = _merge_special_entries_into_detail(detail, [death])
+                counts = detail["counts"]
                 _write_incomplete_none_junit(
                     Path(output_file or "pkcs11-check-results.xml"), detail, code
                 )
     except RunArtifactsLockedError as exc:
         console.print(f"[red]Error:[/red] {exc}")
+    except OSError as exc:
+        console.print(f"[red]Error:[/red] the reports could not be written: {exc}")
+        if log.exists():
+            console.print(f"The records of the tests are in {escape(str(log))}", soft_wrap=True)
+            temporary.remove(log)
     finally:
-        for raw in (log, *facts.get("temporary", ())):
+        for raw in temporary:
             path = Path(raw)
             with suppress(OSError):
                 shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
-    return 1
+    # The code of an interruption, unless the module already has a finding.
+    found = any(counts.get(key, 0) > 0 for key in ("failed", "crashed", "timeout"))
+    return 2 if returncode is None and not found else 1
 
 
 def _death(nodeid: str, outcome: str, returncode: int, what: str) -> dict[str, Any]:
@@ -4135,7 +4219,9 @@ def _run_planned_shard(
                 started_portables: set[str] = set()
                 if jsonl_path is not None and jsonl_path.is_file():
                     for _rec in iter_report_log_records(jsonl_path):
-                        if not is_started_test(_rec):
+                        # A receipt counts a node from its first phase record on. One that
+                        # died in its setup stays unaccounted, with a unit-death diagnostic.
+                        if _rec.get("$report_type") != "TestReport":
                             continue
                         _enid = _rec.get("nodeid")
                         if isinstance(_enid, str):
@@ -5249,7 +5335,6 @@ def test_command(
                     output=output,
                     output_file=output_file,
                     junit_file=junit_file,
-                    timeout=timeout,
                 )
             )
         )

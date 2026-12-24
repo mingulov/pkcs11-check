@@ -78,7 +78,7 @@ def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
     """Do the command in a second process and return its exit code.
 
     ``finish(facts, returncode)`` reports a run whose process ended early; the code is ``None``
-    when a signal to this process stopped it.
+    when a signal to this process, or Ctrl-C, stopped it.
     """
     with tempfile.TemporaryDirectory(prefix="pkcs11-check-run-") as raw:
         # As the interpreter was started: only ``python -m`` puts the current folder first.
@@ -86,9 +86,12 @@ def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
         process = subprocess.Popen(
             [sys.executable, *safe, "-m", "pkcs11_check", *sys.argv[1:]],
             env={**os.environ, RUN_ENV: raw},
+            close_fds=False,  # a shell gives ``<(...)`` to the command as an open file
         )
-        stopped_by = _wait(process)
+        stopped_by, interrupted = _wait(process)
         returncode = process.returncode
+        # An ordinary exit after Ctrl-C is the answer to it, not a decision of the module.
+        stopped = stopped_by is not None or (interrupted and _is_answer_to_interrupt(returncode))
         exit_file, facts_file = Path(raw, _EXIT), Path(raw, _HANDOFF)
         planned = None
         with contextlib.suppress(OSError, ValueError):
@@ -98,7 +101,7 @@ def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
             facts = json.loads(facts_file.read_text(encoding="utf-8"))
         if stopped_by is None and planned is not None and returncode == planned:
             return planned
-        code = finish({**facts, "planned": planned}, None if stopped_by else returncode)
+        code = finish({**facts, "planned": planned}, None if stopped else returncode)
     if stopped_by is not None:
         # End as a process without a handler would.
         signal.signal(stopped_by, signal.SIG_DFL)
@@ -106,13 +109,21 @@ def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
     return code
 
 
-def _wait(process: subprocess.Popen[bytes]) -> int | None:
-    """Wait for the run and pass on signals; return the one that was sent to end it."""
+def _is_answer_to_interrupt(returncode: int) -> bool:
+    control_c_exit = 0xC000013A  # Windows
+    return returncode in (-signal.SIGINT, control_c_exit) or 0 <= returncode < 256
+
+
+def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool]:
+    """Wait for the run and pass on signals.
+
+    Return the signal that was sent to end it, and whether there was a Ctrl-C.
+    """
     stopped_by: list[int] = []
+    interrupts: list[int] = []
 
     def pass_on(number: int, _frame: Any) -> None:
-        if number != signal.SIGINT:
-            stopped_by.append(number)
+        (interrupts if number == signal.SIGINT else stopped_by).append(number)
         if sys.platform != "win32":  # Windows gives Ctrl-C to both processes
             process.send_signal(number)
 
@@ -128,7 +139,8 @@ def _wait(process: subprocess.Popen[bytes]) -> int | None:
         for number, handler in previous.items():
             signal.signal(number, handler)
     # A run that still reached its end was not stopped by the signal.
-    return stopped_by[0] if stopped_by and process.returncode == -stopped_by[0] else None
+    ended = bool(stopped_by) and process.returncode == -stopped_by[0]
+    return stopped_by[0] if ended else None, bool(interrupts)
 
 
 def _take_one_interrupt() -> None:
