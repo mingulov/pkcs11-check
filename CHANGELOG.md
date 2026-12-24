@@ -1,12 +1,257 @@
 # Changelog
 
-## [0.4.0] - 2026-12-19
+## [0.4.0] - TBD
 
 Provider Behavior Profile release. It adds a way to measure selected
 behavior of a module, several ways to split a run, and many new and
-stricter checks. Results differ from 0.3.5: read "Changed verdicts" before
-you compare two runs. Versions 0.3.6 to 0.3.17 were not published on PyPI,
+stricter checks. Results, exit codes and settings differ from 0.3.5: read the
+next three sections before you upgrade. Versions 0.3.6 to 0.3.17 were not published on PyPI,
 so their entries below are part of this upgrade too.
+
+### Behaviour changes
+
+Settings and the start of a run:
+
+- All settings are checked once, before the module is loaded. An impossible
+  value, an unknown key or a broken `pkcs11_check.toml` is one line and exit
+  code 2. A setup that ran with a wrong value now stops.
+- `P11TEST_ISOLATION`, `P11TEST_RESUME`, `P11TEST_STOP_ON_FAILURE`,
+  `P11TEST_STATE_FILE`, `P11TEST_POLICY_FILE` and
+  `P11TEST_MAX_CRASHES_PER_FILE`, and their keys in the file, now work. Before,
+  nothing read them: check your environment.
+- An unknown `P11TEST_` variable gets a warning.
+- `--recover-cmd` with `--recover-mode off` is refused.
+  `--wrap-key-source configured` needs a label or a handle.
+- The PIN (option, variable or file) is tried once before the run. A wrong or
+  locked PIN, or a token that is not initialized, ends the run with exit code 2.
+- `--module` with a bare file name loads that file in every process.
+
+Runs without a user PIN, on a token that requires a login:
+
+- `test` and `doctor` say so once. A test that ends with
+  `CKR_USER_NOT_LOGGED_IN` is skipped, not failed. Tests about the login state
+  keep their verdicts. Set the PIN to run the rest.
+
+Exit codes:
+
+- `compare-results` exits 1 when a test that passed is now an xfail or
+  skipped, and names it. A first comparison with a 0.3.x baseline will usually
+  exit 1. It takes the names from the `report.jsonl` beside each
+  `results.json`: keep them together. It exits 2 for a file that is no
+  `results.json`.
+- `compare-results` also reports a failure or crash that moves to another test
+  of the same file, and prints `INCOMPLETE` for an incomplete input.
+- A run that was cut short is `incomplete` and can now exit 1 where it
+  exited 0.
+- A report that cannot be written ends the run with exit code 1.
+- With `--isolation none`, a crash or `exit` gives exit code 1, and no matching
+  test exits 2 (0.3.5: 1).
+- `doctor` fails when the module describes none of its mechanisms.
+- `compliance-report` no longer says "0 supported" when it could not ask: the
+  count is `null`, and it exits 2 for a missing slot, 3 for a refusal.
+- Damaged input files end with one line and exit 2, not with a traceback. So
+  do `test --resume` with a broken state file, `crash-calls` without journals,
+  `list -c` with an unknown category and an unreadable `--module-issues` file.
+- `merge-shards` without `--plan` exits 1 if `report.jsonl` lacks results that
+  `results.json` counts.
+
+### Changed verdicts
+
+Many tests of 0.3.x skipped, passed or xfailed after any error code. Now they
+read the code:
+
+- A code that is neither standard nor vendor-defined is always a failure.
+- A vendor-defined code is judged like a general refusal
+  (`CKR_FUNCTION_FAILED`): an xfail that names the code, or a failure where
+  the module has just shown that it can do the operation. It is never a skip,
+  and no proof that an attack failed. The report counts these codes.
+- A test skips only after a code that means "not offered" or "not allowed".
+- A function that a token flag promises, but that is missing, is an xfail.
+- Where a request must be refused, `CKR_GENERAL_ERROR`, `CKR_DEVICE_ERROR`
+  and similar codes are an xfail.
+
+Now a failure:
+
+- `CKR_DEVICE_ERROR` or `CKR_GENERAL_ERROR` for a request that the module
+  accepted earlier in the run.
+- `CKR_OBJECT_HANDLE_INVALID` for a key just made, and
+  `CKR_BUFFER_TOO_SMALL` for a buffer of the length the module reported.
+- A wrong result or an unreported refusal that security, `ckr`, certificate
+  or CCTV tests used to skip, pass or ignore.
+- `CKR_OK` for a NULL buffer that has a length, where the standard gives the
+  call no other meaning.
+- A search that returns the wrong object or misses one. A generated key or a
+  signature of the wrong size.
+- A public token object that is gone after `C_Logout`.
+- A wrong signature from `C_Sign`, or a valid one that `C_Verify` rejects, in
+  ML-DSA tests. An ECDSA signature that differs from RFC 6979 and does not
+  verify.
+- A wrong digest after `C_SessionCancel`.
+- A public key `CKA_VALUE` that holds private data or another public key.
+- A 32-byte AES key where `C_DecapsulateKey` accepted 16 or 24 bytes.
+- An output that the module leaves alone, or only ORs into, after `CKR_OK`.
+- A list count or output length that contradicts the size query.
+- A session handle that `C_OpenSession` did not write, or wrote only in part.
+- Wrong output of `C_EncryptUpdate` in any mode. More found objects than
+  `C_FindObjects` was asked for.
+- A wrong derived key (AES encrypt-data, HKDF, SHA-3, SHAKE, SP 800-108).
+- `CKR_OK` for an output buffer that is too small for the output.
+- An accepted wrong signature, MAC or changed data. RSA-OAEP decryption with
+  the wrong key that returns `CKR_OK`.
+- Changed data refused with an undefined code.
+- An IV used twice under one key, or changed fixed IV bits.
+- A wrong PIN that logs in. A login state that does not match the answer of
+  the login call.
+- A device or general error, or an undefined code, for a wrong PIN or a
+  destroyed key.
+- A token that reports a locked PIN and still accepts the right one.
+- `C_Finalize` returns success and the library stays initialized.
+- The security officer finds a private object of the user.
+- A token that declares no session limit and refuses a second session.
+- A module that accepted a request and later refuses the same one.
+- A vector case blocked by an operation that the module left active and
+  cannot cancel. The case then runs again on a new session.
+
+Now an expected failure (xfail):
+
+- A missing `C_GenerateKey` or `C_GenerateKeyPair`.
+- A counter IV generator that starts again in a new operation. A repeat inside
+  one operation still fails.
+- A public key `CKA_VALUE` that holds only public data.
+- `CKR_OPERATION_ACTIVE` from `C_SessionCancel` with nothing to cancel.
+- A length query more than 1024 bytes above the size.
+- Room for fewer than two keys, where a test needs many.
+- A module lists a mechanism but cleanly refuses a step that a test only
+  needs on the way. A device error or a wrong result still fails.
+- `CKR_KEY_FUNCTION_NOT_PERMITTED` for a key that the module generated, if it
+  never accepted that use. It stays a failure for other keys.
+- A refused key import. The run prints how many imports were refused.
+- A refused multi-part update or start in the output-buffer checks.
+- A valid ML-KEM key or ciphertext that is refused.
+- A mechanism flag, key size or `CKF_RNG` flag that could not be confirmed.
+- Two operation starts that overlap on one session and are both accepted.
+- `CKR_FUNCTION_FAILED` for a wrong PIN or a destroyed key.
+- `CKR_PIN_LOCKED` for a wrong PIN when the right PIN still works.
+- A device, memory or general error as the refusal of changed data.
+
+No longer a failure:
+
+- A missing function about objects: a test that only needs it is skipped or
+  takes another way. It stays a failure if destroy, search, copy or set
+  attribute worked before in the same test file.
+- A public session that sees a private key with `CKA_PRIVATE` false.
+- A token with few mechanisms or key sizes: no mechanism, count or size is
+  required. Contradictions in the sizes still fail.
+- A length query above the exact size (up to 1024 bytes).
+- A write-protected token. It is tested in read-only sessions.
+- ML-KEM to an AES key of 16 or 24 bytes that is refused. DES
+  `ECB_ENCRYPT_DATA` tests now give enough data.
+- A right AES-GCM-SIV output.
+- One pause of the machine or network in a timing check, or a few varying
+  answers in a padding oracle check. These checks now ask again.
+- A slow call in a probe: the limit is 60 seconds, less with a short
+  `--timeout`.
+- A busy but working mutex in the thread test.
+- A generated IV whose first value is zero.
+- A module that needs `CKA_VALUE_LEN` for a derived generic secret.
+- A module that needs `CKA_SUBJECT` for an X.509 import.
+- A module that keeps the data of `C_EncryptUpdate` in a short buffer.
+- `CKR_AEAD_DECRYPT_FAILED` for changed or short AEAD data.
+- A module that answers the length query of a forbidden `C_WrapKey` with
+  `CKR_OK` and refuses the real call.
+- A found object with a new handle, or a search that returns fewer objects
+  per call than asked for.
+- Small, slow or strict tokens: few sessions, one use per key, no random
+  generator, no AES-ECB, fixed PIN lengths, little room for keys.
+- Requests of the tests that were not valid, such as a missing mechanism
+  parameter or a wrong `CK_BBOOL` size.
+
+Now skipped, or no longer skipped:
+
+- Skipped: tests that need a missing `C_CreateObject`, `C_CopyObject`,
+  `C_DestroyObject`, `C_FindObjectsInit`, `C_SetAttributeValue` or another
+  optional function. Reports name each missing function once.
+- Skipped: `CKR_KEY_SIZE_RANGE` only for a size that the module does not
+  offer. Otherwise it is an xfail.
+- No longer an xfail: password-based key tests no longer ask for a key length
+  that the mechanism fixes, so many now check the key.
+- Skipped on a write-protected token: tests that need token objects, a
+  read/write session, a PIN change or `C_InitToken`. `doctor` and the reports
+  say so.
+- Skipped: tests that need `C_DigestKey`, `C_SignRecover` or `C_VerifyRecover`
+  on a module without it.
+- ML-DSA vectors with only `mu` use `CKM_ML_DSA_EXTERNAL_MU`, or are skipped
+  if it is not offered. Before, an empty message was signed.
+- No longer skipped: 135 NIST ML-DSA rows with only `mu`.
+- ML-DSA and RSA key generation signatures are verified on the host. If the
+  host cannot, a note says so.
+- Skipped: an operation whose capability flag is not advertised. This moves
+  many cases from xfail to skip, for example AES key wrap vectors.
+- Skipped: interface entries outside the selected function table.
+- Skipped: cases that compared nothing. This includes known-answer signing
+  for ECDSA and EdDSA.
+- Skipped: wrong-PIN tests on a token with a PIN reader
+  (`CKF_PROTECTED_AUTHENTICATION_PATH`), and login tests that need
+  `CKF_LOGIN_REQUIRED` on a token without it.
+- Skipped: tests of a random generator that the token does not have.
+- Skipped: missing and malformed parameter tests of SHA-3 and SHAKE key
+  derivation, which take no parameter.
+- No longer skipped: cipher tests with AES-CBC on a token without AES-ECB, or
+  with a key-size range that no AES key fits; tests whose key import is
+  refused, which now generate a key; login tests that stopped early; ECDSA
+  key generation without `CKM_ECDSA_SHA256`.
+
+Which tests run:
+
+- 19 lifecycle checks and three finalize-with-threads checks now run without
+  `--destructive`.
+- Some login tests now need `--destructive`: unknown or unusual user names,
+  a NULL PIN, and two empty user name tests.
+- The tests never guess the SO PIN from the user PIN. Without `--so-pin` or
+  `P11TEST_SO_PIN`, or with an empty one, SO tests skip and the run says so.
+- A default run sends one wrong user PIN. See "Wrong PINs that a run sends"
+  in `docs/commands.md`.
+- Totals rise: a skipped file is now counted once per case.
+
+### Changed reports and exit codes
+
+- A crash or early exit of the module is one crash in every isolation mode.
+- With `--isolation none`, a crash or `exit` now gives exit code 1 and a new
+  `results.json`. The command uses two processes; debuggers must follow them.
+- With `--isolation file` or `--stop-on-failure`, tests that did not run
+  after a crash are named in `unfinished_tests`.
+- With `--isolation auto`, a test that crashes or hangs in its file is always
+  `crashed` or `timeout`. `isolation_outcome` says what it did alone.
+- A resumed run keeps the names and counts of crashes. It exits 1 after a
+  crash, also when the crash does not happen again.
+- A crash or hang outside every test is counted.
+- A process killed from outside (`SIGKILL`, `SIGTERM`, often for lack of
+  memory) is `probe_incomplete`, not a crash of the module. It is still a
+  failure.
+- A module that exits while it is loaded or unloaded is `crashed`, with a
+  `results.json`.
+- A hang after the last test ends after twice `--timeout`, at least 60
+  seconds.
+- A test process that cannot finish a probe says where it stopped: a call that
+  did not return, a process that did not end, or a setup (`probe_incomplete`).
+- A crash that needs earlier calls in the same process is now found in the
+  HKDF vectors. A file at its crash limit runs the rest test by test when the
+  crashes do not repeat alone.
+- A module that refuses in one file what it accepted in another fails. This is
+  settled when all files are done, so it is the same with any number of
+  workers and in merged shards. `--stop-on-failure` does not stop for it.
+- Accepted wrong-key and forbidden starts now have a classification, so
+  `--expected-failures` can list them.
+- Refused key imports are counted in `provisioning.json`. Vector tests do not
+  send the same refused import for every vector.
+- Reports say which comparison a multi-part, X.509, inventory or digest smoke
+  test made.
+- A refused resume names the moved test files. The console says how many
+  files or tests never started.
+- Reports name the data commit that a run really used. `test` warns about
+  data of another commit than the pinned one.
+- `differential` refuses results resumed from an older state file. Run again
+  without `--resume`.
 
 ### Added
 
@@ -84,193 +329,6 @@ New checks. A module that passed before can fail or xfail them:
   the public key data of certificates.
 - Two live keys with the same handle.
 
-### Changed verdicts
-
-Many tests of 0.3.x skipped, passed or xfailed after any error code. Now they
-read the code:
-
-- A code that is neither standard nor vendor-defined is always a failure.
-- A vendor-defined code is a refusal of unknown meaning. The test tries
-  another way or is an xfail that names the code. It is never a skip. The
-  report counts these codes.
-- A test skips only after a code that means "not offered" or "not allowed".
-- A function that a token flag promises, but that is missing, is an xfail.
-- Where a request must be refused, `CKR_GENERAL_ERROR`, `CKR_DEVICE_ERROR`
-  and similar codes are an xfail.
-
-Now a failure:
-
-- `CKR_OK` for a NULL buffer that has a length, where the standard gives the
-  call no other meaning.
-- A search that returns the wrong object or misses one. A generated key or a
-  signature of the wrong size.
-- A public token object that is gone after `C_Logout`.
-- A wrong signature from `C_Sign`, or a valid one that `C_Verify` rejects, in
-  ML-DSA tests. An ECDSA signature that differs from RFC 6979 and does not
-  verify.
-- A wrong digest after `C_SessionCancel`.
-- A public key `CKA_VALUE` that holds private data or another public key.
-- A 32-byte AES key where `C_DecapsulateKey` accepted 16 or 24 bytes.
-- An output that the module leaves alone, or only ORs into, after `CKR_OK`.
-- A list count or output length that contradicts the size query.
-- A session handle that `C_OpenSession` did not write, or wrote only in part.
-- Wrong output of `C_EncryptUpdate` in any mode. More found objects than
-  `C_FindObjects` was asked for.
-- A wrong derived key (AES encrypt-data, HKDF, SHA-3, SHAKE, SP 800-108).
-- `CKR_OK` for an output buffer that is too small for the output.
-- An accepted wrong signature, MAC or changed data. RSA-OAEP decryption with
-  the wrong key that returns `CKR_OK`.
-- Changed data refused with an undefined code.
-- An IV used twice under one key, or changed fixed IV bits.
-- A wrong PIN that logs in. A login state that does not match the answer of
-  the login call.
-- A device or general error, or an undefined code, for a wrong PIN or a
-  destroyed key.
-- A token that reports a locked PIN and still accepts the right one.
-- `C_Finalize` returns success and the library stays initialized.
-- The security officer finds a private object of the user.
-- A token that declares no session limit and refuses a second session.
-- A module that accepted a request and later refuses the same one.
-- A vector case blocked by an operation that the module left active and
-  cannot cancel. The case then runs again on a new session.
-
-Now an expected failure (xfail):
-
-- A counter IV generator that starts again in a new operation. A repeat inside
-  one operation still fails.
-- A public key `CKA_VALUE` that holds only public data.
-- `CKR_OPERATION_ACTIVE` from `C_SessionCancel` with nothing to cancel.
-- A length query more than 1024 bytes above the size.
-- Room for fewer than two keys, where a test needs many.
-- A module lists a mechanism but cleanly refuses a step that a test only
-  needs on the way. A device error or a wrong result still fails.
-- `CKR_KEY_FUNCTION_NOT_PERMITTED` for a key that the module generated, if it
-  never accepted that use. It stays a failure for other keys.
-- A refused key import. The run prints how many imports were refused.
-- A refused multi-part update or start in the output-buffer checks.
-- A valid ML-KEM key or ciphertext that is refused.
-- A mechanism flag, key size or `CKF_RNG` flag that could not be confirmed.
-- Two operation starts that overlap on one session and are both accepted.
-- `CKR_FUNCTION_FAILED` for a wrong PIN or a destroyed key.
-- `CKR_PIN_LOCKED` for a wrong PIN when the right PIN still works.
-- A device, memory or general error as the refusal of changed data.
-
-No longer a failure:
-
-- A token with few mechanisms or key sizes: no mechanism, count or size is
-  required. Contradictions in the sizes still fail.
-- A length query above the exact size (up to 1024 bytes).
-- A write-protected token. It is tested in read-only sessions.
-- ML-KEM to an AES key of 16 or 24 bytes that is refused. DES
-  `ECB_ENCRYPT_DATA` tests now give enough data.
-- A right AES-GCM-SIV output.
-- One pause of the machine or network in a timing check, or a few varying
-  answers in a padding oracle check. These checks now ask again.
-- A slow call in a probe: the limit is 60 seconds, less with a short
-  `--timeout`.
-- A busy but working mutex in the thread test.
-- A generated IV whose first value is zero.
-- A module that needs `CKA_VALUE_LEN` for a derived generic secret.
-- A module that needs `CKA_SUBJECT` for an X.509 import.
-- A module that keeps the data of `C_EncryptUpdate` in a short buffer.
-- `CKR_AEAD_DECRYPT_FAILED` for changed or short AEAD data.
-- A module that answers the length query of a forbidden `C_WrapKey` with
-  `CKR_OK` and refuses the real call.
-- A found object with a new handle, or a search that returns fewer objects
-  per call than asked for.
-- Small, slow or strict tokens: few sessions, one use per key, no random
-  generator, no AES-ECB, fixed PIN lengths, little room for keys.
-- Requests of the tests that were not valid, such as a missing mechanism
-  parameter or a wrong `CK_BBOOL` size.
-
-Now skipped, or no longer skipped:
-
-- Skipped on a write-protected token: tests that need token objects, a
-  read/write session, a PIN change or `C_InitToken`. `doctor` and the reports
-  say so.
-- Skipped: tests that need `C_DigestKey`, `C_SignRecover` or `C_VerifyRecover`
-  on a module without it.
-- ML-DSA vectors with only `mu` use `CKM_ML_DSA_EXTERNAL_MU`, or are skipped
-  if it is not offered. Before, an empty message was signed.
-- No longer skipped: 135 NIST ML-DSA rows with only `mu`.
-- ML-DSA and RSA key generation signatures are verified on the host. If the
-  host cannot, a note says so.
-- Skipped: an operation whose capability flag is not advertised. This moves
-  many cases from xfail to skip, for example AES key wrap vectors.
-- Skipped: interface entries outside the selected function table.
-- Skipped: cases that compared nothing. This includes known-answer signing
-  for ECDSA and EdDSA.
-- Skipped: wrong-PIN tests on a token with a PIN reader
-  (`CKF_PROTECTED_AUTHENTICATION_PATH`), and login tests that need
-  `CKF_LOGIN_REQUIRED` on a token without it.
-- Skipped: tests of a random generator that the token does not have.
-- Skipped: missing and malformed parameter tests of SHA-3 and SHAKE key
-  derivation, which take no parameter.
-- No longer skipped: cipher tests with AES-CBC on a token without AES-ECB, or
-  with a key-size range that no AES key fits; tests whose key import is
-  refused, which now generate a key; login tests that stopped early; ECDSA
-  key generation without `CKM_ECDSA_SHA256`.
-
-Which tests run:
-
-- 19 lifecycle checks and three finalize-with-threads checks now run without
-  `--destructive`.
-- Some login tests now need `--destructive`: unknown or unusual user names,
-  a NULL PIN, and two empty user name tests.
-- The tests never guess the SO PIN from the user PIN. Without `--so-pin` or
-  `P11TEST_SO_PIN`, or with an empty one, SO tests skip and the run says so.
-- A default run sends one wrong user PIN. See "Wrong PINs that a run sends"
-  in `docs/commands.md`.
-- Totals rise: a skipped file is now counted once per case.
-
-### Changed reports and exit codes
-
-- A run that was cut short is `incomplete` in every report format. It can
-  now exit 1 where it exited 0. `unfinished_units` counts what is missing.
-- A crash or early exit of the module is one crash in every isolation mode.
-- With `--isolation none`, a crash or `exit` now gives exit code 1 and a new
-  `results.json`. The command uses two processes; debuggers must follow them.
-- With `--isolation file` or `--stop-on-failure`, tests that did not run
-  after a crash are named in `unfinished_tests`.
-- With `--isolation auto`, a test that crashes or hangs in its file is always
-  `crashed` or `timeout`. `isolation_outcome` says what it did alone.
-- A resumed run keeps the names and counts of crashes. It exits 1 after a
-  crash, also when the crash does not happen again.
-- A crash or hang outside every test is counted.
-- A module that exits while it is loaded or unloaded is `crashed`, with a
-  `results.json`.
-- A hang after the last test ends after twice `--timeout`, at least 60
-  seconds.
-- A test process that cannot finish a probe says where it stopped: a call that
-  did not return, a process that did not end, or a setup (`probe_incomplete`).
-- A crash that needs earlier calls in the same process is now found in the
-  HKDF vectors. A file at its crash limit runs the rest test by test when the
-  crashes do not repeat alone.
-- A module that refuses in one file what it accepted in another fails. This is
-  settled when all files are done, so it is the same with any number of
-  workers and in merged shards. `--stop-on-failure` does not stop for it.
-- With `--isolation none`, no matching test now exits 2 (0.3.5: 1).
-- A report that cannot be written ends the run with exit code 1 and says why.
-- `compare-results` also reports a failure or crash that moves to another test
-  of the same file.
-- `merge-shards` without `--plan` exits 1 if `report.jsonl` lacks results that
-  `results.json` counts.
-- `test --resume` with a broken or empty state file exits 2.
-- `pkcs11-check-report` exits 2 for an unreadable `--module-issues` file.
-- `compare-results` prints `INCOMPLETE` for an incomplete input.
-- Accepted wrong-key and forbidden starts now have a classification, so
-  `--expected-failures` can list them.
-- Refused key imports are counted in `provisioning.json`. Vector tests do not
-  send the same refused import for every vector.
-- Reports say which comparison a multi-part, X.509, inventory or digest smoke
-  test made.
-- A refused resume names the moved test files. The console says how many
-  files or tests never started.
-- Reports name the data commit that a run really used. `test` warns about
-  data of another commit than the pinned one.
-- `differential` refuses results resumed from an older state file. Run again
-  without `--resume`.
-
 ### Fixed
 
 - The PIN could appear in a traceback in the terminal and the reports.
@@ -282,9 +340,11 @@ Which tests run:
 - A module that changes the working directory, or `-m` with a bare file name,
   loaded or wrote the wrong file.
 - A write-protected token gave a setup error in almost every test.
-- A test that switched on the return-code trace left it on for the later tests
-  of the same process.
-  <!-- TODO: confirm when fix/vendor-code-refusals is final. -->
+- A return-code trace that a test switched on now ends with that test.
+- Mechanisms of a crashed or hung process were called "never invoked". They
+  are now `unknown`, and `coverage.json` names the lost processes.
+- `pkcs11-check-report profile` names the tests that a crash or timeout ended.
+- `doctor` and `info` name the call or the field that is wrong.
 - HKDF vectors run in one process and are much faster.
 - Runs with many expected failures are faster. Two files with about 1000 of
   them needed 13 and 25 seconds of CPU instead of 90 and 177.
@@ -333,6 +393,9 @@ Which tests run:
 - Make new shard plans and start new runs after the upgrade.
 - Compared with 0.3.x, many verdicts move because tests now read return
   codes. Check "Changed verdicts" before you call a move a regression.
+- Correct wrong settings, and check for the six isolation variables above.
+- If your CI runs `compare-results`, review the first comparison and then take
+  a new baseline.
 - To run all login tests, add `--destructive` on a disposable token, and set
   the SO PIN.
 
@@ -344,10 +407,11 @@ Which tests run:
 - With many workers on a cold plan, the placement can be uneven.
 - A crash and its confirmation run are counted separately.
 - On a token with one session, tests that need two at once are skipped.
-<!-- TODO: confirm the next item with the final runs. -->
-- Full runs were compared with 0.3.5 on SoftHSM2 2.7.0, Kryoptic, NSS
-  3.129, openCryptoki 3.27 and FreeHSM: every case 0.3.5 recorded is
-  still recorded. Other modules, and real hardware, were not tried.
+- An early 0.4.0 build was compared with 0.3.5 by full runs on a few software
+  modules: no test case was lost, except one that crashed the module in both.
+  Later changes were not compared this way, and real hardware was not tried.
+- Without a PIN, a few tests that run in a process of their own report an
+  xfail, not a skip.
 
 ## [0.3.17] - 2026-12-16
 
