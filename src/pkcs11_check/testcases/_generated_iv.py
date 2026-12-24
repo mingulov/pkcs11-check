@@ -274,19 +274,32 @@ def _no_import(function: str, code: str) -> None:
 def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
     """An AES-256 key, and its value where it is known.
 
-    Imported, or generated where the module refuses that. A token that has only sensitive keys
-    still gets the check: the outputs show a repeat without the value.
+    A token that has only sensitive keys still gets the check: the outputs show a repeat
+    without the value.
     """
     attrs: dict[Any, Any] = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
     purpose = f"{case.name} generated-IV key"
+    return key_with_value(
+        rs,
+        CKK_AES,
+        attrs,
+        purpose,
+        lambda: gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose=purpose),
+    )
+
+
+def key_with_value(
+    rs: Any, key_type: int, attrs: dict[Any, Any], purpose: str, hidden_key: Callable[[], int]
+) -> tuple[int, bytes | None]:
+    """A 32-byte key and its value: imported, else generated and read, else ``hidden_key``."""
     ask_readable = False
     try:
         return secret_key_with_known_value(
             rs,
             lambda: import_secret_key_negotiated(
-                rs, CKK_AES, KEY_VALUE, attrs=attrs, purpose=purpose, on_unsupported=_no_import
+                rs, key_type, KEY_VALUE, attrs=attrs, purpose=purpose, on_unsupported=_no_import
             ),
-            key_type=CKK_AES,
+            key_type=key_type,
             value=KEY_VALUE,
             attrs=attrs,
         )
@@ -296,10 +309,10 @@ def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
         if not import_refused(exc):
             raise  # otherwise a readable generated key was refused too
     if ask_readable:
-        made = readable_key(rs, key_type=CKK_AES, size=32, attrs=attrs)
+        made = readable_key(rs, key_type=key_type, size=32, attrs=attrs)
         if made is not None:
             return made
-    return gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose=purpose), None
+    return hidden_key(), None
 
 
 def _encrypt(
