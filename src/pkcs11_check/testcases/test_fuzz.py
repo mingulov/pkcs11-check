@@ -60,6 +60,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -203,20 +204,21 @@ def _verify_or_xfail(
     raise
 
 
-def _import_hmac_key_or_xfail(rs: Any, key_bytes: bytes) -> int:
+def _import_hmac_key_or_xfail(rs: Any, key_bytes: bytes) -> tuple[int, bytes]:
     _require_mechanism(rs, "SHA256_HMAC")
     try:
-        return import_secret_key(
-            rs.raw,
-            rs.sh,
-            CKK_SHA256_HMAC,
-            key_bytes,
-            attrs={
-                CKA_SIGN: True,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-                CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
-            },
+        attrs = {
+            CKA_SIGN: True,
+            CKA_TOKEN: False,
+            CKA_SENSITIVE: False,
+            CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
+        }
+        return secret_key_with_known_value(
+            rs,
+            lambda: import_secret_key(rs.raw, rs.sh, CKK_SHA256_HMAC, key_bytes, attrs=attrs),
+            key_type=CKK_SHA256_HMAC,
+            value=key_bytes,
+            attrs=attrs,
         )
     except AssertionError as exc:
         xfail_if_known_ckr(
@@ -345,7 +347,7 @@ class TestHMACFuzz:
         """HMAC-SHA256 via PKCS#11 matches Python hmac for random inputs."""
         rs = p11_raw_session
         key_bytes = bytes(range(32))
-        p11_key = _import_hmac_key_or_xfail(rs, key_bytes)
+        p11_key, key_bytes = _import_hmac_key_or_xfail(rs, key_bytes)
         try:
             p11_mac = _sign_or_xfail(rs, p11_key, CKM_SHA256_HMAC, "SHA256_HMAC", data)
             expected = hmac_mod.new(key_bytes, data, hashlib.sha256).digest()
@@ -359,7 +361,7 @@ class TestHMACFuzz:
         """HMAC-SHA256 with same key and data always produces same MAC."""
         rs = p11_raw_session
         key_bytes = bytes(range(32))
-        p11_key = _import_hmac_key_or_xfail(rs, key_bytes)
+        p11_key, key_bytes = _import_hmac_key_or_xfail(rs, key_bytes)
         try:
             mac1 = _sign_or_xfail(rs, p11_key, CKM_SHA256_HMAC, "SHA256_HMAC", data)
             mac2 = _sign_or_xfail(rs, p11_key, CKM_SHA256_HMAC, "SHA256_HMAC", data)

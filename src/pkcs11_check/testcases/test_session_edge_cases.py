@@ -57,6 +57,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKU_USER,
 )
+from pkcs11_check.testcases._further_session import check_session_count_refusal, open_in_place
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -706,9 +707,13 @@ class TestStaleSessionHandles:
         pin_bytes = get_pin_bytes(p11_config)
 
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         if pin_bytes is not None:
-            login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
+            try:
+                login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
+            except BaseException:
+                close_session_quietly(rs.raw, test_sh)
+                raise
 
         # Prove the session closed: the stale premise below is only valid on
         # an explicit CKR_OK (v3.2 S5.1.2 invalid-before-invocation).
@@ -734,9 +739,13 @@ class TestStaleSessionHandles:
         pin_bytes = get_pin_bytes(p11_config)
 
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         if pin_bytes is not None:
-            login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
+            try:
+                login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
+            except BaseException:
+                close_session_quietly(rs.raw, test_sh)
+                raise
 
         # Prove the session closed: the stale premise below is only valid on
         # an explicit CKR_OK (v3.2 S5.1.2 invalid-before-invocation).
@@ -797,9 +806,13 @@ class TestActiveSearchInvalidation:
         pin_bytes = get_pin_bytes(p11_config)
 
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         if pin_bytes is not None:
-            login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
+            try:
+                login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
+            except BaseException:
+                close_session_quietly(rs.raw, test_sh)
+                raise
 
         label = _SEARCH_CLOSE_LABEL
         tmpl = template_from_dict({CKA_LABEL: _STALE_SEARCH_LABEL})
@@ -859,9 +872,13 @@ class TestActiveSearchInvalidation:
         pin_bytes = get_pin_bytes(p11_config)
 
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         if pin_bytes is not None:
-            login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
+            try:
+                login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
+            except BaseException:
+                close_session_quietly(rs.raw, test_sh)
+                raise
 
         label = _SEARCH_CLOSE_ALL_LABEL
         tmpl = template_from_dict({CKA_LABEL: _STALE_SEARCH_LABEL})
@@ -951,7 +968,7 @@ class TestActiveSearchInvalidation:
         label = _SEARCH_REUSE_LABEL
         search_label = f"{_SEARCH_REUSE_OBJECT_LABEL}-{uuid.uuid4().hex[:8]}"
         capacity = _STALE_SEARCH_MAX_OBJECTS
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s1 = open_in_place(rs, flags, opener=raw_open_session)
         s1_live = True
         key: int | None = None
         staged = 0
@@ -1257,15 +1274,22 @@ class TestCloseAllSessions:
         new_sh = 0
         pending: _CloseAllPending | None = None
         try:
-            s1 = raw_open_session(rs.raw, rs.slot_id, flags)
+            s1 = open_in_place(rs, flags, opener=raw_open_session)
+            aux.append(s1)
             if pin_bytes is not None:
                 login_user(rs.raw, s1, CKU_USER, pin_bytes)
-            aux.append(s1)
 
-            # Open more sessions
+            # Open more sessions, as many as the token allows.
             for _ in range(3):
-                aux.append(raw_open_session(rs.raw, rs.slot_id, flags))
-            old_handles = [rs.sh, *aux]
+                try:
+                    aux.append(raw_open_session(rs.raw, rs.slot_id, flags))
+                except CkrAssertionError as exc:
+                    if exc.rv != CKR_SESSION_COUNT:
+                        raise
+                    held = len({rs.sh, *aux})
+                    check_session_count_refusal(rs.raw, rs.slot_id, flags=flags, held=held)
+                    break
+            old_handles = list(dict.fromkeys([rs.sh, *aux]))
 
             # Generate a session key in s1 with the unique exact label.
             gen_aes_key_or_xfail(
@@ -1431,6 +1455,7 @@ class TestCKNotifyCallback:
             CKF_RW_SESSION,
             CKF_SERIAL_SESSION,
             CKR_OK,
+            CKR_SESSION_COUNT,
         )
 
         rs = p11_raw_session
@@ -1446,6 +1471,8 @@ class TestCKNotifyCallback:
             assert "SESSION_COUNT" in ckr or "PARALLEL" in ckr, (
                 f"C_OpenSession with null CK_NOTIFY failed unexpectedly: {ckr}"
             )
+            if rv == CKR_SESSION_COUNT:
+                check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
 
     @pytest.mark.parametrize(
         "matrix_case",
@@ -1490,6 +1517,7 @@ class TestCKNotifyCallback:
             # IS set, so CKR_SESSION_PARALLEL_NOT_SUPPORTED (or any other RV)
             # is a real flag-handling bug, not a limit.
             if rv == CKR_SESSION_COUNT:
+                check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
                 return
             fail_as(
                 "wrong_result",

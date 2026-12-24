@@ -329,6 +329,25 @@ def _attach_compliance_notes_to_report(item: pytest.Item, report: Any) -> None:
         _append_missing_compliance_notes(user_properties, notes)
 
 
+def basic_types(value: Any) -> Any:
+    """``value`` with numbers and text of the basic types only.
+
+    Named constants such as ``CKR_OK`` are a subclass of int, which pytest-xdist cannot send:
+    one of them in a report ends the whole run.
+    """
+    if isinstance(value, dict):
+        return {basic_types(key): basic_types(each) for key, each in value.items()}
+    if isinstance(value, list):
+        return [basic_types(each) for each in value]
+    if isinstance(value, tuple):
+        return tuple(basic_types(each) for each in value)
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return int(value)
+    return value
+
+
 def _attach_check_evidence_to_report(item: pytest.Item, report: Any) -> None:
     """Attach what the test recorded in this phase about its own checks."""
     from pkcs11_check.check_evidence import PROPERTY, take_evidence

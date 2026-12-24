@@ -56,6 +56,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail
+from pkcs11_check.testcases._generated_key import readable_instead, secret_key_with_known_value
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
@@ -105,9 +106,20 @@ class TestAESCrossVerify:
         rs = p11_raw_session
         _require_mechanisms(rs, "AES_ECB")
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_ECB),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={
+                CKA_ENCRYPT: True,
+                CKA_DECRYPT: True,
+                CKA_TOKEN: False,
+                CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
+            },
+        )
         plaintext = b"cross-verify AES"  # exactly 16 bytes
 
-        p11_key = _import_aes_key_raw(rs, key_bytes, CKM_AES_ECB)
         try:
             try:
                 p11_ct = encrypt_single(rs.raw, rs.sh, p11_key, CKM_AES_ECB, plaintext)
@@ -128,9 +140,20 @@ class TestAESCrossVerify:
         rs = p11_raw_session
         _require_mechanisms(rs, "AES_ECB")
         key_bytes = bytes(16)
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_ECB),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={
+                CKA_ENCRYPT: True,
+                CKA_DECRYPT: True,
+                CKA_TOKEN: False,
+                CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
+            },
+        )
         plaintext = b"128-bit AES key!"
 
-        p11_key = _import_aes_key_raw(rs, key_bytes, CKM_AES_ECB)
         try:
             try:
                 p11_ct = encrypt_single(rs.raw, rs.sh, p11_key, CKM_AES_ECB, plaintext)
@@ -151,6 +174,18 @@ class TestAESCrossVerify:
         rs = p11_raw_session
         _require_mechanisms(rs, "AES_ECB")
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_ECB),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={
+                CKA_ENCRYPT: True,
+                CKA_DECRYPT: True,
+                CKA_TOKEN: False,
+                CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
+            },
+        )
         plaintext = b"decrypt-xverify!"
 
         # Intentional CKM_AES_ECB reference vector for PKCS#11 interoperability.
@@ -158,7 +193,6 @@ class TestAESCrossVerify:
         enc = cipher.encryptor()
         ciphertext = enc.update(plaintext) + enc.finalize()
 
-        p11_key = _import_aes_key_raw(rs, key_bytes, CKM_AES_ECB)
         try:
             try:
                 p11_pt = decrypt_single(rs.raw, rs.sh, p11_key, CKM_AES_ECB, ciphertext)
@@ -173,9 +207,20 @@ class TestAESCrossVerify:
         rs = p11_raw_session
         _require_mechanisms(rs, "AES_ECB")
         key_bytes = bytes(range(32))
+        p11_key, key_bytes = secret_key_with_known_value(
+            rs,
+            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_ECB),
+            key_type=CKK_AES,
+            value=key_bytes,
+            attrs={
+                CKA_ENCRYPT: True,
+                CKA_DECRYPT: True,
+                CKA_TOKEN: False,
+                CKA_ALLOWED_MECHANISMS: [CKM_AES_ECB],
+            },
+        )
         plaintext = b"A" * 64  # 4 blocks
 
-        p11_key = _import_aes_key_raw(rs, key_bytes, CKM_AES_ECB)
         try:
             try:
                 p11_ct = encrypt_single(rs.raw, rs.sh, p11_key, CKM_AES_ECB, plaintext)
@@ -399,6 +444,7 @@ class TestHMACCrossVerify:
 
         # Try SHA256_HMAC key type first, fall back to GENERIC_SECRET
         p11_key = 0
+        refusal: AssertionError | None = None
         for key_type in (CKK_SHA256_HMAC, CKK_GENERIC_SECRET):
             try:
                 p11_key = import_secret_key(
@@ -424,8 +470,26 @@ class TestHMACCrossVerify:
                         CKR_TEMPLATE_INCONSISTENT,
                     },
                 ):
+                    refusal = exc
                     continue
                 raise
+        if p11_key == 0 and refusal is not None:
+            for key_type in (CKK_SHA256_HMAC, CKK_GENERIC_SECRET):
+                made = readable_instead(
+                    rs,
+                    refusal,
+                    key_type=key_type,
+                    size=len(key_bytes),
+                    attrs={
+                        CKA_SIGN: True,
+                        CKA_VERIFY: True,
+                        CKA_TOKEN: False,
+                        CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC],
+                    },
+                )
+                if made is not None:
+                    p11_key, key_bytes = made
+                    break
         if p11_key == 0:
             pytest.skip("Cannot create HMAC key")
 
@@ -448,15 +512,25 @@ class TestHMACCrossVerify:
         key_bytes = bytes(range(20))
 
         try:
-            p11_key = import_secret_key(
-                rs.raw,
-                rs.sh,
-                CKK_SHA_1_HMAC,
-                key_bytes,
+            p11_key, key_bytes = secret_key_with_known_value(
+                rs,
+                lambda: import_secret_key(
+                    rs.raw,
+                    rs.sh,
+                    CKK_SHA_1_HMAC,
+                    key_bytes,
+                    attrs={
+                        CKA_SIGN: True,
+                        CKA_TOKEN: False,
+                        CKA_SENSITIVE: False,
+                        CKA_ALLOWED_MECHANISMS: [CKM_SHA_1_HMAC],
+                    },
+                ),
+                key_type=CKK_SHA_1_HMAC,
+                value=key_bytes,
                 attrs={
                     CKA_SIGN: True,
                     CKA_TOKEN: False,
-                    CKA_SENSITIVE: False,
                     CKA_ALLOWED_MECHANISMS: [CKM_SHA_1_HMAC],
                 },
             )

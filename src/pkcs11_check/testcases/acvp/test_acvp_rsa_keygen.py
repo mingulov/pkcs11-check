@@ -27,7 +27,7 @@ Note: FIPS 186-4/5 require specific prime generation methods (B.3.2, B.3.4,
 provable primes, probable primes). PKCS#11 implementations may vary in
 compliance with these specific methods.
 
-Requires: scripts/fetch-optional-data.sh acvp
+Requires: pkcs11-check fetch-data acvp
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ pytestmark = [pytest.mark.kat, pytest.mark.acvp]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
-        "ACVP vectors not cloned (run: scripts/fetch-optional-data.sh acvp)",
+        "ACVP vectors not cloned (run: pkcs11-check fetch-data acvp)",
         allow_module_level=True,
     )
 

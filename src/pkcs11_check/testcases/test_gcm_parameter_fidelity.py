@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._param_fidelity import build_gcm_fidelity, classify_fidelity
 from pkcs11_check.testcases.conftest import is_known_error
@@ -62,12 +63,13 @@ class TestGcmParameterFidelity:
         key = 0
         try:
             try:
-                key = import_secret_key(
-                    rs.raw,
-                    rs.sh,
-                    CKK_AES,
-                    _AES_KEY,
-                    attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True},
+                attrs = {CKA_ENCRYPT: True, CKA_DECRYPT: True}
+                key, value = secret_key_with_known_value(
+                    rs,
+                    lambda: import_secret_key(rs.raw, rs.sh, CKK_AES, _AES_KEY, attrs=attrs),
+                    key_type=CKK_AES,
+                    value=_AES_KEY,
+                    attrs=attrs,
                 )
             except CkrAssertionError as exc:
                 if is_known_error(exc, _GCM_REFUSED):
@@ -107,9 +109,7 @@ class TestGcmParameterFidelity:
                         summary=not_operational_reason(label, f"GCM tag_bits=96 refused: {exc}"),
                     )
                 raise
-            result = build_gcm_fidelity(
-                _AES_KEY, _NONCE, _AAD, _PLAINTEXT, out, requested_tag_bits=96
-            )
+            result = build_gcm_fidelity(value, _NONCE, _AAD, _PLAINTEXT, out, requested_tag_bits=96)
             classify_fidelity(result, label=label, operation="C_Encrypt", mechanism="CKM_AES_GCM")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

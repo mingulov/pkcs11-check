@@ -19,6 +19,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import CKA_ENCRYPT, CKA_KEY_TYPE, CKA_TOKEN, CKA_VALUE, CKK_AES
 from pkcs11_check.testcases import (
+    _block_cipher,
     test_buffers,
     test_encrypt,
     test_errors,
@@ -243,7 +244,9 @@ def test_sign_missing_dsa_domain_params_blocks_keypair_gen_and_cleans_up(
     monkeypatch.setattr(test_sign, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
     raw = _RawDSAParamGen()
-    session = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
+    session = SimpleNamespace(
+        raw=raw, sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=lambda *_a: True
+    )
     test_sign.TestDSASignature().test_dsa_generate_and_sign(session)
 
     # all three domain-parameter attributes were resolved independently before the
@@ -274,8 +277,8 @@ def test_stateful_missing_key_type_on_one_key_continues_independent_work(
 
     monkeypatch.setattr(test_stateful, "require_operational_aes_keygen", lambda _rs: None)
     monkeypatch.setattr(test_stateful, "_gen_stateful_aes_key", lambda *_a, **_k: next(handles))
-    monkeypatch.setattr(test_stateful, "encrypt_single", lambda _raw, _sh, _key, _mech, pt: pt)
-    monkeypatch.setattr(test_stateful, "decrypt_single", lambda _raw, _sh, _key, _mech, ct: ct)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *a, **_p: a[4])
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *a, **_p: a[4])
     monkeypatch.setattr(test_stateful, "digest_single", lambda _raw, _sh, _mech, _data: bytes(32))
 
     def _fake_read_attributes(_raw: Any, _sh: Any, handle: int, _attrs: Any) -> dict[Any, Any]:
@@ -287,7 +290,9 @@ def test_stateful_missing_key_type_on_one_key_continues_independent_work(
     monkeypatch.setattr(test_stateful, "read_attributes", _fake_read_attributes)
     monkeypatch.setattr(test_stateful, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
-    session = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda *_a: True)
+    session = SimpleNamespace(
+        raw=object(), sh=1, has_mechanism=lambda *_a: True, has_mechanism_flag=lambda *_a: True
+    )
     # No exception: the CKA_KEY_TYPE loop, the encrypt/decrypt continuation,
     # and the digest check all ran to completion.
     test_stateful.test_generate_use_destroy_cycle(session)

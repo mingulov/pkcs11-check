@@ -14,6 +14,9 @@ import pytest
 
 from pkcs11_check.raw.types_std import (
     _CK_ULONG_MAX,
+    CKA_KEY_TYPE,
+    CKK_AES,
+    CKK_GENERIC_SECRET,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
@@ -27,6 +30,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import AES_KEY, require_import
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
@@ -74,6 +78,7 @@ class TestCreateObjectSecretKeyValueLen:
         p11_config: Any,
         key_type_name: str,
         include_value: bool,
+        request: pytest.FixtureRequest,
     ) -> None:
         """A bad secret-key import template must reject cleanly or tear down cleanly."""
         result = run_probe(
@@ -110,6 +115,10 @@ class TestCreateObjectSecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        key_type = CKK_AES if key_type_name == "CKK_AES" else CKK_GENERIC_SECRET
+        well_formed = {**AES_KEY, CKA_KEY_TYPE: key_type}
+        rv = _parse_prefixed_int(result.stdout, "TARGET_RV:")
+        require_import(request, rv, well_formed, key_type_name)
 
 
 class TestExistingSecretKeyValueLen:

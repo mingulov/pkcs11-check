@@ -4,13 +4,13 @@ Design: ws docs/superpowers/specs/2026-07-17-so-login-cka-trusted-design.md (roa
 
 Lockout policy (two-tier):
 
+- No SO login is sent without a configured SO PIN (--p11-so-pin /
+  P11TEST_SO_PIN): the user PIN is never tried as SO PIN, a wrong try can lock
+  the SO PIN for good.
 - ANY SO login attempt is refused (skip) when CKF_SO_PIN_FINAL_TRY or
   CKF_SO_PIN_LOCKED is set in CK_TOKEN_INFO.flags.
-- The user-PIN-as-SO-PIN *guess* is additionally refused when
-  CKF_SO_PIN_COUNT_LOW is set; an explicitly configured SO PIN
-  (--p11-so-pin / P11TEST_SO_PIN) still proceeds (the operator vouches for it).
-- ``require_pristine=True`` (deliberate wrong-PIN probes) refuses on any of the
-  three counter flags, even with an explicit SO PIN.
+- ``require_pristine=True`` (deliberate wrong-PIN probes) also refuses on
+  CKF_SO_PIN_COUNT_LOW.
 - After one CKR_PIN_INCORRECT the failure is cached for the rest of this
   subprocess, so a wrong PIN is attempted at most once per isolated test file
   (each wrong attempt burns one SO retry-counter step on a real token).
@@ -32,6 +32,7 @@ from pkcs11_check.raw.bootstrap import close_session_quietly, login_user
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_SESSION_INFO,
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
     CKF_RW_SESSION,
@@ -39,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKF_SO_PIN_COUNT_LOW,
     CKF_SO_PIN_FINAL_TRY,
     CKF_SO_PIN_LOCKED,
+    CKF_USER_PIN_COUNT_LOW,
     CKF_USER_PIN_FINAL_TRY,
     CKF_USER_PIN_LOCKED,
     CKR_OK,
@@ -51,29 +53,30 @@ from pkcs11_check.raw.types_std import (
     CKU_SO,
     CKU_USER,
 )
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 
 # Per-subprocess cache: once the resolved SO PIN was rejected with
 # CKR_PIN_INCORRECT, no further SO login is attempted in this process.
 _SO_PIN_REJECTED = False
 
+NO_SO_PIN = (
+    "No SO PIN configured (P11TEST_SO_PIN or --so-pin); the user PIN is not tried as SO PIN, "
+    "a wrong try can lock the SO PIN"
+)
+
 
 def resolve_so_pin(p11_config: Any) -> tuple[bytes | None, bool]:
-    """Resolve the SO PIN as ``(pin_bytes, explicit)``.
+    """Resolve the SO PIN as ``(pin_bytes, explicit)``; ``(None, False)`` when not configured.
 
-    ``explicit=True``: ``so_pin`` was configured (--p11-so-pin / P11TEST_SO_PIN
-    / TOML). ``explicit=False``: fallback guess reusing the user PIN
-    (historical behavior). ``(None, False)``: no PIN of either kind.
+    There is no guess: an SO PIN that is not configured is not sent. An empty one means
+    "not configured", as for the user PIN.
     """
     so_pin = getattr(p11_config, "so_pin", None)
-    if so_pin is not None:
-        value = so_pin.get_secret_value() if hasattr(so_pin, "get_secret_value") else str(so_pin)
-        return value.encode("utf-8"), True
-    pin = getattr(p11_config, "pin", None)
-    if pin is None:
+    if so_pin is None:
         return None, False
-    value = pin.get_secret_value() if hasattr(pin, "get_secret_value") else str(pin)
-    return value.encode("utf-8"), False
+    value = so_pin.get_secret_value() if hasattr(so_pin, "get_secret_value") else str(so_pin)
+    return (value.encode("utf-8"), True) if value else (None, False)
 
 
 def guard_so_lockout(
@@ -98,14 +101,14 @@ def guard_so_lockout(
             "refusing any SO login attempt"
         )
     if flags & CKF_SO_PIN_COUNT_LOW and (require_pristine or not explicit):
-        pytest.skip(
-            "SO PIN retry counter low (CKF_SO_PIN_COUNT_LOW); refusing to spend "
-            "an attempt without an explicitly configured SO PIN"
-        )
+        pytest.skip("SO PIN retry counter low (CKF_SO_PIN_COUNT_LOW); refusing to spend an attempt")
 
 
-def guard_user_lockout(rs: Any, p11_config: Any) -> None:
+def guard_user_lockout(rs: Any, p11_config: Any, *, require_pristine: bool = False) -> None:
     """Skip a deliberate wrong user PIN that would lock the PIN, or meets a locked one.
+
+    ``require_pristine``: also skip on CKF_USER_PIN_COUNT_LOW. After a good login, which
+    the caller has done, it says that the token did not reset the counter.
 
     A locked PIN is proven with the right one, which costs no try: if that logs in, the
     token claims something that is not true, and this must not hide what a wrong PIN does.
@@ -143,6 +146,11 @@ def guard_user_lockout(rs: Any, p11_config: Any) -> None:
             )
     if before & CKF_USER_PIN_FINAL_TRY:
         pytest.skip("the user PIN has one try left; not spending it on a wrong PIN")
+    if require_pristine and before & CKF_USER_PIN_COUNT_LOW:
+        pytest.skip(
+            "CKF_USER_PIN_COUNT_LOW is set after a good login: the token did not reset its "
+            "counter; not spending a try"
+        )
 
 
 def skip_if_so_pin_rejected(rv: int, *, explicit: bool) -> None:
@@ -158,30 +166,52 @@ def skip_if_so_pin_rejected(rv: int, *, explicit: bool) -> None:
         pytest.skip("SO PIN differs from user PIN on this module")
 
 
+def _session_of_the_test(rs: Any, *, rw: bool) -> int:
+    """The session of the test, for an SO login where the token has no other; or skip."""
+    sh = getattr(rs, "sh", None)
+    info = CK_SESSION_INFO()
+    if (
+        rw
+        and sh is not None
+        and rs.raw.C_GetSessionInfo(sh, byref(info)) == CKR_OK
+        and info.flags & CKF_RW_SESSION
+    ):
+        return int(sh)
+    pytest.skip("no further session for the security officer login")
+
+
 @contextmanager
 def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
     """Open a session and authenticate as CKU_SO; logout + close on exit.
 
-    Skips (never fails) on: no PIN configured, no further session, lockout-gate refusal, SO PIN
+    Where the token has no further session, the read/write session of the test (``rs.sh``)
+    serves: it is logged out first and after the block, as the user is in any case, and it
+    is not closed.
+
+    Skips (never fails) on: no PIN configured, no session that can serve, lockout gate, SO PIN
     rejected (cached process-wide), another user already logged in. A token with no
     SO user (CKR_USER_TYPE_INVALID) xfails. Any other non-OK C_Login CK_RV is a
     real finding and propagates via expect_rv.
     """
     pin_bytes, explicit = resolve_so_pin(p11_config)
     if pin_bytes is None:
-        pytest.skip("No PIN configured")
+        pytest.skip(NO_SO_PIN)
     guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
     flags = CKF_SERIAL_SESSION | (CKF_RW_SESSION if rw else 0)
     # Clear any stale token-level login so C_Login(CKU_SO) starts from a known state.
+    own = False
     try:
         pre_sh = raw_open_session(rs.raw, rs.slot_id, flags)
     except CkrAssertionError as exc:
-        if exc.rv == CKR_SESSION_COUNT:
-            pytest.skip("no further session for the security officer login")
-        raise
-    rs.raw.C_Logout(pre_sh)
-    close_session_quietly(rs.raw, pre_sh)
-    sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        if exc.rv != CKR_SESSION_COUNT:
+            raise
+        check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
+        own, sh = True, _session_of_the_test(rs, rw=rw)
+        rs.raw.C_Logout(sh)
+    else:
+        rs.raw.C_Logout(pre_sh)
+        close_session_quietly(rs.raw, pre_sh)
+        sh = raw_open_session(rs.raw, rs.slot_id, flags)
     try:
         pin_buf = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
         rv = rs.raw.C_Login(sh, CKU_SO, pin_buf, len(pin_bytes))
@@ -201,4 +231,5 @@ def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
         yield sh
     finally:
         rs.raw.C_Logout(sh)
-        close_session_quietly(rs.raw, sh)
+        if not own:
+            close_session_quietly(rs.raw, sh)

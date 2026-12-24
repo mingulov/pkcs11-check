@@ -93,6 +93,13 @@ from pkcs11_check.testcases._ec_export import (
 )
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
+from pkcs11_check.testcases._well_formed import (
+    AES_KEY,
+    DATA_OBJECT,
+    RSA_PUBLIC_KEY,
+    judge_valid_request,
+    require_import,
+)
 from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_bool_attr_overlong,
     make_ulong_attr_with_length,
@@ -166,6 +173,7 @@ class TestOperationPermissionBoolOverlong:
             TEMPLATE_ERRORS,
             label=(f"C_CreateObject with CK_ULONG-sized {ckr_name(attr_type)} boolean attribute"),
         )
+        require_import(rs, rv, DATA_OBJECT, "data object")
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +223,7 @@ class TestSensitivityBoolOverlong:
             TEMPLATE_ERRORS,
             label=(f"C_CreateObject with CK_ULONG-sized {ckr_name(attr_type)} boolean attribute"),
         )
+        require_import(rs, rv, DATA_OBJECT, "data object")
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +331,7 @@ class TestRsaPublicKeyAttrOverlong:
             TEMPLATE_ERRORS,
             label=(f"C_CreateObject with wildly oversized CKA_{attr_name.upper()} bytes attribute"),
         )
+        require_import(rs, rv, RSA_PUBLIC_KEY, "RSA public key")
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +431,7 @@ class TestWildOversizedAttrInCreate:
             TEMPLATE_ERRORS,
             label="C_CreateObject with wildly oversized CKA_ENCRYPT bool attribute",
         )
+        require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_wild_oversized_ulong_attr(self, p11_raw_session: Any) -> None:
         """CKA_VALUE_LEN ulong with ulValueLen=0xFFFFFFFF must reject cleanly."""
@@ -446,6 +457,7 @@ class TestWildOversizedAttrInCreate:
             TEMPLATE_ERRORS,
             label="C_CreateObject with wildly oversized CKA_VALUE_LEN ulong attribute",
         )
+        require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
 
 
 # ---------------------------------------------------------------------------
@@ -467,8 +479,8 @@ class TestBoolOverlongInUnwrapCopy:
         src_h = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, base.ptr, base.count, byref(src_h))
         if rv != CKR_OK:
-            classify_negative_rv(rv, TEMPLATE_ERRORS, label="C_CreateObject DATA setup")
-            return
+            # Nothing is wrong with this template, so its refusal is not the one looked for.
+            judge_valid_request(rv, "import of a data object to copy", "C_CreateObject")
         try:
             new_attrs = template(attr_bool(CKA_ENCRYPT, False))
             # new_attrs has a single attribute (CKA_ENCRYPT) at slot 0; corrupt that.
@@ -834,3 +846,19 @@ class TestRsaPrivatePartOversize:
                 f" CKA_{attr_name.upper()} ulValueLen"
             ),
         )
+        well_formed = {
+            CKA_CLASS: CKO_PRIVATE_KEY,
+            CKA_KEY_TYPE: CKK_RSA,
+            CKA_TOKEN: False,
+            CKA_SENSITIVE: False,
+            CKA_EXTRACTABLE: True,
+            CKA_MODULUS: k["n"],
+            CKA_PUBLIC_EXPONENT: k["e"],
+            CKA_PRIVATE_EXPONENT: k["d"],
+            CKA_PRIME_1: k["p"],
+            CKA_PRIME_2: k["q"],
+            CKA_EXPONENT_1: k["dmp1"],
+            CKA_EXPONENT_2: k["dmq1"],
+            CKA_COEFFICIENT: k["iqmp"],
+        }
+        require_import(rs, rv, well_formed, "RSA private key")

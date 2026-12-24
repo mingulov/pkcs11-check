@@ -21,7 +21,9 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
+    CKS_RW_USER_FUNCTIONS,
 )
+from pkcs11_check.testcases import _login_state
 from pkcs11_check.testcases import test_v30_session as tv
 from tests._skip_assert import assert_skips
 
@@ -31,7 +33,11 @@ class _Cfg:
 
 
 def _session_with_login_user() -> SimpleNamespace:
-    raw = SimpleNamespace(available_function_names=lambda: ["C_LoginUser", "C_Login"])
+    raw = SimpleNamespace(
+        available_function_names=lambda: ["C_LoginUser", "C_Login"],
+        C_Logout=lambda _sh: int(CKR_OK),
+        C_GetTokenInfo=lambda *_a: int(CKR_FUNCTION_NOT_SUPPORTED),
+    )
     return SimpleNamespace(raw=raw, sh=1, slot_id=0)
 
 
@@ -53,12 +59,20 @@ def test_login_user_undefined_ckr_is_hard_failure(monkeypatch: pytest.MonkeyPatc
         )
 
 
-def test_login_user_already_logged_in_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_login_user_already_logged_in_after_logout_xfails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(tv, "_pin_bytes", lambda _cfg: b"1234")
     monkeypatch.setattr(tv, "_raw_login_user", lambda *_a, **_k: int(CKR_USER_ALREADY_LOGGED_IN))
-    tv.TestCLoginUser().test_c_login_user_empty_username_user_type(
-        _session_with_login_user(), _Cfg()
-    )
+    rs = _session_with_login_user()
+
+    def reads_logged_in(_sh: int, ref: Any) -> int:  # the logout did not take
+        ref._obj.state = int(CKS_RW_USER_FUNCTIONS)
+        return int(CKR_OK)
+
+    rs.raw.C_GetSessionInfo = reads_logged_in
+    with pytest.raises(XFailed):
+        tv.TestCLoginUser().test_c_login_user_empty_username_user_type(rs, _Cfg())
 
 
 def test_session_cancel_undefined_ckr_is_hard_failure() -> None:
@@ -195,6 +209,11 @@ def _drive_context_login(monkeypatch: pytest.MonkeyPatch, method: str, rv: int) 
     else:
         monkeypatch.setattr(tv, "_raw_login", lambda *_a, **_k: int(rv))
     return session
+
+
+@pytest.fixture(autouse=True)
+def _login_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_login_state, "login_user", lambda *_a: None)
 
 
 @pytest.mark.parametrize(

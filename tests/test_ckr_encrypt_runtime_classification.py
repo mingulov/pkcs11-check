@@ -38,7 +38,9 @@ def test_inverted_empty_input_oracle_removed(key: str) -> None:
 
 
 def _session_with_raw(raw: Any) -> SimpleNamespace:
-    return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda name: True)
+    return SimpleNamespace(
+        raw=raw, sh=1, has_mechanism=lambda name: True, has_mechanism_flag=lambda *_: True
+    )
 
 
 def _scripted_encrypt(script: list[tuple[int, int]]) -> Any:

@@ -224,7 +224,6 @@ _POLICY_SHAPES: tuple[tuple[str, str, str], ...] = (
 _MIGRATED_CKR_SITES: tuple[tuple[str, str, str], ...] = (
     ("ckr/test_ckr_random.py", "C_SeedRandom", "C_SeedRandom"),
     ("ckr/test_ckr_random.py", "C_GenerateRandom with zero length", "C_GenerateRandom"),
-    ("ckr/test_ckr_session.py", "C_Login with a wrong PIN", "C_Login"),
     ("ckr/test_ckr_state.py", "C_SetOperationState", "C_SetOperationState"),
     (
         "ckr/test_ckr_slot_token.py",

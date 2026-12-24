@@ -103,6 +103,9 @@ from pkcs11_check._plugin_report_attach import (
 from pkcs11_check._plugin_report_attach import (
     _synthetic_unclassified_record as _synthetic_unclassified_record,
 )
+from pkcs11_check._plugin_report_attach import (
+    basic_types,
+)
 from pkcs11_check._plugin_selection import (
     _build_one_stacked_string as _build_one_stacked_string,
 )
@@ -1115,6 +1118,15 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         clear_classifications()
     _remember_module_session_call_outcome(item, report)
     _attach_claimed_op_to_report(item, report)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_report_to_serializable(report: Any) -> Any:
+    """Every report passes here on its way to pytest-xdist and to the report log."""
+    data = yield
+    if isinstance(data, dict) and data.get("user_properties"):
+        data["user_properties"] = basic_types(data["user_properties"])
+    return data
 
 
 def _accumulate_mechanism_rv_counts(

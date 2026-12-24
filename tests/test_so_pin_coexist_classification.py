@@ -27,7 +27,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, login_rv: int) -> None:
     monkeypatch.setattr(test_so_pin, "guard_so_lockout", lambda *_a, **_k: None)
     raw = SimpleNamespace(C_Login=lambda *_a, **_k: int(login_rv))
     rs = SimpleNamespace(raw=raw, sh=7, slot_id=0)
-    test_so_pin.TestSOLogin().test_user_and_so_cannot_coexist(rs, SimpleNamespace())
+    test_so_pin.TestSOLogin().test_user_and_so_cannot_coexist(rs, SimpleNamespace(pin="1234"))
 
 
 def test_so_after_user_spec_sibling_passes(monkeypatch: pytest.MonkeyPatch) -> None:

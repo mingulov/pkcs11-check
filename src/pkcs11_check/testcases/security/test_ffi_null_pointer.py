@@ -27,7 +27,9 @@ import pytest
 from pkcs11_check.raw.types_std import CKA_UNWRAP
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._so_login import NO_SO_PIN, resolve_so_pin
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import require_generator
 from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
     gen_aes_key_or_xfail,
@@ -229,6 +231,13 @@ class TestNullOutputFinal:
 # ---------------------------------------------------------------------------
 
 
+def _target_rv(stdout: str) -> int:
+    """The code of the probed call, which the child printed as ``rv=<int>``."""
+    codes = [line.removeprefix("rv=") for line in stdout.splitlines() if line.startswith("rv=")]
+    assert codes, f"the probe did not report rv: {stdout[-300:]}"
+    return int(codes[-1])
+
+
 class TestNullRandomBuffer:
     """NULL buffer with non-zero length in random operations.
 
@@ -236,7 +245,7 @@ class TestNullRandomBuffer:
     NULL pointer with non-zero length is always a crash vector.
     """
 
-    def test_seed_random_null_buffer(self, p11_config: Any) -> None:
+    def test_seed_random_null_buffer(self, p11_config: Any, request: pytest.FixtureRequest) -> None:
         result = run_probe(
             "ffi_null_pointer",
             {
@@ -254,10 +263,12 @@ class TestNullRandomBuffer:
             result.stderr,
             context="C_SeedRandom(data=NULL, data_len=32)",
         )
+        require_generator(request, _target_rv(result.stdout), "C_SeedRandom")
 
     def test_generate_random_null_buffer(
         self,
         p11_config: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
         result = run_probe(
             "ffi_null_pointer",
@@ -276,11 +287,18 @@ class TestNullRandomBuffer:
             result.stderr,
             context="C_GenerateRandom(buf=NULL, buf_len=32)",
         )
+        require_generator(request, _target_rv(result.stdout))
 
 
 # ---------------------------------------------------------------------------
 # NULL PIN in C_InitPIN / C_SetPIN
 # ---------------------------------------------------------------------------
+
+
+def _need_so_pin(p11_config: Any) -> None:
+    """These calls can count as a wrong SO PIN; none is sent without a configured SO PIN."""
+    if resolve_so_pin(p11_config)[0] is None:
+        pytest.skip(NO_SO_PIN)
 
 
 @pytest.mark.destructive
@@ -302,6 +320,7 @@ class TestNullPinBuffer:
         self,
         p11_config: Any,
     ) -> None:
+        _need_so_pin(p11_config)
         result = run_probe(
             "ffi_null_pointer",
             {
@@ -720,6 +739,7 @@ class TestNullInitToken:
     """
 
     def test_init_token_null_pin(self, p11_config: Any) -> None:
+        _need_so_pin(p11_config)
         result = run_probe(
             "ffi_null_pointer",
             {
@@ -739,6 +759,7 @@ class TestNullInitToken:
         )
 
     def test_init_token_null_label(self, p11_config: Any) -> None:
+        _need_so_pin(p11_config)
         result = run_probe(
             "ffi_null_pointer",
             {

@@ -402,20 +402,20 @@ def _resolve_module_issues_text(explicit: Path | None) -> str:
     1. ``explicit`` arg (``--module-issues`` CLI flag)
     2. ``PKCS11_CHECK_MODULE_ISSUES`` environment variable
     3. ``""`` (no-op enrichment)
-    """
-    candidates: list[Path] = []
-    if explicit is not None:
-        candidates.append(explicit)
-    env_val = os.environ.get("PKCS11_CHECK_MODULE_ISSUES")
-    if env_val:
-        candidates.append(Path(env_val))
 
-    for path in candidates:
-        try:
-            return path.read_text(encoding="utf-8")
-        except (FileNotFoundError, OSError):
-            pass
-    return ""
+    A named file that cannot be read raises ``ValueError``: a report without
+    the requested enrichment must not look like one with it.
+    """
+    source, path = "--module-issues", explicit
+    if path is None:
+        env_val = os.environ.get("PKCS11_CHECK_MODULE_ISSUES")
+        if not env_val:
+            return ""
+        source, path = "PKCS11_CHECK_MODULE_ISSUES", Path(env_val)
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{source} file {str(path)!r} unreadable ({exc})") from exc
 
 
 def _write_provider(
@@ -594,11 +594,15 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
 
+    explicit_mi = Path(args.module_issues) if args.module_issues else None
+    try:
+        module_issues = _resolve_module_issues_text(explicit=explicit_mi)
+    except ValueError as exc:
+        print(f"pkcs11-check-report: error: {exc}", file=sys.stderr)
+        return 2
+
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    explicit_mi = Path(args.module_issues) if args.module_issues else None
-    module_issues = _resolve_module_issues_text(explicit=explicit_mi)
 
     provider_groups: dict[str, list[dict[str, Any]]] = {}
     for provider, report_path in report_logs.items():

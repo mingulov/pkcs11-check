@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, xfail_as
+from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.bootstrap import close_session_quietly
 from pkcs11_check.raw.bootstrap import open_session as _raw_open_session
 from pkcs11_check.raw.rv import ckr_name
@@ -25,14 +25,21 @@ from pkcs11_check.raw.types_std import (
     CKR_SLOT_ID_INVALID,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
-    CKR_USER_TYPE_INVALID,
     CKU_USER,
+)
+from pkcs11_check.testcases._further_session import (
+    check_session_count_refusal,
+    further_or_own_session,
+)
+from pkcs11_check.testcases._login_state import (
+    judge_second_login,
+    judge_wrong_pin,
+    logged_out,
+    skip_at_pin_reader,
 )
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
 from pkcs11_check.testcases.conftest import (
-    assert_no_module_fault,
-    classify_negative_rv,
     is_known_error,
 )
 
@@ -45,6 +52,7 @@ def open_session(raw: Any, slot_id: int, flags: int) -> int:
         return _raw_open_session(raw, slot_id, flags)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(raw, slot_id, flags=flags)
             pytest.skip(
                 "Cannot open additional session required by session-error test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"
@@ -83,53 +91,48 @@ class TestLoginErrors:
     """Error conditions for C_Login (Sec.5.6.7)."""
 
     def test_wrong_pin(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """Wrong PIN -> CKR_PIN_INCORRECT."""
-        rs = p11_raw_session
-        # Open a fresh session for this test
-        sh = open_session(rs.raw, rs.slot_id, (CKF_SERIAL_SESSION | CKF_RW_SESSION))
-        try:
-            guard_user_lockout(rs, p11_config)
-            wrong_pin = wrong_pin_like(pin_from_config(p11_config))
-            pin_buf = (ctypes.c_ubyte * len(wrong_pin))(*wrong_pin)
-            rv = rs.raw.C_Login(sh, CKU_USER, pin_buf, len(wrong_pin))
-            if rv in (CKR_USER_ALREADY_LOGGED_IN, CKR_USER_TYPE_INVALID):
-                # Phase 6 C: token session state (not a missing capability)
-                # prevented exercising the wrong-PIN path. The negative-op probe
-                # never evaluated the wrong PIN -> harmless no-op -> xfail.
-                classify(
-                    "honest_deviation",
-                    label="C_Login:wrong-pin-probe",
-                    operation="C_Login",
-                    actual=rv,
-                    summary=f"token login state prevents testing wrong PIN: {ckr_name(rv)}",
-                )
-            assert_no_module_fault(rv, "C_Login with a wrong PIN")
-            # CKR_OK here would mean the module accepted a wrong PIN -> fail;
-            # a non-spec reject code -> xfail; CKR_PIN_INCORRECT -> pass.
-            classify_negative_rv(
-                rv, (CKR_PIN_INCORRECT,), label="C_Login with a wrong PIN", operation="C_Login"
-            )
-        finally:
-            close_session_quietly(rs.raw, sh)
+        """Wrong PIN -> CKR_PIN_INCORRECT.
 
-    def test_already_logged_in(self, p11_raw_session: Any) -> None:
-        """Double login -> CKR_USER_ALREADY_LOGGED_IN.
-
-        Per PKCS#11 v3.2: C_Login when already logged in MUST return
-        CKR_USER_ALREADY_LOGGED_IN. Some modules return CKR_PIN_INCORRECT because
-        they re-validate the PIN on every C_Login call even when already authenticated.
-        CKR_USER_TYPE_INVALID is accepted for slots that require no login.
+        The only wrong try of a default run. It needs a configured PIN, so that a good
+        login follows, and a token whose flags show no earlier try after a good login.
         """
         rs = p11_raw_session
+        pin = pin_from_config(p11_config)
+        if pin is None:
+            pytest.skip("No PIN configured: no good login would follow the wrong one")
+        skip_at_pin_reader(rs)
+        # A further session where the token has one; login state is shared anyway.
+        with further_or_own_session(
+            rs, opener=_raw_open_session, closer=close_session_quietly
+        ) as sh:
+            guard_user_lockout(rs, p11_config, require_pristine=True)
+            wrong_pin = wrong_pin_like(pin)
+            pin_buf = (ctypes.c_ubyte * len(wrong_pin))(*wrong_pin)
+            # With the user logged in, the module refuses before it looks at the PIN.
+            with logged_out(rs, pin.encode("utf-8")):
+                rv = rs.raw.C_Login(sh, CKU_USER, pin_buf, len(wrong_pin))
+                # CKR_OK means that the module accepted a wrong PIN -> fail;
+                # a non-spec reject code -> xfail; CKR_PIN_INCORRECT -> pass.
+                judge_wrong_pin(rs, rv, (CKR_PIN_INCORRECT,), label="C_Login with a wrong PIN")
+
+    def test_already_logged_in(self, p11_raw_session: Any, p11_config: Any) -> None:
+        """Double login -> CKR_USER_ALREADY_LOGGED_IN, and the login stays.
+
+        PKCS#11 v3.2: CKR_USER_ALREADY_LOGGED_IN "indicates that the specified user
+        cannot be logged into the session, because it is already logged into the
+        session". CKR_USER_ANOTHER_ALREADY_LOGGED_IN names another user.
+        """
+        rs = p11_raw_session
+        pin = pin_from_config(p11_config)
+        if pin is None:
+            pytest.skip("No PIN configured")
         # Already logged in via fixture; try to login again
-        pin = b"1234"  # default test PIN
-        pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
-        rv = rs.raw.C_Login(rs.sh, CKU_USER, pin_buf, len(pin))
-        assert rv in (
-            CKR_USER_ALREADY_LOGGED_IN,
-            CKR_USER_TYPE_INVALID,  # some modules: slot requires no login
-            CKR_PIN_INCORRECT,  # some modules: re-validate PIN on duplicate login
-        ), f"Expected CKR_USER_ALREADY_LOGGED_IN, got {ckr_name(rv)}"
+        pin_bytes = pin.encode("utf-8")
+        pin_buf = (ctypes.c_ubyte * len(pin_bytes))(*pin_bytes)
+        rv = rs.raw.C_Login(rs.sh, CKU_USER, pin_buf, len(pin_bytes))
+        judge_second_login(
+            rs, rv, CKR_USER_ALREADY_LOGGED_IN, sh=rs.sh, label="second C_Login(USER)"
+        )
 
 
 class TestLogoutErrors:

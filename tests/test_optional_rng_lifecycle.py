@@ -11,9 +11,8 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.bootstrap import UnconfirmedSessionHandleError
+from pkcs11_check.raw.bootstrap import UnconfirmedSessionHandleError, session_handle_output
 from pkcs11_check.raw.types_std import (
-    CK_SESSION_HANDLE,
     CKF_RNG,
     CKR_DEVICE_ERROR,
     CKR_OK,
@@ -78,6 +77,8 @@ class _Ledger:
     def C_GetTokenInfo(self, slot: int, info: Any) -> int:  # noqa: N802
         assert slot == 7
         info._obj.flags = int(CKF_RNG) if self.rng else 0
+        if self.limit is not None:
+            info._obj.ulMaxSessionCount = self.limit
         return int(CKR_OK)
 
     def _responds(self, handle: int) -> bool:
@@ -101,8 +102,8 @@ class _Ledger:
         return int(CKR_OK if self.rng else CKR_RANDOM_NO_RNG)
 
 
-def _check(flow: str, ledger: _Ledger) -> None:
-    session = SimpleNamespace(raw=ledger, slot_id=7)
+def _check(flow: str, ledger: _Ledger, **own: int) -> None:
+    session = SimpleNamespace(raw=ledger, slot_id=7, **own)
     config = SimpleNamespace(pin=None)
     if flow == "survivor":
         case = test_session_state_machine.TestSessionCloseEffects()
@@ -132,7 +133,7 @@ def test_cycles_continue_past_a_handle_with_a_prefill_byte() -> None:
 
 
 def test_cycles_stop_at_an_unwritten_session_handle() -> None:
-    unwritten = int(CK_SESSION_HANDLE(-1).value)
+    unwritten = int(session_handle_output().value)
     ledger = _Ledger(first_session=unwritten - 5)
     with pytest.raises(UnconfirmedSessionHandleError):
         _check("cycles", ledger)
@@ -155,13 +156,12 @@ def test_primary_close_refusal_is_not_success(flow: str) -> None:
     assert ledger.attempted == expected
 
 
-def test_second_open_capacity_skip_releases_first() -> None:
-    ledger = _Ledger(limit=1)
-    with pytest.raises(pytest.skip.Exception, match="CKR_SESSION_COUNT"):
-        _check("survivor", ledger)
-    assert ledger.opened == [_FIRST_SESSION]
-    assert ledger.closed == [_FIRST_SESSION]
-    assert ledger.attempted == [_FIRST_SESSION]
+def test_second_open_refusal_leaves_the_session_of_the_test_as_survivor() -> None:
+    ledger = _Ledger(limit=2)
+    ledger.live[1] = 0  # the session of the test
+    _check("survivor", ledger, sh=1)
+    assert ledger.opened == ledger.closed == ledger.attempted == [_FIRST_SESSION]
+    assert (1, (_FIRST_SESSION,)) in ledger.observed
 
 
 @pytest.mark.parametrize("rng", [True, False], ids=["with-rng", "without-rng"])

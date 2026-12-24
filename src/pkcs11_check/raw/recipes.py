@@ -2013,6 +2013,15 @@ def _merge_success_reread(
     result[at] = single[at]
 
 
+def told_attribute(raw: Any, sh: int, handle: int, attribute: int) -> Any:
+    """The value of one attribute, or None if the module does not tell it.
+
+    For setup code that can go on without the value. A test that is about the attribute reads
+    it with `read_attributes` and has to record that it is missing. Errors are raised.
+    """
+    return read_attributes(raw, sh, handle, [attribute]).get(attribute)
+
+
 def read_attributes(
     raw: RawPKCS11,
     session: int,
@@ -2523,6 +2532,13 @@ def _note_repeating_search() -> None:
         note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_FindObjects")
 
 
+def _found_count(reported: int, capacity: int) -> int:
+    """PKCS #11 v3.2 §5.7.8: at most ulMaxObjectCount handles are returned."""
+    if reported > capacity:
+        raise AssertionError(f"C_FindObjects reported count {reported} above capacity {capacity}")
+    return reported
+
+
 def find_objects(
     raw: RawPKCS11,
     session: int,
@@ -2550,10 +2566,10 @@ def find_objects(
     result: list[int] = []
     try:
         while len(result) < max_count:
-            found = CK_ULONG(0)
-            rv = raw.C_FindObjects(session, handles, max_count - len(result), byref(found))
+            found, room = CK_ULONG(0), max_count - len(result)
+            rv = raw.C_FindObjects(session, handles, room, byref(found))
             expect_rv(rv, CKR_OK, operation="C_FindObjects")
-            page = handles[: found.value]
+            page = handles[: _found_count(found.value, room)]
             if set(page) <= set(result):
                 if page:
                     _note_repeating_search()
@@ -2697,11 +2713,7 @@ def _walk_object_search(
             found = CK_ULONG(0)
             rv = raw.C_FindObjects(session, handles, page_size, byref(found))
             expect_rv(rv, CKR_OK, operation="C_FindObjects")
-            raw_count = int(found.value)
-            if raw_count > page_size:
-                raise AssertionError(
-                    f"C_FindObjects reported count {raw_count} above capacity {page_size}"
-                )
+            raw_count = _found_count(found.value, page_size)
             if raw_count == 0 or sufficient([int(handles[i]) for i in range(raw_count)]):
                 break
         else:

@@ -1,0 +1,251 @@
+"""Evidence that the module takes the well-formed form of a request that it refused.
+
+A test may send a bad request and expect a refusal. A module that refuses every request of
+that kind, because it has no generator, no key import or not that mechanism, passes such a
+test without looking at the bad part. The functions here run after the refusal was judged,
+so accepted bad input, a crash or a wrong code keep their verdict. They return if the
+module is known to take the well-formed request, and otherwise end the test: a skip if the
+token does not have the feature, an expected failure if it refuses a valid request.
+
+What this process has seen already is used first. Only if that says nothing, one control
+request is sent, and its answer is kept for the rest of the process.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from collections.abc import Callable, Mapping
+from typing import Any
+
+import pytest
+
+from pkcs11_check.classification import xfail_as
+from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.recipes import create_object, describe_request, destroy_quietly
+from pkcs11_check.raw.rng_evidence import observe_rng_flag
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    ever_accepted,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
+from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
+    CKA_EC_PARAMS,
+    CKA_EC_POINT,
+    CKA_KEY_TYPE,
+    CKA_LABEL,
+    CKA_MODULUS,
+    CKA_PUBLIC_EXPONENT,
+    CKA_TOKEN,
+    CKA_VALUE,
+    CKK_AES,
+    CKK_EC,
+    CKK_RSA,
+    CKO_DATA,
+    CKO_PUBLIC_KEY,
+    CKO_SECRET_KEY,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
+    CKR_HOST_MEMORY,
+    CKR_MECHANISM_INVALID,
+    CKR_OK,
+    CKR_RANDOM_NO_RNG,
+    CKR_RANDOM_SEED_NOT_SUPPORTED,
+)
+from pkcs11_check.testcases._import_negotiation import (
+    _IMPORT_SHAPE_WINNERS,
+    _TAKEN_TYPES,
+    _import_shape_key,
+    create_object_negotiated,
+)
+
+_FAULTS = (CKR_DEVICE_ERROR, CKR_DEVICE_MEMORY, CKR_DEVICE_REMOVED, CKR_HOST_MEMORY)
+
+#: Well-formed objects, to compare a bad template with.
+DATA_OBJECT = {CKA_CLASS: CKO_DATA, CKA_LABEL: b"control", CKA_VALUE: b"value", CKA_TOKEN: False}
+AES_KEY = {
+    CKA_CLASS: CKO_SECRET_KEY,
+    CKA_KEY_TYPE: CKK_AES,
+    CKA_VALUE: bytes(range(16)),
+    CKA_TOKEN: False,
+}
+#: The public point is the generator of P-256.
+EC_PUBLIC_KEY = {
+    CKA_CLASS: CKO_PUBLIC_KEY,
+    CKA_KEY_TYPE: CKK_EC,
+    CKA_EC_PARAMS: encode_named_curve_parameters("secp256r1"),
+    CKA_EC_POINT: bytes.fromhex(
+        "044104"
+        "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+    ),
+}
+_MODULUS = bytes.fromhex(
+    "da864a2ad61585bf94463144d33c273c481c25b6fe200791babda4a0b2ba504e"
+    "c81a2934bd1ce058b81f0aceb168f19b85217f88c130f9ac35269bac72ce1c96"
+    "a91f8bd1ba72a8cdedd2629f9dda8e4ce981657206e7f40b98bbc3e6c1f132ec"
+    "6090aa5b9ce1ee9bc7969730a5ed74c5eb3c33872d4cef031c7b6afa60ba141c"
+    "41a01bde86df02efeec28caeb2fbb1fba410a7b2886be83950eeb7379e239c8d"
+    "0ecd53b0220feb98ae7dbcfdf60a34ec63dcadbd728674f6af912698b7332625"
+    "93bc037d1b9e621a99129d08b89684be8a2ac5b5a8109e240410df4d9ba18f92"
+    "59298a1e6863f15405aaafa3d8a78d2b64a442c5a9d15a7471e734efb3b04e85"
+)
+RSA_PUBLIC_KEY = {
+    CKA_CLASS: CKO_PUBLIC_KEY,
+    CKA_KEY_TYPE: CKK_RSA,
+    CKA_MODULUS: _MODULUS,
+    CKA_PUBLIC_EXPONENT: b"\x01\x00\x01",
+}
+
+#: The answer to each control request of this process.
+_answers: dict[tuple[object, ...], int] = {}
+#: CKF_RNG by slot, None if the module did not write it.
+_generator_flag: dict[int, bool | None] = {}
+
+
+def reset_well_formed_cache() -> None:
+    """Test hook: forget what was learned about the module."""
+    _answers.clear()
+    _generator_flag.clear()
+
+
+def _session(where: Any) -> Any:
+    """The raw session of a test, opened only now if ``where`` is the pytest request."""
+    if isinstance(where, pytest.FixtureRequest):
+        return where.getfixturevalue("p11_raw_session")
+    return where
+
+
+def _is_refusal(rv: int) -> bool:
+    """Whether ``rv`` can be a refusal. An own fault or an undefined code is something else."""
+    known = is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
+    return rv != CKR_OK and known and rv not in _FAULTS
+
+
+def _answer(key: tuple[object, ...], send: Callable[[], int]) -> int:
+    """The module's answer to the control request ``key``, which is sent only once."""
+    if key not in _answers:
+        _answers[key] = int(send())
+    return _answers[key]
+
+
+def judge_valid_request(rv: int, what: str, function: str) -> None:
+    """Return if a valid request was accepted with ``rv``, else end the test: it did not run."""
+    if rv == CKR_OK:
+        return
+    if rv == CKR_FUNCTION_NOT_SUPPORTED:
+        pytest.skip(f"{function} is not supported by the module, so its refusal shows nothing")
+    if not _is_refusal(rv) or rv == CKR_GENERAL_ERROR:
+        raise CkrAssertionError(f"{what}: unexpected CK_RV {ckr_name(rv)}", rv, function)
+    xfail_as(
+        "not_operational",
+        label=what,
+        operation=function,
+        inherit_mechanism=False,
+        expected=CKR_OK,
+        actual=rv,
+        summary=f"{what} is refused too, with {ckr_name(rv)}: the refusal of the bad request "
+        "shows nothing (vacuous reject)",
+    )
+
+
+def token_has_no_generator(where: Any) -> bool:
+    """Whether the token itself says so: CKF_RNG is provably not set."""
+    rs = _session(where)
+    if rs.slot_id not in _generator_flag:
+        observed = observe_rng_flag(rs.raw, rs.slot_id)
+        expect_rv(observed.return_codes[-1], CKR_OK, operation="C_GetTokenInfo")
+        _generator_flag[rs.slot_id] = observed.advertised
+    return _generator_flag[rs.slot_id] is False
+
+
+def skip_if_no_generator(where: Any, rv: int) -> None:
+    """Skip if ``rv`` says that there is no generator, and the token says the same.
+
+    On a token with CKF_RNG that answer is a deviation, and the caller judges it.
+    """
+    if rv in (CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED) and token_has_no_generator(where):
+        pytest.skip(f"the token has no random generator (CKF_RNG is not set): {ckr_name(rv)}")
+
+
+def require_generator(where: Any, rv: int, function: str = "C_GenerateRandom") -> None:
+    """After ``function`` refused a bad request with ``rv``: it must take 32 bytes."""
+    if not _is_refusal(rv) or (function, None) in ever_accepted:
+        return
+    skip_if_no_generator(where, rv)
+
+    def send() -> int:
+        rs = _session(where)
+        buffer = (ctypes.c_ubyte * 32)(*range(32))
+        return int(getattr(rs.raw, function)(rs.sh, buffer, 32))
+
+    answer = _answer((function,), send)
+    skip_if_no_generator(where, answer)
+    if answer == CKR_RANDOM_SEED_NOT_SUPPORTED:
+        pytest.skip("the generator of the token takes no seed")
+    judge_valid_request(answer, f"{function} with 32 bytes", function)
+
+
+def require_import(
+    where: Any, rv: int, template: Mapping[Any, Any], what: str, *, negotiated: bool = False
+) -> None:
+    """After C_CreateObject refused a bad template with ``rv``: it must take ``template``.
+
+    ``template`` is the same request without the defect, and ``what`` names its object. A
+    module that takes such an object only in another form refused the bad one for its form.
+    With ``negotiated`` the bad one was tried in every form, and any form will do here too.
+    """
+    if not _is_refusal(rv):
+        return
+    request = ("C_CreateObject", describe_request(template))
+    if request in ever_accepted or _IMPORT_SHAPE_WINNERS.get(_import_shape_key(template)) == 0:
+        return
+    if negotiated and (template.get(CKA_CLASS), template.get(CKA_KEY_TYPE)) in _TAKEN_TYPES:
+        return
+
+    def send() -> int:
+        rs = _session(where)
+        try:
+            if negotiated:
+                handle = create_object_negotiated(rs, template, purpose=what)
+            else:
+                handle = create_object(rs.raw, rs.sh, dict(template))
+        except CkrAssertionError as exc:
+            return exc.rv
+        destroy_quietly(rs.raw, rs.sh, handle)
+        return int(CKR_OK)
+
+    answer = _answer((*request, negotiated), send)
+    judge_valid_request(answer, f"import of a well-formed {what}", "C_CreateObject")
+
+
+def skip_if_not_offered(rs: Any, rv: int, mechanism: int) -> None:
+    """Skip if ``rv`` is about the mechanism as a whole and the token does not list it."""
+    name = ckm_name(int(mechanism))
+    if rv in (CKR_MECHANISM_INVALID, CKR_FUNCTION_NOT_SUPPORTED) and not rs.has_mechanism(
+        name.removeprefix("CKM_")
+    ):
+        pytest.skip(f"{name} not supported, so its refusal shows nothing")
+
+
+def require_mechanism(
+    rs: Any, rv: int, function: str, mechanism: int, send: Callable[[], int]
+) -> None:
+    """After ``function`` refused a bad request with ``rv``: it must take ``mechanism``.
+
+    ``send`` starts the same operation without the defect and returns its code.
+    """
+    if not _is_refusal(rv) or (function, int(mechanism)) in ever_accepted:
+        return
+    name = ckm_name(int(mechanism))
+    if not rs.has_mechanism(name.removeprefix("CKM_")):
+        pytest.skip(f"{name} not supported, so its refusal shows nothing")
+    answer = _answer((function, int(mechanism)), send)
+    judge_valid_request(answer, f"{function}({name}) with valid input", function)

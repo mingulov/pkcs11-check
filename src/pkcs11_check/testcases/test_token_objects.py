@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._further_session import open_in_place
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
@@ -116,7 +117,7 @@ class TestTokenObjectLifecycle:
         label = new_object_label()
 
         # Session 1: create
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s1 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             login_user(rs.raw, s1, CKU_USER, pin_bytes)
             gen_aes_key(rs.raw, s1, 256, attrs={CKA_LABEL: label, CKA_TOKEN: True})
@@ -148,7 +149,7 @@ class TestTokenObjectLifecycle:
         plaintext = b"persistent key!!"  # 16 bytes
 
         # Session 1: create + encrypt
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s1 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             login_user(rs.raw, s1, CKU_USER, pin_bytes)
             key1_h = gen_aes_key(
@@ -193,7 +194,7 @@ class TestTokenObjectLifecycle:
         label = new_object_label()
 
         # Session 1: create session object
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s1 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             login_user(rs.raw, s1, CKU_USER, pin_bytes)
             key = require_key_handle(

@@ -97,8 +97,10 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
 from pkcs11_check.testcases._so_login import (
+    NO_SO_PIN,
     guard_so_lockout,
     resolve_so_pin,
     skip_if_so_pin_rejected,
@@ -146,6 +148,7 @@ def _open_access_session_or_skip(rs: Any, flags: int) -> int:
         return raw_open_session(rs.raw, rs.slot_id, flags)
     except AssertionError as exc:
         if is_known_error(exc, (CKR_SESSION_COUNT,)):
+            check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
             pytest.skip(
                 "Cannot open additional session required by public-session test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"
@@ -2297,7 +2300,7 @@ def _qc10a_so_pins(p11_config: Any, rs: Any) -> tuple[bytes, bytes, bool]:
         pytest.skip("No PIN configured")
     so_pin, explicit = resolve_so_pin(p11_config)
     if so_pin is None:
-        pytest.skip("No PIN configured")
+        pytest.skip(NO_SO_PIN)
     guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
     return user_pin, so_pin, explicit
 

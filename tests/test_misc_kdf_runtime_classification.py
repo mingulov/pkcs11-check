@@ -9,7 +9,14 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKA_VALUE, CKR_ATTRIBUTE_VALUE_INVALID
+from pkcs11_check.raw.types_std import (
+    CKA_VALUE,
+    CKA_VALUE_LEN,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_FAILED,
+    CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
+)
 from pkcs11_check.testcases import test_misc_kdf
 
 
@@ -168,3 +175,81 @@ def test_concat_ordering_reads_both_outputs_and_keeps_mechanism_labels(
     assert records[0].reason == "wrong_result"
     assert records[0].mechanism == "CKM_CONCATENATE_DATA_AND_BASE"
     assert "data-base" in records[0].label
+
+
+_KNOWN_ANSWERS = [
+    (test_misc_kdf.TestConcatenateBaseAndKey, "test_concat_two_keys_value", 32),
+    (test_misc_kdf.TestConcatenateBaseAndKey, "test_concat_produces_combined_length", 32),
+    (test_misc_kdf.TestConcatenateBaseAndData, "test_concat_value_cross_verify", 32),
+    (test_misc_kdf.TestConcatenateDataAndBase, "test_concat_value_cross_verify", 32),
+    (test_misc_kdf.TestXorBaseAndData, "test_xor_cross_verify", 16),
+    (test_misc_kdf.TestXorBaseAndData, "test_xor_with_zero_data_is_identity", 16),
+    (test_misc_kdf.TestXorBaseAndData, "test_xor_with_all_ones_is_bitflip", 16),
+    (test_misc_kdf.TestExtractKeyFromKey, "test_extract_from_offset_zero", 16),
+    (test_misc_kdf.TestExtractKeyFromKey, "test_extract_at_byte_boundary_offset", 16),
+]
+
+
+@pytest.mark.parametrize(
+    ("cls", "name", "length"),
+    _KNOWN_ANSWERS,
+    ids=[f"{c.__name__}-{n}" for c, n, _ in _KNOWN_ANSWERS],
+)
+def test_known_answers_ask_for_their_length(
+    monkeypatch: pytest.MonkeyPatch, cls: type[Any], name: str, length: int
+) -> None:
+    """Without a length a module must refuse, and one that does not may choose any length."""
+    asked: list[Any] = []
+
+    def derive(*_args: Any, attrs: dict[Any, Any], **_kwargs: Any) -> int:
+        asked.append(attrs.get(CKA_VALUE_LEN))
+        raise CkrAssertionError("stop here", int(CKR_FUNCTION_FAILED))
+
+    monkeypatch.setattr(test_misc_kdf, "derive_key", derive)
+    monkeypatch.setattr(test_misc_kdf, "_import_generic_secret", lambda *_args: 10)
+    monkeypatch.setattr(test_misc_kdf, "destroy_quietly", lambda *_args: None)
+    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
+
+    with pytest.raises(pytest.xfail.Exception):
+        getattr(cls(), name)(rs)
+
+    assert asked == [length]
+
+
+@pytest.mark.parametrize(
+    ("rv", "outcome"),
+    [
+        (int(CKR_TEMPLATE_INCOMPLETE), "pass"),
+        (int(CKR_FUNCTION_FAILED), "nonspec_reject"),
+        (int(CKR_OK), "honest_deviation"),
+    ],
+)
+@pytest.mark.parametrize("mech_name", ["CKM_EXTRACT_KEY_FROM_KEY", "CKM_CONCATENATE_BASE_AND_KEY"])
+def test_type_without_length_must_be_refused(
+    monkeypatch: pytest.MonkeyPatch, mech_name: str, rv: int, outcome: str
+) -> None:
+    keys = iter([10, 11])
+    destroyed: list[int] = []
+    templates: list[dict[Any, Any]] = []
+
+    def derive(_rs: Any, _mech: int, _base: int, attrs: dict[Any, Any], **_kw: Any) -> Any:
+        templates.append(attrs)
+        return rv, 12 if rv == CKR_OK else 0
+
+    monkeypatch.setattr(test_misc_kdf, "_import_generic_secret", lambda *_args: next(keys))
+    monkeypatch.setattr(test_misc_kdf, "_derive_raw", derive)
+    monkeypatch.setattr(
+        test_misc_kdf, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle)
+    )
+    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
+    check = test_misc_kdf.TestByteKdfLengthRequired().test_type_without_length_is_an_error
+    if outcome == "pass":
+        check(rs, mech_name)
+        assert C.get_records() == []
+    else:
+        with pytest.raises(pytest.xfail.Exception):
+            check(rs, mech_name)
+        assert [record.reason for record in C.get_records()] == [outcome]
+    assert CKA_VALUE_LEN not in templates[0]
+    sources = [10, 11] if mech_name == "CKM_CONCATENATE_BASE_AND_KEY" else [10]
+    assert destroyed == sources + ([12] if rv == CKR_OK else [])

@@ -29,7 +29,6 @@ from pkcs11_check.raw.pack import mech_bytes, mech_ccm_wrap, mech_ctr, mech_gcm_
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
-    encrypt_single,
     gen_aes_key,
     gen_rsa_keypair,
     read_attributes,
@@ -54,7 +53,6 @@ from pkcs11_check.raw.types_std import (
     CKK_DES3,
     CKK_RSA,
     CKM,
-    CKM_AES_ECB,
     CKM_AES_KEY_WRAP,
     CKM_SHA_1,
     CKO_SECRET_KEY,
@@ -80,6 +78,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases.conftest import (
     reject_or_classify,
@@ -616,6 +615,7 @@ class TestMechWrapRoundtrip:
         mech_short = ckm_name(mech_id).removeprefix("CKM_")
         if not rs.has_mechanism(mech_short):
             pytest.skip(f"{entry.mech_name}: mechanism not available")
+        cipher = block_cipher_or_skip(rs)
 
         mech_param = _make_wrap_mech_param(entry)
 
@@ -666,13 +666,7 @@ class TestMechWrapRoundtrip:
                 original_candidate, bytes
             ):
                 original_value = original_candidate
-            ciphertext = encrypt_single(
-                rs.raw,
-                rs.sh,
-                target_key,
-                CKM_AES_ECB,
-                plaintext,
-            )
+            ciphertext = cipher.encrypt(rs, target_key, plaintext)
 
             # Wrap the target key
             try:
@@ -714,13 +708,7 @@ class TestMechWrapRoundtrip:
             assert unwrapped_key != 0, f"{entry.mech_name}: unwrap returned handle 0"
 
             # Decrypt with the unwrapped key -- must recover original plaintext
-            recovered = decrypt_single(
-                rs.raw,
-                rs.sh,
-                unwrapped_key,
-                CKM_AES_ECB,
-                ciphertext,
-            )
+            recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)
             diagnostic = ""
             if (
                 recovered != plaintext
@@ -782,6 +770,7 @@ class TestMechWrapRoundtrip:
         rs = p11_module_session
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("CKM_AES_KEY_WRAP not supported")
+        cipher = block_cipher_or_skip(rs)
         config = get_config(int(CKM_AES_KEY_WRAP))
         assert config is not None
         entry = MechEntry(
@@ -799,13 +788,7 @@ class TestMechWrapRoundtrip:
         control_key: int = 0
         try:
             plaintext = b"\x5a\xa5\x5a\xa5" * 4  # 16 bytes, one AES block
-            ciphertext = encrypt_single(
-                rs.raw,
-                rs.sh,
-                target_key,
-                CKM_AES_ECB,
-                plaintext,
-            )
+            ciphertext = cipher.encrypt(rs, target_key, plaintext)
 
             default_blob = wrap_key(
                 rs.raw,
@@ -845,13 +828,7 @@ class TestMechWrapRoundtrip:
                 purpose="AES_KEY_WRAP explicit-IV roundtrip",
             )
             assert unwrapped_key != 0, "AES_KEY_WRAP: explicit-IV unwrap returned handle 0"
-            recovered = decrypt_single(
-                rs.raw,
-                rs.sh,
-                unwrapped_key,
-                CKM_AES_ECB,
-                ciphertext,
-            )
+            recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)
             assert recovered == plaintext, (
                 "AES_KEY_WRAP: decrypt mismatch after explicit-IV unwrap -- "
                 f"expected {plaintext.hex()!r}, got {recovered.hex()!r}"

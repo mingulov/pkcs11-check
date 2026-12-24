@@ -18,6 +18,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_OK,
 )
+from pkcs11_check.testcases import _block_cipher
 from pkcs11_check.testcases import test_key_usage_policy as policy
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 from tests._attribute_access_guard import analyze_paths
@@ -35,6 +36,7 @@ def _session(raw: object | None = None) -> SimpleNamespace:
         raw=SimpleNamespace() if raw is None else raw,
         sh=1,
         has_mechanism=lambda _name: True,
+        has_mechanism_flag=lambda *_a: True,
     )
 
 
@@ -165,7 +167,7 @@ def test_present_false_like_capability_is_not_treated_as_missing(
         lambda *_a, **_k: {CKA_DECRYPT: value},
     )
     monkeypatch.setattr(policy, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(policy, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
     raw = SimpleNamespace(C_EncryptInit=lambda *_a, **_k: int(CKR_KEY_FUNCTION_NOT_PERMITTED))
 
     with pytest.raises(pytest.fail.Exception):

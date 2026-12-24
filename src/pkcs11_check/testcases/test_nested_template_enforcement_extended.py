@@ -116,6 +116,7 @@ from pkcs11_check.testcases._ec_export import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import AES_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
@@ -751,6 +752,7 @@ class TestHkdfDeriveTemplateEnforcement:
                 attr_bool(CKA_EXTRACTABLE, True),
                 attr_bool(CKA_SENSITIVE, False),
                 attr_bool(CKA_TOKEN, False),
+                attr_ulong(CKA_VALUE_LEN, 32),
                 attr_bytes(CKA_LABEL, allowed_label),
             )
             rv = rs.raw.C_DeriveKey(
@@ -782,6 +784,7 @@ class TestHkdfDeriveTemplateEnforcement:
                 attr_bool(CKA_EXTRACTABLE, True),
                 attr_bool(CKA_SENSITIVE, False),
                 attr_bool(CKA_TOKEN, False),
+                attr_ulong(CKA_VALUE_LEN, 32),
                 attr_bytes(CKA_LABEL, denied_label),
             )
             rv = rs.raw.C_DeriveKey(
@@ -998,7 +1001,9 @@ class TestDeeplyNestedTemplates:
     pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
     @pytest.mark.parametrize("depth", [1, 8, 80])
-    def test_nested_template_depth(self, p11_config: Any, depth: int) -> None:
+    def test_nested_template_depth(
+        self, p11_config: Any, depth: int, request: pytest.FixtureRequest
+    ) -> None:
         """Search and create with CKA_WRAP_TEMPLATE nested inside itself (depth 1 is the control).
 
         PKCS#11 v3.2 defines CKA_WRAP_TEMPLATE as an array of attributes and names no depth
@@ -1028,3 +1033,8 @@ class TestDeeplyNestedTemplates:
                 expected=CKR_OK,
                 actual=rv,
             )
+        prefix = "CALL:C_CreateObject:"
+        created = [line for line in result.stdout.splitlines() if line.startswith(prefix)]
+        assert created, f"the probe did not report the import: {result.stdout[-300:]}"
+        create_rv = int(created[0].removeprefix(prefix), 0)
+        require_import(request, create_rv, {**AES_KEY, CKA_WRAP: True}, "AES key")

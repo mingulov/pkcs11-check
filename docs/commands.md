@@ -125,10 +125,46 @@ serializing commands does not isolate objects on a shared token.
 ### SO PIN (CKU_SO tests)
 
 ```bash
-# Distinct SO PIN for CKU_SO tests (CKA_TRUSTED import; SO tests otherwise fall back
-# to trying the user PIN). Prefer the env var over the flag:
+# SO PIN for the CKU_SO tests (CKA_TRUSTED import and others). Without it they skip:
+# the user PIN is never tried as SO PIN. Prefer the env var over the flag:
 P11TEST_SO_PIN=... uv run pkcs11-check test --module /path/to/module.so --pin 1234 --destructive
 ```
+
+### Wrong PINs that a run sends
+
+These are the most that one `pkcs11-check test` run of one token sends. They assume that the
+configured PINs are right.
+
+**Default run.** A default run sends one wrong user PIN (`test_wrong_pin`, only with a
+configured PIN) and no wrong SO PIN. That test does not run when the token shows
+`CKF_USER_PIN_COUNT_LOW`, `_FINAL_TRY` or `_LOCKED` after a good login.
+
+A correct module counts nothing else. A module that also counts the following as wrong tries
+can see one more, so two in the worst case: `C_LoginUser` with the right PIN and an empty user
+name. It is sent once, and not while a `CKF_USER_PIN_*` counter flag is set.
+
+**Destructive run** (`--destructive`). Up to 66 wrong user tries: the wrong-PIN test above (1),
+the same through `C_LoginUser` (1),
+the PIN timing test (50), six PIN content tests (6), five unknown user names (5), and the
+empty user name, the NULL PIN login and a `C_SetPIN` with a NULL old PIN (3, only on a module
+that counts them). With `--isolation test` the empty user name goes out three times instead of
+once, so up to 68. A good login follows each try of a login test, so a token that resets its
+counter does not lock. A token that does not reset it can be locked: use a disposable token.
+
+With a configured SO PIN, up to 4 wrong SO tries: the wrong SO PIN test (1, followed by a
+good SO login) and three crash probes with NULL arguments (3, only on a module that counts
+them; no login follows). Without a configured SO PIN: none.
+
+The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
+token and are not counted here.
+
+**PIN reader.** The wrong-PIN tests skip on a token with
+`CKF_PROTECTED_AUTHENTICATION_PATH`: it may ignore the PIN of the call.
+
+**Crash or hang.** A crash or hang during one of these calls repeats it once, because the
+runner runs that test again alone to confirm it. The setup of that rerun logs the user in, but
+nothing resets the count of a wrong SO PIN in between. An
+interrupted run that is started again can send it again.
 
 ### Test profiles (marker selection)
 
@@ -510,7 +546,7 @@ pkcs11-check-report \
 Flags: `--report-log` (path, or `NAME=path`, repeatable), `--results-json` (optional, same
 forms, for crash/timeout findings), `--provider` (names the provider for the single bare-path
 form), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
-`PKCS11_CHECK_MODULE_ISSUES` env). Writes `<provider>.md` + `<provider>.jsonl` per provider, and
+`PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2). Writes `<provider>.md` + `<provider>.jsonl` per provider, and
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 

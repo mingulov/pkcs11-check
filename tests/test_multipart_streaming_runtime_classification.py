@@ -82,7 +82,7 @@ def test_streaming_imported_aes_key_sets_allowed_mechanism(
 
     key = streaming._import_aes_key(_session_with_mechanisms("AES_ECB"), bytes(range(32)))
 
-    assert key == 1
+    assert key == (1, bytes(range(32)))
     assert captured["attrs"][CKA_ALLOWED_MECHANISMS] == [CKM_AES_ECB]
 
 

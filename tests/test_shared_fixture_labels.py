@@ -250,7 +250,7 @@ def test_label_generation_failure_precedes_fixture_setup(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(levels, "new_object_label", unavailable)
     monkeypatch.setattr(levels, "skip_unless_create_object_supported", lambda rs: None)
-    monkeypatch.setattr(levels, "_open_access_session_or_skip", unexpected)
+    monkeypatch.setattr(levels, "open_in_place", unexpected)
     case = levels.TestPublicSessionRestrictions()
     with pytest.raises(OSError, match="label unavailable"):
         case.test_public_can_create_non_private_data(object(), object())

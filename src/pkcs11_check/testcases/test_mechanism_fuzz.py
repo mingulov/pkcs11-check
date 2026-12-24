@@ -30,7 +30,9 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._well_formed import judge_valid_request, require_mechanism
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
 pytestmark = pytest.mark.security
@@ -65,6 +67,14 @@ class TestAESParameterFuzz:
                 out_len = CK_ULONG(0)
                 rs.raw.C_Encrypt(rs.sh, data_buf, 16, None, byref(out_len))
             # Any non-crash result is acceptable
+            good = mech_bytes(CKM_AES_CBC, bytes(16))
+            require_mechanism(
+                rs,
+                rv,
+                "C_EncryptInit",
+                CKM_AES_CBC,
+                lambda: rs.raw.C_EncryptInit(rs.sh, good.byref(), key_h),
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -85,6 +95,14 @@ class TestAESParameterFuzz:
                 if rv2 == CKR_OK:
                     assert out_len.value == 16
             # Any non-crash result is acceptable
+            good = mech_simple(CKM_AES_ECB)
+            require_mechanism(
+                rs,
+                rv,
+                "C_EncryptInit",
+                CKM_AES_ECB,
+                lambda: rs.raw.C_EncryptInit(rs.sh, good.byref(), key_h),
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -110,6 +128,14 @@ class TestDigestParameterFuzz:
             if rv2 == CKR_OK:
                 assert out_len.value == 32  # If it works, still correct output
         # Any non-crash result is acceptable
+        good = mech_simple(CKM_SHA256)
+        require_mechanism(
+            rs,
+            rv,
+            "C_DigestInit",
+            CKM_SHA256,
+            lambda: rs.raw.C_DigestInit(rs.sh, good.byref()),
+        )
 
 
 class TestSignParameterFuzz:
@@ -131,6 +157,14 @@ class TestSignParameterFuzz:
                 if rv2 == CKR_OK:
                     assert out_len.value == 256
             # Any non-crash result is acceptable
+            good = mech_simple(CKM_SHA256_RSA_PKCS)
+            require_mechanism(
+                rs,
+                rv,
+                "C_SignInit",
+                CKM_SHA256_RSA_PKCS,
+                lambda: rs.raw.C_SignInit(rs.sh, good.byref(), priv_h),
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_h)
             destroy_quietly(rs.raw, rs.sh, priv_h)
@@ -173,6 +207,15 @@ class TestKeyGenParameterFuzz:
             destroy_quietly(rs.raw, rs.sh, key_h.value)
         # Any non-crash result is acceptable
 
+        def generate() -> int:
+            good, key = mech_simple(CKM_AES_KEY_GEN), CK_OBJECT_HANDLE(0)
+            code = rs.raw.C_GenerateKey(rs.sh, good.byref(), tmpl.ptr, tmpl.count, byref(key))
+            if code == CKR_OK:
+                destroy_quietly(rs.raw, rs.sh, key.value)
+            return int(code)
+
+        require_mechanism(rs, rv, "C_GenerateKey", CKM_AES_KEY_GEN, generate)
+
 
 class TestEncryptDataFuzz:
     """Fuzz data inputs to encryption."""
@@ -180,9 +223,10 @@ class TestEncryptDataFuzz:
     def test_encrypt_empty_data(self, p11_raw_session: Any) -> None:
         """Encrypting empty data - module must handle gracefully."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         key_h = gen_aes_key_or_xfail(rs, 256, purpose="empty-encrypt fuzz setup")
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key_h)
             if rv == CKR_OK:
                 out_len = CK_ULONG(256)
@@ -190,21 +234,26 @@ class TestEncryptDataFuzz:
                 rv2 = rs.raw.C_Encrypt(rs.sh, None, 0, out_buf, byref(out_len))
                 # Any non-crash result is acceptable
                 _ = rv2
+            else:
+                judge_valid_request(rv, f"C_EncryptInit({cipher.name})", "C_EncryptInit")
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
     def test_encrypt_non_block_aligned(self, p11_raw_session: Any) -> None:
-        """AES-ECB with non-block-aligned data must fail (no padding)."""
+        """A mode without padding must refuse data that is not block-aligned."""
         rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
         key_h = gen_aes_key_or_xfail(rs, 256, purpose="non-aligned encrypt fuzz setup")
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key_h)
             if rv == CKR_OK:
                 data_buf = (ctypes.c_ubyte * 15)(*b"\x00" * 15)  # 15, not 16
                 out_len = CK_ULONG(256)
                 out_buf = (ctypes.c_ubyte * 256)()
                 rv2 = rs.raw.C_Encrypt(rs.sh, data_buf, 15, out_buf, byref(out_len))
-                assert rv2 != CKR_OK, f"Non-aligned AES-ECB should fail, got {ckr_name(rv2)}"
+                assert rv2 != CKR_OK, f"Non-aligned {cipher.name} should fail, got {ckr_name(rv2)}"
+            else:
+                judge_valid_request(rv, f"C_EncryptInit({cipher.name})", "C_EncryptInit")
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)

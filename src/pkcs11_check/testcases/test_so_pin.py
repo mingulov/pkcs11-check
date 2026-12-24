@@ -16,6 +16,7 @@ unexercised-lifecycle outcome, never a green journey).
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, ExitStack, suppress
 from ctypes import byref
 from typing import Any
 
@@ -44,8 +45,6 @@ from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
-    CKF_RW_SESSION,
-    CKF_SERIAL_SESSION,
     CKF_TOKEN_INITIALIZED,
     CKF_USER_PIN_INITIALIZED,
     CKR_ARGUMENTS_BAD,
@@ -68,11 +67,17 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
+from pkcs11_check.testcases._further_session import further_or_own_session
+from pkcs11_check.testcases._login_state import (
+    judge_wrong_pin,
+    logged_out,
+    officer_login_after,
+    skip_at_pin_reader,
+)
 from pkcs11_check.testcases._probes import token_admin
-from pkcs11_check.testcases._so_login import guard_so_lockout, resolve_so_pin
+from pkcs11_check.testcases._so_login import NO_SO_PIN, guard_so_lockout, resolve_so_pin
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.conftest import (
-    assert_no_module_fault,
     classify_negative_rv,
     get_pin_bytes,
     is_known_error,
@@ -83,6 +88,12 @@ from pkcs11_check.testcases.conftest import (
 # conflicting SO login that succeeds (CKR_OK) -> fail, the spec-preferred code
 # -> pass, any other clean reject (CKR_PIN_LOCKED, CKR_ARGUMENTS_BAD, ...) ->
 # xfail.
+
+
+def _session_for_call(rs: Any) -> AbstractContextManager[int]:
+    """A further session for the call; the test's own where the token has no other."""
+    return further_or_own_session(rs, opener=raw_open_session, closer=close_session_quietly)
+
 
 _SET_PIN_POLICY_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
@@ -113,22 +124,25 @@ class TestSOLogin:
         rs = p11_raw_session
         # Deliberate wrong-PIN probe: burns one SO retry-counter step. Only run
         # with a pristine counter - skip if ANY CKF_SO_PIN_* counter flag is set.
+        so_pin, _ = resolve_so_pin(p11_config)
+        if so_pin is None:
+            pytest.skip(NO_SO_PIN)  # no good SO login would follow the wrong one
+        skip_at_pin_reader(rs)
         guard_so_lockout(rs.raw, rs.slot_id, explicit=False, require_pristine=True)
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
-        try:
-            so_pin, explicit = resolve_so_pin(p11_config)
-            wrong_pin = wrong_pin_like(so_pin if explicit else None)
+        with _session_for_call(rs) as test_sh:
+            wrong_pin = wrong_pin_like(so_pin)
             pin_buf = (CK_UTF8CHAR * len(wrong_pin))(*wrong_pin)
-            rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(wrong_pin))
-            assert_no_module_fault(rv, "C_Login(SO) with a wrong SO PIN")
-            classify_negative_rv(
-                rv,
-                (CKR_PIN_INCORRECT,),
-                label="C_Login(SO) with a wrong SO PIN",
-            )
-        finally:
-            close_session_quietly(rs.raw, test_sh)
+            # With the user logged in, the module refuses before it looks at the PIN.
+            with logged_out(rs, get_pin_bytes(p11_config)):
+                with officer_login_after(rs, test_sh, so_pin):
+                    rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(wrong_pin))
+                    judge_wrong_pin(
+                        rs,
+                        rv,
+                        (CKR_PIN_INCORRECT,),
+                        label="C_Login(SO) with a wrong SO PIN",
+                        user_type=CKU_SO,
+                    )
 
     def test_user_and_so_cannot_coexist(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Cannot login as SO when already logged in as user (same session)."""
@@ -137,7 +151,9 @@ class TestSOLogin:
         # Trying SO login should fail
         so_pin, explicit = resolve_so_pin(p11_config)
         if so_pin is None:
-            pytest.skip("No PIN configured")
+            pytest.skip(NO_SO_PIN)
+        if get_pin_bytes(p11_config) is None:
+            pytest.skip("No PIN configured")  # without the user PIN nobody is logged in
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
         rv = rs.raw.C_Login(rs.sh, CKU_SO, pin_buf, len(so_pin))
@@ -183,9 +199,7 @@ class TestSOLogin:
 
         # Probe: open a RW session and attempt SO login with an empty PIN.
         # Only read-only C_GetTokenInfo has run so far; nothing has mutated token state.
-        flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        probe_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
-        try:
+        with _session_for_call(rs) as probe_sh:
             # An empty PIN is a NON-NULL pointer to a zero-length buffer with ulPinLen=0.
             # A NULL pPin (per PKCS#11 §11.4) would request the protected authentication
             # path instead, which is a different operation than an empty-PIN credential.
@@ -215,8 +229,6 @@ class TestSOLogin:
                 label="C_Login(SO, empty PIN) on an unprovisioned token is rejected",
                 kind="policy",
             )
-        finally:
-            close_session_quietly(rs.raw, probe_sh)
 
 
 class TestSetPIN:
@@ -228,13 +240,11 @@ class TestSetPIN:
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         new_pin = pin_bytes + b"X"
 
         # Open a session and change the PIN
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
-        try:
+        with _session_for_call(rs) as s1:
             login_user(rs.raw, s1, CKU_USER, pin_bytes)
             try:
                 set_pin(rs.raw, s1, pin_bytes, new_pin)
@@ -248,24 +258,29 @@ class TestSetPIN:
                 )
                 raise  # unreachable
             rs.raw.C_Logout(s1)
-        finally:
-            close_session_quietly(rs.raw, s1)
 
         # Login with new PIN should work
-        s2 = raw_open_session(rs.raw, rs.slot_id, flags)
+        second = ExitStack()
         try:
-            login_user(rs.raw, s2, CKU_USER, new_pin)
-            key_h = gen_aes_key(rs.raw, s2, 256)
-            assert key_h != 0
-            destroy_quietly(rs.raw, s2, key_h)
-        finally:
-            # Restore original PIN
+            s2 = second.enter_context(_session_for_call(rs))
+        except BaseException:
+            # No new session to restore in: the changed PIN must not stay.
+            with suppress(AssertionError):
+                set_pin(rs.raw, rs.sh, new_pin, pin_bytes)
+            raise
+        with second:
             try:
-                set_pin(rs.raw, s2, new_pin, pin_bytes)
-            except AssertionError:
-                pass  # audit-ok: best-effort PIN restore in cleanup, not the assertion under test
-            rs.raw.C_Logout(s2)
-            close_session_quietly(rs.raw, s2)
+                login_user(rs.raw, s2, CKU_USER, new_pin)
+                key_h = gen_aes_key(rs.raw, s2, 256)
+                assert key_h != 0
+                destroy_quietly(rs.raw, s2, key_h)
+            finally:
+                # Restore original PIN
+                try:
+                    set_pin(rs.raw, s2, new_pin, pin_bytes)
+                except AssertionError:
+                    pass  # audit-ok: best-effort PIN restore in cleanup, not the tested claim
+                rs.raw.C_Logout(s2)
 
 
 # --- QC11c: sacrificial provisioning journey (#52.8) ----------------------------

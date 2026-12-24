@@ -35,7 +35,7 @@ from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
 )
 from pkcs11_check.raw.bootstrap import (
-    open_session as _raw_open_session,
+    open_session as raw_open_session,
 )
 from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.recipes import (
@@ -60,6 +60,7 @@ from pkcs11_check.raw.rv import (
 )
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
+    CK_SESSION_INFO,
     CK_ULONG,
     CK_UTF8CHAR,
     CKA_CLASS,
@@ -77,11 +78,12 @@ from pkcs11_check.raw.types_std import (
     CKO_PRIVATE_KEY,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
+    CKR_RANDOM_NO_RNG,
     CKR_SESSION_CLOSED,
-    CKR_SESSION_COUNT,
     CKR_SESSION_HANDLE_INVALID,
     CKR_SESSION_READ_ONLY,
     CKR_SESSION_READ_ONLY_EXISTS,
@@ -92,6 +94,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
     CKS_RO_PUBLIC_SESSION,
+    CKS_RO_USER_FUNCTIONS,
     CKS_RW_PUBLIC_SESSION,
     CKU_SO,
     CKU_USER,
@@ -103,21 +106,39 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._further_session import (
+    check_probe_refusal,
+    further_or_own_session,
+    open_alongside,
+    open_in_place,
+    several_writers,
+    writer_and_other,
+    writer_then_other,
+)
+from pkcs11_check.testcases._login_state import (
+    judge_second_login,
+    logged_out,
+    login_after_logout,
+    logout_after_login,
+    require_state,
+)
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import (
+    NO_SO_PIN,
     guard_so_lockout,
     resolve_so_pin,
     skip_if_so_pin_rejected,
+    so_session,
 )
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._well_formed import token_has_no_generator
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     classify_lifecycle_effect,
     classify_negative_rv,
     gen_aes_key_or_xfail,
     get_pin_bytes,
-    is_known_error,
     negative_rv_record,
     reject_or_classify,
     skip_unless_generate_random_supported,
@@ -140,19 +161,6 @@ _DATA_OBJECT_SETUP_REJECT_RVS = (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-
-
-def raw_open_session(raw: Any, slot_id: int, flags: int) -> int:
-    """Open an extra session for session-state tests."""
-    try:
-        return _raw_open_session(raw, slot_id, flags)
-    except AssertionError as exc:
-        if is_known_error(exc, (CKR_SESSION_COUNT,)):
-            pytest.skip(
-                "Cannot open additional session required by session-state test: "
-                f"{ckr_name(int(CKR_SESSION_COUNT))}"
-            )
-        raise
 
 
 def _create_state_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
@@ -238,7 +246,7 @@ class TestLoginStateTransitions:
         """
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             # F-008: login is token-wide and the fixture may hold one, so a
             # fresh handle does not imply public state. Settle to logged-out
@@ -281,19 +289,19 @@ class TestLoginStateTransitions:
             pytest.skip("No PIN configured - cannot test USER login")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
-            _login_user_raw(rs.raw, test_sh, pin_bytes)
-            # Generate a private-key object to confirm access
-            key_h = gen_aes_key_or_xfail(
-                rs,
-                attrs={CKA_TOKEN: False, CKA_PRIVATE: True},
-                sh=test_sh,
-            )
-            assert key_h != 0
-            destroy_quietly(rs.raw, test_sh, key_h)
+            with logged_out(rs, pin_bytes, sh=test_sh):
+                login_after_logout(rs, test_sh, pin_bytes)
+                # Generate a private-key object to confirm access
+                key_h = gen_aes_key_or_xfail(
+                    rs,
+                    attrs={CKA_TOKEN: False, CKA_PRIVATE: True},
+                    sh=test_sh,
+                )
+                assert key_h != 0
+                destroy_quietly(rs.raw, test_sh, key_h)
         finally:
-            _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
     def test_logout_returns_to_public(self, p11_raw_session: Any, p11_config: Any) -> None:
@@ -303,7 +311,7 @@ class TestLoginStateTransitions:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
 
@@ -348,28 +356,22 @@ class TestLoginStateTransitions:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
-            pin_buf = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
-            rv = rs.raw.C_Login(test_sh, CKU_USER, pin_buf, len(pin_bytes))
-            if rv == CKR_USER_ALREADY_LOGGED_IN:
-                # Another session holds the login - acceptable
-                close_session_quietly(rs.raw, test_sh)
-                return
+            with logged_out(rs, pin_bytes, sh=test_sh):
+                login_after_logout(rs, test_sh, pin_bytes)
+                logout_after_login(rs, test_sh)
+                login_after_logout(rs, test_sh, pin_bytes)
 
-            rs.raw.C_Logout(test_sh)
-            _login_user_raw(rs.raw, test_sh, pin_bytes)
-
-            # Verify we are logged in by creating a private object
-            key_h = gen_aes_key_or_xfail(
-                rs,
-                attrs={CKA_TOKEN: False, CKA_PRIVATE: True},
-                sh=test_sh,
-            )
-            assert key_h != 0
-            destroy_quietly(rs.raw, test_sh, key_h)
+                # Verify we are logged in by creating a private object
+                key_h = gen_aes_key_or_xfail(
+                    rs,
+                    attrs={CKA_TOKEN: False, CKA_PRIVATE: True},
+                    sh=test_sh,
+                )
+                assert key_h != 0
+                destroy_quietly(rs.raw, test_sh, key_h)
         finally:
-            _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
 
@@ -387,65 +389,17 @@ class TestSOLoginState:
     """
 
     @pytest.mark.destructive
-    def test_so_login_succeeds(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """C_Login(SO) on RW session succeeds when no user is logged in."""
-        pin_bytes = get_pin_bytes(p11_config)
-        if pin_bytes is None:
-            pytest.skip("No PIN configured")
-        rs = p11_raw_session
-        so_pin, explicit = resolve_so_pin(p11_config)
-        assert so_pin is not None  # pin_bytes above guarantees the fallback
-        guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
-        try:
-            pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
-            rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(so_pin))
-            skip_if_so_pin_rejected(rv, explicit=explicit)
-            if rv in (CKR_USER_ALREADY_LOGGED_IN, CKR_USER_ANOTHER_ALREADY_LOGGED_IN):
-                pytest.skip("Another user is already logged in on this token")
-            expect_rv(rv, CKR_OK)
-
-            # SO is logged in - verify by checking we can't login as USER
-            pin_buf2 = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
-            rv2 = rs.raw.C_Login(test_sh, CKU_USER, pin_buf2, len(pin_bytes))
-            assert rv2 in (
-                CKR_USER_ALREADY_LOGGED_IN,
-                CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
-                CKR_USER_TYPE_INVALID,
-            ), f"Expected USER login rejected while SO active, got {ckr_name(rv2)}"
-        finally:
-            _logout_safe(rs.raw, test_sh)
-            close_session_quietly(rs.raw, test_sh)
-
-    @pytest.mark.destructive
     def test_so_logout_returns_to_public(self, p11_raw_session: Any, p11_config: Any) -> None:
         """After SO logout, session returns to public state."""
         pin_bytes = get_pin_bytes(p11_config)
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        so_pin, explicit = resolve_so_pin(p11_config)
-        assert so_pin is not None  # pin_bytes above guarantees the fallback
-        guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
-        try:
-            pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
-            rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(so_pin))
-            skip_if_so_pin_rejected(rv, explicit=explicit)
-            if rv in (CKR_USER_ALREADY_LOGGED_IN, CKR_USER_ANOTHER_ALREADY_LOGGED_IN):
-                pytest.skip("Another user is already logged in on this token")
-            expect_rv(rv, CKR_OK)
-
-            rs.raw.C_Logout(test_sh)
-
+        with so_session(rs, p11_config) as so_sh:
+            logout_after_login(rs, so_sh)
+            require_state(rs, so_sh, (int(CKS_RW_PUBLIC_SESSION),), label="state after SO logout")
             # After logout, should be able to login as USER
-            _login_user_raw(rs.raw, test_sh, pin_bytes)
-            _logout_safe(rs.raw, test_sh)
-        finally:
-            _logout_safe(rs.raw, test_sh)
-            close_session_quietly(rs.raw, test_sh)
+            login_after_logout(rs, so_sh, pin_bytes)
 
 
 # ---------------------------------------------------------------------------
@@ -456,31 +410,6 @@ class TestSOLoginState:
 class TestLoginConflicts:
     """Verify login conflict behaviour per OASIS spec."""
 
-    def test_double_user_login_rejected(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """Second C_Login(USER) on same token must raise UserAlreadyLoggedIn."""
-        pin_bytes = get_pin_bytes(p11_config)
-        if pin_bytes is None:
-            pytest.skip("No PIN configured")
-        rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
-        try:
-            pin_buf = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
-            rv = rs.raw.C_Login(test_sh, CKU_USER, pin_buf, len(pin_bytes))
-            if rv == CKR_USER_ALREADY_LOGGED_IN:
-                # Token was already logged in - that's acceptable
-                return
-
-            # Second login on same session/token
-            rv2 = rs.raw.C_Login(test_sh, CKU_USER, pin_buf, len(pin_bytes))
-            assert rv2 in (
-                CKR_USER_ALREADY_LOGGED_IN,
-                CKR_USER_TYPE_INVALID,
-            ), f"Expected CKR_USER_ALREADY_LOGGED_IN, got {ckr_name(rv2)}"
-        finally:
-            _logout_safe(rs.raw, test_sh)
-            close_session_quietly(rs.raw, test_sh)
-
     def test_so_login_while_user_logged_in(self, p11_raw_session: Any, p11_config: Any) -> None:
         """C_Login(SO) while USER is logged in must fail."""
         pin_bytes = get_pin_bytes(p11_config)
@@ -488,10 +417,11 @@ class TestLoginConflicts:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         so_pin, explicit = resolve_so_pin(p11_config)
-        assert so_pin is not None
+        if so_pin is None:
+            pytest.skip(NO_SO_PIN)  # a module that looks at the PIN first would count a try
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
 
@@ -510,32 +440,25 @@ class TestLoginConflicts:
     def test_user_login_via_second_session_rejected(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:
-        """Login in session A, then C_Login(USER) in session B must raise
-        UserAlreadyLoggedIn (login is token-wide)."""
+        """With the user logged in through one session, C_Login(USER) in another one must
+        raise UserAlreadyLoggedIn (login is token-wide), and the login stays."""
         pin_bytes = get_pin_bytes(p11_config)
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
-        s2 = raw_open_session(rs.raw, rs.slot_id, flags)
-        try:
+        with writer_and_other(rs, opener=raw_open_session, closer=close_session_quietly) as (
+            s1,
+            s2,
+        ):
             pin_buf = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
-            rv = rs.raw.C_Login(s1, CKU_USER, pin_buf, len(pin_bytes))
-            if rv == CKR_USER_ALREADY_LOGGED_IN:
-                # Token already logged in
-                return
-
-            rv2 = rs.raw.C_Login(s2, CKU_USER, pin_buf, len(pin_bytes))
-            classify_negative_rv(
-                rv2,
-                (CKR_USER_ALREADY_LOGGED_IN,),
+            rv = rs.raw.C_Login(s2, CKU_USER, pin_buf, len(pin_bytes))
+            judge_second_login(
+                rs,
+                rv,
+                CKR_USER_ALREADY_LOGGED_IN,
+                sh=s1,
                 label="second C_Login(USER) via a different session (login is token-wide)",
             )
-        finally:
-            _logout_safe(rs.raw, s1)
-            close_session_quietly(rs.raw, s2)
-            close_session_quietly(rs.raw, s1)
 
 
 # ---------------------------------------------------------------------------
@@ -554,35 +477,33 @@ class TestConcurrentSessionLogin:
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
-        try:
-            _login_user_raw(rs.raw, s1, pin_bytes)
-
-            # Create a private session object in s1
-            label = "shared-login-test"
-            key_h = gen_aes_key_or_xfail(
-                rs,
-                attrs={
-                    CKA_TOKEN: True,
-                    CKA_PRIVATE: True,
-                    CKA_LABEL: label,
-                },
-                sh=s1,
-            )
-
-            # Open second session - should inherit login state
-            s2 = raw_open_session(rs.raw, rs.slot_id, flags)
+        with writer_then_other(rs, opener=raw_open_session, closer=close_session_quietly) as (
+            s1,
+            other_session,
+        ):
             try:
+                _login_user_raw(rs.raw, s1, pin_bytes)
+
+                # Create a private session object in s1
+                label = "shared-login-test"
+                key_h = gen_aes_key_or_xfail(
+                    rs,
+                    attrs={
+                        CKA_TOKEN: True,
+                        CKA_PRIVATE: True,
+                        CKA_LABEL: label,
+                    },
+                    sh=s1,
+                )
+
+                # Open second session - should inherit login state
+                s2 = other_session()
                 tmpl = template_from_dict({CKA_LABEL: label})
                 found = find_objects(rs.raw, s2, tmpl)
                 assert len(found) >= 1, "Session B cannot see private object - login not shared"
+                destroy_quietly(rs.raw, s1, key_h)
             finally:
-                close_session_quietly(rs.raw, s2)
-            destroy_quietly(rs.raw, s1, key_h)
-        finally:
-            _logout_safe(rs.raw, s1)
-            close_session_quietly(rs.raw, s1)
+                _logout_safe(rs.raw, s1)
 
     def test_logout_affects_all_sessions(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Logout via session A revokes login state for session B too."""
@@ -590,45 +511,44 @@ class TestConcurrentSessionLogin:
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
-        s2 = raw_open_session(rs.raw, rs.slot_id, flags)
-        try:
-            _login_user_raw(rs.raw, s1, pin_bytes)
+        with writer_and_other(rs, opener=raw_open_session, closer=close_session_quietly) as (
+            s1,
+            s2,
+        ):
+            try:
+                _login_user_raw(rs.raw, s1, pin_bytes)
 
-            # Create private token object
-            label = "logout-shared-test"
-            gen_aes_key_or_xfail(
-                rs,
-                attrs={
-                    CKA_TOKEN: True,
-                    CKA_PRIVATE: True,
-                    CKA_LABEL: label,
-                },
-                sh=s1,
-            )
+                # Create private token object
+                label = "logout-shared-test"
+                gen_aes_key_or_xfail(
+                    rs,
+                    attrs={
+                        CKA_TOKEN: True,
+                        CKA_PRIVATE: True,
+                        CKA_LABEL: label,
+                    },
+                    sh=s1,
+                )
 
-            # Logout via s1
-            rs.raw.C_Logout(s1)
+                # Logout via s1
+                rs.raw.C_Logout(s1)
 
-            # s2 should also lose access to private objects
-            tmpl = template_from_dict(
-                {
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_LABEL: label,
-                }
-            )
-            found = find_objects(rs.raw, s2, tmpl)
-            assert len(found) == 0, "Private object visible in s2 after logout via s1"
+                # s2 should also lose access to private objects
+                tmpl = template_from_dict(
+                    {
+                        CKA_CLASS: CKO_SECRET_KEY,
+                        CKA_LABEL: label,
+                    }
+                )
+                found = find_objects(rs.raw, s2, tmpl)
+                assert len(found) == 0, "Private object visible in s2 after logout via s1"
 
-            # Re-login to clean up
-            _login_user_raw(rs.raw, s1, pin_bytes)
-            tmpl2 = template_from_dict({CKA_LABEL: label})
-            destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl2), label)
-        finally:
-            _logout_safe(rs.raw, s1)
-            close_session_quietly(rs.raw, s2)
-            close_session_quietly(rs.raw, s1)
+                # Re-login to clean up
+                _login_user_raw(rs.raw, s1, pin_bytes)
+                tmpl2 = template_from_dict({CKA_LABEL: label})
+                destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl2), label)
+            finally:
+                _logout_safe(rs.raw, s1)
 
 
 # ---------------------------------------------------------------------------
@@ -643,7 +563,7 @@ class TestSessionFlags:
         """R/W session reports rw=True."""
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
             assert is_rw is True
@@ -654,7 +574,7 @@ class TestSessionFlags:
         """R/O session reports rw=False."""
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
             assert is_rw is False
@@ -664,27 +584,25 @@ class TestSessionFlags:
     def test_rw_and_ro_sessions_coexist(self, p11_raw_session: Any, p11_config: Any) -> None:
         """R/W and R/O sessions can coexist on the same token."""
         rs = p11_raw_session
-        rw_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
-        ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
+        ro_sh = open_alongside(rs, flags=CKF_SERIAL_SESSION, opener=raw_open_session)
         try:
-            assert bool(get_session_info(rs.raw, rw_sh)["flags"] & CKF_RW_SESSION) is True
+            with further_or_own_session(
+                rs, held=2, opener=raw_open_session, closer=close_session_quietly
+            ) as rw_sh:
+                assert bool(get_session_info(rs.raw, rw_sh)["flags"] & CKF_RW_SESSION) is True
 
-            assert bool(get_session_info(rs.raw, ro_sh)["flags"] & CKF_RW_SESSION) is False
+                assert bool(get_session_info(rs.raw, ro_sh)["flags"] & CKF_RW_SESSION) is False
         finally:
             close_session_quietly(rs.raw, ro_sh)
-            close_session_quietly(rs.raw, rw_sh)
 
     def test_multiple_rw_sessions(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """Multiple R/W sessions can be opened simultaneously."""
+        """Multiple R/W sessions can be opened simultaneously: three, or two."""
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        sessions = [raw_open_session(rs.raw, rs.slot_id, flags) for _ in range(3)]
-        try:
+        with several_writers(
+            rs, 3, opener=raw_open_session, closer=close_session_quietly
+        ) as sessions:
             for sh in sessions:
                 assert bool(get_session_info(rs.raw, sh)["flags"] & CKF_RW_SESSION) is True
-        finally:
-            for sh in sessions:
-                close_session_quietly(rs.raw, sh)
 
 
 # ---------------------------------------------------------------------------
@@ -1288,7 +1206,7 @@ class TestLogoutEffects:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             label = "priv-logout-session"
@@ -1324,7 +1242,7 @@ class TestLogoutEffects:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         label = "pub-logout-test"
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
@@ -1389,10 +1307,10 @@ class TestLogoutEffects:
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
-        try:
-            s2 = raw_open_session(rs.raw, rs.slot_id, flags)
+        with writer_and_other(rs, opener=raw_open_session, closer=close_session_quietly) as (
+            s1,
+            s2,
+        ):
             tok_label: str | None = None
             tok_created = False
             tok_cleaned = False
@@ -1594,10 +1512,7 @@ class TestLogoutEffects:
                         tok_label,
                     )
                 _logout_safe(rs.raw, s2)
-                close_session_quietly(rs.raw, s2)
-        finally:
-            _logout_safe(rs.raw, s1)
-            close_session_quietly(rs.raw, s1)
+                _logout_safe(rs.raw, s1)
 
     def test_generate_random_works_after_logout(
         self, p11_raw_session: Any, p11_config: Any
@@ -1609,7 +1524,7 @@ class TestLogoutEffects:
         rs = p11_raw_session
         skip_unless_generate_random_supported(rs, length=4)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             rs.raw.C_Logout(test_sh)
@@ -1644,28 +1559,28 @@ class TestSessionCloseEffects:
         """Closing session A does not invalidate session B."""
         pin_bytes = get_pin_bytes(p11_config)
         rs = p11_raw_session
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s1 = open_alongside(rs, read_only_ok=True, opener=raw_open_session)
         s1_closed = False
-        s2: int | None = None
         try:
-            s2 = raw_open_session(rs.raw, rs.slot_id, flags)
-            _login_user_raw(rs.raw, s1, pin_bytes)
+            with further_or_own_session(
+                rs, held=2, opener=raw_open_session, closer=close_session_quietly
+            ) as s2:
+                try:
+                    _login_user_raw(rs.raw, s1, pin_bytes)
 
-            # The close under test is checked: a refused close is a finding,
-            # never a silent pass. A successful close clears ownership so the
-            # best-effort cleanup in finally never closes s1 a second time.
-            expect_rv(rs.raw.C_CloseSession(s1), CKR_OK)
-            s1_closed = True
+                    # The close under test is checked: a refused close is a finding,
+                    # never a silent pass. A successful close clears ownership so the
+                    # best-effort cleanup in finally never closes s1 a second time.
+                    expect_rv(rs.raw.C_CloseSession(s1), CKR_OK)
+                    s1_closed = True
 
-            # s2 should still work. Witness liveness on s2 itself, not via
-            # C_GenerateRandom: a token may honestly have no RNG.
-            info = get_session_info(rs.raw, s2)
-            assert info["slot_id"] == rs.slot_id
+                    # s2 should still work. Witness liveness on s2 itself, not via
+                    # C_GenerateRandom: a token may honestly have no RNG.
+                    info = get_session_info(rs.raw, s2)
+                    assert info["slot_id"] == rs.slot_id
+                finally:
+                    _logout_safe(rs.raw, s2)
         finally:
-            if s2 is not None:
-                _logout_safe(rs.raw, s2)
-                close_session_quietly(rs.raw, s2)
             if not s1_closed:
                 close_session_quietly(rs.raw, s1)
 
@@ -1678,7 +1593,7 @@ class TestSessionCloseEffects:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s1 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             label = "close-destroys-test"
@@ -1689,7 +1604,7 @@ class TestSessionCloseEffects:
             )
             close_session_quietly(rs.raw, s1)
 
-            s2 = raw_open_session(rs.raw, rs.slot_id, flags)
+            s2 = open_in_place(rs, flags, opener=raw_open_session)
             try:
                 _login_user_raw(rs.raw, s2, pin_bytes)
                 tmpl = template_from_dict({CKA_LABEL: label})
@@ -1736,6 +1651,7 @@ class TestSessionCloseEffects:
             context=label,
             observation=result.observation,
         )
+        check_probe_refusal(rs, result.stdout)
         reports = re.findall(r"^(C_\w+):0x([0-9a-f]+)$", result.stdout, re.MULTILINE)
         codes = {operation: int(value, 16) for operation, value in reports}
         completed = [op for op in ("C_GetAttributeValue", "C_Encrypt") if codes.get(op) == CKR_OK]
@@ -1781,7 +1697,7 @@ class TestSessionCloseEffects:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         label = "token-survives-close"
-        s1 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s1 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
             key_h = gen_aes_key_or_xfail(
@@ -1794,7 +1710,7 @@ class TestSessionCloseEffects:
             _logout_safe(rs.raw, s1)
             close_session_quietly(rs.raw, s1)
 
-        s2 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s2 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s2, pin_bytes)
             tmpl = template_from_dict({CKA_LABEL: label})
@@ -1821,11 +1737,14 @@ class TestROvsRWSessionState:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
-            _login_user_raw(rs.raw, test_sh, pin_bytes)
+            with logged_out(rs, pin_bytes, sh=test_sh):
+                login_after_logout(rs, test_sh, pin_bytes)
+                require_state(
+                    rs, test_sh, (int(CKS_RO_USER_FUNCTIONS),), label="R/O session after login"
+                )
         finally:
-            _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
     def test_ro_session_cannot_create_token_objects(
@@ -1837,7 +1756,7 @@ class TestROvsRWSessionState:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
 
@@ -1883,7 +1802,7 @@ class TestROvsRWSessionState:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             key_h = gen_aes_key_or_xfail(rs, sh=test_sh)
@@ -1898,7 +1817,7 @@ class TestROvsRWSessionState:
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256")
         flags = CKF_SERIAL_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             digest = digest_single(rs.raw, test_sh, CKM_SHA256, b"RO session digest")
             assert len(digest) == 32
@@ -1912,21 +1831,23 @@ class TestROvsRWSessionState:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         so_pin, explicit = resolve_so_pin(p11_config)
-        assert so_pin is not None
+        if so_pin is None:
+            pytest.skip(NO_SO_PIN)  # a module that looks at the PIN first would count a try
         guard_so_lockout(rs.raw, rs.slot_id, explicit=explicit)
         flags = CKF_SERIAL_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
-            pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
-            rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(so_pin))
-            skip_if_so_pin_rejected(rv, explicit=explicit)
-            classify_negative_rv(
-                rv,
-                (CKR_SESSION_READ_ONLY_EXISTS,),
-                label="C_Login(SO) on a read-only session (SO requires a R/W session)",
-            )
+            # With the user logged in, a module may as well name the other user.
+            with logged_out(rs, pin_bytes, sh=test_sh):
+                pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
+                rv = rs.raw.C_Login(test_sh, CKU_SO, pin_buf, len(so_pin))
+                skip_if_so_pin_rejected(rv, explicit=explicit)
+                classify_negative_rv(
+                    rv,
+                    (CKR_SESSION_READ_ONLY_EXISTS,),
+                    label="C_Login(SO) on a read-only session (SO requires a R/W session)",
+                )
         finally:
-            _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
 
@@ -1944,11 +1865,11 @@ class TestLogoutWithoutLogin:
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         # Clear any residual token-level login
-        cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        cleanup_sh = open_in_place(rs, flags, opener=raw_open_session)
         rs.raw.C_Logout(cleanup_sh)
         close_session_quietly(rs.raw, cleanup_sh)
 
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             # Now no login should be active on this token
             rv = rs.raw.C_Logout(test_sh)
@@ -1972,6 +1893,37 @@ class TestLogoutWithoutLogin:
 # ---------------------------------------------------------------------------
 
 
+def _judge_closed_handle(function: str, rv: int) -> None:
+    """``function`` got the handle of a session that was closed."""
+    if rv == CKR_OK:
+        from pkcs11_check.compliance import ComplianceLevel, note
+
+        note(
+            f"{function} returned CKR_OK on a closed session handle "
+            "(spec requires CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED)",
+            ComplianceLevel.NOT_RECOMMENDED,
+            reference="PKCS#11 spec session-management functions",
+        )
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"{function}:stale-session-handle",
+            operation=function,
+            mechanism=None,
+            inherit_mechanism=False,
+            actual=rv,
+            expected=[CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED],
+            summary=(
+                f"Module returns CKR_OK on {function} with a stale (closed) session handle "
+                "(spec requires CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED)"
+            ),
+        )
+    assert rv in (
+        CKR_SESSION_HANDLE_INVALID,
+        CKR_SESSION_CLOSED,
+    ), f"Expected SESSION_HANDLE_INVALID or SESSION_CLOSED, got {ckr_name(rv)}"
+
+
 class TestSessionContextManager:
     """Verify session open/close lifecycle."""
 
@@ -1982,46 +1934,24 @@ class TestSessionContextManager:
         CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED per the PKCS#11 spec
         session-management functions.
 
-        Observed deviation: some modules return CKR_OK on C_GenerateRandom with a stale
-        session handle (handle reuse or session ID recycling).
+        Asked with C_GetSessionInfo, which every module has, and with C_GenerateRandom: some
+        modules check the handle in the one and not in the other. A module that takes a closed
+        handle (handle reuse or session ID recycling) contradicts its own C_CloseSession.
         """
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         assert bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION) is True
         close_session_quietly(rs.raw, test_sh)
 
         # Session should be closed - operations should fail
-        import ctypes
-
-        buf = (ctypes.c_ubyte * 8)()
-        rv2 = rs.raw.C_GenerateRandom(test_sh, buf, 8)
-        if rv2 == CKR_OK:
-            from pkcs11_check.compliance import ComplianceLevel, note
-
-            note(
-                "C_GenerateRandom returned CKR_OK on a closed session handle "
-                "(spec requires CKR_SESSION_HANDLE_INVALID or CKR_SESSION_CLOSED)",
-                ComplianceLevel.NOT_RECOMMENDED,
-                reference="PKCS#11 spec session-management functions",
-            )
-            fail_as(
-                "self_contradiction",
-                kind="lifecycle",
-                label="C_GenerateRandom:stale-session-handle",
-                operation="C_GenerateRandom",
-                actual=rv2,
-                expected=[CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED],
-                summary=(
-                    "Module returns CKR_OK on C_GenerateRandom with a stale (closed) "
-                    "session handle (spec requires CKR_SESSION_HANDLE_INVALID or "
-                    "CKR_SESSION_CLOSED)"
-                ),
-            )
-        assert rv2 in (
-            CKR_SESSION_HANDLE_INVALID,
-            CKR_SESSION_CLOSED,
-        ), f"Expected SESSION_HANDLE_INVALID or SESSION_CLOSED, got {ckr_name(rv2)}"
+        _judge_closed_handle(
+            "C_GetSessionInfo", rs.raw.C_GetSessionInfo(test_sh, byref(CK_SESSION_INFO()))
+        )
+        rv = rs.raw.C_GenerateRandom(test_sh, (c_ubyte * 8)(), 8)
+        no_generator = rv in (CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED)
+        if not (no_generator and token_has_no_generator(rs)):
+            _judge_closed_handle("C_GenerateRandom", rv)
 
     def test_open_close_with_login(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Session with user login works end-to-end."""
@@ -2030,7 +1960,7 @@ class TestSessionContextManager:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             key_h = gen_aes_key_or_xfail(
@@ -2062,7 +1992,7 @@ class TestLoginTypeSpecificity:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             key_h = gen_aes_key_or_xfail(
@@ -2081,7 +2011,7 @@ class TestLoginTypeSpecificity:
         rs = p11_raw_session
         skip_unless_generate_random_supported(rs, length=16)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             rand = generate_random(rs.raw, test_sh, 16)
             assert len(rand) == 16  # 128 bits = 16 bytes
@@ -2093,7 +2023,7 @@ class TestLoginTypeSpecificity:
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256")
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
+        test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             digest = digest_single(rs.raw, test_sh, CKM_SHA256, b"no-login-digest")
             assert len(digest) == 32

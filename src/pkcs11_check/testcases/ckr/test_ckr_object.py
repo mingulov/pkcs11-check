@@ -83,6 +83,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._find_pages import read_find_pages
+from pkcs11_check.testcases._well_formed import AES_KEY, DATA_OBJECT, RSA_PUBLIC_KEY, require_import
 from pkcs11_check.testcases.ckr import _object_policy as _qc4
 from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_attr_null_pointer,
@@ -133,6 +134,7 @@ class TestCreateObjectErrors:
                 summary="Should have rejected template without CKA_CLASS",
             )
         assert rv in TEMPLATE_ERRORS, f"Unexpected CKR {ckr_name(rv)}"
+        require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_invalid_class_value(self, p11_raw_session: Any) -> None:
         """CKA_CLASS=0xDEADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID."""
@@ -154,6 +156,7 @@ class TestCreateObjectErrors:
                 summary="Should have rejected invalid CKA_CLASS value",
             )
         assert rv in TEMPLATE_ERRORS, f"Unexpected CKR {ckr_name(rv)}"
+        require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_conflicting_class_keytype(self, p11_raw_session: Any) -> None:
         """DATA object with KEY_TYPE -> reject or ignore."""
@@ -171,6 +174,7 @@ class TestCreateObjectErrors:
             destroy_quietly(rs.raw, rs.sh, handle.value)
         else:
             assert rv in TEMPLATE_ERRORS, f"Unexpected CKR {ckr_name(rv)}"
+            require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_token_bool_overlong_length(self, p11_raw_session: Any) -> None:
         """CKA_TOKEN with CK_ULONG-sized value storage must be rejected."""
@@ -191,6 +195,7 @@ class TestCreateObjectErrors:
             TEMPLATE_ERRORS,
             label="C_CreateObject with CK_ULONG-sized CKA_TOKEN boolean attribute",
         )
+        require_import(rs, rv, DATA_OBJECT, "data object")
 
     @pytest.mark.parametrize(
         ("attr_len", "case_name"),
@@ -223,6 +228,7 @@ class TestCreateObjectErrors:
             TEMPLATE_ERRORS,
             label=f"C_CreateObject with {case_name} CKA_CLASS CK_ULONG attribute",
         )
+        require_import(rs, rv, DATA_OBJECT, "data object")
 
     @pytest.mark.parametrize(
         ("attr_len", "case_name"),
@@ -256,6 +262,7 @@ class TestCreateObjectErrors:
             TEMPLATE_ERRORS,
             label=f"C_CreateObject with {case_name} CKA_KEY_TYPE CK_ULONG attribute",
         )
+        require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
 
     def test_allowed_mechanisms_null_pointer_nonzero_length(
         self,
@@ -282,6 +289,7 @@ class TestCreateObjectErrors:
             TEMPLATE_ERRORS,
             label=("C_CreateObject with CKA_ALLOWED_MECHANISMS NULL_PTR and nonzero ulValueLen"),
         )
+        require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
 
     def test_allowed_mechanisms_empty_null_pointer_enforced(
         self,
@@ -309,6 +317,7 @@ class TestCreateObjectErrors:
                 TEMPLATE_ERRORS,
                 label=("C_CreateObject with empty CKA_ALLOWED_MECHANISMS NULL_PTR array"),
             )
+            require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
             return
 
         try:
@@ -381,6 +390,7 @@ class TestCreateObjectErrors:
             TEMPLATE_ERRORS,
             label="C_CreateObject:rsa-public-missing-modulus",
         )
+        require_import(rs, rv, {**RSA_PUBLIC_KEY, CKA_TOKEN: False}, "RSA public key")
 
     def test_rsa_public_key_import_missing_exponent(self, p11_raw_session: Any) -> None:
         """Raw RSA public-key import without CKA_PUBLIC_EXPONENT must be rejected.
@@ -409,6 +419,7 @@ class TestCreateObjectErrors:
             TEMPLATE_ERRORS,
             label="C_CreateObject:rsa-public-missing-exponent",
         )
+        require_import(rs, rv, {**RSA_PUBLIC_KEY, CKA_TOKEN: False}, "RSA public key")
 
 
 class TestGenerateKeyPairErrors:

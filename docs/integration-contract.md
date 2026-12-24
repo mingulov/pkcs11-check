@@ -679,7 +679,22 @@ spelling only (see the version-stamp gate below).
   `test_data[].include_sha256`, always emitted (`""` means no selection was
   declared, and that empty string is a known value, never unknown), and the
   recorded `test_data[].fetched.include_sha256`, present only when the
-  receipt stamps it. `framework` is `{version, dirty, source}` with `source`
+  receipt stamps it. The Markdown report names `fetched.commit`, the data the
+  run used, and says `commit not recorded` when there is no receipt; it never
+  prints the pinned `commit` in its place. An incomplete receipt leaves only
+  `fetched_commit`. A resumed isolated run describes the data its results came
+  from, not the data there at resume time: the run state records the commits of
+  each invocation that ran tests (`data_used`). Where they differ from the
+  receipt on disk, `fetched` is left out and `fetched_commit` names the one
+  commit, or `used_commits` lists them all (`null`: not recorded, as for results
+  of a state file from an earlier release). An empty `used_commits` means the
+  run did not use the set, which was fetched afterwards. `test --resume` warns
+  when a run used two commits. `differential` refuses results with
+  `used_commits`, also when the data never changed, as for any resume from an
+  earlier release's state file: run that provider again without `--resume`.
+  `--allow-unverified-provenance` also gets past the refusal, but it skips every
+  provenance check, so it can hide a real difference in test data. `test` warns once when a fetched
+  commit differs from the pinned one. `framework` is `{version, dirty, source}` with `source`
   one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin),
   `git-describe`, or `package`; `environment` carries preflight facts only
   (`interface` from capability discovery, `slots` and `mechanisms` as

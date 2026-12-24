@@ -349,7 +349,7 @@ def _closed_session_outcome(monkeypatch: pytest.MonkeyPatch, token: FakeToken, r
         ("close_other_code", "xfail"),
         ("close_refuses_late", "xfail"),
         ("close_refused", "xfail"),
-        ("second_session_refused", "xfail"),
+        ("second_session_refused", "skip"),
     ],
 )
 def test_closed_session_key_verdicts(

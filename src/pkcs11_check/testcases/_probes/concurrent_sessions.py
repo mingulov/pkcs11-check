@@ -2,7 +2,9 @@
 
 The child initializes with ``CKF_OS_LOCKING_OK``, so the module has promised to be safe for
 this (PKCS#11 v3.2, C_Initialize). Each thread has its own session, because one session that
-is shared by threads has no defined result. All objects are session objects.
+is shared by threads has no defined result. All objects are session objects. Where the token
+gives no session to every thread, a read-only one serves, and one thread may use the session
+of the main thread, which is idle then.
 
 The same work is done by one thread first. What fails there says nothing about threads. The
 child prints one line, ``RESULT:{...}``, with what happened; the test judges it.
@@ -59,6 +61,7 @@ from pkcs11_check.raw.types_std import (
     CKR_CANT_LOCK,
     CKR_OK,
     CKR_PIN_INCORRECT,
+    CKR_SESSION_COUNT,
     CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
@@ -184,6 +187,8 @@ def run_threads(
     internal: list[str] = []
     crashed: list[str] = []
     no_handle: list[int] = []
+    borrowed: list[int] = []  # the thread that works in the main session
+    refused_flags: list[int] = []
     lock = threading.Lock()
     # All sessions are open before the work starts, and all objects exist until it ends.
     start, end = threading.Barrier(threads), threading.Barrier(threads)
@@ -213,7 +218,23 @@ def run_threads(
         kept: list[int] = []
 
         def begin() -> None:
-            own.append(open_session(raw, slot, flags))
+            asked = flags
+            try:
+                try:
+                    own.append(open_session(raw, slot, asked))
+                except CkrAssertionError as error:
+                    if error.rv != CKR_SESSION_COUNT or not asked & CKF_RW_SESSION:
+                        raise
+                    # All objects are session objects: a read-only session will do.
+                    with lock:
+                        refused_flags.append(asked)
+                    asked &= ~CKF_RW_SESSION
+                    own.append(open_session(raw, slot, asked))
+            except CkrAssertionError as error:
+                if error.rv == CKR_SESSION_COUNT:
+                    with lock:
+                        refused_flags.append(asked)
+                raise
             with lock:
                 sessions.append(own[0])
 
@@ -228,10 +249,18 @@ def run_threads(
         def finish() -> None:
             for key in kept:
                 _call(raw, "C_DestroyObject", own[0], key)
-            _call(raw, "C_CloseSession", own[0])
+            if index not in borrowed:
+                _call(raw, "C_CloseSession", own[0])
 
         attempt(begin)
         start.wait()
+        if not own:
+            # The main thread only waits now, so one thread may work in its session. That
+            # is worth it only beside a thread that got a session of its own.
+            with lock:
+                if len(sessions) > 1 and refused_flags and not borrowed:
+                    borrowed.append(index)
+                    own.append(main_session)
         if own:
             attempt(rest)
         end.wait()
@@ -244,8 +273,12 @@ def run_threads(
         item.start()
     for item in running:
         item.join()
-    return {
-        "threads": len(sessions) - 1,
+    found: dict[str, Any] = {}
+    if refused_flags:
+        # The narrowest request that was refused, and the sessions that were open.
+        found["session_refusal"] = [min(refused_flags), len(sessions)]
+    return found | {
+        "threads": len(sessions) - 1 + len(borrowed),
         "same_session_handles": len(sessions) - len(set(sessions)),
         "same_values": len(work.unique) - len(set(work.unique)),
         "no_handle": len(no_handle),
@@ -254,6 +287,13 @@ def run_threads(
         "internal": internal,
         "crashed": crashed,
     }
+
+
+def _open_first(raw: RawPKCS11, slot: int, flags: int) -> int:
+    try:
+        return open_session(raw, slot, flags)
+    except CkrAssertionError as error:
+        raise RefusedError("C_OpenSession", error.rv) from None
 
 
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
@@ -272,12 +312,12 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         slot = resolve_slot_id(get_slot_ids(raw), ctx.slot_id)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         try:
-            session = open_session(raw, slot, flags)
-        except CkrAssertionError as error:
+            session = _open_first(raw, slot, flags)
+        except RefusedError as error:
             if error.rv != CKR_TOKEN_WRITE_PROTECTED:
                 raise
             flags = CKF_SERIAL_SESSION  # enough: all objects are session objects
-            session = open_session(raw, slot, flags)
+            session = _open_first(raw, slot, flags)
         if pin:
             # Once, before the threads: a login counts for all sessions of the application.
             try:
@@ -300,7 +340,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         if error.rv == CKR_USER_NOT_LOGGED_IN and not pin:
             _print({"no_pin": True})
             return
-        function = error.function if isinstance(error, RefusedError) else ""
+        function = error.function if isinstance(error, RefusedError) else error.called or ""
         _print({"alone": "refused", "rv": int(error.rv), "function": function})
         return
     # Printed first: a crash in C_Finalize must not lose it.

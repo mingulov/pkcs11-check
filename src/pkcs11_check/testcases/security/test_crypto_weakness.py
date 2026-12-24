@@ -342,7 +342,8 @@ class TestWeakKeySizeAcceptance:
         )
 
         rs = p11_raw_session
-        if not rs.has_mechanism(mech_name):
+        # The AES cases only generate a key: no cipher mode has to be offered for that.
+        if keygen_name != "AES_KEY_GEN" and not rs.has_mechanism(mech_name):
             pytest.skip(f"CKM_{mech_name} not supported")
         if not rs.has_mechanism(keygen_name):
             pytest.skip(f"CKM_{keygen_name} not supported")
@@ -424,6 +425,7 @@ class TestPinTimingSideChannel:
         """
         from pkcs11_check.raw.bootstrap import logout_quietly
         from pkcs11_check.raw.types_std import CK_UTF8CHAR
+        from pkcs11_check.testcases._login_state import logged_out, skip_at_pin_reader
 
         rs = p11_raw_session
         if p11_config.pin is None:
@@ -431,37 +433,37 @@ class TestPinTimingSideChannel:
 
         pin_bytes = p11_config.pin.get_secret_value().encode("utf-8")
         wrong_pin = wrong_pin_like(pin_bytes)
+        skip_at_pin_reader(rs)
         guard_user_lockout(rs, p11_config)
-
-        # Ensure we start logged out
-        logout_quietly(rs.raw, rs.sh)
 
         correct_times: list[int] = []
         wrong_times: list[int] = []
 
-        for _ in range(_PIN_TIMING_ITERATIONS):
-            # Time correct PIN login
-            pin_buf = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
-            t0 = time.perf_counter_ns()
-            rv_ok = rs.raw.C_Login(rs.sh, int(CKU_USER), pin_buf, len(pin_bytes))
-            t1 = time.perf_counter_ns()
-            if rv_ok in (CKR_USER_ALREADY_LOGGED_IN, CKR_USER_TYPE_INVALID):
-                # Cannot measure -- session state prevents re-login
-                return
-            correct_times.append(t1 - t0)
-            logout_quietly(rs.raw, rs.sh)
+        # The loop ends on a wrong PIN; a good login follows it, also after a failure.
+        with logged_out(rs, pin_bytes):
+            for _ in range(_PIN_TIMING_ITERATIONS):
+                # Time correct PIN login
+                pin_buf = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
+                t0 = time.perf_counter_ns()
+                rv_ok = rs.raw.C_Login(rs.sh, int(CKU_USER), pin_buf, len(pin_bytes))
+                t1 = time.perf_counter_ns()
+                if rv_ok in (CKR_USER_ALREADY_LOGGED_IN, CKR_USER_TYPE_INVALID):
+                    # Cannot measure -- session state prevents re-login
+                    return
+                correct_times.append(t1 - t0)
+                logout_quietly(rs.raw, rs.sh)
 
-            # Time wrong PIN login
-            wrong_buf = (CK_UTF8CHAR * len(wrong_pin))(*wrong_pin)
-            t0 = time.perf_counter_ns()
-            rv_bad = rs.raw.C_Login(rs.sh, int(CKU_USER), wrong_buf, len(wrong_pin))
-            t1 = time.perf_counter_ns()
-            if rv_bad == CKR_USER_ALREADY_LOGGED_IN:
-                return  # Cannot measure
-            if rv_bad != CKR_PIN_INCORRECT:
-                # Unexpected error -- abort measurement
-                return
-            wrong_times.append(t1 - t0)
+                # Time wrong PIN login
+                wrong_buf = (CK_UTF8CHAR * len(wrong_pin))(*wrong_pin)
+                t0 = time.perf_counter_ns()
+                rv_bad = rs.raw.C_Login(rs.sh, int(CKU_USER), wrong_buf, len(wrong_pin))
+                t1 = time.perf_counter_ns()
+                if rv_bad == CKR_USER_ALREADY_LOGGED_IN:
+                    return  # Cannot measure
+                if rv_bad != CKR_PIN_INCORRECT:
+                    # Unexpected error -- abort measurement
+                    return
+                wrong_times.append(t1 - t0)
 
         if not correct_times or not wrong_times:
             return  # Not enough data

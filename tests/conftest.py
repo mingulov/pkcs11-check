@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -112,6 +113,7 @@ def _every_fake_module_is_new() -> None:
     from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
     from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
+    from pkcs11_check.testcases._well_formed import reset_well_formed_cache
 
     known_state.forget_everything()
     rv.ever_accepted.clear()
@@ -119,6 +121,10 @@ def _every_fake_module_is_new() -> None:
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()
+    reset_well_formed_cache()
+    v30 = sys.modules.get("pkcs11_check.testcases.test_v30_session")
+    if v30 is not None:
+        v30._EMPTY_NAME_REFUSED = None
 
 
 @pytest.fixture(autouse=True)

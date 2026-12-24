@@ -16,9 +16,7 @@ from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import mech_cbc_pad, mech_oaep
 from pkcs11_check.raw.recipes import (
-    decrypt_single,
     destroy_quietly,
-    encrypt_single,
     gen_aes_key,
     read_attributes,
 )
@@ -40,7 +38,6 @@ from pkcs11_check.raw.types_std import (
     CKG_MGF1_SHA1,
     CKK_AES,
     CKM_AES_CBC_PAD,
-    CKM_AES_ECB,
     CKM_AES_KEY_WRAP,
     CKM_AES_KEY_WRAP_KWP,
     CKM_RSA_PKCS,
@@ -52,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_UNEXTRACTABLE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases.conftest import (
@@ -400,6 +398,7 @@ class TestWrappedKeyUsability:
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS"):
             pytest.skip("CKM_RSA_PKCS not supported")
+        cipher = block_cipher_or_skip(rs)
 
         pub, priv = _make_rsa_pair(rs)
         aes_key = gen_aes_key(
@@ -415,7 +414,7 @@ class TestWrappedKeyUsability:
         try:
             # Encrypt with original key
             plaintext = b"wrap-test-data!!" * 2  # 32 bytes
-            ct = encrypt_single(rs.raw, rs.sh, aes_key, CKM_AES_ECB, plaintext)
+            ct = cipher.encrypt(rs, aes_key, plaintext)
 
             # Wrap -> unwrap -> decrypt with unwrapped key
             wrapped = wrap_key_recipe(
@@ -448,13 +447,13 @@ class TestWrappedKeyUsability:
                 # C_UnwrapKey: advertised but not operational, not a break.
                 xfail_if_op_not_operational(exc, "CKM_RSA_PKCS unwrap (key transport)")
             try:
-                pt = decrypt_single(rs.raw, rs.sh, unwrapped, CKM_AES_ECB, ct)
+                pt = cipher.decrypt(rs, unwrapped, ct)
                 assert_correct(
                     actual=pt,
                     expected=plaintext,
                     label="CKM_RSA_PKCS:unwrapped AES key usability roundtrip",
                     operation="C_Decrypt",
-                    mechanism="CKM_AES_ECB",
+                    mechanism=f"CKM_{cipher.name}",
                 )
             finally:
                 destroy_quietly(rs.raw, rs.sh, unwrapped)
