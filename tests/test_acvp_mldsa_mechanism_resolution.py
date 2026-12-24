@@ -24,7 +24,7 @@ from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.types_std import CKF_VERIFY, CKP_ML_DSA_44
 from pkcs11_check.testcases.acvp import _mldsa_helpers as helpers
 from pkcs11_check.testcases.acvp import test_acvp_mldsa as mldsa
-from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
+from pkcs11_check.testcases.data import ACVP_DIR
 
 # Literal, non-tautological pin of the canonical resolution table:
 # (ACVP spelling, numeric CKM value, canonical bare mechanism name).
@@ -261,7 +261,7 @@ def test_siggen_loader_raises_on_unknown_spelling(
 
 
 @pytest.mark.mixed_module_vectors
-@pytest.mark.skipif(not ACVP_AVAILABLE, reason="ACVP vectors not cloned")
+@pytest.mark.skipif(not ACVP_DIR.exists(), reason="ACVP vectors not cloned")
 def test_pinned_data_ml_dsa_collection_counts() -> None:
     """Pinned-data loader output: 75 keygen + 348 SigGen + 127 SigVer.
 
@@ -316,7 +316,7 @@ def test_siggen_loader_retains_interface_and_mode(
 
 
 @pytest.mark.mixed_module_vectors
-@pytest.mark.skipif(not ACVP_AVAILABLE, reason="ACVP vectors not cloned")
+@pytest.mark.skipif(not ACVP_DIR.exists(), reason="ACVP vectors not cloned")
 def test_pinned_siggen_partition_by_interface() -> None:
     """348 selected rows: 168 external, and 90 internal with a message and 90 with mu."""
     vectors = helpers.load_mldsa_siggen_vectors()
