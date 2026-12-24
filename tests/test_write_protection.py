@@ -18,8 +18,8 @@ import pytest
 import typer
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
-from pkcs11_check import fixtures
-from pkcs11_check._plugin_report_attach import _attach_classification_to_report, _judge_writes
+from pkcs11_check import fixtures, plugin
+from pkcs11_check._plugin_report_attach import _attach_classification_to_report
 from pkcs11_check.cli import doctor_cmd
 from pkcs11_check.core._jsonl_extract import announce_write_protection
 from pkcs11_check.core._report_writers import write_junit_from_results_payload
@@ -32,6 +32,7 @@ from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.pack import (
     attr_bool,
     mech_bytes,
+    mech_simple,
     mech_ssl3_key_mat,
     mech_tls12_key_mat,
     mech_wtls_key_mat,
@@ -162,34 +163,55 @@ def _data(token: bool) -> dict[Any, Any]:
     return {ck.CKA_CLASS: ck.CKO_DATA, ck.CKA_TOKEN: token, ck.CKA_VALUE: b"x"}
 
 
-def _run(body: Callable[[], object], when: str = "call") -> Any:
-    """What the report hook makes of a test with this body."""
-    report = SimpleNamespace(
-        when=when, outcome="passed", longrepr=None, user_properties=[], location=("f.py", 1, "t")
+def _item(*offered: int) -> Any:
+    """A test of the checker, on a token that offers these mechanisms."""
+    session = SimpleNamespace(
+        advertised_mechanism_id=lambda each: each if each in offered else None
     )
+    return SimpleNamespace(
+        stash=pytest.Stash(),
+        path=Path("testcases/test_x.py"),
+        nodeid="testcases/test_x.py::t",
+        funcargs={"p11_raw_session": session},
+        location=("testcases/test_x.py", 1, "t"),
+    )
+
+
+def _run(body: Callable[[], object], when: Any = "call", item: Any = None) -> Any:
+    """What the report hook makes of a phase of a test with this body."""
+    item = item or _item()
+    outcome: Any = "passed"
+    longrepr: Any = None
     caught: BaseException | None = None
     try:
         body()
     except pytest.skip.Exception as exc:
-        caught, report.outcome, report.longrepr = exc, "skipped", ("f.py", 1, f"Skipped: {exc}")
+        caught, outcome, longrepr = exc, "skipped", ("f.py", 1, f"Skipped: {exc}")
     except pytest.xfail.Exception as exc:
-        caught, report.outcome, report.wasxfail = exc, "skipped", str(exc)
+        caught, outcome = exc, "skipped"
     except (Exception, pytest.fail.Exception) as exc:
-        caught, report.outcome = exc, "failed"
+        caught, outcome, longrepr = exc, "failed", f"the failure itself: {exc}"
+    report = pytest.TestReport(item.nodeid, item.location, {}, outcome, longrepr, when)
+    if isinstance(caught, pytest.xfail.Exception):
+        report.wasxfail = str(caught)
     call: Any = SimpleNamespace(
         excinfo=caught and SimpleNamespace(type=type(caught), value=caught), when=when
     )
-    item: Any = SimpleNamespace(
-        stash=pytest.Stash(),
-        path=None,
-        nodeid="t",
-        funcargs={},
-        fspath="f.py",
-        location=("", 1, ""),
-    )
-    _judge_writes(report, call)
-    _attach_classification_to_report(item, report, call=call)
+    with pytest.MonkeyPatch.context() as patch:
+        # Off in the meta-tests, which would get the records of their models themselves.
+        patch.setattr(plugin, "_attach_classification_to_report", _attach_classification_to_report)
+        hook = plugin.pytest_runtest_makereport(item, call)
+        next(hook)
+        with pytest.raises(StopIteration):
+            hook.send(SimpleNamespace(get_result=lambda: report))
     return report
+
+
+def _attached(report: Any) -> list[dict[str, Any]]:
+    """The records that the report has, as every later step reads them."""
+    found = [value for key, value in report.user_properties if key == "pkcs11_classification"]
+    assert len(found) < 2
+    return found[0] if found else []
 
 
 def _skipped(report: Any) -> bool:
@@ -737,8 +759,7 @@ def test_what_was_found_before_the_refused_write_stays(
     assert (report.outcome, hasattr(report, "wasxfail")) == (outcome, expected_failure)
     assert "found before the write" in (report.wasxfail if expected_failure else report.longrepr)
     assert [record.reason for record in C.get_records()] == [reason]
-    (attached,) = [value for key, value in report.user_properties if key == "pkcs11_classification"]
-    assert [record["reason"] for record in attached] == [reason]
+    assert [record["reason"] for record in _attached(report)] == [reason]
 
 
 def test_a_shared_fixture_that_failed_skips_every_test() -> None:
@@ -760,6 +781,135 @@ def test_without_a_write_protected_token_nothing_is_excused() -> None:
     token = Token(writer=OK)
     sh = open_session(token.raw, SLOT, READ_WRITE)
     assert _run(lambda: _new_token_object(token, sh)).outcome == "failed"
+
+
+# -- an accepted write counts however the test ends ----------------------------------------
+
+
+def _refused_start(token: Token, sh: int) -> None:
+    token.raw._funcs["C_EncryptInit"] = lambda *_args: int(ck.CKR_MECHANISM_INVALID)
+    rv = token.raw.C_EncryptInit(sh, mech_simple(ck.CKM_AES_ECB).byref(), 1)
+    expect_rv(rv, ck.CKR_OK)
+
+
+def _missing_function(token: Token, sh: int) -> None:
+    token.raw.C_SignInit(sh, None, 1)
+
+
+def _own_skip(token: Token, sh: int) -> None:
+    pytest.skip("not for this token")
+
+
+def _own_expected_failure(token: Token, sh: int) -> None:
+    C.xfail_as("honest_deviation", label="something else")
+
+
+def _own_failure(token: Token, sh: int) -> None:
+    raise AssertionError("a wrong value")
+
+
+def _refused_write(token: Token, sh: int) -> None:
+    token.raw._funcs["C_SetPIN"] = lambda *_args: PROTECTED
+    _change_pin(token, sh)
+
+
+def _nothing(token: Token, sh: int) -> None:
+    pass
+
+
+#: How a phase of a test can end, whether the token offers the mechanism, and what the
+#: report says without an accepted write.
+ENDS = {
+    "passes": (_nothing, False, "passed"),
+    "asks-for-what-is-not-offered": (_refused_start, False, "skipped"),
+    "asks-for-what-is-offered": (_refused_start, True, "xfailed"),
+    "has-no-function": (_missing_function, False, "skipped"),
+    "skips": (_own_skip, False, "skipped"),
+    "expects-a-failure": (_own_expected_failure, False, "xfailed"),
+    "needs-a-write": (_refused_write, False, "skipped"),
+    "fails": (_own_failure, False, "failed"),
+}
+
+
+def _accept_a_write(token: Token, sh: int, capsys: Any = None) -> None:
+    """With ``capsys`` in a probe process, which tells its parent."""
+    if capsys is None:
+        create_object(token.raw, sh, _data(True))
+        return
+    write_protection.tell_parent()
+    create_object(token.raw, sh, _data(True))
+    write_protection.end_of_test()
+    write_protection.state().telling = False
+    write_protection.take_from_probe(capsys.readouterr().out)
+
+
+def _outcome(report: Any) -> str:
+    if report.outcome == "skipped" and hasattr(report, "wasxfail"):
+        return "xfailed"
+    return str(report.outcome)
+
+
+def _accepted_writes(*reports: Any) -> int:
+    records = [record for report in reports for record in _attached(report)]
+    return sum(record["reason"] == "accepted_invalid" for record in records)
+
+
+@pytest.mark.parametrize("end", ENDS)
+@pytest.mark.parametrize("when", ["setup", "call"])
+def test_how_a_test_without_an_accepted_write_ends(end: str, when: str) -> None:
+    ending, offered, outcome = ENDS[end]
+    token = Token(write=OK)
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    item = _item(*[int(ck.CKM_AES_ECB)] * offered)
+    report = _run(lambda: ending(token, sh), when, item)
+    assert _outcome(report) == outcome and not _accepted_writes(report)
+
+
+@pytest.mark.parametrize("probe", [False, True], ids=["here", "in-a-probe"])
+@pytest.mark.parametrize(
+    ("when", "end"),
+    [
+        (when, end)
+        for when in ("setup", "call", "teardown")
+        for end in ENDS
+        if (when, end) != ("setup", "passes")  # judged with the test, see the next one
+    ],
+)
+def test_an_accepted_write_counts_however_its_phase_ends(
+    when: str, end: str, probe: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ending, offered, _ = ENDS[end]
+    token = Token(write=OK)
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    item = _item(*[int(ck.CKM_AES_ECB)] * offered)
+
+    def body() -> None:
+        _accept_a_write(token, sh, capsys if probe else None)
+        ending(token, sh)
+
+    reports = [_run(body, when, item)]
+    if when != "teardown":
+        reports.append(_run(lambda: None, "teardown", item))
+    assert [_outcome(report) for report in reports] == ["failed", "passed"][: len(reports)]
+    # What failed by itself keeps its text; only a teardown judges no refusal.
+    if end == "fails" or when != "teardown":
+        says = "the failure itself" if end == "fails" else "C_CreateObject changed"
+        assert says in str(reports[0].longrepr)
+    assert _accepted_writes(*reports) == 1
+    assert _run(lambda: None).outcome == "passed"  # the next test starts anew
+
+
+@pytest.mark.parametrize("end", ENDS)
+def test_an_accepted_write_of_the_setup_counts_however_the_test_ends(end: str) -> None:
+    ending, offered, _ = ENDS[end]
+    token = Token(write=OK)
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    item = _item(*[int(ck.CKM_AES_ECB)] * offered)
+    setup = _run(lambda: _accept_a_write(token, sh), "setup", item)
+    report = _run(lambda: ending(token, sh), "call", item)
+    teardown = _run(lambda: None, "teardown", item)
+    assert [setup.outcome, report.outcome, teardown.outcome] == ["passed", "failed", "passed"]
+    assert _accepted_writes(setup, report, teardown) == 1
 
 
 # -- probe processes ----------------------------------------------------------------------
