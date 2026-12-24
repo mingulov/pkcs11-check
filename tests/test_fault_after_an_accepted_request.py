@@ -31,6 +31,7 @@ from pkcs11_check.testcases import conftest, test_cctv_ed25519, test_cctv_mldsa,
 from pkcs11_check.testcases._key_pairs import KeyUse, reset_key_pair_cache
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.ckr import test_ckr_decrypt, test_ckr_encrypt, test_ckr_verify
+from pkcs11_check.testcases.security import test_cve_regression
 
 P256 = bytes.fromhex("06082a8648ce3d030107")
 ED25519 = bytes.fromhex("06032b6570")
@@ -88,6 +89,12 @@ GENERATORS: dict[str, Callable[[Any], object]] = {
     "RSA one use": lambda rs: conftest.gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN),
     "EC": lambda rs: conftest.gen_ec_keypair_or_xfail(rs, P256),
     "Edwards": lambda rs: conftest.gen_edwards_keypair_or_xfail(rs, ED25519),
+    "AES of a past bug": lambda rs: test_cve_regression._gen_cve_aes_key_or_xfail(
+        rs, 256, purpose="setup"
+    ),
+    "RSA of a past bug": lambda rs: test_cve_regression._gen_cve_rsa_keypair_or_xfail(
+        rs, 2048, KeyUse.SIGN
+    ),
 }
 
 
@@ -119,6 +126,23 @@ def test_generator_that_worked_before(name: str, rv: int) -> None:
     assert _judged(lambda: GENERATORS[name](token)) == "pass"
     token.rv = rv
     assert _judged(lambda: GENERATORS[name](token)) == "fail"
+    _is_the_contradiction()
+
+
+def test_ec_generator_of_the_timing_test_that_worked_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _Token()
+    monkeypatch.setattr(test_cve_regression, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(test_cve_regression, "sign_single", lambda *_args: pytest.skip("made"))
+    test = test_cve_regression.TestECDSATimingBasic().test_ecdsa_timing_variance
+
+    token.rv = int(CKR_DEVICE_ERROR)
+    assert _judged(lambda: test(token)) == "xfail", "the first answer"
+    token.rv = int(CKR_OK)
+    assert _judged(lambda: test(token)) == "skip"
+    token.rv = int(CKR_DEVICE_ERROR)
+    assert _judged(lambda: test(token)) == "fail"
     _is_the_contradiction()
 
 

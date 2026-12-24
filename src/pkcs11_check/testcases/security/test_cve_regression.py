@@ -21,6 +21,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes, template
 from pkcs11_check.raw.recipes import (
+    RSAUsage,
     create_object,
     decrypt_single,
     destroy_labeled,
@@ -60,10 +61,13 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKK_EC,
     CKM_AES_ECB,
+    CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKM_DES3_KEY_GEN,
+    CKM_EC_KEY_PAIR_GEN,
     CKM_ECDSA,
     CKM_RSA_PKCS,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_RSA_PKCS,
     CKO_DATA,
     CKO_PUBLIC_KEY,
@@ -95,7 +99,12 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
-from pkcs11_check.testcases._well_formed import DATA_OBJECT, EC_PUBLIC_KEY, require_import
+from pkcs11_check.testcases._well_formed import (
+    DATA_OBJECT,
+    EC_PUBLIC_KEY,
+    remembered_request,
+    require_import,
+)
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -197,7 +206,8 @@ def _gen_cve_aes_key_or_xfail(
     """Generate AES setup keys for CVE tests without hiding provider findings."""
     skip_unless_mechanism(rs, "AES_KEY_GEN")
     try:
-        return gen_aes_key(rs.raw, rs.sh, bits, attrs=attrs)
+        with remembered_request(rs.sh, int(CKM_AES_KEY_GEN), bits, templates=(attrs,)):
+            return gen_aes_key(rs.raw, rs.sh, bits, attrs=attrs)
     except CkrAssertionError as exc:
         xfail_if_known_ckr(
             exc,
@@ -211,7 +221,16 @@ def _gen_cve_rsa_keypair_or_xfail(rs: Any, bits: int, needs: KeyUse) -> tuple[in
     """Generate RSA setup keys for CVE tests without hiding provider findings."""
     skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
     try:
-        return gen_rsa_keypair(rs.raw, rs.sh, bits, needs)
+        usage = RSAUsage.SIGN | RSAUsage.DECRYPT  # what the recipe asks for without a wish
+        with remembered_request(
+            rs.sh,
+            int(CKM_RSA_PKCS_KEY_PAIR_GEN),
+            bits,
+            needs.name,
+            usage.value,
+            templates=(None, None),
+        ):
+            return gen_rsa_keypair(rs.raw, rs.sh, bits, needs)
     except CkrAssertionError as exc:
         xfail_if_known_ckr(
             exc,
@@ -304,12 +323,11 @@ class TestCKADeriveOnEC:
 
         curve_oid = encode_named_curve_parameters("secp256r1")
         try:
-            pub, priv = gen_ec_keypair(
-                rs.raw,
-                rs.sh,
-                curve_oid,
-                private_attrs={CKA_DERIVE: True},
-            )
+            derive = {CKA_DERIVE: True}
+            with remembered_request(
+                rs.sh, int(CKM_EC_KEY_PAIR_GEN), curve_oid.hex(), None, templates=(None, derive)
+            ):
+                pub, priv = gen_ec_keypair(rs.raw, rs.sh, curve_oid, private_attrs=derive)
             assert priv != 0
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -968,7 +986,10 @@ class TestECDSATimingBasic:
 
         curve_oid = encode_named_curve_parameters("secp256r1")
         try:
-            pub, priv = gen_ec_keypair(rs.raw, rs.sh, curve_oid)
+            with remembered_request(
+                rs.sh, int(CKM_EC_KEY_PAIR_GEN), curve_oid.hex(), None, templates=(None, None)
+            ):
+                pub, priv = gen_ec_keypair(rs.raw, rs.sh, curve_oid)
         except CkrAssertionError as exc:
             xfail_if_known_ckr(
                 exc,
