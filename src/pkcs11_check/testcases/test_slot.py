@@ -47,25 +47,27 @@ class TestMechanismDiscovery:
         assert len(mechanisms) > 0
 
     def test_aes_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Local inventory policy: look for 'AES' in a known name, not an operation."""
+        """Inventory: look for 'AES' in a known name. No token has to offer it."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         aes_mechs = [m for m in mechanisms if "AES" in MECHANISM_NAMES.get(m, "")]
         compliance.note(
-            f"Local inventory policy: names containing AES={len(aes_mechs)}; require at least one",
+            f"Inventory: names containing AES={len(aes_mechs)}",
             compliance.ComplianceLevel.EXTENDED,
-            reference="pkcs11-check:inventory/aes-name-v1",
+            reference="pkcs11-check:inventory/aes-name-v2",
         )
-        assert len(aes_mechs) > 0, "Local inventory policy: no known name contains AES"
+        if not aes_mechs:
+            pytest.skip("no known mechanism name contains AES")
 
     def test_rsa_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Local inventory policy: look for 'RSA' in a known name, not an operation."""
+        """Inventory: look for 'RSA' in a known name. No token has to offer it."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         rsa_mechs = [m for m in mechanisms if "RSA" in MECHANISM_NAMES.get(m, "")]
         compliance.note(
-            f"Local inventory policy: names containing RSA={len(rsa_mechs)}; require at least one",
+            f"Inventory: names containing RSA={len(rsa_mechs)}",
             compliance.ComplianceLevel.EXTENDED,
-            reference="pkcs11-check:inventory/rsa-name-v1",
+            reference="pkcs11-check:inventory/rsa-name-v2",
         )
-        assert len(rsa_mechs) > 0, "Local inventory policy: no known name contains RSA"
+        if not rsa_mechs:
+            pytest.skip("no known mechanism name contains RSA")

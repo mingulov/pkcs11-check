@@ -12,24 +12,22 @@ platforms. Some Korean-standard-focused HSMs may include SEED support.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from ctypes import byref
 from typing import Any
 
 import pytest
 
 from pkcs11_check.classification import classify
-from pkcs11_check.raw.pack import mech_bytes, mech_simple, mech_ulong
+from pkcs11_check.raw.pack import mech_bytes, mech_ulong
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
+    gen_secret_key,
     input_random_bytes,
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_SIGN,
@@ -42,7 +40,6 @@ from pkcs11_check.raw.types_std import (
     CKM_SEED_MAC,
     CKM_SEED_MAC_GENERAL,
     CKR_MECHANISM_INVALID,
-    CKR_OK,
 )
 from pkcs11_check.testcases.conftest import assert_correct, is_known_error
 
@@ -54,16 +51,7 @@ _TWO_BLOCKS = b"sixteen bytes!!\x01" * 2  # exactly 32 bytes
 
 def _seed_key(raw: Any, sh: int, attrs: Mapping[Any, Any]) -> int:
     """Generate a SEED-128 session key via C_GenerateKey (fixed size)."""
-    from pkcs11_check.raw.pack import template as mk_template
-    from pkcs11_check.raw.recipes import pack_attrs
-
-    packed = pack_attrs(attrs)
-    tmpl = mk_template(*packed)
-    mech = mech_simple(CKM_SEED_KEY_GEN)
-    key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
-    return key.value
+    return gen_secret_key(raw, sh, CKM_SEED_KEY_GEN, attrs)
 
 
 def _encrypt_or_xfail(

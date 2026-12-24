@@ -118,7 +118,6 @@ class TestUniversalRealTriggers:
         result = run_probe(
             "ckr_universal",
             {"module_path": str(p11_config.module), "probe": "not_initialized"},
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -179,7 +178,6 @@ class TestUniversalRealTriggers:
                 "inject_function": "C_GenerateRandom",
                 "inject_error": "0x00000032",  # DEVICE_REMOVED
             },
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

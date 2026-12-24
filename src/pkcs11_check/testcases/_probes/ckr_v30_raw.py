@@ -126,7 +126,7 @@ def _message_verify_mech_invalid(ctx: ProbeContext) -> None:
 
 
 def _session_cancel_no_operation(ctx: ProbeContext) -> None:
-    """C_SessionCancel with no active operation -> OK or OPERATION_ACTIVE (both accepted)."""
+    """C_SessionCancel with no flag and no active operation -> CKR_OK."""
     if "C_SessionCancel" in ctx.raw._funcs:
         rv = ctx.raw.C_SessionCancel(ctx.sh, 0)
         _emit_result("C_SessionCancel", rv)

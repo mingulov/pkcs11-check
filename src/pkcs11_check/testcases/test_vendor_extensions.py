@@ -28,21 +28,19 @@ class TestVendorMechanisms:
     """Detect vendor-defined mechanisms."""
 
     def test_report_all_mechanisms(self, p11_raw_session: Any) -> None:
-        """Local inventory policy: more than five standard-range entries."""
+        """Inventory: count the mechanisms. At least one must be listed."""
         rs = p11_raw_session
         mechs = get_mechanism_list(rs.raw, rs.slot_id)
         standard = sum(m < CKM_VENDOR_DEFINED for m in mechs)
         compliance.note(
-            f"Local inventory policy: standard={standard}; vendor={len(mechs) - standard}; "
-            "require more than 5 standard-range entries",
+            f"Inventory: standard={standard}; vendor={len(mechs) - standard}",
             compliance.ComplianceLevel.EXTENDED,
-            reference="pkcs11-check:inventory/vendor-count-v1",
+            reference="pkcs11-check:inventory/vendor-count-v2",
         )
-        assert len(mechs) > 0, "Local inventory policy: module reports zero mechanisms"
-        assert standard > 5, f"Local inventory policy: only {standard} standard-range entries"
+        assert len(mechs) > 0, "the token lists no mechanism"
 
     def test_aes_mechanism_present(self, p11_raw_session: Any) -> None:
-        """Local inventory policy: look for AES key generation, ECB or CBC."""
+        """Inventory: look for AES key generation, ECB or CBC. No token has to offer them."""
         rs = p11_raw_session
         mechs = set(get_mechanism_list(rs.raw, rs.slot_id))
 
@@ -53,12 +51,12 @@ class TestVendorMechanisms:
         ]
         found = [m for m in aes_mechs if m in mechs]
         compliance.note(
-            f"Local inventory policy: AES_KEY_GEN, AES_ECB or AES_CBC matches={len(found)}; "
-            "require at least one",
+            f"Inventory: AES_KEY_GEN, AES_ECB or AES_CBC matches={len(found)}",
             compliance.ComplianceLevel.EXTENDED,
-            reference="pkcs11-check:inventory/aes-subset-v1",
+            reference="pkcs11-check:inventory/aes-subset-v2",
         )
-        assert len(found) > 0, "Local inventory policy: no AES_KEY_GEN, AES_ECB or AES_CBC"
+        if not found:
+            pytest.skip("the token lists no AES_KEY_GEN, AES_ECB or AES_CBC")
 
     def test_mechanism_info_readable(self, p11_raw_session: Any) -> None:
         """MechanismInfo is readable for each reported mechanism."""

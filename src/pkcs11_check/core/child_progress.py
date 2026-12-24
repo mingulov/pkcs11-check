@@ -81,14 +81,35 @@ def note_module_load() -> None:
     _progress.save(module_loaded=True)
 
 
+def note_after_tests() -> None:
+    """Say that no test is left: the parent now gives the process a limit of its own."""
+    _progress.save(after_tests=True)
+
+
+def after_tests(path: Path) -> bool:
+    """Parent side, while the process runs: whether :func:`note_after_tests` was said."""
+    try:
+        return json.loads(path.read_bytes().split(b"\n", 1)[0]).get("after_tests") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def end() -> None:
-    """Remove the file: pytest has ended normally."""
+    """Remove the file: pytest has ended normally.
+
+    An isolated test process keeps it, marked as ended: its parent still has to see that no
+    test is left if the process then hangs on the way out, and removes the file itself.
+    """
     if _progress.fd is None or _progress.path is None:
         return
+    keep = _progress.state.get("after_tests") and os.environ.get("PKCS11_CHECK_UNIT_CHILD")
+    # Also in a file that is deleted next: Windows refuses that while the parent looks into it.
+    _progress.save(ended=True)
     with contextlib.suppress(OSError):
         os.close(_progress.fd)
-    with contextlib.suppress(OSError):
-        _progress.path.unlink(missing_ok=True)
+    if not keep:
+        with contextlib.suppress(OSError):
+            _progress.path.unlink(missing_ok=True)
     _progress.fd = _progress.path = None
 
 
@@ -113,7 +134,7 @@ def settle(report_path: Path) -> None:
     except OSError:  # Windows does not delete a file that another program has open
         with contextlib.suppress(OSError):
             os.truncate(path, 0)  # nobody reads this state a second time
-    if not isinstance(state, dict):
+    if not isinstance(state, dict) or state.get("ended") is True:
         return
     record: dict[str, Any] = {
         "$report_type": CUT_OFF_TYPE,

@@ -44,7 +44,7 @@ from pkcs11_check.testcases.conftest import (
 )
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
-pytestmark = [pytest.mark.wycheproof, pytest.mark.subprocess_per_test]
+pytestmark = [pytest.mark.wycheproof]
 REQUIRED_MECHANISMS = ["HKDF_DERIVE"]
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402

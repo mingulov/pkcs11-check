@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import IO, Any, Literal
 
 from rich.console import Console
+from rich.markup import escape
 
 from pkcs11_check.classification import Classification, serialize
 from pkcs11_check.core._counters_durability import (
@@ -109,6 +110,9 @@ from pkcs11_check.core._jsonl_extract import (
 )
 from pkcs11_check.core._jsonl_extract import (
     announce_provisioning as announce_provisioning,
+)
+from pkcs11_check.core._jsonl_extract import (
+    announce_write_protection as announce_write_protection,
 )
 from pkcs11_check.core._jsonl_extract import (
     extract_call_counters_from_jsonl as extract_call_counters_from_jsonl,
@@ -469,6 +473,7 @@ from pkcs11_check.core.characterization.profile_auth import (
 from pkcs11_check.core.child_progress import (
     CUT_OFF_TYPE,
     PROGRESS_ENV,
+    after_tests,
     progress_file_for,
     running_test,
     settle,
@@ -1158,13 +1163,13 @@ def _apply_counters_barrier_plan(
     for unit in plan["skipped_units"]:
         if unit in skipped_live:
             console.print(
-                f"[red]Skipping conflicting rerun[/red] {unit}: an unverified live "
+                f"[red]Skipping conflicting rerun[/red] {escape(unit)}: an unverified live "
                 f"counter producer is still running there (never assumed quiescent; "
                 f"resolve it and resume again)"
             )
         else:
             console.print(
-                f"[red]Skipping conflicting rerun[/red] {unit}: counter evidence there "
+                f"[red]Skipping conflicting rerun[/red] {escape(unit)}: counter evidence there "
                 f"is undecided (never assumed quiescent; resolve it and resume again)"
             )
     if plan["consumed"]:
@@ -1268,6 +1273,9 @@ def _setup_counters_durability(
         resolved: str | None = stored_dir
     else:
         resolved = env_dir or None
+    if resolved is not None:
+        # Children get this path, and a module may change their working directory.
+        resolved = os.path.abspath(resolved)
     _ACTIVE_COUNTERS_DIR = Path(resolved) if resolved else None
     if resolved is None:
         return pending_units
@@ -1818,6 +1826,47 @@ def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> li
     ]
 
 
+#: Least time a test process gets after its last test: a module may need a while to close,
+#: however short the limit of a single test is.
+_AFTER_TESTS_MIN_SECONDS = 60
+
+
+def _wait_for_child(
+    proc: subprocess.Popen[bytes],
+    timeout: float,
+    cmd: list[str],
+    env: Mapping[str, str] | None,
+) -> None:
+    """``proc.wait`` with a shorter limit once the test process says that no test is left.
+
+    Raises ``subprocess.TimeoutExpired`` as ``wait`` does. The limit after the tests is
+    twice the per-test ``--timeout`` and at least :data:`_AFTER_TESTS_MIN_SECONDS`; without
+    that option or a progress file there is the one limit only.
+    """
+    progress = (env or {}).get(PROGRESS_ENV)
+    try:
+        per_test = float(_extract_option_value(cmd, "--timeout") or 0)
+    except ValueError:
+        per_test = 0
+    if not progress or per_test <= 0:
+        proc.wait(timeout=timeout)
+        return
+    deadline = time.monotonic() + timeout
+    limited = False
+    while True:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            proc.wait(timeout=min(1.0, remaining))
+            return
+        except subprocess.TimeoutExpired:
+            if remaining <= 1.0:
+                raise
+        if not limited and after_tests(Path(progress)):
+            limited = True
+            grace = max(2 * per_test, _AFTER_TESTS_MIN_SECONDS)
+            deadline = min(deadline, time.monotonic() + grace)
+
+
 def _run_subprocess_tee(
     cmd: list[str],
     *,
@@ -1859,22 +1908,27 @@ def _run_subprocess_tee(
 
     def _pump(stream: IO[bytes], buf: _BoundedCapture, is_stdout: bool) -> None:
         display_filter = _QuietDisplayFilter() if quiet_unit_display else None
+        display_gone = False
         try:
             while True:
                 chunk = stream.read1(8192) if hasattr(stream, "read1") else stream.read(8192)
                 if not chunk:
                     break
                 buf.write(chunk)
+                if display_gone:
+                    continue
                 target: Any = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
-                with console_lock:
-                    if display_filter is None:
-                        target.write(chunk)
-                    else:
-                        shown = display_filter.feed(chunk)
+                shown = chunk if display_filter is None else display_filter.feed(chunk)
+                try:
+                    with console_lock:
                         if shown:
                             target.write(shown)
-                    if lane is None:
-                        target.flush()
+                        if lane is None:
+                            target.flush()
+                except (OSError, ValueError):
+                    # Our own output is closed or full. The test process must not notice:
+                    # it would end when nobody reads its pipe any more.
+                    display_gone = True
         except (OSError, ValueError):
             # stream closed underneath us (e.g. proc.kill on the timeout path).
             pass
@@ -1911,7 +1965,7 @@ def _run_subprocess_tee(
     deadline = time.monotonic() + wait_timeout
     timed_out = False
     try:
-        proc.wait(timeout=wait_timeout)
+        _wait_for_child(proc, wait_timeout, cmd, env)
     except subprocess.TimeoutExpired:
         # The child is still running at the deadline -- a genuine timeout. Kill
         # the whole tree (F-022) and reap it (never leave a zombie behind, R5),
@@ -1959,6 +2013,8 @@ def _run_subprocess_tee(
         timed_out=timed_out,
         stderr=stderr,
     )
+    if timed_out and (progress := env.get(PROGRESS_ENV)) and after_tests(Path(progress)):
+        observation["after_tests"] = True
     return (
         _TIMEOUT_RETURN_CODE if timed_out else (returncode if returncode is not None else 1),
         stdout,
@@ -3021,6 +3077,7 @@ def _exit_code_for_no_pending_units(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
+    announce_write_protection(merged_details.values())
     _print_tests_without_result(console, without_result, isolation_hint=isolation_hint)
     reports_incomplete = reports_incomplete or without_result.total > 0
     if reports_incomplete and resume_exit_code == 0 and report_config is None:
@@ -3330,6 +3387,7 @@ def _write_final_reports(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
+    announce_write_protection(merged_details.values())
     return merged_details, reports_incomplete or without_result.total > 0
 
 
@@ -3740,6 +3798,18 @@ def _run_isolated_pytest_units_impl(
             state, state_file, result.target, result.returncode
         )
 
+    def run_rest_alone(unit: str, finished: set[str], deaths_alone: int) -> bool:
+        """Whether a file at its crash limit goes on with one process for each test.
+
+        A crash that a test does not do alone comes from what the process did before, so the
+        tests that did not run yet can still have a result. The limit is for the tests that
+        die on their own.
+        """
+        if deaths_alone >= max_crashes_per_file:
+            return False
+        tests = tests_of(unit, collect=True) or ()
+        return bool(set(tests) - {name_in_file(t) for t in finished})
+
     def tests_left(unit: str) -> list[str]:
         """Return the tests of a unit that have no result and are no units themselves."""
         done = tests_with_a_result(state, state_file, unit)
@@ -3923,7 +3993,7 @@ def _run_isolated_pytest_units_impl(
             save_run_state(state_file, state)
             console.print(
                 "[yellow]Adaptive isolation:[/yellow] reached the per-file crash limit for "
-                f"{Path(unit).name} ({crash_count}/{max_crashes_per_file}); "
+                f"{escape(Path(unit).name)} ({crash_count}/{max_crashes_per_file}); "
                 "moving to the next unit."
             )
 
@@ -4037,7 +4107,7 @@ def _run_isolated_pytest_units_impl(
             if report_config is not None and not resume:
                 _delete_unit_report_record_cache(state_file, unit)
                 state.report_records_by_unit.pop(unit, None)
-            console.print(f"[cyan][{index + 1}/{len(units)}][/cyan] {unit}")
+            console.print(f"[cyan][{index + 1}/{len(units)}][/cyan] {escape(unit)}")
 
             # -- Static mechanism skip --
             # A file-only synthetic skip cannot prove the disposition of
@@ -4247,6 +4317,8 @@ def _run_isolated_pytest_units_impl(
                         )
                         # The first timeout counts for the crash limit too.
                         to_crash_count = crashes_of_other_units() + 1
+                        to_deaths_alone = crashes_of_other_units()
+                        to_past_limit = False
                         all_confirmation_completion_verified = True
 
                         try:
@@ -4289,7 +4361,8 @@ def _run_isolated_pytest_units_impl(
                                 if culprit:
                                     # Confirm timeout culprit individually
                                     console.print(
-                                        f"[yellow]Confirming timeout culprit:[/yellow] {culprit}"
+                                        f"[yellow]Confirming timeout culprit:[/yellow] "
+                                        f"{escape(culprit)}"
                                     )
                                     remember_dead_tests(
                                         state,
@@ -4428,6 +4501,7 @@ def _run_isolated_pytest_units_impl(
                                             else iter_returncode
                                         )
                                     to_deselect.add(culprit)
+                                    to_deaths_alone += confirm_status in {"crashed", "timeout"}
                                 elif iter_status == "crashed":
                                     # No test was running, as in the final C_Finalize.
                                     confirmed_crash_returncode = iter_returncode
@@ -4467,6 +4541,9 @@ def _run_isolated_pytest_units_impl(
                                 if iter_status == "crashed" and (
                                     0 < max_crashes_per_file <= to_crash_count
                                 ):
+                                    if run_rest_alone(unit, to_deselect, to_deaths_alone):
+                                        escalate = to_past_limit = True
+                                        break
                                     stop_at_crash_limit(
                                         to_crash_count,
                                         _ensure_timeout_recorded(to_accum_detail, unit),
@@ -4511,7 +4588,7 @@ def _run_isolated_pytest_units_impl(
                                 retry_cmd = _retry_pytest_cmd(unit, pytest_args, retry_jsonl_path)
                                 console.print(
                                     f"[yellow]Adaptive isolation:[/yellow] "
-                                    f"retrying {unit} with "
+                                    f"retrying {escape(unit)} with "
                                     f"{len(to_deselect)} tests deselected "
                                     f"(timeout retry {retry_count + 1}/"
                                     f"{_MAX_TIMEOUT_RETRIES})"
@@ -4650,19 +4727,21 @@ def _run_isolated_pytest_units_impl(
                                         and all_confirmation_completion_verified
                                     ):
                                         console.print(
-                                            f"[red]INCOMPLETE[/red] {unit}: retry report log "
+                                            f"[red]INCOMPLETE[/red] "
+                                            f"{escape(unit)}: retry report log "
                                             "has no valid SessionFinish matching the exit code"
                                         )
                                         exit_code = 1
                                     elif final_status not in {"passed", "empty"}:
                                         console.print(
-                                            f"[red]RETRY {final_status.upper()}[/red] {unit} "
+                                            f"[red]RETRY {final_status.upper()}[/red] "
+                                            f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(to_deselect)} deselected)"
                                         )
                                     else:
                                         console.print(
-                                            f"[green]RETRY OK[/green] {unit} "
+                                            f"[green]RETRY OK[/green] {escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(to_deselect)} deselected)"
                                         )
@@ -4680,7 +4759,7 @@ def _run_isolated_pytest_units_impl(
                                     or f"exit code {retry_rc}"
                                 )
                                 console.print(
-                                    f"[red]RETRY {retry_status.upper()}[/red] {unit} "
+                                    f"[red]RETRY {retry_status.upper()}[/red] {escape(unit)} "
                                     f"(attempt {retry_count}/{_MAX_TIMEOUT_RETRIES})"
                                 )
                                 to_iter_jsonl = retry_jsonl_path
@@ -4727,7 +4806,8 @@ def _run_isolated_pytest_units_impl(
                                 FileRunResult(
                                     target=unit,
                                     status="escalated",
-                                    returncode=_TIMEOUT_RETURN_CODE,
+                                    # Past the limit every death is named already.
+                                    returncode=1 if to_past_limit else _TIMEOUT_RETURN_CODE,
                                     duration_s=duration_s,
                                     completion_verified=all_confirmation_completion_verified,
                                 ),
@@ -4735,7 +4815,7 @@ def _run_isolated_pytest_units_impl(
                             save_run_state(state_file, state)
                             pending_units.extend(escalated_units)
                             exit_code = 1
-                            console.print(f"[red]TIMEOUT[/red] {unit} ({duration_s:.1f}s)")
+                            console.print(f"[red]TIMEOUT[/red] {escape(unit)} ({duration_s:.1f}s)")
                             index += 1
                             continue
 
@@ -4744,11 +4824,11 @@ def _run_isolated_pytest_units_impl(
                     if granularity == "file":
                         tests_of(unit, collect=True)
 
-                    console.print(f"[red]TIMEOUT[/red] {unit} ({duration_s:.1f}s)")
+                    console.print(f"[red]TIMEOUT[/red] {escape(unit)} ({duration_s:.1f}s)")
                     exit_code = 1
                     if stop_on_failure:
                         console.print(
-                            f"[yellow]Stopped[/yellow] at {unit}. Resume with "
+                            f"[yellow]Stopped[/yellow] at {escape(unit)}. Resume with "
                             f"[bold]--resume --state-file {state_file}[/bold]."
                         )
                         unstarted_from = index + 1
@@ -4838,13 +4918,13 @@ def _run_isolated_pytest_units_impl(
 
                 if not completion_verified:
                     console.print(
-                        f"[red]INCOMPLETE[/red] {unit}: report log has no valid "
+                        f"[red]INCOMPLETE[/red] {escape(unit)}: report log has no valid "
                         "SessionFinish matching the subprocess exit code"
                     )
                     exit_code = 1
                     if stop_on_failure:
                         console.print(
-                            f"[yellow]Stopped[/yellow] at {unit}. Resume with "
+                            f"[yellow]Stopped[/yellow] at {escape(unit)}. Resume with "
                             f"[bold]--resume --state-file {state_file}[/bold]."
                         )
                         unstarted_from = index + 1
@@ -4853,7 +4933,9 @@ def _run_isolated_pytest_units_impl(
                     continue
 
                 if status in {"passed", "empty"}:
-                    console.print(f"[green]{status.upper()}[/green] {unit} ({duration_s:.1f}s)")
+                    console.print(
+                        f"[green]{status.upper()}[/green] {escape(unit)} ({duration_s:.1f}s)"
+                    )
                     index += 1
                     continue
 
@@ -4879,6 +4961,8 @@ def _run_isolated_pytest_units_impl(
                         # conditions are met.
                         deselect_set: set[str] = set(unit_disabled_nodeids)
                         crash_count = crashes_of_other_units()
+                        deaths_alone = crash_count
+                        past_limit = False
                         accumulated_detail: dict[str, Any] | None = None
                         total_retry_dur = 0.0
                         iter_jsonl_path: Path | None = crash_jsonl_path
@@ -4936,7 +5020,8 @@ def _run_isolated_pytest_units_impl(
                                 if culprit:
                                     # Confirm crash by running culprit alone
                                     console.print(
-                                        f"[yellow]Confirming crash culprit:[/yellow] {culprit}"
+                                        f"[yellow]Confirming crash culprit:[/yellow] "
+                                        f"{escape(culprit)}"
                                     )
                                     remember_dead_tests(
                                         state,
@@ -5071,10 +5156,14 @@ def _run_isolated_pytest_units_impl(
                                         accumulated_detail["harness_error"] = True
                                     deselect_set.add(culprit)
                                     crash_count += 1
+                                    deaths_alone += confirm_status in {"crashed", "timeout"}
                                     if (
                                         max_crashes_per_file > 0
                                         and crash_count >= max_crashes_per_file
                                     ):
+                                        if run_rest_alone(unit, deselect_set, deaths_alone):
+                                            escalate = past_limit = True
+                                            break
                                         stop_at_crash_limit(
                                             crash_count,
                                             accumulated_detail,
@@ -5145,7 +5234,7 @@ def _run_isolated_pytest_units_impl(
                                 retry_cmd = _retry_pytest_cmd(unit, pytest_args, retry_jsonl_path)
                                 console.print(
                                     f"[yellow]Adaptive isolation:[/yellow] "
-                                    f"retrying {unit} with "
+                                    f"retrying {escape(unit)} with "
                                     f"{len(deselect_set)} tests deselected"
                                 )
                                 retry_start = time.monotonic()
@@ -5268,19 +5357,21 @@ def _run_isolated_pytest_units_impl(
                                         and all_confirmation_completion_verified
                                     ):
                                         console.print(
-                                            f"[red]INCOMPLETE[/red] {unit}: retry report log "
+                                            f"[red]INCOMPLETE[/red] "
+                                            f"{escape(unit)}: retry report log "
                                             "has no valid SessionFinish matching the exit code"
                                         )
                                         exit_code = 1
                                     elif final_status in {"passed", "empty"}:
                                         console.print(
-                                            f"[green]RETRY OK[/green] {unit} "
+                                            f"[green]RETRY OK[/green] {escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(deselect_set)} deselected)"
                                         )
                                     else:
                                         console.print(
-                                            f"[red]RETRY {final_status.upper()}[/red] {unit} "
+                                            f"[red]RETRY {final_status.upper()}[/red] "
+                                            f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
                                             f"{len(deselect_set)} deselected)"
                                         )
@@ -5291,7 +5382,8 @@ def _run_isolated_pytest_units_impl(
 
                                 # Retry also crashed - loop with new JSONL
                                 console.print(
-                                    f"[red]RETRY CRASHED[/red] {unit} (iteration {crash_count + 1})"
+                                    f"[red]RETRY CRASHED[/red] "
+                                    f"{escape(unit)} (iteration {crash_count + 1})"
                                 )
                                 iter_jsonl_path = retry_jsonl_path
                                 iter_crash_output = (
@@ -5342,14 +5434,15 @@ def _run_isolated_pytest_units_impl(
                                 FileRunResult(
                                     target=unit,
                                     status="escalated",
-                                    returncode=returncode,
+                                    # Past the limit every crash is named already.
+                                    returncode=1 if past_limit else returncode,
                                     duration_s=duration_s,
                                 ),
                             )
                             save_run_state(state_file, state)
                             pending_units.extend(escalated_units)
                             exit_code = 1
-                            console.print(f"[red]CRASHED[/red] {unit} ({duration_s:.1f}s)")
+                            console.print(f"[red]CRASHED[/red] {escape(unit)} ({duration_s:.1f}s)")
                             index += 1
                             continue
 
@@ -5361,10 +5454,10 @@ def _run_isolated_pytest_units_impl(
                 ):
                     limit_rest_of_file()
                 exit_code = 1
-                console.print(f"[red]{status.upper()}[/red] {unit} ({duration_s:.1f}s)")
+                console.print(f"[red]{status.upper()}[/red] {escape(unit)} ({duration_s:.1f}s)")
                 if stop_on_failure:
                     console.print(
-                        f"[yellow]Stopped[/yellow] at {unit}. Resume with "
+                        f"[yellow]Stopped[/yellow] at {escape(unit)}. Resume with "
                         f"[bold]--resume --state-file {state_file}[/bold]."
                     )
                     unstarted_from = index + 1

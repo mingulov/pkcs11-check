@@ -2455,7 +2455,9 @@ def test_recover_input_length_child_skips_on_function_level_fns(
 
     assert_skips(
         test_recover_length_boundary.TestRecoverInputLengthBoundary().test_sign_recover_huge_data_len_does_not_crash,
-        _RawSession(),
+        SimpleNamespace(
+            raw=None, has_mechanism=lambda _n: True, has_mechanism_flag=lambda _m, _f: False
+        ),
         cfg,
         0x7FFFFFFFFFFFFFFF,
         match="C_SignRecoverInit",
@@ -2476,7 +2478,9 @@ def test_recover_output_length_child_skips_on_function_level_fns(
 
     assert_skips(
         test_recover_length_boundary.TestRecoverOutputLengthBoundary().test_verify_recover_inflated_pul_data_len_does_not_crash,
-        _RawSession(),
+        SimpleNamespace(
+            raw=None, has_mechanism=lambda _n: True, has_mechanism_flag=lambda _m, _f: False
+        ),
         cfg,
         match="C_VerifyRecoverInit",
     )

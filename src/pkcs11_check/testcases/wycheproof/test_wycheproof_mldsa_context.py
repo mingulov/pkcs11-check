@@ -19,8 +19,10 @@ three otherwise-untested provider branches:
   ``InvalidContext``) must be rejected (the 255-byte FIPS 204 bound).
 
 Each vector is gated by a sign+verify round-trip with its own key: if the
-module cannot do context signing at all, the checks ``xfail`` (advertised but
-not operational) rather than masquerade as a pass.
+module refuses context signing, the checks ``xfail`` (advertised but not
+operational) rather than masquerade as a pass. A signature that it does make is
+verified on the host too: a wrong one is a wrong result, and a right one that the
+module itself refuses is an error of its C_Verify.
 """
 
 from __future__ import annotations
@@ -52,6 +54,10 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
+)
+from pkcs11_check.testcases._local_verify import (
+    fail_own_ml_dsa_verify,
+    require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import reject_or_classify
@@ -139,15 +145,34 @@ def _import_keys(rs: Any, vec: dict[str, Any]) -> tuple[int | None, int | None]:
     return priv, pub
 
 
-def _context_signing_operational(rs: Any, priv: int, pub: int, msg: bytes) -> bool:
-    """Round-trip probe: does the module actually sign+verify with a context?"""
+def _context_signing_operational(
+    rs: Any, priv: int, pub: int, msg: bytes, vec_id: str, vec: dict[str, Any]
+) -> bool:
+    """Round-trip probe: False if the module refuses to sign or verify with a context.
+
+    A signature that is wrong, or that is right and refused, ends the test as a failure.
+    """
     probe_ctx = b"pkcs11-check-ctx-probe"
     param = mech_sign_context(CKM_ML_DSA, context=probe_ctx)
+    judged: dict[str, Any] = {
+        "label": f"ML_DSA:context-sign:{vec_id}",
+        "mechanism": "CKM_ML_DSA",
+        "source": vec.get("_source"),
+        "vector_id": vec.get("_vector_id"),
+    }
     try:
         sig = sign_single(rs.raw, rs.sh, priv, CKM_ML_DSA, msg, mech_param=param)
-        return bool(sig) and verify_single(
-            rs.raw, rs.sh, pub, CKM_ML_DSA, msg, sig, mech_param=param
+        host_verified = require_ml_dsa_signature(
+            vec["_param_set"],
+            bytes.fromhex(vec["_public_key"]),
+            msg,
+            sig,
+            context=probe_ctx,
+            **judged,
         )
+        if not verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, msg, sig, mech_param=param):
+            fail_own_ml_dsa_verify(host_verified=host_verified, **judged)
+        return True
     except CkrAssertionError as exc:
         # A defined/vendor return is a clean probe refusal, not evidence that
         # context signing works. An undefined CKR remains a hard failure.
@@ -201,7 +226,7 @@ def test_mldsa_context(vec_id: str, vec: dict[str, Any], p11_module_session: Any
             return
 
         # Positive vectors: only meaningful if the module can do context signing.
-        if not _context_signing_operational(rs, priv, pub, msg):
+        if not _context_signing_operational(rs, priv, pub, msg, vec_id, vec):
             classify(
                 "not_operational",
                 label=f"ML_DSA:context-sign:{vec_id}",

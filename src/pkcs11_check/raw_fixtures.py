@@ -8,7 +8,11 @@ from ctypes import byref
 import pytest
 
 from pkcs11_check.config import P11TestConfig
-from pkcs11_check.fixtures import _teardown_session, resolve_cli_settings
+from pkcs11_check.fixtures import (
+    _teardown_session,
+    discovery_epoch_for,
+    resolve_cli_settings,
+)
 from pkcs11_check.raw import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     get_slot_ids,
@@ -91,15 +95,15 @@ def raw_session(
 
 # --- Mechanism availability helper ---
 
-_raw_mechanism_cache: dict[tuple[int, int], frozenset[str]] = {}
+_raw_mechanism_cache: dict[int, frozenset[str]] = {}
 
 
 def raw_has_mechanism(raw: RawPKCS11, slot_id: int, name: str) -> bool:
     """Check if a PKCS#11 slot supports a named mechanism (via raw layer).
 
-    The mechanism list is cached per (raw-id, slot) pair.
+    The mechanism list is cached per discovery epoch (module instance, generation, slot).
     """
-    key = (id(raw), slot_id)
+    key = discovery_epoch_for(raw, slot_id)
     cached = _raw_mechanism_cache.get(key)
     if cached is None:
         count = CK_ULONG(0)

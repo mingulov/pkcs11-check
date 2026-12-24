@@ -21,7 +21,6 @@ Patterns covered:
 from __future__ import annotations
 
 import os
-from ctypes import byref
 from typing import Any
 
 import pytest
@@ -29,7 +28,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.pack import attr_ulong, mech_simple, template
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_gcm, mech_hkdf, mech_oaep
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -37,7 +35,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     encrypt_single,
-    pack_attrs,
+    gen_secret_key,
     read_attributes,
     sign_single,
     unwrap_key,
@@ -47,12 +45,10 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
-    expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_DERIVE,
@@ -324,20 +320,21 @@ class TestHKDFDerivedKeyUse:
             # with CKR_TEMPLATE_INCONSISTENT -- the HKDF keygen mechanism may be
             # required for this key type.
             hkdf_attrs: dict[int, Any] = {
+                CKA_VALUE_LEN: 32,
                 CKA_KEY_TYPE: CKK_HKDF,
                 CKA_DERIVE: True,
                 CKA_TOKEN: False,
                 CKA_EXTRACTABLE: True,
                 CKA_SENSITIVE: False,
             }
-            packed = [attr_ulong(CKA_VALUE_LEN, 32)]
-            packed.extend(pack_attrs(hkdf_attrs, skip={CKA_VALUE_LEN}))
-            tmpl = template(*packed)
-            gen_mech = mech_simple(CKM_HKDF_KEY_GEN)
-            handle = CK_OBJECT_HANDLE(0)
-            rv = rs.raw.C_GenerateKey(rs.sh, gen_mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
             try:
-                expect_rv(rv, CKR_OK, context="HKDF lifecycle C_GenerateKey")
+                base_key = gen_secret_key(
+                    rs.raw,
+                    rs.sh,
+                    CKM_HKDF_KEY_GEN,
+                    hkdf_attrs,
+                    context="HKDF lifecycle C_GenerateKey",
+                )
             except AssertionError as exc:
                 xfail_if_known_ckr(
                     exc,
@@ -345,7 +342,6 @@ class TestHKDFDerivedKeyUse:
                     "HKDF base key generation rejected on advertised lifecycle path",
                 )
                 raise  # unreachable
-            base_key = handle.value
 
             hkdf_param = mech_hkdf(
                 CKM_HKDF_DERIVE,

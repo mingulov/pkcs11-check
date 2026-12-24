@@ -1048,6 +1048,7 @@ class TestAESKeyWrapPKCS7:
                     CKA_EXTRACTABLE: True,
                     CKA_SENSITIVE: False,
                 },
+                preserve_policy_attrs=True,
             )
             wrapped = wrap_key(
                 rs.raw,
@@ -1146,6 +1147,7 @@ class TestAESKeyWrapPKCS7:
                 CKA_EXTRACTABLE: True,
                 CKA_SENSITIVE: False,
             },
+            preserve_policy_attrs=True,
         )
 
         try:

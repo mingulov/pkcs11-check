@@ -116,7 +116,8 @@ def test_sigver_loader_preserves_provenance_on_pinned_data() -> None:
     if not vectors:
         pytest.skip("ML-DSA-sigVer ACVP vectors not present")
 
-    assert len(vectors) == 82
+    assert len(vectors) == 127
+    assert sum(bool(vec["is_mu"]) for _, vec in vectors) == 45
     for vec_id, vec in vectors:
         assert vec["_source"] == "acvp:ML-DSA-sigVer-FIPS204", vec_id
         assert vec["_vector_id"] == f"tcId={vec['tc_id']}", vec_id

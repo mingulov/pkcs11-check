@@ -136,20 +136,11 @@ def test_impossible_key_length_refused(monkeypatch: pytest.MonkeyPatch, case: st
     assert classification.get_records() == []
 
 
-@pytest.mark.parametrize("case", ["copy", "set"])
-def test_length_of_a_key_that_exists_is_read_only(
-    monkeypatch: pytest.MonkeyPatch, case: str
-) -> None:
-    _answer(monkeypatch, value_len, f"TARGET_RV:0x{int(t.CKR_ATTRIBUTE_READ_ONLY):08x}\n")
-    assert_runs(_value_len, case)
-    assert classification.get_records() == []
-
-
 @pytest.mark.parametrize("case", _CASES)
-def test_impossible_key_length_with_another_answer(
+def test_error_of_the_module_for_an_impossible_key_length(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    _answer(monkeypatch, value_len, f"TARGET_RV:0x{int(t.CKR_PIN_EXPIRED):08x}\n")
+    _answer(monkeypatch, value_len, f"TARGET_RV:0x{int(t.CKR_DEVICE_ERROR):08x}\n")
     assert_xfails(_value_len, case)
     for stdout in ("TARGET_RV:0x00001234\n", ""):
         _answer(monkeypatch, value_len, stdout)

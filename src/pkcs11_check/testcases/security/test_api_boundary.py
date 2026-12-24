@@ -134,7 +134,6 @@ class TestSessionHandleBoundary:
                 "handle": handle,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{func_name}(handle={handle:#x})"
@@ -188,7 +187,6 @@ class TestObjectHandleBoundary:
                 "handle": handle,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{func_name}(object_handle={handle:#x})"
@@ -231,7 +229,6 @@ class TestNullMechanismInit:
                 "func_name": func_name,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{func_name}(mechanism=NULL)"
@@ -284,7 +281,6 @@ class TestMechanismParamNullWithLength:
                 "key": key,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{func_name}(pParameter=NULL, ulParameterLen=16)"
@@ -332,7 +328,6 @@ class TestNullTemplateNonzeroCount:
                 "func_name": func_name,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{func_name}(template=NULL, count=5)"
@@ -395,7 +390,6 @@ class TestZeroLengthData:
                     "mech_name": mech_name,
                 },
                 pin=pin_from_config(p11_config),
-                timeout=15,
                 interface=getattr(p11_config, "interface", "auto"),
             )
         elif operation == "sign" and "RSA" in mech_name:
@@ -414,7 +408,6 @@ class TestZeroLengthData:
                     "which": "zero_length_rsa",
                 },
                 pin=pin_from_config(p11_config),
-                timeout=15,
                 interface=getattr(p11_config, "interface", "auto"),
             )
         elif operation == "sign" and "ECDSA" in mech_name:
@@ -433,7 +426,6 @@ class TestZeroLengthData:
                     "which": "zero_length_ecdsa",
                 },
                 pin=pin_from_config(p11_config),
-                timeout=15,
                 interface=getattr(p11_config, "interface", "auto"),
             )
         else:
@@ -476,7 +468,6 @@ class TestLoginNullPin:
                 "which": "login_null_pin",
             },
             pin=None,  # Don't auto-login -- we're testing C_Login directly
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_Login(pin=NULL, pin_len=8)"
@@ -552,7 +543,6 @@ class TestGenerateRsaExtremeKeySize:
                 "which": "generate_rsa_extreme",
             },
             pin=pin_from_config(p11_config),
-            timeout=5,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_GenerateKeyPair(CKA_MODULUS_BITS=0xFFFFFFFF)"
@@ -583,7 +573,6 @@ class TestGenerateRsaZeroKeySize:
                 "which": "generate_rsa_zero",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_GenerateKeyPair(CKA_MODULUS_BITS=0)"
@@ -615,7 +604,6 @@ class TestGenerateAesExtremeKeySize:
                 "which": "generate_aes_extreme",
             },
             pin=pin_from_config(p11_config),
-            timeout=5,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"C_GenerateKey(CKA_VALUE_LEN={_CK_ULONG_MAX:#x})"

@@ -32,7 +32,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.core.characterization.fields import FIELDS
-from pkcs11_check.raw.bootstrap import close_session_quietly
+from pkcs11_check.raw.bootstrap import close_session_quietly, usual_flags
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.mechanism_evidence import observe_mechanism_list
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
@@ -69,8 +69,6 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKF_CLOCK_ON_TOKEN,
-    CKF_RW_SESSION,
-    CKF_SERIAL_SESSION,
     CKF_TOKEN_INITIALIZED,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
@@ -86,6 +84,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512,
     CKM_SHA_1,
     CKO_DATA,
+    CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_SESSION_COUNT,
@@ -93,6 +92,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
+    classify_refusal,
     gen_aes_key_or_xfail,
     skip_unless_generate_random_supported,
     xfail_if_known_ckr,
@@ -491,18 +491,18 @@ class TestCountAndHandleOutputsWritten:
     def test_open_session_handle(self, p11_raw_session: Any) -> None:
         """C_OpenSession writes the whole session handle."""
         rs = p11_raw_session
+        flags = usual_flags(rs.slot_id)
 
         def call(fill: dict[str, bytes]) -> tuple[int, dict[str, bytes]]:
             handle = CK_SESSION_HANDLE.from_buffer_copy(fill["phSession"])
             rv = rs.raw.C_OpenSession(
                 rs.slot_id,
-                CKF_SERIAL_SESSION | CKF_RW_SESSION,
+                flags,
                 None,
                 CK_NOTIFY(),
                 byref(handle),
             )
             if rv == CKR_SESSION_COUNT:
-                flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
                 check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
                 pytest.skip("no additional session available")
             if rv:
@@ -788,11 +788,12 @@ class TestLengthOutputsWritten:
         key = gen_aes_key_or_xfail(rs, 128)
         try:
             data = (c_ubyte * 5)()
+            ends: list[int] = []
 
             def finish() -> None:
                 # Ends the operation; an unpadded mode refuses the 5 buffered bytes.
                 tail = (c_ubyte * _BUFFER)()
-                rs.raw.C_EncryptFinal(rs.sh, tail, byref(CK_ULONG(_BUFFER)))
+                ends.append(int(rs.raw.C_EncryptFinal(rs.sh, tail, byref(CK_ULONG(_BUFFER)))))
 
             _check_lengths(
                 "C_EncryptUpdate",
@@ -803,6 +804,14 @@ class TestLengthOutputsWritten:
                 finish=finish,
                 empty_output=True,
             )
+            for rv in ends:
+                classify_refusal(
+                    rv,
+                    (CKR_DATA_LEN_RANGE,),
+                    label="C_EncryptFinal after 5 bytes",
+                    allow_ok=True,
+                    operation="C_EncryptFinal",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

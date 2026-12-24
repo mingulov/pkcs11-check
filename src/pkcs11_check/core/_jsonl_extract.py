@@ -2085,6 +2085,14 @@ def announce_provisioning(totals: dict[str, int]) -> None:
         )
 
 
+def announce_write_protection(units: Iterable[Mapping[str, Any]]) -> None:
+    """Tell the reader of a run that its token was write-protected, and what that cost."""
+    from pkcs11_check.raw.write_protection import describe_skips
+
+    if text := describe_skips(units):
+        Console(stderr=True).print(f"Note: {text}", style="yellow", highlight=False, markup=False)
+
+
 # Pseudo-unit owning session-global lifecycle records (C_Finalize teardown),
 # which belong to no file. Same tradition as the <collection> pseudo-unit.
 _LIFECYCLE_UNIT = "<lifecycle>"

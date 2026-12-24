@@ -73,19 +73,18 @@ check (`reference_bytes`, `length`, `same_output` or `presence`) and its `status
 the outcome. No property means unknown, not unchecked. `pkcs11-check-report checks` reads it;
 see [commands.md](commands.md).
 
-## Inventory smoke is a local policy, not a profile verdict
+## Inventory smoke is information, not a profile verdict
 
-Five existing inventory tests retain their IDs and predicates. Their
-`extended` notes use a `pkcs11-check:inventory/` reference. Read the
-suffix to identify the policy, even on a passing row:
+PKCS#11 requires no particular mechanism and no number of them. Five inventory tests
+note what the token lists. Their `extended` notes use a `pkcs11-check:inventory/`
+reference:
 
-- `surface-count-v1` requires 5 to 999 standard-range entries.
-  `vendor-count-v1` requires at least 6. Both count entries below
-  `CKM_VENDOR_DEFINED`, including mechanism ID zero.
-- `aes-name-v1` and `rsa-name-v1` search known mechanism names. The same
-  `RSA_AES_KEY_WRAP` entry matches both. `aes-subset-v1` instead looks for
-  AES key generation, ECB or CBC. An AES-GCM entry passes the AES name
-  check but does not satisfy this subset.
+- `surface-count-v2` and `vendor-count-v2` count the entries below and above
+  `CKM_VENDOR_DEFINED`, including mechanism ID zero. They fail only for an empty list, and
+  the first one for 1000 or more standard-range entries.
+- `aes-name-v2` and `rsa-name-v2` search known mechanism names. The same
+  `RSA_AES_KEY_WRAP` entry matches both. `aes-subset-v2` instead looks for
+  AES key generation, ECB or CBC. No match is a skip.
 
 These are deliberately different smoke checks, not a claim about whether
 a token conforms to a profile or can encrypt, sign or generate keys.
@@ -156,6 +155,10 @@ The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM
 
 **Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
+## Notes that name a client
+
+A compliance note or an XFAIL that starts with "Client compatibility" names a client, such as OpenSSL with pkcs11-provider or NSS, that cannot go on after an answer of the module. Where no known client uses the mechanism, it describes the kind of client instead. A note alone is no violation: the standard allows the answer and the test passes. Read it as "this client will not work with this module" and decide whether that client matters to you. Wrong output or a lost operation in the same test is a failure for every client.
+
 ## HKDF inventories and input-specific checks
 
 Listing `CKM_HKDF_DATA` is not a derivation. The generic RFC 5869
@@ -214,6 +217,20 @@ When a module crashes repeatedly in one file, the runner abandons that file's re
 **Resume caveat:** resume is continuation-only: it skips every target already attempted in the
 saved state, including `crash_limited`, crashed, timed-out, failed, and incomplete targets. Start
 a fresh run without `--resume` to clear the prior generation and re-probe any of them.
+
+## A write-protected token
+
+A token that refuses a read/write session with `CKR_TOKEN_WRITE_PROTECTED` is tested in read-only
+sessions. These still allow session objects, so most tests run as usual. Tests that need token
+objects, a read/write session, a PIN change or `C_InitToken` are skipped; the reason starts with
+"the token is write-protected" and names the refused call. `doctor` says so
+before a run. The end of a run, the JUnit file and `pkcs11-check-report` give the number of skipped
+tests. Use a writable token to test the rest.
+
+Only that code has this effect. Any other refusal of a read/write session is a finding, as on every
+token. These stay findings on a write-protected token as well: a write that is accepted in a
+read-only session, a refused session object, and a write that is answered with a device error or an
+undefined code. If `CKF_WRITE_PROTECTED` is not set in the token info, the skip reason says that.
 
 ## `hollow_coverage` - green that did not actually run the operation
 

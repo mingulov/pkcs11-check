@@ -26,7 +26,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -47,7 +46,6 @@ _ENCRYPT_REJECT_RVS = (
     CKR_DATA_LEN_RANGE,
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
 )
 
@@ -91,7 +89,6 @@ class TestAesKeyWrapPadOversizedLength:
                 "slot_id": p11_config.slot,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

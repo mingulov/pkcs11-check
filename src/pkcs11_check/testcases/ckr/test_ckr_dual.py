@@ -123,7 +123,6 @@ class TestOperationStateSubprocess:
             "ckr_dual",
             {"module_path": str(p11_config.module), "probe": "encrypt_without_init"},
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -139,7 +138,6 @@ class TestOperationStateSubprocess:
                 "slot_id": getattr(p11_config, "slot", None),
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

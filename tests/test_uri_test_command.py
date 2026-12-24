@@ -378,6 +378,7 @@ def test_the_login_probe_child_reports_an_unconfirmed_target(
         "status": "target_unconfirmed",
         "detail": "changed",
         "returncode": None,
+        "write_protected": False,
     }
 
 

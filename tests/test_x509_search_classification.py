@@ -1,9 +1,6 @@
-"""Classification meta-tests for x509/test_search by-attribute (Phase 5 P1a).
+"""What ends the certificate search test before its searches (``x509/test_search``).
 
-If the module extracted a derived cert attribute (CKA_SUBJECT/ISSUER/SERIAL) but
-search-by-that-attribute does not return the object, that is search-by-derived-
-attribute provider-incompleteness -> ``xfail``, not a bare ``assert`` ``fail``.
-A successful search still passes.
+The verdicts of the searches themselves are in ``test_search_match``.
 """
 
 from __future__ import annotations
@@ -20,15 +17,6 @@ class _RawSession:
     raw = object()
     sh = 1
     slot_id = 0
-
-
-def test_search_miss_xfails() -> None:
-    with pytest.raises(XFailed):
-        ts._xfail_if_search_miss([2, 3], 7, by="CKA_SUBJECT")
-
-
-def test_search_hit_passes() -> None:
-    ts._xfail_if_search_miss([2, 7, 3], 7, by="CKA_SUBJECT")
 
 
 def test_search_does_not_swallow_harness_assertion(
@@ -61,7 +49,9 @@ def test_supported_storage_then_selected_import_refusal_is_visible(
         ts,
         "import_cert_object",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            CkrAssertionError("function unavailable", int(CKR_FUNCTION_NOT_SUPPORTED))
+            CkrAssertionError(
+                "function unavailable", int(CKR_FUNCTION_NOT_SUPPORTED), "C_CreateObject"
+            )
         ),
     )
 

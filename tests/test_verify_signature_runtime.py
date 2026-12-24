@@ -136,11 +136,13 @@ def test_verify_signature_multipart_requires_each_prerequisite(
         "gen_rsa_keypair",
         lambda *_a, **_kw: pytest.fail("unexpected key setup"),
     )
-    assert_skips(
-        test_verify_signature.TestVerifySignatureRoundtrip().test_verify_signature_multipart,
-        rs,
-        match=missing,
-    )
+    test = test_verify_signature.TestVerifySignatureRoundtrip().test_verify_signature_multipart
+    if missing.startswith("C_Verify"):
+        # CKF_VERIFY promises these functions.
+        with pytest.raises(pytest.xfail.Exception, match=missing):
+            test(rs)
+        rs.has_mechanism_flag = lambda _mech, _flag: False
+    assert_skips(test, rs, match=missing)
 
 
 def test_verify_signature_multipart_setup_error_is_not_missing_verify(

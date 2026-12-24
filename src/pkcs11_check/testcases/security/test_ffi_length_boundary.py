@@ -168,7 +168,6 @@ def _run_ffi_length_probe(
             "probe": probe,
         },
         pin=pin_from_config(p11_config),
-        timeout=10,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )
@@ -427,7 +426,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -465,7 +463,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -498,7 +495,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -532,7 +528,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -565,7 +560,6 @@ class TestIsizeMaxDataLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -670,7 +664,6 @@ class TestMessageApiLengthBoundary:
                 "plaintext_len": plaintext_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -729,7 +722,6 @@ class TestMessageApiLengthBoundary:
                 "ciphertext_len": ciphertext_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -791,7 +783,6 @@ class TestMessageApiLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -848,7 +839,6 @@ class TestMessageApiLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -911,7 +901,6 @@ class TestMessageApiLengthBoundary:
                 "signature_len": signature_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -978,7 +967,6 @@ class TestMessageApiLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1052,7 +1040,6 @@ class TestMessageApiLengthBoundary:
                 "next_signature_len": next_signature_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1114,7 +1101,6 @@ class TestMessageApiLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1187,7 +1173,6 @@ class TestIsizeMaxUpdateLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1232,7 +1217,6 @@ class TestRandomIsizeLength:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1284,7 +1268,6 @@ class TestAllocationGuard:
                 "value_len": _ALLOC_GUARD_VALUE_LEN,
             },
             pin=pin_from_config(p11_config),
-            timeout=5,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1368,7 +1351,6 @@ class TestMechanismNullInnerParams:
                 "probe": "ecdh_null_public_data",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1412,7 +1394,6 @@ class TestMechanismNullInnerParams:
                 "probe": "oaep_null_source_data",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1449,7 +1430,6 @@ class TestMechanismNullInnerParams:
                 "probe": "hkdf_null_salt",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1505,7 +1485,6 @@ class TestIsizeMaxOutputLength:
                 "out_len": out_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1550,7 +1529,6 @@ class TestIsizeMaxOutputLength:
                 "out_len": out_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1595,7 +1573,6 @@ class TestIsizeMaxOutputLength:
                 "sig_len": sig_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1650,7 +1627,6 @@ class TestHkdfNullInfo:
                 "probe": "hkdf_null_info",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1706,7 +1682,6 @@ class TestEddsaNullContext:
                 "probe": "eddsa_null_context_data",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1752,7 +1727,6 @@ class TestMlDsaExplicitEmptyContext:
                 "probe": "mldsa_empty_context",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1849,7 +1823,6 @@ class TestSimpleKdfNullData:
                 "probe": "concat_base_data_null",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1919,7 +1892,6 @@ class TestAesCbcEncryptDataMalformedParams:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -1986,7 +1958,6 @@ class TestRsaPssSaltLengthBoundary:
                 "salt_len": salt_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2047,7 +2018,6 @@ class TestGcmAadLengthBoundary:
                 "aad_len": aad_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2103,7 +2073,6 @@ class TestCcmAadLengthBoundary:
                 "aad_len": aad_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2162,7 +2131,6 @@ class TestPbkdf2NestedLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2254,7 +2222,6 @@ class TestPbeNestedLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2298,7 +2265,6 @@ class TestTlsKdfNullParams:
                 "probe": "tls_kdf_null_label",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2360,7 +2326,6 @@ class TestTlsKdfRandomLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2404,7 +2369,6 @@ class TestSp800108NullDataParams:
                 "probe": "sp800_108_null_data_params",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2459,7 +2423,6 @@ class TestSp800108NestedCountBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2493,7 +2456,6 @@ class TestSp800108NestedCountBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2559,7 +2521,6 @@ class TestRsaOaepSourceDataLengthBoundary:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2615,7 +2576,6 @@ class TestGcmIvLengthBoundary:
                 "iv_len": iv_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2673,7 +2633,6 @@ class TestGcmTagBitsLengthBoundary:
                 "tag_bits": tag_bits,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2730,7 +2689,6 @@ class TestCcmNonceLengthBoundary:
                 "nonce_len": nonce_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2788,7 +2746,6 @@ class TestCcmMacLengthBoundary:
                 "mac_len": mac_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -2845,7 +2802,6 @@ class TestEddsaContextLengthBoundary:
                 "ctx_len": ctx_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

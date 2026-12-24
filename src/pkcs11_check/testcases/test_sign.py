@@ -24,7 +24,6 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_BASE,
@@ -59,12 +58,12 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
-    CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER, parse_raw_dss_or_classify
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import require_rejected, signature_rejected_or_xfail
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -492,7 +491,9 @@ class TestDSASignature:
         rv = rs.raw.C_GenerateKey(
             rs.sh, mech.byref(), dsa_tmpl.ptr, dsa_tmpl.count, byref(param_obj)
         )
-        expect_rv(rv, CKR_OK, operation="C_GenerateKey")
+        if rv == CKR_KEY_SIZE_RANGE:
+            pytest.skip("the token generates no DSA parameters of 2048 bits")
+        judge_valid_start(rs, rv, "C_GenerateKey", CKM_DSA_PARAMETER_GEN)
 
         pub_h = CK_OBJECT_HANDLE(0)
         priv_h = CK_OBJECT_HANDLE(0)
@@ -553,7 +554,7 @@ class TestDSASignature:
                 byref(pub_h),
                 byref(priv_h),
             )
-            expect_rv(rv, CKR_OK, operation="C_GenerateKeyPair")
+            judge_valid_start(rs, rv, "C_GenerateKeyPair", CKM_DSA_KEY_PAIR_GEN)
 
             # Step 4: Sign and verify
             data = b"DSA test data for signing"

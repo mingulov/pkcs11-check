@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._search_match import check_selects, wanted_and_other
 from pkcs11_check.testcases.conftest import (
     get_pin_bytes,
     is_known_error,
@@ -210,28 +211,24 @@ class TestDataObjectSearch:
             destroy_quietly(rs.raw, rs.sh, h)
 
     def test_search_by_application(self, p11_raw_session: Any) -> None:
-        """Find CKO_DATA by CKA_APPLICATION."""
+        """A search by CKA_APPLICATION gives the object of this application, and no other one."""
         rs = p11_raw_session
-        app_name = _unique_label("app")
-        h = create_object(
-            rs.raw,
-            rs.sh,
-            {
-                CKA_CLASS: CKO_DATA,
-                CKA_APPLICATION: app_name,
-                CKA_VALUE: b"app-data",
-                CKA_TOKEN: False,
-            },
-        )
-        try:
-            tmpl = template(
-                attr_ulong(CKA_CLASS, CKO_DATA),
-                attr_bytes(CKA_APPLICATION, app_name.encode("utf-8")),
+        names = (_unique_label("app"), _unique_label("app"))
+
+        def make(index: int) -> int:
+            return create_object(
+                rs.raw,
+                rs.sh,
+                {
+                    CKA_CLASS: CKO_DATA,
+                    CKA_APPLICATION: names[index],
+                    CKA_VALUE: b"app-data",
+                    CKA_TOKEN: False,
+                },
             )
-            found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) >= 1
-        finally:
-            destroy_quietly(rs.raw, rs.sh, h)
+
+        with wanted_and_other(rs, make) as objects:
+            check_selects(rs, CKA_APPLICATION, *names, objects, within={CKA_CLASS: CKO_DATA})
 
     def test_search_by_class_only(self, p11_raw_session: Any) -> None:
         """Search for all CKO_DATA objects returns at least the one we created."""

@@ -1,9 +1,7 @@
 """Regression tests for test_mech_message._xfail_if_message_init_rejected.
 
-CKR_FUNCTION_NOT_SUPPORTED from C_Message*Init is capability absence (the
-optional v3.0 message function itself is unimplemented) -- skip, never an
-"advertised but not operational" xfail deviation. A genuine mechanism-level
-clean reject (e.g. CKR_MECHANISM_INVALID) must stay xfail.
+The callers have seen the CKF_MESSAGE_* flag of the mechanism, so every clean refusal is
+"advertised but not operational", also CKR_FUNCTION_NOT_SUPPORTED of an unimplemented function.
 """
 
 from __future__ import annotations
@@ -16,15 +14,15 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases import test_mech_message as tmm
-from tests._skip_assert import assert_skips
+from tests._skip_assert import assert_xfails
 
 
 def test_message_init_ok_returns_quietly() -> None:
     tmm._xfail_if_message_init_rejected(int(CKR_OK), label="C_MessageEncryptInit (CKM_AES_GCM)")
 
 
-def test_message_init_function_not_supported_is_skip() -> None:
-    assert_skips(
+def test_message_init_function_not_supported_is_xfail() -> None:
+    assert_xfails(
         tmm._xfail_if_message_init_rejected,
         int(CKR_FUNCTION_NOT_SUPPORTED),
         label="C_MessageEncryptInit (CKM_AES_GCM)",

@@ -82,7 +82,8 @@ def test_false_like_kem_output_is_present_and_structured(
     assert records[0].reason == "wrong_result"
     assert records[0].kind == "crypto"
     assert records[0].detail is not None
-    assert records[0].detail["attribute"]["actual"] == repr(value)
+    shown = f"{len(value)} bytes" if isinstance(value, bytes) else repr(value)
+    assert records[0].detail["attribute"]["actual"] == shown
     assert MISSING_ATTRIBUTE is not value
 
 
@@ -139,7 +140,7 @@ def test_metadata_and_crypto_mismatches_raise_strongest_after_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(kem, "_generate_ml_kem_keypair", lambda _rs: (11, 12))
-    monkeypatch.setattr(kem, "_encapsulate_ml_kem_or_xfail", lambda *_args: (21, b"ct"))
+    monkeypatch.setattr(kem, "_encapsulate_aes_key", lambda *_args: (21, b"ct"))
 
     def _read(_raw: object, _sh: int, _handle: int, attrs: list[int]) -> dict[int, Any]:
         if attrs == [CKA_KEY_TYPE]:
@@ -159,11 +160,11 @@ def test_metadata_and_crypto_mismatches_raise_strongest_after_cleanup(
     assert records[-1].kind == "crypto"
 
 
-def test_aes_size_outputs_validate_both_values_and_compare_permitted_deviation(
+def test_aes_size_outputs_validate_both_values_and_compare_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(kem, "_generate_ml_kem_keypair", lambda _rs: (11, 12))
-    monkeypatch.setattr(kem, "_encapsulate_ml_kem_or_xfail", lambda *_args: (21, b"ct"))
+    monkeypatch.setattr(kem, "_encapsulate_aes_key", lambda *_args: (21, b"ct"))
     monkeypatch.setattr(kem, "_decapsulate_ml_kem_or_xfail", lambda *_args: 22)
 
     def _read(_raw: object, _sh: int, handle: int, _attrs: list[int]) -> dict[int, Any]:
@@ -179,23 +180,20 @@ def test_aes_size_outputs_validate_both_values_and_compare_permitted_deviation(
     assert destroyed == [11, 12, 21, 22]
     records = C.get_records()
     assert [record.reason for record in records] == [
-        "honest_deviation",
-        "honest_deviation",
+        "wrong_result",
+        "wrong_result",
         "wrong_result",
     ]
-    assert records[0].detail is not None
-    assert records[0].detail["attribute"] == {"expected": "16", "actual": "32"}
-    assert records[1].detail is not None
-    assert records[1].detail["attribute"] == {"expected": "16", "actual": "32"}
     assert records[2].operation == "C_DecapsulateKey"
     assert records[2].mechanism == "CKM_ML_KEM"
 
 
-def test_aes_size_permitted_deviation_remains_xfail_when_values_match(
+def test_an_accepted_aes_size_is_the_size_of_the_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Refusing 16 bytes is right; accepting them and making a 32-byte key is not."""
     monkeypatch.setattr(kem, "_generate_ml_kem_keypair", lambda _rs: (11, 12))
-    monkeypatch.setattr(kem, "_encapsulate_ml_kem_or_xfail", lambda *_args: (21, b"ct"))
+    monkeypatch.setattr(kem, "_encapsulate_aes_key", lambda *_args: (21, b"ct"))
     monkeypatch.setattr(kem, "_decapsulate_ml_kem_or_xfail", lambda *_args: 22)
     monkeypatch.setattr(
         kem,
@@ -205,13 +203,13 @@ def test_aes_size_permitted_deviation_remains_xfail_when_values_match(
     destroyed: list[int] = []
     monkeypatch.setattr(kem, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle))
 
-    with pytest.raises(pytest.xfail.Exception):
+    with pytest.raises(pytest.fail.Exception):
         kem.TestMLKEMDecapsulation().test_decapsulate_aes_key_sizes(_rs(), 16)
 
     assert destroyed == [11, 12, 21, 22]
     assert [record.reason for record in C.get_records()] == [
-        "honest_deviation",
-        "honest_deviation",
+        "wrong_result",
+        "wrong_result",
     ]
 
 

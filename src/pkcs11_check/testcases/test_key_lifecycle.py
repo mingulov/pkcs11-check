@@ -72,6 +72,7 @@ from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
+    skip_refused,
     unwrap_key_for_mechanism_roundtrip,
 )
 
@@ -331,7 +332,13 @@ class TestECKeyLifecycle:
             byref(priv_h),
         )
         if rv in _CURVE_UNSUPPORTED_RVS:
-            pytest.skip(f"secp256r1 not supported: {ckr_name(rv)}")
+            skip_refused(
+                rv,
+                f"secp256r1 not supported: {ckr_name(rv)}",
+                label="generation of a secp256r1 key pair",
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_EC_KEY_PAIR_GEN",
+            )
         assert rv == CKR_OK, f"C_GenerateKeyPair failed: {ckr_name(rv)}"
         pub = pub_h.value
         priv = priv_h.value

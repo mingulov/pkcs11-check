@@ -198,7 +198,6 @@ class TestNullDataUpdate:
                 "which": f"update_{operation}",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{update_func}(data=NULL, data_len=32)"
@@ -283,7 +282,6 @@ class TestNullOutputFinal:
                 "which": f"final_{operation}",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{final_func}(output=NULL, length_query)"
@@ -325,7 +323,6 @@ class TestNullRandomBuffer:
                 "which": "seed_random",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_SeedRandom(data=NULL, data_len=32)"
@@ -348,7 +345,6 @@ class TestNullRandomBuffer:
                 "which": "generate_random",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_GenerateRandom(buf=NULL, buf_len=32)"
@@ -396,7 +392,6 @@ class TestNullPinBuffer:
                 "which": "init_pin_null",
             },
             pin=None,
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_InitPIN(pin=NULL, pin_len=8)"
@@ -424,7 +419,6 @@ class TestNullPinBuffer:
                 "which": "set_pin_null_old_pin",
             },
             pin=None,
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_SetPIN(old_pin=NULL, old_pin_len=8)"
@@ -440,7 +434,6 @@ class TestNullPinBuffer:
                 "which": "set_pin_null_new_pin",
             },
             pin=None,
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_SetPIN(new_pin=NULL, new_pin_len=8)"
@@ -472,7 +465,6 @@ class TestNullOperationState:
                 "which": "set_operation_state_null",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_SetOperationState(state=NULL, state_len=32)"
@@ -514,7 +506,6 @@ class TestNullWrapUnwrap:
                 "which": "unwrap_key_null_data",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_UnwrapKey(wrapped=NULL, wrapped_len=32)"
@@ -552,7 +543,6 @@ class TestHmacGeneralNullParam:
                 "which": "hmac_general_null_param",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_SignInit(CKM_SHA256_HMAC_GENERAL, pParameter=NULL, ulParameterLen=8)"
@@ -641,7 +631,6 @@ class TestNullDataOneShot:
                 "which": f"oneshot_{operation}",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{func_name}(data=NULL, data_len=32)"
@@ -692,7 +681,6 @@ class TestNullMessageApi:
                 "which": "encrypt_message_null_plaintext",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         if "not_supported" in result.stdout:
@@ -728,7 +716,6 @@ class TestNullMessageApi:
                 "which": "decrypt_message_null_ciphertext",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         if "not_supported" in result.stdout:
@@ -779,7 +766,6 @@ class TestNullKemApi:
                 "which": "decapsulate_key_null_ciphertext",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         if "not_supported" in result.stdout:
@@ -821,7 +807,6 @@ class TestNullInitToken:
                 "which": "init_token_null_pin",
             },
             pin=None,
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_InitToken(pin=NULL, pin_len=8, label=valid)"
@@ -838,7 +823,6 @@ class TestNullInitToken:
                 "which": "init_token_null_label",
             },
             pin=None,
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = "C_InitToken(pin=valid, pin_len=4, label=NULL)"

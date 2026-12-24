@@ -13,7 +13,6 @@ out-of-range input is captured as the finding, not a run-killer.
 
 from __future__ import annotations
 
-from ctypes import byref
 from enum import Enum
 from typing import Any
 
@@ -21,17 +20,17 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import attr_ulong, mech_simple, template
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_aes_key,
     gen_ec_keypair,
     gen_rsa_keypair,
+    gen_secret_key,
     get_mechanism_info,
-    pack_attrs,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
+    CK_OBJECT_HANDLE,
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
     CKA_VALUE_LEN,
@@ -46,7 +45,6 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
-    CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
 
@@ -427,25 +425,17 @@ class TestDES3KeySizeBoundary:
     ) -> None:
         """Attempt DES3 keygen with ``probe_bits`` and classify the outcome."""
         rs = p11_raw_session
-        mech = mech_simple(CKM_DES3_KEY_GEN)
-        attrs_dict: dict[Any, Any] = {CKA_ENCRYPT: True, CKA_KEY_TYPE: CKK_DES3}
-        packed = [attr_ulong(CKA_VALUE_LEN, probe_bits // 8)]
-        packed.extend(pack_attrs(attrs_dict, skip={CKA_VALUE_LEN}))
-        tmpl = template(*packed)
-
-        from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
-
-        key_h = CK_OBJECT_HANDLE(0)
+        attrs = {CKA_VALUE_LEN: probe_bits // 8, CKA_ENCRYPT: True, CKA_KEY_TYPE: CKK_DES3}
+        key = CK_OBJECT_HANDLE(0)
         performed = False
         refusal: CkrAssertionError | None = None
         try:
-            rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key_h))
-            expect_rv(rv, CKR_OK)
+            gen_secret_key(rs.raw, rs.sh, CKM_DES3_KEY_GEN, attrs, handle=key)
             performed = True
         except CkrAssertionError as exc:
             refusal = exc
         finally:
-            destroy_quietly(rs.raw, rs.sh, key_h.value)
+            destroy_quietly(rs.raw, rs.sh, key.value)
         classify_boundary_outcome(
             case,
             performed=performed,

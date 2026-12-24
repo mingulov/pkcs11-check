@@ -113,7 +113,6 @@ def test_pqc_bad_seed_import(
             "template": template,
         },
         pin=pin_from_config(p11_config),
-        timeout=30,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )
