@@ -665,8 +665,8 @@ def _refused_templates(rv: int) -> None:
 @pytest.mark.parametrize(
     ("rv", "wanted"),
     [
-        (int(ck.CKR_FUNCTION_FAILED), "skip"),
-        (int(ck.CKR_DEVICE_ERROR), "xfail"),
+        (int(ck.CKR_FUNCTION_FAILED), pytest.skip.Exception),
+        (int(ck.CKR_DEVICE_ERROR), pytest.xfail.Exception),
         (VENDOR, "xfail"),
         (0x1234, "fail"),
     ],
@@ -686,16 +686,16 @@ def _refused_templates(rv: int) -> None:
     ],
 )
 def test_a_later_step_skips_only_for_a_refusal_of_the_request(
-    monkeypatch: pytest.MonkeyPatch, step: Any, rv: int, wanted: str
+    monkeypatch: pytest.MonkeyPatch, step: Any, rv: int, wanted: Any
 ) -> None:
-    """Another test judges the standard code of the same call; no other one names these two."""
+    """Another test judges a standard refusal of the same call; no other one names the rest."""
     for module in (sensitivity, misc_kdf):
         monkeypatch.setattr(module, "read_attributes", _raises(rv, "C_GetAttributeValue"))
-    if wanted == "skip":
-        with pytest.raises(pytest.skip.Exception):
-            step(rv)
-    else:
+    if isinstance(wanted, str):
         assert _outcome(lambda: step(rv)) == wanted
+    else:
+        with pytest.raises(wanted):
+            step(rv)
 
 
 @pytest.mark.parametrize(
