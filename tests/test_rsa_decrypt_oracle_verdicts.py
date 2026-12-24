@@ -18,6 +18,7 @@ import pytest
 from _pytest.outcomes import Failed
 
 from pkcs11_check import classification, compliance
+from pkcs11_check.core.file_runner import _unit_timeout_seconds
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_DATA_INVALID,
@@ -223,7 +224,7 @@ def test_an_error_of_a_slow_token_still_fails(run: Any) -> None:
 
 @pytest.mark.parametrize(
     ("limit", "tests", "seconds"),
-    [(180, 1, 180), (180, 2, 480), (900, 1, 480), (None, 1, 480), (0, 1, 480)],
+    [(180, 1, 180), (180, 2, 480), (900, 1, 480), (None, 1, 480), (0, 1, 480), (30, 9, 360)],
 )
 def test_a_test_alone_in_its_process_ends_before_the_runner_ends_it(
     monkeypatch: pytest.MonkeyPatch, limit: int | None, tests: int, seconds: float
@@ -234,6 +235,20 @@ def test_a_test_alone_in_its_process_ends_before_the_runner_ends_it(
         session=SimpleNamespace(items=[None] * tests),
     )
     assert subject.ask_until.__wrapped__(request) == 1000.0 + seconds
+
+
+@pytest.mark.parametrize("limit", [1, 10, 30, 31, 60, 180])
+def test_both_long_tests_end_before_the_runner_ends_their_file(
+    monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    monkeypatch.setattr(_leak_statistics, "now", lambda: 0.0)
+    request = SimpleNamespace(
+        config=SimpleNamespace(getoption=lambda _name, _default: limit),
+        session=SimpleNamespace(items=[None] * 2),
+    )
+
+    # A fifth of the time is left for the other tests of the file.
+    assert 2 * subject.ask_until.__wrapped__(request) <= 0.8 * _unit_timeout_seconds(limit, "file")
 
 
 def test_no_pattern_and_no_early_end_gives_more_than_one_wrong_verdict_in_10000_runs() -> None:

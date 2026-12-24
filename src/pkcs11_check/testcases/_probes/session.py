@@ -77,6 +77,9 @@ from pkcs11_check.testcases._probes._emit import (
     emit_rv_trace,
     flush_probe_sidecar,
     mark_python_finalized,
+    note_call_begins,
+    note_call_returned,
+    note_probe_phase,
     probe_coverage_receipt,
     rv_trace_enabled,
     rv_trace_maxlen,
@@ -250,6 +253,22 @@ def _snapshot_legacy_coverage(raw: RawPKCS11) -> _LegacyCoverageSnapshot:
     )
 
 
+def _note_each_call(raw: RawPKCS11) -> None:
+    """Let the parent see when a call began, so that slow calls are not taken for a hang."""
+    call = getattr(raw, "_call", None)
+    if call is None:
+        return
+
+    def noted(name: str, *args: Any) -> Any:
+        note_call_begins()
+        try:
+            return call(name, *args)
+        finally:
+            note_call_returned()
+
+    setattr(raw, "_call", noted)
+
+
 class _ProbeTeardown:
     """Idempotent child teardown: snapshot legacy, close/finalize, write once -- at most once.
 
@@ -395,6 +414,7 @@ def probe_main(
     # reads its absence as 'the module terminated the process from inside a PKCS#11
     # call', so a load failure here must not look the same as one.
     atexit.register(mark_python_finalized)
+    note_probe_phase("setup")
     # SECOND, before any provider call: the child's own launch record, so a
     # supervisor that dies before its parent-side note flushes still leaves
     # this launch attributable (#88R23-1). After the atexit registration so
@@ -409,6 +429,8 @@ def probe_main(
         raw = RawPKCS11.from_lib(params.module_path)
     else:
         raw = RawPKCS11.from_lib(params.module_path, interface=interface)
+
+    _note_each_call(raw)
 
     # Enable RV trace before any C_* calls so initialisation appears in the trace (I7).
     # The atexit handler is registered first; atexit is LIFO so it fires *after* the
@@ -433,6 +455,7 @@ def probe_main(
         )
 
         if level == Level.LOAD:
+            note_probe_phase("call")
             run_fn(ctx, params.extra)
             return
 
@@ -451,6 +474,7 @@ def probe_main(
         teardown.initialized = True
 
         if level == Level.INIT:
+            note_probe_phase("call")
             run_fn(ctx, params.extra)
             return
 
@@ -506,12 +530,14 @@ def probe_main(
                     print(f"SETUP_XFAIL:C_Login rejected with {ckr_name(exc.rv)}")
                     return
 
+        note_probe_phase("call")
         run_fn(ctx, params.extra)
     except CkrAssertionError as exc:
         if not write_protection.tell_the_end(exc):
             _emit_refused_call(raw, ctx.slot_id if ctx.sh is not None else None, exc)
         raise
     finally:
+        note_probe_phase("closing")
         # Do teardown in ordinary control flow: exceptions raised by atexit handlers do not
         # affect the child exit code, which would otherwise hide a Windows provider fault.
         teardown()

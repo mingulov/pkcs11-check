@@ -1649,7 +1649,6 @@ class TestSessionCloseEffects:
                 "probe": "closed_session",
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

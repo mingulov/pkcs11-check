@@ -312,7 +312,6 @@ class TestDigestEncryptUpdate:
                 "probe": "digest_encrypt_update",
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -413,7 +412,6 @@ class TestDecryptDigestUpdate:
                 "probe": "decrypt_digest_update",
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

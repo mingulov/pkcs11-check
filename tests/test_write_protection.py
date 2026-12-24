@@ -8,6 +8,7 @@ a failure.
 from __future__ import annotations
 
 import ctypes
+import json
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
@@ -41,6 +42,7 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import create_object, set_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, last_call
 from pkcs11_check.report.render import render_provider
+from pkcs11_check.testcases._probes import runner
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.test_sp800_108_kdf import _additional_derived_keys
@@ -949,8 +951,23 @@ def test_a_probe_reports_an_accepted_write(capsys: pytest.CaptureFixture[str]) -
     assert _run(lambda: write_protection.take_from_probe(said)).outcome == "failed"
 
 
-def test_the_runner_takes_the_lines_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert "take_from_probe" in run_probe.__code__.co_names
+@pytest.mark.parametrize("hung_before", [False, True], ids=["usual limit", "short limit"])
+def test_the_runner_takes_the_lines_out(monkeypatch: pytest.MonkeyPatch, hung_before: bool) -> None:
+    """A probe's lines about writes reach the state of the test and not its output."""
+    monkeypatch.setattr(runner, "_test_file", "test_a.py")
+    monkeypatch.setattr(runner, "_test_timeout", None)
+    monkeypatch.setattr(runner, "_hung_files", {"test_a.py"} if hung_before else set())
+    line = write_protection._LINE + json.dumps({"accepted": ["C_CreateObject", False]})
+    result = run_probe("_echo", {"module_path": "m.so", "marker": f"before\n{line}\nafter"})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[:3] == [
+        "ECHO_MARKER:before",
+        "after",
+        "ECHO_PIN_PRESENT:False",
+    ]
+    assert [(a.function, a.contradicts) for a in write_protection.take_accepted()] == [
+        ("C_CreateObject", False)
+    ]
 
 
 # -- doctor and the reports ---------------------------------------------------------------

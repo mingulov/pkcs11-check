@@ -107,6 +107,25 @@ from pkcs11_check.testcases._import_negotiation import (
     reset_import_negotiation_cache as reset_import_negotiation_cache,
 )
 from pkcs11_check.testcases._operability import not_operational_reason
+from pkcs11_check.testcases._probes.runner import set_test_timeout
+
+
+def _test_time_limit(item: pytest.Item) -> float | None:
+    """The time limit of one test, read the way pytest-timeout reads it."""
+    marker = item.get_closest_marker("timeout")
+    if marker is not None and (marker.args or "timeout" in marker.kwargs):
+        value = marker.args[0] if marker.args else marker.kwargs["timeout"]
+    else:
+        value = item.config.getoption("timeout", None)
+    try:
+        return float(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Let the probes of this test end before the test does."""
+    set_test_timeout(_test_time_limit(item), str(item.path))
 
 
 def set_vector_context_from_node(node: Any) -> None:

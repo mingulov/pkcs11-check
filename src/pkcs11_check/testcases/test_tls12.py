@@ -2172,7 +2172,6 @@ def _run_neg(p11_config: Any, probe: str) -> tuple[int, str, str]:
         "tls12",
         {"module_path": str(p11_config.module), "probe": probe},
         pin=pin_from_config(p11_config),
-        timeout=15,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )

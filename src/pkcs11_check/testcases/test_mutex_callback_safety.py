@@ -58,7 +58,9 @@ _RV_VALUE_RE = re.compile(r"0x[0-9a-f]{8,16}")
 _CALLED_RE = re.compile(r"CALLED=(C_\w+):(\d+)")
 
 
-def _run_callback_probe(p11_config: Any, probe: str, timeout: int = 15) -> tuple[int, str, str]:
+def _run_callback_probe(
+    p11_config: Any, probe: str, timeout: int | None = None
+) -> tuple[int, str, str]:
     """Run the mutex-callback probe in a subprocess and return (rc, stdout, stderr).
 
     The child (``_probes/mutex_callback_safety.py``) loads the module via raw ctypes and
@@ -510,7 +512,6 @@ class TestMutexCallbackUse:
             "mutex_workload",
             {"module_path": str(p11_config.module), "slot_id": p11_config.slot},
             pin=pin_from_config(p11_config),
-            timeout=60,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

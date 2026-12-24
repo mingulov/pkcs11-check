@@ -788,7 +788,6 @@ def _run_cancel_after_digest_probe(p11_config: Any, *, cancel_flags: int) -> tup
             "cancel_flags": cancel_flags,
         },
         pin=pin_from_config(p11_config),
-        timeout=15,
         coverage="raw",
         interface=getattr(p11_config, "interface", "auto"),
     )

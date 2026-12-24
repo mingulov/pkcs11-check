@@ -68,6 +68,9 @@ from pkcs11_check.testcases._probes._emit import (
     emit_rv_trace,
     flush_probe_sidecar,
     mark_python_finalized,
+    note_call_begins,
+    note_call_returned,
+    note_probe_phase,
     probe_coverage_receipt,
     rv_trace_enabled,
     write_coverage,
@@ -200,7 +203,11 @@ class _CountingFuncPtr:
         # captured once so a mid-call switch cannot split the pair.
         target = bucket if bucket is not None else current_bucket()
         record_call(self._name, bucket=target, module=self._module)
-        result = self._func(*args)
+        note_call_begins()
+        try:
+            result = self._func(*args)
+        finally:
+            note_call_returned()
         try:
             rv = int(result)
         except (TypeError, ValueError):
@@ -332,6 +339,7 @@ def probe_main_raw(run_fn: Callable[[RawCtypesContext, dict[str, Any]], None]) -
     # reads its absence as 'the module terminated the process from inside a PKCS#11
     # call', so a load failure here must not look the same as one.
     atexit.register(mark_python_finalized)
+    note_probe_phase("setup")
     # SECOND, before any provider call: the child's own launch record, so a
     # supervisor that dies before its parent-side note flushes still leaves
     # this launch attributable (#88R23-1). After the atexit registration so
@@ -381,4 +389,8 @@ def probe_main_raw(run_fn: Callable[[RawCtypesContext, dict[str, Any]], None]) -
         interface=params.interface or "auto",
         module_path=params.module_path,
     )
-    run_fn(ctx, params.extra)
+    note_probe_phase("call")
+    try:
+        run_fn(ctx, params.extra)
+    finally:
+        note_probe_phase("closing")
