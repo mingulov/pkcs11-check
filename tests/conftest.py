@@ -28,6 +28,11 @@ from tests._lost_worker_guard import (  # noqa: F401 -- pytest finds these hooks
     pytest_testnodeready_lost_worker,
     pytest_unconfigure_worker_error,
 )
+from tests._stack_dump import (  # noqa: F401 -- pytest finds these hooks by name
+    pytest_configure_stack_dump,
+    pytest_runtest_protocol_stack_dump,
+    pytest_unconfigure_stack_dump,
+)
 from tests._worker_temp import use_own_temp_root
 
 if TYPE_CHECKING:
