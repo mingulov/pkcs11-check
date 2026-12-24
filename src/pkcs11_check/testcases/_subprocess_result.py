@@ -13,7 +13,12 @@ from pkcs11_check.core.subprocess_trace import (
     RV_TRACE_MARKER,
     record_subprocess_rv_trace,
 )
-from pkcs11_check.testcases._probes._emit import HARNESS_ERROR_MARKER
+from pkcs11_check.testcases._probes._emit import (
+    HARNESS_ERROR_MARKER,
+    PROBE_LIMIT_MARKER,
+    PROBE_PHASE_MARKER,
+    PROBE_PHASE_SLOW,
+)
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 
 # The two process-level dispositions ``assert_subprocess_completed`` can record for a
@@ -164,6 +169,23 @@ def _report_probe_incomplete(
     fail_as("probe_incomplete", label=context, summary=summary, detail=classification_detail)
 
 
+def _probe_phase(stderr: str) -> str | None:
+    """The phase the runner recorded for a probe that it had to end, or ``None``."""
+    for line in reversed(stderr.splitlines()):
+        if line.startswith(PROBE_PHASE_MARKER):
+            return line.removeprefix(PROBE_PHASE_MARKER)
+    return None
+
+
+def _probe_limit_note(stderr: str) -> str:
+    """Why the runner gave a probe less than the common limit, as a suffix for the headline."""
+    for line in reversed(stderr.splitlines()):
+        if line.startswith(PROBE_LIMIT_MARKER):
+            note = line.removeprefix(PROBE_LIMIT_MARKER)
+            return f" ({note})" if note else ""
+    return ""
+
+
 def _crash_headline(
     termination_kind: object,
     *,
@@ -185,10 +207,18 @@ def _crash_headline(
         f"stdout: {_format_subprocess_stream(stdout)}\nstderr: {_format_subprocess_stream(stderr)}"
     )
     if termination_kind == "timeout":
+        if crash_phase is None and _probe_phase(stderr) == "closing":
+            return (
+                f"{context}: module hung while closing -- the probe's calls had returned, "
+                f"but the process did not end within the time limit (session close, "
+                f"C_Finalize, library unload or process exit)"
+                f"{_probe_limit_note(stderr)}\n{streams}"
+            )
         if crash_phase is None:
             return (
                 f"{context}: module hung -- subprocess timed out without returning "
-                f"on the probe input (must reject impossible inputs, not hang)\n{streams}"
+                f"on the probe input (must reject impossible inputs, not hang)"
+                f"{_probe_limit_note(stderr)}\n{streams}"
             )
         if crash_phase == "setup":
             return (
@@ -297,6 +327,32 @@ def assert_subprocess_completed(
         timed_out = SUBPROCESS_TIMEOUT_MARKER in stderr
         termination = termination_from_returncode(rc, timed_out=timed_out, stderr=stderr)
     termination_kind = termination["kind"]
+    if termination_kind == "timeout" and crash_phase is None and _probe_phase(stderr) == "setup":
+        # The call under test was never made, so there is no proof of a hang in it.
+        _report_probe_incomplete(
+            "the setup of the probe did not finish within the time limit, so the call under "
+            "test was never made (loading, C_Initialize, session or login were still running)"
+            f"{_probe_limit_note(stderr)}",
+            stdout=stdout,
+            stderr=stderr,
+            context=context,
+            classification_detail={"probe_incomplete": True, "termination": termination},
+        )
+    if (
+        termination_kind == "timeout"
+        and crash_phase is None
+        and _probe_phase(stderr) == PROBE_PHASE_SLOW
+    ):
+        # Its calls returned until then, so there is no proof of a hang either.
+        _report_probe_incomplete(
+            "the probe did not finish within the time limit, but its last call had begun only "
+            "shortly before, so the module or the machine is slow, or the last call hangs"
+            f"{_probe_limit_note(stderr)}",
+            stdout=stdout,
+            stderr=stderr,
+            context=context,
+            classification_detail={"probe_incomplete": True, "termination": termination},
+        )
     if termination_kind in {"signal", "exception", "timeout", "abrupt_exit"}:
         # The module hung on the probe input (subprocess timed out without
         # returning). A conformant module must reject an impossible input, not
@@ -346,9 +402,10 @@ def assert_subprocess_completed(
                 "implemented by the module (absent from the function list)"
             )
         if rc == 1 and not already_attributed:
+            from pkcs11_check.raw.write_protection import refused_write_from
             from pkcs11_check.testcases._unjudged_refusal import refused_call_from
 
-            if (refusal := refused_call_from(stdout)) is not None:
+            if (refusal := refused_write_from(stdout) or refused_call_from(stdout)) is not None:
                 raise refusal  # judged by the rule for every unjudged refusal
         if already_attributed:
             # The caller knows why this child died and has recorded it. Adding an

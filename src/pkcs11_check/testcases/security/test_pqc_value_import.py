@@ -127,7 +127,6 @@ def test_pqc_bad_value_import(
             "bad_value": bad,
         },
         pin=pin_from_config(p11_config),
-        timeout=60,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )

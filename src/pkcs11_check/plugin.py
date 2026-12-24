@@ -65,6 +65,9 @@ from pkcs11_check._plugin_report_attach import (
     _drain_rv_trace as _drain_rv_trace,
 )
 from pkcs11_check._plugin_report_attach import (
+    _expected_failure_traceback_without_parsing as _expected_failure_traceback_without_parsing,
+)
+from pkcs11_check._plugin_report_attach import (
     _is_previous_item_setup_failure as _is_previous_item_setup_failure,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -78,6 +81,9 @@ from pkcs11_check._plugin_report_attach import (
 )
 from pkcs11_check._plugin_report_attach import (
     _park_early_teardown_notes as _park_early_teardown_notes,
+)
+from pkcs11_check._plugin_report_attach import (
+    _record_accepted_writes as _record_accepted_writes,
 )
 from pkcs11_check._plugin_report_attach import (
     _remember_module_session_call_outcome as _remember_module_session_call_outcome,
@@ -102,6 +108,9 @@ from pkcs11_check._plugin_report_attach import (
 )
 from pkcs11_check._plugin_report_attach import (
     _rv_trace_properties_from_report as _rv_trace_properties_from_report,
+)
+from pkcs11_check._plugin_report_attach import (
+    _skip_refused_write as _skip_refused_write,
 )
 from pkcs11_check._plugin_report_attach import (
     _synthetic_unclassified_record as _synthetic_unclassified_record,
@@ -1186,13 +1195,17 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
-    outcome = yield
+    with _expected_failure_traceback_without_parsing(item, call):
+        outcome = yield
     report = outcome.get_result()
     # The pytest11 entry point also sees unrelated projects. Never
     # downgrade their setup or call failures to checker capability gaps.
-    if report.failed and _is_testcase_item(item):
-        _convert_missing_function_to_skip(report, call)
-        _judge_unjudged_refusal(item, report, call)
+    if _is_testcase_item(item):
+        _skip_refused_write(report, call)
+        if report.failed:
+            _convert_missing_function_to_skip(report, call)
+            _judge_unjudged_refusal(item, report, call)
+        _record_accepted_writes(report)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
     _attach_check_evidence_to_report(item, report)

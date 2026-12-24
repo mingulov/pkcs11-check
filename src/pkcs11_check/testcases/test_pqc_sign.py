@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_sign_context
 from pkcs11_check.raw.recipes import (
@@ -47,12 +48,18 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_256F,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._local_verify import (
+    fail_own_ml_dsa_verify,
+    read_value_if_given,
+    require_ml_dsa_signature,
+)
 from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
     is_known_error,
+    skip_refused,
     xfail_if_known_ckr,
 )
 
@@ -112,6 +119,18 @@ def _generate_slh_dsa_keypair(rs: Any, param_set: int | None = None) -> tuple[in
         },
         pub_skip={CKA_PARAMETER_SET},
     )
+
+
+def _sign_or_xfail(rs: Any, private_key: int, mechanism: int) -> bytes:
+    try:
+        return sign_single(rs.raw, rs.sh, private_key, mechanism, _PLAINTEXT)
+    except CkrAssertionError as exc:
+        xfail_if_known_ckr(
+            exc,
+            _PQC_SIGN_REJECT_RVS,
+            f"Advertised {ckm_name(mechanism)} sign operation is not operational",
+        )
+        raise
 
 
 class TestMLDSAKeyGeneration:
@@ -223,7 +242,10 @@ class TestMLDSAKeyGeneration:
         ids=["ML_DSA_44", "ML_DSA_65", "ML_DSA_87"],
     )
     def test_ml_dsa_keypair_parameter_set(self, p11_raw_session: Any, param_set: int) -> None:
-        """Generate ML-DSA key with explicit parameter set."""
+        """A key with an explicit parameter set has this set, and its signatures their length.
+
+        `KeyStrength` compares both, here and in every test that makes such a key.
+        """
         rs = p11_raw_session
         _skip_if_no(rs, "ML_DSA")
         try:
@@ -231,10 +253,16 @@ class TestMLDSAKeyGeneration:
         except CkrAssertionError as exc:
             if not is_known_error(exc, _PQC_KEYGEN_REJECT_RVS):
                 raise
-            pytest.skip(f"Module does not support CKA_PARAMETER_SET={param_set:#x}")
-            raise  # unreachable
+            skip_refused(
+                exc.rv,
+                f"Module does not support CKA_PARAMETER_SET={param_set:#x}",
+                label=f"ML_DSA key pair with CKA_PARAMETER_SET={param_set:#x}",
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_ML_DSA_KEY_PAIR_GEN",
+            )
         try:
             assert pub != 0 and priv != 0
+            _sign_or_xfail(rs, priv, CKM_ML_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -254,9 +282,19 @@ class TestMLDSASignVerify:
             except CkrAssertionError as exc:
                 xfail_if_known_ckr(exc, _PQC_SIGN_REJECT_RVS, "CKM_ML_DSA sign not operational")
                 raise
-            assert isinstance(sig, bytes) and len(sig) > 0
-            result = verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, _PLAINTEXT, sig)
-            assert result is True
+            host_verified = require_ml_dsa_signature(
+                CKP_ML_DSA_65,
+                read_value_if_given(rs, pub, label="ML-DSA public key"),
+                _PLAINTEXT,
+                sig,
+                label="ML_DSA:sign",
+                mechanism="CKM_ML_DSA",
+                key_from="CKA_VALUE",
+            )
+            if not verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, _PLAINTEXT, sig):
+                fail_own_ml_dsa_verify(
+                    label="ML_DSA:sign", mechanism="CKM_ML_DSA", host_verified=host_verified
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -498,7 +536,10 @@ class TestSLHDSAKeyGeneration:
         ids=["SHA2_128S", "SHA2_128F", "SHA2_256F"],
     )
     def test_slh_dsa_keypair_parameter_set(self, p11_raw_session: Any, param_set: int) -> None:
-        """Generate SLH-DSA key with explicit parameter set."""
+        """A key with an explicit parameter set has this set, and its signatures their length.
+
+        `KeyStrength` compares both, here and in every test that makes such a key.
+        """
         rs = p11_raw_session
         _skip_if_no(rs, "SLH_DSA")
         try:
@@ -506,10 +547,16 @@ class TestSLHDSAKeyGeneration:
         except CkrAssertionError as exc:
             if not is_known_error(exc, _PQC_KEYGEN_REJECT_RVS):
                 raise
-            pytest.skip(f"Module does not support CKA_PARAMETER_SET={param_set:#x}")
-            raise  # unreachable
+            skip_refused(
+                exc.rv,
+                f"Module does not support CKA_PARAMETER_SET={param_set:#x}",
+                label=f"SLH_DSA key pair with CKA_PARAMETER_SET={param_set:#x}",
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_SLH_DSA_KEY_PAIR_GEN",
+            )
         try:
             assert pub != 0 and priv != 0
+            _sign_or_xfail(rs, priv, CKM_SLH_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

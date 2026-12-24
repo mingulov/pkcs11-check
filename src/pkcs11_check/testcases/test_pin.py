@@ -501,7 +501,7 @@ def _qc11a_judge_flag_sequences(
                 operation="C_GetTokenInfo",
                 mechanism=None,
                 inherit_mechanism=False,
-                actual=value,
+                actual=f"token flags {value:#x}",
                 summary=f"{label}: {tag} sets FINAL_TRY and LOCKED together",
                 detail=detail,
             )
@@ -644,7 +644,7 @@ def _judge_independence_fails(
                 operation="C_GetTokenInfo",
                 mechanism=None,
                 inherit_mechanism=False,
-                actual=value,
+                actual=f"token flags {value:#x}",
                 summary=f"{label}: {burned_role} failures consumed the {other} retry counter",
                 detail=detail,
             )

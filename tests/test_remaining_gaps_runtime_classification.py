@@ -2,14 +2,25 @@ from __future__ import annotations
 
 import sys
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from pkcs11_check.classification import get_records
 from pkcs11_check.compliance import clear_notes, get_notes
-from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_OPERATION_NOT_INITIALIZED
+from pkcs11_check.raw.types_std import (
+    CKF_DUAL_CRYPTO_OPERATIONS,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OPERATION_NOT_INITIALIZED,
+)
 from pkcs11_check.testcases import test_remaining_gaps
 from tests._skip_assert import assert_skips
+
+
+def _module() -> SimpleNamespace:
+    """A token without CKF_DUAL_CRYPTO_OPERATIONS."""
+    raw = SimpleNamespace(C_GetTokenInfo=lambda _slot, _info: 0)
+    return SimpleNamespace(raw=raw, get_slots=lambda **_k: [SimpleNamespace(slot_id=0)])
 
 
 def _config() -> SimpleNamespace:
@@ -119,7 +130,7 @@ def test_dual_function_ckr_is_recorded_before_cleanup_crash(
         lambda *_args, **_kwargs: (-11, f"{marker}:0x00000005\n", "segmentation fault"),
     )
     with pytest.raises(pytest.fail.Exception, match="signal 11"):
-        getattr(test_remaining_gaps.TestDualFunctionRemaining(), method_name)(_config())
+        getattr(test_remaining_gaps.TestDualFunctionRemaining(), method_name)(_config(), _module())
 
     records = get_records()
     assert [record.reason for record in records] == ["not_operational", "crash"]
@@ -155,12 +166,30 @@ def test_dual_function_fns_and_uninitialized_are_not_deviations(
     )
     if ckr == CKR_FUNCTION_NOT_SUPPORTED:
         assert_skips(
-            getattr(test_remaining_gaps.TestDualFunctionRemaining(), method_name), _config()
+            getattr(test_remaining_gaps.TestDualFunctionRemaining(), method_name),
+            _config(),
+            _module(),
         )
     else:
-        getattr(test_remaining_gaps.TestDualFunctionRemaining(), method_name)(_config())
+        getattr(test_remaining_gaps.TestDualFunctionRemaining(), method_name)(_config(), _module())
 
     assert get_records() == []
+
+
+def test_a_dual_function_that_the_token_flag_promises(monkeypatch: pytest.MonkeyPatch) -> None:
+    def token_info(_slot: int, info: Any) -> int:
+        info._obj.flags = CKF_DUAL_CRYPTO_OPERATIONS
+        return 0
+
+    module = _module()
+    module.raw.C_GetTokenInfo = token_info
+    monkeypatch.setattr(
+        test_remaining_gaps, "_run_gap_probe", lambda *_a, **_k: (0, "SEU:0x00000054\n", "")
+    )
+    with pytest.raises(pytest.xfail.Exception, match="not operational"):
+        test_remaining_gaps.TestDualFunctionRemaining().test_sign_encrypt_update_callable(
+            _config(), module
+        )
 
 
 class _WaitForSlotEventRaw:
@@ -194,6 +223,8 @@ def test_dual_function_missing_or_malformed_ckr_is_harness_error(
         lambda *_args, **_kwargs: (0, stdout, ""),
     )
     with pytest.raises(pytest.fail.Exception, match="protocol marker"):
-        test_remaining_gaps.TestDualFunctionRemaining().test_sign_encrypt_update_callable(_config())
+        test_remaining_gaps.TestDualFunctionRemaining().test_sign_encrypt_update_callable(
+            _config(), _module()
+        )
 
     assert get_records()[-1].reason == "harness_error"

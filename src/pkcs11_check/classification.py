@@ -451,8 +451,9 @@ def classify(
 ) -> None:
     """Emit a classification: record it, then raise the matching pytest outcome.
 
-    ``actual``/``expected`` may be ints (real CKR codes, resolved via ``ckr_name``)
-    or strings (passed through unchanged).  A ``fail`` raises ``pytest.fail`` and an
+    A number in ``actual``/``expected`` is a return code (resolved via ``ckr_name``).
+    Anything else, such as a length, a handle or a state, is given as text
+    (``f"{n} bytes"``), which passes through unchanged.  A ``fail`` raises ``pytest.fail`` and an
     ``xfail`` raises ``pytest.xfail``; ``pass`` returns normally.
     """
     rec = record_as(

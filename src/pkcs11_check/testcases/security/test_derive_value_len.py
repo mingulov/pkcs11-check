@@ -22,8 +22,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
@@ -59,8 +57,6 @@ _REFUSALS = (
     CKR_ARGUMENTS_BAD,
     CKR_MECHANISM_INVALID,
     CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
 )
 
 
@@ -85,7 +81,6 @@ def test_derive_with_huge_value_len(
         "derive_value_len",
         {"module_path": str(p11_config.module), "which": mechanism, "value_len": value_len},
         pin=pin_from_config(p11_config),
-        timeout=30,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )

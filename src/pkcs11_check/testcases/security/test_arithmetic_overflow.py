@@ -211,7 +211,6 @@ class TestDataLengthOverflow:
                 "data_len": data_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{func}(ulDataLen={data_len:#x})"
@@ -284,7 +283,6 @@ class TestGcmDecryptUpdateAccumulation:
                 "which": "gcm_decrypt_update_accumulation",
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         assert_subprocess_no_crash(
@@ -358,7 +356,6 @@ class TestMechanismParamLengthOverflow:
                 "real_size": real_size,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"C_EncryptInit({mech_name}, ulParameterLen={_ULONG_MAX:#x})"
@@ -423,7 +420,6 @@ class TestGcmTagBitsOverflow:
                 "tag_bits": tag_bits,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         assert_subprocess_no_crash(
@@ -477,7 +473,6 @@ class TestPssSaltLengthOverflow:
                 "salt_len": salt_len,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             interface=getattr(p11_config, "interface", "auto"),
         )
         assert_subprocess_no_crash(
@@ -546,8 +541,8 @@ class TestTemplateCountOverflow:
                 "count": count,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"{op}(template_count={count:#x})"
         if _is_hostile_caller(result.stdout):
@@ -605,8 +600,8 @@ class TestTemplateCountOverflowValidHandles:
                 "count": count,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"{op}(valid object, template_count={count:#x})"
         if _is_hostile_caller(result.stdout):
@@ -661,8 +656,8 @@ class TestDeriveTemplateCountOverflowValidBase:
                 "count": count,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"C_DeriveKey(valid base, template_count={count:#x})"
         if _is_hostile_caller(result.stdout):
@@ -730,8 +725,8 @@ class TestKemTemplateCountOverflow:
                 "count": count,
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"{op}(ML-KEM output template_count={count:#x})"
         if _is_hostile_caller(result.stdout):
@@ -787,7 +782,6 @@ class TestKeyValueLenOverflow:
                 "mech_name": mech_name,
             },
             pin=pin_from_config(p11_config),
-            timeout=5,
             interface=getattr(p11_config, "interface", "auto"),
         )
         assert_subprocess_no_crash(
@@ -832,7 +826,6 @@ class TestAttributeValueLenOverflow:
                 "op": op,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{op}(ulValueLen={_ULONG_MAX:#x})"
@@ -899,8 +892,8 @@ class TestGenerateKeyPairCountOverflow:
                 "priv_count": priv_count,
             },
             pin=pin_from_config(p11_config),
-            timeout=10,
             interface=getattr(p11_config, "interface", "auto"),
+            refused_at_once=True,
         )
         context = f"C_GenerateKeyPair(pub_count={pub_count:#x}, priv_count={priv_count:#x})"
         if _is_hostile_caller(result.stdout):

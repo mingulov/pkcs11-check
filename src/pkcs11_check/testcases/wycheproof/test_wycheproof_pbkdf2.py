@@ -7,7 +7,6 @@ Skips on modules without PBKDF2 support.
 
 from __future__ import annotations
 
-from ctypes import byref
 from typing import Any, NoReturn
 
 import pytest
@@ -16,15 +15,13 @@ from pkcs11_check.classification import set_params
 from pkcs11_check.raw.pack import (
     PackedMechanism,
     mech_pbkdf2,
-    template_from_dict,
 )
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    gen_secret_key,
     read_attributes,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_CLASS,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
@@ -50,7 +47,6 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
-    CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -126,11 +122,7 @@ def _generate_key_with_mech(
     raw: Any, session: int, mech: PackedMechanism, attrs: dict[int, Any]
 ) -> int:
     """C_GenerateKey with a custom mechanism (for PBKDF2)."""
-    tmpl = template_from_dict(attrs)
-    key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(session, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
-    expect_rv(rv, CKR_OK)
-    return key.value
+    return gen_secret_key(raw, session, mech, attrs)
 
 
 def _xfail_if_pbkdf2_runtime_reject(exc: AssertionError, label: str) -> NoReturn:

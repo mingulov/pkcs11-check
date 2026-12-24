@@ -32,13 +32,13 @@ from pkcs11_check.raw.pack import (
     _mech_struct,
     attr_bool,
     attr_bytes,
-    attr_ulong,
     mech_simple,
     template,
 )
 from pkcs11_check.raw.recipes import (
     copy_object,
     destroy_quietly,
+    gen_secret_key,
     read_attributes,
     sign_multipart,
     sign_single,
@@ -128,9 +128,11 @@ from pkcs11_check.testcases._signature_policy import (
     signature_rejected_or_xfail,
     xfail_if_op_not_operational,
 )
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
+    classify_refusal,
     create_object_negotiated,
     is_known_error,
     skip_unless_create_object_supported,
@@ -391,29 +393,15 @@ def _generate_dsa_params(raw: Any, sh: int) -> int:
 
     Returns domain parameter object handle.
     """
-    tmpl = template(
-        attr_ulong(CKA_PRIME_BITS, 2048),
-        attr_bool(CKA_TOKEN, False),
-    )
-    dp_handle = CK_OBJECT_HANDLE(0)
-    mech = mech_simple(CKM_DSA_PARAMETER_GEN)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(dp_handle))
-    expect_rv(rv, CKR_OK)
-    return dp_handle.value
+    attrs = {CKA_PRIME_BITS: 2048, CKA_TOKEN: False}
+    return gen_secret_key(raw, sh, CKM_DSA_PARAMETER_GEN, attrs)
 
 
 def _generate_dsa_pq_params(raw: Any, sh: int, mechanism: int) -> tuple[int, PackedMechanism]:
     """Generate DSA p/q domain parameters using a FIPS 186-4 variant mechanism."""
-    tmpl = template(
-        attr_ulong(CKA_PRIME_BITS, 2048),
-        attr_ulong(CKA_SUBPRIME_BITS, 256),
-        attr_bool(CKA_TOKEN, False),
-    )
-    dp_handle = CK_OBJECT_HANDLE(0)
+    attrs = {CKA_PRIME_BITS: 2048, CKA_SUBPRIME_BITS: 256, CKA_TOKEN: False}
     mech = _dsa_parameter_gen_param_mech(mechanism)
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(dp_handle))
-    expect_rv(rv, CKR_OK)
-    return dp_handle.value, mech
+    return gen_secret_key(raw, sh, mech, attrs), mech
 
 
 def _assert_generated_dsa_pq_attrs(raw: Any, sh: int, dp_handle: int) -> tuple[bytes, bytes] | None:
@@ -520,21 +508,14 @@ def _generate_dsa_base_from_pq(
     index: int,
 ) -> int:
     """Generate DSA base g from p/q plus the seed returned by a p/q variant."""
-    tmpl = template(
-        attr_bytes(CKA_PRIME, prime),
-        attr_bytes(CKA_SUBPRIME, subprime),
-        attr_bool(CKA_TOKEN, False),
-    )
-    base_handle = CK_OBJECT_HANDLE(0)
     mech = _dsa_parameter_gen_param_mech(
         CKM_DSA_FIPS_G_GEN,
         seed_len=len(seed),
         seed=seed,
         index=index,
     )
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(base_handle))
-    expect_rv(rv, CKR_OK)
-    return base_handle.value
+    attrs = {CKA_PRIME: prime, CKA_SUBPRIME: subprime, CKA_TOKEN: False}
+    return gen_secret_key(raw, sh, mech, attrs)
 
 
 def _skip_or_xfail_dsa_param_gen_reject(exc: AssertionError) -> NoReturn:
@@ -993,9 +974,7 @@ class TestDSARaw:
             # Sign with wrong-length digest - must be rejected
             mech = mech_simple(CKM_DSA)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
-            if rv != CKR_OK:
-                # SignInit itself rejected it -- acceptable
-                return
+            judge_valid_start(rs, rv, "C_SignInit", CKM_DSA)
 
             in_buf = (ctypes.c_ubyte * len(bad_digest))(*bad_digest)
             out_len = ctypes.c_ulong(0)
@@ -1041,8 +1020,7 @@ class TestDSARaw:
 
             mech = mech_simple(CKM_DSA)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            if rv != CKR_OK:
-                return
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_DSA)
 
             in_buf = (ctypes.c_ubyte * len(bad_digest))(*bad_digest)
             sig_buf = (ctypes.c_ubyte * len(sig))(*sig)
@@ -2118,6 +2096,7 @@ class TestDSAPublicCopyObservations:
             classify_rv_validity_or_none(
                 exc.rv, label=f"{leg} copy", operation="C_Sign", mechanism="CKM_DSA"
             )
+            classify_refusal(exc.rv, label=f"{leg} copy", operation="C_Sign", mechanism="CKM_DSA")
             note(
                 f"{leg} DSA public copy: baseline sign refused with "
                 f"{ckr_name(exc.rv)}; copy not attempted",
@@ -2129,6 +2108,7 @@ class TestDSAPublicCopyObservations:
             copy = copy_object(rs.raw, rs.sh, pub, template)
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(exc.rv, label=f"{leg} copy", operation="C_CopyObject")
+            classify_refusal(exc.rv, label=f"{leg} copy", operation="C_CopyObject")
             note(
                 f"{leg} DSA public copy refused with {ckr_name(exc.rv)} (no material to compare)",
                 ComplianceLevel.STANDARD,
@@ -2140,6 +2120,11 @@ class TestDSAPublicCopyObservations:
                 attrs = read_attributes(rs.raw, rs.sh, copy, [CKA_VALUE])
             except CkrAssertionError as exc:
                 classify_rv_validity_or_none(
+                    exc.rv,
+                    label=f"{leg} copy readback",
+                    operation="C_GetAttributeValue",
+                )
+                classify_refusal(
                     exc.rv,
                     label=f"{leg} copy readback",
                     operation="C_GetAttributeValue",
@@ -2164,6 +2149,12 @@ class TestDSAPublicCopyObservations:
                 verified = verify_single(rs.raw, rs.sh, copy, CKM_DSA, _QC6B_DIGEST, sig)
             except CkrAssertionError as exc:
                 classify_rv_validity_or_none(
+                    exc.rv,
+                    label=f"{leg} copy use observation",
+                    operation="C_Verify",
+                    mechanism="CKM_DSA",
+                )
+                classify_refusal(
                     exc.rv,
                     label=f"{leg} copy use observation",
                     operation="C_Verify",

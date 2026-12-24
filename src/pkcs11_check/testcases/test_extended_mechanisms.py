@@ -73,6 +73,11 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._local_verify import (
+    fail_own_ml_dsa_verify,
+    read_value_if_given,
+    require_ml_dsa_signature,
+)
 from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -656,7 +661,16 @@ def _external_mu_sign_verify_roundtrip(rs: Any) -> None:
                 "CKM_ML_DSA_EXTERNAL_MU sign not operational",
             )
 
-        assert len(signature) > 0, "CKM_ML_DSA_EXTERNAL_MU returned an empty signature"
+        host_verified = require_ml_dsa_signature(
+            CKP_ML_DSA_65,
+            read_value_if_given(rs, pub_key, label="ML-DSA public key"),
+            _EXTERNAL_MU_SAMPLE,
+            signature,
+            is_mu=True,
+            label="CKM_ML_DSA_EXTERNAL_MU",
+            mechanism="CKM_ML_DSA_EXTERNAL_MU",
+            key_from="CKA_VALUE",
+        )
         verified = verify_single(
             rs.raw,
             rs.sh,
@@ -665,7 +679,12 @@ def _external_mu_sign_verify_roundtrip(rs: Any) -> None:
             _EXTERNAL_MU_SAMPLE,
             signature,
         )
-        assert verified is True, "CKM_ML_DSA_EXTERNAL_MU verify rejected a fresh signature"
+        if not verified:
+            fail_own_ml_dsa_verify(
+                label="CKM_ML_DSA_EXTERNAL_MU",
+                mechanism="CKM_ML_DSA_EXTERNAL_MU",
+                host_verified=host_verified,
+            )
 
         tampered_mu = _EXTERNAL_MU_SAMPLE[:-1] + bytes([_EXTERNAL_MU_SAMPLE[-1] ^ 0x01])
         try:

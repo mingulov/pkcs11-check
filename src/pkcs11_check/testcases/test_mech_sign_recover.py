@@ -19,11 +19,13 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN_RECOVER,
     CKA_TOKEN,
     CKA_VERIFY_RECOVER,
+    CKF_SIGN_RECOVER,
+    CKF_VERIFY_RECOVER,
     CKM_RSA_X_509,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._signature_policy import require_rejected
-from pkcs11_check.testcases.conftest import gen_rsa_keypair_or_xfail
+from pkcs11_check.testcases.conftest import gen_rsa_keypair_or_xfail, skip_without_function
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.sign_recover]
 
@@ -65,7 +67,7 @@ class TestSignRecover:
             try:
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             except NotImplementedError:
-                pytest.skip("C_SignRecover not supported by this module")
+                skip_without_function(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER)
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key="CKM_RSA_X_509:sign-recover"):
                     return
@@ -74,7 +76,7 @@ class TestSignRecover:
             try:
                 ok, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
             except NotImplementedError:
-                pytest.skip("C_VerifyRecover not supported by this module")
+                skip_without_function(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER)
             assert ok, "verify_recover_single reported invalid signature"
             assert recovered == data, f"Recovered data mismatch: {recovered!r} != {data!r}"
         finally:
@@ -90,7 +92,7 @@ class TestSignRecover:
         bytes will differ from the original data -- that is the observable test.
 
         Modules that do not implement C_VerifyRecover at all return
-        CKR_FUNCTION_NOT_SUPPORTED; those are skipped.
+        CKR_FUNCTION_NOT_SUPPORTED; those are skipped unless they set CKF_VERIFY_RECOVER.
         """
         rs = p11_module_session
         if not rs.has_mechanism("RSA_X_509"):
@@ -103,7 +105,7 @@ class TestSignRecover:
             try:
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             except NotImplementedError:
-                pytest.skip("C_SignRecover not supported by this module")
+                skip_without_function(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER)
 
             # Tamper: flip the last byte of the signature
             tampered = sig[:-1] + bytes([sig[-1] ^ 0xFF])
@@ -111,7 +113,7 @@ class TestSignRecover:
             try:
                 ok, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, tampered)
             except NotImplementedError:
-                pytest.skip("C_VerifyRecover not supported by this module")
+                skip_without_function(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER)
 
             # For raw RSA the operation may or may not return CKR_SIGNATURE_INVALID.
             # What must hold: if it claims ok, the recovered bytes are not the

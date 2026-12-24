@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import signal
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -279,18 +278,13 @@ def test_run_probe_records_timeout_process_observation(
     drain_process_observations()
     calls: list[str] = []
 
-    def raise_timeout_once(proc: object, timeout: object) -> tuple[str, str]:
-        # The first communicate() times out; the reaping call after the
-        # kill succeeds like a real Popen (R31: the win32 timeout path
-        # re-communicates, so an always-raising double is unrealistic).
+    def time_out(proc: object, timeout: object) -> tuple[str, str]:
         calls.append("communicate")
-        if len(calls) == 1:
-            raise subprocess.TimeoutExpired([], 1)
-        return ("", "")
+        raise subprocess.TimeoutExpired([], 1)
 
     monkeypatch.setattr(
         "pkcs11_check.testcases._probes.runner.subprocess.Popen",
-        _fake_popen_factory(communicate_hook=raise_timeout_once),
+        _fake_popen_factory(communicate_hook=time_out),
     )
     result = run_probe("_echo", {"module_path": "/x.so"}, timeout=1)
 
@@ -301,7 +295,8 @@ def test_run_probe_records_timeout_process_observation(
     _drained[0].pop("active_item", None)
     _drained[0].pop("pid", None)
     assert _drained == [result.observation]
-    assert calls == ["communicate"] * (2 if sys.platform == "win32" else 1)
+    # The output is in files, so nothing is read from the child after the kill, on any platform.
+    assert calls == ["communicate"]
 
 
 def test_run_probe_records_windows_access_violation_process_observation(

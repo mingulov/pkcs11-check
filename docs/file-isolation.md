@@ -308,6 +308,14 @@ of their own with the reason. A resumed run does run them.
 - The file runner also has an outer subprocess timeout so a dead file runner does not hang forever.
   Once no test is left, a test process has twice `--timeout`, at least 60 seconds, to close the
   module and end. After that it is ended and the file is a timeout.
+- A test that runs the module in a process of its own (a probe) gives that process 60 seconds,
+  less when `--timeout` is shorter; a few probes of large operations take longer. A call that does
+  not return is a finding of the module, and so is a process that does not end after its calls
+  returned. A setup that does not finish is `probe_incomplete`. After a call did not return, the
+  other probes of that test file get 15 seconds, and their findings say so; one that is stopped
+  outside its calls is run again with the full limit. This is remembered inside one test process,
+  so not with `--isolation test`. `--max-crashes-per-file` does not
+  count these: the test process itself goes on.
 - `--max-crashes-per-file` defaults to `10` in `test` and `auto` isolation; `0` disables it.
 - Resume safety checks include the requested units, pytest arguments, relevant environment,
   and file/module metadata. A changed test file or changed module binary invalidates the old state.

@@ -11,6 +11,7 @@ A test of C_CreateObject or of a fixed value imports directly and does not use t
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable, Mapping
 from ctypes import byref
 from typing import Any, NoReturn
@@ -29,6 +30,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
+    CKA_ALLOWED_MECHANISMS,
     CKA_CLASS,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
@@ -49,13 +51,18 @@ from pkcs11_check.raw.types_std import (
     CKM_DES3_KEY_GEN,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_SHA224_KEY_GEN,
+    CKM_SHA256_HMAC,
     CKM_SHA256_KEY_GEN,
     CKM_SHA384_KEY_GEN,
     CKM_SHA512_KEY_GEN,
     CKM_SHA_1_KEY_GEN,
+    CKO_SECRET_KEY,
     CKR_OK,
 )
-from pkcs11_check.testcases._import_negotiation import IMPORT_STORAGE_SHAPE_REJECTS
+from pkcs11_check.testcases._import_negotiation import (
+    IMPORT_STORAGE_SHAPE_REJECTS,
+    create_object_negotiated,
+)
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 
 _KEYGEN = {
@@ -72,6 +79,14 @@ _KEYGEN = {
         (CKK_SHA512_HMAC, CKM_SHA512_KEY_GEN),
     )
 }
+
+#: Extra attributes and key types of an HMAC-SHA256 key, in the order to try. Some modules need
+#: the list of allowed mechanisms, others refuse it.
+HMAC_SHA256_FORMS: tuple[tuple[dict[int, Any], int], ...] = tuple(
+    itertools.product(
+        ({CKA_ALLOWED_MECHANISMS: [CKM_SHA256_HMAC]}, {}), (CKK_SHA256_HMAC, CKK_GENERIC_SECRET)
+    )
+)
 
 #: Printed by a probe process that used a generated key, followed by the code of the refusal.
 _PROBE_PREFIX = "GENERATED_KEY:"
@@ -101,6 +116,10 @@ def _note(rv: int) -> None:
         f"C_CreateObject refused a key that this test only needs ({refusal_name(rv)}): "
         "it used a generated key of the same type, size and attributes instead"
     )
+    _note_once(text)
+
+
+def _note_once(text: str) -> None:
     if all(each.description != text for each in get_notes()):
         note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_CreateObject")
 
@@ -153,8 +172,8 @@ def _report_size(mechanism: int, made: int, size: int) -> None:
         label="generated key size",
         operation="C_GenerateKey",
         mechanism=MECHANISM_NAMES.get(mechanism, f"0x{mechanism:08x}"),
-        expected=size,
-        actual=made,
+        expected=f"{size} bytes",
+        actual=f"{made} bytes",
         summary=f"C_GenerateKey made a key of {made} bytes, but was asked for {size}",
     )
 
@@ -269,6 +288,42 @@ def secret_key_with_known_value(
         if made is None:
             raise
         return made
+
+
+def secret_key_for_mechanism(
+    rs: Any, mechanism: int, key_type: int, value: bytes, attrs: Mapping[Any, Any]
+) -> tuple[int, bytes]:
+    """A key for ``mechanism`` and its value, for a test that compares with its own calculation.
+
+    It asks for a key that allows only ``mechanism``. A module that refuses the list gets the
+    same request without it. Then a generated key is the next choice, again in both forms.
+    """
+    refused: CkrAssertionError | None = None
+    plain = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
+    forms: tuple[Mapping[Any, Any], ...] = (
+        {**attrs, CKA_ALLOWED_MECHANISMS: [mechanism]},  # some modules need the list
+        attrs,
+    )
+    for form in forms:
+        try:
+            key = create_object_negotiated(rs, {**plain, **form}, purpose="secret key import")
+        except CkrAssertionError as exc:
+            if not import_refused(exc):
+                raise
+            refused = refused or exc
+        else:
+            if refused is not None:
+                _note_once(
+                    f"C_CreateObject refused CKA_ALLOWED_MECHANISMS ({refusal_name(refused.rv)}): "
+                    "the test does not need the list and used a key without it"
+                )
+            return key, value
+    assert refused is not None
+    for form in forms:
+        made = readable_instead(rs, refused, key_type=key_type, size=len(value), attrs=form)
+        if made is not None:
+            return made
+    raise refused
 
 
 def _announce(rv: int) -> None:

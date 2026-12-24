@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import compliance
+from pkcs11_check.classification import get_records
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKR_DEVICE_ERROR, CKR_DEVICE_MEMORY
 from pkcs11_check.testcases import _many_objects, test_errors
@@ -94,3 +95,5 @@ def test_two_live_keys_with_one_handle_fail(monkeypatch: pytest.MonkeyPatch) -> 
     run = test_api_security.TestAccessControl().test_handle_prediction
     with pytest.raises(pytest.fail.Exception, match="handle"):
         run(_use(monkeypatch, _Token(100, same=True)))
+    (record,) = get_records()
+    assert record.actual_ckr == "1 handles"

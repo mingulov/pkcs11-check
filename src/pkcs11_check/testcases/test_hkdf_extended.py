@@ -18,15 +18,15 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import record_as, xfail_as
-from pkcs11_check.raw.pack import mech_hkdf, mech_simple
+from pkcs11_check.raw.pack import mech_hkdf
 from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
+    gen_secret_key,
     read_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_CLASS,
     CKA_DERIVE,
     CKA_EXTRACTABLE,
@@ -102,24 +102,16 @@ _KEYGEN_VALUE_READ_ERROR_RVS = {
 
 def _gen_hkdf_key(rs: Any, key_type: int, bits: int = 256) -> int:
     """Generate a key via CKM_HKDF_KEY_GEN."""
-    from ctypes import byref
-
-    from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
-
-    packed = [
-        attr_ulong(CKA_KEY_TYPE, key_type),
-        attr_ulong(CKA_VALUE_LEN, bits // 8),
-        attr_bool(CKA_DERIVE, True),
-        attr_bool(CKA_SENSITIVE, False),
-        attr_bool(CKA_EXTRACTABLE, True),
-        attr_bool(CKA_TOKEN, False),
-    ]
-    tmpl = template(*packed)
-    mech = mech_simple(CKM_HKDF_KEY_GEN)
-    key_h = CK_OBJECT_HANDLE(0)
-    rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key_h))
-    expect_rv(rv, CKR_OK, context="CKM_HKDF_KEY_GEN C_GenerateKey")
-    return key_h.value
+    attrs = {
+        CKA_KEY_TYPE: key_type,
+        CKA_VALUE_LEN: bits // 8,
+        CKA_DERIVE: True,
+        CKA_SENSITIVE: False,
+        CKA_EXTRACTABLE: True,
+        CKA_TOKEN: False,
+    }
+    context = "CKM_HKDF_KEY_GEN C_GenerateKey"
+    return gen_secret_key(rs.raw, rs.sh, CKM_HKDF_KEY_GEN, attrs, context=context)
 
 
 _HKDF_BASE_KEY_LEN = 32
@@ -252,7 +244,7 @@ def _create_hkdf_data_base_or_xfail(
             inherit_mechanism=False,
             spec_ref=_HKDF_CREATE_REF,
             expected="non-zero object handle",
-            actual=handle,
+            actual=f"object handle {handle}",
             summary="CKM_HKDF_DATA base-key provisioning returned a zero handle",
             detail=_hkdf_data_detail(
                 producer_operation="C_CreateObject",
@@ -326,7 +318,7 @@ def _derive_hkdf_data_or_xfail(
             inherit_mechanism=False,
             spec_ref=_HKDF_DERIVE_REF,
             expected="non-zero object handle",
-            actual=handle,
+            actual=f"object handle {handle}",
             summary="CKM_HKDF_DATA C_DeriveKey returned a zero handle",
             detail=_hkdf_data_detail(
                 producer_operation="C_DeriveKey",

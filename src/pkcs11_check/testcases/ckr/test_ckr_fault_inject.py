@@ -66,7 +66,6 @@ class TestFaultInjection:
                 "inject_error": "0x00000032",  # CKR_DEVICE_REMOVED
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -91,7 +90,6 @@ class TestFaultInjection:
                 "inject_error": "0x00000030",  # CKR_DEVICE_ERROR
             },
             pin=pin_from_config(p11_config),
-            timeout=30,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -116,7 +114,6 @@ class TestFaultInjection:
                 "inject_error": "0x00000031",  # CKR_DEVICE_MEMORY
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -142,7 +139,6 @@ class TestFaultProxyBasic:
                 "probe": "proxy_loads_real_module",
                 "real_module": str(p11_config.module),
             },
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -165,7 +161,6 @@ class TestFaultProxyBasic:
                 "real_module": str(p11_config.module),
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

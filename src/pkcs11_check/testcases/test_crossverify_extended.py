@@ -27,7 +27,6 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
-    CKA_ALLOWED_MECHANISMS,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
@@ -47,7 +46,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
-from pkcs11_check.testcases._generated_key import secret_key_with_known_value
+from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._rsa_export import (
@@ -57,30 +56,12 @@ from pkcs11_check.testcases._rsa_export import (
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
-    import_secret_key_negotiated,
     xfail_if_known_ckr,
 )
 
 pytestmark = pytest.mark.crossverify
 
-
-def _import_aes_key_raw(rs: Any, key_bytes: bytes, *allowed_mechanisms: int) -> int:
-    """Import raw AES key bytes via raw API."""
-    attrs: dict[Any, Any] = {
-        CKA_ENCRYPT: True,
-        CKA_DECRYPT: True,
-        CKA_TOKEN: False,
-        CKA_SENSITIVE: False,
-        CKA_EXTRACTABLE: True,
-    }
-    if allowed_mechanisms:
-        attrs[CKA_ALLOWED_MECHANISMS] = [int(mech) for mech in allowed_mechanisms]
-    return import_secret_key_negotiated(
-        rs,
-        CKK_AES,
-        key_bytes,
-        attrs=attrs,
-    )
+_CIPHER_KEY = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
 
 
 class TestAESCBCCrossVerify:
@@ -90,17 +71,8 @@ class TestAESCBCCrossVerify:
         """AES-CBC encryption matches cryptography library output."""
         rs = p11_raw_session
         key_bytes = bytes(range(32))
-        p11_key, key_bytes = secret_key_with_known_value(
-            rs,
-            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_CBC),
-            key_type=CKK_AES,
-            value=key_bytes,
-            attrs={
-                CKA_ENCRYPT: True,
-                CKA_DECRYPT: True,
-                CKA_TOKEN: False,
-                CKA_ALLOWED_MECHANISMS: [CKM_AES_CBC],
-            },
+        p11_key, key_bytes = secret_key_for_mechanism(
+            rs, CKM_AES_CBC, CKK_AES, key_bytes, _CIPHER_KEY
         )
         iv = bytes(range(16))
         data = b"\xaa" * 64  # 4 blocks
@@ -139,17 +111,8 @@ class TestAESCBCCrossVerify:
         """AES-CBC decryption of cryptography-generated ciphertext works."""
         rs = p11_raw_session
         key_bytes = bytes(range(32))
-        p11_key, key_bytes = secret_key_with_known_value(
-            rs,
-            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_CBC),
-            key_type=CKK_AES,
-            value=key_bytes,
-            attrs={
-                CKA_ENCRYPT: True,
-                CKA_DECRYPT: True,
-                CKA_TOKEN: False,
-                CKA_ALLOWED_MECHANISMS: [CKM_AES_CBC],
-            },
+        p11_key, key_bytes = secret_key_for_mechanism(
+            rs, CKM_AES_CBC, CKK_AES, key_bytes, _CIPHER_KEY
         )
         iv = b"\x00" * 16
         data = b"\xbb" * 48
@@ -194,17 +157,8 @@ class TestAESGCMCrossVerify:
             pytest.skip("CKM_AES_GCM not supported")
 
         key_bytes = bytes(range(32))
-        p11_key, key_bytes = secret_key_with_known_value(
-            rs,
-            lambda: _import_aes_key_raw(rs, key_bytes, CKM_AES_GCM),
-            key_type=CKK_AES,
-            value=key_bytes,
-            attrs={
-                CKA_ENCRYPT: True,
-                CKA_DECRYPT: True,
-                CKA_TOKEN: False,
-                CKA_ALLOWED_MECHANISMS: [CKM_AES_GCM],
-            },
+        p11_key, key_bytes = secret_key_for_mechanism(
+            rs, CKM_AES_GCM, CKK_AES, key_bytes, _CIPHER_KEY
         )
         plaintext = b"AES-GCM cross-verify test data!!"
         iv = bytes(range(12))  # 96-bit nonce

@@ -76,7 +76,6 @@ class TestNullParameters:
         result = run_probe(
             "ckr_null_params",
             {"module_path": str(p11_config.module), "probe": "get_info"},
-            timeout=10,
             coverage="raw",
         )
         _check_null_result("C_GetInfo", result.returncode, result.stdout, result.stderr)
@@ -86,7 +85,6 @@ class TestNullParameters:
         result = run_probe(
             "ckr_null_params",
             {"module_path": str(p11_config.module), "probe": "get_slot_list"},
-            timeout=10,
             coverage="raw",
         )
         _check_null_result("C_GetSlotList", result.returncode, result.stdout, result.stderr)
@@ -107,7 +105,6 @@ class TestNullParameters:
                 "slot_id": p11_config.slot,
                 "extra": {"module_path": module},
             },
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -132,7 +129,6 @@ class TestNullParameters:
                 "extra": {"module_path": module},
             },
             pin=pin_from_config(p11_config),
-            timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

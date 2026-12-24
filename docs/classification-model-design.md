@@ -200,8 +200,8 @@ reports from this session.
 ### P1a - positive / "MUST" hard-`fail` on clean provider-incompleteness (~21) → `xfail`
 - x509: absent mandatory attr `x509/test_attribute_parity.py:67-68`; "v3.0+ MUST accept
   CKA_X" `x509/test_core_ops.py:427`; rejected a Limbo-valid cert `x509/test_attributes.py:87`,
-  `x509/test_limbo_import.py:155`; sign with valid imported key `x509/test_identity.py:105`;
-  search-by-derived-attr empty `x509/test_search.py:104`.
+  `x509/test_limbo_import.py:155`; sign with valid imported key `x509/test_identity.py:105`.
+  (Not a search by an attribute that the module tells: a miss there is a wrong result.)
 - Profiles: `test_profiles.py:243,295,345,350`.
 - v3.0 login robustness: `test_v30_session.py` `C_LoginUser` clean-error sites (~11).
 

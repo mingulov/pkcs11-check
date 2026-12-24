@@ -30,6 +30,7 @@ console = Console()
 _OK = "[green]✓[/green]"
 _BAD = "[red]✗[/red]"
 _SKIP = "[dim]–[/dim]"
+_WARN = "[yellow]![/yellow]"
 
 
 def _line(mark: str, label: str, detail: str = "") -> None:
@@ -228,46 +229,53 @@ def doctor_command(
         else:
             _line(_SKIP, label, f"state unknown ({corpus_dir})")
 
-    # 4. Token / PIN (only when a PIN is available; single, lockout-aware attempt).
+    # 4. Session and PIN (a single, lockout-aware login attempt; none without a PIN).
     pin_value = pin if pin is not None else os.environ.get("P11TEST_PIN")
-    if pin_value is None:
-        _line(_SKIP, "token / PIN", "not checked — pass --pin (or set P11TEST_PIN) to verify login")
-    else:
-        probe = run_login_probe_subprocess(
-            module,
-            interface=interface,
-            slot=slot,
-            pin=pin_value.encode("utf-8", "surrogateescape"),
-            timeout=max(10, min(timeout, 60)),
-            **bound,
+    what = "token + PIN" if pin_value else "session"
+    probe = run_login_probe_subprocess(
+        module,
+        interface=interface,
+        slot=slot,
+        pin=(pin_value or "").encode("utf-8", "surrogateescape"),
+        timeout=max(10, min(timeout, 60)),
+        **bound,
+    )
+    if probe.status == "ok":
+        _line(_OK, what, "C_Login succeeded" if pin_value else "C_OpenSession succeeded")
+    elif probe.status == "pin_incorrect":
+        ok = False
+        _line(_BAD, "PIN", f"incorrect for slot {slot}")
+    elif probe.status == "pin_locked":
+        ok = False
+        _line(_BAD, "PIN", "locked (too many wrong attempts) — re-initialize or unlock the token")
+    elif probe.status == "token_not_recognized":
+        ok = False
+        _line(
+            _BAD,
+            "token",
+            "not recognized / not initialized — initialize it "
+            "(softhsm2-util --init-token / certutil -N / pkcs11-tool --init-token)",
         )
-        if probe.status == "ok":
-            _line(_OK, "token + PIN", "C_Login succeeded")
-        elif probe.status == "pin_incorrect":
-            ok = False
-            _line(_BAD, "PIN", f"incorrect for slot {slot}")
-        elif probe.status == "pin_locked":
-            ok = False
-            _line(
-                _BAD, "PIN", "locked (too many wrong attempts) — re-initialize or unlock the token"
-            )
-        elif probe.status == "token_not_recognized":
-            ok = False
-            _line(
-                _BAD,
-                "token",
-                "not recognized / not initialized — initialize it "
-                "(softhsm2-util --init-token / certutil -N / pkcs11-tool --init-token)",
-            )
-        elif probe.status in {"crashed", "timeout"}:
-            ok = False
-            _line(_BAD, "token + PIN", probe.detail or probe.status)
-        else:
-            ok = False
-            _line(_BAD, "token + PIN", probe.detail or "login probe error")
+    elif probe.status in {"crashed", "timeout"}:
+        ok = False
+        _line(_BAD, what, probe.detail or probe.status)
+    else:
+        ok = False
+        _line(_BAD, what, probe.detail or "login probe error")
+    if not pin_value:
+        _line(_SKIP, "PIN", "not checked — pass --pin (or set P11TEST_PIN) to verify login")
+    if probe.write_protected:
+        _line(_WARN, "write access", probe.detail)
 
     console.print()
-    if ok:
+    if ok and probe.write_protected:
+        console.print(
+            "[yellow]The module works, but the token is write-protected.[/yellow] "
+            "`pkcs11-check test ...` runs in read-only sessions. Tests that need token objects, "
+            "a read/write session, a PIN change or C_InitToken will be skipped; "
+            "use a writable token for them."
+        )
+    elif ok:
         console.print("[green]All checks passed.[/green] You can run `pkcs11-check test ...`.")
     else:
         console.print("[red]Some checks failed[/red] — fix the items marked above, then re-run.")

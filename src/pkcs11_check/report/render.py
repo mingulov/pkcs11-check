@@ -28,6 +28,7 @@ from pkcs11_check.classification import HARNESS_REASONS
 from pkcs11_check.core.report_log import F11_CONTRACT_VERSION
 from pkcs11_check.provenance import data_commit
 from pkcs11_check.raw.rv import is_vendor_defined_ckr
+from pkcs11_check.raw.write_protection import describe_skips
 from pkcs11_check.report import health
 from pkcs11_check.report.capability import in_range_counts, render_capability_gaps
 from pkcs11_check.report.sanitize import sanitize_line, summarize_crash, truncate_ckr_list
@@ -606,7 +607,13 @@ def render_provider(
     out.append("")
 
     banner = health.incomplete_banner(summary, units or [])
-    for text in (*health.lost_target_banners(summary), *([banner] if banner else ())):
+    protected = describe_skips(units or [])
+    notices = [
+        *health.lost_target_banners(summary),
+        *([banner] if banner else ()),
+        *([f"NOT EVERYTHING WAS TESTED: {protected}"] if protected else ()),
+    ]
+    for text in notices:
         out.append(f"> {text}")
         out.append("")
 

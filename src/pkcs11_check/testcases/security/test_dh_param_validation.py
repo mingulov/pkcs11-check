@@ -71,7 +71,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.conftest import classify_negative_rv, classify_refusal
 
 pytestmark = pytest.mark.security
 
@@ -402,6 +402,12 @@ class TestDHDomainParameterValidation:
                     test_id="TestDHDomainParameterValidation.test_dh_1024bit_prime_posture",
                 )
             else:
+                classify_refusal(
+                    rv,
+                    label="C_GenerateKeyPair with a 1024-bit DH prime",
+                    operation="C_GenerateKeyPair",
+                    mechanism="CKM_DH_PKCS_KEY_PAIR_GEN",
+                )
                 note(
                     "Module rejected a 1024-bit DH prime (RFC 2409 Group 2 / Oakley Group 2);"
                     " this is a conservative posture consistent with NIST SP 800-56A rev. 3",

@@ -12,26 +12,38 @@ from __future__ import annotations
 
 import ctypes
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import byref
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
 import pytest
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM, ChaCha20Poly1305
 
 from pkcs11_check.classification import classify, raise_strongest, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.pack import mech_bytes, mech_simple
-from pkcs11_check.raw.pack_mechanisms import mech_gcm_message
+from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_simple
+from pkcs11_check.raw.pack_mechanisms import (
+    mech_ccm,
+    mech_ccm_message,
+    mech_chacha20_poly1305,
+    mech_chacha20_poly1305_message,
+    mech_gcm,
+    mech_gcm_message,
+    mech_salsa20_poly1305,
+    mech_salsa20_poly1305_message,
+)
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
     destroy_quietly,
+    encrypt_single,
     get_mechanism_info,
     read_attributes,
     to_ubyte_buf,
 )
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_refusal, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_GCM_MESSAGE_PARAMS,
     CK_ULONG,
@@ -40,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKF_ENCRYPT,
     CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
     CKF_MESSAGE_SIGN,
@@ -67,6 +80,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
@@ -76,6 +90,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     AEAD_CHANGED_DATA_RVS,
@@ -84,6 +99,7 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
     import_secret_key_negotiated,
+    is_refusal_without_a_reason,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -95,7 +111,11 @@ from pkcs11_check.testcases.mechanism_helpers import (
 )
 from pkcs11_check.testcases.mechanism_registry import get_config
 from pkcs11_check.testcases.test_blake2 import _blake2b_hmac_reference
-from pkcs11_check.testcases.test_message_crypto import _message_sign, _message_verify
+from pkcs11_check.testcases.test_message_crypto import (
+    _message_sign,
+    _message_verify,
+    _require_message_functions,
+)
 
 pytestmark = [
     pytest.mark.mechanism_coverage,
@@ -113,13 +133,17 @@ _WRONG_MESSAGE_KEY_SETUP_REJECTS = refusal_codes(
 )
 _MESSAGE_MISSING_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
+#: After these answers to an Init without a parameter, NSS uses the classic functions.
+_NSS_FALLBACK_RVS = (CKR_FUNCTION_NOT_SUPPORTED, CKR_MECHANISM_INVALID)
+_BARE_INIT_REFUSALS = (*_MESSAGE_MALFORMED_REQUIRED_PARAM_RVS, *_NSS_FALLBACK_RVS)
 
 
 def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
     """Phase 6 P3: classify a C_Message*Init result on an advertised mechanism.
 
     The caller has already confirmed the mechanism advertises the message flag
-    (CKF_MESSAGE_*) and the function is present, so the op is *advertised*:
+    (CKF_MESSAGE_*) and the function is present, so the op is *advertised*, and a stub
+    that answers CKR_FUNCTION_NOT_SUPPORTED is a refusal like any other:
 
     - ``CKR_OK`` -> return (pass; caller proceeds),
     - a known clean reject code -> ``xfail`` (advertised but not operational),
@@ -141,14 +165,8 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
 
     if rv == int(CKR_OK):
         return
-    if rv == int(CKR_FUNCTION_NOT_SUPPORTED):
-        # C_MessageEncryptInit / C_MessageSignInit (and their v3.0 message-family
-        # siblings) are optional functions: a module may expose a non-null
-        # function-table pointer yet stub the call with CKR_FUNCTION_NOT_SUPPORTED.
-        # That is capability absence, not a deviation -- skip, not xfail (mirrors
-        # the fix already applied to test_message_crypto.py / test_v30_session.py).
-        pytest.skip(f"{label}: not implemented (CKR_FUNCTION_NOT_SUPPORTED)")
     reject = (
+        int(CKR_FUNCTION_NOT_SUPPORTED),
         int(CKR_MECHANISM_INVALID),
         int(CKR_MECHANISM_PARAM_INVALID),
         int(CKR_FUNCTION_FAILED),
@@ -207,16 +225,10 @@ def _multipart_messages_missing(flags: int) -> NoReturn:
             label="C_EncryptMessageBegin (CKM_AES_GCM)",
             operation="C_EncryptMessageBegin",
             mechanism="CKM_AES_GCM",
-            summary="CKF_MULTI_MESSAGE is advertised but C_EncryptMessageBegin returns "
-            "CKR_FUNCTION_NOT_SUPPORTED",
+            summary="CKF_MULTI_MESSAGE is advertised but C_EncryptMessageBegin or "
+            "C_EncryptMessageNext is missing or returns CKR_FUNCTION_NOT_SUPPORTED",
         )
     pytest.skip("C_EncryptMessageBegin is not supported (CKF_MULTI_MESSAGE not advertised)")
-
-
-def _require_message_functions(rs: RawSession, *function_names: str) -> None:
-    for function_name in function_names:
-        if not hasattr(rs.raw, function_name):
-            pytest.skip(f"{function_name} not available on this module")
 
 
 def _skip_if_not_secret_key_registry_case(entry: MechEntry) -> None:
@@ -302,53 +314,54 @@ def _claim_false_or_xfail(rs: RawSession, key: int, flag: int, label: str) -> No
         classify_policy_enforcement(claimed=False, violated=False, label=label)
 
 
+@dataclass(frozen=True)
+class _AeadMessage:
+    """How to pack one kind of AEAD for messages and for C_Encrypt, and who can check it."""
+
+    message: Callable[[CKM, bytes], PackedMechanism]
+    one_shot: Callable[[CKM, bytes, bytes], PackedMechanism]
+    tag_buffer: str
+    nonce_len: int
+    reference: Callable[[bytes], Any] | None
+
+
+_AEAD_TEXT = b"32 bytes for an AEAD message ..."
+_AEAD_DATA = b"associated data"
+#: By the parameter style of the registry.
+_AEAD_MESSAGES = {
+    "gcm": _AeadMessage(
+        mech_gcm_message,
+        lambda mech, nonce, aad: mech_gcm(mech, nonce, aad=aad),
+        "tag",
+        12,
+        AESGCM,
+    ),
+    "ccm": _AeadMessage(
+        lambda mech, nonce: mech_ccm_message(mech, nonce, data_len=len(_AEAD_TEXT)),
+        lambda mech, nonce, aad: mech_ccm(mech, nonce, data_len=len(_AEAD_TEXT), aad=aad),
+        "mac",
+        12,
+        AESCCM,
+    ),
+    "chacha20_poly1305": _AeadMessage(
+        mech_chacha20_poly1305_message, mech_chacha20_poly1305, "tag", 12, ChaCha20Poly1305
+    ),
+    "salsa20_poly1305": _AeadMessage(
+        mech_salsa20_poly1305_message, mech_salsa20_poly1305, "tag", 8, None
+    ),
+}
+
+
 def _message_init_mech_or_skip(entry: MechEntry) -> Any:
     config = entry.config
     if config is None:
         pytest.skip(f"{entry.mech_name}: no registry config")
 
-    if config.param_required and config.param_recipe.style == "gcm":
-        from pkcs11_check.raw.pack_mechanisms import mech_gcm_message
-
+    aead = _AEAD_MESSAGES.get(config.param_recipe.style)
+    if config.param_required and aead is not None:
         defaults = config.param_recipe.defaults
-        return mech_gcm_message(
-            CKM(entry.mech_id),
-            os.urandom(int(defaults.get("iv_len", 12))),
-            tag_bits=int(defaults.get("tag_bits", 128)),
-        )
-
-    if config.param_required and config.param_recipe.style == "ccm":
-        from pkcs11_check.raw.pack_mechanisms import mech_ccm_message
-
-        defaults = config.param_recipe.defaults
-        return mech_ccm_message(
-            CKM(entry.mech_id),
-            os.urandom(int(defaults.get("nonce_len", 12))),
-            data_len=int(defaults.get("data_len", 32)),
-            mac_len=int(defaults.get("mac_len", 16)),
-        )
-
-    if config.param_required and config.param_recipe.style == "chacha20_poly1305":
-        from pkcs11_check.raw.pack_mechanisms import mech_chacha20_poly1305_message
-
-        defaults = config.param_recipe.defaults
-        # Tag is fixed at 16 bytes by the spec (pkcs11-curr v3.0 §2.61.2), so no
-        # recipe default applies; the packer's tag_len default carries it.
-        return mech_chacha20_poly1305_message(
-            CKM(entry.mech_id),
-            os.urandom(int(defaults.get("nonce_len", 12))),
-        )
-
-    if config.param_required and config.param_recipe.style == "salsa20_poly1305":
-        from pkcs11_check.raw.pack_mechanisms import mech_salsa20_poly1305_message
-
-        defaults = config.param_recipe.defaults
-        # Tag is fixed at 16 bytes by the spec (pkcs11-curr v3.0 §2.61.2), so no
-        # recipe default applies; the packer's tag_len default carries it.
-        return mech_salsa20_poly1305_message(
-            CKM(entry.mech_id),
-            os.urandom(int(defaults.get("nonce_len", 8))),
-        )
+        nonce_len = defaults.get("iv_len", defaults.get("nonce_len", aead.nonce_len))
+        return aead.message(CKM(entry.mech_id), os.urandom(int(nonce_len)))
 
     mech_param = make_mech_param_or_skip(entry)
     return mech_param if mech_param is not None else mech_simple(CKM(entry.mech_id))
@@ -430,6 +443,189 @@ def _message_bad_param_init_must_reject(
         _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS if malformed else _MESSAGE_MISSING_REQUIRED_PARAM_RVS
     )
     classify_negative_rv(rv, expected, label=label)
+
+
+def _is_aead_message(entry: MechEntry) -> bool:
+    config = entry.config
+    return (
+        config is not None
+        and config.param_recipe.style in _AEAD_MESSAGES
+        and bool(config.expected_flags & int(CKF_ENCRYPT))  # not CKM_AES_GMAC
+    )
+
+
+def _aead_message_call(
+    rs: RawSession, function: str, parameter: Any, parameter_len: int, data: bytes
+) -> tuple[int, bytes]:
+    """C_EncryptMessage or C_DecryptMessage: its answer and its output."""
+    out = (ctypes.c_ubyte * (len(data) + 16))()
+    out_len = CK_ULONG(len(out))
+    rv = getattr(rs.raw, function)(
+        rs.sh,
+        parameter,
+        parameter_len,
+        to_ubyte_buf(_AEAD_DATA),
+        len(_AEAD_DATA),
+        to_ubyte_buf(data),
+        len(data),
+        out,
+        byref(out_len),
+    )
+    return int(rv), bytes(out[: out_len.value])
+
+
+def _sealed_message(
+    rs: RawSession,
+    entry: MechEntry,
+    aead: _AeadMessage,
+    key: int,
+    value: bytes | None,
+    nonce: bytes,
+) -> bytes | None:
+    """The right ciphertext and tag: from the host, or for a hidden key from C_Encrypt."""
+    if value is not None and aead.reference is not None:
+        return bytes(aead.reference(value).encrypt(nonce, _AEAD_TEXT, _AEAD_DATA))
+    mech = CKM(entry.mech_id)
+    if not entry.flags & int(CKF_ENCRYPT):
+        return None
+    try:
+        return encrypt_single(
+            rs.raw,
+            rs.sh,
+            key,
+            mech,
+            _AEAD_TEXT,
+            mech_param=aead.one_shot(mech, nonce, _AEAD_DATA),
+        )
+    except CkrAssertionError as exc:
+        if not is_clean_refusal(exc):
+            raise
+        return None
+
+
+def _aead_message_must_work(
+    rs: RawSession,
+    entry: MechEntry,
+    aead: _AeadMessage,
+    function: str,
+    nonce: bytes,
+    sealed: bytes | None,
+) -> None:
+    """One message with its parameter: the bare Init was accepted, so it must be right."""
+    label = f"{function} (CKM_{entry.mech_name}) after an Init without its parameter"
+    decrypt = function == "C_DecryptMessage"
+    if decrypt and sealed is None:
+        return
+    packed = aead.message(CKM(entry.mech_id), nonce)
+    data = _AEAD_TEXT
+    if decrypt:
+        assert sealed is not None
+        data = sealed[:-16]
+        storage, _length = packed.buffer_storage(aead.tag_buffer)
+        ctypes.memmove(storage, sealed[-16:], 16)
+    rv, output = _aead_message_call(
+        rs, function, byref(packed.params), ctypes.sizeof(packed.params), data
+    )
+    if decrypt and rv in AEAD_CHANGED_DATA_RVS:
+        classify(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation=function,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{label}: a correct message is refused with {ckr_name(rv)}",
+        )
+    # Right after an accepted Init, "not initialized" is a lost state and no refusal.
+    lost = rv == CKR_OPERATION_NOT_INITIALIZED
+    if rv != CKR_OK and not lost and not is_refusal_without_a_reason(rv):
+        xfail_as(
+            "not_operational",
+            label=label,
+            operation=function,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{label}: a valid message is refused with {refusal_name(rv)}",
+        )
+    expect_rv(rv, CKR_OK, operation=function, context=label)
+    if decrypt:
+        assert_correct(actual=output, expected=_AEAD_TEXT, label=label, operation=function)
+    elif sealed is not None:
+        made = output + packed.buffer_bytes(aead.tag_buffer)
+        assert_correct(actual=made, expected=sealed, label=label, operation=function)
+
+
+def _check_aead_init_without_parameter(
+    rs: RawSession, entry: MechEntry, *, decrypt: bool, malformed: bool
+) -> None:
+    """An AEAD takes its parameter with each message, so that is where a bad one is refused.
+
+    PKCS#11 v3.2 section 6.13.2 passes the parameter to C_EncryptMessage and does not name
+    the Init, so the Init may answer CKR_OK or refuse. After CKR_OK one message must work.
+    """
+    config = entry.config
+    assert config is not None and config.key_type is not None
+    aead = _AEAD_MESSAGES[config.param_recipe.style]
+    direction = "Decrypt" if decrypt else "Encrypt"
+    init_name, function = f"C_Message{direction}Init", f"C_{direction}Message"
+    final_name = f"C_Message{direction}Final"
+    _require_message_functions(rs, init_name, function, final_name)
+    problem = "a malformed parameter" if malformed else "no parameter"
+    key, value = generated_iv.key_with_value(
+        rs,
+        int(config.key_type),
+        {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True},
+        f"{entry.mech_name} message key",
+        lambda: gen_symmetric_key(rs, entry, config),
+    )
+    try:
+        nonce = os.urandom(aead.nonce_len)
+        sealed = _sealed_message(rs, entry, aead, key, value, nonce)
+        mech = mech_bytes(entry.mech_id, b"\x00") if malformed else mech_simple(CKM(entry.mech_id))
+        rv = int(getattr(rs.raw, init_name)(rs.sh, mech.byref(), key))
+        if rv != CKR_OK:
+            if not malformed:
+                _note_no_fallback(rv, f"{init_name} (CKM_{entry.mech_name})")
+            allowed = _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS if malformed else _BARE_INIT_REFUSALS
+            classify_negative_rv(
+                rv, allowed, label=f"{init_name} with {problem}", operation=init_name
+            )
+            return
+        with _ended_on_failure(rs, final_name):
+            _aead_message_must_work(rs, entry, aead, function, nonce, sealed)
+            # The buffer is large enough for the structure that a module may read by mistake.
+            bad = (ctypes.c_ubyte * 256)() if malformed else None
+            text = sealed[:-16] if decrypt and sealed is not None else _AEAD_TEXT
+            rv, _output = _aead_message_call(rs, function, bad, 1 if malformed else 0, text)
+            classify_negative_rv(
+                rv,
+                _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS,
+                label=f"{function} with {problem}",
+                operation=function,
+            )
+        _end_message_operation(rs, final_name)
+        if sealed is None:
+            pytest.skip(
+                f"{function}: only the refusal of {problem} was checked, because the module "
+                "neither shows the key nor makes the same message with C_Encrypt"
+            )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
+
+
+def _note_no_fallback(rv: int, call: str) -> None:
+    """Say which client a refusal of the bare Init stops, although the standard allows it."""
+    if rv in _NSS_FALLBACK_RVS or not is_refusal(rv):
+        return
+    note(
+        f"Client compatibility, NSS: {call} without a parameter was refused with "
+        f"{refusal_name(rv)}. NSS starts TLS records this way and changes to the classic "
+        "functions only after CKR_FUNCTION_NOT_SUPPORTED or CKR_MECHANISM_INVALID, so its "
+        "connections fail. The standard allows the refusal.",
+        ComplianceLevel.EXTENDED,
+        reference="PKCS#11 v3.2 section 6.13.2",
+        test_id=call,
+    )
 
 
 class TestRegistryMessageInit:
@@ -951,7 +1147,10 @@ class TestRegistryMessagePermission:
 
 
 class TestRegistryMessageBadParameters:
-    """Message API init must reject missing or malformed required mechanism params."""
+    """Missing or malformed required mechanism parameters must be refused.
+
+    An AEAD takes the parameter with each message, the other mechanisms take it at Init.
+    """
 
     @pytest.mark.needs_function("C_MessageEncryptInit")
     def test_registry_message_encrypt_missing_required_param(
@@ -962,6 +1161,9 @@ class TestRegistryMessageBadParameters:
         rs = p11_module_session
         entry = mech_message_encrypt_entry
         _skip_if_not_required_param_registry_case(entry)
+        if _is_aead_message(entry):
+            _check_aead_init_without_parameter(rs, entry, decrypt=False, malformed=False)
+            return
         config = entry.config
         assert config is not None
         _require_message_functions(rs, "C_MessageEncryptInit", "C_MessageEncryptFinal")
@@ -991,6 +1193,9 @@ class TestRegistryMessageBadParameters:
         rs = p11_module_session
         entry = mech_message_encrypt_entry
         _skip_if_not_required_param_registry_case(entry)
+        if _is_aead_message(entry):
+            _check_aead_init_without_parameter(rs, entry, decrypt=False, malformed=True)
+            return
         config = entry.config
         assert config is not None
         _require_message_functions(rs, "C_MessageEncryptInit", "C_MessageEncryptFinal")
@@ -1020,6 +1225,9 @@ class TestRegistryMessageBadParameters:
         rs = p11_module_session
         entry = mech_message_decrypt_entry
         _skip_if_not_required_param_registry_case(entry)
+        if _is_aead_message(entry):
+            _check_aead_init_without_parameter(rs, entry, decrypt=True, malformed=False)
+            return
         config = entry.config
         assert config is not None
         _require_message_functions(rs, "C_MessageDecryptInit", "C_MessageDecryptFinal")
@@ -1050,6 +1258,9 @@ class TestRegistryMessageBadParameters:
         rs = p11_module_session
         entry = mech_message_decrypt_entry
         _skip_if_not_required_param_registry_case(entry)
+        if _is_aead_message(entry):
+            _check_aead_init_without_parameter(rs, entry, decrypt=True, malformed=True)
+            return
         config = entry.config
         assert config is not None
         _require_message_functions(rs, "C_MessageDecryptInit", "C_MessageDecryptFinal")
@@ -1297,13 +1508,11 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_GCM does not advertise CKF_MESSAGE_ENCRYPT")
 
-        _require_message_functions(
-            rs,
-            "C_MessageEncryptInit",
-            "C_EncryptMessageBegin",
-            "C_EncryptMessageNext",
-            "C_MessageEncryptFinal",
-        )
+        _require_message_functions(rs, "C_MessageEncryptInit", "C_MessageEncryptFinal")
+        if not (
+            hasattr(rs.raw, "C_EncryptMessageBegin") and hasattr(rs.raw, "C_EncryptMessageNext")
+        ):
+            _multipart_messages_missing(info["flags"])
 
         key_bytes = bytes(range(32))
         key = import_secret_key_negotiated(
@@ -1394,9 +1603,9 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_GCM does not advertise CKF_MESSAGE_ENCRYPT")
 
-        for fname in ("C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"):
-            if not hasattr(rs.raw, fname):
-                pytest.skip(f"{fname} not available on this module")
+        _require_message_functions(
+            rs, "C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"
+        )
 
         decrypt_advertised = bool(info["flags"] & int(CKF_MESSAGE_DECRYPT))
         missing_decrypt_func: str | None = None
@@ -1671,9 +1880,9 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_GCM does not advertise CKF_MESSAGE_ENCRYPT")
 
-        for fname in ("C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"):
-            if not hasattr(rs.raw, fname):
-                pytest.skip(f"{fname} not available on this module")
+        _require_message_functions(
+            rs, "C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"
+        )
 
         note(
             "CK_GCM_MESSAGE_PARAMS ivGenerator writes the generated IV back to pIv",
@@ -1784,9 +1993,9 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_CCM does not advertise CKF_MESSAGE_ENCRYPT")
 
-        for fname in ("C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"):
-            if not hasattr(rs.raw, fname):
-                pytest.skip(f"{fname} not available on this module")
+        _require_message_functions(
+            rs, "C_MessageEncryptInit", "C_EncryptMessage", "C_MessageEncryptFinal"
+        )
 
         note(
             "CK_CCM_MESSAGE_PARAMS nonceGenerator writes generated nonce and MAC outputs",
@@ -1894,8 +2103,7 @@ class TestMessageEncrypt:
         info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_GCM)
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
             pytest.skip("CKM_AES_GCM does not advertise CKF_MESSAGE_ENCRYPT")
-        if not hasattr(rs.raw, "C_MessageEncryptInit"):
-            pytest.skip("C_MessageEncryptInit not available on this module")
+        _require_message_functions(rs, "C_MessageEncryptInit")
 
         # Decrypt-only key: explicitly NOT encrypt-capable.
         key = gen_aes_key(
@@ -1982,8 +2190,7 @@ class TestMessageEncrypt:
         if not (info["flags"] & int(CKF_MESSAGE_SIGN)):
             pytest.skip("CKM_AES_GMAC does not advertise CKF_MESSAGE_SIGN")
 
-        if not hasattr(rs.raw, "C_MessageSignInit"):
-            pytest.skip("C_MessageSignInit not available on this module")
+        _require_message_functions(rs, "C_MessageSignInit")
 
         key = gen_aes_key(
             rs.raw,
