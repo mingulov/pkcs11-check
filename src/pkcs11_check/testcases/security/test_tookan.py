@@ -92,6 +92,7 @@ from pkcs11_check.testcases._copy_mutability import (
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
 from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
+    classify_refusal,
     gen_aes_key_or_xfail,
     is_known_error,
     reject_or_classify,
@@ -689,6 +690,13 @@ class TestWrapExtraction:
                     if rv is None:
                         raise
                     if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
+                        # An error of the module says nothing about the key.
+                        classify_refusal(
+                            rv,
+                            label="wrap-then-decrypt: C_Encrypt of the reference plaintext",
+                            operation="C_Encrypt",
+                            mechanism="CKM_AES_CBC",
+                        )
                         # T cannot CBC-encrypt the reference plaintext, so the
                         # recovered-material verification cannot be performed: the
                         # oracle is not evaluable, a genuine capability/operability
@@ -735,6 +743,13 @@ class TestWrapExtraction:
                     if rv is None:
                         raise
                     if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
+                        # An error of the module says nothing about the key.
+                        classify_refusal(
+                            rv,
+                            label="wrap-then-decrypt: C_Decrypt of the wrapped key",
+                            operation="C_Decrypt",
+                            mechanism="CKM_AES_CBC",
+                        )
                         # Decrypt leg refused with a clean code — no extraction
                         # occurred. The module blocked the decrypt half of the
                         # oracle (e.g. CKA_DECRYPT not honored, or the blob is not
@@ -777,6 +792,12 @@ class TestWrapExtraction:
                         if rv is None:
                             raise
                         if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
+                            # An error of the module says nothing about the key.
+                            classify_refusal(
+                                rv,
+                                label="wrap-then-decrypt: import of the recovered bytes as a key",
+                                operation="C_CreateObject",
+                            )
                             # Cannot import the recovered bytes as an AES key (e.g.
                             # the module has no C_CreateObject): the recovery cannot
                             # be verified, so no extraction is confirmed.
@@ -804,6 +825,13 @@ class TestWrapExtraction:
                         if rv is None:
                             raise
                         if is_known_error(exc, _CIPHER_OP_REJECT_RVS):
+                            # An error of the module says nothing about the key.
+                            classify_refusal(
+                                rv,
+                                label="wrap-then-decrypt: C_Encrypt with the recovered key",
+                                operation="C_Encrypt",
+                                mechanism="CKM_AES_CBC",
+                            )
                             candidate_ct = None  # Candidate cannot encrypt -> no match.
                         else:
                             raise  # Unexpected CKR -- surface it, never swallow.

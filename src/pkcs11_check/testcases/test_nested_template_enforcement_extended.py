@@ -120,6 +120,7 @@ from pkcs11_check.testcases._well_formed import AES_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
+    classify_refusal,
     gen_aes_key_or_xfail,
     negative_rv_record,
     skip_unless_mechanism_flag,
@@ -144,6 +145,14 @@ _TEMPLATE_ATTR_SETUP_REJECT_RVS = (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+
+
+def _skip_if_template_is_refused(rv: int, attribute: str, operation: str) -> None:
+    """Skip when the token takes no such template. An error of the module is a finding."""
+    if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
+        classify_refusal(rv, label=f"{operation} with {attribute}", operation=operation)
+        pytest.skip(f"{attribute} not supported by {operation}: {ckr_name(rv)}")
+
 
 _UNWRAP_TEMPLATE_ENFORCEMENT_RVS = (
     CKR_ACTION_PROHIBITED,
@@ -326,8 +335,7 @@ class TestOaepUnwrapTemplateEnforcement:
                 byref(priv_rsa),
             )
             if rv != CKR_OK:
-                if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
-                    pytest.skip(f"CKA_UNWRAP_TEMPLATE not supported at RSA keygen: {ckr_name(rv)}")
+                _skip_if_template_is_refused(rv, "CKA_UNWRAP_TEMPLATE", "C_GenerateKeyPair")
                 classify(
                     "not_operational",
                     label="CKA_UNWRAP_TEMPLATE keypair/object setup",
@@ -536,8 +544,7 @@ class TestEcdhDeriveTemplateEnforcement:
                 byref(priv_base),
             )
             if rv != CKR_OK:
-                if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
-                    pytest.skip(f"CKA_DERIVE_TEMPLATE not supported at EC keygen: {ckr_name(rv)}")
+                _skip_if_template_is_refused(rv, "CKA_DERIVE_TEMPLATE", "C_GenerateKeyPair")
                 classify(
                     "not_operational",
                     label="CKA_DERIVE_TEMPLATE keypair/object setup",
@@ -723,10 +730,7 @@ class TestHkdfDeriveTemplateEnforcement:
                 byref(base_key),
             )
             if rv != CKR_OK:
-                if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
-                    pytest.skip(
-                        f"CKA_DERIVE_TEMPLATE not supported at base-key import: {ckr_name(rv)}"
-                    )
+                _skip_if_template_is_refused(rv, "CKA_DERIVE_TEMPLATE", "C_CreateObject")
                 classify(
                     "not_operational",
                     label="CKA_DERIVE_TEMPLATE keypair/object setup",
@@ -923,8 +927,7 @@ class TestUnwrapTemplateRepeatedAttributes:
                 kek_tmpl.count,
                 byref(kek),
             )
-            if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
-                pytest.skip(f"CKA_UNWRAP_TEMPLATE not supported at key generation: {ckr_name(rv)}")
+            _skip_if_template_is_refused(rv, "CKA_UNWRAP_TEMPLATE", "C_GenerateKey")
             if rv != CKR_OK:
                 C.xfail_as(
                     "not_operational",
