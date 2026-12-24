@@ -280,7 +280,7 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
-from pkcs11_check.core.crash_codes import is_crash_returncode
+from pkcs11_check.core.crash_codes import death_text, is_crash_returncode, is_external_kill
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import extract_required_mechanisms
 from pkcs11_check.core.test_selection import (
@@ -762,6 +762,10 @@ def _special_test_entry_from_result(result: FileRunResult) -> dict[str, Any] | N
         "duration": result.duration_s,
     }
     flat = result.stderr.strip() or result.stdout.strip()
+    if status == "crashed" and is_external_kill(result.returncode):
+        # The code tells the report that the module did not crash.
+        entry["returncode"] = result.returncode
+        flat = f"The test process {death_text(result.returncode)}.\n{flat}".rstrip()
     if not flat and status == "crash_limited":
         flat = "abandoned: per-file crash limit reached"
     if flat:

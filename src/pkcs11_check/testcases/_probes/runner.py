@@ -80,6 +80,7 @@ from pkcs11_check.core.cleanup_evidence import (
     read_cleanup_evidence,
 )
 from pkcs11_check.core.counters_schema import is_lost_key, is_worker_uuid, mint_filename_nonce
+from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.loader import SUPPORTED_INTERFACES
 from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
@@ -1205,6 +1206,8 @@ def _launch_probe(
             try:
                 out, err = files.decoded(proc.communicate(timeout=timeout))
                 rc = proc.returncode
+                if is_external_kill(rc):
+                    err += f"\n{PROBE_PHASE_MARKER}{_read_phase(phase_path)}\n"
             except subprocess.TimeoutExpired as exc:
                 proc.kill()
                 proc.wait()

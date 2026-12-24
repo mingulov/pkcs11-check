@@ -21,6 +21,17 @@ CRASH_SIGNALS: dict[int, str] = {
     -7: "SIGBUS",
 }
 
+#: Signals that a fault of a module never raises: something else sent them. The system
+#: sends SIGKILL when memory runs out; an operator, a CI system or a memory guard sends
+#: SIGTERM first. The numbers are the same on every POSIX system, and Windows has no
+#: negative exit codes, so that a report can be read on another system.
+EXTERNAL_KILL_SIGNALS: dict[int, str] = {9: "SIGKILL", 15: "SIGTERM"}
+
+_KILL_CAUSES = {
+    9: "usually memory ran out, and the call that was running may have asked for that memory",
+    15: "usually an operator, a CI system or a guard against low memory sends it",
+}
+
 # Windows NTSTATUS exception codes (the process exit code when a child dies on an
 # unhandled exception); the Windows-ABI counterpart of CRASH_SIGNALS.
 WINDOWS_EXCEPTION_NAMES: dict[int, str] = {
@@ -72,6 +83,35 @@ def is_crash_returncode(returncode: int | None) -> bool:
     if returncode < 0:
         return True
     return is_windows_crash_code(returncode)
+
+
+def is_external_kill(returncode: int | None) -> bool:
+    """True if the exit code says that something else ended the process (POSIX only).
+
+    Such a process died like a crashed one, so :func:`is_crash_returncode` is true as well.
+    A kill of our own after a timeout has the same code: ask only when there was none.
+    """
+    return returncode is not None and -returncode in EXTERNAL_KILL_SIGNALS
+
+
+def external_kill_text(returncode: int | None) -> str:
+    """What a process was: killed from outside, and with which signal."""
+    number = -returncode if returncode is not None else 0
+    name = EXTERNAL_KILL_SIGNALS.get(number)
+    return f"killed from outside with signal {number} ({name})" if name else "killed from outside"
+
+
+def external_kill_cause(returncode: int | None) -> str:
+    """What usually sends the signal: a hint, nothing that the exit code proves."""
+    number = -returncode if returncode is not None else 0
+    return _KILL_CAUSES.get(number, "for example because memory ran out, or by an operator")
+
+
+def death_text(returncode: int | None) -> str:
+    """How a process with a crash exit code ended, for ``the process ...``."""
+    if is_external_kill(returncode):
+        return f"was {external_kill_text(returncode)}: {external_kill_cause(returncode)}"
+    return f"crashed ({crash_detail_name(returncode)})"
 
 
 def crash_detail_name(returncode: int | None) -> str:

@@ -144,10 +144,12 @@ def doctor_command(
     if manifest.status == "crashed":
         ok = False
         _line(_BAD, "module load / probe", manifest.error or "crashed")
-        console.print(
-            "\n  The module crashed while probing — that is itself a finding "
-            "(an unstable module). Report it / try a different build."
-        )
+        observation = manifest.process_observation or {}
+        if (observation.get("termination") or {}).get("kind") != "external-kill":
+            console.print(
+                "\n  The module crashed while probing — that is itself a finding "
+                "(an unstable module). Report it / try a different build."
+            )
         raise typer.Exit(code=1)
     if manifest.status == "timeout":
         ok = False

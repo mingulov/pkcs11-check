@@ -26,7 +26,7 @@ import pytest
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode, is_external_kill
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.rv import ckr_name
@@ -68,6 +68,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
 )
+from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._well_formed import require_generator
 from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
@@ -201,8 +202,12 @@ def _observe_hostile_caller_robustness(
     demand-zero mapping can back. Whatever the provider did -- crash, hang,
     reject, or accept -- the caller owns the fault, so the outcome is an
     ``EXTENDED`` compliance note, never a conformance or security finding.
-    The only loud path is a Python-traceback child exit, which is a probe bug.
+    The loud paths are a Python-traceback child exit, which is a probe bug, and a
+    child that something else killed, because its observation is missing.
     """
+    if is_external_kill(rc):
+        # Something else ended the child, so nothing was observed: no note, a missing result.
+        assert_subprocess_completed(rc, stdout, stderr, context=label_op)
     if is_crash_returncode(rc):
         note(
             f"hostile-caller robustness observation (non-normative): {label_op} "

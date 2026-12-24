@@ -322,7 +322,15 @@ def test_the_only_test_left_hangs_once(tmp_path: Path, limit_in_a_hang: None, fi
 @pytest.mark.parametrize("died", ["crashed", "timeout"])
 def test_one_entry_has_the_output_of_both_runs(died: str) -> None:
     (entry,) = culprit_entries(
-        "a.py::t", died, "in file", alone=died, verified=True, returncode=-11, stdout="", stderr="B"
+        "a.py::t",
+        died,
+        "in file",
+        alone=died,
+        verified=True,
+        died_with=-11,
+        returncode=-11,
+        stdout="",
+        stderr="B",
     )
     assert "B" in entry["longrepr"] and "in file" in entry["longrepr"]
 

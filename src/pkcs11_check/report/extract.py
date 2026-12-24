@@ -34,8 +34,10 @@ from typing import Any
 from pkcs11_check.classification import normalize_param
 from pkcs11_check.core.crash_codes import (
     CTYPES_ACCESS_VIOLATION,
+    EXTERNAL_KILL_SIGNALS,
     crash_detail_name,
     ctypes_access_violation_from_stderr,
+    is_external_kill,
     is_windows_crash_code,
 )
 from pkcs11_check.core.report_log import (
@@ -64,9 +66,9 @@ def _structured_termination_identity(termination: Mapping[str, Any]) -> str:
     kind = termination.get("kind")
     if not isinstance(kind, str) or not kind:
         return ""
-    if kind == "signal":
+    if kind in {"signal", "external-kill"}:
         name = termination.get("signal_name")
-        return f"signal:{name}" if isinstance(name, str) and name else "signal"
+        return f"{kind}:{name}" if isinstance(name, str) and name else kind
     if kind == "exception":
         status = termination.get("windows_status")
         if isinstance(status, int):
@@ -103,6 +105,8 @@ def _termination_identity(rec: dict[str, Any]) -> str:
     if "signal" in detail and "returncode" in detail:
         code = detail.get("returncode")
         name = detail.get("signal")
+        if isinstance(code, int) and is_external_kill(code):
+            return f"external-kill:{EXTERNAL_KILL_SIGNALS[-code]}"
         if isinstance(code, int) and code < 0:
             return f"signal:{name}"
         if isinstance(code, int) and is_windows_crash_code(code):

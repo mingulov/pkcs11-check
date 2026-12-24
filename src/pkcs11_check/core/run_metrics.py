@@ -47,6 +47,8 @@ _CHILD_CRASH_MARKERS = (
     # All child-crash emitters phrase it as "<what> crashed with signal <n>" (module /
     # subprocess / reload cycle), so match the common substring rather than each prefix.
     "crashed with signal",
+    # A child that something else ended, as in the structured counts below.
+    "was killed from outside with signal",
 )
 _CHILD_TIMEOUT_MARKERS = (
     "subprocess.timeoutexpired",

@@ -121,7 +121,12 @@ from pkcs11_check.core.counters_schema import (
     LOST_REPORT_TYPE,
     mint_filename_nonce,
 )
-from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.core.crash_codes import (
+    crash_detail_name,
+    death_text,
+    is_crash_returncode,
+    is_external_kill,
+)
 from pkcs11_check.core.disabled_baseline import (
     build_disabled_baseline_block,
     disabled_content_digest,
@@ -2458,6 +2463,9 @@ class _EarlierReports:
         self.pairs = []
 
 
+#: How a process ends that died. A kill from outside has the status of a crash.
+_DIED_KINDS = frozenset({"signal", "external-kill", "exception", "abrupt_exit"})
+
 #: Reports beside ``results.json`` that a run without isolation writes, without their suffix.
 _RESULT_SIBLINGS = ("coverage", "provisioning", "quality")
 
@@ -2592,7 +2600,8 @@ def _finish_cut_off_run(
     if returncode is None:
         what = "was stopped by a signal"
     elif crashed:
-        what = f"crashed with {crash_detail_name(returncode)}"
+        killed = is_external_kill(returncode)
+        what = death_text(returncode) if killed else f"crashed with {crash_detail_name(returncode)}"
     elif raised:
         what = "stopped because of an error in the test run itself"
     else:
@@ -4308,13 +4317,13 @@ def _run_planned_shard(
                             if _rt == "SessionFinish":
                                 _has_finish = True
                         # Outer process disposition (tier-2 R10 C1):
-                        # a signal/exception/abrupt-exit observation
+                        # a signal/kill/exception/abrupt-exit observation
                         # is a death even when the segment finished
                         # cleanly (destructor SIGSEGV after
                         # SessionFinish, counters already committed).
                         if obs_kind == "timeout":
                             return "timeout"
-                        if obs_kind in {"signal", "exception", "abrupt_exit"}:
+                        if obs_kind in _DIED_KINDS:
                             return "crashed"
                         for _r in seg:
                             if _r.get("$report_type") == "CallCountersLost":
@@ -4417,7 +4426,7 @@ def _run_planned_shard(
                                     "timeout"
                                     if _obs_kind == "timeout"
                                     else "crashed"
-                                    if _obs_kind in {"signal", "exception", "abrupt_exit"}
+                                    if _obs_kind in _DIED_KINDS
                                     else None
                                 )
                             else:
@@ -4499,11 +4508,11 @@ def _run_planned_shard(
                         # empty produced an observation but no cache
                         # segment. Retain signal/timeout deaths as
                         # unknown-node unrepresented diagnostics;
-                        # external-kill/exit leftovers stay with the
-                        # unit-status fallback diagnostic.
+                        # exit leftovers stay with the unit-status
+                        # fallback diagnostic.
                         if _unit_seg_idx < len(_obs_kinds):
                             for _left_kind in _obs_kinds[_unit_seg_idx:]:
-                                if _left_kind in {"signal", "exception", "abrupt_exit"}:
+                                if _left_kind in _DIED_KINDS:
                                     _unrepresented["crashed"] = _unrepresented.get("crashed", 0) + 1
                                 elif _left_kind == "timeout":
                                     _unrepresented["timeout"] = _unrepresented.get("timeout", 0) + 1
