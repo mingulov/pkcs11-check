@@ -41838,8 +41838,8 @@ def test_prune_bracket_catches_split_listing(tmp_path: Path) -> None:
     Codex R27-1: a fresh marker tmp arriving between the two
     final listings was absent from their combined result (racy
     second read) and the baseline went. The final pair is
-    bracketed as one observation now: the mismatch retries
-    once, observes the arrival, and holds.
+    bracketed as one observation now: the second listing
+    disagrees, the retry observes the arrival, and holds.
     """
     import warnings
 
@@ -41863,21 +41863,12 @@ def test_prune_bracket_catches_split_listing(tmp_path: Path) -> None:
             return []
         return real_list(directory, prefix)
 
-    # Scripted bracket clock (#88R44-[A]r30, Claude Q3 finding 3):
-    # attempt 1 mismatches (retry), attempt 2 coheres (hold) -- the
-    # test pins retry-on-churn plus arrival-observed-on-retry
-    # without depending on real timestamp granularity.
-    mtimes = iter([100, 200, 300, 300, 300, 300])
-
-    with (
-        patch_durability_object(durability, "_list_tmp_paths", _list_with_stale),
-        patch_durability_object(durability, "_dir_mtime_ns", lambda _path: next(mtimes)),
-    ):
+    with patch_durability_object(durability, "_list_tmp_paths", _list_with_stale):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             removed, kept, hold = durability._prune_sidecar_tmps(marker, {}, root=root)
     assert planted, "the arrival landed mid-pair (premise)"
-    assert calls["n"] == 6, "initial pair + straddled pair + retry pair (premise)"
+    assert calls["n"] == 10, "initial pair + straddled bracket + retry bracket (premise)"
     assert hold is True, "the bracket retry observes the arrival"
     assert removed == 0
     assert kept == 1

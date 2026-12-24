@@ -2118,7 +2118,6 @@ def _prune_sidecar_tmps(
     forensics_swapped = False
     faulted = False
     for _attempt in range(2):
-        before = _dir_mtime_ns(path.parent)
         names = _relist_once()
         if names is None:
             faulted = True
@@ -2137,8 +2136,13 @@ def _prune_sidecar_tmps(
             name in names and _sha256_regular_file_hex(path.parent / name) != digest
             for name, digest in forensics_digests.items()
         )
-        after = _dir_mtime_ns(path.parent)
-        if before is not None and before == after:
+        # Only this sidecar's names are compared: the directory is shared,
+        # and other producers write to it all the time.
+        after = _relist_once()
+        if after is None:
+            faulted = True
+            break
+        if names == after:
             current = names
             break
     if current is None:
