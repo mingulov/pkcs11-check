@@ -41548,7 +41548,7 @@ def test_prune_classify_absence_recreate_holds(tmp_path: Path) -> None:
         return real_regular(path)
 
     def _list_then_recreate(directory: Any, prefix: str) -> Any:
-        if prefix == f"{target.name}.tmp-" and vanished and not recreated:
+        if prefix == (f"{target.name}.tmp-",) and vanished and not recreated:
             recreated.append(True)
             tmp.write_bytes(want)
         return real_list(directory, prefix)
@@ -41805,26 +41805,17 @@ def test_prune_empty_initial_still_revalidates(tmp_path: Path) -> None:
 
     def _list_then_plant(directory: Any, prefix: str) -> Any:
         calls["n"] += 1
-        if calls["n"] == 3 and not planted:
+        if calls["n"] == 4 and not planted:
             planted.append(True)
             (root / f"{slot}.tmp-7").write_text("{torn", encoding="utf-8")
         return real_list(directory, prefix)
 
-    # Scripted bracket clock (#88R44-[A]r30, Claude Q3 finding 3):
-    # attempt 1 mismatches (retry), attempt 2 coheres (hold) -- the
-    # test pins retry-on-churn plus arrival-observed-on-retry
-    # without depending on real timestamp granularity.
-    mtimes = iter([100, 200, 300, 300, 300, 300])
-
-    with (
-        patch_durability_object(durability, "_list_tmp_paths", _list_then_plant),
-        patch_durability_object(durability, "_dir_mtime_ns", lambda _path: next(mtimes)),
-    ):
+    with patch_durability_object(durability, "_list_tmp_paths", _list_then_plant):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             removed, kept, hold = durability._prune_sidecar_tmps(marker, {}, root=root)
     assert planted, "the arrival landed mid-prune (premise)"
-    assert calls["n"] == 6, "initial pair + bracketed pair + retry pair (premise)"
+    assert calls["n"] == 6, "initial pair + straddled bracket + retry bracket (premise)"
     assert hold is True, "the arrival holds the baseline"
     assert removed == 0
     assert kept == 1, "the unclassified arrival retains"
@@ -41838,8 +41829,8 @@ def test_prune_bracket_catches_split_listing(tmp_path: Path) -> None:
     Codex R27-1: a fresh marker tmp arriving between the two
     final listings was absent from their combined result (racy
     second read) and the baseline went. The final pair is
-    bracketed as one observation now: the mismatch retries
-    once, observes the arrival, and holds.
+    bracketed as one observation now: the second listing
+    disagrees, the retry observes the arrival, and holds.
     """
     import warnings
 
@@ -41853,31 +41844,19 @@ def test_prune_bracket_catches_split_listing(tmp_path: Path) -> None:
     calls = {"n": 0}
     planted: list[bool] = []
 
-    def _list_with_stale(directory: Any, prefix: str) -> Any:
+    def _list_with_stale(directory: Any, prefix: Any) -> Any:
         calls["n"] += 1
-        if calls["n"] == 3 and not planted:
+        if calls["n"] == 4 and not planted:
             planted.append(True)
             (root / f"{slot}.tmp-7").write_text("{torn", encoding="utf-8")
-            return real_list(directory, prefix)
-        if calls["n"] == 4:
-            return []
         return real_list(directory, prefix)
 
-    # Scripted bracket clock (#88R44-[A]r30, Claude Q3 finding 3):
-    # attempt 1 mismatches (retry), attempt 2 coheres (hold) -- the
-    # test pins retry-on-churn plus arrival-observed-on-retry
-    # without depending on real timestamp granularity.
-    mtimes = iter([100, 200, 300, 300, 300, 300])
-
-    with (
-        patch_durability_object(durability, "_list_tmp_paths", _list_with_stale),
-        patch_durability_object(durability, "_dir_mtime_ns", lambda _path: next(mtimes)),
-    ):
+    with patch_durability_object(durability, "_list_tmp_paths", _list_with_stale):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             removed, kept, hold = durability._prune_sidecar_tmps(marker, {}, root=root)
     assert planted, "the arrival landed mid-pair (premise)"
-    assert calls["n"] == 6, "initial pair + straddled pair + retry pair (premise)"
+    assert calls["n"] == 6, "initial pair + straddled bracket + retry bracket (premise)"
     assert hold is True, "the bracket retry observes the arrival"
     assert removed == 0
     assert kept == 1
