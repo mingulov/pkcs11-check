@@ -6632,7 +6632,35 @@ def test_concurrent_login_that_denies_the_initialized_pin_fails(rv: int) -> None
 
 
 @pytest.mark.parametrize("refused", [(0, 1, 2, 3), (3,)])
-def test_concurrent_cleanly_refused_thread_login_is_named(refused: tuple[int, ...]) -> None:
-    trace = _refused_login_trace(_GENERAL_ERROR, refused)
-    with pytest.raises(pytest.xfail.Exception, match="C_Login refused"):
-        sopin_case._judge_concurrent_pin_trace(trace)
+@pytest.mark.parametrize("rv", [_GENERAL_ERROR, int(CKR_DEVICE_ERROR)])
+def test_concurrent_refused_thread_login_fails(refused: tuple[int, ...], rv: int) -> None:
+    with pytest.raises(pytest.fail.Exception, match="C_Login with that PIN"):
+        sopin_case._judge_concurrent_pin_trace(_refused_login_trace(rv, refused))
+
+
+def _limited_trace(opened: int, open_rv: int = int(CKR_SESSION_COUNT)) -> token_admin.AdminTrace:
+    """A race on a token that opens only ``opened`` of the four sessions."""
+    base = _concurrent_trace(
+        {i: _OK if i == 0 else _PIN_INCORRECT for i in range(opened)},
+        {f"P{i + 1}": _OK if i == 0 and opened else _PIN_INCORRECT for i in range(4)}
+        | {"P0": _PIN_INCORRECT if opened else _OK},
+    )
+    absent = {f"thread:{i}:{step}" for i in range(opened, 4) for step in ("login", "logout")}
+    refused = [token_admin.AdminStep(f"thread:{i}:open", open_rv) for i in range(opened, 4)]
+    return base._replace(steps=(*refused, *(s for s in base.steps if s.name not in absent)))
+
+
+@pytest.mark.parametrize("opened", [2, 3])
+def test_concurrent_race_uses_the_sessions_that_the_token_gives(opened: int) -> None:
+    sopin_case._judge_concurrent_pin_trace(_limited_trace(opened))
+
+
+@pytest.mark.parametrize("opened", [0, 1])
+def test_concurrent_race_needs_two_sessions(opened: int) -> None:
+    with pytest.raises(pytest.skip.Exception, match=f"{opened} of the 4 sessions"):
+        sopin_case._judge_concurrent_pin_trace(_limited_trace(opened))
+
+
+def test_concurrent_open_that_fails_for_another_reason_still_fails() -> None:
+    with pytest.raises(AssertionError, match="probe contract broken"):
+        sopin_case._judge_concurrent_pin_trace(_limited_trace(3, int(CKR_DEVICE_ERROR)))
