@@ -52,6 +52,7 @@ from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_sk
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import (
+    MAX_QUERY_EXCESS,
     assert_correct,
     classify_negative_rv,
     gen_rsa_keypair_or_xfail,
@@ -527,8 +528,9 @@ class TestOutputBufferEdgeCases:
     def test_digest_final_probe_null_buffer_returns_size(self, p11_raw_session: Any) -> None:
         """C_DigestFinal(NULL pBuffer, &pulSize) must populate pulSize.
 
-        Spec §5.2 two-call probe: NULL output buffer returns the required
-        size without writing data, with rv = CKR_OK.  State is preserved.
+        Spec §5.2 two-call probe: NULL output buffer returns a size that is
+        enough, without writing data, with rv = CKR_OK.  State is preserved.
+        The size may be somewhat above the 32 bytes of the digest.
         """
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256"):
@@ -555,8 +557,8 @@ class TestOutputBufferEdgeCases:
         assert rv == CKR_OK, (
             f"C_DigestFinal(NULL, &size) returned 0x{rv:08x}; spec says CKR_OK with size populated"
         )
-        assert probe_len.value == 32, (
-            f"Probe must populate pulSize with 32 (SHA256 output); got {probe_len.value}"
+        assert probe_len.value >= 32, (
+            f"Probe must populate pulSize with at least 32 (SHA256 output); got {probe_len.value}"
         )
 
         # State must still be intact: a follow-up Final with real buffer succeeds.
@@ -566,7 +568,20 @@ class TestOutputBufferEdgeCases:
         assert rv == CKR_OK, (
             f"After NULL-buffer probe, real C_DigestFinal returned 0x{rv:08x} — state was lost"
         )
+        assert out_len.value == 32, f"C_DigestFinal reported {out_len.value} bytes for SHA256"
         _assert_digest_matches_reference(bytes(out_buf)[: out_len.value], msg)
+        if probe_len.value > 32 + MAX_QUERY_EXCESS:
+            xfail_as(
+                "honest_deviation",
+                kind="metadata",
+                label="C_DigestFinal length query",
+                operation="C_DigestFinal",
+                mechanism="CKM_SHA256",
+                actual=probe_len.value,
+                expected=32,
+                summary=f"C_DigestFinal(NULL) returned {probe_len.value}, far above the 32 "
+                "bytes that the output needs",
+            )
 
     def test_digest_final_with_oversize_buffer_writes_actual_size(
         self, p11_raw_session: Any

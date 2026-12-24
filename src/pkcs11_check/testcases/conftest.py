@@ -1473,6 +1473,10 @@ def classify_negative_rv(
         C.raise_for_record(record)
 
 
+#: A length query "may somewhat exceed" the size of the output "but should not exceed it by a
+#: large amount" (PKCS#11 v3.2 section 5.2). The standard gives no number; this is ours.
+MAX_QUERY_EXCESS = 1024
+
 # Errors of the module itself: none of them says anything about the request.
 _MODULE_FAULT_RVS = (
     CKR_CRYPTOKI_NOT_INITIALIZED,
