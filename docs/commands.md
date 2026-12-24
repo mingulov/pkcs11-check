@@ -510,6 +510,16 @@ before comparing: reading two paths is not a transaction.
 For a worked end-to-end example - build two SoftHSM2 versions in Docker and diff them with
 `compare-results` and `compare-coverage` - see [docker-examples.md](docker-examples.md).
 
+## Compliance report
+
+```bash
+uv run pkcs11-check compliance-report --module /path/to/module.so --results results.json
+```
+
+The report lists the standard mechanisms and functions, and says which of them the module supports and the run used. JSON is the default, `--output summary` prints tables.
+
+When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of tested functions is a lower bound, for example because a test process crashed.
+
 ## Deterministic-test verdict comparison
 
 ```bash
