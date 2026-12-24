@@ -25,6 +25,7 @@ from pkcs11_check.raw.recipes import (
     gen_keypair,
     read_attributes,
 )
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_VOID_PTR,
     CK_X3DH_INITIATE_PARAMS,
@@ -57,6 +58,8 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
+    CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
@@ -111,6 +114,12 @@ _X3DH_DERIVE_REJECT_RVS = (
 _X3DH_INVALID_KDF_REJECT_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _X3DH_INVALID_KDF = 0xDEADBEEF
 _X3DH_MISSING_PREKEY_SIGNATURE_REJECT_RVS = (CKR_MECHANISM_PARAM_INVALID,)
+
+
+def _skip_if_made_up_input_refused(exc: AssertionError | None, refusal: int, what: str) -> None:
+    """A module may check an input that these tests only make up: then nothing was checked."""
+    if isinstance(exc, CkrAssertionError) and exc.rv == refusal:
+        pytest.skip(f"not checked: the module refused the made-up {what} ({ckr_name(refusal)})")
 
 
 def _bytes_pointer(data: bytes | None, keepalive: list[Any]) -> Any:
@@ -338,6 +347,7 @@ class TestX3DH:
                 )
                 assert derived != 0
             except AssertionError as exc:
+                _skip_if_made_up_input_refused(exc, CKR_SIGNATURE_INVALID, "prekey signature")
                 xfail_if_known_ckr(
                     exc,
                     _X3DH_DERIVE_REJECT_RVS,
@@ -389,6 +399,7 @@ class TestX3DH:
                         )
                     )
             except AssertionError as exc:
+                _skip_if_made_up_input_refused(exc, CKR_SIGNATURE_INVALID, "prekey signature")
                 xfail_if_known_ckr(
                     exc,
                     _X3DH_DERIVE_REJECT_RVS,
@@ -431,6 +442,7 @@ class TestX3DH:
                 )
             except AssertionError as caught:
                 exc = caught
+            _skip_if_made_up_input_refused(exc, CKR_SIGNATURE_INVALID, "prekey signature")
             reject_or_classify(
                 exc,
                 _X3DH_INVALID_KDF_REJECT_RVS,
@@ -531,6 +543,7 @@ class TestX3DH:
                 )
                 assert derived != 0
             except AssertionError as exc:
+                _skip_if_made_up_input_refused(exc, CKR_PUBLIC_KEY_INVALID, "ephemeral key")
                 xfail_if_known_ckr(
                     exc,
                     _X3DH_DERIVE_REJECT_RVS,
@@ -578,6 +591,7 @@ class TestX3DH:
                         )
                     )
             except AssertionError as exc:
+                _skip_if_made_up_input_refused(exc, CKR_PUBLIC_KEY_INVALID, "ephemeral key")
                 xfail_if_known_ckr(
                     exc,
                     _X3DH_DERIVE_REJECT_RVS,
@@ -617,6 +631,7 @@ class TestX3DH:
                 )
             except AssertionError as caught:
                 exc = caught
+            _skip_if_made_up_input_refused(exc, CKR_PUBLIC_KEY_INVALID, "ephemeral key")
             reject_or_classify(
                 exc,
                 _X3DH_INVALID_KDF_REJECT_RVS,

@@ -96,3 +96,42 @@ def test_a_refused_derivation_is_xfail(
 ) -> None:
     with pytest.raises(pytest.xfail.Exception):
         _run(monkeypatch, name, mechanism, ephemeral, refusal=ck.CKR_MECHANISM_PARAM_INVALID)
+
+
+# The prekey signature (initiator) and the ephemeral key (responder) of these tests are
+# made up. A module that checks them refuses, and is right: nothing was checked.
+MADE_UP = [
+    ("test_x3dh_initialize_derive_generic_secret", "X3DH_INITIALIZE", ck.CKR_SIGNATURE_INVALID),
+    ("test_x3dh_initialize_depends_on_ephemeral_key", "X3DH_INITIALIZE", ck.CKR_SIGNATURE_INVALID),
+    ("test_x3dh_initialize_rejects_invalid_kdf", "X3DH_INITIALIZE", ck.CKR_SIGNATURE_INVALID),
+    ("test_x3dh_respond_derive_generic_secret", "X3DH_RESPOND", ck.CKR_PUBLIC_KEY_INVALID),
+    ("test_x3dh_respond_depends_on_ephemeral_key", "X3DH_RESPOND", ck.CKR_PUBLIC_KEY_INVALID),
+    ("test_x3dh_respond_rejects_invalid_kdf", "X3DH_RESPOND", ck.CKR_PUBLIC_KEY_INVALID),
+]
+
+
+@pytest.mark.parametrize("name,mechanism,refusal", MADE_UP)
+def test_a_refused_made_up_input_is_not_checked(
+    monkeypatch: pytest.MonkeyPatch, name: str, mechanism: str, refusal: int
+) -> None:
+    with pytest.raises(pytest.skip.Exception, match="not checked: the module refused"):
+        _run(monkeypatch, name, mechanism, lambda _p: bytes(32), refusal=refusal)
+    assert not classification.get_records()
+
+
+@pytest.mark.parametrize(
+    "name,mechanism,refusal",
+    [
+        (
+            "test_x3dh_initialize_derive_generic_secret",
+            "X3DH_INITIALIZE",
+            ck.CKR_PUBLIC_KEY_INVALID,
+        ),
+        ("test_x3dh_respond_derive_generic_secret", "X3DH_RESPOND", ck.CKR_SIGNATURE_INVALID),
+    ],
+)
+def test_a_refusal_of_a_real_input_is_not_excused(
+    monkeypatch: pytest.MonkeyPatch, name: str, mechanism: str, refusal: int
+) -> None:
+    with pytest.raises(CkrAssertionError):
+        _run(monkeypatch, name, mechanism, lambda _p: bytes(32), refusal=refusal)
