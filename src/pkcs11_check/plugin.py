@@ -1116,7 +1116,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
 def pytest_make_collect_report(collector: pytest.Collector) -> Any:
     """Number what a file or a class in it has, before anything is selected from it."""
     report = yield
-    if report.passed and collector.getparent(pytest.File) is not None:
+    if report.passed and collector.getparent(pytest.Module) is not None:
         for index, node in enumerate(report.result):
             node.stash[_INDEX] = index
     return report
